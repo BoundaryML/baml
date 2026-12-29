@@ -2,7 +2,7 @@
 // exactly once, in unwind order, and a block-level `defer` runs before the
 // block's `catch` handles the value. The log pins the exact order.
 
-function mfu_leaf(log: string[], should_throw: bool) -> int throws string {
+function mfu_leaf(mut log: string[], should_throw: bool) -> int throws string {
     log.push("leaf");
     if (should_throw) {
         throw "boom"
@@ -10,12 +10,12 @@ function mfu_leaf(log: string[], should_throw: bool) -> int throws string {
     42
 }
 
-function mfu_middle(log: string[], should_throw: bool) -> int throws string {
+function mfu_middle(mut log: string[], should_throw: bool) -> int throws string {
     defer {
         log.push("mid_defer");
     }
     log.push("mid");
-    mfu_leaf(log, should_throw) + 1
+    mfu_leaf(mut log, should_throw) + 1
 }
 
 class MfuRun {
@@ -31,18 +31,18 @@ function mfu_run() -> MfuRun throws never {
         defer {
             log.push("outer_defer");
         }
-        mfu_middle_throwing(log)
+        mfu_middle_throwing(mut log)
     } catch (e) {
         let msg: string => `caught:${msg}`,
     };
-    let ok_val = mfu_middle(log, false) catch (_) {
+    let ok_val = mfu_middle(mut log, false) catch (_) {
         _ => -1,
     };
     MfuRun { caught: caught, ok_val: ok_val, log: log }
 }
 
-function mfu_middle_throwing(log: string[]) -> int throws string {
-    mfu_middle(log, true)
+function mfu_middle_throwing(mut log: string[]) -> int throws string {
+    mfu_middle(mut log, true)
 }
 
 test "thrown_value_is_caught_at_the_outer_block" {

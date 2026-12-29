@@ -50,7 +50,7 @@ function aub_match_list(xs: int[]) -> int {
     }
 }
 
-function aub_tuple(pair: (AubEitherBox, AubPointTwice)) -> int {
+function aub_tuple(move pair: (AubEitherBox, AubPointTwice)) -> int {
     let (let b: AubEitherBox, let p: AubPointTwice) = pair;
     b.value + p.x
 }

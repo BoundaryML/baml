@@ -277,7 +277,7 @@ interface AnyClass {
                 return root.class.Field {
                     name: field.name,
                     type: field.type,
-                    _owner: self,
+                    _owner: _owner_handle(self),
                     _owner_ty: field._owner_ty,
                     _index: field._index,
                 };
@@ -316,7 +316,7 @@ interface AnyClass {
             fields.push(root.class.Field {
                 name: field.name,
                 type: field.type,
-                _owner: self,
+                _owner: _owner_handle(self),
                 _owner_ty: field._owner_ty,
                 _index: field._index,
             })
@@ -703,3 +703,15 @@ rust function call_any<R, E>(
     f: AnyFunction<Returns = R, Throws = E>,
     args: map<string, unknown>,
 ) -> R throws E | InvalidArgumentError | root.errors.CompilationError
+
+/// (internal) Captures an existential reflection owner handle for read-only
+/// `reflect.class.Field.value()` lookups without depending on `baml`.
+//baml:trust_me_bro
+function _owner_handle(val: AnyClass) -> AnyClass throws never {
+    `
+        bb0: {
+            _0 = copy _1;
+            return;
+        }
+    `
+}

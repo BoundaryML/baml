@@ -766,7 +766,7 @@ function test_dispatches_bound_method() -> string {
 // that frame's slots, and substituting the args the value captured yields
 // `(int) -> int` — not a coarsened `unknown`.
 function make_generic_cb<T>(v: T) -> (int) -> T throws never {
-    (n: int) -> T { v }
+    (n: int) -> T { v.clone() }
 }
 
 function test_dispatches_generic_frame_closure() -> string {
@@ -1001,8 +1001,8 @@ function test_let_generic_destruct() -> int {
 function test_empty_generic_destruct_contextual() -> int {
     let int_box: BoxT<int> = BoxT { value: 7 };
     let string_box: BoxT<string> = BoxT { value: "ready" };
-    let BoxT<int> {} = int_box;
-    let BoxT<string> {} = string_box;
+    let BoxT<int> {} = int_box.clone();
+    let BoxT<string> {} = string_box.clone();
     classify_box_int(int_box) + classify_box_string(string_box)
 }
 
@@ -1206,11 +1206,11 @@ function test_for_class_binds_inner_zip() -> int {
 function test_five_levels_or_flipped() -> int {
     let target = Atom1 { value: 42 };
     let stuffer_atom = Atom1 { value: 0 };
-    let stuffer_slot = Slot1 { atoms: [stuffer_atom, stuffer_atom, stuffer_atom] };
-    let stuffer_row = Row1 { slots: [stuffer_slot, stuffer_slot, stuffer_slot] };
-    let target_slot = Slot1 { atoms: [stuffer_atom, target, stuffer_atom] };
-    let target_row = Row1 { slots: [stuffer_slot, target_slot, stuffer_slot] };
-    pick_sheet(Sheet1 { rows: [stuffer_row, target_row, stuffer_row] })
+    let stuffer_slot = Slot1 { atoms: [stuffer_atom.clone(), stuffer_atom.clone(), stuffer_atom.clone()] };
+    let stuffer_row = Row1 { slots: [stuffer_slot.clone(), stuffer_slot.clone(), stuffer_slot.clone()] };
+    let target_slot = Slot1 { atoms: [stuffer_atom.clone(), target, stuffer_atom] };
+    let target_row = Row1 { slots: [stuffer_slot.clone(), target_slot, stuffer_slot] };
+    pick_sheet(Sheet1 { rows: [stuffer_row.clone(), target_row, stuffer_row] })
 }
 
 function test_or_four_alternates() -> int {

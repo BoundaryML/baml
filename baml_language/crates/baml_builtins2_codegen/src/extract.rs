@@ -840,6 +840,8 @@ fn type_expr_to_baml_type(ty: &TypeExpr, generics: &[String]) -> BamlType {
             BamlType::List(Box::new(type_expr_to_baml_type(inner, generics)))
         }
 
+        TypeExprKind::ReadOnly { inner } => type_expr_to_baml_type(inner, generics),
+
         TypeExprKind::Map { key, value, .. } => BamlType::Map(
             Box::new(type_expr_to_baml_type(key, generics)),
             Box::new(type_expr_to_baml_type(value, generics)),

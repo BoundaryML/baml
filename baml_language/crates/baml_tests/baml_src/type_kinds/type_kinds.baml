@@ -468,7 +468,7 @@ function pure_handler(x: int) -> int throws never {
 
 function generic_error_handler<E>(x: int, err: E) -> int throws E {
     if (x < 0) {
-        throw err;
+        throw err.clone();
     }
     x
 }

@@ -167,8 +167,8 @@ function _gw_images_file(media: ai.MediaPart, preview: bool = false) -> GwImages
 /// position. The other media kinds have no representation and are rejected.
 function _gw_images_collect(
     blocks: ai.content.Block[],
-    parts: string[],
-    files: GwImagesFile[],
+    mut parts: string[],
+    mut files: GwImagesFile[],
     preview: bool = false,
 ) -> void {
     for (let block in blocks) {
@@ -210,14 +210,14 @@ function _gw_images_input(
     for (let message in prompt.messages()) {
         _gw_images_collect(
             ai.wire.prompt_blocks(message),
-            parts,
-            files,
+            mut parts,
+            mut files,
             preview = preview,
         );
     }
     for (let event in journal.entries()) {
         if let user: ai.events.UserMessage = event {
-            _gw_images_collect(user.content, parts, files, preview = preview);
+            _gw_images_collect(user.content, mut parts, mut files, preview = preview);
         }
     }
     let joined = parts.join("\n\n");

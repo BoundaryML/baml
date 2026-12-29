@@ -87,7 +87,7 @@ test "class_generic_bound_substitutes_other_class_type_params" {
                     item: T
 
                     function read(self) -> U {
-                        return self.item.value
+                        return self.item.value.clone()
                     }
                 }
 

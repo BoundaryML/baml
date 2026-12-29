@@ -5,26 +5,26 @@
 // reflection sees `baml.Cleanup` but refuses to build run-time witnesses for it.
 
 class GenericCleanupRes<T> {
-    log: string[],
+    log: CleanupLog,
     value: T,
 
     implements baml.Cleanup {
         function cleanup(self) -> void throws never {
-            self.log.push(`generic:${self.value}`);
+            log_push(self.log, `generic:${self.value}`);
         }
     }
 }
 
-function abandon_generic_cleanup_res(log: string[]) -> void throws never {
+function abandon_generic_cleanup_res(log: CleanupLog) -> void throws never {
     let _g = GenericCleanupRes<int> { log: log, value: 42 };
 }
 
 function generic_cleanup_gc_main() -> string[] {
-    let log: string[] = [];
+    let log = new_log();
     abandon_generic_cleanup_res(log);
     baml.sys.collect_garbage();
     baml.sys.collect_garbage();
-    log
+    log_read(log)
 }
 
 test "a generic class's finalizer runs once on GC" {
@@ -36,17 +36,17 @@ test "a generic class's finalizer runs once on GC" {
 class ManualCleaner {
     count: int,
 
-    function cleanup(self, force: bool) -> string {
+    function cleanup(mut self, force: bool) -> string {
         self.count = self.count + 1;
         if (force) { `forced:${self.count}` } else { `soft:${self.count}` }
     }
 }
 
 class BareCleanup {
-    log: string[],
+    log: CleanupLog,
 
     function cleanup(self) -> void {
-        self.log.push("bare");
+        log_push(self.log, "bare");
     }
 }
 
@@ -55,26 +55,26 @@ interface CustomCleaner {
 }
 
 class CustomCleanerImpl {
-    log: string[],
+    log: CleanupLog,
 
     implements CustomCleaner {
         function cleanup(self) -> void throws never {
-            self.log.push("custom");
+            log_push(self.log, "custom");
         }
     }
 }
 
 class InherentAndFinalizer {
-    log: string[],
+    log: CleanupLog,
 
     function cleanup(self, force: bool) -> string {
-        self.log.push(if (force) { "inherent:force" } else { "inherent:soft" });
+        log_push(self.log, if (force) { "inherent:force" } else { "inherent:soft" });
         "ok"
     }
 
     implements baml.Cleanup {
         function cleanup(self) -> void throws never {
-            self.log.push("finalizer");
+            log_push(self.log, "finalizer");
         }
     }
 }
@@ -86,29 +86,29 @@ test "an inherent cleanup with parameters runs on every call" {
 }
 
 test "an inherent cleanup(self) has no run-once latch" {
-    let bare = BareCleanup { log: [] };
+    let bare = BareCleanup { log: new_log() };
     bare.cleanup();
     bare.cleanup();
-    assert.equal(bare.log, ["bare", "bare"])
+    assert.equal(log_read(bare.log), ["bare", "bare"])
 }
 
 test "a cleanup(self) from an unrelated interface has no run-once latch" {
-    let custom = CustomCleanerImpl { log: [] };
+    let custom = CustomCleanerImpl { log: new_log() };
     custom.cleanup();
     custom.cleanup();
-    assert.equal(custom.log, ["custom", "custom"])
+    assert.equal(log_read(custom.log), ["custom", "custom"])
 }
 
-function abandon_non_finalizers(log: string[]) -> void throws never {
+function abandon_non_finalizers(log: CleanupLog) -> void throws never {
     let _b = BareCleanup { log: log };
     let _c = CustomCleanerImpl { log: log };
 }
 
 function non_finalizers_gc_main() -> string[] {
-    let log: string[] = [];
+    let log = new_log();
     abandon_non_finalizers(log);
     baml.sys.collect_garbage();
-    log
+    log_read(log)
 }
 
 test "GC does not run a cleanup that is not the baml.Cleanup implementation" {
@@ -116,21 +116,21 @@ test "GC does not run a cleanup that is not the baml.Cleanup implementation" {
 }
 
 test "an inherent cleanup beside baml.Cleanup runs on every call" {
-    let both = InherentAndFinalizer { log: [] };
+    let both = InherentAndFinalizer { log: new_log() };
     both.cleanup(true);
     both.cleanup(false);
-    assert.equal(both.log, ["inherent:force", "inherent:soft"])
+    assert.equal(log_read(both.log), ["inherent:force", "inherent:soft"])
 }
 
-function abandon_inherent_and_finalizer(log: string[]) -> void throws never {
+function abandon_inherent_and_finalizer(log: CleanupLog) -> void throws never {
     let _both = InherentAndFinalizer { log: log };
 }
 
 function inherent_and_finalizer_gc_main() -> string[] {
-    let log: string[] = [];
+    let log = new_log();
     abandon_inherent_and_finalizer(log);
     baml.sys.collect_garbage();
-    log
+    log_read(log)
 }
 
 test "GC runs only the baml.Cleanup finalizer beside an inherent cleanup" {

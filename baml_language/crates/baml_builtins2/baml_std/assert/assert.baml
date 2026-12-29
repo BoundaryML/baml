@@ -127,7 +127,7 @@ function contains(haystack: string, needle: string) -> void throws never {
 /// - `baml.panics.AssertionFailed` when `actual` is not of type `T`.
 function is_type<T>(actual: unknown) -> T throws never {
     match (actual) {
-        T => actual,
+        T => actual.clone(),
         _ => {
             let t: reflect.Type = reflect.Type.of<T>();
             throw baml.panics.AssertionFailed {

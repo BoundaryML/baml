@@ -50,7 +50,7 @@ fn direct_explicit_type_argument_matrix() {
     let file = db.file(
         "test.baml",
         r#"
-function identity<T>(x: T) -> T { x }
+function identity<T>(move x: T) -> T { x }
 function no_generics(x: int) -> int { x }
 function pair<A, B>(a: A, b: B) -> string { "ok" }
 
@@ -91,7 +91,7 @@ fn single_parameter_instantiation_value_matrix() {
     let file = db.file(
         "test.baml",
         r#"
-function identity<T>(x: T) -> T { x }
+function identity<T>(move x: T) -> T { x }
 
 // generic_apply_value_is_specialized
 function generic_apply_value_is_specialized() -> string {
@@ -151,7 +151,7 @@ fn parenthesized_instantiation_recovery() {
     let file = db.file(
         "test.baml",
         r#"
-function identity<T>(x: T) -> T { x }
+function identity<T>(move x: T) -> T { x }
 
 // generic_apply_through_parenthesized_receiver: AST lowering owns the primary
 // diagnostic; TIR must recover a concrete instantiation without a cascade.
@@ -170,7 +170,7 @@ fn ambient_type_variable_instantiation_matrix() {
     let file = db.file(
         "test.baml",
         r#"
-function identity<T>(x: T) -> T { x }
+function identity<T>(move x: T) -> T { x }
 
 // instantiation_value_call_keeps_ambient_typevar_rigid
 function instantiation_value_call_keeps_ambient_typevar_rigid<T>(y: T) -> int {
@@ -179,9 +179,9 @@ function instantiation_value_call_keeps_ambient_typevar_rigid<T>(y: T) -> int {
 }
 
 // instantiation_value_call_preserves_valid_inference: matching rigid argument.
-function instantiation_value_call_preserves_valid_inference<T>(y: T) -> T {
+function instantiation_value_call_preserves_valid_inference<T>(move y: T) -> T {
     let f = identity<T>
-    f(y)
+    f(move y)
 }
 
 // The original companion also pinned the diagnostic for storing a bare,

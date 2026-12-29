@@ -1214,6 +1214,7 @@ pub fn reduce_ground_projections(db: &dyn baml_compiler2_hir::Db, ty: &Ty, fuel:
                     name: param.name.clone(),
                     ty: recurse(&param.ty),
                     mode: param.mode,
+                    pass_mode: param.pass_mode,
                 })
                 .collect(),
             ret: Box::new(recurse(ret)),
@@ -1223,7 +1224,12 @@ pub fn reduce_ground_projections(db: &dyn baml_compiler2_hir::Db, ty: &Ty, fuel:
     }
 }
 
-fn exported_function_param(name: Name, ty: Ty, has_default: bool) -> FunctionParamTy {
+fn exported_function_param(
+    name: Name,
+    ty: Ty,
+    has_default: bool,
+    pass_mode: baml_base::PassMode,
+) -> FunctionParamTy {
     FunctionParamTy {
         name: Some(name),
         ty,
@@ -1232,6 +1238,7 @@ fn exported_function_param(name: Name, ty: Ty, has_default: bool) -> FunctionPar
         } else {
             FunctionParamMode::Required
         },
+        pass_mode,
     }
 }
 
@@ -1274,6 +1281,7 @@ fn exported_function<'db>(
                 param.name.clone(),
                 crate::impls::reduce_ground_projections_plain(db, &param.ty, 8),
                 param.has_default,
+                param.pass_mode,
             )
         })
         .collect();

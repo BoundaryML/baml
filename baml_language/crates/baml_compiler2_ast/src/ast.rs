@@ -104,6 +104,10 @@ pub enum TypeExprKind {
     List {
         inner: Box<TypeExpr>,
     },
+    /// ReadOnly<T>
+    ReadOnly {
+        inner: Box<TypeExpr>,
+    },
     /// map<K, V>
     Map {
         key: Box<TypeExpr>,
@@ -257,7 +261,9 @@ macro_rules! type_expr_children {
                         out.push(&$($mut)? **interface);
                     }
                 }
-                TypeExprKind::Optional { inner } | TypeExprKind::List { inner } => {
+                TypeExprKind::Optional { inner }
+                | TypeExprKind::List { inner }
+                | TypeExprKind::ReadOnly { inner } => {
                     out.push(&$($mut)? **inner);
                 }
                 TypeExprKind::Map { key, value } => {
@@ -397,6 +403,7 @@ impl std::fmt::Display for TypeExprKind {
                 write_postfix_base(f, inner)?;
                 write!(f, "[]")
             }
+            TypeExprKind::ReadOnly { inner } => write!(f, "ReadOnly<{inner}>"),
             TypeExprKind::Map { key, value, .. } => write!(f, "map<{key}, {value}>"),
             TypeExprKind::Union { variants, .. } => {
                 for (i, v) in variants.iter().enumerate() {
@@ -436,11 +443,12 @@ impl std::fmt::Display for TypeExprKind {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
+                    let prefix = p.pass_mode.prefix_str();
                     if let Some(name) = &p.name {
                         let optional = if p.optional { "?" } else { "" };
-                        write!(f, "{}{}: {}", name.as_str(), optional, p.ty)?;
+                        write!(f, "{prefix}{}{}: {}", name.as_str(), optional, p.ty)?;
                     } else {
-                        write!(f, "{}", p.ty)?;
+                        write!(f, "{prefix}{}", p.ty)?;
                     }
                 }
                 write!(f, ") -> ")?;
@@ -468,6 +476,7 @@ impl std::fmt::Display for TypeExprKind {
 pub struct FunctionTypeParam {
     pub name: Option<Name>,
     pub optional: bool,
+    pub pass_mode: baml_base::PassMode,
     pub ty: TypeExpr,
 }
 
@@ -1317,17 +1326,23 @@ pub struct TemplateIfBranch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallArg {
     pub label: Option<Name>,
+    pub pass_mode: baml_base::PassMode,
     pub expr: ExprId,
 }
 
 impl CallArg {
     pub fn positional(expr: ExprId) -> Self {
-        Self { label: None, expr }
+        Self {
+            label: None,
+            pass_mode: baml_base::PassMode::Read,
+            expr,
+        }
     }
 
     pub fn named(label: impl Into<Name>, expr: ExprId) -> Self {
         Self {
             label: Some(label.into()),
+            pass_mode: baml_base::PassMode::Read,
             expr,
         }
     }
@@ -2046,6 +2061,7 @@ pub struct LlmBodyDef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Param {
     pub name: Name,
+    pub pass_mode: baml_base::PassMode,
     pub type_expr: Option<TypeExpr>,
     pub default: Option<DefaultExprId>,
     pub span: TextRange,

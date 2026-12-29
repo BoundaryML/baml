@@ -81,12 +81,12 @@ function _typed_arguments(
             let type Declared = param.type;
             if (!(value is Declared) || sap._reads_shapes<Declared>()) {
                 let _ = fields.set(param.name, param.type);
-                let _ = sent.set(param.name, value);
+                let _ = sent.set(param.name, move value);
             }
         }
     }
     if (fields.length() == 0) {
-        return args;
+        return args.clone();
     }
     let parameters = reflect.Class.new("Arguments", fields) catch (e) {
         reflect.errors.CompilationError => {
@@ -107,7 +107,7 @@ function _typed_arguments(
     };
     let typed: map<string, unknown> = {};
     for (let (let name, let entry_value) in args.entries()) {
-        let _ = typed.set(name, entry_value);
+        let _ = typed.set(name, move entry_value);
     }
     for (let name in fields.keys()) {
         let value = reflect.Class.get_field<unknown>(aligned, name) catch (e) {
@@ -115,7 +115,7 @@ function _typed_arguments(
                 baml.sys.panic(`the aligned arguments of ${tool} have no field ${name}`)
             },
         };
-        let _ = typed.set(name, value);
+        let _ = typed.set(name, move value);
     }
     typed
 }
@@ -139,7 +139,7 @@ function tool(
             name: n,
             description: description ?? sig.docstring ?? "",
             input_schema: root.internal._schema_for_signature(handler),
-            handler: handler,
+            handler: handler.clone(),
             raw_handler: null,
             on_error: on_error,
         }
@@ -169,7 +169,7 @@ function raw_tool(
     Tool {
         name: name,
         description: description,
-        input_schema: input_schema,
+        input_schema: input_schema.clone(),
         handler: null,
         raw_handler: handler,
         on_error: on_error,
@@ -190,11 +190,11 @@ class Toolbox {
             }
             names.push(t.name);
         }
-        Toolbox { entries: tools }
+        Toolbox { entries: tools.clone() }
     }
 
     function list(self) -> Tool[] {
-        self.entries
+        self.entries.clone()
     }
 
     function get(self, name: string) -> Tool? {

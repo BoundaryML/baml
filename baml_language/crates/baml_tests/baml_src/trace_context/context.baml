@@ -178,7 +178,7 @@ class TraceContextModifier {
 }
 
 implements<T, E> baml.spawn.Modifier<T, E> for TraceContextModifier {
-    function apply(self, plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, E> throws never {
+    function apply(self, move plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, E> throws never {
         (() -> {
             assert.equal(trace.current_context().metadata["phase"], "modifier");
             plan

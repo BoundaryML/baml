@@ -25,6 +25,63 @@ pub mod borsh_bigint {
     }
 }
 
+/// How a parameter or call argument is passed under BAML's ownership model.
+///
+/// - `Read` (default): read-only borrow (`x: T`, `self`).
+/// - `Mut`: exclusive mutable borrow (`mut x: T`, `mut self`).
+/// - `Move`: takes ownership (`move x: T`, `move self`).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    BorshSerialize,
+    BorshDeserialize,
+)]
+pub enum PassMode {
+    #[default]
+    Read,
+    Mut,
+    Move,
+}
+
+impl PassMode {
+    pub const fn is_read(self) -> bool {
+        matches!(self, Self::Read)
+    }
+
+    pub const fn is_mut(self) -> bool {
+        matches!(self, Self::Mut)
+    }
+
+    pub const fn is_move(self) -> bool {
+        matches!(self, Self::Move)
+    }
+
+    pub const fn prefix_str(self) -> &'static str {
+        match self {
+            Self::Read => "",
+            Self::Mut => "mut ",
+            Self::Move => "move ",
+        }
+    }
+}
+
+impl fmt::Display for PassMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read => Ok(()),
+            Self::Mut => f.write_str("mut"),
+            Self::Move => f.write_str("move"),
+        }
+    }
+}
+
 /// Unique identifier for a source file.
 ///
 /// ## Bit layout

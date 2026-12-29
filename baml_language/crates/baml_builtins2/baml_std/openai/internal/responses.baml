@@ -262,7 +262,7 @@ function _prune_nulls(value: baml.json.json) -> baml.json.json {
 /// pruned `tools` array is positionally identical to the typed one (prune drops
 /// map ENTRIES, never array elements), so tool i's schema goes back at index i.
 /// Only `OaFunctionTool` carries a schema; a builtin tool has nothing to restore.
-function _restore_tool_schemas(body: baml.json.json, tools: OaTool[]?) -> baml.json.json {
+function _restore_tool_schemas(move body: baml.json.json, tools: OaTool[]?) -> baml.json.json {
     let list: OaTool[] = tools ?? [];
     if (list.length() == 0) {
         return body;
@@ -276,7 +276,7 @@ function _restore_tool_schemas(body: baml.json.json, tools: OaTool[]?) -> baml.j
                             let fn: OaFunctionTool => {
                                 match (wire.at(index)) {
                                     let entry: map<string, baml.json.json> => {
-                                        let _ = entry.set("parameters", fn.parameters);
+                                        let _ = entry.set("parameters", fn.parameters.clone());
                                         null
                                     },
                                     _ => null,
@@ -517,7 +517,7 @@ class OaCacheBreakpoint {
 /// when the delimiter has no args and there is no default.
 function lower_prompt(
     prompt: ai.Prompt,
-    breakpoints: OaCacheBreakpoint[],
+    mut breakpoints: OaCacheBreakpoint[],
     default_cache_args: baml.json.json = null,
     preview: bool = false,
 ) -> OaInputItem[] {
@@ -540,7 +540,7 @@ function lower_prompt(
                         breakpoints.push(OaCacheBreakpoint {
                             item: items.length(),
                             part: content.length() - 1,
-                            args: delimiter.args,
+                            args: delimiter.args.clone(),
                         });
                     }
                     null
@@ -571,7 +571,7 @@ function _set_cache_breakpoint(item: baml.json.json, breakpoint: OaCacheBreakpoi
                 let parts: baml.json.json[] => {
                     match (parts.at(breakpoint.part)) {
                         let part: map<string, baml.json.json> => {
-                            let _ = part.set("prompt_cache_breakpoint", breakpoint.args);
+                            let _ = part.set("prompt_cache_breakpoint", breakpoint.args.clone());
                             null
                         },
                         _ => null,
@@ -593,7 +593,7 @@ function _set_cache_breakpoint(item: baml.json.json, breakpoint: OaCacheBreakpoi
 /// caller's own JSON: an explicit null inside it is theirs, not an unset field.
 /// A second breakpoint on the same part replaces the first.
 function _apply_cache_breakpoints(
-    body: baml.json.json,
+    move body: baml.json.json,
     breakpoints: OaCacheBreakpoint[],
 ) -> baml.json.json {
     match (body) {
@@ -616,7 +616,7 @@ function _apply_cache_breakpoints(
 
 /// (internal) A tool result's `output`: the plain string when the result is text
 /// only (one text part, or nothing), the part list otherwise.
-function _tool_output(parts: OaInputPart[]) -> string | OaInputPart[] {
+function _tool_output(move parts: OaInputPart[]) -> string | OaInputPart[] {
     if (parts.length() == 0) {
         return "";
     }
@@ -766,7 +766,7 @@ function _text(c: root.ResponsesClient, structured: StructuredOutput?) -> OaText
                 type: "json_schema",
                 name: plan.name(),
                 strict: true,
-                schema: plan.schema,
+                schema: plan.schema.clone(),
             }
         },
         null => null,
@@ -784,14 +784,14 @@ function _text(c: root.ResponsesClient, structured: StructuredOutput?) -> OaText
 /// (internal) Put the output type's schema back over the pruned body, verbatim: the
 /// prune treats a `null` in it as an unset option, which it is not.
 function _restore_format_schema(
-    body: baml.json.json,
+    move body: baml.json.json,
     structured: StructuredOutput?,
 ) -> baml.json.json {
     if let plan: StructuredOutput = structured {
         if let object: map<string, baml.json.json> = body {
             if let text: map<string, baml.json.json> = object.get("text") {
                 if let format: map<string, baml.json.json> = text.get("format") {
-                    let _ = format.set("schema", plan.schema);
+                    let _ = format.set("schema", plan.schema.clone());
                 }
             }
         }
@@ -883,7 +883,7 @@ function _request(
     let breakpoints: OaCacheBreakpoint[] = [];
     let items = lower_prompt(
         prompt,
-        breakpoints,
+        mut breakpoints,
         default_cache_args = c.default_cache_args(),
         preview = preview,
     );
@@ -894,7 +894,7 @@ function _request(
         ["image", "pdf", "video"],
     );
     for (let item in lower_journal(journal, preview = preview)) {
-        items.push(item);
+        items.push(move item);
     }
     let wants_image = _wants_image(input.output_type);
     let tools = _tools(input.toolbox, wants_image);
@@ -909,7 +909,7 @@ function _request(
         reasoning: _reasoning(c),
         text: _text(c, structured),
         parallel_tool_calls: c.parallel_tool_calls,
-        tools: tools,
+        tools: tools.clone(),
         tool_choice: _tool_choice(tools, wants_image),
     };
     // typed request -> json -> drop unset optionals -> put the open-ended JSON
@@ -920,7 +920,7 @@ function _request(
         structured,
     );
     let body = ai.wire.merge_request_body(
-        _apply_cache_breakpoints(pruned, breakpoints),
+        _apply_cache_breakpoints(move pruned, breakpoints),
         c.request_body,
     );
     baml.http.Request {
@@ -1184,7 +1184,7 @@ function invoke(c: root.ResponsesClient, input: ai.ModelTurnInput) -> ai.ModelTu
     // Without one, a `commentary` message may hold the output (see
     // `_commentary_output`).
     let answered = match (structured) {
-        let plan: StructuredOutput => with_structured_output(turn, plan, c.provider()),
+        let plan: StructuredOutput => with_structured_output(move turn, plan, c.provider()),
         null => {
             ai.ModelTurn {
                 ...turn,
@@ -1289,7 +1289,7 @@ function _stream_failure(event: OaStreamEvent) -> ai.errors.Failure {
 function _stream_events(
     event: OaStreamEvent,
     sse_name: string?,
-    state: OaStreamState,
+    mut state: OaStreamState,
 ) -> ai.stream.Event[] {
     let out: ai.stream.Event[] = [];
     let kind = event.type ?? sse_name ?? "";
@@ -1379,7 +1379,7 @@ function _stream_events(
 }
 
 /// (internal) One SseStream batch -> provider-agnostic stream events.
-function _decode_batch(batch: string, state: OaStreamState) -> ai.stream.Event[] {
+function _decode_batch(batch: string, mut state: OaStreamState) -> ai.stream.Event[] {
     let out: ai.stream.Event[] = [];
     for (let raw in ai.stream.decode_sse_batch(batch)) {
         if let data: string = raw.data {
@@ -1397,8 +1397,8 @@ function _decode_batch(batch: string, state: OaStreamState) -> ai.stream.Event[]
                 },
             };
             if let event: OaStreamEvent = decoded {
-                for (let e in _stream_events(event, raw.event, state)) {
-                    out.push(e);
+                for (let e in _stream_events(event, raw.event, mut state)) {
+                    out.push(move e);
                 }
             };
             null
@@ -1417,10 +1417,10 @@ function _stream_open_failure(
         | baml.panics.Cancelled,
 ) -> never {
     match (error) {
-        let timeout: baml.errors.Timeout => throw timeout,
-        let cancelled: baml.panics.Cancelled => throw cancelled,
+        let timeout: baml.errors.Timeout => throw timeout.clone(),
+        let cancelled: baml.panics.Cancelled => throw cancelled.clone(),
         let io: baml.errors.Io => throw ai.wire.sse_failure("openai", io),
-        let invalid: baml.errors.InvalidArgument => throw invalid,
+        let invalid: baml.errors.InvalidArgument => throw invalid.clone(),
     }
 }
 
@@ -1449,7 +1449,7 @@ function invoke_stream(c: root.ResponsesClient, input: ai.ModelTurnInput) -> ai.
     let stream = ai.stream.TurnStream.from_sse(
         sse,
         (batch: string) -> {
-            _decode_batch(batch, state) catch_all (e) {
+            _decode_batch(batch, mut state) catch_all (e) {
                 _ => throw ai.errors.normalize(e),
             }
         },

@@ -10,13 +10,13 @@ test "phase3_out_of_body_impl_on_builtin_normalizes_to_never" {
 
             interface Srt2 {
                 type SE
-                function srt(self) -> Self throws Self.SE
+                function srt(mut self) -> void throws Self.SE
             }
 
             implements<T extends Cmp2> Srt2 for T[] {
                 type SE = T.CE
 
-                function srt(self) -> Self throws T.CE {
+                function srt(mut self) -> void throws T.CE {
                     self.sort_by((a: T, b: T) -> baml.ops.Ordering throws T.CE { a.comp(b) })
                 }
             }
@@ -44,7 +44,7 @@ test "phase3_out_of_body_impl_on_builtin_normalizes_to_never" {
                 function comp(self, other: Self) -> baml.ops.Ordering throws never { return baml.ops.Ordering.Equal }
             }
 
-            function f(xs: int[]) -> int[] throws never {
+            function f(mut xs: int[]) -> void throws never {
                 xs.srt()
             }
         `,
@@ -62,13 +62,13 @@ test "phase3_out_of_body_impl_on_builtin_with_error_throws_it" {
 
             interface Srt2 {
                 type SE
-                function srt(self) -> Self throws Self.SE
+                function srt(mut self) -> void throws Self.SE
             }
 
             implements<T extends Cmp2> Srt2 for T[] {
                 type SE = T.CE
 
-                function srt(self) -> Self throws T.CE {
+                function srt(mut self) -> void throws T.CE {
                     self.sort_by((a: T, b: T) -> baml.ops.Ordering throws T.CE { a.comp(b) })
                 }
             }
@@ -96,7 +96,7 @@ test "phase3_out_of_body_impl_on_builtin_with_error_throws_it" {
                 function comp(self, other: Self) -> baml.ops.Ordering throws Boom2 { return baml.ops.Ordering.Equal }
             }
 
-            function f(xs: int[]) -> int[] throws Boom2 {
+            function f(mut xs: int[]) -> void throws Boom2 {
                 xs.srt()
             }
         `,

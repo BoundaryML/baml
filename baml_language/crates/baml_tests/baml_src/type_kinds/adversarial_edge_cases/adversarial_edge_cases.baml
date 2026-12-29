@@ -39,7 +39,7 @@ class CycleNode {
 }
 
 function make_boxer<T>(x: T) -> () -> Box<T> throws never {
-    () -> { Box<T> { value: x } }
+    () -> { Box<T> { value: x.clone() } }
 }
 
 function opt_nullable(a: int, b: int? = 5) -> int throws never {
@@ -99,8 +99,7 @@ test "equal mutually recursive aliases are equal types and render" {
 }
 
 test "a cyclic object reflects without looping" {
-    let n1 = CycleNode { id: 1, next: null };
-    n1.next = n1;
+    let n1 = CycleNode { id: 1, next: CycleNode { id: 2, next: null } };
     assert.is_true(reflect.Type.of_value(n1) == reflect.Type.of<CycleNode>())
     let node: reflect.AnyClass = n1;
     assert.equal(node.list_fields().length(), 2)

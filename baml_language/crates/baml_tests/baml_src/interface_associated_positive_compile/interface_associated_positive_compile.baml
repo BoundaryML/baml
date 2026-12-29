@@ -27,14 +27,14 @@ test "implementor_self_coerces_to_interface_with_associated_bindings_in_return_c
                     type Item
                     type Error = never
 
-                    function iter(self) -> Iterator<Item = Self.Item, Error = Self.Error> throws never
+                    function iter(move self) -> Iterator<Item = Self.Item, Error = Self.Error> throws never
                 }
 
                 interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
                     type Item
                     type Error = never
 
-                    function next(self) -> Self.Item | Done throws Self.Error
+                    function next(mut self) -> Self.Item | Done throws Self.Error
                 }
 
                 class ArrayIterator<T> {
@@ -45,7 +45,7 @@ test "implementor_self_coerces_to_interface_with_associated_bindings_in_return_c
                         type Item = T
                         type Error = never
 
-                        function iter(self) -> Iterator<Item = T, Error = never> throws never {
+                        function iter(move self) -> Iterator<Item = T, Error = never> throws never {
                             return self
                         }
                     }
@@ -54,7 +54,7 @@ test "implementor_self_coerces_to_interface_with_associated_bindings_in_return_c
                         type Item = T
                         type Error = never
 
-                        function next(self) -> T | Done throws never {
+                        function next(mut self) -> T | Done throws never {
                             match (self.values.at(self.idx)) {
                                 null => Done {},
                                 let value: T => {
@@ -82,7 +82,7 @@ test "default_interface_method_can_thread_associated_error_through_callback" {
 
                     function next(self) -> Self.Item | Done throws Self.Error
 
-                    function map<R, E2>(self, f: (Self.Item) -> R throws E2) -> Mapper<Self.Item, R, Self.Error, E2> throws never {
+                    function map<R, E2>(move self, f: (Self.Item) -> R throws E2) -> Mapper<Self.Item, R, Self.Error, E2> throws never {
                         return Mapper<Self.Item, R, Self.Error, E2> { inner: self, f: f }
                     }
                 }
@@ -118,7 +118,7 @@ test "associated_type_adapter_class_with_never_error_coerces_to_iterator" {
                     type Item
                     type Error = never
 
-                    function iter(self) -> Iterator<Item = Self.Item, Error = Self.Error> throws never
+                    function iter(move self) -> Iterator<Item = Self.Item, Error = Self.Error> throws never
                 }
 
                 interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
@@ -136,7 +136,7 @@ test "associated_type_adapter_class_with_never_error_coerces_to_iterator" {
                         type Item = R
                         type Error = E | E2
 
-                        function iter(self) -> Iterator<Item = R, Error = E | E2> throws never {
+                        function iter(move self) -> Iterator<Item = R, Error = E | E2> throws never {
                             self
                         }
                     }
@@ -168,7 +168,7 @@ test "associated_type_adapter_class_with_never_error_coerces_to_iterator" {
                         type Item = int
                         type Error = never
 
-                        function iter(self) -> Iterator<Item = int, Error = never> throws never {
+                        function iter(move self) -> Iterator<Item = int, Error = never> throws never {
                             self
                         }
                     }
@@ -197,7 +197,7 @@ test "default_iterator_adapter_method_returns_adapter_with_symbolic_error_projec
                     type Item
                     type Error = never
 
-                    function iter(self) -> Iterator<Item = Self.Item, Error = Self.Error> throws never
+                    function iter(move self) -> Iterator<Item = Self.Item, Error = Self.Error> throws never
                 }
 
                 interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
@@ -206,7 +206,7 @@ test "default_iterator_adapter_method_returns_adapter_with_symbolic_error_projec
 
                     function next(self) -> Self.Item | Done throws Self.Error
 
-                    function map<R, E2>(self, f: (Self.Item) -> R throws E2) -> Iterator<Item = R, Error = Self.Error | E2> throws never {
+                    function map<R, E2>(move self, f: (Self.Item) -> R throws E2) -> Iterator<Item = R, Error = Self.Error | E2> throws never {
                         Map<Self.Item, R, Self.Error, E2> { iter: self, f: f }
                     }
                 }
@@ -219,7 +219,7 @@ test "default_iterator_adapter_method_returns_adapter_with_symbolic_error_projec
                         type Item = R
                         type Error = E | E2
 
-                        function iter(self) -> Iterator<Item = R, Error = E | E2> throws never {
+                        function iter(move self) -> Iterator<Item = R, Error = E | E2> throws never {
                             self
                         }
                     }
@@ -248,7 +248,7 @@ test "associated_type_bindings_substitute_inside_implements_blocks" {
                     function push(self, value: Self.Item) -> null throws never
                     function peek(self) -> Self.Item? throws never
                     function pair(self, value: Self.Item) -> Self.Item[] throws never {
-                        return [value, value]
+                        return [value.clone(), value.clone()]
                     }
                 }
 
@@ -316,7 +316,7 @@ test "blanket_impl_binds_associated_type_in_default_body" {
                 }
                 implements<T> Items for Box<T> {
                     type Item = T
-                    function items(self) -> Self.Item[] { return self.values }
+                    function items(self) -> Self.Item[] { return self.values.clone() }
                 }
             `,
         },
@@ -350,7 +350,7 @@ test "required_parent_associated_type_threads_into_child_interface" {
 
                     implements Sorted {
                         function sorted(self) -> int[] {
-                            return self.items
+                            return self.items.clone()
                         }
                     }
                 }
@@ -432,7 +432,7 @@ test "generic_associated_type_bindings_infer_through_params_and_lets" {
                     function next(self) -> Self.Item? throws never
                 }
 
-                function take_one<T>(it: Iterator<Item = T>) -> T? {
+                function take_one<T>(move it: Iterator<Item = T>) -> T? {
                     let same: Iterator<Item = T> = it
                     return same.next()
                 }
@@ -463,7 +463,7 @@ test "associated_type_default_can_reference_explicit_witness" {
                         type Item = int
 
                         function all(self) -> int[] {
-                            return self.values
+                            return self.values.clone()
                         }
                     }
                 }
@@ -585,7 +585,7 @@ test "associated_type_binding_order_is_not_semantic" {
                     type Right
                 }
 
-                function reorder(pair: Pair<Left = int, Right = string>) -> Pair<Right = string, Left = int> {
+                function reorder(move pair: Pair<Left = int, Right = string>) -> Pair<Right = string, Left = int> {
                     return pair
                 }
             `,
@@ -968,7 +968,7 @@ test "nested_associated_type_bindings_in_generic_bounds_preserve_outer_typevar" 
                         type Item = int[]
 
                         function get(self) -> int[] {
-                            return self.value
+                            return self.value.clone()
                         }
                     }
                 }
@@ -980,7 +980,7 @@ test "nested_associated_type_bindings_in_generic_bounds_preserve_outer_typevar" 
                         type Item = map<string, int>
 
                         function get(self) -> map<string, int> {
-                            return self.value
+                            return self.value.clone()
                         }
                     }
                 }
@@ -1221,11 +1221,11 @@ test "associated_type_union_substitutes_inside_nested_containers" {
                         type Item = int | string
 
                         function list(self) -> (int | string)[] {
-                            return self.values
+                            return self.values.clone()
                         }
 
                         function table(self) -> map<string, int | string | null> {
-                            return self.table_values
+                            return self.table_values.clone()
                         }
                     }
                 }
@@ -1351,11 +1351,11 @@ test "associated_types_substitute_inside_nested_type_positions" {
                         type Item = int
 
                         function list(self) -> int[] {
-                            return self.items
+                            return self.items.clone()
                         }
 
                         function table(self) -> map<string, int?> {
-                            return self.values
+                            return self.values.clone()
                         }
 
                         function choose(self) -> int? {
@@ -1476,7 +1476,7 @@ test "associated_type_binding_def_typevar_satisfies_declared_bound" {
                     type Item = T
 
                     function get(self) -> Self.Item {
-                        return self.value
+                        return self.value.clone()
                     }
                 }
             `,

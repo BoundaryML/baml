@@ -6,7 +6,7 @@
 // json natives) resolve T at runtime — i.e. it behaves exactly like the
 // equivalent direct call `foo<int>(...)`.
 
-function identity<T>(x: T) -> T { x }
+function identity<T>(x: T) -> T { x.clone() }
 
 // The value runs end-to-end: calling it invokes the underlying function.
 function identity_int_value_fn() -> int {
@@ -48,7 +48,7 @@ test "deep_copy_compares_equal" {
 
 // Multiple bound type args: `pair<int, string>` specializes both params and
 // runs end-to-end, returning the second (string) argument.
-function pair<A, B>(a: A, b: B) -> B { b }
+function pair<A, B>(a: A, b: B) -> B { b.clone() }
 
 function pair_value_fn() -> string {
     let f = pair<int, string>;
@@ -136,7 +136,7 @@ test "qualified_namespaced_value_runs" {
 // that does not reify T). (Previously: a runtime crash.)
 class GenBox {
     v int
-    function pick<T>(self, x: T) -> T { x }
+    function pick<T>(self, x: T) -> T { x.clone() }
 }
 
 function bound_method_value() -> int {

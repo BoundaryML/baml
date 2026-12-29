@@ -130,7 +130,7 @@ function _oai_images_media_rejected(kind: string) -> ai.errors.InvalidRequest {
 /// (internal) Collect a turn's text into `parts`: every text block trimmed, blanks
 /// dropped. Any media block is a hard error: /v1/images/generations takes
 /// text only, at every position.
-function _oai_images_collect(blocks: ai.content.Block[], parts: string[]) -> void {
+function _oai_images_collect(blocks: ai.content.Block[], mut parts: string[]) -> void {
     for (let block in blocks) {
         match (block) {
             let text: ai.content.Text => {
@@ -155,11 +155,11 @@ function _oai_images_collect(blocks: ai.content.Block[], parts: string[]) -> voi
 function _oai_images_prompt_text(prompt: ai.Prompt, journal: ai.Journal) -> string {
     let parts: string[] = [];
     for (let message in prompt.messages()) {
-        _oai_images_collect(ai.wire.prompt_blocks(message), parts);
+        _oai_images_collect(ai.wire.prompt_blocks(message), mut parts);
     }
     for (let event in journal.entries()) {
         if let user: ai.events.UserMessage = event {
-            _oai_images_collect(user.content, parts);
+            _oai_images_collect(user.content, mut parts);
         }
     }
     let joined = parts.join("\n\n");
@@ -375,7 +375,7 @@ function images_parse(c: root.ImageClient, resp: OaImagesResponse) -> ai.ModelTu
     let content: ai.content.ModelBlock[] = [];
     for (let datum in data) {
         if let block: ai.content.Media = _oai_images_block(datum, mime) {
-            content.push(block);
+            content.push(move block);
         }
     }
     if (content.length() == 0) {

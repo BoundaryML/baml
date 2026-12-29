@@ -1,32 +1,34 @@
 class ChunkReader {
     data: uint8array,
-    cursor: int,
+    cursor: baml.sync.Mutex<int>,
     chunk_size: int,
 
     implements baml.io.Read {
         function read(self, limit: int) -> uint8array? {
-            if (self.cursor >= self.data.length()) {
-                return null;
-            }
-            let count = if (limit < self.chunk_size) {
-                limit
-            } else {
-                self.chunk_size
-            };
-            let end = if (self.cursor + count < self.data.length()) {
-                self.cursor + count
-            } else {
-                self.data.length()
-            };
-            let chunk = self.data.slice(self.cursor, end);
-            self.cursor = end;
-            chunk
+            self.cursor.with((mut cursor) -> uint8array? {
+                if (cursor >= self.data.length()) {
+                    return null;
+                }
+                let count = if (limit < self.chunk_size) {
+                    limit
+                } else {
+                    self.chunk_size
+                };
+                let end = if (cursor + count < self.data.length()) {
+                    cursor + count
+                } else {
+                    self.data.length()
+                };
+                let chunk = self.data.slice(cursor, end);
+                cursor = end;
+                chunk
+            })
         }
     }
 }
 
 class ChunkWriter {
-    data: uint8array,
+    data: baml.sync.Mutex<uint8array>,
     chunk_size: int,
 
     implements baml.io.Write {
@@ -36,7 +38,9 @@ class ChunkWriter {
             } else {
                 self.chunk_size
             };
-            self.data = self.data.concat(data.slice(0, count));
+            self.data.with((mut buf) -> void {
+                buf = buf.concat(data.slice(0, count));
+            });
             count
         }
 
@@ -63,18 +67,18 @@ class OversizedWriter {
 }
 
 test "read bytes consumes chunks through eof" {
-    let reader = ChunkReader { data: "abcdef".to_utf8(), cursor: 0, chunk_size: 2 };
+    let reader = ChunkReader { data: "abcdef".to_utf8(), cursor: baml.sync.Mutex.new(0), chunk_size: 2 };
     assert.equal(reader.bytes(), "abcdef".to_utf8());
     assert.equal(reader.read(8), null)
 }
 
 test "read text decodes strict utf8" {
-    let reader = ChunkReader { data: "hello".to_utf8(), cursor: 0, chunk_size: 1 };
+    let reader = ChunkReader { data: "hello".to_utf8(), cursor: baml.sync.Mutex.new(0), chunk_size: 1 };
     assert.equal(reader.text(), "hello")
 }
 
 test "read text rejects invalid utf8" {
-    let reader = ChunkReader { data: uint8array.from_array([255]), cursor: 0, chunk_size: 1 };
+    let reader = ChunkReader { data: uint8array.from_array([255]), cursor: baml.sync.Mutex.new(0), chunk_size: 1 };
     assert.is_true(
         {
             reader.text();
@@ -86,9 +90,9 @@ test "read text rejects invalid utf8" {
 }
 
 test "write retries partial writes" {
-    let writer = ChunkWriter { data: b"", chunk_size: 2 };
+    let writer = ChunkWriter { data: baml.sync.Mutex.new(b""), chunk_size: 2 };
     assert.equal(writer.write("hello"), 5);
-    assert.equal(writer.data, "hello".to_utf8())
+    assert.equal(writer.data.with((mut buf) -> uint8array { buf.clone() }), "hello".to_utf8())
 }
 
 test "write rejects zero progress" {

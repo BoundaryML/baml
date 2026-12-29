@@ -178,8 +178,8 @@ test "ordinary_string_interpolation_keeps_media_tostring_behavior" {
 function pt_nested_media_fn() -> string {
     let bundle = pt_media_bundle_fn()
     let envelope = MediaEnvelope {
-        primary: bundle,
-        gallery: [bundle],
+        primary: bundle.clone(),
+        gallery: [bundle.clone()],
         lookup: { "copy": bundle },
     }
     let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }

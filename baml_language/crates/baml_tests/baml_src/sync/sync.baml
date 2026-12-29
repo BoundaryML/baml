@@ -10,8 +10,23 @@ class SyncCounter {
     n: int,
 }
 
-class SyncLog {
-    entries: string[],
+type SyncLog = baml.sync.Mutex<string[]>
+
+function new_sync_log() -> SyncLog throws never {
+    let empty: string[] = [];
+    baml.sync.Mutex.new(move empty)
+}
+
+function sync_log_push(log: SyncLog, entry: string) -> void throws never {
+    log.with((mut es: string[]) -> void { es.push(entry); })
+}
+
+function sync_log_len(log: SyncLog) -> int throws never {
+    log.with((mut es: string[]) -> int { es.length() })
+}
+
+function sync_log_entries(log: SyncLog) -> string[] throws never {
+    log.with((mut es: string[]) -> string[] { es.clone() })
 }
 
 class SyncFailed {
@@ -24,13 +39,13 @@ function sync_sleep(ms: int) -> void {
 
 function sync_push(log: SyncLog, entry: string) -> void {
     baml.sync.atomic(log, () -> void {
-        log.entries.push(entry);
+        sync_log_push(log, entry);
     })
 }
 
 /// Waits until `log` has `count` entries.
 function sync_wait_for(log: SyncLog, count: int) -> void {
-    while (log.entries.length() < count) {
+    while (sync_log_len(log) < count) {
         sync_sleep(5);
     }
 }
@@ -38,7 +53,7 @@ function sync_wait_for(log: SyncLog, count: int) -> void {
 /// Holds `log` for `ms`, logging when it got it.
 function sync_hold(log: SyncLog, name: string, ms: int) -> void {
     baml.sync.atomic(log, () -> void {
-        log.entries.push(name);
+        sync_log_push(log, name);
         sync_sleep(ms)
     })
 }
@@ -70,14 +85,14 @@ test "blocks on the same key exclude each other" {
 }
 
 function sync_different_keys() -> string[] {
-    let a = SyncLog { entries: [] };
-    let b = SyncLog { entries: [] };
+    let a = new_sync_log();
+    let b = new_sync_log();
     let holder = spawn { sync_hold(a, "holder", 10000) };
     sync_wait_for(a, 1);
     // `b` is a different key: free while `a` is held.
     sync_push(b, "b");
     let _ = holder.cancel();
-    b.entries
+    sync_log_entries(b)
 }
 
 test "blocks on different keys don't wait for each other" {
@@ -87,13 +102,14 @@ test "blocks on different keys don't wait for each other" {
 // ─── re-entry ────────────────────────────────────────────────────────────────
 
 class SyncLimiter {
-    next: int,
+    next: baml.sync.Mutex<int>,
     interval: int,
 
     function reserve(self, now: int) -> int {
         baml.sync.atomic(self, () -> int {
-            if (self.next > now) {
-                return self.next - now;
+            let cur = self.next.with((mut n: int) -> int { n });
+            if (cur > now) {
+                return cur - now;
             }
             self.advance(now);
             0
@@ -102,13 +118,13 @@ class SyncLimiter {
 
     function advance(self, now: int) -> void {
         baml.sync.atomic(self, () -> void {
-            self.next = now + self.interval;
+            self.next.set(now + self.interval);
         })
     }
 }
 
 function sync_reentry() -> int[] {
-    let limiter = SyncLimiter { next: 0, interval: 10 };
+    let limiter = SyncLimiter { next: baml.sync.Mutex.new(0), interval: 10 };
     [limiter.reserve(5), limiter.reserve(7), limiter.reserve(15)]
 }
 
@@ -119,19 +135,19 @@ test "a task inside atomic on a key enters it again without waiting" {
 // ─── several keys ────────────────────────────────────────────────────────────
 
 class SyncAccount {
-    balance: int,
+    balance: baml.sync.Mutex<int>,
 
     function deposit(self, amount: int) -> void {
-        baml.sync.atomic(self, () -> void {
-            let read = self.balance;
+        baml.sync.atomic(self.balance, () -> void {
+            let read = self.balance.with((mut b: int) -> int { b });
             sync_sleep(1);
-            self.balance = read + amount;
+            self.balance.set(read + amount);
         })
     }
 }
 
 function sync_transfer(from: SyncAccount, to: SyncAccount, amount: int) -> void {
-    baml.sync.atomic([from, to], () -> void {
+    baml.sync.atomic([from.balance, to.balance], () -> void {
         from.deposit(-amount);
         to.deposit(amount);
     })
@@ -140,8 +156,8 @@ function sync_transfer(from: SyncAccount, to: SyncAccount, amount: int) -> void 
 // Transfers both ways at once. Nesting `atomic(from, ...)` around
 // `atomic(to, ...)` would deadlock here; a list takes both or neither.
 function sync_opposite_transfers(tasks: int) -> int[] {
-    let a = SyncAccount { balance: 1000 };
-    let b = SyncAccount { balance: 1000 };
+    let a = SyncAccount { balance: baml.sync.Mutex.new(1000) };
+    let b = SyncAccount { balance: baml.sync.Mutex.new(1000) };
     let futures = [];
     let i = 0;
     while (i < tasks) {
@@ -150,7 +166,7 @@ function sync_opposite_transfers(tasks: int) -> int[] {
         i += 1;
     }
     await baml.future.all(futures);
-    [a.balance, b.balance]
+    [a.balance.with((mut v: int) -> int { v }), b.balance.with((mut v: int) -> int { v })]
 }
 
 test "a list key takes its objects together, in any order" {
@@ -158,15 +174,15 @@ test "a list key takes its objects together, in any order" {
 }
 
 function sync_list_holds_each() -> string[][] {
-    let a = SyncLog { entries: [] };
-    let b = SyncLog { entries: [] };
-    let started = SyncLog { entries: [] };
+    let a = new_sync_log();
+    let b = new_sync_log();
+    let started = new_sync_log();
     let holder = spawn {
         baml.sync.atomic([a, b], () -> void {
-            started.entries.push("holder");
+            sync_log_push(started, "holder");
             sync_sleep(100);
-            a.entries.push("list");
-            b.entries.push("list");
+            sync_log_push(a, "list");
+            sync_log_push(b, "list");
         })
     };
     sync_wait_for(started, 1);
@@ -176,7 +192,7 @@ function sync_list_holds_each() -> string[][] {
     await on_a;
     await on_b;
     await holder;
-    [a.entries, b.entries]
+    [sync_log_entries(a), sync_log_entries(b)]
 }
 
 test "a block on one object waits for a list block holding it" {
@@ -188,23 +204,23 @@ test "a block on one object waits for a list block holding it" {
 /// Takes `key`, then logs `name`.
 function sync_take(key: SyncLog, log: SyncLog, name: string) -> void {
     baml.sync.atomic(key, () -> void {
-        log.entries.push(name);
+        sync_log_push(log, name);
     })
 }
 
 /// Holds `key` until `release` has an entry.
 function sync_hold_until(key: SyncLog, release: SyncLog) -> void {
     baml.sync.atomic(key, () -> void {
-        key.entries.push("held");
+        sync_log_push(key, "held");
         sync_wait_for(release, 1);
     })
 }
 
 // A waiter cancelled while it waits never runs; the key goes to the next one.
 function sync_cancelled_waiter() -> string[] {
-    let key = SyncLog { entries: [] };
-    let release = SyncLog { entries: [] };
-    let log = SyncLog { entries: [] };
+    let key = new_sync_log();
+    let release = new_sync_log();
+    let log = new_sync_log();
     let holder = spawn { sync_hold_until(key, release) };
     sync_wait_for(key, 1);
     let cancelled = spawn { sync_take(key, log, "cancelled") };
@@ -212,10 +228,10 @@ function sync_cancelled_waiter() -> string[] {
     sync_sleep(30);
     let _ = cancelled.cancel();
     let _ = await baml.future.all_settled([cancelled]);
-    release.entries.push("go");
+    sync_log_push(release, "go");
     await holder;
     await next;
-    log.entries
+    sync_log_entries(log)
 }
 
 test "a waiter cancelled while it waits never runs" {
@@ -225,11 +241,11 @@ test "a waiter cancelled while it waits never runs" {
 // A list block waiting for a key that stays held does not hold up a block on
 // one of its other keys once that key comes free.
 function sync_passed_over() -> string[] {
-    let a = SyncLog { entries: [] };
-    let b = SyncLog { entries: [] };
-    let release_a = SyncLog { entries: [] };
-    let release_b = SyncLog { entries: [] };
-    let log = SyncLog { entries: [] };
+    let a = new_sync_log();
+    let b = new_sync_log();
+    let release_a = new_sync_log();
+    let release_b = new_sync_log();
+    let log = new_sync_log();
     let hold_a = spawn { sync_hold_until(a, release_a) };
     let hold_b = spawn { sync_hold_until(b, release_b) };
     sync_wait_for(a, 1);
@@ -238,21 +254,21 @@ function sync_passed_over() -> string[] {
     sync_sleep(30);
     let one = spawn { sync_take(b, log, "b alone") };
     sync_sleep(30);
-    release_b.entries.push("go");
+    sync_log_push(release_b, "go");
     // `a` is still held: the block on `b` alone must get it anyway.
     sync_wait_for(log, 1);
-    release_a.entries.push("go");
+    sync_log_push(release_a, "go");
     await hold_a;
     await hold_b;
     await both;
     await one;
-    log.entries
+    sync_log_entries(log)
 }
 
 /// Takes `a` and `b` together, then logs it.
 function sync_take_both(a: SyncLog, b: SyncLog, log: SyncLog) -> void {
     baml.sync.atomic([a, b], () -> void {
-        log.entries.push("both");
+        sync_log_push(log, "both");
     })
 }
 
@@ -263,20 +279,20 @@ test "a list block waiting for one key does not hold up its other keys" {
 // A task already holding `a` that asks for `[a, b]` keeps `a` while it waits
 // for `b`.
 function sync_list_keeps_held() -> string[] {
-    let a = SyncLog { entries: [] };
-    let b = SyncLog { entries: [] };
-    let log = SyncLog { entries: [] };
+    let a = new_sync_log();
+    let b = new_sync_log();
+    let log = new_sync_log();
     let hold_b = spawn {
         baml.sync.atomic(b, () -> void {
-            b.entries.push("held");
+            sync_log_push(b, "held");
             sync_sleep(100);
-            log.entries.push("b released");
+            sync_log_push(log, "b released");
         })
     };
     sync_wait_for(b, 1);
     let both = spawn {
         baml.sync.atomic(a, () -> void {
-            a.entries.push("held");
+            sync_log_push(a, "held");
             sync_take_both(a, b, log);
         })
     };
@@ -285,7 +301,7 @@ function sync_list_keeps_held() -> string[] {
     await hold_b;
     await both;
     await a_alone;
-    log.entries
+    sync_log_entries(log)
 }
 
 test "a list block keeps the keys it already holds while it waits" {
@@ -295,9 +311,9 @@ test "a list block keeps the keys it already holds while it waits" {
 // A collection moves the objects a list block is waiting for; it still gets
 // them once they come free.
 function sync_list_wait_across_gc() -> string[] {
-    let a = SyncLog { entries: [] };
-    let b = SyncLog { entries: [] };
-    let log = SyncLog { entries: [] };
+    let a = new_sync_log();
+    let b = new_sync_log();
+    let log = new_sync_log();
     let holder = spawn { sync_hold(a, "held", 100) };
     sync_wait_for(a, 1);
     let both = spawn { sync_take_both(a, b, log) };
@@ -305,7 +321,7 @@ function sync_list_wait_across_gc() -> string[] {
     baml.sys.collect_garbage();
     await holder;
     await both;
-    log.entries
+    sync_log_entries(log)
 }
 
 test "a list block waiting across a collection gets its keys" {
@@ -316,19 +332,19 @@ test "a list block waiting across a collection gets its keys" {
 
 function sync_throwing(log: SyncLog) -> void throws SyncFailed {
     baml.sync.atomic(log, () -> void throws SyncFailed {
-        log.entries.push("written");
+        sync_log_push(log, "written");
         throw SyncFailed { reason: "boom" }
     })
 }
 
 function sync_released_after_throw() -> string[] {
-    let log = SyncLog { entries: [] };
+    let log = new_sync_log();
     sync_throwing(log) catch (e) {
         SyncFailed => null
     };
     let other = spawn { sync_push(log, "after") };
     await other;
-    log.entries
+    sync_log_entries(log)
 }
 
 test "a throw releases the key and keeps earlier writes" {
@@ -336,13 +352,13 @@ test "a throw releases the key and keeps earlier writes" {
 }
 
 function sync_cancelled_holder() -> string[] {
-    let log = SyncLog { entries: [] };
+    let log = new_sync_log();
     let holder = spawn { sync_hold(log, "holder", 10000) };
     sync_wait_for(log, 1);
     let _ = holder.cancel();
     let after = spawn { sync_push(log, "after") };
     await after;
-    log.entries
+    sync_log_entries(log)
 }
 
 test "cancelling the holder releases the key" {
@@ -352,22 +368,22 @@ test "cancelling the holder releases the key" {
 // ─── garbage collection ──────────────────────────────────────────────────────
 
 function sync_held_across_gc() -> string[] {
-    let log = SyncLog { entries: [] };
+    let log = new_sync_log();
     let waiter = baml.sync.atomic(log, () -> baml.future.Future<null, never> {
         // A full collection moves every survivor, `log` included.
         baml.sys.collect_garbage();
         // This task still holds `log` at its new address...
         baml.sync.atomic(log, () -> void {
-            log.entries.push("reentered");
+            sync_log_push(log, "reentered");
         });
         // ...and another task, which only knows the new address, still waits.
         let waiter = spawn { sync_push(log, "waiter") };
         sync_sleep(50);
-        log.entries.push("holder");
+        sync_log_push(log, "holder");
         waiter
     });
     await waiter;
-    log.entries
+    sync_log_entries(log)
 }
 
 test "a key stays held when a collection moves its object" {
@@ -446,14 +462,14 @@ test "any task can release a permit" {
 // Slots taken by `spawn with` and by `acquire` come from one pool.
 function sync_spawn_and_acquire_share() -> string {
     let sem = sync_semaphore(1);
-    let log = SyncLog { entries: [] };
+    let log = new_sync_log();
     let permit = sem.acquire();
     let queued = spawn with sem { sync_push(log, "spawned") };
     let while_held = `${sem.active_count()}/${sem.queued_count()}`;
     sync_push(log, "held");
     permit.release();
     await queued;
-    `${while_held}|${log.entries.join(",")}`
+    `${while_held}|${sync_log_entries(log).join(",")}`
 }
 
 test "spawn with and acquire take slots from one pool" {
@@ -462,7 +478,7 @@ test "spawn with and acquire take slots from one pool" {
 
 function sync_semaphore_cancelled_wait() -> string {
     let sem = sync_semaphore(1);
-    let log = SyncLog { entries: [] };
+    let log = new_sync_log();
     let permit = sem.acquire();
     let waiter = spawn {
         sem.with(() -> void {
@@ -475,7 +491,7 @@ function sync_semaphore_cancelled_wait() -> string {
         baml.panics.Cancelled => null,
     };
     permit.release();
-    `${sem.active_count()}/${sem.queued_count()}:${log.entries.length()}`
+    `${sem.active_count()}/${sem.queued_count()}:${sync_log_len(log)}`
 }
 
 test "a semaphore wait cancelled holds nothing and leaves the queue" {

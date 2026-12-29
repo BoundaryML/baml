@@ -44,6 +44,9 @@ pub mod llm_output;
 pub mod lower;
 pub mod method_resolution;
 pub mod ops;
+pub mod ownership;
+#[cfg(test)]
+mod ownership_tests;
 pub mod package_interface;
 pub mod render;
 pub mod tags;

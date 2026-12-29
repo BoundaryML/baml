@@ -28,7 +28,7 @@ class DecisionsClient {
             model: model,
             api_key: api_key,
             base_url: base_url,
-            timeout: timeout,
+            timeout: timeout.clone(),
             capture_wire: capture_wire,
         }
     }

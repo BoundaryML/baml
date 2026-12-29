@@ -149,6 +149,7 @@ fn ty_head(db: &Db, viewer: SourceRoot, ty: &Ty) -> Option<TyHead> {
         Ty::TypeAlias(qtn) | Ty::GenericTypeAlias(qtn, _) => Some(TyHead::Nominal(
             crate::render::labelled_head(db, viewer, qtn),
         )),
+        Ty::ReadOnly(inner) => ty_head(db, viewer, inner),
         Ty::TypeVar(_) => Some(TyHead::Blanket),
         Ty::Union(_) => None,
         Ty::Tuple(_) => None,
@@ -438,8 +439,8 @@ impl TyRef {
             // `Error` sentinel and the `Infer` hole) while keeping symbolic
             // projections and type variables — the precise "is this a real
             // type" oracle.
-            unresolved: RuntimeTy::try_from(&baml_compiler2_hir_ty::facts::expand_generic_aliases(
-                db, ty,
+            unresolved: RuntimeTy::try_from(&baml_type::erase_readonly(
+                &baml_compiler2_hir_ty::facts::expand_generic_aliases(db, ty),
             ))
             .is_err(),
         }

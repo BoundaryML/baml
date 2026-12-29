@@ -50,6 +50,7 @@ pub(crate) fn lower_generic_params(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionParamData {
     pub name: Name,
+    pub pass_mode: baml_base::PassMode,
     pub type_ref: Option<TypeRefId>,
     /// Whether a default expression was supplied. The expression itself lives in
     /// `signature::function_parameter_defaults`.

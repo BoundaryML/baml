@@ -396,6 +396,18 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
     /// distinct instantiations, which are not requirements.
     fn interface_requires(&self, sub: &Interface<H>, sup: &Interface<H>) -> bool;
 
+    /// Whether a class is an implicitly shared handle (such as `baml.sync.Mutex<T>`),
+    /// for which `ReadOnly<C>` simplifies to `C`.
+    fn is_implicitly_shared_class(&self, _name: &H) -> bool {
+        false
+    }
+
+    /// Whether `ReadOnly<T>` automatically satisfies this interface (all methods
+    /// use `self` or `self: ReadOnly<Self>`, with no `mut self` or `move self`).
+    fn interface_is_readonly_compatible(&self, _name: &H) -> bool {
+        false
+    }
+
     /// The complete set of variant names of an enum, or `None` if the enum is
     /// unknown.
     ///
@@ -880,8 +892,20 @@ fn fast_is_subtype_direct<H: Head>(sub: &Ty<H>, sup: &Ty<H>) -> bool {
     if sub == sup {
         return true;
     }
-    if matches!(sub, Ty::Never) || matches!(sup, Ty::Unknown) {
+    if matches!(sub, Ty::Never) {
         return true;
+    }
+    if matches!(sup, Ty::Unknown) {
+        return !matches!(
+            sub,
+            Ty::ReadOnly(_)
+                | Ty::Union(_)
+                | Ty::Tuple(_)
+                | Ty::TypeAlias(_)
+                | Ty::GenericTypeAlias(..)
+                | Ty::AssociatedTypeProjection { .. }
+                | Ty::TypeVar(_)
+        );
     }
     if matches!(sub, Ty::Unknown) {
         return matches!(
@@ -1038,7 +1062,7 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Mu { .. } => true,
             // A free `RecVar` cannot occur without its binder in a closed term.
             NormalTy::RecVar(_) => false,
-            NormalTy::List(inner) => inner.contains_mu(),
+            NormalTy::List(inner) | NormalTy::ReadOnly(inner) => inner.contains_mu(),
             NormalTy::Map { key, value } | NormalTy::Future(key, value) => {
                 key.contains_mu() || value.contains_mu()
             }
@@ -1148,6 +1172,7 @@ impl<H: Head> NormalTy<H> {
             // Not a ground concrete head — nothing provable. (A free `RecVar`
             // only occurs under its binder, which the μ arm above looks through.)
             NormalTy::Interface(..)
+            | NormalTy::ReadOnly(_)
             | NormalTy::Union(_)
             | NormalTy::AssociatedTypeProjection { .. }
             | NormalTy::RecVar(_)
@@ -1196,7 +1221,9 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::Never
             // A μ-bound recursion variable refers to its enclosing (ground) μ-type.
             | NormalTy::RecVar(_) => true,
-            NormalTy::List(inner) | NormalTy::Mu { body: inner, .. } => inner.is_ground(),
+            NormalTy::List(inner)
+            | NormalTy::ReadOnly(inner)
+            | NormalTy::Mu { body: inner, .. } => inner.is_ground(),
             NormalTy::Map { key, value } | NormalTy::Future(key, value) => {
                 key.is_ground() && value.is_ground()
             }
@@ -1275,6 +1302,9 @@ impl<H: Head> NormalTy<H> {
                     || xa.iter().zip(xb).any(|(x, y)| x.arg_forces_disjoint(y))
             }
             (NormalTy::List(a), NormalTy::List(b)) => a.arg_forces_disjoint(b),
+            (NormalTy::ReadOnly(a), NormalTy::ReadOnly(b)) => a.is_disjoint_from(b),
+            (NormalTy::ReadOnly(a), other) => a.is_disjoint_from(other),
+            (other, NormalTy::ReadOnly(b)) => other.is_disjoint_from(b),
             (NormalTy::Map { key: k1, value: v1 }, NormalTy::Map { key: k2, value: v2 }) => {
                 k1.arg_forces_disjoint(k2) || v1.arg_forces_disjoint(v2)
             }
@@ -1362,6 +1392,7 @@ macro_rules! family_head_category {
             $($member)::+::Function { .. } => Category::Function,
             $($member)::+::Future(..) => Category::Future,
             $($member)::+::Interface(..)
+            | $($member)::+::ReadOnly(_)
             | $($member)::+::Tuple(_)
             | $($member)::+::Union(_)
             | $($member)::+::TypeAlias(_)
@@ -1488,6 +1519,7 @@ enum NormalTy<H: Head = DefaultCompilerHead, P: MuPhase<H> = Canonical> {
     EnumVariant(H, Name),
     // Constructors
     List(Box<NormalTy<H, P>>),
+    ReadOnly(Box<NormalTy<H, P>>),
     Map {
         key: Box<NormalTy<H, P>>,
         value: Box<NormalTy<H, P>>,
@@ -1542,6 +1574,7 @@ struct NormalParam<H: Head, P: MuPhase<H> = Canonical> {
     name: Option<Name>,
     ty: NormalTy<H, P>,
     mode: FunctionParamMode,
+    pass_mode: baml_base::PassMode,
 }
 
 /// Display payload of a canonical μ-binder ([`NormalTy::Mu`] at [`Canonical`]).
@@ -1663,6 +1696,9 @@ impl<H: Head> NormalTy<H, Named> {
             Ty::Enum(qn) => NormalTy::Enum(qn.clone()),
             Ty::EnumVariant(qn, v) => Self::enum_variant(qn, v, ctx),
             Ty::List(inner) => NormalTy::List(Box::new(Self::from_ty(inner, ctx, expanding, fuel))),
+            Ty::ReadOnly(inner) => {
+                NormalTy::ReadOnly(Box::new(Self::from_ty(inner, ctx, expanding, fuel)))
+            }
             Ty::Map { key, value, .. } => NormalTy::Map {
                 key: Box::new(Self::from_ty(key, ctx, expanding, fuel)),
                 value: Box::new(Self::from_ty(value, ctx, expanding, fuel)),
@@ -1681,6 +1717,7 @@ impl<H: Head> NormalTy<H, Named> {
                         name: p.name.clone(),
                         ty: Self::from_ty(&p.ty, ctx, expanding, fuel),
                         mode: p.mode,
+                        pass_mode: p.pass_mode,
                     })
                     .collect(),
                 ret: Box::new(Self::from_ty(ret, ctx, expanding, fuel)),
@@ -1776,7 +1813,7 @@ impl<H: Head> NormalTy<H, Named> {
                 args.iter().any(|a| a.mentions_rec_var(var))
                     || bindings.iter().any(|(_, t)| t.mentions_rec_var(var))
             }
-            NormalTy::List(inner) => inner.mentions_rec_var(var),
+            NormalTy::List(inner) | NormalTy::ReadOnly(inner) => inner.mentions_rec_var(var),
             NormalTy::Map { key, value } => {
                 key.mentions_rec_var(var) || value.mentions_rec_var(var)
             }
@@ -1858,6 +1895,7 @@ impl<H: Head> NormalTy<H, Named> {
             NormalTy::Enum(qn) => Ty::Enum(qn.clone()),
             NormalTy::EnumVariant(qn, v) => Ty::EnumVariant(qn.clone(), v.clone()),
             NormalTy::List(inner) => Ty::List(Box::new(inner.legacy_render())),
+            NormalTy::ReadOnly(inner) => Ty::ReadOnly(Box::new(inner.legacy_render())),
             NormalTy::Map { key, value } => Ty::Map {
                 key: Box::new(key.legacy_render()),
                 value: Box::new(value.legacy_render()),
@@ -1879,6 +1917,7 @@ impl<H: Head> NormalTy<H, Named> {
                         name: p.name.clone(),
                         ty: p.ty.legacy_render(),
                         mode: p.mode,
+                        pass_mode: p.pass_mode,
                     })
                     .collect(),
                 ret: Box::new(ret.legacy_render()),
@@ -1986,6 +2025,9 @@ impl<H: Head> NormalTy<H, Named> {
                     .collect(),
             ),
             NormalTy::List(inner) => NormalTy::List(Box::new(inner.resolve_binders(stack, saw_mu))),
+            NormalTy::ReadOnly(inner) => {
+                NormalTy::ReadOnly(Box::new(inner.resolve_binders(stack, saw_mu)))
+            }
             NormalTy::Map { key, value } => NormalTy::Map {
                 key: Box::new(key.resolve_binders(stack, saw_mu)),
                 value: Box::new(value.resolve_binders(stack, saw_mu)),
@@ -2013,6 +2055,7 @@ impl<H: Head> NormalTy<H, Named> {
                         name: p.name,
                         ty: p.ty.resolve_binders(stack, saw_mu),
                         mode: p.mode,
+                        pass_mode: p.pass_mode,
                     })
                     .collect(),
                 ret: Box::new(ret.resolve_binders(stack, saw_mu)),
@@ -2096,6 +2139,10 @@ impl<H: Head> NormalTy<H> {
             NormalTy::List(inner) => {
                 NormalTy::List(Box::new(inner.canonicalize(ctx, saw_mu, assumptions)))
             }
+            NormalTy::ReadOnly(inner) => {
+                let inner = inner.canonicalize(ctx, saw_mu, assumptions);
+                inner.into_readonly_canonical(ctx, saw_mu, assumptions)
+            }
             NormalTy::Map { key, value } => NormalTy::Map {
                 key: Box::new(key.canonicalize(ctx, saw_mu, assumptions)),
                 value: Box::new(value.canonicalize(ctx, saw_mu, assumptions)),
@@ -2129,11 +2176,13 @@ impl<H: Head> NormalTy<H> {
                             name: None,
                             ty,
                             mode: FunctionParamMode::Required,
+                            pass_mode: p.pass_mode,
                         }),
                         FunctionParamMode::Optional => optional.push(NormalParam {
                             name: p.name,
                             ty,
                             mode: FunctionParamMode::Optional,
+                            pass_mode: p.pass_mode,
                         }),
                     }
                 }
@@ -2198,6 +2247,97 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::Never
             | NormalTy::Unknown
             | NormalTy::Error) => leaf,
+        }
+    }
+
+    /// Apply the algebraic laws of `ReadOnly<T>` to an already-canonicalized inner type:
+    /// - Idempotent: `ReadOnly<ReadOnly<T>> == ReadOnly<T>`
+    /// - No-op on already-shared / primitive types (including `Mutex<T>`)
+    /// - Distributes over unions and tuples
+    fn into_readonly_canonical<C: TypeContext<H>>(
+        self,
+        ctx: &C,
+        saw_mu: bool,
+        assumptions: &mut HashSet<(NormalTy<H>, NormalTy<H>)>,
+    ) -> NormalTy<H> {
+        match self {
+            ro @ NormalTy::ReadOnly(_) => ro,
+            leaf if leaf.is_implicitly_readonly(ctx) => leaf,
+            NormalTy::Union(members) => {
+                let mapped = members
+                    .into_iter()
+                    .map(|m| m.into_readonly_canonical(ctx, saw_mu, assumptions))
+                    .collect();
+                NormalTy::Union(mapped).canonicalize(ctx, saw_mu, assumptions)
+            }
+            NormalTy::Tuple(elements) => NormalTy::Tuple(
+                elements
+                    .into_iter()
+                    .map(|e| e.into_readonly_canonical(ctx, saw_mu, assumptions))
+                    .collect(),
+            ),
+            other => NormalTy::ReadOnly(Box::new(other)),
+        }
+    }
+
+    /// Lightweight `ReadOnly<T>` wrapper for subtyping inner projections without
+    /// re-running full union canonicalization.
+    fn into_readonly_simple<C: TypeContext<H>>(self, ctx: &C) -> NormalTy<H> {
+        match self {
+            ro @ NormalTy::ReadOnly(_) => ro,
+            leaf if leaf.is_implicitly_readonly(ctx) => leaf,
+            NormalTy::Union(members) => NormalTy::Union(
+                members
+                    .into_iter()
+                    .map(|m| m.into_readonly_simple(ctx))
+                    .collect(),
+            ),
+            NormalTy::Tuple(elements) => NormalTy::Tuple(
+                elements
+                    .into_iter()
+                    .map(|e| e.into_readonly_simple(ctx))
+                    .collect(),
+            ),
+            other => NormalTy::ReadOnly(Box::new(other)),
+        }
+    }
+
+    /// Whether `self` is already O(1)-copyable / immutable (or an implicitly
+    /// shared handle like `Mutex<T>`), so `ReadOnly<Self> == Self`.
+    fn is_implicitly_readonly<C: TypeContext<H>>(&self, ctx: &C) -> bool {
+        match self {
+            NormalTy::Int
+            | NormalTy::Bigint
+            | NormalTy::Float
+            | NormalTy::String
+            | NormalTy::Bool
+            | NormalTy::Null
+            | NormalTy::Uint8Array
+            | NormalTy::Literal(_)
+            | NormalTy::Enum(_)
+            | NormalTy::EnumVariant(_, _)
+            | NormalTy::Type
+            | NormalTy::Resource
+            | NormalTy::PromptAst
+            | NormalTy::Function { .. }
+            | NormalTy::Future(_, _)
+            | NormalTy::ReadOnly(_)
+            | NormalTy::Never
+            | NormalTy::Error => true,
+            NormalTy::Class(qn, _) => ctx.is_implicitly_shared_class(qn),
+            NormalTy::Tuple(elements) => elements.iter().all(|e| e.is_implicitly_readonly(ctx)),
+            NormalTy::Union(members) => members.iter().all(|m| m.is_implicitly_readonly(ctx)),
+            _ => false,
+        }
+    }
+
+    /// Whether `self` is a `ReadOnly<_>` (or a union containing one) that must
+    /// not silently widen to mutable `unknown`.
+    fn contains_readonly_top(&self) -> bool {
+        match self {
+            NormalTy::ReadOnly(_) => true,
+            NormalTy::Union(members) => members.iter().any(NormalTy::contains_readonly_top),
+            _ => false,
         }
     }
 
@@ -2278,7 +2418,7 @@ impl<H: Head> NormalTy<H> {
             return true;
         }
         if matches!(sup, NormalTy::Unknown) {
-            return true;
+            return !self.contains_readonly_top();
         }
         // `unknown` (top) is a subtype of nothing else (reflexivity handled above).
         if matches!(self, NormalTy::Unknown) {
@@ -2513,6 +2653,32 @@ impl<H: Head> NormalTy<H> {
                     .all(|(a, b)| a.invariant_compatible(b, ctx, assumptions))
             }
             (NormalTy::List(a), NormalTy::List(b)) => a.invariant_compatible(b, ctx, assumptions),
+            // ReadOnly<T> covariance, interface satisfaction, and ReadOnly<unknown>.
+            (NormalTy::ReadOnly(a), NormalTy::ReadOnly(b)) => match (a.as_ref(), b.as_ref()) {
+                (_, NormalTy::Unknown) => true,
+                (NormalTy::List(x), NormalTy::List(y)) => {
+                    let rx = x.clone().into_readonly_simple(ctx);
+                    let ry = y.clone().into_readonly_simple(ctx);
+                    rx.is_subtype_of(&ry, ctx, assumptions)
+                }
+                (NormalTy::Map { key: k1, value: v1 }, NormalTy::Map { key: k2, value: v2 }) => {
+                    let rv1 = v1.clone().into_readonly_simple(ctx);
+                    let rv2 = v2.clone().into_readonly_simple(ctx);
+                    k1.invariant_compatible(k2, ctx, assumptions)
+                        && rv1.is_subtype_of(&rv2, ctx, assumptions)
+                }
+                _ => a.is_subtype_of(b, ctx, assumptions),
+            },
+            (NormalTy::ReadOnly(inner), NormalTy::Interface(sup_qn, _, _)) => {
+                ctx.interface_is_readonly_compatible(sup_qn)
+                    && inner.is_subtype_of(sup, ctx, assumptions)
+            }
+            (sub, NormalTy::ReadOnly(sup_inner))
+                if matches!(sup_inner.as_ref(), NormalTy::Unknown)
+                    && sub.is_implicitly_readonly(ctx) =>
+            {
+                true
+            }
             (NormalTy::Map { key: k1, value: v1 }, NormalTy::Map { key: k2, value: v2 }) => {
                 k1.invariant_compatible(k2, ctx, assumptions)
                     && v1.invariant_compatible(v2, ctx, assumptions)
@@ -2597,6 +2763,7 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Enum(qn) => Ty::Enum(qn),
             NormalTy::EnumVariant(qn, v) => Ty::EnumVariant(qn, v),
             NormalTy::List(inner) => Ty::List(Box::new(inner.into_ty())),
+            NormalTy::ReadOnly(inner) => Ty::ReadOnly(Box::new(inner.into_ty())),
             NormalTy::Map { key, value } => Ty::Map {
                 key: Box::new(key.into_ty()),
                 value: Box::new(value.into_ty()),
@@ -2614,6 +2781,7 @@ impl<H: Head> NormalTy<H> {
                         name: p.name,
                         ty: p.ty.into_ty(),
                         mode: p.mode,
+                        pass_mode: p.pass_mode,
                     })
                     .collect(),
                 ret: Box::new(ret.into_ty()),
@@ -2718,6 +2886,7 @@ impl<H: Head> NormalTy<H> {
                     .collect(),
             ),
             NormalTy::List(inner) => NormalTy::List(boxed(inner)),
+            NormalTy::ReadOnly(inner) => NormalTy::ReadOnly(boxed(inner)),
             NormalTy::Map { key, value } => NormalTy::Map {
                 key: boxed(key),
                 value: boxed(value),
@@ -2739,6 +2908,7 @@ impl<H: Head> NormalTy<H> {
                         name: param.name,
                         ty: param.ty.order_unions(order),
                         mode: param.mode,
+                        pass_mode: param.pass_mode,
                     })
                     .collect(),
                 ret: boxed(ret),
@@ -2791,7 +2961,8 @@ impl<H: Head> NormalTy<H> {
             (NormalTy::EnumVariant(a, a_variant), NormalTy::EnumVariant(b, b_variant)) => {
                 heads(a, b).then_with(|| a_variant.cmp(b_variant))
             }
-            (NormalTy::List(a), NormalTy::List(b)) => a.cmp_written(b, order),
+            (NormalTy::List(a), NormalTy::List(b))
+            | (NormalTy::ReadOnly(a), NormalTy::ReadOnly(b)) => a.cmp_written(b, order),
             (
                 NormalTy::Map {
                     key: a_key,
@@ -2835,6 +3006,7 @@ impl<H: Head> NormalTy<H> {
                         .cmp(&b.name)
                         .then_with(|| a.ty.cmp_written(&b.ty, order))
                         .then_with(|| a.mode.cmp(&b.mode))
+                        .then_with(|| a.pass_mode.cmp(&b.pass_mode))
                 })
                 .find(|ordering| ordering.is_ne())
                 .unwrap_or_else(|| a_params.len().cmp(&b_params.len()))
@@ -2886,6 +3058,7 @@ impl<H: Head> NormalTy<H> {
                 | NormalTy::OpaqueAlias(_)
                 | NormalTy::OpaqueGenericAlias(..)
                 | NormalTy::List(_)
+                | NormalTy::ReadOnly(_)
                 | NormalTy::Map { .. }
                 | NormalTy::Union(_)
                 | NormalTy::Tuple(_)
@@ -3081,7 +3254,7 @@ impl<H: Head> NormalTy<H> {
         match self {
             NormalTy::Mu { body, .. } => spine_has_rec(body, 0) || body.has_unguarded_mu(),
             NormalTy::RecVar(_) => false,
-            NormalTy::List(inner) => inner.has_unguarded_mu(),
+            NormalTy::List(inner) | NormalTy::ReadOnly(inner) => inner.has_unguarded_mu(),
             NormalTy::Map { key, value } | NormalTy::Future(key, value) => {
                 key.has_unguarded_mu() || value.has_unguarded_mu()
             }
@@ -3280,7 +3453,7 @@ impl<H: Head> NormalTy<H> {
         match self {
             NormalTy::RecVar(i) => *i >= depth,
             NormalTy::Mu { body, .. } => body.has_free_rec_var(depth + 1),
-            NormalTy::List(inner) => inner.has_free_rec_var(depth),
+            NormalTy::List(inner) | NormalTy::ReadOnly(inner) => inner.has_free_rec_var(depth),
             NormalTy::Map { key, value } | NormalTy::Future(key, value) => {
                 key.has_free_rec_var(depth) || value.has_free_rec_var(depth)
             }
@@ -3355,6 +3528,9 @@ impl<H: Head> NormalTy<H> {
             NormalTy::List(inner) => {
                 NormalTy::List(Box::new(inner.replace_rec_var(depth, replacement)))
             }
+            NormalTy::ReadOnly(inner) => {
+                NormalTy::ReadOnly(Box::new(inner.replace_rec_var(depth, replacement)))
+            }
             NormalTy::Map { key, value } => NormalTy::Map {
                 key: Box::new(key.replace_rec_var(depth, replacement)),
                 value: Box::new(value.replace_rec_var(depth, replacement)),
@@ -3382,6 +3558,7 @@ impl<H: Head> NormalTy<H> {
                         name: p.name.clone(),
                         ty: p.ty.replace_rec_var(depth, replacement),
                         mode: p.mode,
+                        pass_mode: p.pass_mode,
                     })
                     .collect(),
                 ret: Box::new(ret.replace_rec_var(depth, replacement)),
@@ -3451,7 +3628,7 @@ impl<H: Head> NormalParam<H> {
             return false;
         }
         for (sub, sup) in sub_required.iter().zip(sup_required.iter()) {
-            if !sup.ty.is_subtype_of(&sub.ty, ctx, assumptions) {
+            if sub.pass_mode != sup.pass_mode || !sup.ty.is_subtype_of(&sub.ty, ctx, assumptions) {
                 return false;
             }
         }
@@ -3465,7 +3642,7 @@ impl<H: Head> NormalParam<H> {
             else {
                 return false;
             };
-            if !sup.ty.is_subtype_of(&sub.ty, ctx, assumptions) {
+            if sub.pass_mode != sup.pass_mode || !sup.ty.is_subtype_of(&sub.ty, ctx, assumptions) {
                 return false;
             }
         }
@@ -3664,6 +3841,7 @@ impl NormalTy {
             NormalTy::Enum(qn) => K::Enum(qn),
             NormalTy::EnumVariant(qn, v) => K::EnumVariant(qn, v),
             NormalTy::List(inner) => K::List(inner.into_interned()),
+            NormalTy::ReadOnly(inner) => K::ReadOnly(inner.into_interned()),
             NormalTy::Map { key, value } => K::Map {
                 key: key.into_interned(),
                 value: value.into_interned(),
@@ -3681,6 +3859,7 @@ impl NormalTy {
                         name: p.name,
                         ty: p.ty.into_interned(),
                         mode: p.mode,
+                        pass_mode: p.pass_mode,
                     })
                     .collect(),
                 ret: ret.into_interned(),
@@ -3808,6 +3987,9 @@ impl NormalTy<DefaultCompilerHead, Named> {
             K::List(inner) => {
                 NormalTy::List(Box::new(Self::from_interned(inner, ctx, expanding, fuel)))
             }
+            K::ReadOnly(inner) => {
+                NormalTy::ReadOnly(Box::new(Self::from_interned(inner, ctx, expanding, fuel)))
+            }
             K::Map { key, value, .. } => NormalTy::Map {
                 key: Box::new(Self::from_interned(key, ctx, expanding, fuel)),
                 value: Box::new(Self::from_interned(value, ctx, expanding, fuel)),
@@ -3830,6 +4012,7 @@ impl NormalTy<DefaultCompilerHead, Named> {
                         name: p.name.clone(),
                         ty: Self::from_interned(&p.ty, ctx, expanding, fuel),
                         mode: p.mode,
+                        pass_mode: p.pass_mode,
                     })
                     .collect(),
                 ret: Box::new(Self::from_interned(ret, ctx, expanding, fuel)),
@@ -3973,8 +4156,20 @@ fn fast_is_subtype_interned_direct(sub: &interned::Ty, sup: &interned::Ty) -> bo
     if sub == sup {
         return true;
     }
-    if matches!(sub.kind(), K::Never) || matches!(sup.kind(), K::Unknown) {
+    if matches!(sub.kind(), K::Never) {
         return true;
+    }
+    if matches!(sup.kind(), K::Unknown) {
+        return !matches!(
+            sub.kind(),
+            K::ReadOnly(_)
+                | K::Union(_)
+                | K::Tuple(_)
+                | K::TypeAlias(_)
+                | K::GenericTypeAlias(..)
+                | K::AssociatedTypeProjection { .. }
+                | K::TypeVar(_)
+        );
     }
     if matches!(sub.kind(), K::Unknown) {
         return matches!(
@@ -4108,4 +4303,130 @@ pub fn canonical_union_interned<C: TypeContext>(
         t
     };
     interned::ClosedTy::closed_by_construction(t.in_written_order(ctx).into_interned())
+}
+
+#[cfg(test)]
+mod readonly_algebra_tests {
+    use super::*;
+    use crate::{Name, TypeName};
+
+    struct TestCtx {
+        shared_class: TypeName,
+    }
+
+    impl TypeContext<TypeName> for TestCtx {
+        fn well_known(&self, _head: WellKnownHead) -> Option<TypeName> {
+            None
+        }
+        fn alias_def(&self, _name: &TypeName) -> Option<Ty<TypeName>> {
+            None
+        }
+        fn enum_variants(&self, _name: &TypeName) -> Option<Vec<Name>> {
+            None
+        }
+        fn implements_interface(&self, _ty: &Ty<TypeName>, _iface: &Interface<TypeName>) -> bool {
+            false
+        }
+        fn interface_requires(
+            &self,
+            _sub: &Interface<TypeName>,
+            _sup: &Interface<TypeName>,
+        ) -> bool {
+            false
+        }
+        fn is_implicitly_shared_class(&self, name: &TypeName) -> bool {
+            name == &self.shared_class
+        }
+        fn type_var_bound(&self, _param: &ParamTy) -> Vec<Interface<TypeName>> {
+            Vec::new()
+        }
+        fn associated_type_bound(
+            &self,
+            _interface: &Interface<TypeName>,
+            _assoc: Name,
+        ) -> Vec<Interface<TypeName>> {
+            Vec::new()
+        }
+        fn project(
+            &self,
+            _base: &Ty<TypeName>,
+            _interface: &Interface<TypeName>,
+            _member: &Name,
+            _fuel: u32,
+        ) -> ProjectionStep<TypeName> {
+            ProjectionStep::Opaque
+        }
+    }
+
+    fn cls(name: &str) -> Ty<TypeName> {
+        Ty::Class(TypeName::local(Name::new(name)), Box::new([]))
+    }
+
+    #[test]
+    fn readonly_algebraic_laws() {
+        let mutex_head = TypeName::local(Name::new("Mutex"));
+        let ctx = TestCtx {
+            shared_class: mutex_head.clone(),
+        };
+        let dog = cls("Dog");
+        let cat = cls("Cat");
+        let mutex_dog = Ty::Class(mutex_head, Box::new([dog.clone()]));
+
+        // 1. No-op on primitives, null, never, and implicitly shared classes (Mutex).
+        for ty in [
+            Ty::Int,
+            Ty::String,
+            Ty::Bool,
+            Ty::Float,
+            Ty::Null,
+            Ty::Never,
+            mutex_dog.clone(),
+        ] {
+            assert!(
+                ctx.equivalent(&Ty::ReadOnly(Box::new(ty.clone())), &ty),
+                "ReadOnly<{ty:?}> should equal {ty:?}"
+            );
+        }
+
+        // 2. Idempotency: ReadOnly<ReadOnly<T>> == ReadOnly<T>.
+        let ro_dog = Ty::ReadOnly(Box::new(dog.clone()));
+        let ro_ro_dog = Ty::ReadOnly(Box::new(ro_dog.clone()));
+        assert!(ctx.equivalent(&ro_ro_dog, &ro_dog));
+
+        // 3. Distribution over unions and tuples.
+        let ro_union = Ty::ReadOnly(Box::new(Ty::Union(Box::new([dog.clone(), Ty::Null]))));
+        let union_ro = Ty::Union(Box::new([ro_dog.clone(), Ty::Null]));
+        assert!(ctx.equivalent(&ro_union, &union_ro));
+
+        let ro_tuple = Ty::ReadOnly(Box::new(Ty::Tuple(Box::new([dog.clone(), Ty::Int]))));
+        let tuple_ro = Ty::Tuple(Box::new([ro_dog.clone(), Ty::Int]));
+        assert!(ctx.equivalent(&ro_tuple, &tuple_ro));
+
+        // 4. Covariance of ReadOnly<List> and ReadOnly<Map> values.
+        let ro_dogs = Ty::ReadOnly(Box::new(Ty::List(Box::new(dog.clone()))));
+        let ro_pets = Ty::ReadOnly(Box::new(Ty::List(Box::new(Ty::Union(Box::new([
+            dog.clone(),
+            cat.clone(),
+        ]))))));
+        assert!(ctx.is_subtype(&ro_dogs, &ro_pets));
+        assert!(!ctx.is_subtype(&ro_pets, &ro_dogs));
+
+        let ro_dog_map = Ty::ReadOnly(Box::new(Ty::Map {
+            key: Box::new(Ty::String),
+            value: Box::new(dog.clone()),
+        }));
+        let ro_pet_map = Ty::ReadOnly(Box::new(Ty::Map {
+            key: Box::new(Ty::String),
+            value: Box::new(Ty::Union(Box::new([dog.clone(), cat.clone()]))),
+        }));
+        assert!(ctx.is_subtype(&ro_dog_map, &ro_pet_map));
+        assert!(!ctx.is_subtype(&ro_pet_map, &ro_dog_map));
+
+        // 5. Anti-laundering: ReadOnly<Dog> is NOT <: unknown, but IS <: ReadOnly<unknown>.
+        assert!(!ctx.is_subtype(&ro_dog, &Ty::Unknown));
+        assert!(ctx.is_subtype(&ro_dog, &Ty::ReadOnly(Box::new(Ty::Unknown))));
+        // Primitives / copyable values ARE <: ReadOnly<unknown>.
+        assert!(ctx.is_subtype(&Ty::Int, &Ty::ReadOnly(Box::new(Ty::Unknown))));
+        assert!(ctx.is_subtype(&mutex_dog, &Ty::ReadOnly(Box::new(Ty::Unknown))));
+    }
 }

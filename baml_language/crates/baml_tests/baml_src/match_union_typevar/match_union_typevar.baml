@@ -2,13 +2,13 @@ function tag_or_value<T>(x: T | string | null) -> T? {
     match (x) {
         let s: string => null,
         null => null,
-        let v: T => v,
+        let v: T => v.clone(),
     }
 }
 
 function typevar_first<T>(x: T | string | null) -> T? {
     match (x) {
-        let v: T => v,
+        let v: T => v.clone(),
         let s: string => null,
         null => null,
     }
@@ -18,10 +18,10 @@ class Sentinel {
 }
 
 function typevar_with_class_sibling<T>(x: T | Sentinel) -> T? {
-    let y: T | Sentinel = x;
+    let y: T | Sentinel = x.clone();
     match (y) {
         Sentinel {} => null,
-        let v: T => v,
+        let v: T => v.clone(),
     }
 }
 

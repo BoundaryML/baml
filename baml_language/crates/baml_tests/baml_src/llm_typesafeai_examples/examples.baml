@@ -406,7 +406,7 @@ function criteria_of(req: baml.http.Request, id: string) -> map<string, baml.jso
 
 // The full request the design notes show, with the shared state.
 function full_request(questions: map<string, baml.json.json>) -> baml.json.json {
-    let expected: map<string, baml.json.json> = { "model": "jev-latest", "state": state(), "questions": questions };
+    let expected: map<string, baml.json.json> = { "model": "jev-latest", "state": state(), "questions": questions.clone() };
     expected
 }
 
@@ -416,7 +416,7 @@ function noul(instructions: string) -> baml.json.json {
 }
 
 function choice(instructions: string, criteria: map<string, baml.json.json>) -> baml.json.json {
-    let q: map<string, baml.json.json> = { "type": "choice", "instructions": instructions, "criteria": criteria };
+    let q: map<string, baml.json.json> = { "type": "choice", "instructions": instructions, "criteria": criteria.clone() };
     q
 }
 
@@ -447,11 +447,11 @@ function choice_answer(key: string) -> baml.json.json {
 }
 
 function answers(map_: map<string, baml.json.json>) -> string {
-    baml.json.stringify({ "model": "jev-latest", "answers": map_ })
+    baml.json.stringify({ "model": "jev-latest", "answers": map_.clone() })
 }
 
 function scalar(answer: baml.json.json) -> string {
-    answers({ "result": answer })
+    answers({ "result": answer.clone() })
 }
 
 // A decoded value plus the body the mock actually received, so a case can

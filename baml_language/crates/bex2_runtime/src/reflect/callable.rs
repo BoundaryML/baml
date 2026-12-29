@@ -328,6 +328,7 @@ fn extract_callable(
                     name: None,
                     ty: unsafe { p.as_ref().ty.clone() },
                     mode: FunctionParamMode::Required,
+                    pass_mode: baml_type::PassMode::Read,
                 })
                 .collect();
             let ret = unsafe { hc_ref.return_ty().as_ref().ty.clone() };
@@ -374,6 +375,7 @@ fn reconstruct_raw_sig(
             } else {
                 FunctionParamMode::Required
             },
+            pass_mode: baml_type::PassMode::Read,
         });
     }
     let ret = sig.ret_ty.substitute(bound_type_args, &ctx).ok()?;

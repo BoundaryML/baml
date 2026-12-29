@@ -21,7 +21,7 @@ function source_1() -> string {
                 }
                 let get_items = pkg.get_function<() -> T[]>("root.Items")
                 let items: T[] = get_items()
-                let item: T = items[0]
+                let item: T = items[0].clone()
                 if (reflect.Type.of_value(item) != reflect.Type.of<T>()) {
                     throw "typed result did not retain T"
                 }
@@ -100,7 +100,7 @@ function source_4() -> string {
 
         class ProbeClient {
             reply: string,
-            requests: string[],
+            requests: baml.sync.Mutex<string[]>,
 
             implements ai.Client {
                 function requested_model(self) -> string {
@@ -112,7 +112,9 @@ function source_4() -> string {
 
                 function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
                     let prompt = (input.prompt)(ai.internal.build_output_format(input.output_type)).text();
-                    let _ = self.requests.push(prompt);
+                    self.requests.with((mut reqs: string[]) -> void {
+                        reqs.push(prompt);
+                    });
                     baml.http.Request { method: "POST", url: "https://probe.invalid", headers: {}, body: prompt }
                 }
 
@@ -143,7 +145,7 @@ function source_4() -> string {
             let direct = sap.parse<Out>(\`{"name":"Pixel"}\`)
 
             let run = ai.Agent.new(
-                client = ProbeClient { reply: \`{"name":"Pixel"}\`, requests: [] },
+                client = ProbeClient { reply: \`{"name":"Pixel"}\`, requests: baml.sync.Mutex.new([]) },
             ).run(DynamicOutput@spec<Out>())
 
             let direct_name = reflect.Class.get_field<string>(direct, "name")
@@ -163,7 +165,7 @@ function source_5() -> string {
 
         class ProbeClient {
             reply: string,
-            requests: string[],
+            requests: baml.sync.Mutex<string[]>,
 
             implements ai.Client {
                 function requested_model(self) -> string {
@@ -175,7 +177,9 @@ function source_5() -> string {
 
                 function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
                     let prompt = (input.prompt)(ai.internal.build_output_format(input.output_type)).text();
-                    let _ = self.requests.push(prompt);
+                    self.requests.with((mut reqs: string[]) -> void {
+                        reqs.push(prompt);
+                    });
                     baml.http.Request { method: "POST", url: "https://probe.invalid", headers: {}, body: prompt }
                 }
 
@@ -201,7 +205,8 @@ function source_5() -> string {
                 "minted_field": string.type(),
             }).as_type()
             let type MintedRecord = minted_class;
-            let class_client = ProbeClient { reply: \`{"minted_field":"ok"}\`, requests: [] }
+            let class_requests = baml.sync.Mutex.new<string[]>([])
+            let class_client = ProbeClient { reply: \`{"minted_field":"ok"}\`, requests: class_requests }
             let _ = ai.Agent.new(
                 client = class_client,
             ).run(DynamicOutput@spec<MintedRecord>())
@@ -211,7 +216,8 @@ function source_5() -> string {
                 ["PENDING", "RUNNING"],
             ).as_type()
             let type MintedChoice = minted_enum;
-            let enum_client = ProbeClient { reply: \`"RUNNING"\`, requests: [] }
+            let enum_requests = baml.sync.Mutex.new<string[]>([])
+            let enum_client = ProbeClient { reply: \`"RUNNING"\`, requests: enum_requests }
             let _ = ai.Agent.new(
                 client = enum_client,
             ).run(DynamicOutput@spec<MintedChoice>())
@@ -224,7 +230,8 @@ function source_5() -> string {
             }).as_type()
             let union = reflect.Union.new([alpha, beta]).as_type()
             let type MintedUnion = union;
-            let union_client = ProbeClient { reply: \`{"alpha_only":"ok"}\`, requests: [] }
+            let union_requests = baml.sync.Mutex.new<string[]>([])
+            let union_client = ProbeClient { reply: \`{"alpha_only":"ok"}\`, requests: union_requests }
             let _ = ai.Agent.new(
                 client = union_client,
             ).run(DynamicOutput@spec<MintedUnion>())
@@ -234,15 +241,16 @@ function source_5() -> string {
             \` })
             let compiled = package.get_class("root.CompiledRecord").as_type()
             let type CompiledRecord = compiled;
-            let compiled_client = ProbeClient { reply: \`{"compiled_field":"ok"}\`, requests: [] }
+            let compiled_requests = baml.sync.Mutex.new<string[]>([])
+            let compiled_client = ProbeClient { reply: \`{"compiled_field":"ok"}\`, requests: compiled_requests }
             let _ = ai.Agent.new(
                 client = compiled_client,
             ).run(DynamicOutput@spec<CompiledRecord>())
 
-            let class_prompt = class_client.requests.at(0) ?? throw "missing class request"
-            let enum_prompt = enum_client.requests.at(0) ?? throw "missing enum request"
-            let union_prompt = union_client.requests.at(0) ?? throw "missing union request"
-            let compiled_prompt = compiled_client.requests.at(0) ?? throw "missing compiled request"
+            let class_prompt = class_requests.with((mut reqs: string[]) -> string? { reqs.at(0) }) ?? throw "missing class request"
+            let enum_prompt = enum_requests.with((mut reqs: string[]) -> string? { reqs.at(0) }) ?? throw "missing enum request"
+            let union_prompt = union_requests.with((mut reqs: string[]) -> string? { reqs.at(0) }) ?? throw "missing union request"
+            let compiled_prompt = compiled_requests.with((mut reqs: string[]) -> string? { reqs.at(0) }) ?? throw "missing compiled request"
             \`\${class_prompt}~~\${enum_prompt}~~\${union_prompt}~~\${compiled_prompt}\`
         }
     `

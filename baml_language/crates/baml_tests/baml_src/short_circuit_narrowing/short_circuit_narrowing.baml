@@ -40,7 +40,7 @@ function scn_b(text: string) -> ScnA | ScnB {
     ScnB { b: text }
 }
 
-function scn_ran(probe: ScnProbe, name: string, value: bool) -> bool {
+function scn_ran(mut probe: ScnProbe, name: string, value: bool) -> bool {
     probe.ran.push(name);
     value
 }
@@ -49,33 +49,33 @@ function scn_ran(probe: ScnProbe, name: string, value: bool) -> bool {
 
 function scn_and_skips_the_right_side() -> string {
     let probe = ScnProbe { ran: [] };
-    let result = scn_ran(probe, "left", false) && scn_ran(probe, "right", true);
+    let result = scn_ran(mut probe, "left", false) && scn_ran(mut probe, "right", true);
     `${result}:${probe.ran.join(",")}`
 }
 
 function scn_or_skips_the_right_side() -> string {
     let probe = ScnProbe { ran: [] };
-    let result = scn_ran(probe, "left", true) || scn_ran(probe, "right", false);
+    let result = scn_ran(mut probe, "left", true) || scn_ran(mut probe, "right", false);
     `${result}:${probe.ran.join(",")}`
 }
 
 function scn_and_runs_the_right_side() -> string {
     let probe = ScnProbe { ran: [] };
-    let result = scn_ran(probe, "left", true) && scn_ran(probe, "right", true);
+    let result = scn_ran(mut probe, "left", true) && scn_ran(mut probe, "right", true);
     `${result}:${probe.ran.join(",")}`
 }
 
 function scn_or_runs_the_right_side() -> string {
     let probe = ScnProbe { ran: [] };
-    let result = scn_ran(probe, "left", false) || scn_ran(probe, "right", false);
+    let result = scn_ran(mut probe, "left", false) || scn_ran(mut probe, "right", false);
     `${result}:${probe.ran.join(",")}`
 }
 
 function scn_chain_stops_at_the_first_decision() -> string {
     let probe = ScnProbe { ran: [] };
-    let result = scn_ran(probe, "a", true) && scn_ran(probe, "b", false) && scn_ran(probe, "c", true)
-        || scn_ran(probe, "d", true)
-        || scn_ran(probe, "e", true);
+    let result = scn_ran(mut probe, "a", true) && scn_ran(mut probe, "b", false) && scn_ran(mut probe, "c", true)
+        || scn_ran(mut probe, "d", true)
+        || scn_ran(mut probe, "e", true);
     `${result}:${probe.ran.join(",")}`
 }
 
@@ -214,7 +214,7 @@ function scn_guard(x: ScnA | ScnB, y: ScnA | ScnB) -> int {
 
 // Inside the right side the binding has the assigned type from the assignment
 // on. After the operator nothing is known about it: the test must be repeated.
-function scn_assign_inside_the_right_side(x: ScnA | ScnB) -> string {
+function scn_assign_inside_the_right_side(move x: ScnA | ScnB) -> string {
     let was_one = x is ScnA && {
         let before = x.a;
         x = ScnB { b: "replaced" };
@@ -232,9 +232,9 @@ function scn_assign_inside_the_right_side(x: ScnA | ScnB) -> string {
 
 // `v is T` tests the realized type at run time. On the right side `v` is a
 // `T`, so it can go into a `T[]`, which holds its element type.
-function scn_collect<T>(v: unknown, items: T[]) -> int {
+function scn_collect<T>(move v: unknown, mut items: T[]) -> int {
     let added = v is T && {
-        items.push(v);
+        items.push(move v);
         true
     };
     if (added) {
@@ -244,14 +244,14 @@ function scn_collect<T>(v: unknown, items: T[]) -> int {
     }
 }
 
-function scn_collect_int(v: unknown) -> int {
+function scn_collect_int(move v: unknown) -> int {
     let items: int[] = [5];
-    scn_collect<int>(v, items)
+    scn_collect<int>(move v, mut items)
 }
 
 // A `defer` body runs when the scope ends, after the operator. It does not
 // capture the binding as a closure does, so the binding is narrowed.
-function scn_defer_assigns_later(x: ScnA | ScnB) -> bool {
+function scn_defer_assigns_later(move x: ScnA | ScnB) -> bool {
     defer {
         x = ScnB { b: "replaced" };
     }
@@ -262,7 +262,7 @@ function scn_defer_assigns_later(x: ScnA | ScnB) -> bool {
 
 // A field path is read again on the right, so it is not narrowed. Bind the
 // field first, or use `if let` or `match`.
-function scn_field_bound_first(holder: ScnHolder) -> bool {
+function scn_field_bound_first(move holder: ScnHolder) -> bool {
     let v = holder.v;
     v is ScnA && v.a == 1
 }

@@ -9,7 +9,7 @@ function user.identity<T>(x: T) -> T throws never {
 }
 function user.generic_apply_through_parenthesized_receiver() -> string throws never {
   { : "ok"
-    let f = identity<...> : (x: int) -> int throws never
+    let f = identity<...> : (move x: int) -> int throws never
     "ok" : "ok"
   }
 }

@@ -223,6 +223,12 @@ pub(crate) fn looks_like_lambda(cur: Cursor<'_>) -> bool {
     if cur.nth_is_ident(1) && cur.nth_is(2, TokenKind::Colon) {
         return true;
     }
+    if matches!(cur.kind(1), Some(TokenKind::Mut | TokenKind::Move))
+        && cur.nth_is_ident(2)
+        && cur.nth_is(3, TokenKind::Colon)
+    {
+        return true;
+    }
     matching_close(cur, cur.pos()).is_some_and(|close| {
         matches!(
             cur.kind_at_sig(close + 1),

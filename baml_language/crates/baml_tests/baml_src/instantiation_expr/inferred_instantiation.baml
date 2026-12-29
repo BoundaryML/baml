@@ -6,7 +6,7 @@
 // value through a handle, passing it back) is in
 // `bex_engine/tests/implicit_function_values.rs`.
 
-function inferred_id<T>(x: T) -> T { x }
+function inferred_id<T>(x: T) -> T { x.clone() }
 
 function inferred_reflect<T>(x: T) -> string { reflect.Type.of<T>().to_string() }
 
@@ -70,14 +70,14 @@ test "an_inferred_instantiation_over_an_enclosing_type_parameter_resolves_it" {
 }
 
 class InferredHolder {
-    function pick<U>(self, u: U) -> U { u }
-    function make<U>(u: U) -> U { u }
+    function pick<U>(self, u: U) -> U { u.clone() }
+    function make<U>(u: U) -> U { u.clone() }
     function reflect_own<U>(self, u: U) -> string { reflect.Type.of<U>().to_string() }
 }
 
 class InferredBox<T> {
     v T
-    function wrap(x: T) -> InferredBox<T> { InferredBox { v: x } }
+    function wrap(x: T) -> InferredBox<T> { InferredBox { v: x.clone() } }
 }
 
 test "an_inferred_static_method_value_has_its_specialized_type" {
@@ -124,7 +124,7 @@ interface InferredPicker {
 class InferredChooser {}
 
 implements InferredPicker for InferredChooser {
-    function choose<U>(self, u: U) -> U throws never { u }
+    function choose<U>(self, u: U) -> U throws never { u.clone() }
 }
 
 function inferred_choose_through<T extends InferredPicker>(t: T) -> (int) -> int throws never {

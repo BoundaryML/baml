@@ -2012,7 +2012,7 @@ naming_convention = "preserve-case"
         fs::create_dir_all(project.path().join("baml_src")).unwrap();
         fs::write(
             project.path().join("baml_src/main.baml"),
-            "class Person {\n  name string\n}\n\nfunction Echo(p: Person) -> Person {\n  p\n}\n",
+            "class Person {\n  name string\n}\n\nfunction Echo(move p: Person) -> Person {\n  p\n}\n",
         )
         .unwrap();
         fs::write(

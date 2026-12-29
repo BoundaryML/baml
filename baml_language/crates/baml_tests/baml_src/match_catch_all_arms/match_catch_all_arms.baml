@@ -19,9 +19,10 @@ test "a wildcard-only match leaves an open scrutinee to be settled later" {
 function mca_binding_before_the_push() -> int {
     let xs = [];
     let first = match (xs) {
-        let whole => whole,
+        let whole => baml.deep_copy(whole),
     };
     xs.push("s");
+    first.push("t");
     first.length() + xs.length()
 }
 

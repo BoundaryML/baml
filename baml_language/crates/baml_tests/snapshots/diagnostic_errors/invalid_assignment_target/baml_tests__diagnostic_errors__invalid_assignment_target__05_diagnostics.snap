@@ -88,3 +88,27 @@ source: crates/baml_tests/src/generated_tests.rs
  71 │     Shape.Circle = Shape.Circle;
     ·     ────────────
     ╰────
+
+  [type] E0199
+
+  × cannot mutate through read-only value: global `SETTINGS` is shared across calls; wrap mutable state in `Mutex<T>`
+    ╭─[main.baml:84:5]
+ 84 │     SETTINGS.retries = 2;
+    ·     ────────────────
+    ╰────
+
+  [type] E0199
+
+  × cannot mutate through read-only value: `p` is a read-only parameter (declare `mut p` to mutate)
+    ╭─[main.baml:93:5]
+ 93 │     p.a = 3;
+    ·     ───
+    ╰────
+
+  [type] E0199
+
+  × cannot mutate through read-only value: `xs` is a read-only parameter (declare `mut xs` to mutate)
+    ╭─[main.baml:94:5]
+ 94 │     xs[0] = 4;
+    ·     ─────
+    ╰────

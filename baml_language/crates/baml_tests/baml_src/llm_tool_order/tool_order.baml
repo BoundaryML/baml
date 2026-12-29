@@ -89,14 +89,14 @@ function tool_order_seen(body: string, names: string[]) -> string {
     if (missing.length() > 0) {
         return `missing: ${missing.join(",")}`;
     }
-    names
-        .sort_by_key((name) -> {
-            match (text.index_of(`"${name}"`)) {
-                let at: int => at,
-                null => baml.sys.panic(`"${name}" was found above`),
-            }
-        })
-        .join(",")
+    let ordered = names.clone();
+    ordered.sort_by_key((name) -> {
+        match (text.index_of(`"${name}"`)) {
+            let at: int => at,
+            null => baml.sys.panic(`"${name}" was found above`),
+        }
+    });
+    ordered.join(",")
 }
 
 /// The order of the declared tools in the request `built_for` sends.

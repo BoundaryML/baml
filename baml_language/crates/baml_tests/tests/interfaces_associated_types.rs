@@ -141,7 +141,7 @@ fn vm_metadata_resolves_self_associated_type_return_in_implements_method() {
                 type Record = UserRecord
 
                 function find(self) -> Self.Record {
-                    return self.value
+                    return self.value.clone()
                 }
             }
         }

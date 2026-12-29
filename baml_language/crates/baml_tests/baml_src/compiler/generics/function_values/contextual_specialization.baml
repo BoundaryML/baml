@@ -3,7 +3,7 @@ test "explicit specialization and concrete annotation compile" {
         {
             "case.baml": `
                 type StringCallback = (string) -> string throws never
-                function identity<T>(value: T) -> T { value }
+                function identity<T>(value: T) -> T { value.clone() }
 
                 function explicit() -> string {
                     let copy = identity<string>;
@@ -23,7 +23,7 @@ test "direct calls may infer a fresh type on every call" {
     root.compiler.AssertCompiles(
         {
             "case.baml": `
-                function identity<T>(value: T) -> T { value }
+                function identity<T>(value: T) -> T { value.clone() }
                 function direct_calls() -> string[] {
                     let number = identity(7);
                     let word = identity("eight");
@@ -43,7 +43,7 @@ test "concrete value contexts specialize a generic function" {
                 type StringCallback = (string) -> string throws never
                 class CallbackHolder { cb StringCallback }
 
-                function identity<T>(value: T) -> T { value }
+                function identity<T>(value: T) -> T { value.clone() }
                 function takes_string(cb: StringCallback) -> string { cb("ok") }
                 function takes_optional(cb: StringCallback?) -> string { "ok" }
                 function with_default(cb: StringCallback = identity) -> string { cb("ok") }
@@ -68,7 +68,7 @@ test "a later sibling call argument may provide context" {
     root.compiler.AssertCompiles(
         {
             "case.baml": `
-                function identity<T>(value: T) -> T { value }
+                function identity<T>(value: T) -> T { value.clone() }
                 function apply<T>(cb: (T) -> T throws never, value: T) -> T { cb(value) }
                 function demo() -> int { apply(identity, 1) }
             `,
@@ -81,7 +81,7 @@ test "a later use cannot retroactively specialize a stored value" {
         {
             "case.baml": `
                 type StringCallback = (string) -> string throws never
-                function identity<T>(value: T) -> T { value }
+                function identity<T>(value: T) -> T { value.clone() }
                 function takes_string(cb: StringCallback) -> string { cb("ok") }
                 function demo() -> string {
                     let copy = identity;
@@ -222,7 +222,7 @@ test "ambiguous callback union does not guess a specialization" {
             "case.baml": `
                 type StringCallback = (string) -> string throws never
                 type IntCallback = (int) -> int throws never
-                function identity<T>(value: T) -> T { value }
+                function identity<T>(value: T) -> T { value.clone() }
                 function accepts(cb: StringCallback | IntCallback) -> bool { true }
                 function demo() -> bool { accepts(identity) }
             `,

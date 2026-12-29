@@ -16,7 +16,7 @@ function main() -> bool {
     let compiled = reflect.Package.compile(
         {
             "consumer.baml": `
-                function as_label(value: app.PersonAlias) -> app.Labelled {
+                function as_label(move value: app.PersonAlias) -> app.Labelled {
                   value
                 }
             `,

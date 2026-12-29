@@ -200,12 +200,18 @@ enum Node {
     OpaqueGenericAlias(NameId, Vec<StateId>),
     Interface(NameId, Vec<StateId>, Vec<(StrId, StateId)>),
     List(StateId),
+    ReadOnly(StateId),
     Map(StateId, StateId),
     Future(StateId, StateId),
     Union(Vec<StateId>),
     Tuple(Vec<StateId>),
     Function {
-        params: Vec<(Option<StrId>, FunctionParamMode, StateId)>,
+        params: Vec<(
+            Option<StrId>,
+            FunctionParamMode,
+            baml_base::PassMode,
+            StateId,
+        )>,
         ret: StateId,
         throws: StateId,
     },
@@ -378,7 +384,7 @@ fn children(node: &Node) -> Vec<StateId> {
             .chain(bindings.iter().map(|(_, s)| s))
             .copied()
             .collect(),
-        Node::List(inner) => vec![*inner],
+        Node::List(inner) | Node::ReadOnly(inner) => vec![*inner],
         Node::Map(k, v) | Node::Future(k, v) => vec![*k, *v],
         Node::Union(members) | Node::Tuple(members) => members.clone(),
         Node::Function {
@@ -387,7 +393,7 @@ fn children(node: &Node) -> Vec<StateId> {
             throws,
         } => params
             .iter()
-            .map(|(_, _, s)| *s)
+            .map(|(_, _, _, s)| *s)
             .chain([*ret, *throws])
             .collect(),
         Node::Projection {
@@ -487,6 +493,10 @@ impl Builder {
                 let inner = self.intern_term(auto, inner);
                 auto.alloc(Node::List(inner))
             }
+            NormalTy::ReadOnly(inner) => {
+                let inner = self.intern_term(auto, inner);
+                auto.alloc(Node::ReadOnly(inner))
+            }
             NormalTy::Map { key, value } => {
                 let key = self.intern_term(auto, key);
                 let value = self.intern_term(auto, value);
@@ -516,6 +526,7 @@ impl Builder {
                         (
                             p.name.as_ref().map(|n| StrId(auto.strs.intern(n))),
                             p.mode,
+                            p.pass_mode,
                             self.intern_term(auto, &p.ty),
                         )
                     })
@@ -862,11 +873,12 @@ enum LocalKey {
     OpaqueGenericAlias(NameId, usize),
     Interface(NameId, usize, Vec<StrId>),
     List,
+    ReadOnly,
     Map,
     Future,
     Union,
     Tuple(usize),
-    Function(Vec<(Option<StrId>, FunctionParamMode)>),
+    Function(Vec<(Option<StrId>, FunctionParamMode, baml_base::PassMode)>),
     Projection(StrId),
 }
 
@@ -881,6 +893,7 @@ fn local_key<H: Head>(auto: &Automaton<'_, H>, s: StateId) -> LocalKey {
             LocalKey::Interface(*qn, args.len(), bindings.iter().map(|(n, _)| *n).collect())
         }
         Node::List(_) => LocalKey::List,
+        Node::ReadOnly(_) => LocalKey::ReadOnly,
         Node::Map(..) => LocalKey::Map,
         Node::Future(..) => LocalKey::Future,
         Node::Union(_) => LocalKey::Union,
@@ -888,7 +901,7 @@ fn local_key<H: Head>(auto: &Automaton<'_, H>, s: StateId) -> LocalKey {
         Node::Function { params, .. } => LocalKey::Function(
             params
                 .iter()
-                .map(|(name, mode, _)| (*name, *mode))
+                .map(|(name, mode, pass_mode, _)| (*name, *mode, *pass_mode))
                 .collect(),
         ),
         Node::Projection { member, .. } => LocalKey::Projection(*member),
@@ -1101,12 +1114,13 @@ enum RbShape {
     OpaqueGenericAlias(NameId, Vec<Rb>),
     Interface(NameId, Vec<Rb>, Vec<(StrId, Rb)>),
     List(Box<Rb>),
+    ReadOnly(Box<Rb>),
     Map(Box<Rb>, Box<Rb>),
     Future(Box<Rb>, Box<Rb>),
     Union(Vec<Rb>),
     Tuple(Vec<Rb>),
     Function {
-        params: Vec<(Option<StrId>, FunctionParamMode, Rb)>,
+        params: Vec<(Option<StrId>, FunctionParamMode, baml_base::PassMode, Rb)>,
         ret: Box<Rb>,
         throws: Box<Rb>,
     },
@@ -1228,6 +1242,10 @@ fn expand<H: Head>(
             let inner = *inner;
             RbShape::List(Box::new(child(auto, inner, path, &mut refs)))
         }
+        Node::ReadOnly(inner) => {
+            let inner = *inner;
+            RbShape::ReadOnly(Box::new(child(auto, inner, path, &mut refs)))
+        }
         Node::Map(k, v) => {
             let (k, v) = (*k, *v);
             RbShape::Map(
@@ -1265,7 +1283,7 @@ fn expand<H: Head>(
             RbShape::Function {
                 params: params
                     .into_iter()
-                    .map(|(n, m, t)| (n, m, child(auto, t, path, &mut refs)))
+                    .map(|(n, m, pm, t)| (n, m, pm, child(auto, t, path, &mut refs)))
                     .collect(),
                 ret: Box::new(child(auto, ret, path, &mut refs)),
                 throws: Box::new(child(auto, throws, path, &mut refs)),
@@ -1379,6 +1397,9 @@ fn convert<H: Head>(
                 RbShape::List(inner) => {
                     NormalTy::List(Box::new(convert(auto, inner, binders, displays, rec)))
                 }
+                RbShape::ReadOnly(inner) => {
+                    NormalTy::ReadOnly(Box::new(convert(auto, inner, binders, displays, rec)))
+                }
                 RbShape::Map(k, v) => NormalTy::Map {
                     key: Box::new(convert(auto, k, binders, displays, rec)),
                     value: Box::new(convert(auto, v, binders, displays, rec)),
@@ -1431,10 +1452,11 @@ fn convert<H: Head>(
                 } => NormalTy::Function {
                     params: params
                         .iter()
-                        .map(|(name, mode, t)| NormalParam {
+                        .map(|(name, mode, pass_mode, t)| NormalParam {
                             name: name.map(|n| auto.strs.get(n.0).clone()),
                             ty: convert(auto, t, binders, displays, rec),
                             mode: *mode,
+                            pass_mode: *pass_mode,
                         })
                         .collect(),
                     ret: Box::new(convert(auto, ret, binders, displays, rec)),
@@ -1749,6 +1771,10 @@ impl<'x, 'a, H: Head> Renderer<'x, 'a, H> {
                 let inner = *inner;
                 Ty::List(Box::new(self.render(inner, path)?))
             }
+            Node::ReadOnly(inner) => {
+                let inner = *inner;
+                Ty::ReadOnly(Box::new(self.render(inner, path)?))
+            }
             Node::Map(k, v) => {
                 let (k, v) = (*k, *v);
                 Ty::Map {
@@ -1835,11 +1861,12 @@ impl<'x, 'a, H: Head> Renderer<'x, 'a, H> {
             } => {
                 let (params, ret, throws) = (params.clone(), *ret, *throws);
                 let mut out_params = Vec::with_capacity(params.len());
-                for (name, mode, t) in params {
+                for (name, mode, pass_mode, t) in params {
                     out_params.push(crate::FunctionParamTy {
                         name: name.map(|n| auto.strs.get(n.0).clone()),
                         ty: self.render(t, path)?,
                         mode,
+                        pass_mode,
                     });
                 }
                 Ty::Function {

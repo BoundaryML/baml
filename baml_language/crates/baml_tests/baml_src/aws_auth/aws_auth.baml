@@ -3,7 +3,7 @@
 function _aws_test_request(
     method: string,
     url: string,
-    headers: map<string, string>,
+    move headers: map<string, string>,
     body: string,
 ) -> baml.http.Request {
     baml.http.Request {
@@ -19,7 +19,7 @@ function _aws_test_request(
 test "aws_sign_request_explicit_credentials_sets_sigv4_headers" {
     let url = "https://bedrock-runtime.us-east-1.amazonaws.com/model/anthropic.claude-3-5-haiku-20241022-v1%3A0/converse";
     let orig_headers: map<string, string> = { "content-type": "application/json" };
-    let req = _aws_test_request("POST", url, orig_headers, "{}");
+    let req = _aws_test_request("POST", url, move orig_headers, "{}");
 
     let signed = ai.internal._aws_sign_request(
         req,
@@ -146,7 +146,7 @@ test "aws_sign_request_excludes_unsigned_headers" {
         "X-Custom": "ok",
     };
     let signed = ai.internal._aws_sign_request(
-        _aws_test_request("POST", url, headers, "{}"),
+        _aws_test_request("POST", url, move headers, "{}"),
         "bedrock",
         "us-east-1",
         null,

@@ -62,16 +62,15 @@ const PROGRAM: &str = r#"
         let invalid = reflect.Enum.get_value(1) catch (e) {
             reflect.errors.InvalidArgument => e.message,
         };
-        let view = IntView {};
         let built = reflect.Class.new(
             "Built",
-            { "n": view, "m": string.type() },
+            { "n": IntView {}, "m": string.type() },
         );
-        let extended = reflect.Class.extends<Named>("Extended", { "n": view });
+        let extended = reflect.Class.extends<Named>("Extended", { "n": IntView {} });
         let node = reflect.Class.builder("Node");
-        node.field("n", view);
-        node.field("next", node.type().union([view]));
-        let mounted = reflect.Package.current().with_types({ "N": view });
+        node.field("n", IntView {});
+        node.field("next", node.type().union([IntView {}]));
+        let mounted = reflect.Package.current().with_types({ "N": IntView {} });
         [
             names,
             p.name(),
@@ -89,12 +88,12 @@ const PROGRAM: &str = r#"
             invalid,
             built.fields()[0].type.to_string(),
             extended.fields()[1].type.to_string(),
-            reflect.Union.new([view, string.type()]).to_string(),
-            reflect.Map.new(string.type(), view).to_string(),
+            reflect.Union.new([IntView {}, string.type()]).to_string(),
+            reflect.Map.new(string.type(), IntView {}).to_string(),
             node.build().fields()[1].type.to_string(),
             `${mounted.find_class("N") == null}`,
             `${extended.implements(reflect.Type.of<Named>())}`,
-            `${reflect.Type.of<Named>().implemented_by(view)}`,
+            `${reflect.Type.of<Named>().implemented_by(IntView {})}`,
         ].join("|")
     }
 "#;

@@ -91,11 +91,11 @@ function maps(value: int, optional: map<string, int>?) -> int {
   optional?.["second"] += value;
   values["second"]
 }
-function nested(values: map<string, map<string, int>>) -> int {
+function nested(mut values: map<string, map<string, int>>) -> int {
   values["outer"]["inner"] += 1;
   values["outer"]["inner"]
 }
-function generic<T>(value: T) -> map<string, T> {
+function generic<T>(move value: T) -> map<string, T> {
   {"value": value}
 }
 "#,
@@ -377,13 +377,13 @@ fn a_next_result_goes_straight_into_a_place_the_program_declares_unknown() {
     let file = db.file(
         "test.baml",
         r#"
-function tail(it: baml.iter.Iterator<Item = unknown>) -> unknown { it.next() }
-function returned(it: baml.iter.Iterator<Item = unknown>) -> unknown { return it.next(); }
-function bound(it: baml.iter.Iterator<Item = unknown>) -> bool {
+function tail(move it: baml.iter.Iterator<Item = unknown>) -> unknown { it.next() }
+function returned(move it: baml.iter.Iterator<Item = unknown>) -> unknown { return it.next(); }
+function bound(move it: baml.iter.Iterator<Item = unknown>) -> bool {
   let x = it.next();
   x == null
 }
-function widened(it: baml.iter.Iterator<Item = int>) -> unknown { it.next() }
+function widened(move it: baml.iter.Iterator<Item = int>) -> unknown { it.next() }
 "#,
     );
     assert_no_diagnostic_errors(&db);
@@ -505,19 +505,19 @@ fn a_replaced_generic_field_bound_to_unknown_is_the_programs_unknown() {
         "test.baml",
         r#"
 class Box<T> { value T }
-function either(x: unknown, y: unknown, c: bool) -> unknown[] {
+function either(move x: unknown, move y: unknown, c: bool) -> unknown[] {
   let b = if (c) { Box { value: x } } else { Box { value: y } };
   let out: unknown[] = [];
-  out.push(b.value);
-  out.push(b.value);
+  out.push(b.value.clone());
+  out.push(move b.value);
   out
 }
-function reassigned(x: unknown, y: unknown, c: bool) -> unknown[] {
+function reassigned(move x: unknown, move y: unknown, c: bool) -> unknown[] {
   let b: Box<unknown> = Box { value: x };
   if (c) { b = Box { value: y }; }
   let out: unknown[] = [];
-  out.push(b.value);
-  out.push(b.value);
+  out.push(b.value.clone());
+  out.push(move b.value);
   out
 }
 "#,
@@ -1023,7 +1023,7 @@ fn generic_class_destructure_field_projection_uses_instantiated_type() {
             value T
         }
 
-        function f(boxed: Box<int>) -> int {
+        function f(move boxed: Box<int>) -> int {
             let Box<int> { value } = boxed;
             return value;
         }
@@ -1206,12 +1206,12 @@ fn runtime_type_plan_operations_are_explicit() {
     let file = db.file(
         "test.baml",
         r#"
-function accept<T>(value: T) -> T { value }
+function accept<T>(value: ReadOnly<T>) -> ReadOnly<T> { value }
 
-function f(t: reflect.Type, value: unknown) -> bool {
+function f(t: reflect.Type, value: ReadOnly<unknown>) -> bool {
     let type T = t;
     match (value) {
-        let x: T => accept<T>(x) is T,
+        let x: ReadOnly<T> => accept<T>(x) is ReadOnly<T>,
         _ => false,
     }
 }

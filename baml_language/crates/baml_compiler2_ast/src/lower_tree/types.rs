@@ -195,8 +195,14 @@ fn lower_function(
             let param = *cx.node(param);
             let name = param.name.map(|named| cx.name(named.name));
             let optional = param.name.is_some_and(|named| named.question.is_some());
+            let pass_mode = cx.pass_mode(param.mode);
             let ty = lower_type_or_missing(cx, diags, param.ty);
-            FunctionTypeParam { name, optional, ty }
+            FunctionTypeParam {
+                name,
+                optional,
+                pass_mode,
+                ty,
+            }
         })
         .collect();
     let ret = lower_type_or_missing(cx, diags, node.ret);

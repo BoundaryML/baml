@@ -32,3 +32,11 @@ source: crates/baml_tests/src/generated_tests.rs
     ·            │           ╰── field `a` set again here
     ·            ╰── field `a` first set here
     ╰────
+
+  [type] E0200
+
+  × cannot move out of `p`: `p` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[duplicate_object_field.baml:23:21]
+ 23 │     Pair { a: 1, ...p }
+    ·                     ─
+    ╰────

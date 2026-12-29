@@ -10,7 +10,7 @@ function add_step(a: int, step: int = 1) -> int throws string {
     a + step
 }
 
-function id_generic<T>(x: T) -> T throws never { x }
+function id_generic<T>(x: T) -> T throws never { x.clone() }
 
 function call_error(args: map<string, unknown>) -> reflect.InvalidArgumentError? {
     {

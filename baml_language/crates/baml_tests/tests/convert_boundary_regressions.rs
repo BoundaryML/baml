@@ -103,7 +103,7 @@ fn thrown_parameter_named_like_a_catch_binding_is_not_a_rethrow() {
         "class MyError { msg string }\n\
          class OtherError { msg string }\n\
          function risky() -> int throws OtherError { throw OtherError { msg: \"x\" } }\n\
-         function f(e: MyError, flag: bool) -> int {\n\
+         function f(move e: MyError, flag: bool) -> int {\n\
            let x = risky() catch (e) { _ => 0 };\n\
            if flag { throw e }\n\
            return x\n\

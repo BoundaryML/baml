@@ -239,12 +239,13 @@ function _string_match_strategy(
             ties.push(`${k} (${c} times)`);
         }
     }
-    let amb: string[]? = if (ties.length() > 1) { ties } else { null };
-    let score = 2 + if (ties.length() > 1) {
-        ties.length() * max_count
+    let tie_count = ties.length();
+    let score = 2 + if (tie_count > 1) {
+        tie_count * max_count
     } else {
         0
     };
+    let amb: string[]? = if (tie_count > 1) { ties } else { null };
     _StrategyMatch {
         matched: best_variant,
         extra_score: score,

@@ -54,14 +54,14 @@ type RaisedInClient = InvokeError
 ///   Timeout / CompilationError / Failure / UnknownError -> as-is
 function normalize(error: RaisedInClient) -> InvokeError throws never {
     match (error) {
-        let failure: Failure => failure,
+        let failure: Failure => failure.clone(),
         let unknown_error: baml.errors.UnknownError => {
             // A host boundary may have wrapped a genuinely typed Failure;
             // `from<Failure>` unwraps exactly that case (and never
             // double-wraps), so typedness survives the host round-trip.
             baml.errors.UnknownError.from<Failure>(unknown_error)
         },
-        let timeout: baml.errors.Timeout => timeout,
+        let timeout: baml.errors.Timeout => timeout.clone(),
         let compilation: reflect.errors.CompilationError => compilation,
         let invalid: baml.errors.InvalidArgument => {
             InvalidRequest {

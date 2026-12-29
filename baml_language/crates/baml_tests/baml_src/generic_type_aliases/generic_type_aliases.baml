@@ -126,7 +126,7 @@ test "mounted package generic type alias re-exports and forwarding" {
             value: T,
 
             function new(value: T) -> Box<T> throws never {
-                Box { value: value }
+                Box { value: value.clone() }
             }
         }
 
@@ -204,7 +204,7 @@ class LocalBox<T> {
     value: T,
 
     function new(value: T) -> LocalBox<T> throws never {
-        LocalBox { value: value }
+        LocalBox { value: value.clone() }
     }
 }
 

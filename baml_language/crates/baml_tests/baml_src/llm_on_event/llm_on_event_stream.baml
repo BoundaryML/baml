@@ -5,7 +5,7 @@
 
 class StreamScript {
     events: (ai.stream.Event | ai.stream.Done)[],
-    cursor: int,
+    cursor: baml.sync.Mutex<int>,
 
     implements ai.Client {
         function requested_model(self) -> string {
@@ -31,11 +31,15 @@ class StreamScript {
             let _ = input;
             ai.stream.TurnStream.from_event_source(
                 () -> {
-                    let e = self.events.at(self.cursor);
-                    self.cursor += 1;
+                    let idx = self.cursor.with((mut c: int) -> int {
+                        let cur = c;
+                        c += 1;
+                        cur
+                    });
+                    let e = self.events.at(idx);
                     match (e) {
-                        let ev: ai.stream.Event => [ev],
-                        let d: ai.stream.Done => d,
+                        let ev: ai.stream.Event => [ev.clone()],
+                        let d: ai.stream.Done => d.clone(),
                         null => ai.stream.Done {  },
                     }
                 },
@@ -56,7 +60,7 @@ function make_script() -> StreamScript {
             },
             ai.stream.TurnDone {  },
         ],
-        cursor: 0,
+        cursor: baml.sync.Mutex.new(0),
     }
 }
 

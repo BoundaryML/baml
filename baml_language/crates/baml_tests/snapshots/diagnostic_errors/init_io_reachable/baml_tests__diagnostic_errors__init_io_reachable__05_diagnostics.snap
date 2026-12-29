@@ -92,6 +92,14 @@ source: crates/baml_tests/src/generated_tests.rs
      ·                                               ─────────────────────
      ╰────
 
+  [type] E0199
+
+  × cannot mutate through read-only value: `args` is a read-only parameter (declare `mut args` to mutate)
+     ╭─[init_io.baml:146:5]
+ 146 │     args.delete("name");
+     ·     ───────────
+     ╰────
+
   [type] E0163
 
   × global `ReflectedThroughHelper` reaches `baml.env.get`, which performs io, through `read_reflected_key` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;

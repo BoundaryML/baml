@@ -10,8 +10,13 @@ class RangeCheck {
 }
 
 class Counter {
-  value int
-  function increment(self) -> int { self.value += 1; self.value }
+  value baml.sync.Mutex<int>
+  function increment(self) -> int {
+    self.value.with((mut v) -> {
+      v += 1;
+      v
+    })
+  }
 }
 
 class Employee {
@@ -32,7 +37,7 @@ class Encoder {
 
 class Box<T> {
   value T
-  function unwrap(self) -> T { self.value }
+  function unwrap(self) -> T { self.value.clone() }
 }
 
 class Calculator {
@@ -94,9 +99,9 @@ function test_unbound_higher_order() -> string[] {
 
 // Test 7: Mutation after bind — capture-by-reference
 function test_mutation_after_bind() -> int {
-  let c = Counter { value: 0 };
+  let c = Counter { value: baml.sync.Mutex.new(0) };
   let inc = c.increment;
-  c.value = 100;
+  c.value.set(100);
   inc()
 }
 
@@ -117,7 +122,7 @@ function test_bound_in_lambda() -> string {
 
 // Test 10: Repeated calls on same bound ref
 function test_repeated_bound_calls() -> int {
-  let c = Counter { value: 0 };
+  let c = Counter { value: baml.sync.Mutex.new(0) };
   let inc = c.increment;
   inc();
   inc();

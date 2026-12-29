@@ -3,11 +3,11 @@ function is_fast<T extends baml.ops.Compare>(xs: T[]) -> bool throws never {
 }
 
 function fast_g<T extends baml.ops.Compare>(xs: T[]) -> T[] throws never {
-    return xs;
+    return xs.clone();
 }
 
 function slow_g<T extends baml.ops.Compare>(xs: T[]) -> T[] throws never {
-    return xs;
+    return xs.clone();
 }
 
 function dispatch_f<T extends baml.ops.Compare>(xs: T[]) -> T[] throws never {

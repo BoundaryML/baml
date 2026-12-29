@@ -238,6 +238,7 @@ impl Restricted {
                 | Ty::PromptAst
                 | Ty::GenericTypeAlias(..)
                 | Ty::AssociatedTypeProjection { .. }
+                | Ty::ReadOnly(_)
                 | Ty::Never
                 | Ty::Error => {}
             }
@@ -311,6 +312,7 @@ fn mentions_literal(vm: &BexVm, ty: &Ty, seen: &mut Vec<HeapPtr>) -> bool {
         | Ty::TypeVar(_)
         | Ty::GenericTypeAlias(..)
         | Ty::AssociatedTypeProjection { .. }
+        | Ty::ReadOnly(_)
         | Ty::Unknown
         | Ty::Never => {
             let mut found = false;
@@ -750,6 +752,7 @@ impl<H: HeapPermit<BexThread>> Hydrator<'_, H> {
                             name: param.name.clone(),
                             ty: self.realized(&param.ty)?,
                             mode: param.mode,
+                            pass_mode: param.pass_mode,
                         })
                     })
                     .collect::<Result<Vec<_>, Refusal>>()?;

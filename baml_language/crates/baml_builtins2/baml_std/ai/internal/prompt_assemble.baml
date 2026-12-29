@@ -16,10 +16,10 @@ function assemble_prompt(parts: string[], values: unknown[]) -> root.Prompt thro
     let index = 0;
     while (index < values_len) {
         if (index < parts_len) {
-            _push_text(content, parts[index]);
+            _push_text(mut content, parts[index]);
         }
 
-        let value = values[index];
+        let value = values[index].clone();
         if let role: root.Role = value {
             let validated = _validate_and_clone_role_metadata(role.name, role.metadata);
             let next_role = _PendingRole {
@@ -29,7 +29,7 @@ function assemble_prompt(parts: string[], values: unknown[]) -> root.Prompt thro
             };
             if let prev_role: _PendingRole = current_role {
                 pending.push(_PendingMessage {
-                    role: prev_role,
+                    role: prev_role.clone(),
                     parts: content,
                 });
                 content = [];
@@ -37,20 +37,20 @@ function assemble_prompt(parts: string[], values: unknown[]) -> root.Prompt thro
             current_role = next_role;
         } else {
             let active: unknown[] = [];
-            _render_value_to_parts(value, false, content, active, 0);
+            _render_value_to_parts(value, false, mut content, mut active, 0);
         }
 
         index += 1;
     }
 
     if (values_len < parts_len) {
-        _push_text(content, parts[values_len]);
+        _push_text(mut content, parts[values_len]);
     }
 
     let out_messages: root.PromptMessage[] = [];
     if let last_role: _PendingRole = current_role {
         pending.push(_PendingMessage {
-            role: last_role,
+            role: last_role.clone(),
             parts: content,
         });
         // Legacy renderer parity: when the prompt carries ANY authored role
@@ -230,7 +230,7 @@ function _validate_and_clone_role_metadata(
             if (k == "__baml_synthetic_role") {
                 synthetic = true;
             } else {
-                let _ = out.set(k, v);
+                let _ = out.set(k, move v);
             }
         }
     }
@@ -246,7 +246,7 @@ function _validate_and_clone_cache_args(args: baml.json.json) -> baml.json.json 
 }
 
 /// (internal) Append non-empty text, coalescing with a trailing string part.
-function _push_text(parts: root.PromptPart[], text: string) -> void throws never {
+function _push_text(mut parts: root.PromptPart[], text: string) -> void throws never {
     if (text == "") {
         return;
     }
@@ -268,7 +268,7 @@ function _trim_leading_text(parts: root.PromptPart[]) -> root.PromptPart[] throw
     let done = false;
     for (let part in parts) {
         if (done) {
-            out.push(part);
+            out.push(move part);
             continue;
         }
         if let text: string = part {
@@ -278,7 +278,7 @@ function _trim_leading_text(parts: root.PromptPart[]) -> root.PromptPart[] throw
                 done = true;
             }
         } else if let delim: root.CacheDelimiter = part {
-            out.push(delim);
+            out.push(delim.clone());
         } else {
             out.push(part);
             done = true;
@@ -293,10 +293,10 @@ function _trim_trailing_text(parts: root.PromptPart[]) -> root.PromptPart[] thro
     let done = false;
     let i = parts.length() - 1;
     while (i >= 0) {
-        let part = parts[i];
+        let part = parts[i].clone();
         i -= 1;
         if (done) {
-            rev.push(part);
+            rev.push(move part);
             continue;
         }
         if let text: string = part {
@@ -306,7 +306,7 @@ function _trim_trailing_text(parts: root.PromptPart[]) -> root.PromptPart[] thro
                 done = true;
             }
         } else if let delim: root.CacheDelimiter = part {
-            rev.push(delim);
+            rev.push(delim.clone());
         } else {
             rev.push(part);
             done = true;
@@ -315,7 +315,7 @@ function _trim_trailing_text(parts: root.PromptPart[]) -> root.PromptPart[] thro
     let out: root.PromptPart[] = [];
     let j = rev.length() - 1;
     while (j >= 0) {
-        out.push(rev[j]);
+        out.push(rev[j].clone());
         j -= 1;
     }
     out
@@ -326,9 +326,9 @@ function _merge_adjacent_parts(parts: root.PromptPart[]) -> root.PromptPart[] th
     let out: root.PromptPart[] = [];
     for (let part in parts) {
         if let text: string = part {
-            _push_text(out, text);
+            _push_text(mut out, text);
         } else {
-            out.push(part);
+            out.push(move part);
         }
     }
     out
@@ -341,7 +341,7 @@ function _finalize_parts(raw: root.PromptPart[], trim: bool) -> root.PromptPart[
     let parts = if (trim) {
         _trim_trailing_text(_trim_leading_text(raw))
     } else {
-        raw
+        raw.clone()
     };
 
     let has_media = false;
@@ -359,17 +359,17 @@ function _finalize_parts(raw: root.PromptPart[], trim: bool) -> root.PromptPart[
             if (part is root.MediaPart) {
                 let cleaned = _trim_trailing_text(_trim_leading_text(run));
                 for (let item in cleaned) {
-                    trimmed.push(item);
+                    trimmed.push(move item);
                 }
                 run = [];
                 trimmed.push(part);
             } else {
-                run.push(part);
+                run.push(move part);
             }
         }
         let tail = _trim_trailing_text(_trim_leading_text(run));
         for (let item in tail) {
-            trimmed.push(item);
+            trimmed.push(move item);
         }
         parts = trimmed;
     }
@@ -568,7 +568,7 @@ function _matches_structural_class_string(
 
 /// (internal) Whether `value` or any reachable child holds a structural prompt
 /// part (`MediaPart`, concrete user `Media`, or `CacheDelimiter`).
-function _contains_special(value: unknown, active: unknown[], depth: int) -> bool throws never {
+function _contains_special(value: unknown, mut active: unknown[], depth: int) -> bool throws never {
     if (
         value == null
             || value is bool
@@ -592,26 +592,26 @@ function _contains_special(value: unknown, active: unknown[], depth: int) -> boo
 
     let ty = reflect.Type.of_value(value);
     if let arr_ty: reflect.Array = ty.as_array() {
-        active.push(value);
-        let found = _contains_special_array(arr_ty, value, active, depth);
+        active.push(value.clone());
+        let found = _contains_special_array(arr_ty, value, mut active, depth);
         let _ = active.pop();
         return found;
     }
     if let map_ty: reflect.Map = ty.as_map() {
-        active.push(value);
-        let found = _contains_special_map(map_ty, value, active, depth);
+        active.push(value.clone());
+        let found = _contains_special_map(map_ty, value, mut active, depth);
         let _ = active.pop();
         return found;
     }
     if let tuple_ty: reflect.Tuple = ty.as_tuple() {
-        active.push(value);
-        let found = _contains_special_tuple(tuple_ty, value, active, depth);
+        active.push(value.clone());
+        let found = _contains_special_tuple(tuple_ty, value, mut active, depth);
         let _ = active.pop();
         return found;
     }
     if let cls: reflect.AnyClass = value {
-        active.push(value);
-        let found = _contains_special_class(cls, active, depth);
+        active.push(value.clone());
+        let found = _contains_special_class(cls, mut active, depth);
         let _ = active.pop();
         return found;
     }
@@ -621,7 +621,7 @@ function _contains_special(value: unknown, active: unknown[], depth: int) -> boo
 function _contains_special_array(
     arr_ty: reflect.Array,
     value: unknown,
-    active: unknown[],
+    mut active: unknown[],
     depth: int,
 ) -> bool throws never {
     let type E = arr_ty.element_type();
@@ -629,8 +629,8 @@ function _contains_special_array(
         let n = arr.length();
         let i = 0;
         while (i < n) {
-            let elem: unknown = arr[i];
-            if (_contains_special(elem, active, depth + 1)) {
+            let elem: unknown = arr[i].clone();
+            if (_contains_special(elem, mut active, depth + 1)) {
                 return true;
             }
             i += 1;
@@ -639,7 +639,7 @@ function _contains_special_array(
     false
 }
 
-function _contains_special_map_typed<K, V>(value: unknown, active: unknown[], depth: int) -> bool
+function _contains_special_map_typed<K, V>(value: unknown, mut active: unknown[], depth: int) -> bool
     throws never
 {
     if let m: map<K, V> = value {
@@ -650,8 +650,8 @@ function _contains_special_map_typed<K, V>(value: unknown, active: unknown[], de
                 let k: unknown = pair.0;
                 let v: unknown = pair.1;
                 if (
-                    _contains_special(k, active, depth + 1)
-                        || _contains_special(v, active, depth + 1)
+                    _contains_special(k, mut active, depth + 1)
+                        || _contains_special(v, mut active, depth + 1)
                 ) {
                     return true;
                 }
@@ -665,18 +665,18 @@ function _contains_special_map_typed<K, V>(value: unknown, active: unknown[], de
 function _contains_special_map(
     map_ty: reflect.Map,
     value: unknown,
-    active: unknown[],
+    mut active: unknown[],
     depth: int,
 ) -> bool throws never {
     let type K = map_ty.key_type();
     let type V = map_ty.value_type();
-    _contains_special_map_typed<K, V>(value, active, depth)
+    _contains_special_map_typed<K, V>(value, mut active, depth)
 }
 
 function _contains_special_tuple(
     tuple_ty: reflect.Tuple,
     value: unknown,
-    active: unknown[],
+    mut active: unknown[],
     depth: int,
 ) -> bool throws never {
     let n = tuple_ty.element_types().length();
@@ -685,7 +685,7 @@ function _contains_special_tuple(
         let elem: unknown = reflect.Tuple.get_element(value, i) catch (_) {
             reflect.errors.InvalidArgument => null,
         };
-        if (_contains_special(elem, active, depth + 1)) {
+        if (_contains_special(elem, mut active, depth + 1)) {
             return true;
         }
         i += 1;
@@ -693,7 +693,7 @@ function _contains_special_tuple(
     false
 }
 
-function _contains_special_class(cls: reflect.AnyClass, active: unknown[], depth: int) -> bool
+function _contains_special_class(cls: reflect.AnyClass, mut active: unknown[], depth: int) -> bool
     throws never
 {
     let fields = cls.list_fields();
@@ -703,7 +703,7 @@ function _contains_special_class(cls: reflect.AnyClass, active: unknown[], depth
         let field_val: unknown = fields[i].value<unknown>() catch (_) {
             reflect.errors.TypeMismatch => null,
         };
-        if (_contains_special(field_val, active, depth + 1)) {
+        if (_contains_special(field_val, mut active, depth + 1)) {
             return true;
         }
         i += 1;
@@ -717,15 +717,15 @@ function _contains_special_class(cls: reflect.AnyClass, active: unknown[], depth
 function _render_value_to_parts(
     value: unknown,
     nested: bool,
-    parts: root.PromptPart[],
-    active: unknown[],
+    mut parts: root.PromptPart[],
+    mut active: unknown[],
     depth: int,
 ) -> void throws never {
     if let text: string = value {
         if (nested) {
-            _push_text(parts, _quote_nested_string(text));
+            _push_text(mut parts, _quote_nested_string(text));
         } else {
-            _push_text(parts, text);
+            _push_text(mut parts, text);
         }
         return;
     }
@@ -737,7 +737,7 @@ function _render_value_to_parts(
             || value is bigint
             || value is uint8array
     ) {
-        _push_text(parts, string.from(value));
+        _push_text(mut parts, string.from(value));
         return;
     }
     if let media: root.MediaPart = value {
@@ -751,32 +751,32 @@ function _render_value_to_parts(
         return;
     }
 
-    if (!_contains_special(value, active, depth)) {
-        _push_text(parts, string.from(value));
+    if (!_contains_special(value, mut active, depth)) {
+        _push_text(mut parts, string.from(value));
         return;
     }
 
     if (_in_active(active, value)) {
-        _push_text(parts, "…");
+        _push_text(mut parts, "…");
         return;
     }
 
     let ty = reflect.Type.of_value(value);
     if let arr_ty: reflect.Array = ty.as_array() {
-        active.push(value);
-        _render_array_to_parts(arr_ty, value, parts, active, depth);
+        active.push(value.clone());
+        _render_array_to_parts(arr_ty, value, mut parts, mut active, depth);
         let _ = active.pop();
         return;
     }
     if let map_ty: reflect.Map = ty.as_map() {
-        active.push(value);
-        _render_map_to_parts(map_ty, value, parts, active, depth);
+        active.push(value.clone());
+        _render_map_to_parts(map_ty, value, mut parts, mut active, depth);
         let _ = active.pop();
         return;
     }
     if let tuple_ty: reflect.Tuple = ty.as_tuple() {
-        active.push(value);
-        _render_tuple_to_parts(tuple_ty, value, parts, active, depth);
+        active.push(value.clone());
+        _render_tuple_to_parts(tuple_ty, value, mut parts, mut active, depth);
         let _ = active.pop();
         return;
     }
@@ -791,14 +791,14 @@ function _render_value_to_parts(
                 let fv: unknown = fields[i].value<unknown>() catch (_) {
                     reflect.errors.TypeMismatch => null,
                 };
-                field_vals.push(fv);
+                field_vals.push(move fv);
                 i += 1;
             }
 
             if (ty.implements(reflect.Type.of<baml.ToString>())) {
                 let actual = string.from(value);
                 if (!_matches_structural_class_string(actual, short_name, fields, field_vals)) {
-                    _push_text(parts, actual);
+                    _push_text(mut parts, actual);
                     return;
                 }
             }
@@ -808,119 +808,119 @@ function _render_value_to_parts(
                 return;
             }
 
-            active.push(value);
+            active.push(value.clone());
             if (n == 0) {
-                _push_text(parts, short_name);
+                _push_text(mut parts, short_name);
             } else {
-                _push_text(parts, short_name + " { ");
+                _push_text(mut parts, short_name + " { ");
                 let j = 0;
                 while (j < n) {
                     if (j > 0) {
-                        _push_text(parts, ", ");
+                        _push_text(mut parts, ", ");
                     }
-                    _push_text(parts, fields[j].name + ": ");
-                    _render_value_to_parts(field_vals[j], true, parts, active, depth + 1);
+                    _push_text(mut parts, fields[j].name + ": ");
+                    _render_value_to_parts(field_vals[j], true, mut parts, mut active, depth + 1);
                     j += 1;
                 }
-                _push_text(parts, " }");
+                _push_text(mut parts, " }");
             }
             let _ = active.pop();
             return;
         }
     }
 
-    _push_text(parts, string.from(value));
+    _push_text(mut parts, string.from(value));
 }
 
 function _render_array_to_parts(
     arr_ty: reflect.Array,
     value: unknown,
-    parts: root.PromptPart[],
-    active: unknown[],
+    mut parts: root.PromptPart[],
+    mut active: unknown[],
     depth: int,
 ) -> void throws never {
     let type E = arr_ty.element_type();
     if let arr: E[] = value {
-        _push_text(parts, "[");
+        _push_text(mut parts, "[");
         let n = arr.length();
         let i = 0;
         while (i < n) {
             if (i > 0) {
-                _push_text(parts, ", ");
+                _push_text(mut parts, ", ");
             }
-            let elem: unknown = arr[i];
-            _render_value_to_parts(elem, true, parts, active, depth + 1);
+            let elem: unknown = arr[i].clone();
+            _render_value_to_parts(elem, true, mut parts, mut active, depth + 1);
             i += 1;
         }
-        _push_text(parts, "]");
+        _push_text(mut parts, "]");
     } else {
-        _push_text(parts, string.from(value));
+        _push_text(mut parts, string.from(value));
     }
 }
 
 function _render_map_to_parts_typed<K, V>(
     value: unknown,
-    parts: root.PromptPart[],
-    active: unknown[],
+    mut parts: root.PromptPart[],
+    mut active: unknown[],
     depth: int,
 ) -> void throws never {
     if let m: map<K, V> = value {
-        _push_text(parts, "{");
+        _push_text(mut parts, "{");
         let n = m.length();
         let i = 0;
         while (i < n) {
             if let pair: (K, V) = m._entry_at(i) {
                 if (i > 0) {
-                    _push_text(parts, ", ");
+                    _push_text(mut parts, ", ");
                 }
                 let k: unknown = pair.0;
                 let v: unknown = pair.1;
-                _render_value_to_parts(k, true, parts, active, depth + 1);
-                _push_text(parts, ": ");
-                _render_value_to_parts(v, true, parts, active, depth + 1);
+                _render_value_to_parts(k, true, mut parts, mut active, depth + 1);
+                _push_text(mut parts, ": ");
+                _render_value_to_parts(v, true, mut parts, mut active, depth + 1);
             }
             i += 1;
         }
-        _push_text(parts, "}");
+        _push_text(mut parts, "}");
     } else {
-        _push_text(parts, string.from(value));
+        _push_text(mut parts, string.from(value));
     }
 }
 
 function _render_map_to_parts(
     map_ty: reflect.Map,
     value: unknown,
-    parts: root.PromptPart[],
-    active: unknown[],
+    mut parts: root.PromptPart[],
+    mut active: unknown[],
     depth: int,
 ) -> void throws never {
     let type K = map_ty.key_type();
     let type V = map_ty.value_type();
-    _render_map_to_parts_typed<K, V>(value, parts, active, depth)
+    _render_map_to_parts_typed<K, V>(value, mut parts, mut active, depth)
 }
 
 function _render_tuple_to_parts(
     tuple_ty: reflect.Tuple,
     value: unknown,
-    parts: root.PromptPart[],
-    active: unknown[],
+    mut parts: root.PromptPart[],
+    mut active: unknown[],
     depth: int,
 ) -> void throws never {
     let n = tuple_ty.element_types().length();
-    _push_text(parts, "(");
+    _push_text(mut parts, "(");
     let i = 0;
     while (i < n) {
         if (i > 0) {
-            _push_text(parts, ", ");
+            _push_text(mut parts, ", ");
         }
         let elem: unknown = reflect.Tuple.get_element(value, i) catch (_) {
             reflect.errors.InvalidArgument => null,
         };
-        _render_value_to_parts(elem, true, parts, active, depth + 1);
+        _render_value_to_parts(elem, true, mut parts, mut active, depth + 1);
         i += 1;
     }
     if (n == 1) {
-        _push_text(parts, ",");
+        _push_text(mut parts, ",");
     }
-    _push_text(parts, ")");
+    _push_text(mut parts, ")");
 }

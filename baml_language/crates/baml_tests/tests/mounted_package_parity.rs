@@ -285,7 +285,7 @@ fn a_consumer_linked_against_the_served_dependency_is_byte_identical_to_the_sour
     let user = r#"
 function main() -> int throws never {
     let widget = app.Widget { name: "widget", value: 7 }
-    let boxed = app.Box<app.Widget> { value: widget }
+    let boxed = app.Box<app.Widget> { value: widget.clone() }
     let score: app.Score = 3
     widget.measure() + app.measure_twice(widget) + score + boxed.value.value
 }
@@ -363,7 +363,7 @@ function status_score(status: app.Status) -> int throws never {
 function main() -> int throws never {
     let widget = app.Widget { name: "widget", value: 7 }
     let plain = app.Plain { name: "plain", value: 4 }
-    let boxed = app.Box<app.Widget> { value: widget }
+    let boxed = app.Box<app.Widget> { value: widget.clone() }
     let score: app.Score = 3
     let enum_score = status_score(app.Status.Retired)
     let local = Local { name: "local" }

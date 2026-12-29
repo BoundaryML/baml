@@ -85,12 +85,14 @@ impl PackageCache for ServedLib {
 async fn cross_package_bmeta_bcu_cleanup_works_end_to_end() {
     const LIB_SRC: &str = r#"
 class LibResource {
-    log: string[],
+    log: baml.sync.Mutex<string[]>,
     tag: string,
 
     implements baml.Cleanup {
         function cleanup(self) -> void throws never {
-            self.log.push(`lib:${self.tag}`);
+            self.log.with((mut l) -> void throws never {
+                l.push(`lib:${self.tag}`);
+            });
         }
     }
 }
@@ -99,8 +101,8 @@ class LibPlain {
     x: int,
 }
 
-function make_resource(log: string[], tag: string) -> LibResource throws never {
-    LibResource { log: log, tag: tag }
+function make_resource(log: baml.sync.Mutex<string[]>, tag: string) -> LibResource throws never {
+    LibResource { log: log.clone(), tag: tag }
 }
 "#;
 
@@ -180,13 +182,14 @@ function bad_cross_pkg_cleanup(r: lib.LibResource) -> void throws never {
         db.file(
             "main.baml",
             r#"
-function abandon_lib(log: string[]) -> void throws never {
+function abandon_lib(log: baml.sync.Mutex<string[]>) -> void throws never {
     let _r = lib.make_resource(log, "gc");
 }
 
 function main() -> string throws never {
     // GC finalization on imported class.
-    let gc_log: string[] = [];
+    let init: string[] = [];
+    let gc_log = baml.sync.Mutex.new(move init);
     abandon_lib(gc_log);
     baml.sys.collect_garbage();
     baml.sys.collect_garbage();
@@ -196,7 +199,8 @@ function main() -> string throws never {
     let res_impl = reflect.Type.of<lib.LibResource>().implements(cleanup_ty);
     let plain_impl = reflect.Type.of<lib.LibPlain>().implements(cleanup_ty);
 
-    `${gc_log.join(",")}|${res_impl}:${plain_impl}`
+    let joined = gc_log.with((mut l) -> string throws never { l.join(",") });
+    `${joined}|${res_impl}:${plain_impl}`
 }
 "#,
         );

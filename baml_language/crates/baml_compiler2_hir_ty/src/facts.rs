@@ -216,6 +216,9 @@ fn bounded_substitute_into(
         Ty::List(inner) => Ty::List(Box::new(bounded_substitute_into(
             params, inner, args, remaining,
         )?)),
+        Ty::ReadOnly(inner) => Ty::ReadOnly(Box::new(bounded_substitute_into(
+            params, inner, args, remaining,
+        )?)),
         Ty::Map { key, value } => Ty::Map {
             key: Box::new(bounded_substitute_into(params, key, args, remaining)?),
             value: Box::new(bounded_substitute_into(params, value, args, remaining)?),
@@ -252,6 +255,7 @@ fn bounded_substitute_into(
                         name: p.name.clone(),
                         ty: bounded_substitute_into(params, &p.ty, args, remaining)?,
                         mode: p.mode,
+                        pass_mode: p.pass_mode,
                     })
                 })
                 .collect::<Option<_>>()?,
@@ -439,6 +443,14 @@ impl TypeContext for Facts<'_> {
             &subject,
             8,
         )
+    }
+
+    fn is_implicitly_shared_class(&self, name: &DeclName) -> bool {
+        is_implicitly_shared_class(self.db, name)
+    }
+
+    fn interface_is_readonly_compatible(&self, name: &DeclName) -> bool {
+        interface_is_readonly_compatible(self.db, name)
     }
 
     fn associated_type_bound(&self, interface: &Interface, assoc: Name) -> Vec<Interface> {
@@ -640,5 +652,241 @@ impl TypeContext for Facts<'_> {
             };
         }
         ProjectionStep::Opaque
+    }
+}
+
+/// Classes that are implicitly shared handles (`Arc`-like): O(1) copyable and
+/// invariant under `ReadOnly<C> == C`.
+pub(crate) fn is_implicitly_shared_class(db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> bool {
+    let lang = lang_roots(db);
+    let root = name.root();
+    let ns: Vec<&str> = name.namespace().iter().map(Name::as_str).collect();
+    let item = name.name().as_str();
+    if lang.is(baml_base::LangPackage::Baml, root) {
+        matches!(
+            (ns.as_slice(), item),
+            (
+                ["sync"],
+                "Mutex" | "Semaphore" | "Permit" | "Channel" | "Ticket"
+            ) | (["spawn"], "CancelToken" | "TaskId")
+                | (
+                    ["sys"],
+                    "OsThread" | "_SubprocessState" | "ReadPipe" | "WritePipe"
+                )
+                | (["host"], "Value")
+                | (["env"], "Ref")
+                | (["media"], "Image" | "Audio" | "Video" | "Pdf")
+                | (["regex"], "Regex")
+                | (["glob"], "Glob")
+                | (["url"], "Url" | "Origin")
+                | (["csv"], "Record")
+                | (
+                    ["time"],
+                    "Duration"
+                        | "Instant"
+                        | "PlainDate"
+                        | "PlainTime"
+                        | "PlainDateTime"
+                        | "ZonedDateTime"
+                        | "TimeZoneOffset"
+                )
+                | (["fs"], "File" | "Lock")
+                | (["net"], "TcpStream" | "TcpListener" | "UdpSocket")
+                | (["ws"], "WebSocket")
+                | (
+                    ["http"],
+                    "_ResponseBody" | "_SseState" | "_ServerState" | "_TlsKeys" | "_Upgraded"
+                )
+                | (
+                    ["crypto"],
+                    "Aes256GcmSiv"
+                        | "Aes128GcmSiv"
+                        | "ChaCha20Poly1305"
+                        | "XChaCha20Poly1305"
+                        | "RsaSha256"
+                )
+        )
+    } else if lang.is(baml_base::LangPackage::Reflect, root) {
+        true
+    } else if lang.is(baml_base::LangPackage::Trace, root) {
+        matches!(
+            (ns.as_slice(), item),
+            ([], "SpanId" | "Options" | "ReservedSpan" | "Span")
+        )
+    } else if lang.is(baml_base::LangPackage::Ai, root) {
+        matches!(
+            (ns.as_slice(), item),
+            ([], "Prompt" | "OutputFormat") | (["clients"], "Retry" | "RoundRobin" | "Fallback")
+        )
+    } else if lang.is(baml_base::LangPackage::Testing, root) {
+        matches!((ns.as_slice(), item), ([], "TestFile"))
+    } else if lang.is(baml_base::LangPackage::Openai, root) {
+        matches!(
+            (ns.as_slice(), item),
+            (
+                [],
+                "ChatClient"
+                    | "ResponsesClient"
+                    | "AzureClient"
+                    | "GenericClient"
+                    | "OllamaClient"
+                    | "OpenRouterClient"
+                    | "ImageClient"
+                    | "DecisionsClient"
+            )
+        )
+    } else if lang.is(baml_base::LangPackage::Anthropic, root) {
+        matches!((ns.as_slice(), item), ([], "Client"))
+    } else if lang.is(baml_base::LangPackage::Google, root) {
+        matches!((ns.as_slice(), item), ([], "GeminiClient" | "VertexClient"))
+    } else if lang.is(baml_base::LangPackage::Aws, root) {
+        matches!((ns.as_slice(), item), ([], "BedrockClient"))
+    } else if lang.is(baml_base::LangPackage::Vercel, root) {
+        matches!((ns.as_slice(), item), ([], "AiGatewayImageClient"))
+    } else if lang.is(baml_base::LangPackage::ClaudeCode, root) {
+        matches!((ns.as_slice(), item), ([], "ClaudeCodeClient"))
+    } else if lang.is(baml_base::LangPackage::Codex, root) {
+        matches!((ns.as_slice(), item), ([], "CodexClient"))
+    } else if lang.is(baml_base::LangPackage::Typesafeai, root) {
+        matches!((ns.as_slice(), item), ([], "Client"))
+    } else {
+        false
+    }
+}
+
+/// Whether `ReadOnly<T>` automatically satisfies interface `name` (every method
+/// on `name` uses `self` or `self: ReadOnly<Self>`, with no `mut self` or
+/// `move self`).
+pub(crate) fn interface_is_readonly_compatible(
+    db: &dyn baml_compiler2_hir::Db,
+    name: &DeclName,
+) -> bool {
+    match definition_of(db, name) {
+        Some(Definition::Interface(iface)) => {
+            let data = baml_compiler2_hir::item_data::interface_data(db, iface);
+            data.methods.iter().all(|&method| {
+                let fn_data = baml_compiler2_hir::item_data::function_data(db, method);
+                fn_data
+                    .params
+                    .first()
+                    .filter(|p| p.name.as_str() == "self")
+                    .is_none_or(|p| p.pass_mode.is_read())
+            })
+        }
+        _ => {
+            if let Some(iface) = crate::extern_loc::mounted_interface_loc(db, name) {
+                let row = crate::extern_loc::extern_interface_row(db, iface);
+                row.required_methods
+                    .iter()
+                    .chain(row.default_methods.iter())
+                    .all(|method| {
+                        method
+                            .params
+                            .first()
+                            .filter(|p| p.name.as_deref() == Some("self"))
+                            .is_none_or(|p| p.pass_mode.is_read())
+                    })
+            } else {
+                false
+            }
+        }
+    }
+}
+
+/// Whether an interned type is O(1) copyable (primitives, strings, bytes,
+/// enums, `ReadOnly<T>`, functions, futures, implicitly shared handles like
+/// `Mutex<T>`, and tuples/unions composed solely of copyable types).
+pub(crate) fn is_copy_ty_interned(
+    db: &dyn baml_compiler2_hir::Db,
+    ty: &baml_type::interned::Ty,
+) -> bool {
+    use baml_type::interned::InferTy;
+    match ty.kind() {
+        InferTy::Int
+        | InferTy::Bigint
+        | InferTy::Float
+        | InferTy::String
+        | InferTy::Bool
+        | InferTy::Null
+        | InferTy::Uint8Array
+        | InferTy::Literal(..)
+        | InferTy::Enum(..)
+        | InferTy::EnumVariant(..)
+        | InferTy::FreshEnumVariant(..)
+        | InferTy::Type
+        | InferTy::Resource
+        | InferTy::PromptAst
+        | InferTy::Function { .. }
+        | InferTy::Future(..)
+        | InferTy::ReadOnly(..)
+        | InferTy::Never
+        | InferTy::Error
+        | InferTy::InferVar { .. } => true,
+        InferTy::Class(qn, _) => is_implicitly_shared_class(db, qn),
+        InferTy::Tuple(elems) => elems.iter().all(|e| is_copy_ty_interned(db, e)),
+        InferTy::Union(members) => members.iter().all(|m| is_copy_ty_interned(db, m)),
+        InferTy::List(..)
+        | InferTy::Map { .. }
+        | InferTy::Interface(..)
+        | InferTy::TypeVar(..)
+        | InferTy::AssociatedTypeProjection { .. }
+        | InferTy::TypeAlias(..)
+        | InferTy::GenericTypeAlias(..)
+        | InferTy::Unknown => false,
+    }
+}
+
+/// Apply the algebraic laws of `ReadOnly<T>` on an interned type:
+/// - Idempotent: `ReadOnly<ReadOnly<T>> == ReadOnly<T>`
+/// - No-op on copyable/primitives/implicitly shared handles (`Mutex<T>`)
+/// - Distributes over unions and tuples
+pub(crate) fn make_readonly_interned(
+    facts: &Facts<'_>,
+    ty: &baml_type::interned::Ty,
+) -> baml_type::interned::Ty {
+    use baml_type::interned::{InferTy, Ty};
+    match ty.kind() {
+        InferTy::ReadOnly(_) => ty.clone(),
+        _ if is_copy_ty_interned(facts.db, ty) => ty.clone(),
+        InferTy::Union(members) => {
+            let mapped: Vec<Ty> = members
+                .iter()
+                .map(|m| make_readonly_interned(facts, m))
+                .collect();
+            crate::infer::union_of_tys(facts, &mapped)
+        }
+        InferTy::Tuple(elems) => Ty::intern(InferTy::Tuple(
+            elems
+                .iter()
+                .map(|e| make_readonly_interned(facts, e))
+                .collect(),
+        )),
+        _ => Ty::intern(InferTy::ReadOnly(ty.clone())),
+    }
+}
+
+/// Unwrap outer `ReadOnly<T>` (and across unions/tuples) to obtain the
+/// mutable counterpart produced by `.clone()`.
+pub(crate) fn strip_readonly_interned(
+    facts: &Facts<'_>,
+    ty: &baml_type::interned::Ty,
+) -> baml_type::interned::Ty {
+    use baml_type::interned::{InferTy, Ty};
+    match ty.kind() {
+        InferTy::ReadOnly(inner) => strip_readonly_interned(facts, inner),
+        InferTy::Union(members) => {
+            let mapped: Vec<Ty> = members
+                .iter()
+                .map(|m| strip_readonly_interned(facts, m))
+                .collect();
+            crate::infer::union_of_tys(facts, &mapped)
+        }
+        InferTy::Tuple(elems) => Ty::intern(InferTy::Tuple(
+            elems
+                .iter()
+                .map(|e| strip_readonly_interned(facts, e))
+                .collect(),
+        )),
+        _ => ty.clone(),
     }
 }

@@ -263,12 +263,16 @@ impl FormatNode for ParamList {
 impl FormatNode for Param {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
+        let mode = node
+            .mode
+            .map_or(Doc::NIL, |m| f.docs.concat([f.token(m), Doc::SPACE]));
         let name = f.tree.present(node.name);
         let before_default = node.ascription.map_or(AnyNodeId::of(name), AnyNodeId::of);
         let default = node.default.map_or(Doc::NIL, |default| {
             f.continuation(before_default, f.node(default))
         });
         f.docs.concat([
+            mode,
             f.node(name),
             f.continuation(
                 AnyNodeId::of(name),

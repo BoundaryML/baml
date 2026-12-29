@@ -54,8 +54,10 @@ class ShadowFields {
 type Callback = (value: int) -> string throws never;
 
 function narrows_anyclass(v: unknown) -> bool throws never {
-    let c: reflect.AnyClass = v else { return false; };
-    c.type() == reflect.Type.of_value(v)
+    if let c: reflect.AnyClass = v {
+        return c.type() == reflect.Type.of_value(v);
+    }
+    false
 }
 
 function own(name: string) -> string {
@@ -86,7 +88,7 @@ test "primitives, enum values and containers do not narrow to AnyClass" {
 
 test "requires AnyClass and a blanket impl bounded by AnyClass" {
     let pt = Point { x: 7, y: "ok" };
-    let boxed = Box<Point> { value: pt };
+    let boxed = Box<Point> { value: pt.clone() };
     assert.equal(pt.tag(), "pt:7")
     assert.equal(boxed.wrapped(), "wrapped:" + own("Point"))
     assert.is_true(Point.type().implements(reflect.Type.of<Tagged>()))
@@ -96,7 +98,7 @@ test "requires AnyClass and a blanket impl bounded by AnyClass" {
 
 test "a class's own fields shadow AnyClass methods until narrowed" {
     let sf = ShadowFields { name: "fn", type: 42, attributes: "fa" };
-    let sf_any: reflect.AnyClass = sf else { throw "sf"; };
+    let sf_any: reflect.AnyClass = sf.clone() else { throw "sf"; };
     assert.equal(sf.name, "fn")
     assert.equal(sf.type, 42)
     assert.equal(sf.attributes, "fa")

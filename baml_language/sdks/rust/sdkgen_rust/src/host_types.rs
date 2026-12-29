@@ -63,6 +63,7 @@ fn widen_literals(ty: &Ty) -> Ty {
                     name: param.name.clone(),
                     ty: widen_literals(&param.ty),
                     mode: param.mode,
+                    pass_mode: param.pass_mode,
                 })
                 .collect(),
             ret: Box::new(widen_literals(ret)),

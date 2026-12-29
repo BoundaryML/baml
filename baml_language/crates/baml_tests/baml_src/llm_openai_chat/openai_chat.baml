@@ -1735,9 +1735,9 @@ test "chat_cache_delimiter_is_a_breakpoint_on_the_part_before" {
 // message sends no breakpoint. One with null `args` takes the client's default,
 // which this client's model (GPT-5.5 or earlier) does not have: it is as if it
 // were not written.
-function ChatCacheArgs(args: json) -> string {
+function ChatCacheArgs(args: baml.sync.Mutex<json>) -> string {
     client: "openai/gpt-4o-mini"
-    prompt: `${role("system")}${cache({ "mode": "explicit" })}Rules.${role("user")}Stable.${cache(args)} Variable.`
+    prompt: `${role("system")}${cache({ "mode": "explicit" })}Rules.${role("user")}Stable.${cache(args.with((mut a: json) -> json { a.clone() }))} Variable.`
 }
 
 class ChatCacheArgsRequest {
@@ -1752,7 +1752,7 @@ function _chat_cache_args(args: json) -> ChatCacheArgsRequest {
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
             let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let spec = ChatCacheArgs@spec(args);
+            let spec = ChatCacheArgs@spec(baml.sync.Mutex.new(args.clone()));
             let _ = cl.invoke(
                 ai.ModelTurnInput {
                     prompt: spec.prompt_template,
@@ -2124,7 +2124,7 @@ function chat_parses_audio_output() -> string {
             let media: ai.content.Media[] = [];
             for (let block in turn.content) {
                 if let m: ai.content.Media = block {
-                    media.push(m);
+                    media.push(m.clone());
                 }
             }
             let first = media.at(0);

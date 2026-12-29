@@ -177,7 +177,8 @@ function iter_array_iter_lazy_over_source_details() -> int[] {
 }
 
 test "iter_array_iter_lazy_over_source" {
-  assert.equal(iter_array_iter_lazy_over_source_details(), [3, 2, 1, 3])
+  // Under value semantics, `Array.iter()` snapshots the array at creation time.
+  assert.equal(iter_array_iter_lazy_over_source_details(), [2, 1, 1])
 }
 
 function iter_for_loop_sees_push_during_iteration() -> int[] {
@@ -193,7 +194,8 @@ function iter_for_loop_sees_push_during_iteration() -> int[] {
 }
 
 test "iter_for_loop_sees_push_during_iteration" {
-  assert.equal(iter_for_loop_sees_push_during_iteration(), [1, 2, 3])
+  // `for` over an array iterates over its snapshot without aliasing `xs`.
+  assert.equal(iter_for_loop_sees_push_during_iteration(), [1, 2])
 }
 
 function iter_for_loop_pop_during_iteration() -> int[] {
@@ -207,7 +209,8 @@ function iter_for_loop_pop_during_iteration() -> int[] {
 }
 
 test "iter_for_loop_pop_during_iteration" {
-  assert.equal(iter_for_loop_pop_during_iteration(), [1, 2])
+  // `for` over an array iterates over its snapshot even as `xs` is popped.
+  assert.equal(iter_for_loop_pop_during_iteration(), [1, 2, 3, 4])
 }
 
 function iter_array_eager_filter_map() -> int[] {
@@ -527,8 +530,8 @@ function iter_flatten() -> int[] {
     baml.iter.ArrayIterator.new([1, 2]),
     baml.iter.ArrayIterator.new([3, 4]),
   ];
-  let outer: baml.iter.Iterator<Item = baml.iter.ArrayIterator<int>, Error = never> = baml.iter.ArrayIterator.new(xs);
-  baml.iter.flatten(outer).collect()
+  let outer: baml.iter.Iterator<Item = baml.iter.ArrayIterator<int>, Error = never> = baml.iter.ArrayIterator.new(move xs);
+  baml.iter.flatten(move outer).collect()
 }
 
 test "iter_flatten" {
@@ -716,7 +719,7 @@ class FlakyIterator {
   pos: int,
   fail_at: int,
 
-  function new(values: int[], fail_at: int) -> FlakyIterator throws never {
+  function new(move values: int[], fail_at: int) -> FlakyIterator throws never {
     FlakyIterator { values: values, pos: 0, fail_at: fail_at }
   }
 
@@ -725,7 +728,7 @@ class FlakyIterator {
     type Error = baml.errors.InvalidArgument
 
     function iter(self) -> baml.iter.Iterator<Item = int, Error = baml.errors.InvalidArgument> throws never {
-      self
+      self.clone()
     }
   }
 
@@ -733,7 +736,7 @@ class FlakyIterator {
     type Item = int
     type Error = baml.errors.InvalidArgument
 
-    function next(self) -> int | baml.iter.Done throws baml.errors.InvalidArgument {
+    function next(mut self) -> int | baml.iter.Done throws baml.errors.InvalidArgument {
       if (self.pos == self.fail_at) {
         self.fail_at = -1;
         throw baml.errors.InvalidArgument { message: "flaky" }
@@ -755,7 +758,7 @@ class ResumableIterator {
   pos: int,
   done_at: int,
 
-  function new(values: int[], done_at: int) -> ResumableIterator throws never {
+  function new(move values: int[], done_at: int) -> ResumableIterator throws never {
     ResumableIterator { values: values, pos: 0, done_at: done_at }
   }
 
@@ -764,7 +767,7 @@ class ResumableIterator {
     type Error = never
 
     function iter(self) -> baml.iter.Iterator<Item = int, Error = never> throws never {
-      self
+      self.clone()
     }
   }
 
@@ -772,7 +775,7 @@ class ResumableIterator {
     type Item = int
     type Error = never
 
-    function next(self) -> int | baml.iter.Done throws never {
+    function next(mut self) -> int | baml.iter.Done throws never {
       if (self.pos == self.done_at) {
         self.done_at = -1;
         return baml.iter.Done {  };

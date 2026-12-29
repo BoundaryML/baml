@@ -342,6 +342,7 @@ impl Viewpoint<'_> {
             alias.target,
             baml_type::compiler_aliases::AliasTarget::Media(_)
                 | baml_type::compiler_aliases::AliasTarget::Set
+                | baml_type::compiler_aliases::AliasTarget::Mutex
         )
         .then(|| alias.display_name())
     }

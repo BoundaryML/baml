@@ -24,7 +24,7 @@ test "requires_and_bounded_impl_membership_agree_for_real_classes" {
 
             function main() -> bool {
                 let record = Record { label: "ok" }
-                let boxed = Box<Record> { value: record }
+                let boxed = Box<Record> { value: record.clone() }
                 record.tag() == "record:ok"
                     && boxed.wrapped() == "wrapped:Record"
                     && Record.type().implements(reflect.Type.of<Tagged>())
@@ -46,7 +46,7 @@ test "membership_is_class_only_and_kind_views_are_ordinary_classes" {
             type Callback = (value: int) -> string throws never
 
             function narrows(value: unknown) -> bool throws never {
-                let class_value: reflect.AnyClass = value else {
+                let class_value: reflect.AnyClass = value.clone() else {
                     return false
                 }
                 class_value.type() == reflect.Type.of_value(value)
@@ -162,13 +162,13 @@ test "concrete_members_keep_precedence_until_explicitly_narrowed" {
                 value: T
 
                 function new(value: T) -> OutOfBodyBox<T> throws never {
-                    OutOfBodyBox<T> { value: value }
+                    OutOfBodyBox<T> { value: value.clone() }
                 }
             }
 
             implements<T> ExistingOutOfBody<T> for OutOfBodyBox<T> {
                 function get(self) -> T {
-                    self.value
+                    self.value.clone()
                 }
             }
 
@@ -181,7 +181,7 @@ test "concrete_members_keep_precedence_until_explicitly_narrowed" {
                 let methods = ExistingMethods {}
                 let boxed = OutOfBodyBox.new("out-of-body")
                 let boxed_value = boxed.get()
-                let reflected: reflect.AnyClass = fields else {
+                let reflected: reflect.AnyClass = fields.clone() else {
                     throw "Expected class"
                 }
 

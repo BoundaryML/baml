@@ -142,7 +142,7 @@ class Array<T> {
     /// Appends `item` to the end of the array and returns the new length.
     /// Amortized `O(1)`.
     //baml:trust_me_bro
-    function push(self, item: T) -> int throws never {
+    function push(mut self, move item: T) -> int throws never {
         `
             bb0: {
                 _0 = heap.array_push(copy _1, copy _2);
@@ -158,7 +158,7 @@ class Array<T> {
     /// last element was `null`". Drive a drain loop off `length()` in that
     /// case.
     //baml:trust_me_bro
-    function pop(self) -> T? throws never {
+    function pop(mut self) -> T? throws never {
         `
             bb0: {
                 _0 = heap.array_pop(copy _1);
@@ -181,7 +181,7 @@ class Array<T> {
     /// xs.remove_at(99)  // null
     /// ```
     //baml:trust_me_bro
-    function remove_at(self, index: int) -> T? throws never {
+    function remove_at(mut self, index: int) -> T? throws never {
         `
             bb0: {
                 _0 = heap.array_remove_at(copy _1, copy _2);
@@ -220,9 +220,9 @@ class Array<T> {
         let n = items.length();
         let i = 0;
         while (i < n) {
-            let x = items[i];
+            let x = items[i].clone();
             if (predicate(x)) {
-                out.push(x);
+                out.push(move x);
             }
             i += 1;
         }
@@ -241,7 +241,7 @@ class Array<T> {
             match (fn(x)) {
                 null => {},
                 let y: U => {
-                    out.push(y);
+                    out.push(move y);
                 },
             }
         }
@@ -301,10 +301,10 @@ class Array<T> {
     /// ```baml
     /// xs.sort_by((a: int, b: int) -> baml.ops.Ordering throws never { a.cmp(b) })
     /// ```
-    function sort_by<E>(self, compare: (T, T) -> root.ops.Ordering throws E) -> T[] throws E {
+    function sort_by<E>(mut self, compare: (T, T) -> root.ops.Ordering throws E) -> void throws E {
         let n = self.length();
         if (n <= 1) {
-            return self;
+            return;
         }
         let source = self.slice(0, n);
         let merged: T[] = [];
@@ -325,21 +325,21 @@ class Array<T> {
                 while (left < middle && right < run_end) {
                     match (compare(source[left], source[right])) {
                         root.ops.Ordering.Greater => {
-                            merged.push(source[right]);
+                            merged.push(source[right].clone());
                             right += 1;
                         },
                         _ => {
-                            merged.push(source[left]);
+                            merged.push(source[left].clone());
                             left += 1;
                         },
                     }
                 }
                 while (left < middle) {
-                    merged.push(source[left]);
+                    merged.push(source[left].clone());
                     left += 1;
                 }
                 while (right < run_end) {
-                    merged.push(source[right]);
+                    merged.push(source[right].clone());
                     right += 1;
                 }
                 run_start = run_end;
@@ -353,10 +353,9 @@ class Array<T> {
         self.clear();
         let i = 0;
         while (i < n) {
-            self.push(source[i]);
+            self.push(source[i].clone());
             i += 1;
         }
-        self
     }
 
     /// Sorts the array in place by a key, then returns `self` — the same array
@@ -374,12 +373,12 @@ class Array<T> {
     ///
     /// The key type must implement `baml.ops.Compare`, whose ordering is total
     /// and `throws never`, so the only error is the key callback's own `E`.
-    function sort_by_key<U extends root.ops.Compare, E>(self, key: (T) -> U throws E) -> T[]
+    function sort_by_key<U extends root.ops.Compare, E>(mut self, key: (T) -> U throws E) -> void
         throws E
     {
         let n = self.length();
         if (n <= 1) {
-            return self;
+            return;
         }
         let items = self.slice(0, n);
         // Keep each computed key with its element, including nullable elements.
@@ -394,9 +393,8 @@ class Array<T> {
         // Write back only after every key and comparison succeeds.
         self.clear();
         for (let pair in decorated) {
-            self.push(pair.1);
+            self.push(move pair.1);
         }
-        return self;
     }
 
     /// Returns the elements from `start` (inclusive) to `end` (exclusive).
@@ -545,7 +543,7 @@ class Array<T> {
         let n = items.length();
         let i = 0;
         while (i < n) {
-            let x = items[i];
+            let x = items[i].clone();
             if (predicate(x)) {
                 return x;
             }
@@ -592,7 +590,7 @@ class Array<T> {
         let items = self.slice(0, self.length());
         let i = items.length() - 1;
         while (i >= 0) {
-            let x = items[i];
+            let x = items[i].clone();
             if (predicate(x)) {
                 return x;
             }
@@ -693,7 +691,7 @@ class Array<T> {
     /// [1, 2, 3, 4].reduce((acc: int, x: int) -> int { acc + x }, 0)   // 10
     /// [].reduce((acc: int, x: int) -> int { acc + x }, 42)            // 42
     /// ```
-    function reduce<A, E>(self, reducer: (A, T) -> A throws E, initial: A) -> A throws E {
+    function reduce<A, E>(self, reducer: (A, T) -> A throws E, move initial: A) -> A throws E {
         let items = self.slice(0, self.length());
         let n = items.length();
         let acc = initial;
@@ -728,7 +726,7 @@ class Array<T> {
             let m = sub.length();
             let j = 0;
             while (j < m) {
-                out.push(sub[j]);
+                out.push(sub[j].clone());
                 j += 1;
             }
             i += 1;
@@ -742,7 +740,7 @@ class Array<T> {
     /// it observes the empty array too. Rebind to a fresh `[]` to leave the
     /// original alone.
     //baml:trust_me_bro
-    function clear(self) -> null throws never {
+    function clear(mut self) -> null throws never {
         `
             bb0: {
                 _0 = heap.array_clear(copy _1);
@@ -764,7 +762,7 @@ class Array<T> {
     /// xs              // [2, 3]
     /// [].shift()      // null
     /// ```
-    function shift(self) -> T? throws never {
+    function shift(mut self) -> T? throws never {
         self.remove_at(0)
     }
 
@@ -779,8 +777,8 @@ class Array<T> {
     /// xs.unshift(1)   // 3   (new length)
     /// xs              // [1, 2, 3]
     /// ```
-    function unshift(self, item: T) -> int throws never {
-        self.insert(item, 0) catch (e) {
+    function unshift(mut self, move item: T) -> int throws never {
+        self.insert(move item, 0) catch (e) {
             _ => self.length(),
         }
     }
@@ -806,7 +804,7 @@ class Array<T> {
     /// xs.insert(0, 100)      // throws — idx beyond length
     /// ```
     //baml:trust_me_bro
-    function insert(self, item: T, idx: int) -> int throws root.errors.InvalidArgument {
+    function insert(mut self, move item: T, idx: int) -> int throws root.errors.InvalidArgument {
         `
             bb0: {
                 _0 = do_not_use_heap_call array_insert(copy _1, copy _2, copy _3) -> [bb1];
@@ -847,7 +845,7 @@ class Array<T> {
     /// xs.splice(99, 0, [])         // throws — start out of range
     /// ```
     //baml:trust_me_bro
-    function splice(self, start: int, count: int, replace: T[]) -> null
+    function splice(mut self, start: int, count: int, move replace: T[]) -> null
         throws root.errors.InvalidArgument
     {
         `
@@ -920,7 +918,7 @@ class Map<K, V> {
     /// writes to the map during iteration, including writes from other tasks.
     function keys(self) -> root.iter.Iterator<Item = K, Error = never> throws never {
         self.entries().map((pair: (K, V)) -> K throws never {
-            pair.0
+            pair.0.clone()
         })
     }
 
@@ -929,7 +927,7 @@ class Map<K, V> {
     /// writes to the map during iteration, including writes from other tasks.
     function values(self) -> root.iter.Iterator<Item = V, Error = never> throws never {
         self.entries().map((pair: (K, V)) -> V throws never {
-            pair.1
+            pair.1.clone()
         })
     }
 
@@ -985,7 +983,7 @@ class Map<K, V> {
                     break;
                 },
                 let pair: (K, V) => {
-                    result.set(pair.0, pair.1);
+                    result.set(move pair.0, move pair.1);
                 },
             }
         }
@@ -1007,7 +1005,7 @@ class Map<K, V> {
     /// ```
     //baml:dispatches hash eq
     //baml:trust_me_bro
-    function set(self, key: K, value: V) -> V? throws never {
+    function set(mut self, move key: K, move value: V) -> V? throws never {
         `
             bb0: {
                 _0 = do_not_use_heap_call map_set(copy _1, copy _2, copy _3) -> [bb1];
@@ -1072,7 +1070,7 @@ class Map<K, V> {
     /// ```
     //baml:dispatches hash eq
     //baml:trust_me_bro
-    function delete(self, key: K) -> V? throws never {
+    function delete(mut self, key: K) -> V? throws never {
         `
             bb0: {
                 _0 = do_not_use_heap_call map_delete(copy _1, copy _2) -> [bb1];
@@ -1102,7 +1100,7 @@ class Map<K, V> {
     /// ```
     //baml:dispatches hash eq
     //baml:trust_me_bro
-    function get_or_insert(self, key: K, default: V) -> V throws never {
+    function get_or_insert(mut self, move key: K, move default: V) -> V throws never {
         `
             bb0: {
                 _0 = do_not_use_heap_call map_get_or_insert(copy _1, copy _2, copy _3) -> [bb1];
@@ -1119,7 +1117,7 @@ class Map<K, V> {
     /// observes the empty map too. Rebind to a fresh `{}` to leave the original
     /// alone.
     //baml:trust_me_bro
-    function clear(self) -> null throws never {
+    function clear(mut self) -> null throws never {
         `
             bb0: {
                 _0 = heap.map_clear(copy _1);
@@ -1170,18 +1168,18 @@ class Set<T> {
     function from(items: T[]) -> Set<T> throws never {
         let entries: map<T, null> = {};
         for (let item in items) {
-            entries.set(item, null);
+            entries.set(move item, null);
         }
         Set<T> { _entries: entries }
     }
 
     /// Inserts `item` into the set. Returns `true` if `item` was newly
     /// inserted, or `false` if it was already present. `O(1)`.
-    function add(self, item: T) -> bool throws never {
+    function add(mut self, move item: T) -> bool throws never {
         if (self._entries.has(item)) {
             return false;
         }
-        self._entries.set(item, null);
+        self._entries.set(move item, null);
         true
     }
 
@@ -1193,7 +1191,7 @@ class Set<T> {
     /// Removes `item` from the set. Returns `true` if `item` was present and
     /// removed, or `false` if it was absent. Preserves the insertion order of
     /// the remaining elements.
-    function remove(self, item: T) -> bool throws never {
+    function remove(mut self, item: T) -> bool throws never {
         if (!self._entries.has(item)) {
             return false;
         }
@@ -1213,7 +1211,7 @@ class Set<T> {
     }
 
     /// Removes every element from the set, leaving `length() == 0`.
-    function clear(self) -> void throws never {
+    function clear(mut self) -> void throws never {
         self._entries.clear();
     }
 
@@ -1228,10 +1226,10 @@ class Set<T> {
     function union(self, other: Set<T>) -> Set<T> throws never {
         let entries: map<T, null> = {};
         for (let item in self._entries.keys()) {
-            entries.set(item, null);
+            entries.set(move item, null);
         }
         for (let item in other._entries.keys()) {
-            entries.set(item, null);
+            entries.set(move item, null);
         }
         Set<T> { _entries: entries }
     }
@@ -1242,7 +1240,7 @@ class Set<T> {
         let entries: map<T, null> = {};
         for (let item in self._entries.keys()) {
             if (other._entries.has(item)) {
-                entries.set(item, null);
+                entries.set(move item, null);
             }
         }
         Set<T> { _entries: entries }
@@ -1254,7 +1252,7 @@ class Set<T> {
         let entries: map<T, null> = {};
         for (let item in self._entries.keys()) {
             if (!other._entries.has(item)) {
-                entries.set(item, null);
+                entries.set(move item, null);
             }
         }
         Set<T> { _entries: entries }

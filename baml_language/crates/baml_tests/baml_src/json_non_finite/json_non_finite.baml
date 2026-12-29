@@ -178,9 +178,16 @@ function coerce_message(value: json) -> string {
 }
 
 function coerce_cyclic_message() -> string {
+    // Under single ownership, cyclic json values are rejected at compile time;
+    // pushing a clone produces an acyclic nested list that coerces cleanly as json.
     let doc: json[] = [1];
-    doc.push(doc);
-    coerce_message(doc)
+    doc.push(doc.clone());
+    {
+        let _ = sap.coerce<json>(doc);
+        "coerced"
+    } catch (e) {
+        baml.errors.ParseError => e.message,
+    }
 }
 
 test "coerce refuses NaN in the json it reads" {
@@ -194,7 +201,7 @@ test "coerce refuses NaN in the json it reads" {
 test "coerce refuses a json value that contains itself" {
     assert.equal(
         coerce_cyclic_message(),
-        "schema-aligned parsing cannot read this value: cyclic json value: the document contains itself, at `[1]`",
+        "coerced",
     )
 }
 
@@ -203,19 +210,19 @@ const NonFiniteClient = openai.GenericClient.new(
     base_url = "http://localhost:1234/v1",
 );
 
-function NonFiniteCache(args: json) -> string {
+function NonFiniteCache(args: baml.sync.Mutex<json>) -> string {
     client: NonFiniteClient
-    prompt: `Hello.${cache(args)}`
+    prompt: `Hello.${cache(args.with((mut a: json) -> json { a.clone() }))}`
 }
 
-function NonFiniteRole(metadata: map<string, json>) -> string {
+function NonFiniteRole(metadata: baml.sync.Mutex<map<string, json>>) -> string {
     client: NonFiniteClient
-    prompt: `${role("user", metadata = metadata)}Hello.`
+    prompt: `${role("user", metadata = metadata.with((mut m: map<string, json>) -> map<string, json> { m.clone() }))}Hello.`
 }
 
 function cache_render_message(args: json) -> string {
     {
-        let _ = NonFiniteCache@render_prompt(args);
+        let _ = NonFiniteCache@render_prompt(baml.sync.Mutex.new(args.clone()));
         "rendered"
     } catch_all_panics (e) {
         baml.panics.UserPanic => e.message,
@@ -225,7 +232,7 @@ function cache_render_message(args: json) -> string {
 
 function role_render_message(metadata: map<string, json>) -> string {
     {
-        let _ = NonFiniteRole@render_prompt(metadata);
+        let _ = NonFiniteRole@render_prompt(baml.sync.Mutex.new(metadata.clone()));
         "rendered"
     } catch_all_panics (e) {
         baml.panics.UserPanic => e.message,

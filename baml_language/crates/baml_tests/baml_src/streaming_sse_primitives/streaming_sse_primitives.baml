@@ -22,7 +22,11 @@ class SseJsonEvent {
 }
 
 class SseFixture {
-    base_url: string
+    base_url: baml.sync.Mutex<string>
+
+    function url(self) -> string throws never {
+        self.base_url.with((mut u: string) -> string { u })
+    }
 }
 
 function sse_routed_handler(req: baml.http.ServerRequest) -> baml.http.Response throws never {
@@ -91,7 +95,7 @@ function sse_fixture_runner(fx: SseFixture) -> testing.TestSetRunner {
         let env_base = baml.env.get("BAML_TEST_HTTP_BASE_URL") catch (_) { _ => null };
         match (env_base) {
             let base: string => {
-                fx.base_url = base;
+                fx.base_url.set(base);
                 (testing.Sequential())(children)
             },
             null => {
@@ -100,7 +104,7 @@ function sse_fixture_runner(fx: SseFixture) -> testing.TestSetRunner {
                 };
                 let task = spawn { server.serve(sse_routed_handler) };
                 defer { task.cancel() }
-                fx.base_url = "http://" + server.addr();
+                fx.base_url.set("http://" + server.addr());
                 (testing.Sequential())(children)
             },
         }
@@ -108,7 +112,7 @@ function sse_fixture_runner(fx: SseFixture) -> testing.TestSetRunner {
 }
 
 testset "streaming_sse_primitives" {
-    let fx = SseFixture { base_url: "" };
+    let fx = SseFixture { base_url: baml.sync.Mutex.new("") };
 
     testset "primitives" with sse_fixture_runner(fx) {
         // ─── fetch + next + close basics ─────────────────────────────────────
@@ -116,7 +120,7 @@ testset "streaming_sse_primitives" {
         test "sse_fetch_and_next_returns_events" {
             let sse = baml.http.send_sse(baml.http.Request {
                 method: "GET",
-                url: fx.base_url + "/sse/events",
+                url: fx.url() + "/sse/events",
                 headers: { },
                 body: "",
             });
@@ -130,7 +134,7 @@ testset "streaming_sse_primitives" {
         test "sse_next_returns_null_when_done" {
             let sse = baml.http.send_sse(baml.http.Request {
                 method: "GET",
-                url: fx.base_url + "/sse/only-one",
+                url: fx.url() + "/sse/only-one",
                 headers: { },
                 body: "",
             });
@@ -147,7 +151,7 @@ testset "streaming_sse_primitives" {
         test "sse_close_does_not_hang" {
             let sse = baml.http.send_sse(baml.http.Request {
                 method: "GET",
-                url: fx.base_url + "/sse/hello",
+                url: fx.url() + "/sse/hello",
                 headers: { },
                 body: "",
             });
@@ -162,7 +166,7 @@ testset "streaming_sse_primitives" {
             let ok = {
                 let _ = baml.http.send_sse(baml.http.Request {
                     method: "GET",
-                    url: fx.base_url + "/sse/status/500",
+                    url: fx.url() + "/sse/status/500",
                     headers: { },
                     body: "",
                 });
@@ -183,7 +187,7 @@ testset "streaming_sse_primitives" {
         test "sse_post_with_body" {
             let sse = baml.http.send_sse(baml.http.Request {
                 method: "POST",
-                url: fx.base_url + "/sse/post-body",
+                url: fx.url() + "/sse/post-body",
                 headers: { },
                 body: "my-request-body",
             });
@@ -200,7 +204,7 @@ testset "streaming_sse_primitives" {
             headers["authorization"] = "Bearer test-token-123";
             let sse = baml.http.send_sse(baml.http.Request {
                 method: "GET",
-                url: fx.base_url + "/sse/auth",
+                url: fx.url() + "/sse/auth",
                 headers: headers,
                 body: "",
             });
@@ -214,7 +218,7 @@ testset "streaming_sse_primitives" {
         test "sse_empty_stream_returns_null" {
             let sse = baml.http.send_sse(baml.http.Request {
                 method: "GET",
-                url: fx.base_url + "/sse/empty",
+                url: fx.url() + "/sse/empty",
                 headers: { },
                 body: "",
             });
@@ -227,7 +231,7 @@ testset "streaming_sse_primitives" {
         test "sse_next_after_close_returns_null" {
             let sse = baml.http.send_sse(baml.http.Request {
                 method: "GET",
-                url: fx.base_url + "/sse/hello",
+                url: fx.url() + "/sse/hello",
                 headers: { },
                 body: "",
             });
@@ -243,7 +247,7 @@ testset "streaming_sse_primitives" {
         test "sse_event_fields_in_json" {
             let sse = baml.http.send_sse(baml.http.Request {
                 method: "GET",
-                url: fx.base_url + "/sse/fields",
+                url: fx.url() + "/sse/fields",
                 headers: { },
                 body: "",
             });
@@ -260,7 +264,7 @@ testset "streaming_sse_primitives" {
         test "sse_event_id_null_when_not_set" {
             let sse = baml.http.send_sse(baml.http.Request {
                 method: "GET",
-                url: fx.base_url + "/sse/no-id",
+                url: fx.url() + "/sse/no-id",
                 headers: { },
                 body: "",
             });
@@ -279,7 +283,7 @@ testset "streaming_sse_primitives" {
             let ok = {
                 let _ = baml.http.send_sse(baml.http.Request {
                     method: "GET",
-                    url: fx.base_url + "/sse/status/403",
+                    url: fx.url() + "/sse/status/403",
                     headers: { },
                     body: "",
                 });
@@ -300,7 +304,7 @@ testset "streaming_sse_primitives" {
             let large_data = "x".repeat(50000);
             let sse = baml.http.send_sse(baml.http.Request {
                 method: "GET",
-                url: fx.base_url + "/sse/large",
+                url: fx.url() + "/sse/large",
                 headers: { },
                 body: "",
             });

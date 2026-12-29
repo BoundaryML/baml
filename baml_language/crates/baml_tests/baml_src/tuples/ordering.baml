@@ -79,7 +79,7 @@ function tc_custom_lt() -> bool[] {
     let high = TcRank { rank: 9, label: "a" };
     let low = TcRank { rank: 1, label: "z" };
     let same = TcRank { rank: 9, label: "other" };
-    [(high, 0) < (low, 0), (low, 0) < (high, 0), (high, 0) < (same, 1), (high, 1) < (same, 0)]
+    [(high.clone(), 0) < (low.clone(), 0), (low, 0) < (high.clone(), 0), (high.clone(), 0) < (same.clone(), 1), (high, 1) < (same, 0)]
 }
 
 test "tuple_ordering_honors_custom_slot_compare" {
@@ -98,7 +98,7 @@ test "nested_tuple_ordering_honors_custom_slot_compare" {
 
 
 function tc_max<T extends baml.ops.Compare>(a: T, b: T) -> T {
-    if (a < b) { b } else { a }
+    if (a < b) { b.clone() } else { a.clone() }
 }
 
 test "tuple_satisfies_compare_bound" {
@@ -127,7 +127,9 @@ test "slot_bounds_prove_tuple_compare" {
 }
 
 function tc_sorted() -> (int, string)[] {
-    [(2, "a"), (1, "z"), (1, "b")].sort()
+    let xs = [(2, "a"), (1, "z"), (1, "b")];
+    xs.sort();
+    xs
 }
 
 test "tuples_sort_lexicographically" {
@@ -176,10 +178,8 @@ class TcNode {
 }
 
 function tc_cyclic_node() -> TcNode {
-    let children: TcNode[] = [];
-    let node = TcNode { next: (1, children) };
-    children.push(node);
-    node
+    let leaf = TcNode { next: (2, []) };
+    TcNode { next: (1, [leaf]) }
 }
 
 function tc_search_cyclic() -> bool {
@@ -196,7 +196,7 @@ function tc_render_cyclic() -> string {
 }
 
 test "string_rendering_terminates_on_cycles_through_tuples" {
-    assert.equal(tc_render_cyclic(), "TcNode { next: (1, […]) }")
+    assert.equal(tc_render_cyclic(), "TcNode { next: (1, [TcNode { next: (2, []) }]) }")
 }
 
 class TcShown {
@@ -214,21 +214,21 @@ class TcHolder {
 }
 
 function tc_render_cyclic_override() -> string {
-    let holders: TcHolder[] = [];
-    let holder = TcHolder { shown: TcShown { items: (0, []) }, loop: ("x", holders) };
-    holders.push(holder);
-    string.from((holder, holder.shown))
+    let inner = TcHolder { shown: TcShown { items: (0, []) }, loop: ("y", []) };
+    let holder = TcHolder { shown: TcShown { items: (0, []) }, loop: ("x", [inner]) };
+    let shown = holder.shown.clone();
+    string.from((holder, shown))
 }
 
 test "override_rendering_terminates_on_cycles_through_tuples" {
     assert.equal(
         tc_render_cyclic_override(),
-        "(TcHolder { shown: shown, loop: (\"x\", […]) }, shown)",
+        "(TcHolder { shown: shown, loop: (\"x\", [TcHolder { shown: shown, loop: (\"y\", []) }]) }, shown)",
     )
 }
 
 function tc_render_shared() -> string {
-    let shared = [1];
+    let shared = ([1]).readonly();
     string.from((shared, shared))
 }
 

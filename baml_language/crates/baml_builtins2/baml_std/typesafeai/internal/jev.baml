@@ -59,7 +59,7 @@ function options(ty: reflect.Type) -> ChoiceOption[] {
         let out: ChoiceOption[] = [];
         for (let member in union.member_types()) {
             for (let option in options(member)) {
-                out.push(option);
+                out.push(move option);
             }
         }
         return out;
@@ -184,7 +184,7 @@ function collect(
                         ancestors.concat([ty]),
                     )
                 ) {
-                    out.push(leaf);
+                    out.push(move leaf);
                 }
             }
         }
@@ -200,7 +200,7 @@ function collect(
         for (let option in options(ty)) {
             if (!seen.has(option.key)) {
                 let _ = seen.set(option.key, true);
-                choices.push(option);
+                choices.push(move option);
             }
         }
         if (choices.length() < 2 || choices.length() > 255) {
@@ -329,9 +329,9 @@ function request(
             for (let option in leaf.options) {
                 let _ = criteria.set(option.key, option.description);
             }
-            let _ = question.set("criteria", criteria);
+            let _ = question.set("criteria", move criteria);
         }
-        let _ = questions.set(leaf.id, question);
+        let _ = questions.set(leaf.id, move question);
     }
     let headers: map<string, string> = { "content-type": "application/json" };
     if (c.long_context) {

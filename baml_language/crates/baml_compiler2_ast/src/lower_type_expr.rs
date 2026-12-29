@@ -64,16 +64,22 @@ pub(crate) fn lower_from_type_name_with_generic_args(
                     value: Box::new(value),
                 }
             }
-            // `json` names its alias and `image` / `set` name their classes,
+            // `json` names its alias and `image` / `set` / `Mutex` name their classes,
             // each by the declaration's path in the language package.
-            AliasTarget::Json | AliasTarget::Media(_) | AliasTarget::Set => {
+            AliasTarget::Json | AliasTarget::Media(_) | AliasTarget::Set | AliasTarget::Mutex => {
                 let definition = alias
                     .definition
-                    .expect("json, media, and set have declarations");
+                    .expect("json, media, set, and Mutex have declarations");
                 TypeExprKind::Path {
                     path: definition.source_path(),
                     generic_args,
                     associated_type_bindings,
+                }
+            }
+            AliasTarget::ReadOnly => {
+                let inner = generic_args.pop().expect("checked ReadOnly arity");
+                TypeExprKind::ReadOnly {
+                    inner: Box::new(inner),
                 }
             }
             AliasTarget::Future => path(generic_args, associated_type_bindings),

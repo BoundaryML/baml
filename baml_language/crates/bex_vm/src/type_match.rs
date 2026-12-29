@@ -110,6 +110,7 @@ fn primitive_member(vm: &BexVm, value: Value, ty: &Ty) -> Option<bool> {
         | Ty::GenericTypeAlias(..)
         | Ty::TypeVar(_)
         | Ty::AssociatedTypeProjection { .. }
+        | Ty::ReadOnly(_)
         | Ty::Never
         | Ty::Error => return None,
     };

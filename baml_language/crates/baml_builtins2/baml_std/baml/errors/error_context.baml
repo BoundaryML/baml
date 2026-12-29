@@ -15,7 +15,7 @@ class Context {
     /// deepest link. Returns `self` when nothing was superseded.
     function root_cause(self) -> Context throws never {
         match (self.cause) {
-            null => self,
+            null => self.clone(),
             let c: Context => c.root_cause(),
         }
     }

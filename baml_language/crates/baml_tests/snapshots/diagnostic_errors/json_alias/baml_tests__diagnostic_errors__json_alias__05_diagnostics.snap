@@ -11,3 +11,11 @@ source: crates/baml_tests/src/generated_tests.rs
  6 │ ├─▶ }
    · ╰──── expected `int`, found `baml.json.json`
    ╰────
+
+  [type] E0200
+
+  × cannot move out of `j`: `j` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+   ╭─[json_alias.baml:5:3]
+ 5 │   j
+   ·   ─
+   ╰────

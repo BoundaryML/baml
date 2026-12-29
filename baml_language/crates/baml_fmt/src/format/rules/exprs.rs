@@ -949,11 +949,21 @@ fn label<'a>(f: &Formatter<'a>, arg: Id<Arg>) -> Doc<'a> {
     })
 }
 
+fn arg_mode<'a>(f: &Formatter<'a>, arg: Id<Arg>) -> Doc<'a> {
+    f.tree
+        .get(arg)
+        .mode
+        .map_or(Doc::NIL, |m| f.docs.concat([f.token(m), Doc::SPACE]))
+}
+
 impl FormatNode for Arg {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
-        f.docs
-            .concat([label(f, id), f.alt(argument(f, f.tree.present(node.value)))])
+        f.docs.concat([
+            label(f, id),
+            arg_mode(f, id),
+            f.alt(argument(f, f.tree.present(node.value))),
+        ])
     }
 }
 
@@ -1043,10 +1053,10 @@ fn arg_forms<'a>(f: &Formatter<'a>, arg: Id<Arg>, sole: bool) -> ArgForms<'a> {
         other => (f.alt(other), None),
     };
     let nested_call = hugged.is_some() && matches!(value, AnyExpr::Call(_));
-    let label = label(f, arg);
+    let prefix = d.concat([label(f, arg), arg_mode(f, arg)]);
     ArgForms {
-        flat: f.with_comments(arg, d.concat([label, flat])),
-        hugged: hugged.map(|hugged| f.with_comments(arg, d.concat([label, hugged]))),
+        flat: f.with_comments(arg, d.concat([prefix, flat])),
+        hugged: hugged.map(|hugged| f.with_comments(arg, d.concat([prefix, hugged]))),
         nested_call,
     }
 }

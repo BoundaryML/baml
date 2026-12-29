@@ -124,7 +124,7 @@ test "sha256_bindings_share_one_hasher" {
     // function, both feed the same state. Pinned because the other reading,
     // where a binding copies the hasher, would silently produce a different
     // digest.
-    let h = baml.crypto.Sha256.new();
+    let h = baml.crypto.Sha256.new().readonly();
     let alias = h;
     h.update("hello".to_utf8());
     alias.update(" ".to_utf8());

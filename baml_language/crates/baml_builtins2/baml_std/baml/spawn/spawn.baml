@@ -85,7 +85,7 @@ interface Modifier<T, E> {
     type ApplyError = never;
 
     /// Returns `plan` transformed by this modifier.
-    function apply(self, plan: Plan<T, E>) -> Plan<Self.Output, Self.Error> throws Self.ApplyError;
+    function apply(self, move plan: Plan<T, E>) -> Plan<Self.Output, Self.Error> throws Self.ApplyError;
 }
 
 /// What a `spawn` starts: the task's body, and what its modifiers have added
@@ -129,7 +129,7 @@ class Plan<T, E> {
     /// plan.wrap((body: () -> int throws E) -> int throws E { body() * 2 })
     /// ```
     function wrap<Output, Error>(
-        self,
+        move self,
         wrapper: (body: () -> T throws E) -> Output throws Error,
     ) -> Plan<Output, Error> throws never {
         let body = self.body;
@@ -149,10 +149,10 @@ class Plan<T, E> {
     ///
     /// Whatever `modifier.apply` throws.
     function with<Output, Error, ApplyError>(
-        self,
+        move self,
         modifier: Modifier<T, E, Output = Output, Error = Error, ApplyError = ApplyError>,
     ) -> Plan<Output, Error> throws ApplyError {
-        modifier.apply(self)
+        modifier.apply(move self)
     }
 }
 
@@ -169,7 +169,7 @@ class Root {
 }
 
 implement<T, E> Modifier<T, E> for Root {
-    function apply(self, plan: Plan<T, E>) -> Plan<T, E> throws never {
+    function apply(self, move plan: Plan<T, E>) -> Plan<T, E> throws never {
         Plan {
             ...plan,
             root: true,
@@ -178,7 +178,7 @@ implement<T, E> Modifier<T, E> for Root {
 }
 
 implement<T, E> Modifier<T, E> for CancelToken {
-    function apply(self, plan: Plan<T, E>) -> Plan<T, E> throws never {
+    function apply(self, move plan: Plan<T, E>) -> Plan<T, E> throws never {
         Plan {
             ...plan,
             cancel_tokens: plan.cancel_tokens.concat([self]),

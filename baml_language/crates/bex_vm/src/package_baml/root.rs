@@ -1074,6 +1074,29 @@ fn deep_copy_value_recursive(
 
                 Object::Instance => {
                     let source = vm.get_instance(ptr).expect("an instance pointer");
+                    // `baml.sync.Mutex` is a shared handle: deep-copying it shares
+                    // the same underlying mutex rather than splitting its inner value.
+                    let is_sync_mutex = matches!(
+                        vm.get_object(source.class()),
+                        Object::Class(c)
+                            if c.path.name.as_str() == "Mutex"
+                                && c.path.namespace.len() == 1
+                                && c.path.namespace[0].as_str() == "sync"
+                                && c.owner.package().is_some_and(|pkg_ptr| matches!(
+                                    vm.get_object(pkg_ptr),
+                                    Object::Package(p)
+                                        if matches!(
+                                            p.kind,
+                                            bex_vm_types::types::PackageKind::Language(
+                                                baml_base::LangPackage::Baml
+                                            )
+                                        )
+                                ))
+                    );
+                    if is_sync_mutex {
+                        copied_objects.insert(ptr, ptr);
+                        return Ok(Value::object(ptr));
+                    }
                     let copy = vm
                         .tlab
                         .alloc_instance_zeroed(source.class(), source.type_args().into());

@@ -4,7 +4,7 @@ test "bare generic function binding reports both concrete fixes" {
     root.compiler.AssertRejected(
         {
             "case.baml": `
-                function identity<T>(value: T) -> T { value }
+                function identity<T>(value: T) -> T { value.clone() }
 
                 function polymorphic_value_examples() -> string[] {
                     let copy = identity;
@@ -27,7 +27,7 @@ test "multiple generic parameters produce an arity-correct diagnostic" {
     root.compiler.AssertRejected(
         {
             "case.baml": `
-                function project<A, B>(first: A, second: B, fallback: B) -> B { second }
+                function project<A, B>(first: A, second: B, fallback: B) -> B { second.clone() }
                 function demo() -> bool {
                     let project_value = project;
                     true
@@ -48,7 +48,7 @@ test "bounded generic diagnostic does not invent invalid type arguments" {
     root.compiler.AssertRejected(
         {
             "case.baml": `
-                function bounded<A, B extends baml.ops.Compare>(first: A, second: B) -> A { first }
+                function bounded<A, B extends baml.ops.Compare>(first: A, second: B) -> A { first.clone() }
                 function demo() -> bool {
                     let bounded_value = bounded;
                     true
@@ -86,7 +86,7 @@ test "erased reflection function type does not specialize a generic value" {
     root.compiler.AssertRejected(
         {
             "case.baml": `
-                function ident<T>(x: T) -> T throws never { x }
+                function ident<T>(x: T) -> T throws never { x.clone() }
                 function demo() -> bool {
                     let f: reflect.AnyFunction = ident;
                     true
@@ -107,7 +107,7 @@ test "multiple bare bindings report distinct ordered diagnostics" {
     root.compiler.AssertMultiRejected(
         {
             "case.baml": `
-                function identity<T>(value: T) -> T { value }
+                function identity<T>(value: T) -> T { value.clone() }
                 function demo() -> bool {
                     let first = identity;
                     let second = identity;

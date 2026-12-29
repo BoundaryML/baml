@@ -343,6 +343,7 @@ pub fn display_type_ref(store: &TypeRefStore, id: TypeRefId) -> String {
         K::Uint8Array => "uint8array".to_string(),
         K::Optional { inner } => format!("{}?", display_type_ref_as_postfix_base(store, *inner)),
         K::List { inner } => format!("{}[]", display_type_ref_as_postfix_base(store, *inner)),
+        K::ReadOnly { inner } => format!("ReadOnly<{}>", display_type_ref(store, *inner)),
         K::Map { key, value } => format!(
             "map<{}, {}>",
             display_type_ref(store, *key),
@@ -369,13 +370,14 @@ pub fn display_type_ref(store: &TypeRefStore, id: TypeRefId) -> String {
             let ps: Vec<String> = params
                 .iter()
                 .map(|p| {
+                    let prefix = p.pass_mode.prefix_str();
                     p.name
                         .as_ref()
                         .map(|n| {
                             let optional = if p.optional { "?" } else { "" };
-                            format!("{}{}: {}", n, optional, display_type_ref(store, p.ty))
+                            format!("{prefix}{n}{optional}: {}", display_type_ref(store, p.ty))
                         })
-                        .unwrap_or_else(|| display_type_ref(store, p.ty))
+                        .unwrap_or_else(|| format!("{prefix}{}", display_type_ref(store, p.ty)))
                 })
                 .collect();
             let throws = throws

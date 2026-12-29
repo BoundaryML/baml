@@ -10,6 +10,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·             ───────────────
     ╰────
 
+  [type] E0200
+
+  × cannot move out of `x`: `x` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[main.baml:21:5]
+ 21 │     x
+    ·     ─
+    ╰────
+
   [type] E0007
 
   × type `int[]` has no member `len`

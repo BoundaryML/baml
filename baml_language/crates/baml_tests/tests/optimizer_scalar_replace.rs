@@ -64,7 +64,7 @@ function aliased(n: int) -> int {
     let p = Point { x: n, y: 0 }
     let q = p
     q.y = 7
-    p.x + p.y
+    q.x + q.y
 }
 function nested(n: int) -> int {
     let s = Segment { from: Point { x: n, y: 1 }, to: Point { x: 2, y: n } }
@@ -72,14 +72,15 @@ function nested(n: int) -> int {
 }
 function shared_by_two_fields(n: int) -> int {
     let p = Point { x: n, y: 1 }
-    let s = Segment { from: p, to: p }
+    let s = Segment { from: Point { x: p.x, y: p.y }, to: p }
     s.from.y = 5
-    s.to.y + p.y
+    s.to.y + s.from.y
 }
 function spread(n: int) -> int {
     let p = Point { x: n, y: 1 }
+    let py = p.y
     let q = Point { ...p, y: 2 }
-    q.x + q.y + p.y
+    q.x + q.y + py
 }
 function panic_between_writes(divisor: int) -> int {
     let p = Point { x: 1, y: 2 }
@@ -119,13 +120,13 @@ function returned(n: int) -> Point {
 function stored_in_array(n: int) -> int {
     let p = Point { x: n, y: 1 }
     let ps = [p]
-    p.y = 4
-    ps[0].y + p.x
+    ps[0].y = 4
+    ps[0].y + ps[0].x
 }
 function stored_in_escaping_object(n: int) -> int {
     let p = Point { x: n, y: 1 }
-    let s = Segment { from: p, to: p }
     p.y = 9
+    let s = Segment { from: p.clone(), to: p }
     read_from_y(s)
 }
 // Calls itself on a path never taken, so the closure handed to it stays a
@@ -156,7 +157,7 @@ function verify_all() -> bool {
     basic(3) == 25 && fresh_per_iteration(4) == 44 && mutated(3) == 12
         && conditional(true, 5) == 4 && conditional(false, 5) == -4
         && conditionally_rebuilt(5) == 602 && rebuilt_from_itself(3) == 43
-        && aliased(3) == 10 && nested(3) == 6 && shared_by_two_fields(3) == 10
+        && aliased(3) == 10 && nested(3) == 6 && shared_by_two_fields(3) == 6
         && spread(3) == 6
         && panic_between_writes(4) == 35 && panic_between_writes(0) == 10002
         && panic_in_rebuild([0, 1, 2, 3, 4, 5]) == 15 && panic_in_rebuild([1]) == 1002

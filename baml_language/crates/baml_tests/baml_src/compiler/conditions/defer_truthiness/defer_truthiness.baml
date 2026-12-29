@@ -152,14 +152,14 @@ test "break does not apply false loop facts after deferred writes" {
     let package = compile(
         `
             class Marker {}
-            function main(value: Marker?) -> bool {
+            function main(mut value: Marker?) -> bool {
                 while (value) {
                     defer { value = Marker {}; }
                     break;
                 }
                 if (value) { true } else { false }
             }
-            function run() -> bool { main(Marker {}) }
+            function run() -> bool { let m: Marker? = Marker {}; main(mut m) }
         `,
     );
     let run = package.get_function<() -> bool>("root.run");

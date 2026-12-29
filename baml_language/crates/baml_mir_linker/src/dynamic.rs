@@ -846,6 +846,7 @@ fn wire_ty_to_template(
                         intern,
                     ),
                     mode: p.mode,
+                    pass_mode: p.pass_mode,
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),

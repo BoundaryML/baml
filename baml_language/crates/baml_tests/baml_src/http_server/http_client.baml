@@ -9,9 +9,29 @@
 // exact same nested client and timeout tests to run on all backends.
 
 class HttpClientFixture {
-    base_url: string
-    closed_addr: string
-    silent_addr: string
+    base_url: baml.sync.Mutex<string>
+    closed_addr: baml.sync.Mutex<string>
+    silent_addr: baml.sync.Mutex<string>
+
+    function new() -> HttpClientFixture {
+        HttpClientFixture {
+            base_url: baml.sync.Mutex.new(""),
+            closed_addr: baml.sync.Mutex.new(""),
+            silent_addr: baml.sync.Mutex.new(""),
+        }
+    }
+
+    function get_base_url(self) -> string {
+        self.base_url.with((mut s) -> { s })
+    }
+
+    function get_closed_addr(self) -> string {
+        self.closed_addr.with((mut s) -> { s })
+    }
+
+    function get_silent_addr(self) -> string {
+        self.silent_addr.with((mut s) -> { s })
+    }
 }
 
 function client_routed_handler(req: baml.http.ServerRequest) -> baml.http.Response throws never {
@@ -32,8 +52,8 @@ function http_client_fixture_runner(fx: HttpClientFixture) -> testing.TestSetRun
         let env_base = baml.env.get("BAML_TEST_HTTP_BASE_URL") catch (_) { _ => null };
         match (env_base) {
             let base: string => {
-                fx.base_url = base;
-                fx.closed_addr = (baml.env.get("BAML_TEST_HTTP_CLOSED_ADDR") catch (_) { _ => null }) ?? "";
+                fx.base_url.set(base);
+                fx.closed_addr.set((baml.env.get("BAML_TEST_HTTP_CLOSED_ADDR") catch (_) { _ => null }) ?? "");
                 (testing.Sequential())(children)
             },
             null => {
@@ -51,8 +71,8 @@ function http_client_fixture_runner(fx: HttpClientFixture) -> testing.TestSetRun
                 closed.close() catch (_) {
                     baml.errors.Io => null
                 };
-                fx.base_url = "http://" + server.addr();
-                fx.closed_addr = closed_addr;
+                fx.base_url.set("http://" + server.addr());
+                fx.closed_addr.set(closed_addr);
                 (testing.Sequential())(children)
             },
         }
@@ -64,7 +84,7 @@ function http_client_timeout_fixture_runner(fx: HttpClientFixture) -> testing.Te
         let env_silent = baml.env.get("BAML_TEST_HTTP_SILENT_ADDR") catch (_) { _ => null };
         match (env_silent) {
             let silent: string => {
-                fx.silent_addr = silent;
+                fx.silent_addr.set(silent);
                 (testing.Sequential())(children)
             },
             null => {
@@ -76,9 +96,10 @@ function http_client_timeout_fixture_runner(fx: HttpClientFixture) -> testing.Te
                         baml.errors.Io => null
                     };
                 }
-                fx.silent_addr = listener.local_addr() catch (e) {
+                let addr = listener.local_addr() catch (e) {
                     let io: baml.errors.Io => baml.sys.panic("local_addr silent listener: " + io.message)
                 };
+                fx.silent_addr.set(addr);
                 (testing.Sequential())(children)
             },
         }
@@ -110,33 +131,33 @@ function client_timeout_label(call: () -> string throws baml.errors.Io | baml.er
 }
 
 testset "http_client" {
-    let client_fx = HttpClientFixture { base_url: "", closed_addr: "", silent_addr: "" };
+    let client_fx = HttpClientFixture.new();
 
     testset "client" with http_client_fixture_runner(client_fx) {
         // `fetch` followed by `text` returns the response body.
         test "client_fetch_and_text" {
-            let body = baml.http.fetch(client_fx.base_url + "/data").text();
+            let body = baml.http.fetch(client_fx.get_base_url() + "/data").text();
             assert.equal(body, "Hello from HTTP!")
         }
 
         // A success status other than 200 reaches `status_code` unchanged.
         test "client_status_code_201" {
-            let status = baml.http.fetch(client_fx.base_url + "/test").status_code;
+            let status = baml.http.fetch(client_fx.get_base_url() + "/test").status_code;
             assert.equal(status, 201)
         }
 
         // `ok` is true for a 2xx status.
         test "client_response_ok_true" {
-            assert.is_true(baml.http.fetch(client_fx.base_url + "/ok").ok())
+            assert.is_true(baml.http.fetch(client_fx.get_base_url() + "/ok").ok())
         }
 
         test "client_response_ok_false" {
-            assert.is_true(!baml.http.fetch(client_fx.base_url + "/not-found").ok())
+            assert.is_true(!baml.http.fetch(client_fx.get_base_url() + "/not-found").ok())
         }
 
         // `Response.url` is the URL that was fetched.
         test "client_response_url" {
-            let url = client_fx.base_url + "/endpoint";
+            let url = client_fx.get_base_url() + "/endpoint";
             let outcome = ClientUrlOutcome {
                 requested: url,
                 reported: baml.http.fetch(url).url,
@@ -146,7 +167,7 @@ testset "http_client" {
 
         // A response body can be read once; reading it again is an `Io` error.
         test "client_text_consumed" {
-            let response = baml.http.fetch(client_fx.base_url + "/once");
+            let response = baml.http.fetch(client_fx.get_base_url() + "/once");
             let first = response.text();
             assert.equal(first, "body");
             let second = response.text() catch (e) {
@@ -161,7 +182,7 @@ testset "http_client" {
         test "client_fetch_network_error" {
             {
                 let _ = baml.http.fetch(
-                    `http://${client_fx.closed_addr}`,
+                    `http://${client_fx.get_closed_addr()}`,
                     timeout = baml.time.Duration.from_seconds(5n),
                 ).status_code;
                 baml.sys.panic("fetch against a closed port should fail")
@@ -174,7 +195,7 @@ testset "http_client" {
         // immediate failure; a zero connect timeout likewise.
         test "client_zero_timeout_is_no_limit" {
             let body = baml.http.fetch(
-                client_fx.base_url + "/body",
+                client_fx.get_base_url() + "/body",
                 timeout = baml.time.Duration.from_seconds(0),
             ).text();
             assert.equal(body, "body")
@@ -182,7 +203,7 @@ testset "http_client" {
 
         test "client_negative_timeout_is_no_limit" {
             let body = baml.http.send(
-                baml.http.Request.from_url(client_fx.base_url + "/body")
+                baml.http.Request.from_url(client_fx.get_base_url() + "/body")
                     .set_method("GET")
                     .set_timeout(baml.time.Duration.from_seconds(-1))
                     .set_connect_timeout(baml.time.Duration.from_seconds(0)),
@@ -199,14 +220,14 @@ testset "http_client" {
     //
     // The silent peer is a TCP listener that never responds: the kernel
     // completes the TCP handshake, so the client connects and then hears nothing.
-    let timeout_fx = HttpClientFixture { base_url: "", closed_addr: "", silent_addr: "" };
+    let timeout_fx = HttpClientFixture.new();
 
     testset "timeouts" with http_client_timeout_fixture_runner(timeout_fx) {
         // `fetch`'s `timeout` argument is a deadline for the whole request.
         test "client_fetch_timeout_fires" {
             let label = client_timeout_label(() -> string {
                 baml.http.fetch(
-                    "http://" + timeout_fx.silent_addr + "/",
+                    "http://" + timeout_fx.get_silent_addr() + "/",
                     timeout = baml.time.Duration.from_milliseconds(100n),
                 ).text()
             });
@@ -217,7 +238,7 @@ testset "http_client" {
         test "client_send_uses_request_timeout" {
             let label = client_timeout_label(() -> string {
                 baml.http.send(
-                    baml.http.Request.from_url("http://" + timeout_fx.silent_addr + "/")
+                    baml.http.Request.from_url("http://" + timeout_fx.get_silent_addr() + "/")
                         .set_method("GET")
                         .set_timeout(baml.time.Duration.from_milliseconds(100)),
                 ).text()
@@ -229,7 +250,7 @@ testset "http_client" {
         test "client_send_timeout_argument_overrides_request_timeout" {
             let label = client_timeout_label(() -> string {
                 baml.http.send(
-                    baml.http.Request.from_url("http://" + timeout_fx.silent_addr + "/")
+                    baml.http.Request.from_url("http://" + timeout_fx.get_silent_addr() + "/")
                         .set_method("GET")
                         .set_timeout(baml.time.Duration.from_hours(1)),
                     timeout = baml.time.Duration.from_milliseconds(150),
@@ -244,7 +265,7 @@ testset "http_client" {
                 baml.http.send_sse(
                     baml.http.Request {
                         method: "GET",
-                        url: "http://" + timeout_fx.silent_addr + "/",
+                        url: "http://" + timeout_fx.get_silent_addr() + "/",
                         headers: {},
                         body: "",
                         timeout: baml.time.Duration.from_milliseconds(100),
@@ -258,7 +279,7 @@ testset "http_client" {
 
     // Separate group because standard Web `fetch()` hosts cannot measure
     // TCP/TLS handshake time separately from response-header latency.
-    let connect_timeout_fx = HttpClientFixture { base_url: "", closed_addr: "", silent_addr: "" };
+    let connect_timeout_fx = HttpClientFixture.new();
 
     testset "connect_timeout" with http_client_timeout_fixture_runner(connect_timeout_fx) {
         // The connect timeout covers the TLS handshake: TCP connects, but the peer never
@@ -267,7 +288,7 @@ testset "http_client" {
         test "client_connect_timeout_includes_tls_handshake" {
             let label = client_timeout_label(() -> string {
                 baml.http.send(
-                    baml.http.Request.from_url("https://" + connect_timeout_fx.silent_addr + "/")
+                    baml.http.Request.from_url("https://" + connect_timeout_fx.get_silent_addr() + "/")
                         .set_method("GET")
                         .set_connect_timeout(baml.time.Duration.from_milliseconds(100)),
                 ).text()
@@ -370,10 +391,15 @@ function client_answer_requests(conn: baml.net.TcpStream) -> null {
 }
 
 // Accepts connections forever, recording one entry in `accepted` per connection.
-function client_counting_accept_loop(listener: baml.net.TcpListener, accepted: int[]) -> null {
+function client_counting_accept_loop(
+    listener: baml.net.TcpListener,
+    accepted: baml.sync.Mutex<int[]>,
+) -> null {
     while (true) {
         let conn = listener.accept();
-        accepted.push(1);
+        accepted.with((mut xs) -> {
+            xs.push(1);
+        });
         spawn { client_answer_requests(conn) };
     }
 }
@@ -390,7 +416,7 @@ class ClientReuseOutcome {
 function client_reuse_connections() -> ClientReuseOutcome {
     let listener = baml.net.TcpListener.bind("127.0.0.1:0");
     let url = "http://" + listener.local_addr() + "/";
-    let accepted: int[] = [];
+    let accepted = baml.sync.Mutex.new<int[]>([]);
     let server = spawn { client_counting_accept_loop(listener, accepted) };
     let ok_default = 0;
     for (let i = 0; i < 5; i += 1) {
@@ -398,7 +424,7 @@ function client_reuse_connections() -> ClientReuseOutcome {
         let req = baml.http.Request.from_url(url).set_method("GET");
         if (baml.http.send(req).text() == "ok") { ok_default += 1; }
     }
-    let accepted_default = accepted.length();
+    let accepted_default = accepted.with((mut xs) -> { xs.length() });
     let ok_limits = 0;
     for (let i = 0; i < 3; i += 1) {
         let total = baml.time.Duration.from_seconds(7);
@@ -408,7 +434,7 @@ function client_reuse_connections() -> ClientReuseOutcome {
             .set_connect_timeout(baml.time.Duration.from_seconds(3));
         if (baml.http.send(req).text() == "ok") { ok_limits += 1; }
     }
-    let accepted_limits = accepted.length();
+    let accepted_limits = accepted.with((mut xs) -> { xs.length() });
     server.cancel();
     listener.close();
     ClientReuseOutcome {
@@ -434,11 +460,14 @@ class ClientRedirectOutcome {
 // own. It redirects to `/next` on the same server. Addresses read "HOST".
 function client_follow_redirect(request_headers: map<string, string>) -> ClientRedirectOutcome {
     let server = baml.http.Server.bind("127.0.0.1:0");
-    let seen: map<string, string>[] = [];
+    let seen = baml.sync.Mutex.new<map<string, string>[]>([]);
     let task = spawn {
         server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
-            seen.push(req.headers);
-            if (seen.length() == 1) {
+            let count = seen.with((mut xs) -> {
+                xs.push(req.headers.clone());
+                xs.length()
+            });
+            if (count == 1) {
                 baml.http.Response.new(302, { "location": "/next" }, "".to_utf8())
             } else {
                 baml.http.Response.new(200, { }, "".to_utf8())
@@ -449,18 +478,19 @@ function client_follow_redirect(request_headers: map<string, string>) -> ClientR
     let response = baml.http.send(baml.http.Request {
         method: "GET",
         url: "http://user:hunter2@" + addr + "/first?q=1",
-        headers: request_headers,
+        headers: request_headers.clone(),
         body: "",
     });
     response.text();
     task.cancel();
+    let recorded = seen.with((mut xs) -> { xs.clone() });
     ClientRedirectOutcome {
         response_url: response.url.replace(addr, "HOST"),
-        first_referer: seen[0].get("referer"),
-        first_accept: seen[0].get("accept"),
-        next_referer: seen[1].get("referer")?.replace(addr, "HOST"),
-        next_accept: seen[1].get("accept"),
-        next_authorization: seen[1].get("authorization"),
+        first_referer: recorded[0].get("referer"),
+        first_accept: recorded[0].get("accept"),
+        next_referer: recorded[1].get("referer")?.replace(addr, "HOST"),
+        next_accept: recorded[1].get("accept"),
+        next_authorization: recorded[1].get("authorization"),
     }
 }
 

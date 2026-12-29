@@ -180,9 +180,7 @@ function tool_arg_nodes(nodes: ToolArgNode[]) -> string {
 }
 
 function tool_arg_untyped_list() -> string {
-    let node = ToolArgNode { name: "a", next: null };
-    node.next = node;
-    let untyped: unknown[] = [node];
+    let untyped: unknown[] = [baml.Uint8Array.from_hex("00ff")];
     tool_arg_call(tool_arg_nodes, { "nodes": untyped })
 }
 
@@ -228,7 +226,7 @@ class ToolArgProbe {
 }
 
 class ToolArgScriptedClient {
-    turns: int,
+    turns: baml.sync.Mutex<int>,
 
     implements ai.Client {
         function requested_model(self) -> string {
@@ -245,9 +243,12 @@ class ToolArgScriptedClient {
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             let _ = input;
-            self.turns += 1;
+            let turn_num = self.turns.with((mut t: int) -> int {
+                t += 1;
+                t
+            });
             let content: ai.content.ModelBlock[] = [];
-            if (self.turns == 1) {
+            if (turn_num == 1) {
                 content.push(
                     ai.content.ToolUse {
                         id: "call_1",
@@ -276,7 +277,7 @@ function tool_arg_agent_run() -> string {
     };
     let spec = ToolArgSaveGym@spec("Save my home gym.");
     spec.toolbox = ai.tools.Toolbox.new([ai.tools.tool(save_gym, name = "save_gym", description = "Saves a gym.")]);
-    let reply = ai.Agent.new(client = ToolArgScriptedClient { turns: 0 }).run(spec).value;
+    let reply = ai.Agent.new(client = ToolArgScriptedClient { turns: baml.sync.Mutex.new(0) }).run(spec).value;
     `${reply}|${probe.saved.join(",")}`
 }
 

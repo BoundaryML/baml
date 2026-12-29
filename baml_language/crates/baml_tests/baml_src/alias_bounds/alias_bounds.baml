@@ -25,7 +25,7 @@ implements<T> Show for Box<T> {
 }
 
 implements<T> Conv<T> for Box<T> {
-    function to(self) -> T throws never { self.v }
+    function to(self) -> T throws never { self.v.clone() }
 }
 
 implements<T> Same for Box<T> {
@@ -67,7 +67,7 @@ interface DeepOf<A> {
 }
 
 implements<T> DeepOf<T> for Wrapper<Box<T>> {
-    function deep_of(self) -> T throws never { self.w.v }
+    function deep_of(self) -> T throws never { self.w.v.clone() }
 }
 
 class Counter {

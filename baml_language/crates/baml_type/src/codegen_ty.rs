@@ -56,6 +56,7 @@ impl CodegenTy {
                         name: param.name,
                         ty: param.ty.canonicalize(),
                         mode: param.mode,
+                        pass_mode: param.pass_mode,
                     })
                     .collect(),
                 ret: Box::new(ret.canonicalize()),
@@ -271,6 +272,7 @@ mod tests {
                         Box::new([CodegenTy::List(Box::new(nullable.clone()))])
                     ),
                     mode: FunctionParamMode::Required,
+                    pass_mode: baml_base::PassMode::Read,
                 }]),
                 ret: Box::new(CodegenTy::Map {
                     key: Box::new(CodegenTy::String),

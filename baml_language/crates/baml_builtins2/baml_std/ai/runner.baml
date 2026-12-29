@@ -76,7 +76,7 @@ class Agent {
         Agent {
             max_steps: max_steps,
             schema_attempts: schema_attempts,
-            client: client,
+            client: client.clone(),
             tool_errors: tool_errors,
             on_event: root.events.guard(on_event),
         }
@@ -97,28 +97,29 @@ class Agent {
         self,
         tb: root.tools.Toolbox,
         call: root.content.ToolUse,
-        j: Journal,
+        recorded: baml.sync.Mutex<root.events.Event[]>,
     ) -> void {
         match (tb.get(call.name)) {
             let t: root.tools.Tool => {
                 let outcome: string? = t.call(call.args) catch_all (e) {
                     _ => {
-                        j.append_all([
-                            root.events.ToolFailed {
+                        let msg = e.to_string();
+                        recorded.with((mut events: root.events.Event[]) -> void throws never {
+                            events.push(root.events.ToolFailed {
                                 id: call.id,
-                                message: e.to_string(),
-                            },
-                        ]);
+                                message: msg,
+                            });
+                        });
                         // the per-tool setting wins; null inherits the run's mode
                         if ((t.on_error ?? self.tool_errors) == root.tools.ErrorMode.Raise) {
                             let classified = match (e) {
-                                let f: root.errors.Failure => f,
+                                let f: root.errors.Failure => f.clone(),
                                 _ => null,
                             };
                             throw root.errors.ToolFailedError {
                                 id: call.id,
                                 name: call.name,
-                                message: e.to_string(),
+                                message: msg,
                                 cause: classified,
                             };
                         } else {
@@ -127,17 +128,19 @@ class Agent {
                     },
                 };
                 if let output: string = outcome {
-                    j.append_all([root.events.ToolCompleted.new(call.id, output)]);
+                    recorded.with((mut events: root.events.Event[]) -> void throws never {
+                        events.push(root.events.ToolCompleted.new(call.id, output));
+                    });
                 }
                 null
             },
             null => {
-                j.append_all([
-                    root.events.ToolFailed {
+                recorded.with((mut events: root.events.Event[]) -> void throws never {
+                    events.push(root.events.ToolFailed {
                         id: call.id,
                         message: `tool is not in the active toolbox: ${call.name}`,
-                    },
-                ]);
+                    });
+                });
                 null
             },
         }
@@ -273,30 +276,30 @@ class Agent {
         self,
         c: Client,
         spec: FunctionSpec<Out>,
-        j: Journal,
-        total: root.events.ModelUsage[],
+        mut j: Journal,
+        mut total: root.events.ModelUsage[],
         attempts_left: int,
     ) -> _AcceptedTurn {
         let turn = c.invoke(ModelTurnInput {
             prompt: spec.prompt_template,
-            journal: j,
+            journal: j.clone(),
             toolbox: spec.tools(),
             output_type: spec.output_type(),
         });
         let calls = turn.all_calls();
-        root.events.merge_usage(total, root.events.call_usage(calls));
+        root.events.merge_usage(mut total, root.events.call_usage(calls));
         let provider = turn.resolved_model?.provider ?? "unknown";
         // every attempt commits: the journal is the complete record
         let batch: root.events.Event[] = [
             root.events.AssistantMessage {
-                content: turn.content,
-                resolved_model: turn.resolved_model,
+                content: turn.content.clone(),
+                resolved_model: turn.resolved_model.clone(),
                 requested_model: turn.requested_model,
             },
         ];
         // wire records ride the journal, oldest first
         for (let call in calls) {
-            batch.push(call);
+            batch.push(move call);
         }
         for (let u in turn.tool_uses()) {
             batch.push(root.events.ToolRequested {
@@ -348,7 +351,7 @@ class Agent {
                 "The reply did not match the required schema. Answer again with only the corrected value.",
             ));
             j.append_all(batch);
-            self._attempt_turn<Out>(c, spec, j, total, attempts_left - 1)
+            self._attempt_turn<Out>(c, spec, mut j, mut total, attempts_left - 1)
         } else {
             j.append_all(batch);
             throw root.errors.ParseFailed {
@@ -360,7 +363,7 @@ class Agent {
 
     /// (internal) Give `on_event` the events appended since the last delivery, in
     /// journal order.
-    function _deliver(self, j: Journal, delivered: _Delivered) -> void {
+    function _deliver(self, j: Journal, mut delivered: _Delivered) -> void {
         let entries = j.entries();
         if let cb: (root.events.Event) -> void throws never = self.on_event {
             let i = delivered.count;
@@ -381,8 +384,8 @@ class Agent {
         self,
         selected: Client,
         spec: FunctionSpec<Out>,
-        j: Journal,
-        delivered: _Delivered,
+        mut j: Journal,
+        mut delivered: _Delivered,
         schema_attempts: int,
     ) -> RunResult<Out> {
         let steps = 0;
@@ -393,20 +396,27 @@ class Agent {
             // Repair re-asks happen inside the step and share this total
             // schema-attempt budget.
             let (let turn, let text_output) =
-                self._attempt_turn<Out>(selected, spec, j, total, schema_attempts);
+                self._attempt_turn<Out>(selected, spec, mut j, mut total, schema_attempts);
             steps = steps + 1;
-            self._deliver(j, delivered);
+            self._deliver(j, mut delivered);
             let calls = turn.tool_uses();
             if (calls.length() > 0) {
                 let before = j.entries().length();
-                // execute concurrently; each call appends its correlated result
+                // execute concurrently; each call records its correlated result
+                let tool_events = baml.sync.Mutex.new<root.events.Event[]>([]);
                 let futures = calls.map((call) -> {
                     spawn {
-                        self._run_one_tool(spec.tools(), call, j)
+                        self._run_one_tool(spec.tools(), call, tool_events)
                     }
                 });
-                let _ = await baml.future.all(futures);
-                self._deliver(j, delivered);
+                let _ = await baml.future.all(futures) catch_all (e) {
+                    _ => {
+                        j.append_all(tool_events.replace([]));
+                        throw e;
+                    },
+                };
+                j.append_all(tool_events.replace([]));
+                self._deliver(j, mut delivered);
                 // Reporting a failure lets the model adapt; repeating the
                 // IDENTICAL failing call is futile, and each step can be
                 // expensive. Three identical failures end the run.
@@ -465,10 +475,10 @@ class Agent {
                         value_json: value_json,
                     },
                 ]);
-                self._deliver(j, delivered);
+                self._deliver(j, mut delivered);
                 return RunResult {
                     value: value,
-                    journal: j,
+                    journal: j.clone(),
                     usage: total,
                 };
             }
@@ -494,7 +504,7 @@ class Agent {
             for (let (let key, let entry_value) in arguments.entries()) {
                 inputs[key] = entry_value;
             }
-            inputs["client"] = selected;
+            inputs["client"] = selected.clone();
             inputs["on_event"] = self.on_event;
             let span = trace._create_span(
                 spec.target(),
@@ -512,9 +522,9 @@ class Agent {
                 let schema_attempts = self._validated_schema_attempts();
                 let j = Journal.new(spec);
                 let delivered = _Delivered { count: 0 };
-                self._deliver(j, delivered);
+                self._deliver(j, mut delivered);
                 let result = self
-                    ._run_steps<Out>(selected, spec, j, delivered, schema_attempts) catch_all (e) {
+                    ._run_steps<Out>(selected, spec, mut j, mut delivered, schema_attempts) catch_all (e) {
                         _ => {
                             // A turn is on the record before it is judged, so the turn
                             // that ends the run with an error is in the journal: the
@@ -522,7 +532,7 @@ class Agent {
                             // it, the cut-short turn, the refusal, the failed tool.
                             // Every error passes here, and the listener gets what the
                             // journal holds before the error propagates.
-                            self._deliver(j, delivered);
+                            self._deliver(j, mut delivered);
                             throw e;
                         },
                     };

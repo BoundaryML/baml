@@ -83,4 +83,15 @@ impl<'t> View<'t> {
     pub(crate) fn missing_range(missing: Missing) -> TextRange {
         TextRange::empty(missing.at())
     }
+
+    pub(crate) fn pass_mode(
+        self,
+        token: Option<baml_syntax::token::Token<baml_syntax::token::sets::PassModeKw>>,
+    ) -> baml_base::PassMode {
+        match token.map(|t| self.tree.tokens().kind(t.idx)) {
+            Some(baml_syntax::token::TokenKind::Mut) => baml_base::PassMode::Mut,
+            Some(baml_syntax::token::TokenKind::Move) => baml_base::PassMode::Move,
+            _ => baml_base::PassMode::Read,
+        }
+    }
 }

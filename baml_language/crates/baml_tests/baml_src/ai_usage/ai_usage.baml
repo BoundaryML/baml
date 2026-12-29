@@ -38,8 +38,7 @@ function count(n: int?) -> string {
 function usage_label(usage: ai.events.ModelUsage[]) -> string {
     usage
         .map((entry: ai.events.ModelUsage) -> string {
-            let u = entry.usage;
-            `${entry.resolved_model.provider}/${entry.resolved_model.model ?? "-"}=${count(u.input_tokens)}/${count(u.output_tokens)}`
+            `${entry.resolved_model.provider}/${entry.resolved_model.model ?? "-"}=${count(entry.usage.input_tokens)}/${count(entry.usage.output_tokens)}`
         })
         .join(",")
 }
@@ -76,7 +75,7 @@ class UsageClient {
     output: int,
     replies: string[],
     fail_first: int,
-    invocations: int,
+    invocations: baml.sync.Mutex<int>,
 
     function call_record(self) -> ai.events.ModelCall {
         ai.events.ModelCall {
@@ -109,8 +108,11 @@ class UsageClient {
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             let _ = input;
-            self.invocations += 1;
-            if (self.invocations <= self.fail_first) {
+            let count = self.invocations.with((mut n) -> {
+                n += 1;
+                n
+            });
+            if (count <= self.fail_first) {
                 throw ai.errors.NetworkFailure {
                     status_code: null,
                     provider: self.provider,
@@ -118,7 +120,7 @@ class UsageClient {
                     raw_body: null,
                 }
             }
-            let reply = self.replies.at(self.invocations - self.fail_first - 1) ?? "1";
+            let reply = self.replies.at(count - self.fail_first - 1) ?? "1";
             ai.internal.with_own_call(
                 ai.ModelTurn {
                     child_turns: [],
@@ -137,8 +139,11 @@ class UsageClient {
     implements ai.stream.StreamingClient {
         function invoke_stream(self, input: ai.ModelTurnInput) -> ai.stream.TurnStream {
             let _ = input;
-            self.invocations += 1;
-            if (self.invocations <= self.fail_first) {
+            let count = self.invocations.with((mut n) -> {
+                n += 1;
+                n
+            });
+            if (count <= self.fail_first) {
                 throw ai.errors.NetworkFailure {
                     status_code: null,
                     provider: self.provider,
@@ -160,7 +165,7 @@ class UsageClient {
                     let next = events.at(cursor);
                     cursor += 1;
                     match (next) {
-                        let e: ai.stream.Event => [e],
+                        let e: ai.stream.Event => [e.clone()],
                         null => ai.stream.Done {},
                     }
                 },
@@ -176,7 +181,7 @@ function usage_client(
     input: int,
     output: int,
     fail_first: int = 0,
-    replies: string[] = [],
+    move replies: string[] = [],
 ) -> UsageClient {
     UsageClient {
         provider: provider,
@@ -185,7 +190,7 @@ function usage_client(
         output: output,
         replies: replies,
         fail_first: fail_first,
-        invocations: 0,
+        invocations: baml.sync.Mutex.new(0),
     }
 }
 
@@ -210,7 +215,8 @@ class ClassifyThenAnswer {
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             let classified = self.classifier.invoke(input);
             let answered = self.inner.invoke(input);
-            ai.ModelTurn { ...answered, calls: [], child_turns: [classified, answered] }
+            let copy = answered.clone();
+            ai.ModelTurn { ...copy, calls: [], child_turns: [classified, answered] }
         }
     }
 }
@@ -230,7 +236,7 @@ test "merge_usage sums a shared model and keeps the others" {
     let b = ai.events.ModelKey { provider: "openai", model: "gpt-5" };
     let into = [
         ai.events.ModelUsage {
-            resolved_model: a,
+            resolved_model: a.clone(),
             usage: ai.events.Usage {
                 input_tokens: 10,
                 output_tokens: 1,
@@ -243,7 +249,7 @@ test "merge_usage sums a shared model and keeps the others" {
     ];
     let from = [
         ai.events.ModelUsage {
-            resolved_model: a,
+            resolved_model: a.clone(),
             usage: ai.events.Usage {
                 input_tokens: 5,
                 output_tokens: 2,
@@ -255,7 +261,7 @@ test "merge_usage sums a shared model and keeps the others" {
         },
         ai.events.ModelUsage { resolved_model: b, usage: tokens(7, 3) },
     ];
-    ai.events.merge_usage(into, from);
+    ai.events.merge_usage(mut into, from);
     assert.equal(usage_label(into), "anthropic/claude-sonnet-5-5=15/3,openai/gpt-5=7/3");
     // null + n = n; null + null = null
     let merged = ai.events.usage_for(into, a);
@@ -274,9 +280,9 @@ test "merge_usage sums a shared model and keeps the others" {
 
 test "an unknown model is its own key" {
     let unknown = ai.events.ModelKey { provider: "custom", model: null };
-    let usage = [ai.events.ModelUsage { resolved_model: unknown, usage: tokens(1, 2) }];
+    let usage = [ai.events.ModelUsage { resolved_model: unknown.clone(), usage: tokens(1, 2) }];
     ai.events.merge_usage(
-        usage,
+        mut usage,
         [
             ai.events.ModelUsage {
                 resolved_model: ai.events.ModelKey { provider: "custom", model: "m" },
@@ -284,18 +290,18 @@ test "an unknown model is its own key" {
             },
         ],
     );
-    ai.events.merge_usage(usage, [ai.events.ModelUsage { resolved_model: unknown, usage: tokens(5, 6) }]);
+    ai.events.merge_usage(mut usage, [ai.events.ModelUsage { resolved_model: unknown, usage: tokens(5, 6) }]);
     assert.equal(usage_label(usage), "custom/-=6/8,custom/m=3/4")
 }
 
 test "a count no call reported stays null when summed" {
     let key = ai.events.ModelKey { provider: "custom", model: "m" };
     let only_output = ai.events.Usage { output_tokens: 2 };
-    let usage = [ai.events.ModelUsage { resolved_model: key, usage: only_output }];
-    ai.events.merge_usage(usage, [ai.events.ModelUsage { resolved_model: key, usage: only_output }]);
+    let usage = [ai.events.ModelUsage { resolved_model: key.clone(), usage: only_output.clone() }];
+    ai.events.merge_usage(mut usage, [ai.events.ModelUsage { resolved_model: key.clone(), usage: only_output }]);
     ai.events.merge_usage(
-        usage,
-        [ai.events.ModelUsage { resolved_model: key, usage: ai.events.Usage { input_tokens: 5 } }],
+        mut usage,
+        [ai.events.ModelUsage { resolved_model: key.clone(), usage: ai.events.Usage { input_tokens: 5 } }],
     );
     assert.equal(usage.length(), 1);
     let summed = ai.events.usage_for(usage, key);
@@ -323,7 +329,7 @@ test "a stream folds counts reported across events" {
             let next = events.at(cursor);
             cursor += 1;
             match (next) {
-                let e: ai.stream.Event => [e],
+                let e: ai.stream.Event => [e.clone()],
                 null => ai.stream.Done {},
             }
         },
@@ -492,7 +498,9 @@ test "a stream with counts and no call records no usage" {
     let stream = ai.stream.TurnStream.from_event_source(() -> {
         ai.stream.Done {}
     });
-    stream._usage = tokens(3, 4);
+    stream._state.with((mut s) -> {
+        s.usage = tokens(3, 4);
+    });
     assert.equal(turn_label(stream.final_turn()), "total[] calls[]")
 }
 
@@ -564,7 +572,7 @@ test "a stream resolves to the model its events name, as a whole response does" 
             let next = events.at(cursor);
             cursor += 1;
             match (next) {
-                let e: ai.stream.Event => [e],
+                let e: ai.stream.Event => [e.clone()],
                 null => ai.stream.Done {},
             }
         },

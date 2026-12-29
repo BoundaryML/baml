@@ -49,7 +49,7 @@ function ln_is_test_exit(a: int, s: string) -> string {
 
 // A for-in collection runs once, in the entry flow: a null check before the
 // loop holds for the collection even when the body reassigns the binding.
-function ln_collection_in_entry_flow(bag: LnBag?) -> int {
+function ln_collection_in_entry_flow(move bag: LnBag?) -> int {
     if (bag == null) {
         return 0;
     }

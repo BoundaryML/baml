@@ -28,26 +28,26 @@ function OptionalEnum(status: Status?) -> Status? {
     status
 }
 
-function ClassArg(customer: Customer) -> Customer {
+function ClassArg(move customer: Customer) -> Customer {
     customer
 }
 
-function Nested(values: map<string, Box<Status>[]>) -> map<string, Box<Status>[]> {
+function Nested(move values: map<string, Box<Status>[]>) -> map<string, Box<Status>[]> {
     values
 }
 
-function UnionArg(value: CustomerOrStatus) -> CustomerOrStatus {
+function UnionArg(move value: CustomerOrStatus) -> CustomerOrStatus {
     value
 }
 
-function RecursiveArg(value: Tree) -> Tree {
+function RecursiveArg(move value: Tree) -> Tree {
     value
 }
 
-function InterfaceArg(value: Named) -> Named {
+function InterfaceArg(move value: Named) -> Named {
     value
 }
 
-function GenericBox<T>(value: Box<T>) -> Box<T> {
+function GenericBox<T>(move value: Box<T>) -> Box<T> {
     value
 }

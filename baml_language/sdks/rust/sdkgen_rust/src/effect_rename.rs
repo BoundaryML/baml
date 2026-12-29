@@ -164,6 +164,7 @@ fn rename_typevars(ty: &Ty, renames: &HashMap<String, String>) -> Ty {
                     name: p.name.clone(),
                     ty: rename_typevars(&p.ty, renames),
                     mode: p.mode,
+                    pass_mode: p.pass_mode,
                 })
                 .collect(),
             ret: Box::new(rename_typevars(ret, renames)),

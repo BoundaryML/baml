@@ -872,6 +872,7 @@ pub fn erase_typevars_matching<N: Head>(
                     name: param.name.clone(),
                     ty: erase_typevars_matching(&param.ty, should_erase),
                     mode: param.mode,
+                    pass_mode: param.pass_mode,
                 })
                 .collect(),
             ret: Box::new(erase_typevars_matching(ret, should_erase)),

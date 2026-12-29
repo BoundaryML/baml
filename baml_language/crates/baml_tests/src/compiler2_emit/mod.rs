@@ -79,7 +79,7 @@ fn typed_pattern_emits_atomic_narrow_bind() {
         r#"
 class Foo { field: int }
 
-function main(x: Foo | int) -> int {
+function main(mut x: Foo | int) -> int {
   let task = spawn { x = 0; };
   match (x) {
     let foo: Foo => foo.field,

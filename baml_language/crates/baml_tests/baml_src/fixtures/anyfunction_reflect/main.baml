@@ -27,7 +27,7 @@ function bare_and_pinned() -> int throws never {
     let g: reflect.AnyFunction<Returns = Doc[] | string, Throws = ToolError> = web_search
     // Covariant pins: a narrower existential fits a wider one, and every
     // existential fits the bare (unknown-pinned) form.
-    let widened: reflect.AnyFunction<Returns = Doc[] | string | int, Throws = ToolError> = g
+    let widened: reflect.AnyFunction<Returns = Doc[] | string | int, Throws = ToolError> = g.clone()
     let bare: reflect.AnyFunction = g
     return 0
 }

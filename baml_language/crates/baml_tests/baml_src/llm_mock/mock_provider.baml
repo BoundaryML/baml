@@ -83,7 +83,33 @@ class MockResponse {
 
     // Same as `ok`, plus extra response headers (rate-limit headers, request ids).
     function with_headers(status: int, body: string, headers: map<string, string>) -> MockResponse {
-        MockResponse { status: status, body: body, headers: headers }
+        MockResponse { status: status, body: body, headers: headers.clone() }
+    }
+}
+
+class MockRequestLog {
+    _items: baml.sync.Mutex<MockRequest[]>,
+
+    function new() -> MockRequestLog {
+        MockRequestLog { _items: baml.sync.Mutex.new([]) }
+    }
+
+    function push(self, move item: MockRequest) -> int {
+        self._items.with((mut items: MockRequest[]) -> int {
+            items.push(move item)
+        })
+    }
+
+    function length(self) -> int {
+        self._items.with((mut items: MockRequest[]) -> int {
+            items.length()
+        })
+    }
+
+    function at(self, index: int) -> MockRequest? {
+        self._items.with((mut items: MockRequest[]) -> MockRequest? {
+            items.at(index).clone()
+        })
     }
 }
 
@@ -107,7 +133,7 @@ class MockJsonServer {
     response_delay_ms: int,
     // Every request the client sent, in order. Appended by `handle`; readable
     // from the test after the call.
-    requests: MockRequest[],
+    requests: MockRequestLog,
 
     // Hand this to the client under test: `.new(base_url = mock.base_url())`.
     function base_url(self) -> string {
@@ -129,7 +155,7 @@ class MockJsonServer {
         let _ = self.requests.push(MockRequest {
             method: req.method,
             url: req.url,
-            headers: req.headers,
+            headers: req.headers.clone(),
             body: req.body,
         });
         // 0-based index of this request, clamped to the last canned response.
@@ -197,9 +223,9 @@ function mock_json_serve<T, E>(
 ) -> T throws E | baml.errors.Io {
     let mock = MockJsonServer {
         server: baml.http.Server.bind("127.0.0.1:0"),
-        responses: responses,
+        responses: responses.clone(),
         response_delay_ms: response_delay_ms,
-        requests: [],
+        requests: MockRequestLog.new(),
     };
     let task = spawn { mock.server.serve(mock.handle) };
     defer { task.cancel(); }
@@ -222,7 +248,7 @@ class MockSseServer {
     // Gap between event writes. `write` backpressures until the previous chunk
     // is on the wire, and the sleep keeps events in separate socket reads.
     chunk_delay: baml.time.Duration,
-    requests: MockRequest[],
+    requests: MockRequestLog,
 
     function base_url(self) -> string {
         "http://" + self.server.addr()
@@ -241,11 +267,11 @@ class MockSseServer {
         let _ = self.requests.push(MockRequest {
             method: req.method,
             url: req.url,
-            headers: req.headers,
+            headers: req.headers.clone(),
             body: req.body,
         });
         let resp = baml.http.Response.new_streaming(200, { "content-type": self.content_type });
-        let chunks: uint8array[] = self.frames;
+        let chunks: uint8array[] = self.frames.clone();
         if (chunks.length() == 0) {
             for (let event in self.events) {
                 if (event.length() > 0) {
@@ -292,12 +318,12 @@ function mock_sse_serve<T, E>(
 ) -> T throws E | baml.errors.Io {
     let mock = MockSseServer {
         server: baml.http.Server.bind("127.0.0.1:0"),
-        events: events,
+        events: events.clone(),
         frames: [],
         content_type: "text/event-stream",
         first_event_delay: baml.time.Duration.from_milliseconds(first_event_delay_ms),
         chunk_delay: baml.time.Duration.from_milliseconds(chunk_delay_ms),
-        requests: [],
+        requests: MockRequestLog.new(),
     };
     let task = spawn { mock.server.serve(mock.handle) };
     defer { task.cancel(); }
@@ -315,11 +341,11 @@ function mock_eventstream_serve<T, E>(
     let mock = MockSseServer {
         server: baml.http.Server.bind("127.0.0.1:0"),
         events: [],
-        frames: frames,
+        frames: frames.clone(),
         content_type: "application/vnd.amazon.eventstream",
         first_event_delay: baml.time.Duration.from_milliseconds(0),
         chunk_delay: baml.time.Duration.from_milliseconds(chunk_delay_ms),
-        requests: [],
+        requests: MockRequestLog.new(),
     };
     let task = spawn { mock.server.serve(mock.handle) };
     defer { task.cancel(); }
@@ -548,7 +574,7 @@ function media_journal(requested_model: string, media: image | audio | video | p
         log: [
             ai.events.AssistantMessage {
                 content: [
-                    ai.content.ToolUse { id: "call_text", name: "lookup", args: args },
+                    ai.content.ToolUse { id: "call_text", name: "lookup", args: args.clone() },
                     ai.content.ToolUse { id: "call_media", name: "capture", args: args },
                 ],
                 requested_model: requested_model,
@@ -570,7 +596,7 @@ function parallel_media_journal(requested_model: string, media: image | audio | 
         log: [
             ai.events.AssistantMessage {
                 content: [
-                    ai.content.ToolUse { id: "call_media", name: "capture", args: args },
+                    ai.content.ToolUse { id: "call_media", name: "capture", args: args.clone() },
                     ai.content.ToolUse { id: "call_text", name: "lookup", args: args },
                 ],
                 requested_model: requested_model,

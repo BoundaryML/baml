@@ -32,7 +32,7 @@ type TokenAlias = Token
 
 // Bare Config param: must be auth.Config (.provider), not root (.key) or llm (.model)
 function AuthIdentity(cfg: Config) -> Config {
-    cfg
+    cfg.clone()
 }
 
 // Bare constructor: must build auth.Config

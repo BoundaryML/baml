@@ -27,5 +27,7 @@ function fixtures.json_parse_stringify_intrinsics.parse_and_roundtrip(s: string)
     load_const false
     load_const baml.json._stringify
     call_indirect
+    load_const null
+    store_var j
     return
 }

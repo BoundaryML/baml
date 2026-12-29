@@ -172,7 +172,7 @@ function bsp_take_source<T extends BspSource<Item = string>>(source: T) -> T.Ite
 
 function bsp_main() -> string {
     let source = BspTextSource { name: "sample", text: "ok" }
-    let wrapped = BspWrapped<BspTextSource> { inner: source }
+    let wrapped = BspWrapped<BspTextSource> { inner: source.clone() }
 
     return bsp_take_source(source) + ":" + wrapped.upcast<BspRenderable<Output = string>>().render()
 }
@@ -284,7 +284,7 @@ function upc_entity_key<T extends UpcEntity>(value: T) -> (T as UpcHasKey).Key {
 
 function upc_main() -> string {
     let user = UpcUser { id: "u1", name: "Ada" }
-    let boxed = UpcEntityBox<UpcUser> { value: user }
+    let boxed = UpcEntityBox<UpcUser> { value: user.clone() }
     return boxed.summary() + "|" + upc_entity_key(user)
 }
 
@@ -319,7 +319,7 @@ class AdbUserHolder {
 
     implements AdbHolder<AdbUser> {
         function get(self) -> Self.Item {
-            return self.user
+            return self.user.clone()
         }
     }
 }
@@ -369,7 +369,7 @@ class ApdWidgetHolder {
         type Item = ApdWidget
 
         function get(self) -> ApdWidget {
-            return self.item
+            return self.item.clone()
         }
     }
 }
@@ -441,7 +441,7 @@ class RdsBox<T> {
         type Item = T
 
         function get(self) -> T {
-            return self.value
+            return self.value.clone()
         }
     }
 }
@@ -479,7 +479,7 @@ class RdnBox<T> {
         type Item = T
 
         function get(self) -> T {
-            return self.value
+            return self.value.clone()
         }
     }
 }
@@ -491,7 +491,7 @@ class RdnOuterBox<T> {
         type Inner = RdnSource<Item = T>
 
         function inner(self) -> RdnSource<Item = T> {
-            return self.source
+            return self.source.clone()
         }
     }
 }

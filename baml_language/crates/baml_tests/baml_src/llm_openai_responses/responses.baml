@@ -104,7 +104,7 @@ function _oai_response_with_output(output: map<string, unknown>[]) -> string {
             "id": "resp_commentary",
             "model": "gpt-6-luna",
             "status": "completed",
-            "output": output,
+            "output": output.clone(),
             "usage": { "input_tokens": 3, "output_tokens": 1, "total_tokens": 4 },
         },
     )
@@ -136,7 +136,7 @@ function _oai_batch(payloads: string[]) -> string {
         let _ = event.set("event", null);
         let _ = event.set("data", payload);
         let _ = event.set("id", null);
-        events.push(event);
+        events.push(move event);
     }
     baml.json.stringify(events)
 }
@@ -179,8 +179,8 @@ function _oai_input(
 ) -> ai.ModelTurnInput {
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
-        journal: journal,
-        toolbox: toolbox,
+        journal: journal.clone(),
+        toolbox: toolbox.clone(),
         output_type: spec.output_type(),
     }
 }
@@ -603,9 +603,9 @@ test "oai_cache_delimiter_is_a_breakpoint_on_the_part_before" {
 // A delimiter with nothing before it in its message sends no breakpoint, and
 // neither does one with null `args` on a model that has no default (this one
 // is GPT-5.5 or earlier); two in a row leave one, the later one's `args`.
-function OaiCacheEdges(args: json) -> string {
+function OaiCacheEdges(args: baml.sync.Mutex<json>) -> string {
     client: "openai/gpt-4o-mini"
-    prompt: `${role("system")}${cache({ "mode": "explicit" })}Rules.${role("user")}Stable.${cache({ "mode": "explicit" })}${cache(args)} Variable.`
+    prompt: `${role("system")}${cache({ "mode": "explicit" })}Rules.${role("user")}Stable.${cache({ "mode": "explicit" })}${cache(args.with((mut a: json) -> json { a.clone() }))} Variable.`
 }
 
 test "oai_cache_delimiter_edges" {
@@ -615,7 +615,7 @@ test "oai_cache_delimiter_edges" {
     // two in a row: one breakpoint, the later one's args
     let later_args: json = { "mode": "explicit", "later": true };
     let later: json = [
-        rules,
+        rules.clone(),
         {
             "role": "user",
             "content": [
@@ -628,7 +628,7 @@ test "oai_cache_delimiter_edges" {
             ],
         },
     ];
-    assert.equal(_oai_render_input(cl, OaiCacheEdges@spec(later_args)), later);
+    assert.equal(_oai_render_input(cl, OaiCacheEdges@spec(baml.sync.Mutex.new(move later_args))), later);
 
     // null args with no default: the first delimiter's breakpoint stands
     let first: json = [
@@ -641,7 +641,7 @@ test "oai_cache_delimiter_edges" {
             ],
         },
     ];
-    assert.equal(_oai_render_input(cl, OaiCacheEdges@spec(null)), first)
+    assert.equal(_oai_render_input(cl, OaiCacheEdges@spec(baml.sync.Mutex.new<json>(null))), first)
 }
 
 // `${cache()}` takes the client's default: `{"mode": "explicit"}` on GPT-5.6 and
@@ -692,7 +692,7 @@ test "oai_cache_default_args" {
             ],
         },
     ];
-    assert.equal(_oai_render_input(current, OaiCacheEdges@spec(null)), nulled)
+    assert.equal(_oai_render_input(current, OaiCacheEdges@spec(baml.sync.Mutex.new<json>(null))), nulled)
 }
 
 // Role metadata is not forwarded onto a content part any more: a key there no
@@ -1314,9 +1314,9 @@ function oai_stream_decoder_buffers() -> string {
     };
     let batch_one = openai.internal._decode_batch(
         _oai_batch([_oai_json(first), _oai_json(second)]),
-        state,
+        mut state,
     );
-    let batch_two = openai.internal._decode_batch(_oai_batch([_oai_json(done)]), state);
+    let batch_two = openai.internal._decode_batch(_oai_batch([_oai_json(done)]), mut state);
     [
         state.call_arguments.get("fc_1") ?? "",
         batch_one.length().to_string(),
@@ -1357,7 +1357,7 @@ function oai_stream_content_index_parts() -> string {
     };
     let events = openai.internal._decode_batch(
         _oai_batch([_oai_json(delta), _oai_json(done_zero), _oai_json(done_one)]),
-        state,
+        mut state,
     );
     let texts: string[] = [];
     for (let e in events) {

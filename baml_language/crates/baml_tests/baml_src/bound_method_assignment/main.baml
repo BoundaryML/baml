@@ -62,30 +62,40 @@ test "typed_local_workaround_class_literal_and_argument" {
 }
 
 class Counter {
-    value: int,
+    value: baml.sync.Mutex<int>,
     function add(self, x: int) -> int {
-        self.value += x;
-        self.value
+        self.value.with((mut v) -> {
+            v += x;
+            v
+        })
     }
 }
 
 // A call-produced receiver exercises the stack-carry simulator as well as emission.
 function receiver(evaluations: Counter, value: Counter) -> Counter {
-    evaluations.value += 1;
-    value
+    evaluations.value.with((mut v) -> {
+        v += 1;
+    });
+    value.clone()
 }
 
 function capture_receiver() -> int[] {
-    let evaluations = Counter { value: 0 };
-    let original = Counter { value: 1 };
-    let current = original;
+    let evaluations = Counter { value: baml.sync.Mutex.new(0) };
+    let original = Counter { value: baml.sync.Mutex.new(1) };
+    let current = original.clone();
     let h = Holder { f: null };
     h.f = receiver(evaluations, current).add;
     let m: map<string, F> = {};
     m["a"] = receiver(evaluations, current).add;
-    current = Counter { value: 100 };
-    original.value = 10;
-    [h.f?.(2) ?? -1, m["a"](3), original.value, current.value, evaluations.value]
+    current = Counter { value: baml.sync.Mutex.new(100) };
+    original.value.set(10);
+    [
+        h.f?.(2) ?? -1,
+        m["a"](3),
+        original.value.with((mut v) -> { v }),
+        current.value.with((mut v) -> { v }),
+        evaluations.value.with((mut v) -> { v }),
+    ]
 }
 
 test "receiver_is_evaluated_once_and_retained_by_value" {
@@ -104,7 +114,7 @@ class GenericHolder<T> {
 }
 
 function generic_assignment<T>(value: T) -> string[] {
-    let box = Box { value: value };
+    let box = Box { value: value.clone() };
     let h = GenericHolder<T> { f: null };
     h.f = box.describe;
     let m: map<string, (value: T) -> string throws never> = {};
@@ -191,7 +201,7 @@ interface Transform {
 }
 
 implements Transform for Counter {
-    function transform(self, x: int) -> int { self.value + x }
+    function transform(self, x: int) -> int { self.value.with((mut v) -> { v }) + x }
 }
 
 function interface_assignment(value: Transform) -> int[] {
@@ -203,7 +213,7 @@ function interface_assignment(value: Transform) -> int[] {
 }
 
 test "interface_bound_method_survives_storage" {
-    assert.equal(interface_assignment(Counter { value: 10 }), [12, 13])
+    assert.equal(interface_assignment(Counter { value: baml.sync.Mutex.new(10) }), [12, 13])
 }
 
 type Throwing = (x: int) -> int throws string;

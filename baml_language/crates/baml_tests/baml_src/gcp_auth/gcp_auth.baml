@@ -249,7 +249,7 @@ function gcp_run_service_account_loopback() -> string {
     assert.equal(first, "ya29.sa-loopback-token");
     assert.equal(second, "ya29.sa-loopback-token");
     assert.equal(recorded.length(), 1);
-    let req = recorded[0];
+    let req = recorded[0].clone();
     assert.equal(req.method, "POST");
     assert.equal(req.url, "/oauth2/token");
     assert.equal(req.content_type, "application/x-www-form-urlencoded");

@@ -138,9 +138,9 @@ test "a user view of int behaves like reflect.Type.of<int>()" {
     assert.equal(view.array().as_type(), int_type.array().as_type());
     assert.equal(view.optional().as_type(), int_type.optional().as_type());
     assert.is_true(view.kind() is reflect.Primitive);
-    assert.equal(reflect.Union.new([view]).as_type(), reflect.Union.new([int_type]).as_type());
+    assert.equal(reflect.Union.new([view.clone()]).as_type(), reflect.Union.new([int_type]).as_type());
     assert.equal(
-        reflect.Map.new(string.type(), view).as_type(),
+        reflect.Map.new(string.type(), view.clone()).as_type(),
         reflect.Map.new(string.type(), int_type).as_type(),
     );
     assert.equal(

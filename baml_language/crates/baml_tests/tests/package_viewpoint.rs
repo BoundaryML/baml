@@ -246,29 +246,29 @@ async fn a_finalizer_runs_for_a_class_no_host_name_reaches() {
         "<builtin>/core/main.baml",
         r#"
 class Deep {
-  log string[]
+  log baml.sync.Mutex<string[]>
   implements baml.Cleanup {
     function cleanup(self) -> void throws never {
-      self.log.push("core");
+      self.log.with((mut xs) -> void throws never { xs.push("core"); });
     }
   }
 }
-function make(log: string[]) -> Deep { Deep { log: log } }
+function make(log: baml.sync.Mutex<string[]>) -> Deep { Deep { log: log.clone() } }
 "#,
     );
     db.file(
         "<builtin>/lib/main.baml",
         r#"
 class Near {
-  log string[]
+  log baml.sync.Mutex<string[]>
   implements baml.Cleanup {
     function cleanup(self) -> void throws never {
-      self.log.push("lib");
+      self.log.with((mut xs) -> void throws never { xs.push("lib"); });
     }
   }
 }
-function make(log: string[]) -> Near { Near { log: log } }
-function touch(log: string[]) -> void {
+function make(log: baml.sync.Mutex<string[]>) -> Near { Near { log: log.clone() } }
+function touch(log: baml.sync.Mutex<string[]>) -> void {
   let near = make(log);
   let deep = core.make(log);
 }
@@ -277,9 +277,14 @@ function touch(log: string[]) -> void {
     db.file(
         "/viewpoint/finalizers/main.baml",
         r#"
-function make_log() -> string[] { [] }
-function touch(log: string[]) -> void { gadgets.touch(log) }
-function read_log(log: string[]) -> string[] { log }
+function make_log() -> baml.sync.Mutex<string[]> {
+  let empty: string[] = [];
+  baml.sync.Mutex.new(move empty)
+}
+function touch(log: baml.sync.Mutex<string[]>) -> void { gadgets.touch(log) }
+function read_log(log: baml.sync.Mutex<string[]>) -> string[] {
+  log.with((mut xs) -> string[] throws never { xs.clone() })
+}
 "#,
     );
     let program = CheckedWorld::collect(&db, workspace)

@@ -12,7 +12,7 @@ class Journal {
     log: root.events.Event[],
 
     function entries(self) -> root.events.Event[] {
-        self.log
+        self.log.clone()
     }
 
     /// A journal for one run of a spec, with RunStarted appended.
@@ -28,9 +28,9 @@ class Journal {
     }
 
     /// The driving runner is the only writer; clients and tools never append.
-    function append_all(self, events: root.events.Event[]) -> void {
+    function append_all(mut self, events: root.events.Event[]) -> void {
         for (let e in events) {
-            self.log.push(e);
+            self.log.push(move e);
         }
     }
 }

@@ -39,11 +39,11 @@ class ModelTurn {
     function all_calls(self) -> root.events.ModelCall[] {
         let out: root.events.ModelCall[] = [];
         for (let call in self.calls) {
-            out.push(call);
+            out.push(move call);
         }
         for (let child in self.child_turns) {
             for (let call in child.all_calls()) {
-                out.push(call);
+                out.push(move call);
             }
         }
         out
@@ -77,7 +77,7 @@ class ModelTurn {
         let out: root.content.ToolUse[] = [];
         for (let b in self.content) {
             if let u: root.content.ToolUse = b {
-                out.push(u);
+                out.push(u.clone());
             }
         }
         out

@@ -169,42 +169,42 @@ class ContentBlock {
         }
     }
 
-    function of_image(image: ImageBlock) -> ContentBlock {
+    function of_image(move image: ImageBlock) -> ContentBlock {
         ContentBlock {
             ..._empty_content_block(),
             image: image,
         }
     }
 
-    function of_video(video: VideoBlock) -> ContentBlock {
+    function of_video(move video: VideoBlock) -> ContentBlock {
         ContentBlock {
             ..._empty_content_block(),
             video: video,
         }
     }
 
-    function of_document(document: DocumentBlock) -> ContentBlock {
+    function of_document(move document: DocumentBlock) -> ContentBlock {
         ContentBlock {
             ..._empty_content_block(),
             document: document,
         }
     }
 
-    function of_audio(audio: AudioBlock) -> ContentBlock {
+    function of_audio(move audio: AudioBlock) -> ContentBlock {
         ContentBlock {
             ..._empty_content_block(),
             audio: audio,
         }
     }
 
-    function of_tool_use(tool_use: ToolUseBlock) -> ContentBlock {
+    function of_tool_use(move tool_use: ToolUseBlock) -> ContentBlock {
         ContentBlock {
             ..._empty_content_block(),
             toolUse: tool_use,
         }
     }
 
-    function of_tool_result(tool_result: ToolResultBlock) -> ContentBlock {
+    function of_tool_result(move tool_result: ToolResultBlock) -> ContentBlock {
         ContentBlock {
             ..._empty_content_block(),
             toolResult: tool_result,
@@ -215,7 +215,7 @@ class ContentBlock {
     function of_cache_delimiter(args: baml.json.json) -> ContentBlock {
         ContentBlock {
             ..._empty_content_block(),
-            cachePoint: args,
+            cachePoint: args.clone(),
         }
     }
 }
@@ -256,7 +256,7 @@ class SystemContentBlock {
     function of_cache_delimiter(args: baml.json.json) -> SystemContentBlock {
         SystemContentBlock {
             text: null,
-            cachePoint: args,
+            cachePoint: args.clone(),
         }
     }
 }
@@ -289,7 +289,7 @@ class ToolInputSchema {
     implements baml.ToJson {
         function to_json(self) -> baml.json.json {
             let out: map<string, baml.json.json> = {};
-            let _ = out.set("json", self.json_schema);
+            let _ = out.set("json", self.json_schema.clone());
             out
         }
     }
@@ -307,7 +307,7 @@ class ToolEntry {
     toolSpec: ToolSpec?,
     cachePoint: CachePointBlock?,
 
-    function of_spec(spec: ToolSpec) -> ToolEntry {
+    function of_spec(move spec: ToolSpec) -> ToolEntry {
         ToolEntry {
             toolSpec: spec,
             cachePoint: null,
@@ -399,7 +399,7 @@ function _prune_nulls(value: baml.json.json) -> baml.json.json {
                     null => null,
                     _ => {
                         if (_is_opaque_key(key)) {
-                            let _ = out.set(key, member);
+                            let _ = out.set(key, move member);
                             null
                         } else {
                             let _ = out.set(key, _prune_nulls(member));
@@ -656,7 +656,7 @@ function _lower_blocks(blocks: ai.content.Block[], preview: bool = false) -> Con
     let out: ContentBlock[] = [];
     for (let block in blocks) {
         if let lowered: ContentBlock = _lower_block(block, preview = preview) {
-            out.push(lowered);
+            out.push(move lowered);
         }
     }
     out
@@ -738,7 +738,7 @@ function _prompt_content(
             let text: string => {
                 let block = ai.content.Text { text: text };
                 if let lowered: ContentBlock = _lower_block(block, preview = preview) {
-                    content.push(lowered);
+                    content.push(move lowered);
                 }
                 null
             },
@@ -761,7 +761,7 @@ function _prompt_content(
                     revised_prompt: null,
                 };
                 if let lowered: ContentBlock = _lower_block(block, preview = preview) {
-                    content.push(lowered);
+                    content.push(move lowered);
                 }
                 null
             },
@@ -802,7 +802,7 @@ function _lower_prompt(
     for (let message in prompt.messages()) {
         if (message.role == "system") {
             for (let block in _prompt_system(message, default_cache_args)) {
-                system.push(block);
+                system.push(move block);
             }
             null
         } else {
@@ -867,9 +867,9 @@ function _supports_cache_point(model: string) -> bool {
 
 /// (internal) Append one toolResult block, extending the trailing group when it is open.
 function _push_tool_result(
-    pending: PendingMessage[],
+    mut pending: PendingMessage[],
     id: string,
-    content: ContentBlock[],
+    move content: ContentBlock[],
     is_error: bool,
     with_status: bool,
 ) -> void {
@@ -888,7 +888,7 @@ function _push_tool_result(
     // `.at` is null on an empty list, which covers the no-messages case.
     if let last: PendingMessage = pending.at(pending.length() - 1) {
         if (last.1) {
-            last.0.content.push(block);
+            last.0.content.push(move block);
             return;
         }
     }
@@ -934,7 +934,7 @@ function _lower_journal(
                     match (block) {
                         let inner: ai.content.Block => {
                             if let lowered: ContentBlock = _lower_block(inner, preview = preview) {
-                                content.push(lowered);
+                                content.push(move lowered);
                             }
                             null
                         },
@@ -942,7 +942,7 @@ function _lower_journal(
                             content.push(ContentBlock.of_tool_use(ToolUseBlock {
                                 toolUseId: use.id,
                                 name: use.name,
-                                input: use.args,
+                                input: use.args.clone(),
                             }));
                             null
                         },
@@ -978,7 +978,7 @@ function _lower_journal(
                 // `ai.wire.degrade_tool_media` has already moved audio out of
                 // the result and behind the run of results it belongs to.
                 _push_tool_result(
-                    pending,
+                    mut pending,
                     completed.id,
                     _lower_blocks(completed.content, preview = preview),
                     false,
@@ -988,7 +988,7 @@ function _lower_journal(
             },
             let failed: ai.events.ToolFailed => {
                 _push_tool_result(
-                    pending,
+                    mut pending,
                     failed.id,
                     [ContentBlock.of_text(failed.message)],
                     true,
@@ -1000,7 +1000,7 @@ function _lower_journal(
     }
     let out: Message[] = [];
     for (let (let message, _) in pending) {
-        out.push(message);
+        out.push(move message);
     }
     out
 }
@@ -1087,7 +1087,7 @@ function _inference_config(client: root.BedrockClient) -> InferenceConfig? {
             if (sequences.length() == 0) {
                 null
             } else {
-                sequences
+                sequences.clone()
             }
         },
     };
@@ -1151,7 +1151,7 @@ function _merge_adjacent_roles(messages: Message[]) -> Message[] {
         if let last: Message = out.at(out.length() - 1) {
             if (last.role == message.role) {
                 for (let block in message.content) {
-                    last.content.push(block);
+                    last.content.push(move block);
                 }
                 continue;
             }
@@ -1189,7 +1189,7 @@ function converse_request(
         preview = preview,
     );
     for (let message in journal_messages) {
-        messages.push(message);
+        messages.push(move message);
     }
 
     // Converse requires a non-empty message list whose first message is a
@@ -1233,7 +1233,7 @@ function converse_request(
         system: wire_system,
         inferenceConfig: _inference_config(client),
         toolConfig: _tool_config(input.toolbox, client.tool_choice, client.cache_tools),
-        additionalModelRequestFields: client.additional_model_request_fields,
+        additionalModelRequestFields: client.additional_model_request_fields.clone(),
     }
 }
 
@@ -1970,7 +1970,7 @@ function decode_stream_batch(batch: string) -> ai.stream.Event[] {
 /// non-streaming path uses, so a 4xx is never a retry-safe NetworkFailure.
 function _stream_open_failure(error: baml.errors.Io | baml.errors.Timeout) -> never {
     match (error) {
-        let timeout: baml.errors.Timeout => throw timeout,
+        let timeout: baml.errors.Timeout => throw timeout.clone(),
         let io: baml.errors.Io => throw ai.wire.sse_failure("aws-bedrock", io),
     }
 }

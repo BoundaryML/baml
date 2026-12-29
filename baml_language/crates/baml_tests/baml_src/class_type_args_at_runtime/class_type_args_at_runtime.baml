@@ -194,7 +194,7 @@ test "repeated_generic_impl_calls_keep_their_type_args" {
 // ─── Generic class runtime hooks (ToString, ToJson, Equals, Hash, Cleanup) ───
 
 class HookLog {
-    entries: string[],
+    entries: baml.sync.Mutex<string[]>,
 }
 
 class HookBox<T> {
@@ -216,31 +216,35 @@ class HookBox<T> {
 
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
-            self.log.entries.push(`eq:${reflect.Type.of<T>().to_string()}`);
+            self.log.entries.with((mut xs) -> {
+                xs.push(`eq:${reflect.Type.of<T>().to_string()}`);
+            });
             self.id == other.id && (self.value is T) && (other.value is T)
         }
         function hash(self, state: baml.hash.Hasher) -> void throws never {
-            self.log.entries.push(`hash:${reflect.Type.of<T>().to_string()}`);
+            self.log.entries.with((mut xs) -> {
+                xs.push(`hash:${reflect.Type.of<T>().to_string()}`);
+            });
             self.id.hash(state);
         }
     }
 }
 
 function generic_hooks_see_class_type_args_fn() -> string {
-    let log = HookLog { entries: [] };
-    let bi: HookBox<int> = HookBox { id: 7, value: 42, log: log };
-    let bs: HookBox<string> = HookBox { id: 8, value: "hi", log: log };
+    let log = HookLog { entries: baml.sync.Mutex.new([]) };
+    let bi: HookBox<int> = HookBox { id: 7, value: 42, log: log.clone() };
+    let bs: HookBox<string> = HookBox { id: 8, value: "hi", log: log.clone() };
     let s = `${bi},${bs}`;
     let j = `${baml.json.stringify(bi)},${baml.json.stringify(bs)}`;
 
     let m: map<HookBox<int>, int> = {};
-    let k1: HookBox<int> = HookBox { id: 5, value: 100, log: log };
-    let k2: HookBox<int> = HookBox { id: 5, value: 200, log: log };
+    let k1: HookBox<int> = HookBox { id: 5, value: 100, log: log.clone() };
+    let k2: HookBox<int> = HookBox { id: 5, value: 200, log: log.clone() };
     m[k1] = 555;
     let m_hit = m[k2];
     let eq_ok = k1 == k2;
-    let has_eq = log.entries.some((e: string) -> bool { e == "eq:int" });
-    let has_hash = log.entries.some((e: string) -> bool { e == "hash:int" });
+    let has_eq = log.entries.with((mut xs) -> { xs.some((e: string) -> bool { e == "eq:int" }) });
+    let has_hash = log.entries.with((mut xs) -> { xs.some((e: string) -> bool { e == "hash:int" }) });
     `${s}|${j}|${m_hit},${eq_ok},${has_eq},${has_hash}`
 }
 

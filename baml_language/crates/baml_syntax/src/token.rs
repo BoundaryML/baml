@@ -269,6 +269,12 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("builtin")]
     Builtin,
+    #[group(contextual)]
+    #[token("mut")]
+    Mut,
+    #[group(contextual)]
+    #[token("move")]
+    Move,
 
     // ----- punctuation. `>>`, `>>=` and `??` are deliberately absent (see
     // ----- `crate::ops`); `${` is only produced inside template text.
@@ -662,6 +668,8 @@ pub mod sets {
         ImplementsKw = Implements | Implement;
         /// `rust` or `builtin` before `function`: a function with no body.
         FunctionModifier = Rust | Builtin;
+        /// `mut` or `move` parameter/argument passing mode.
+        PassModeKw = Mut | Move;
         TestKw = Test | Testset;
         CatchKw = Catch | CatchAll | CatchAllPanics;
         /// The keyword of a removed item form, kept only for its diagnostic.

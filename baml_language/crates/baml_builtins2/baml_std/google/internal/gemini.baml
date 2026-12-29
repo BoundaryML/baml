@@ -74,7 +74,7 @@ class GmPart {
         }
     }
 
-    function of_inline_data(data: GmInlineData) -> GmPart {
+    function of_inline_data(move data: GmInlineData) -> GmPart {
         GmPart {
             text: null,
             inlineData: data,
@@ -85,7 +85,7 @@ class GmPart {
         }
     }
 
-    function of_file_data(data: GmFileData) -> GmPart {
+    function of_file_data(move data: GmFileData) -> GmPart {
         GmPart {
             text: null,
             inlineData: null,
@@ -99,7 +99,7 @@ class GmPart {
     /// `signature` is the `thoughtSignature` Gemini issued alongside this call
     /// (null for a model that issues none, and for a call replayed from a
     /// journal written before it existed).
-    function of_function_call(call: GmFunctionCall, signature: string?) -> GmPart {
+    function of_function_call(move call: GmFunctionCall, signature: string?) -> GmPart {
         GmPart {
             text: null,
             inlineData: null,
@@ -110,7 +110,7 @@ class GmPart {
         }
     }
 
-    function of_function_response(response: GmFunctionResponse) -> GmPart {
+    function of_function_response(move response: GmFunctionResponse) -> GmPart {
         GmPart {
             text: null,
             inlineData: null,
@@ -272,7 +272,7 @@ function _gm_is_opaque_key(key: string) -> bool {
 /// subtrees are copied verbatim.
 function _gm_strip_nulls(value: baml.json.json, opaque: bool) -> baml.json.json {
     if (opaque) {
-        return value;
+        return value.clone();
     }
     match (value) {
         let object: map<string, baml.json.json> => {
@@ -331,7 +331,7 @@ function _gm_apply_query(url: string, params: map<string, string>?) -> string {
 /// are lower-cased, matching what the HTTP layer does on the wire. Auth headers
 /// are set AFTER this, so a user header can never displace credentials.
 function _gm_apply_headers(
-    headers: map<string, string>,
+    move headers: map<string, string>,
     extra: map<string, string>?,
 ) -> map<string, string> {
     if let items: map<string, string> = extra {
@@ -369,8 +369,8 @@ function _gm_generation_config(
             maxOutputTokens: max_output_tokens,
             topP: top_p,
             topK: top_k,
-            stopSequences: stop_sequences,
-            responseModalities: response_modalities,
+            stopSequences: stop_sequences.clone(),
+            responseModalities: response_modalities.clone(),
         }
     }
 }
@@ -499,7 +499,7 @@ function lower_prompt(prompt: ai.Prompt, fetch_url: bool = true, preview: bool =
         let parts = _lower_blocks(ai.wire.prompt_blocks(message), fetch_url, preview = preview);
         if (message.role == "system") {
             for (let part in parts) {
-                system_parts.push(part);
+                system_parts.push(move part);
             }
             null
         } else {
@@ -621,7 +621,7 @@ function lower_journal(j: ai.Journal, fetch_url: bool, preview: bool = false) ->
                             parts.push(GmPart.of_function_call(
                                 GmFunctionCall {
                                     name: use.name,
-                                    args: use.args,
+                                    args: use.args.clone(),
                                 },
                                 _gm_call_id_signature(use.id),
                             ));
@@ -652,7 +652,7 @@ function lower_journal(j: ai.Journal, fetch_url: bool, preview: bool = false) ->
                     if let text: string = part.text {
                         result = `${result}${text}`;
                     } else {
-                        media.push(part);
+                        media.push(move part);
                     }
                 }
                 let response: map<string, unknown> = {};
@@ -716,7 +716,7 @@ function gemini_build_body(
     let contents = lowered.contents;
     let journal = ai.wire.sanitize_for_client(input.journal, provider, requested_model);
     for (let item in lower_journal(journal, fetch_url, preview = preview)) {
-        contents.push(item);
+        contents.push(move item);
     }
 
     // Gemini requires `contents` to start with a user turn. In the unusual
@@ -785,8 +785,8 @@ function gemini_build_body(
         systemInstruction: system,
         tools: tools,
         toolConfig: tool_config,
-        generationConfig: generation_config,
-        safetySettings: safety_settings,
+        generationConfig: generation_config.clone(),
+        safetySettings: safety_settings.clone(),
     };
     let base = _gm_strip_nulls(baml.json.from(request), false);
     baml.json.stringify(ai.wire.merge_request_body(base, request_body))
@@ -889,7 +889,7 @@ function parse(resp: GmResponse, seq: int, provider: string = "google") -> ai.Mo
         if let fc: GmRespFunctionCall = p.functionCall {
             let args: map<string, unknown> = {};
             if let a: map<string, unknown> = fc.args {
-                args = a;
+                args = a.clone();
             }
             content.push(ai.content.ToolUse {
                 id: _gm_encode_call_id(`call_${seq}_${call_index}`, p.thoughtSignature),
@@ -1131,7 +1131,7 @@ function _request(
         c.query_params,
     );
     let headers: map<string, string> = { "content-type": "application/json" };
-    let with_user = _gm_apply_headers(headers, c.headers);
+    let with_user = _gm_apply_headers(move headers, c.headers);
     if (!preview || with_user.get("x-goog-api-key") == null) {
         let api_key = if (preview) {
             "<PREVIEW>"

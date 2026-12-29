@@ -27,7 +27,7 @@ function Quorum(n: int, m: int) -> TestRunner {
             for (let i = 0; i < n; i += 1) {
                 let report = run_once();
                 for (let run in report.runs) {
-                    runs.push(run)
+                    runs.push(move run)
                 }
                 if (report.outcome == "pass") {
                     passes += 1;
@@ -62,7 +62,7 @@ function Retry(max_attempts: int) -> TestRunner {
                 let report = run_once();
                 attempts += 1;
                 for (let run in report.runs) {
-                    runs.push(run)
+                    runs.push(move run)
                 }
                 if (report.outcome == "pass") {
                     passed = true;
@@ -126,35 +126,36 @@ function FailFast() -> TestSetRunner {
 function _run_children_sequential(children: TestSetChild[], fail_fast: bool) -> TestSetReport {
     let named_results: _NamedChildReport[] = [];
     for (let index = 0; index < children.length(); index += 1) {
-        let child = children[index];
         // A leaf holds one of the run's slots while it runs, as under the
         // parallel dispatcher, so `--max-concurrency` holds across testsets.
-        let run = child.test_run;
-        let leaf = !child.is_container;
+        let run = children[index].test_run.clone();
+        let child_name = children[index].name;
+        let child_priority = children[index].priority;
+        let leaf = !children[index].is_container;
         if (leaf) {
             // Keep the parent's reservation until the leaf enters the queue.
-            if (!run.schedule.admits(child.priority)) {
+            if (!run.schedule.admits(child_priority)) {
                 continue;
             }
-            run.acquire(child.name, child.priority);
+            run.acquire(child_name, child_priority);
             // The cutoff may have risen while this leaf waited for a slot.
-            if (!(child.admit)()) {
+            if (!(children[index].admit)()) {
                 run.release();
                 continue;
             }
         } else {
             // Transfer the reservation to the nested testset before it expands.
             if (run.schedule.priorities.length() > 0) {
-                run.reserve(child.name, child.priority)
+                run.reserve(child_name, child_priority)
             } else {
                 null
             }
-            if (!(child.admit)()) {
-                run.unreserve(child.name);
+            if (!(children[index].admit)()) {
+                run.unreserve(child_name);
                 continue;
             }
         }
-        let report = (child.run)();
+        let report = (children[index].run)();
         let outcome = match (report) {
             let r: TestReport => r.outcome,
             let r: TestSetReport => r.outcome,
@@ -164,7 +165,7 @@ function _run_children_sequential(children: TestSetChild[], fail_fast: bool) -> 
             // Advertise the next eligible child while this leaf still holds
             // its slot. Its admission transfers or clears this reservation.
             if (!stop && run.schedule.priorities.length() > 0) {
-                if let parent: string = run.leaf_parents.get(child.name) {
+                if let parent: string = run.leaf_parent(child_name) {
                     for (let next = index + 1; next < children.length(); next += 1) {
                         if (run.schedule.admits(children[next].priority)) {
                             run.reserve(parent, children[next].priority);
@@ -178,7 +179,7 @@ function _run_children_sequential(children: TestSetChild[], fail_fast: bool) -> 
         if (outcome == "skip") {
             continue;
         }
-        named_results.push((child.name, report));
+        named_results.push((child_name, report));
         if (stop) {
             return root._aggregate_reports(named_results);
         } else {

@@ -35,8 +35,8 @@ function alias_index(xs: MaybeInts?) -> int { xs?.[0] ?? 0 }
 function plain_alias(g: PlainG) -> string { g?.text }
 function duplicate_alias(g: SameG) -> string { g.text }
 function coalesce(g: NestedG?) -> G { g ?? G { text: "" } }
-function generic<T>(x: T) -> T? { x }
-function inferred(g: G?) -> string { generic(g)?.text ?? "" }
+function generic<T>(move x: T) -> T? { x }
+function inferred(move g: G?) -> string { generic(move g)?.text ?? "" }
 function nonnullable_index(xs: int[], key: Key) -> int { xs?.[key] }
 function recursive(xs: Recursive) -> int? { xs?.length() }
 function fresh(c: bool) -> int {
@@ -785,7 +785,7 @@ fn optional_push_returns_optional_int() {
     let file = db.file(
         "test.baml",
         r#"
-function f(xs: int[]?) -> int? {
+function f(mut xs: int[]?) -> int? {
     return xs?.push?.(2)
 }
 "#,
@@ -838,7 +838,7 @@ fn optional_push_inner_callee_stays_optional_callable() {
     let file = db.file(
         "test.baml",
         r#"
-function f(xs: int[]?) -> int? {
+function f(mut xs: int[]?) -> int? {
     return xs?.push?.(2)
 }
 "#,
@@ -847,7 +847,7 @@ function f(xs: int[]?) -> int? {
         expr_type_in_function(&db, file, "f", "xs?.push"),
         // hir_ty peels the chain null and binds the receiver on the callee
         // value (the ruled chain-callee-peel family).
-        "(item: int) -> int throws never"
+        "(move item: int) -> int throws never"
     );
 }
 
@@ -1229,7 +1229,7 @@ fn plain_push_fast_path_still_checked_against_expected() {
     let file = db.file(
         "test.baml",
         r#"
-function f(xs: int[]) -> string {
+function f(mut xs: int[]) -> string {
     return xs.push(1)
 }
 "#,
@@ -1239,7 +1239,7 @@ function f(xs: int[]) -> string {
       { : never
         return xs.push(1) : int
       }
-      !! 46..56: type mismatch: expected string, got int
+      !! 50..60: type mismatch: expected string, got int
     }
     ");
 }
@@ -1250,7 +1250,7 @@ fn optional_push_fast_path_still_checked_against_expected() {
     let file = db.file(
         "test.baml",
         r#"
-function f(xs: int[]?) -> string {
+function f(mut xs: int[]?) -> string {
     return xs?.push?.(1)
 }
 "#,
@@ -1260,7 +1260,7 @@ function f(xs: int[]?) -> string {
       { : never
         return xs?.push?.(1) : int | null
       }
-      !! 47..60: type mismatch: expected string, got int | null
+      !! 51..64: type mismatch: expected string, got int | null
     }
     ");
 }

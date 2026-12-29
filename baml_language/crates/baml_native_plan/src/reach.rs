@@ -1187,6 +1187,7 @@ fn runtime_to_template(
                     name: p.name.clone(),
                     ty: rec(&p.ty),
                     mode: p.mode,
+                    pass_mode: p.pass_mode,
                 })
                 .collect(),
             ret: Box::new(rec(ret)),

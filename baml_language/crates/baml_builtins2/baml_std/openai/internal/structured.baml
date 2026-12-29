@@ -105,7 +105,7 @@ function structured_output(output_type: reflect.Type, provider: string) -> Struc
         let inner: map<string, baml.json.json> = {};
         for (let (let key, let entry_value) in top.entries()) {
             if (key != "$defs") {
-                let _ = inner.set(key, entry_value);
+                let _ = inner.set(key, move entry_value);
             }
         }
         let properties: map<string, baml.json.json> = { "value": inner };
@@ -156,8 +156,8 @@ function _is_object_schema(schema: map<string, baml.json.json>) -> bool {
 /// Only the keywords that hold schemas are walked. `enum` and `const` hold
 /// values, and are copied as they are.
 function _strict(schema: baml.json.json, type_name: string, provider: string) -> baml.json.json {
-    let object: map<string, baml.json.json> = schema else {
-        return schema;
+    let object: map<string, baml.json.json> = schema.clone() else {
+        return schema.clone();
     };
     let out: map<string, baml.json.json> = {};
     for (let (let key, let value) in object.entries()) {
@@ -204,7 +204,7 @@ function _strict(schema: baml.json.json, type_name: string, provider: string) ->
             },
             _ => value,
         };
-        let _ = out.set(key, rewritten);
+        let _ = out.set(key, move rewritten);
     }
 
     if (_is_object_type(out.get("type"))) {
@@ -219,8 +219,8 @@ function _strict(schema: baml.json.json, type_name: string, provider: string) ->
         for (let name in properties.keys()) {
             required.push(name);
         }
-        let _ = out.set("properties", properties);
-        let _ = out.set("required", required);
+        let _ = out.set("properties", move properties);
+        let _ = out.set("required", move required);
         let _ = out.set("additionalProperties", false);
     }
 
@@ -229,7 +229,7 @@ function _strict(schema: baml.json.json, type_name: string, provider: string) ->
         let wrapped: map<string, baml.json.json> = { "anyOf": [reference] };
         for (let (let key, let entry_value) in out.entries()) {
             if (key != "$ref") {
-                let _ = wrapped.set(key, entry_value);
+                let _ = wrapped.set(key, move entry_value);
             }
         }
         return wrapped;
@@ -251,7 +251,7 @@ function _is_object_type(kind: baml.json.json) -> bool {
 /// runner as it is; any other turn's last text must decode, or this throws.
 /// So `parsed_output` is never left for the runner to fill with SAP.
 function with_structured_output(
-    turn: ai.ModelTurn,
+    move turn: ai.ModelTurn,
     structured: StructuredOutput,
     provider: string,
 ) -> ai.ModelTurn {

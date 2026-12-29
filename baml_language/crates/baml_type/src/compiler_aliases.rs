@@ -27,6 +27,10 @@ pub enum AliasTarget {
     Map,
     /// `set<T>`: the `baml.Set<T>` class.
     Set,
+    /// `ReadOnly<T>`: built-in deep read-only compiler type qualifier.
+    ReadOnly,
+    /// `Mutex<T>`: the `baml.sync.Mutex<T>` shared handle class.
+    Mutex,
     Future,
     Type,
     Json,
@@ -216,6 +220,8 @@ impl CompilerAlias {
             AliasTarget::Type => InferTy::Type,
             AliasTarget::Media(_)
             | AliasTarget::Set
+            | AliasTarget::ReadOnly
+            | AliasTarget::Mutex
             | AliasTarget::Json
             | AliasTarget::Void
             | AliasTarget::Never
@@ -359,6 +365,23 @@ pub const ALL: &[CompilerAlias] = &[
         definition: Some(Definition {
             package: LangPackage::Baml,
             spelled: static_path!(baml.Set),
+        }),
+        construction: Construction::Class,
+    },
+    CompilerAlias {
+        target: AliasTarget::ReadOnly,
+        spelling: Spelling::Named("ReadOnly"),
+        arity: 1,
+        definition: None,
+        construction: Construction::None,
+    },
+    CompilerAlias {
+        target: AliasTarget::Mutex,
+        spelling: Spelling::Named("Mutex"),
+        arity: 1,
+        definition: Some(Definition {
+            package: LangPackage::Baml,
+            spelled: static_path!(baml.sync.Mutex),
         }),
         construction: Construction::Class,
     },

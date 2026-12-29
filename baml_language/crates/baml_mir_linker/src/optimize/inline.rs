@@ -1605,6 +1605,7 @@ fn substitute_runtime_ty(
                     name: p.name.clone(),
                     ty: substitute_runtime_ty(impl_index, &p.ty, param_names, args, unbound),
                     mode: p.mode,
+                    pass_mode: p.pass_mode,
                 })
                 .collect(),
             ret: Box::new(substitute_runtime_ty(

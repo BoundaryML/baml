@@ -3,7 +3,7 @@
 // an unspecialized generic: reflection dispatches it like the written
 // spelling. An unspecialized generic is refused by the `get_function` tests.
 function ident<T>(x: T) -> T throws never {
-    return x;
+    return x.clone();
 }
 
 function main() -> string throws never {

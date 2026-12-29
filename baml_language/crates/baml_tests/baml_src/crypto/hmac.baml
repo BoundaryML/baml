@@ -138,7 +138,7 @@ function feed_hmac_hasher(h: baml.crypto.Hasher, data: uint8array) -> void {
 }
 
 test "hmac_sha256_works_through_hasher_interface_and_shared_handle" {
-    let h = baml.crypto.HmacSha256.new("Jefe".to_utf8());
+    let h = baml.crypto.HmacSha256.new("Jefe".to_utf8()).readonly();
     let alias = h;
     h.update("what do ya ".to_utf8());
     alias.update("want for ".to_utf8());

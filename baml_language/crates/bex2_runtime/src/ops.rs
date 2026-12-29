@@ -84,6 +84,17 @@ pub(crate) fn is_concrete_media_class(cls_ref: Ref<'_, ClassObject>) -> bool {
         && matches!(&**cls_ref.name(), "Image" | "Audio" | "Pdf" | "Video")
 }
 
+/// `true` if `cls_ref` is `baml.sync.Mutex`, which is a shared synchronization
+/// handle (like `Semaphore` / `Channel`) that `deep_copy` shares by reference
+/// rather than duplicating its inner state.
+pub(crate) fn is_sync_mutex_class(cls_ref: Ref<'_, ClassObject>) -> bool {
+    cls_ref.package().is_some_and(|p| unsafe {
+        p.as_ref().kind
+            == bex2_heap_types::PackageKind::Language(bex2_heap_types::LangPackage::Baml)
+    }) && cls_ref.namespace_path().as_deref() == Some("sync")
+        && &**cls_ref.name() == "Mutex"
+}
+
 /// True if `val` (an instance of `cls`) has either an unconditional `$hook.*`
 /// adapter on `cls` OR a matching specialized/conditional `impl_rule` for the
 /// corresponding `baml` structural interface.
@@ -8490,6 +8501,10 @@ unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopySt
                 ))
             };
             let cls = unsafe { *inst.as_ref().class() };
+            if unsafe { is_sync_mutex_class(cls.as_ref()) } {
+                state.visited.insert(w, r_src, r_src);
+                return w.get_root(r_src);
+            }
             let (type_args, field_count) = unsafe {
                 let r = cls.as_ref();
                 (usize::from(*r.type_args()), usize::from(*r.field_count()))

@@ -10,7 +10,24 @@
 // first: after `with`, a `{` opens the body. Tasks that must not finish park on a long sleep the test never
 // waits out.
 
-class Log { entries: string[] }
+type Log = baml.sync.Mutex<string[]>
+
+function new_log() -> Log throws never {
+    let empty: string[] = [];
+    baml.sync.Mutex.new(move empty)
+}
+
+function log_push(log: Log, entry: string) -> void throws never {
+    log.with((mut es: string[]) -> void { es.push(entry); })
+}
+
+function log_len(log: Log) -> int throws never {
+    log.with((mut es: string[]) -> int { es.length() })
+}
+
+function log_entries(log: Log) -> string[] throws never {
+    log.with((mut es: string[]) -> string[] { es.clone() })
+}
 
 function sleep_ms(ms: bigint) -> void {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(ms))
@@ -49,22 +66,24 @@ test "a plan keeps the name it was given" {
 class Tag { log: Log, name: string }
 
 implements<T, E> baml.spawn.Modifier<T, E> for Tag {
-    function apply(self, plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, E> throws never {
+    function apply(self, move plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, E> throws never {
+        let log = self.log;
+        let name = self.name;
         plan.wrap((body: () -> T throws E) -> T throws E {
-            self.log.entries.push(`${self.name}:before`);
-            defer { self.log.entries.push(`${self.name}:after`) }
+            log_push(log, `${name}:before`);
+            defer { log_push(log, `${name}:after`) }
             body()
         })
     }
 }
 
 function wrappers_nest_last_outermost() -> string[] {
-    let log = Log { entries: [] };
+    let log = new_log();
     let inner = Tag { log: log, name: "inner" };
     let outer = Tag { log: log, name: "outer" };
-    let f = spawn with inner, outer { log.entries.push("body"); 1 };
+    let f = spawn with inner, outer { log_push(log, "body"); 1 };
     let _ = await f;
-    log.entries
+    log_entries(log)
 }
 
 test "modifiers apply left to right and the last wrapper is outermost" {
@@ -77,7 +96,7 @@ test "modifiers apply left to right and the last wrapper is outermost" {
 class Double {}
 
 implements<E> baml.spawn.Modifier<int, E> for Double {
-    function apply(self, plan: baml.spawn.Plan<int, E>) -> baml.spawn.Plan<int, E> throws never {
+    function apply(self, move plan: baml.spawn.Plan<int, E>) -> baml.spawn.Plan<int, E> throws never {
         plan.wrap((body: () -> int throws E) -> int throws E { body() * 2 })
     }
 }
@@ -85,7 +104,7 @@ implements<E> baml.spawn.Modifier<int, E> for Double {
 class AddOne {}
 
 implements<E> baml.spawn.Modifier<int, E> for AddOne {
-    function apply(self, plan: baml.spawn.Plan<int, E>) -> baml.spawn.Plan<int, E> throws never {
+    function apply(self, move plan: baml.spawn.Plan<int, E>) -> baml.spawn.Plan<int, E> throws never {
         plan.wrap((body: () -> int throws E) -> int throws E { body() + 1 })
     }
 }
@@ -127,7 +146,7 @@ class Offset {
 }
 
 implements baml.spawn.Modifier<int, never> for Offset {
-    function apply(self, plan: baml.spawn.Plan<int, never>) -> baml.spawn.Plan<int, never> throws never {
+    function apply(self, move plan: baml.spawn.Plan<int, never>) -> baml.spawn.Plan<int, never> throws never {
         plan.wrap(self.around)
     }
 }
@@ -168,10 +187,11 @@ class Fallback<T> { value: T }
 
 implements<T, E> baml.spawn.Modifier<T, E> for Fallback<T> {
     type Error = never
-    function apply(self, plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, never> throws never {
+    function apply(self, move plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, never> throws never {
+        let fallback_value = self.value.clone();
         plan.wrap((body: () -> T throws E) -> T throws never {
             body() catch (e) {
-                let e => self.value,
+                let e => fallback_value.clone(),
             }
         })
     }
@@ -199,7 +219,7 @@ class Stringify {}
 
 implements<T, E> baml.spawn.Modifier<T, E> for Stringify {
     type Output = string
-    function apply(self, plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<string, E> throws never {
+    function apply(self, move plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<string, E> throws never {
         plan.wrap((body: () -> T throws E) -> string throws E {
             let _ = body();
             "wrapped"
@@ -224,7 +244,7 @@ function future_type_after(v: bool) -> string {
     reflect.Type.of_value(f).to_string()
 }
 
-function generic_future_type_after<T>(v: T) -> string {
+function generic_future_type_after<T>(move v: T) -> string {
     let stringify = Stringify {};
     let f = spawn with stringify { v };
     reflect.Type.of_value(f).to_string()
@@ -241,30 +261,30 @@ class Refuses { log: Log }
 
 implements<T, E> baml.spawn.Modifier<T, E> for Refuses {
     type ApplyError = string
-    function apply(self, plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, E> throws string {
-        self.log.entries.push("refuses.apply");
+    function apply(self, move plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, E> throws string {
+        log_push(self.log, "refuses.apply");
         throw "refused"
     }
 }
 
 function logged_semaphore(log: Log) -> baml.sync.Semaphore {
-    log.entries.push("make semaphore");
+    log_push(log, "make semaphore");
     semaphore_of(1)
 }
 
 // A modifier that throws does so at the `spawn`: no task exists, the body never
 // runs, and the operand to its right is never evaluated.
 function apply_error_throws_at_the_spawn() -> string[] {
-    let log = Log { entries: [] };
+    let log = new_log();
     let outcome = {
         let refuses = Refuses { log: log };
-        let _ = spawn with refuses, logged_semaphore(log) { log.entries.push("body"); 1 };
+        let _ = spawn with refuses, logged_semaphore(log) { log_push(log, "body"); 1 };
         "spawned"
     } catch (e) {
         string => e,
     };
-    log.entries.push(outcome);
-    log.entries
+    log_push(log, outcome);
+    log_entries(log)
 }
 
 test "an apply error throws at the spawn and stops the modifier chain" {
@@ -278,9 +298,10 @@ test "an apply error throws at the spawn and stops the modifier chain" {
 class Retry { attempts: int }
 
 implements<T, E> baml.spawn.Modifier<T, E> for Retry {
-    function apply(self, plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, E> throws never {
+    function apply(self, move plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, E> throws never {
+        let attempts = self.attempts;
         plan.wrap((body: () -> T throws E) -> T throws E {
-            for (let tries = 1; tries < self.attempts; tries += 1) {
+            for (let tries = 1; tries < attempts; tries += 1) {
                 let value = body() catch (e) {
                     _ => { continue; },
                 };
@@ -292,18 +313,18 @@ implements<T, E> baml.spawn.Modifier<T, E> for Retry {
 }
 
 function fails_until(log: Log, successes_after: int) -> int throws string {
-    log.entries.push("try");
-    if (log.entries.length() <= successes_after) {
+    log_push(log, "try");
+    if (log_len(log) <= successes_after) {
         throw "not yet"
     }
-    log.entries.length()
+    log_len(log)
 }
 
 function retry_calls_the_body_again() -> string {
-    let log = Log { entries: [] };
+    let log = new_log();
     let retry = Retry { attempts: 3 };
     let value = await spawn with retry { fails_until(log, 2) };
-    `${value}:${log.entries.length()}`
+    `${value}:${log_len(log)}`
 }
 
 test "a wrapper may call the old body more than once" {
@@ -311,12 +332,12 @@ test "a wrapper may call the old body more than once" {
 }
 
 function retry_gives_up() -> string {
-    let log = Log { entries: [] };
+    let log = new_log();
     let retry = Retry { attempts: 2 };
     let outcome = (await spawn with retry { fails_until(log, 5) }) catch (e) {
         string => e,
     };
-    `${outcome}:${log.entries.length()}`
+    `${outcome}:${log_len(log)}`
 }
 
 test "a wrapper's own throw is the task's error" {
@@ -327,16 +348,16 @@ test "a wrapper's own throw is the task's error" {
 class Skip {}
 
 implements baml.spawn.Modifier<int, never> for Skip {
-    function apply(self, plan: baml.spawn.Plan<int, never>) -> baml.spawn.Plan<int, never> throws never {
+    function apply(self, move plan: baml.spawn.Plan<int, never>) -> baml.spawn.Plan<int, never> throws never {
         plan.wrap((body: () -> int throws never) -> int throws never { 7 })
     }
 }
 
 function skipped_body_never_runs() -> string {
-    let log = Log { entries: [] };
+    let log = new_log();
     let skip = Skip {};
-    let value = await spawn with skip { log.entries.push("body"); 1 };
-    `${value}:${log.entries.length()}`
+    let value = await spawn with skip { log_push(log, "body"); 1 };
+    `${value}:${log_len(log)}`
 }
 
 test "a wrapper may skip the body" {
@@ -347,7 +368,7 @@ test "a wrapper may skip the body" {
 class Rename { to: string }
 
 implements<T, E> baml.spawn.Modifier<T, E> for Rename {
-    function apply(self, plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, E> throws never {
+    function apply(self, move plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, E> throws never {
         baml.spawn.Plan { ...plan, name: self.to }
     }
 }
@@ -355,18 +376,18 @@ implements<T, E> baml.spawn.Modifier<T, E> for Rename {
 class ReadName { log: Log }
 
 implements<T, E> baml.spawn.Modifier<T, E> for ReadName {
-    function apply(self, plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, E> throws never {
-        self.log.entries.push(plan.name ?? "<none>");
+    function apply(self, move plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, E> throws never {
+        log_push(self.log, plan.name ?? "<none>");
         plan
     }
 }
 
 function renamed_plan() -> string[] {
-    let log = Log { entries: [] };
+    let log = new_log();
     let rename = Rename { to: "renamed" };
     let read = ReadName { log: log };
     let _ = await spawn "original" with read, rename, read { 1 };
-    log.entries
+    log_entries(log)
 }
 
 test "a modifier may set a plan's fields" {
@@ -378,7 +399,7 @@ test "a modifier may set a plan's fields" {
 class UseProduce { offset: Offset }
 
 implements baml.spawn.Modifier<int, never> for UseProduce {
-    function apply(self, plan: baml.spawn.Plan<int, never>) -> baml.spawn.Plan<int, never> throws never {
+    function apply(self, move plan: baml.spawn.Plan<int, never>) -> baml.spawn.Plan<int, never> throws never {
         baml.spawn.Plan { ...plan, body: self.offset.produce }
     }
 }
@@ -410,7 +431,7 @@ class Defaults {
 class UseBody<T> { body: () -> T throws never }
 
 implements<T> baml.spawn.Modifier<T, never> for UseBody<T> {
-    function apply(self, plan: baml.spawn.Plan<T, never>) -> baml.spawn.Plan<T, never> throws never {
+    function apply(self, move plan: baml.spawn.Plan<T, never>) -> baml.spawn.Plan<T, never> throws never {
         baml.spawn.Plan { ...plan, body: self.body }
     }
 }
@@ -483,7 +504,7 @@ test "queued tasks start as slots free and all complete" {
 class Pool { semaphore: baml.sync.Semaphore, token: baml.spawn.CancelToken }
 
 implements<T, E> baml.spawn.Modifier<T, E> for Pool {
-    function apply(self, plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, E> throws never {
+    function apply(self, move plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, E> throws never {
         plan.with(self.semaphore).with(self.token)
     }
 }
@@ -522,9 +543,9 @@ test "several semaphores are taken together or not at all" {
 
 function cancelled_while_queued_never_runs() -> string {
     let semaphore = semaphore_of(1);
-    let log = Log { entries: [] };
-    let first = spawn with semaphore { log.entries.push("ran"); sleep_ms(60n); 1 };
-    let queued = spawn with semaphore { log.entries.push("ran"); 1 };
+    let log = new_log();
+    let first = spawn with semaphore { log_push(log, "ran"); sleep_ms(60n); 1 };
+    let queued = spawn with semaphore { log_push(log, "ran"); 1 };
     let before = semaphore.queued_count();
     let _ = queued.cancel();
     let outcome = (await queued) catch (e) {
@@ -532,7 +553,7 @@ function cancelled_while_queued_never_runs() -> string {
     };
     let _ = await first;
     // One body ran: the queued task was cancelled before it was admitted.
-    `${before}:${outcome}:${log.entries.length()}`
+    `${before}:${outcome}:${log_len(log)}`
 }
 
 test "a task cancelled while queued never runs" {
@@ -545,12 +566,12 @@ test "a task cancelled while queued never runs" {
 // log free of racing writes: only one body ever runs at a time.)
 function a_limit_serializes_real_io() -> string {
     let semaphore = semaphore_of(1);
-    let log = Log { entries: [] };
-    let a = spawn with semaphore { log.entries.push("start"); sleep_ms(30n); log.entries.push("end"); 1 };
-    let b = spawn with semaphore { log.entries.push("start"); sleep_ms(30n); log.entries.push("end"); 1 };
-    let c = spawn with semaphore { log.entries.push("start"); sleep_ms(30n); log.entries.push("end"); 1 };
+    let log = new_log();
+    let a = spawn with semaphore { log_push(log, "start"); sleep_ms(30n); log_push(log, "end"); 1 };
+    let b = spawn with semaphore { log_push(log, "start"); sleep_ms(30n); log_push(log, "end"); 1 };
+    let c = spawn with semaphore { log_push(log, "start"); sleep_ms(30n); log_push(log, "end"); 1 };
     let total = (await a) + (await b) + (await c);
-    `${total}:${log.entries.join(",")}`
+    `${total}:${log_entries(log).join(",")}`
 }
 
 test "a semaphore holds back the work, not just the counts" {
@@ -579,9 +600,9 @@ test "a token modifier cancels the task when it fires" {
 function token_cancels_its_queued_task() -> string {
     let semaphore = semaphore_of(1);
     let token = baml.spawn.CancelToken.new();
-    let log = Log { entries: [] };
+    let log = new_log();
     let running = spawn with semaphore, token { sleep_ms(5000n); 1 };
-    let queued = spawn with semaphore, token { log.entries.push("ran"); 2 };
+    let queued = spawn with semaphore, token { log_push(log, "ran"); 2 };
     let _ = token.cancel();
     let first = (await running) catch (e) {
         baml.panics.Cancelled => -1,
@@ -589,7 +610,7 @@ function token_cancels_its_queued_task() -> string {
     let second = (await queued) catch (e) {
         baml.panics.Cancelled => -1,
     };
-    `${first}:${second}:${log.entries.length()}`
+    `${first}:${second}:${log_len(log)}`
 }
 
 test "a token's queued task is cancelled, not admitted" {
@@ -603,12 +624,12 @@ test "a token's queued task is cancelled, not admitted" {
 class Spawned { set: bool }
 
 function root_survives_its_spawner() -> string {
-    let log = Log { entries: [] };
+    let log = new_log();
     let children: baml.future.Future<int, baml.errors.Io>[] = [];
     let spawned = Spawned { set: false };
     let outer = spawn {
-        children.push(spawn with baml.spawn.Root.new() { sleep_ms(80n); log.entries.push("rooted done"); 1 });
-        children.push(spawn { sleep_ms(5000n); log.entries.push("child done"); 1 });
+        children.push(spawn with baml.spawn.Root.new() { sleep_ms(80n); log_push(log, "rooted done"); 1 });
+        children.push(spawn { sleep_ms(5000n); log_push(log, "child done"); 1 });
         spawned.set = true;
         sleep_ms(5000n);
         0
@@ -626,7 +647,7 @@ function root_survives_its_spawner() -> string {
     let child = (await children[1]) catch (e) {
         baml.panics.Cancelled => -1,
     };
-    `${log.entries.join(",")}:${rooted}:${child}`
+    `${log_entries(log).join(",")}:${rooted}:${child}`
 }
 
 test "a root task is not cancelled with its spawner" {

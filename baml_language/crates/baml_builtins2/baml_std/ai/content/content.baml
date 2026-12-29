@@ -77,7 +77,7 @@ function blocks(items: (string | image | audio | video | pdf | Text | Media)[]) 
                 null
             },
             let block: Block => {
-                out.push(block);
+                out.push(block.clone());
                 null
             },
             let media: image | audio | video | pdf => {

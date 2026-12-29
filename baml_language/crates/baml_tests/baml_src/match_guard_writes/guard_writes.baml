@@ -64,17 +64,17 @@ class MgwBox {
     v: int | string,
 }
 
-function mgw_flip(b: MgwBox) -> bool {
+function mgw_flip(mut b: MgwBox) -> bool {
     b.v = 7;
     false
 }
 
 // The box is the same object, with another field by the last arm: no arm
 // matches, and the field is not taken for a string.
-function mgw_field(b: MgwBox) -> string {
+function mgw_field(move b: MgwBox) -> string {
     match (b) {
         MgwBox { v: let i: int } => "int",
-        MgwBox { v: let s: string } if mgw_flip(b) => "never",
+        MgwBox { v: let s: string } if mgw_flip(mut b) => "never",
         MgwBox { v: let s: string } => "str:" + s,
     } catch_all_panics (e) {
         baml.panics.Unreachable => "no arm",

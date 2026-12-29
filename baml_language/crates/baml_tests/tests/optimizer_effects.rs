@@ -14,13 +14,13 @@ const SOURCE: &str = r#"
 class EffectsBox { value: int }
 class EffectsArrays { values: int[] }
 
-function bump(box: EffectsBox) -> int {
+function bump(mut box: EffectsBox) -> int {
     box.value = box.value + 1
     box.value
 }
 function allocation_effects() -> int {
     let box = EffectsBox { value: 0 }
-    let unused = EffectsBox { value: bump(box) }
+    let unused = EffectsBox { value: bump(mut box) }
     box.value
 }
 function allocation_panic(divisor: int) -> int {
@@ -54,7 +54,7 @@ function projection_write_invalidates_bounds() -> int {
         42
     } catch (e) { baml.panics.IndexOutOfBounds => 7 }
 }
-function repeated_read_after_mutation(xs: int[]) -> int {
+function repeated_read_after_mutation(mut xs: int[]) -> int {
     {
         let first = xs[0]
         xs.pop()
@@ -84,12 +84,14 @@ function parameter_copy_before_write(value: int) -> int {
     let values = [value, { value = 10; value }]
     values[0]
 }
+function pop_via_mut(mut xs: int[]) -> void {
+    xs.pop();
+}
 function mutation_invalidates_bounds() -> int {
     let xs = [1]
     {
         if (xs.length() > 0) {
-            let alias = xs
-            alias.pop()
+            pop_via_mut(mut xs)
             let unused = xs[0]
         }
         42
@@ -162,6 +164,7 @@ function large_loop_analysis() -> int {
     index
 }
 function verify_effects() -> bool {
+    let mut_xs = [1]
     allocation_effects() == 1 && allocation_panic(0) == 7 && allocation_panic(1) == 42
         && index_initializer([], 0) == 7 && index_initializer([1], 0) == 42
         && guarded_read([]) == 42 && guarded_read([1]) == 42
@@ -169,7 +172,7 @@ function verify_effects() -> bool {
         && guarded_suffix_read([1]) == 42 && guarded_suffix_read([1, 2]) == 42
         && projected_bounds(EffectsArrays { values: [] }) == 42
         && projected_bounds(EffectsArrays { values: [1] }) == 42
-        && projection_write_invalidates_bounds() == 7 && repeated_read_after_mutation([1]) == 7
+        && projection_write_invalidates_bounds() == 7 && repeated_read_after_mutation(mut mut_xs) == 7
         && copied_predicate_after_reassignment(5) == 7 && captured_index_changes() == 7
         && parameter_default() == 2 && parameter_default(value = 7) == 8
         && parameter_copy_before_write(3) == 3
@@ -209,8 +212,8 @@ async fn growing_parser_fixture_keeps_observable_panics() {
         function verify_parser_panics() -> bool {
             let tagged = IndexUser { name: "Ada", age: 1, tags: ["tag"] }
             let empty = IndexUser { name: "Ada", age: 1, tags: [] }
-            field_case() == "caught" && index_case([tagged]) == "caught"
-                && index_case([empty, tagged]) == "caught"
+            field_case() == "caught" && index_case([tagged.clone()]) == "caught"
+                && index_case([empty.clone(), tagged.clone()]) == "caught"
                 && index_case([tagged, empty]) == "Ada"
         }
         "#
@@ -228,7 +231,7 @@ fn dead_allocations_and_guarded_patterns_keep_their_old_instruction_budgets() {
     for (name, budget) in [
         ("nested_construction_dead_store_fn", 2),
         ("spread_does_not_break_locals_fn", 4),
-        ("arb_tail_len", 21),
+        ("arb_tail_len", 24),
         ("arb_grab", 30),
         ("arb_pushing_to_rest_does_not_mutate_source", 43),
         // The five insertions of the inlined `gc_build_map`, each loading

@@ -107,9 +107,9 @@ class Registered {
 
 function main() -> string {
     let both = Both { name: "b" }
-    let holder = Holder<Both> { item: both }
-    let printable: Printable = both
-    let registry = Registered { items: [both] }
+    let holder = Holder<Both> { item: both.clone() }
+    let printable: Printable = both.clone()
+    let registry = Registered { items: [both.clone()] }
     describe<Both>(both)
         + "/"
         + field_into_call_arg<Both>(both)

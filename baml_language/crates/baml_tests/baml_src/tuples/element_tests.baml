@@ -199,8 +199,8 @@ function et_bind_or_next(v: int | string | float) -> string {
 
 function et_generic_bind<T>(v: unknown, or: T) -> T {
     match (v) {
-        let x: T => x,
-        _ => or,
+        let x: T => x.clone(),
+        _ => or.clone(),
     }
 }
 
@@ -225,7 +225,7 @@ function et_list_bind(v: unknown) -> int {
 }
 
 // The bound value is the one tested, whatever the guard does to its source.
-function et_guard_changes_source(b: EtBox) -> int {
+function et_guard_changes_source(move b: EtBox) -> int {
     let clear = () -> bool {
         b.v = "gone";
         true
@@ -275,8 +275,8 @@ function et_last_arm(p: (EtOne | EtTwo, EtOne | EtTwo)) -> string {
 test "the_last_arm_binds_both_slots" {
     let one = EtOne { n: 1 };
     let two = EtTwo { s: "b" };
-    assert.equal(et_last_arm((one, one)), "11");
-    assert.equal(et_last_arm((two, one)), "b");
+    assert.equal(et_last_arm((one.clone(), one.clone())), "11");
+    assert.equal(et_last_arm((two.clone(), one.clone())), "b");
     assert.equal(et_last_arm((one, two)), "1b")
 }
 
@@ -335,7 +335,7 @@ test "a_test_of_one_part_decides_the_others" {
 
 function te_rest(xs: (int | string)[] | int[]) -> (int | string)[] {
     match (xs) {
-        [let first: int, ..let rest] => rest,
+        [let first: int, ..let rest] => rest.clone(),
         _ => [],
     }
 }

@@ -3,20 +3,20 @@
 // at, whatever road reaches it.
 
 function wrap<T>(x: T) -> T[] {
-    [x]
+    [x.clone()]
 }
 
 function wrap_tagged<T>(x: T, tag: string = "t") -> T[] {
-    [x]
+    [x.clone()]
 }
 
 class Wrapper {
     function wrap<T>(self, x: T) -> T[] {
-        [x]
+        [x.clone()]
     }
 
     function wrap_static<T>(x: T) -> T[] {
-        [x]
+        [x.clone()]
     }
 }
 

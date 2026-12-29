@@ -51,7 +51,7 @@ test "iter_range" {
 function iter_chain() -> int[] {
   let a: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2]);
   let b: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([3, 4]);
-  a.chain(b).collect()
+  a.chain(move b).collect()
 }
 
 test "iter_chain" {
@@ -169,7 +169,7 @@ function iter_flatten() -> int[] {
     root.iter_impl_generics_only.core.ArrayIterator.new([3, 4]),
   ];
   let outer: root.iter_impl_generics_only.core.Iterator<root.iter_impl_generics_only.core.Iterable<int, never>, never> = root.iter_impl_generics_only.core.ArrayIterator.new(xs);
-  root.iter_impl_generics_only.core.flatten(outer).collect()
+  root.iter_impl_generics_only.core.flatten(move outer).collect()
 }
 
 test "iter_flatten" {

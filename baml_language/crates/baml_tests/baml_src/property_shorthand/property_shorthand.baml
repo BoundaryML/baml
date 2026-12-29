@@ -129,7 +129,7 @@ function property_shorthand_throw() -> string throws PropertyShorthandError {
 function property_shorthand_catch() -> string {
     property_shorthand_throw() catch (error) {
         PropertyShorthandError => {
-            let shorthand = { "error": error };
+            let shorthand = { "error": error.clone() };
             error.message
         }
     }

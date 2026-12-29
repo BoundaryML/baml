@@ -43,6 +43,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·             ───────────────
     ╰────
 
+  [type] E0200
+
+  × cannot move out of `a`: `a` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[main.baml:56:5]
+ 56 │     a
+    ·     ─
+    ╰────
+
   [type] E0002
 
   × cannot infer type parameter `T`: its arguments give it the conflicting types `int` and `string`; write the type argument or annotate the expected type
@@ -99,6 +107,22 @@ source: crates/baml_tests/src/generated_tests.rs
      ╭─[main.baml:123:5]
  123 │     p + 1
      ·     ─────
+     ╰────
+
+  [type] E0200
+
+  × cannot move out of `a`: `a` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+     ╭─[main.baml:127:18]
+ 127 │     if (a < b) { a } else { b }
+     ·                  ─
+     ╰────
+
+  [type] E0200
+
+  × cannot move out of `b`: `b` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+     ╭─[main.baml:127:29]
+ 127 │     if (a < b) { a } else { b }
+     ·                             ─
      ╰────
 
   [type] E0001

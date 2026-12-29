@@ -13,8 +13,12 @@ function spawn_semantics.multiple_awaits_on_same_future_return_cached_value_fn()
     load_type int
     load_type never
     init_instance<2> baml.spawn.Plan .body, .name, .semaphores, .cancel_tokens, .root, .os_thread
+    store_var _2
+    load_var _2
     spawn
     store_var f
+    load_const null
+    store_var _2
     load_var f
     await
     store_var a
@@ -24,7 +28,7 @@ function spawn_semantics.multiple_awaits_on_same_future_return_cached_value_fn()
     load_var f
     await
     store_var c
-    load_var2 2 3
+    load_var2 3 4
     add_int
     load_var c
     add_int

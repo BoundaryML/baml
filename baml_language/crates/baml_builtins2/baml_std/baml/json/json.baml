@@ -400,7 +400,7 @@ function _path(j: json, selector: string) -> json throws PathError {
     }
     let chars = selector.chars();
     let n = chars.length();
-    let current = j;
+    let current = j.clone();
     let i = 0;
     while (i < n) {
         if (chars[i] == ".") {
@@ -528,7 +528,7 @@ function _path(j: json, selector: string) -> json throws PathError {
                         selector: selector,
                     };
                 }
-                arr[index]
+                arr[index].clone()
             },
             _ => {
                 throw PathError {
@@ -588,7 +588,7 @@ function path<T>(j: json, selector: string) -> T throws PathError {
 /// Swallows every `PathError`, a misspelled selector included. That makes it
 /// the wrong tool while you are still getting a selector right: a typo is
 /// indistinguishable from a genuinely absent field.
-function path_or<T>(j: json, selector: string, default: T) -> T throws never {
+function path_or<T>(j: json, selector: string, move default: T) -> T throws never {
     path<T>(j, selector) catch (_) {
         PathError => default,
     }

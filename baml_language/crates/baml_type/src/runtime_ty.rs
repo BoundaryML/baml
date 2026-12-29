@@ -297,6 +297,83 @@ impl<N: Clone + crate::HeadDisplay> std::fmt::Display for RuntimeTy<N> {
     }
 }
 
+/// Recursively erase every `Ty::ReadOnly(inner)` qualifier into `inner`.
+///
+/// `ReadOnly<T>` is a purely compile-time qualifier; its runtime representation
+/// is identical to `T`.
+pub fn erase_readonly<N: Clone>(ty: &Ty<N>) -> Ty<N> {
+    match ty {
+        Ty::ReadOnly(inner) => erase_readonly(inner),
+        Ty::List(inner) => Ty::List(Box::new(erase_readonly(inner))),
+        Ty::Map { key, value } => Ty::Map {
+            key: Box::new(erase_readonly(key)),
+            value: Box::new(erase_readonly(value)),
+        },
+        Ty::Future(value, error) => Ty::Future(
+            Box::new(erase_readonly(value)),
+            Box::new(erase_readonly(error)),
+        ),
+        Ty::Union(members) => Ty::Union(members.iter().map(erase_readonly).collect()),
+        Ty::Tuple(elements) => Ty::Tuple(elements.iter().map(erase_readonly).collect()),
+        Ty::Function {
+            params,
+            ret,
+            throws,
+        } => Ty::Function {
+            params: params
+                .iter()
+                .map(|p| crate::FunctionParamTy {
+                    name: p.name.clone(),
+                    ty: erase_readonly(&p.ty),
+                    mode: p.mode,
+                    pass_mode: p.pass_mode,
+                })
+                .collect(),
+            ret: Box::new(erase_readonly(ret)),
+            throws: Box::new(erase_readonly(throws)),
+        },
+        Ty::Class(head, args) => Ty::Class(head.clone(), args.iter().map(erase_readonly).collect()),
+        Ty::GenericTypeAlias(head, args) => {
+            Ty::GenericTypeAlias(head.clone(), args.iter().map(erase_readonly).collect())
+        }
+        Ty::Interface(head, args, bindings) => Ty::Interface(
+            head.clone(),
+            args.iter().map(erase_readonly).collect(),
+            bindings
+                .iter()
+                .map(|(k, v)| (k.clone(), erase_readonly(v)))
+                .collect(),
+        ),
+        Ty::AssociatedTypeProjection {
+            base,
+            interface,
+            member,
+        } => Ty::AssociatedTypeProjection {
+            base: Box::new(erase_readonly(base)),
+            interface: Box::new(interface.map_tys(erase_readonly)),
+            member: member.clone(),
+        },
+        Ty::Int
+        | Ty::Bigint
+        | Ty::Float
+        | Ty::String
+        | Ty::Bool
+        | Ty::Null
+        | Ty::Uint8Array
+        | Ty::Enum(_)
+        | Ty::EnumVariant(_, _)
+        | Ty::TypeAlias(_)
+        | Ty::Literal(_, _)
+        | Ty::TypeVar(_)
+        | Ty::Unknown
+        | Ty::Never
+        | Ty::Type
+        | Ty::Resource
+        | Ty::PromptAst
+        | Ty::Error => ty.clone(),
+    }
+}
+
 // ── Ty → RuntimeTy erasure ───────────────────────────────────────────────────
 // The erasing counterpart of `RuntimeTy::try_from`: where `try_from` *rejects*
 // compiler-only variants, `lower_to_runtime` *erases* them and additionally
@@ -393,6 +470,7 @@ pub fn substitute_params<N: Head>(ty: &Ty<N>, params: &[ParamTy], args: &[Ty<N>]
                 .find_map(|(param, arg)| (param == p).then(|| arg.clone()))
                 .unwrap_or_else(|| ty.clone()),
             Ty::List(inner) => Ty::List(Box::new(go(inner, params, args))),
+            Ty::ReadOnly(inner) => Ty::ReadOnly(Box::new(go(inner, params, args))),
             Ty::Map { key, value } => Ty::Map {
                 key: Box::new(go(key, params, args)),
                 value: Box::new(go(value, params, args)),
@@ -439,6 +517,7 @@ pub fn substitute_params<N: Head>(ty: &Ty<N>, params: &[ParamTy], args: &[Ty<N>]
                         name: p.name.clone(),
                         ty: go(&p.ty, params, args),
                         mode: p.mode,
+                        pass_mode: p.pass_mode,
                     })
                     .collect(),
                 ret: Box::new(go(ret, params, args)),
@@ -563,6 +642,7 @@ pub fn lower_to_runtime<N: Head>(
                         name: param.name.clone(),
                         ty: lower_to_runtime(&param.ty, resolved)?,
                         mode: param.mode,
+                        pass_mode: param.pass_mode,
                     })
                 })
                 .collect::<Result<Box<[_]>, NotRuntimeTy>>()?,
@@ -593,6 +673,8 @@ pub fn lower_to_runtime<N: Head>(
             Box::new(lower_to_runtime(value, resolved)?),
             Box::new(lower_to_runtime(error, resolved)?),
         ),
+        // ReadOnly<T> is a zero-cost compile-time qualifier; erase to T at runtime.
+        Ty::ReadOnly(inner) => lower_to_runtime(inner, resolved)?,
         // Error-recovery sentinels cannot exist in a type-checked program.
         Ty::Error => return Err(NotRuntimeTy { variant: "Error" }),
     })
@@ -661,7 +743,7 @@ fn ty_has_cycle<N: Head>(
                     .iter()
                     .any(|t| ty_has_cycle(t, aliases, visited, stack))
         }
-        Ty::List(inner) => ty_has_cycle(inner, aliases, visited, stack),
+        Ty::List(inner) | Ty::ReadOnly(inner) => ty_has_cycle(inner, aliases, visited, stack),
         Ty::Map { key, value, .. } => {
             ty_has_cycle(key, aliases, visited, stack)
                 || ty_has_cycle(value, aliases, visited, stack)

@@ -29,7 +29,7 @@ function AeeExtract(text: string) -> AeeValue {
 
 class AeeScriptedClient {
     script: string[],
-    turn: int,
+    turn: baml.sync.Mutex<int>,
     with_usage: bool,
 
     implements ai.Client {
@@ -47,8 +47,12 @@ class AeeScriptedClient {
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             let _ = input;
-            let step = self.script.at(self.turn) ?? "throw";
-            self.turn += 1;
+            let turn_idx = self.turn.with((mut t: int) -> int {
+                let idx = t;
+                t += 1;
+                idx
+            });
+            let step = self.script.at(turn_idx) ?? "throw";
             if (step == "throw") {
                 throw ai.errors.InvalidRequest {
                     provider: "agent-error-events-client",
@@ -67,7 +71,7 @@ class AeeScriptedClient {
                 stop_reason = ai.content.StopReason.Refused;
             } else if (step == "tool") {
                 let args: map<string, unknown> = { "reason": "scripted" };
-                content.push(ai.content.ToolUse { id: `call_${self.turn}`, name: "aee_failing_tool", args: args });
+                content.push(ai.content.ToolUse { id: `call_${turn_idx + 1}`, name: "aee_failing_tool", args: args });
                 stop_reason = ai.content.StopReason.ToolUse;
             } else {
                 content.push(ai.content.Text { text: step });
@@ -130,7 +134,7 @@ function aee_run(
         probe.labels.push(aee_label(event));
     };
     let agent = ai.Agent.new(
-        client = AeeScriptedClient { script: script, turn: 0, with_usage: with_usage },
+        client = AeeScriptedClient { script: script.clone(), turn: baml.sync.Mutex.new(0), with_usage: with_usage },
         schema_attempts = schema_attempts,
         max_steps = max_steps,
         tool_errors = tool_errors,

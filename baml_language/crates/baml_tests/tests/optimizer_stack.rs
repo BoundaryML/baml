@@ -25,7 +25,9 @@ fn optimized_instruction_and_local_counts() {
         ("coalesce", 7, 0),
         // Its two calls are inlined, leaving three constants.
         ("array_mixed", 6, 0),
-        ("virtual_result", 5, 0),
+        // `virtual_result(mut source: Source)` unboxes and writes back its
+        // `mut` parameter across normal and unwind paths around the virtual call.
+        ("virtual_result", 14, 3),
         ("constants", 2, 0),
         ("overwritten", 6, 0),
     ] {

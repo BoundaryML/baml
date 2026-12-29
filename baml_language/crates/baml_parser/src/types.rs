@@ -17,7 +17,7 @@ use baml_syntax::{
     },
     token::{
         Ident, KindSet, TokenIdx, TokenKind, TokenSet as _, ctx, kw, lit, punct,
-        sets::{LiteralTypeToken, NameToken, StringToken},
+        sets::{LiteralTypeToken, NameToken, PassModeKw, StringToken},
     },
     tree::{AnyNode as _, AnyNodeId, Bogus, Id, Missing, NodeUnion as _, SepItem, TokenRange},
 };
@@ -305,9 +305,36 @@ fn type_arg_or_assoc_binding(p: &mut Parser<'_, '_>) -> Option<AnyTypeArg> {
 struct GroupElement {
     mark: Mark,
     end: TokenIdx,
+    mode: Option<Token![PassModeKw]>,
     name: Option<FunctionTypeParamName>,
     ty: Result<AnyType, Missing>,
     sep: Option<Token![","]>,
+}
+
+/// Whether `mut` / `move` opens a function-type parameter mode (e.g. `(mut T) -> R`
+/// or `(mut x: T) -> R`), rather than naming a type or a parameter named `mut`/`move`.
+fn at_function_type_param_mode(cur: Cursor<'_>) -> bool {
+    if !cur.at_set(PassModeKw::KINDS) {
+        return false;
+    }
+    let Some(next) = cur.kind(1) else {
+        return false;
+    };
+    if matches!(
+        next,
+        TokenKind::Colon
+            | TokenKind::Question
+            | TokenKind::Comma
+            | TokenKind::RParen
+            | TokenKind::Pipe
+            | TokenKind::LBracket
+            | TokenKind::Less
+            | TokenKind::Dot
+            | TokenKind::As
+    ) {
+        return false;
+    }
+    true
 }
 
 /// After a `(`: a parenthesized type `(A | B)`, a function type
@@ -333,12 +360,19 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
 
     let mut elements: Vec<GroupElement> = Vec::new();
     let mut had_named = false;
+    let mut had_mode = false;
     if !p.cur.at(TokenKind::RParen) {
         loop {
             let element_mark = p.cur.mark();
+            let mode = if at_function_type_param_mode(p.cur) {
+                p.cur.eat_in::<PassModeKw>()
+            } else {
+                None
+            };
             let name = function_type_param_name(p);
             let ty = type_expr(p);
             if elements.is_empty()
+                && mode.is_none()
                 && name.is_none()
                 && let Ok(base) = ty
                 && let Some(as_kw) = p.cur.eat::<ctx::As>()
@@ -346,6 +380,7 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
                 return Ok(AnyType::Qualified(qualified_projection(p, l, base, as_kw)));
             }
             had_named |= name.is_some();
+            had_mode |= mode.is_some();
             if name.is_some() {
                 reject_function_type_default(p);
             }
@@ -355,6 +390,7 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
             elements.push(GroupElement {
                 mark: element_mark,
                 end,
+                mode,
                 name,
                 ty,
                 sep,
@@ -375,6 +411,7 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
                     element.mark,
                     element.end,
                     FunctionTypeParam {
+                        mode: element.mode,
                         name: element.name,
                         ty: element.ty,
                     },
@@ -402,6 +439,7 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
     }
 
     if let [element] = elements.as_slice()
+        && element.mode.is_none()
         && element.name.is_none()
         && element.sep.is_none()
     {
@@ -409,7 +447,7 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
         return Ok(AnyType::Paren(p.alloc(mark, ParenType { l, inner, r })));
     }
 
-    if !had_named && !elements.is_empty() {
+    if !had_named && !had_mode && !elements.is_empty() {
         let elements = elements
             .into_iter()
             .filter_map(|element| {

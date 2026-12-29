@@ -18,10 +18,16 @@ async fn closing_a_connection_releases_pipes_after_its_process_handle_is_closed(
             let input = child.stdin ?? baml.sys.panic("missing stdin");
             let output = child.stdout ?? baml.sys.panic("missing stdout");
             let connection = ai.mcp.Connection {{
-                server_name: "fixture", p: child, out: output.lines(),
-                timeout_ms: 1000, next_id: 1, _closed: false,
+                server_name: "fixture",
+                p: child,
+                timeout_ms: 1000,
+                _state: baml.sync.Mutex.new(ai.mcp._ConnectionState {{
+                    out: output.lines(),
+                    next_id: 1,
+                    closed: false,
+                }}),
             }};
-            child.close();
+            connection.p.close();
             let _ = {{ connection.close(); true }} catch (e) {{ baml.errors.Io => false }};
             connection.close();
             let write_closed = {{ input.write(b"unexpected"); false }} catch (e) {{ baml.errors.Io => true }};

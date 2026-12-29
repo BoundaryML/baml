@@ -5,7 +5,7 @@
 // `get_function_refuses_an_unspecialized_generic_*`).
 
 function ident<T>(x: T) -> T throws never {
-    return x;
+    return x.clone();
 }
 
 function main() -> string throws never {

@@ -7,7 +7,7 @@
 /// its $defs lift to the envelope root so its $refs stay valid. Strict mode
 /// has no free-form object, so a call carries its arguments as a JSON string.
 function envelope_schema(final_schema: json) -> json {
-    let final_root: map<string, json> = final_schema else {
+    let final_root: map<string, json> = final_schema.clone() else {
         throw _reject("the structured output schema is not an object");
     };
     let final_body: map<string, json> = {};
@@ -16,7 +16,7 @@ function envelope_schema(final_schema: json) -> json {
         if (key == "$defs") {
             definitions = value;
         } else {
-            let _ = final_body.set(key, value);
+            let _ = final_body.set(key, move value);
         }
     }
     let call: json = {
@@ -48,7 +48,7 @@ function envelope_schema(final_schema: json) -> json {
         "additionalProperties": false,
     };
     if (definitions != null) {
-        let _ = envelope.set("$defs", definitions);
+        let _ = envelope.set("$defs", move definitions);
     }
     envelope
 }
@@ -106,7 +106,7 @@ function command_args(c: root.CodexClient, schema_path: string, images: string[]
 /// cannot answer an approval prompt, so attaching a server implies allowing
 /// its tools, unless the config sets its own `default_tools_approval_mode`.
 function _approved(config: json) -> json {
-    let table: map<string, json> = config else {
+    let table: map<string, json> = config.clone() else {
         throw _reject("a codex MCP server config must be an object");
     };
     if (table.has("default_tools_approval_mode")) {
@@ -114,7 +114,7 @@ function _approved(config: json) -> json {
     }
     let approved: map<string, json> = { "default_tools_approval_mode": "approve" };
     for (let (let key, let value) in table.entries()) {
-        let _ = approved.set(key, value);
+        let _ = approved.set(key, move value);
     }
     approved
 }
@@ -184,7 +184,7 @@ function new_run_state() -> RunState {
 }
 
 /// (internal) Fold one JSONL event into `state`.
-function fold_event(state: RunState, raw: json) -> void {
+function fold_event(mut state: RunState, raw: json) -> void {
     match (baml.json.path_or<string>(raw, ".type", "")) {
         "item.completed" => {
             if (baml.json.path_or<string>(raw, ".item.type", "") == "agent_message") {
@@ -234,7 +234,7 @@ function _read_events(p: baml.sys.Subprocess, content: bool) -> RunState {
                 },
             };
             _log_event(raw, content);
-            fold_event(state, raw);
+            fold_event(mut state, raw);
         }
     }
     state
@@ -357,7 +357,7 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
     let schema = if (has_tools) {
         envelope_schema(structured.schema)
     } else {
-        structured.schema
+        structured.schema.clone()
     };
     let suffix = ai.internal.transcript(input.journal);
     if (has_tools) {
@@ -527,5 +527,5 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
         c.model,
         null,
     );
-    openai.internal.with_structured_output(turn, structured, "codex")
+    openai.internal.with_structured_output(move turn, structured, "codex")
 }

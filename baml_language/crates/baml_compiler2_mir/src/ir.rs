@@ -40,9 +40,9 @@ pub(crate) fn normal_ty(
     ty: &DeclRuntimeTy,
 ) -> DeclRuntimeTy {
     use baml_type::normalize::TypeContext;
-    DeclRuntimeTy::try_from(facts.normalize(ty.as_ty())).unwrap_or_else(|_| {
-        unreachable!("the normal form of a run-time type has no error sentinel")
-    })
+    DeclRuntimeTy::try_from(baml_type::erase_readonly(&facts.normalize(ty.as_ty()))).unwrap_or_else(
+        |_| unreachable!("the normal form of a run-time type has no error sentinel"),
+    )
 }
 
 /// The union of `members` as one type, in its [normal form](normal_ty).

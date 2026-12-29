@@ -2,6 +2,22 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0200
+
+  × cannot move out of `x`: `x` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[contradictory_call_bounds.baml:12:5]
+ 12 │     x
+    ·     ─
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `x`: `x` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[contradictory_call_bounds.baml:16:14]
+ 16 │     Box { v: x }
+    ·              ─
+    ╰────
+
   [type] E0001
 
   × mismatched types

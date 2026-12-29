@@ -91,7 +91,7 @@ function order_sort_by() -> string {
     Item { id: 1, key: 5 }, Item { id: 2, key: 3 }, Item { id: 3, key: 5 },
     Item { id: 4, key: 1 }, Item { id: 5, key: 3 },
   ];
-  let sorted = items.sort_by((a: Item, b: Item) -> baml.ops.Ordering {
+  items.sort_by((a: Item, b: Item) -> baml.ops.Ordering {
     log.push(a.id * 10 + b.id);
     if (a.key < b.key) {
       baml.ops.Ordering.Less
@@ -101,7 +101,7 @@ function order_sort_by() -> string {
       baml.ops.Ordering.Equal
     }
   });
-  `${ids(sorted)}|${ids(items)}|${show(log)}`
+  `${ids(items)}|${ids(items)}|${show(log)}`
 }
 
 // ── the closure changes the array ───────────────────────────────────────────
@@ -148,11 +148,11 @@ function mutate_sort_by() -> string {
   // The comparator empties the array; the sort still writes back what it
   // read at the start, sorted.
   let xs = [3, 1, 2];
-  let sorted = xs.sort_by((a: int, b: int) -> baml.ops.Ordering {
+  xs.sort_by((a: int, b: int) -> baml.ops.Ordering {
     xs.clear();
     if (a < b) { baml.ops.Ordering.Less } else if (a > b) { baml.ops.Ordering.Greater } else { baml.ops.Ordering.Equal }
   });
-  `${show(sorted)}|${show(xs)}`
+  `${show(xs)}|${show(xs)}`
 }
 
 // ── the closure throws ──────────────────────────────────────────────────────
@@ -191,11 +191,11 @@ function throw_sort_by() -> string {
   // A comparator that throws leaves the array as it was.
   let calls = [0];
   let xs = [3, 1, 2, 0];
-  let sorted = xs.sort_by((a: int, b: int) -> baml.ops.Ordering throws string {
+  let sorted = { xs.sort_by((a: int, b: int) -> baml.ops.Ordering throws string {
     calls[0] = calls[0] + 1;
     if (calls[0] == 3) { throw "third" }
     if (a < b) { baml.ops.Ordering.Less } else if (a > b) { baml.ops.Ordering.Greater } else { baml.ops.Ordering.Equal }
-  }) catch (e) { _ => [-1] };
+  }); xs.clone() } catch (e) { _ => [-1] };
   `${show(sorted)}|${show(xs)}|${calls[0]}`
 }
 
@@ -233,8 +233,8 @@ function empty() -> string {
   let d = none.reduce((acc: int, x: int) -> int { calls[0] = calls[0] + 1; acc + x }, 42);
   let e = none.some((x: int) -> bool { calls[0] = calls[0] + 1; true });
   let f = none.every((x: int) -> bool { calls[0] = calls[0] + 1; false });
-  let g = none.sort_by((x: int, y: int) -> baml.ops.Ordering { calls[0] = calls[0] + 1; baml.ops.Ordering.Equal });
-  `${a.length()}|${b.length()}|${c ?? -1}|${d}|${e}|${f}|${g.length()}|${calls[0]}`
+  none.sort_by((x: int, y: int) -> baml.ops.Ordering { calls[0] = calls[0] + 1; baml.ops.Ordering.Equal });
+  `${a.length()}|${b.length()}|${c ?? -1}|${d}|${e}|${f}|${none.length()}|${calls[0]}`
 }
 
 // ── the closure suspends ────────────────────────────────────────────────────
@@ -263,7 +263,7 @@ function escape_map() -> int[] {
     x
   })
 }
-function escape_sort_by() -> int[] {
+function escape_sort_by() -> void {
   let xs = [2, 1];
   xs.sort_by((a: int, b: int) -> baml.ops.Ordering throws string {
     throw "compare"
@@ -312,7 +312,7 @@ function sort_by_long() -> string {
     items.push(Item { id: i, key: seed % 9 });
   }
   let state = [0, 0];
-  let sorted = items.sort_by((a: Item, b: Item) -> baml.ops.Ordering {
+  items.sort_by((a: Item, b: Item) -> baml.ops.Ordering {
     state[0] = state[0] + 1;
     state[1] = (state[1] * 31 + a.id * 37 + b.id) % 1000003;
     if (a.key < b.key) {
@@ -323,17 +323,17 @@ function sort_by_long() -> string {
       baml.ops.Ordering.Equal
     }
   });
-  `${ids(sorted)}|${state[0]}|${state[1]}`
+  `${ids(items)}|${state[0]}|${state[1]}`
 }
 function sort_by_small() -> string {
   let none: int[] = [];
   let one = [5];
   let two = [2, 1];
   let cmp = 0;
-  let a = none.sort_by((x: int, y: int) -> baml.ops.Ordering { cmp += 1; baml.ops.Ordering.Greater });
-  let b = one.sort_by((x: int, y: int) -> baml.ops.Ordering { cmp += 1; baml.ops.Ordering.Greater });
-  let c = two.sort_by((x: int, y: int) -> baml.ops.Ordering { cmp += 1; baml.ops.Ordering.Greater });
-  `${show(a)}|${show(b)}|${show(c)}|${show(two)}|${cmp}`
+  none.sort_by((x: int, y: int) -> baml.ops.Ordering { cmp += 1; baml.ops.Ordering.Greater });
+  one.sort_by((x: int, y: int) -> baml.ops.Ordering { cmp += 1; baml.ops.Ordering.Greater });
+  two.sort_by((x: int, y: int) -> baml.ops.Ordering { cmp += 1; baml.ops.Ordering.Greater });
+  `${show(none)}|${show(one)}|${show(two)}|${show(two)}|${cmp}`
 }
 "#;
 

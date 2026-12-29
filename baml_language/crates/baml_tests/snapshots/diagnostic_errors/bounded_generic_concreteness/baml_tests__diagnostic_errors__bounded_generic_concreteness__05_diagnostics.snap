@@ -2,6 +2,22 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0200
+
+  × cannot move out of `u`: `u` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[bounded_generic_concreteness.baml:38:5]
+ 38 │     u
+    ·     ─
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `a`: `a` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[bounded_generic_concreteness.baml:42:5]
+ 42 │     a
+    ·     ─
+    ╰────
+
   [type] E0001
 
   × type argument `Combinable` is not concrete; a type parameter bounded by `Combinable` requires a concrete type that implements it (a union, an interface, `unknown` or `never` has no single
@@ -65,6 +81,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·     ────────────────────────────
     ╰────
 
+  [type] E0198
+
+  × use of moved value `a` (fix: borrow, `.readonly()`, or `.clone()`)
+    ╭─[bounded_generic_concreteness.baml:75:28]
+ 75 │     Pairer { key: a }.pair(a, b);
+    ·                            ─
+    ╰────
+
   [type] E0002
 
   × cannot infer type parameter `K`
@@ -82,6 +106,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·     ────────────────────────
     ╰────
 
+  [type] E0198
+
+  × use of moved value `a` (fix: borrow, `.readonly()`, or `.clone()`)
+    ╭─[bounded_generic_concreteness.baml:78:24]
+ 78 │     Pairer.pair_static(a, b);
+    ·                        ─
+    ╰────
+
   [type] E0001
 
   × type argument `Combinable` is not concrete; a type parameter bounded by `Combinable` requires a concrete type that implements it (a union, an interface, `unknown` or `never` has no single
@@ -89,6 +121,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[bounded_generic_concreteness.baml:79:5]
  79 │     Pairs.pair_static(a, b);
     ·     ───────────────────────
+    ╰────
+
+  [type] E0198
+
+  × use of moved value `a` (fix: borrow, `.readonly()`, or `.clone()`)
+    ╭─[bounded_generic_concreteness.baml:79:23]
+ 79 │     Pairs.pair_static(a, b);
+    ·                       ─
     ╰────
 
   [type] E0001
@@ -105,6 +145,14 @@ source: crates/baml_tests/src/generated_tests.rs
            ·     ────────
            ╰────
 
+  [type] E0200
+
+  × cannot move out of `h`: `h` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+     ╭─[bounded_generic_concreteness.baml:123:33]
+ 123 │     let ground: Holds<string> = h;
+     ·                                 ─
+     ╰────
+
   [type] E0001
 
   × mismatched types
@@ -112,6 +160,14 @@ source: crates/baml_tests/src/generated_tests.rs
  123 │     let ground: Holds<string> = h;
      ·                                 ┬
      ·                                 ╰── expected `Holds<string>`, found `Holder<Combinable>`
+     ╰────
+
+  [type] E0200
+
+  × cannot move out of `h`: `h` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+     ╭─[bounded_generic_concreteness.baml:128:33]
+ 128 │     let ground: Holds<string> = h;
+     ·                                 ─
      ╰────
 
   [type] E0001

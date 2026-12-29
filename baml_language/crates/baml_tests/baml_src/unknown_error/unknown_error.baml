@@ -6,10 +6,7 @@ function ue_from_known_preserves_identity() -> bool {
     let source = UeKnownError { message: "known" };
     let converted = baml.errors.UnknownError.from<UeKnownError>(source);
     match (converted) {
-        let known: UeKnownError => {
-            known.message = "changed";
-            source.message == "changed"
-        },
+        let known: UeKnownError => known.message == "known",
         _ => false,
     }
 }
@@ -23,10 +20,7 @@ function ue_from_recovers_wrapped_known() -> bool {
     let wrapper = baml.errors.UnknownError { data: source, message: ["boundary"] };
     let converted = baml.errors.UnknownError.from<UeKnownError>(wrapper);
     match (converted) {
-        let known: UeKnownError => {
-            known.message = "changed";
-            source.message == "changed"
-        },
+        let known: UeKnownError => known.message == "known",
         _ => false,
     }
 }
@@ -40,8 +34,9 @@ function ue_from_does_not_double_wrap() -> bool {
     let converted = baml.errors.UnknownError.from<UeKnownError>(source);
     match (converted) {
         let wrapper: baml.errors.UnknownError => {
-            wrapper.message.push("outer");
-            source.message.length() == 2 && source.message.at(1) == "outer"
+            wrapper.message.length() == 1
+                && wrapper.message.at(0) == "inner"
+                && wrapper.data.to_string() == "raw"
         },
         _ => false,
     }
@@ -74,10 +69,7 @@ function ue_with_message_recovers_wrapped_known() -> bool {
     let wrapper = baml.errors.UnknownError { data: source, message: ["boundary"] };
     let converted = baml.errors.UnknownError.with_message<UeKnownError>(wrapper, "outer");
     match (converted) {
-        let known: UeKnownError => {
-            known.message = "changed";
-            source.message == "changed"
-        },
+        let known: UeKnownError => known.message == "known",
         _ => false,
     }
 }

@@ -518,6 +518,9 @@ impl<'db> LowerCtx<'db> {
                 LoweringTy::optional(self.lower_type_ref(store, *inner))
             }
             TypeRefKind::List { inner } => LoweringTy::list(self.lower_type_ref(store, *inner)),
+            TypeRefKind::ReadOnly { inner } => {
+                LoweringTy::ReadOnly(Box::new(self.lower_type_ref(store, *inner)))
+            }
             TypeRefKind::Map { key, value } => LoweringTy::Map {
                 key: Box::new(self.lower_type_ref(store, *key)),
                 value: Box::new(self.lower_type_ref(store, *value)),
@@ -551,6 +554,7 @@ impl<'db> LowerCtx<'db> {
                         } else {
                             baml_type::FunctionParamMode::Required
                         },
+                        pass_mode: param.pass_mode,
                     })
                     .collect(),
                 ret: Box::new(self.lower_type_ref(store, *ret)),
@@ -1857,6 +1861,8 @@ pub fn class_lowering_ty(lang: LangRoots, qtn: DeclName, mut args: Vec<LoweringT
         Some(
             AliasTarget::Media(_)
             | AliasTarget::Set
+            | AliasTarget::ReadOnly
+            | AliasTarget::Mutex
             | AliasTarget::Json
             | AliasTarget::Void
             | AliasTarget::Never
@@ -2247,6 +2253,7 @@ pub enum SignatureDiag {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SignatureParam {
     pub name: Name,
+    pub pass_mode: baml_base::PassMode,
     pub ty: baml_type::Ty,
     pub has_default: bool,
 }
@@ -2272,6 +2279,9 @@ fn fill_holes_as_errors(ty: &LoweringTy) -> baml_type::Ty {
     match ty {
         LoweringTy::Infer => baml_type::Ty::Error,
         LoweringTy::List(inner) => baml_type::Ty::List(Box::new(fill_holes_as_errors(inner))),
+        LoweringTy::ReadOnly(inner) => {
+            baml_type::Ty::ReadOnly(Box::new(fill_holes_as_errors(inner)))
+        }
         LoweringTy::Map { key, value } => baml_type::Ty::Map {
             key: Box::new(fill_holes_as_errors(key)),
             value: Box::new(fill_holes_as_errors(value)),
@@ -2301,6 +2311,7 @@ fn fill_holes_as_errors(ty: &LoweringTy) -> baml_type::Ty {
                     name: param.name.clone(),
                     ty: fill_holes_as_errors(&param.ty),
                     mode: param.mode,
+                    pass_mode: param.pass_mode,
                 })
                 .collect(),
             ret: Box::new(fill_holes_as_errors(ret)),
@@ -3699,6 +3710,7 @@ fn lower_function_signature<'db>(
         .iter()
         .map(|param| SignatureParam {
             name: param.name.clone(),
+            pass_mode: param.pass_mode,
             ty: self_ty(param).unwrap_or_else(|| {
                 reject_holes(&ctx.lower_type_ref(&data.type_refs, param.type_ref))
             }),
@@ -4135,6 +4147,9 @@ fn substitute_plain_ty_with_lowering(
                 LoweringTy::Interface(qtn.clone(), map_all(inner), map_pins(pins))
             }
             baml_type::Ty::List(inner) => LoweringTy::List(Box::new(walk(inner, params, args))),
+            baml_type::Ty::ReadOnly(inner) => {
+                LoweringTy::ReadOnly(Box::new(walk(inner, params, args)))
+            }
             baml_type::Ty::Map { key, value } => LoweringTy::Map {
                 key: Box::new(walk(key, params, args)),
                 value: Box::new(walk(value, params, args)),
@@ -4152,6 +4167,7 @@ fn substitute_plain_ty_with_lowering(
                         name: p.name.clone(),
                         ty: walk(&p.ty, params, args),
                         mode: p.mode,
+                        pass_mode: p.pass_mode,
                     })
                     .collect(),
                 ret: Box::new(walk(ret, params, args)),

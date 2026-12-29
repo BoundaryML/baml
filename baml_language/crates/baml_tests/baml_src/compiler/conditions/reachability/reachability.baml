@@ -306,8 +306,8 @@ test "loop mutation and shared field writes do not prove constant conditions" {
             `function main() -> int { let flag = true; flag = true; while (flag) { flag = false; } 7 }`,
             `
                 class Holder { value: Holder? }
-                function main(holder: Holder) -> int {
-                    holder.value = holder;
+                function main(mut holder: Holder) -> int {
+                    holder.value = Holder { value: null };
                     let worker = spawn { holder.value = null; };
                     await worker;
                     if (holder.value) { 1 } else { 0 }

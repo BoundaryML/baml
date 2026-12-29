@@ -27,8 +27,8 @@ use baml_syntax::{
     token::{
         Ident, KindSet, TokenKind, TokenSet as _, ctx, kw, punct,
         sets::{
-            AnyArrow, CatchKw, LetIntroducer, LiteralExprToken, MemberDot, NameToken, SpecSelector,
-            StringToken, UpcastKw,
+            AnyArrow, CatchKw, LetIntroducer, LiteralExprToken, MemberDot, NameToken, PassModeKw,
+            SpecSelector, StringToken, UpcastKw,
         },
     },
     tree::{AnyNodeId, Bogus, Id, Missing, SepItem},
@@ -747,7 +747,8 @@ impl Parse for ArgList {
     }
 }
 
-/// `value` or `label = value`; `None` (reported) when nothing here starts one.
+/// `[mut | move] value` or `label = [mut | move] value`; `None` (reported)
+/// when nothing here starts one.
 fn arg(p: &mut Parser<'_, '_>) -> Option<Id<Arg>> {
     let mark = p.cur.mark();
     let label = if p.cur.at_set(EXPR_NAME)
@@ -759,12 +760,20 @@ fn arg(p: &mut Parser<'_, '_>) -> Option<Id<Arg>> {
     } else {
         None
     };
-    if label.is_none() && !at_expression_start(p.cur) {
+    let mode = if p.cur.at_set(PassModeKw::KINDS)
+        && p.cur.nth_is_ident(1)
+        && !p.cur.nth_is(1, TokenKind::As)
+    {
+        p.cur.eat_in::<PassModeKw>()
+    } else {
+        None
+    };
+    if label.is_none() && mode.is_none() && !at_expression_start(p.cur) {
         p.unexpected("expression");
         return None;
     }
     let value = operand(p, Restrictions::empty());
-    Some(p.alloc(mark, Arg { label, value }))
+    Some(p.alloc(mark, Arg { label, mode, value }))
 }
 
 /// Expression-side `<T, U>`.

@@ -228,7 +228,7 @@ function _anth_drop_nulls(j: baml.json.json) -> baml.json.json {
                         } else {
                             _anth_drop_nulls(value)
                         };
-                        let _ = out.set(key, kept);
+                        let _ = out.set(key, move kept);
                         null
                     },
                 };
@@ -273,26 +273,32 @@ class Prompt {
 /// Nothing is set when `blocks` is empty (there is no content before the
 /// delimiter in its message) or when `args` is null. A second delimiter with no
 /// block in between overwrites the first.
-function _anth_apply_cache_control(blocks: AnthBlock[], cache_control: baml.json.json?) -> void {
+function _anth_apply_cache_control(
+    mut blocks: AnthBlock[],
+    cache_control: baml.json.json?,
+) -> void {
     match (cache_control) {
         null => null,
         _ => {
-            if let last: AnthBlock = blocks.at(blocks.length() - 1) {
-                match (last) {
-                    let text: AnthTextBlock => {
-                        text.cache_control = cache_control;
-                    },
-                    let media: AnthMediaBlock => {
-                        media.cache_control = cache_control;
-                    },
-                    let use: AnthToolUseBlock => {
-                        use.cache_control = cache_control;
-                    },
-                    let result: AnthToolResultBlock => {
-                        result.cache_control = cache_control;
-                    },
-                };
-            }
+            match (blocks.pop()) {
+                let text: AnthTextBlock => {
+                    text.cache_control = cache_control.clone();
+                    blocks.push(move text);
+                },
+                let media: AnthMediaBlock => {
+                    media.cache_control = cache_control.clone();
+                    blocks.push(move media);
+                },
+                let use: AnthToolUseBlock => {
+                    use.cache_control = cache_control.clone();
+                    blocks.push(move use);
+                },
+                let result: AnthToolResultBlock => {
+                    result.cache_control = cache_control.clone();
+                    blocks.push(move result);
+                },
+                null => null,
+            };
         },
     };
 }
@@ -414,7 +420,7 @@ function _lower_blocks(
     let out: AnthBlock[] = [];
     for (let block in blocks) {
         if let lowered: AnthBlock = _lower_block(block, position, preview = preview) {
-            out.push(lowered);
+            out.push(move lowered);
         }
     }
     out
@@ -437,12 +443,12 @@ function _prompt_blocks(
             let text: string => {
                 let block = ai.content.Text { text: text };
                 if let lowered: AnthBlock = _lower_block(block, position, preview = preview) {
-                    blocks.push(lowered);
+                    blocks.push(move lowered);
                 }
                 null
             },
             let delimiter: ai.CacheDelimiter => {
-                _anth_apply_cache_control(blocks, delimiter.args);
+                _anth_apply_cache_control(mut blocks, delimiter.args);
                 null
             },
             let media: ai.MediaPart => {
@@ -452,7 +458,7 @@ function _prompt_blocks(
                     revised_prompt: null,
                 };
                 if let lowered: AnthBlock = _lower_block(block, position, preview = preview) {
-                    blocks.push(lowered);
+                    blocks.push(move lowered);
                 }
                 null
             },
@@ -472,7 +478,7 @@ function _lower_prompt(
         if (message.role == "system") {
             let blocks = _prompt_blocks(message, "system", default_cache_args, preview = preview);
             for (let block in blocks) {
-                system.push(block);
+                system.push(move block);
             }
             null
         } else {
@@ -507,7 +513,7 @@ function _lower_prompt(
 
 /// (internal) A tool result's `content`: the plain string when the result is
 /// text only (one text block, or nothing), the block list otherwise.
-function _tool_result_content(blocks: AnthBlock[]) -> string | AnthBlock[] {
+function _tool_result_content(move blocks: AnthBlock[]) -> string | AnthBlock[] {
     if (blocks.length() == 0) {
         return "";
     }
@@ -521,9 +527,9 @@ function _tool_result_content(blocks: AnthBlock[]) -> string | AnthBlock[] {
 
 /// (internal) Append one tool_result block, extending the trailing group when open.
 function _push_tool_result(
-    msgs: Message[],
+    mut msgs: Message[],
     id: string,
-    content: string | AnthBlock[],
+    move content: string | AnthBlock[],
     is_error: bool,
 ) -> void {
     let block = AnthToolResultBlock {
@@ -536,7 +542,7 @@ function _push_tool_result(
     // .at returns null on an empty list, covering the no-messages case.
     if let m: Message = msgs.at(msgs.length() - 1) {
         if (m.tool_results) {
-            m.blocks.push(block);
+            m.blocks.push(move block);
         } else {
             msgs.push(Message {
                 role: "user",
@@ -580,7 +586,7 @@ function _lower_journal(j: ai.Journal, preview: bool = false) -> Message[] {
                                 "assistant",
                                 preview = preview,
                             ) {
-                                blocks.push(lowered);
+                                blocks.push(move lowered);
                             }
                             null
                         },
@@ -616,7 +622,7 @@ function _lower_journal(j: ai.Journal, preview: bool = false) -> Message[] {
             },
             let c: ai.events.ToolCompleted => {
                 _push_tool_result(
-                    msgs,
+                    mut msgs,
                     c.id,
                     _tool_result_content(
                         _lower_blocks(c.content, "tool_result", preview = preview),
@@ -625,7 +631,7 @@ function _lower_journal(j: ai.Journal, preview: bool = false) -> Message[] {
                 );
             },
             let f: ai.events.ToolFailed => {
-                _push_tool_result(msgs, f.id, f.message, true);
+                _push_tool_result(mut msgs, f.id, f.message, true);
             },
             _ => null,
         };
@@ -650,7 +656,7 @@ function _render_messages(msgs: Message[]) -> AnthMessageParam[] {
         if let last: AnthMessageParam = out.at(out.length() - 1) {
             if (last.role == m.role) {
                 for (let block in m.blocks) {
-                    last.content.push(block);
+                    last.content.push(move block);
                 }
                 continue;
             }
@@ -700,10 +706,10 @@ function _body_params(c: root.Client) -> BodyParams {
         temperature: c.temperature,
         top_p: c.top_p,
         top_k: c.top_k,
-        stop_sequences: c.stop_sequences,
-        thinking: c.thinking,
-        tool_choice: c.tool_choice,
-        request_body: c.request_body,
+        stop_sequences: c.stop_sequences.clone(),
+        thinking: c.thinking.clone(),
+        tool_choice: c.tool_choice.clone(),
+        request_body: c.request_body.clone(),
         provider: "anthropic",
         default_cache_args: c.default_cache_args(),
     }
@@ -772,7 +778,7 @@ function messages_request(
             preview = preview,
         )
     ) {
-        lowered.push(message);
+        lowered.push(move message);
     }
 
     // The API requires a non-empty message list that starts with a user
@@ -787,6 +793,7 @@ function messages_request(
     // synthesize the leading user turn the API insists on. Without this the
     // request is a guaranteed 400.
     let synthesize_user = lowered.length() > 0 && first_role != "user" && system.length() == 0;
+    let system_param: AnthBlock[]? = null;
     let ordered: Message[] = if (promote_system) {
         [
             Message {
@@ -796,23 +803,28 @@ function messages_request(
             },
         ]
         .concat(lowered)
-    } else if (synthesize_user) {
-        [
-            Message {
-                role: "user",
-                tool_results: false,
-                blocks: [
-                    AnthTextBlock {
-                        type: "text",
-                        text: "(continue)",
-                        cache_control: null,
-                    },
-                ],
-            },
-        ]
-        .concat(lowered)
     } else {
-        lowered
+        if (system.length() > 0) {
+            system_param = system;
+        }
+        if (synthesize_user) {
+            [
+                Message {
+                    role: "user",
+                    tool_results: false,
+                    blocks: [
+                        AnthTextBlock {
+                            type: "text",
+                            text: "(continue)",
+                            cache_control: null,
+                        },
+                    ],
+                },
+            ]
+            .concat(lowered)
+        } else {
+            lowered
+        }
     };
     let messages = _render_messages(ordered);
     if (messages.length() == 0) {
@@ -826,11 +838,6 @@ function messages_request(
 
     // Promoted system blocks are already the first user message; sending them
     // twice would duplicate the instructions.
-    let system_param: AnthBlock[]? = if (promote_system || system.length() == 0) {
-        null
-    } else {
-        system
-    };
     let has_tools = !input.toolbox.is_empty();
     let tool_params: AnthToolParam[]? = if (has_tools) {
         _tool_params(input.toolbox)
@@ -853,7 +860,7 @@ function messages_request(
         temperature: params.temperature,
         top_p: params.top_p,
         top_k: params.top_k,
-        stop_sequences: params.stop_sequences,
+        stop_sequences: params.stop_sequences.clone(),
         thinking: _thinking_param(params.thinking),
         stream: stream_flag,
     }
@@ -1204,11 +1211,11 @@ class AnthStreamState {
     }
 }
 
-function _anth_stream_call_at(state: AnthStreamState, index: int?) -> AnthStreamToolCall? {
+function _anth_stream_call_index(state: AnthStreamState, index: int?) -> int? {
     let wanted = index ?? -1;
-    for (let call in state.tool_calls) {
-        if (call.index == wanted) {
-            return call;
+    for (let i = 0; i < state.tool_calls.length(); i += 1) {
+        if (state.tool_calls[i].index == wanted) {
+            return i;
         }
     }
     null
@@ -1237,7 +1244,7 @@ function _anth_stream_failure(error: AnthStreamError?, raw: string) -> ai.errors
 
 /// One `SseStream.next()` batch -> provider-agnostic stream events, folding
 /// everything Event cannot carry into `state`.
-function decode_batch(batch: string, state: AnthStreamState) -> ai.stream.Event[] {
+function decode_batch(batch: string, mut state: AnthStreamState) -> ai.stream.Event[] {
     let out: ai.stream.Event[] = [];
     for (let raw in ai.stream.decode_sse_batch(batch)) {
         if let data: string = raw.data {
@@ -1318,11 +1325,8 @@ function decode_batch(batch: string, state: AnthStreamState) -> ai.stream.Event[
                                     null
                                 },
                                 "input_json_delta" => {
-                                    if let call: AnthStreamToolCall = _anth_stream_call_at(
-                                        state,
-                                        event.index,
-                                    ) {
-                                        call.args_json = `${call.args_json}${d.partial_json ?? ""}`;
+                                    if let idx: int = _anth_stream_call_index(state, event.index) {
+                                        state.tool_calls[idx].args_json = `${state.tool_calls[idx].args_json}${d.partial_json ?? ""}`;
                                     }
                                     // Tool input is content with no TextDelta.
                                     if ((d.partial_json ?? "") != "") {
@@ -1383,7 +1387,7 @@ function decode_batch(batch: string, state: AnthStreamState) -> ai.stream.Event[
 
 function _stream_open_failure(error: baml.errors.Io | baml.errors.Timeout) -> never {
     match (error) {
-        let timeout: baml.errors.Timeout => throw timeout,
+        let timeout: baml.errors.Timeout => throw timeout.clone(),
         let io: baml.errors.Io => throw ai.wire.sse_failure("anthropic", io),
     }
 }
@@ -1407,7 +1411,7 @@ function invoke_stream(c: root.Client, input: ai.ModelTurnInput) -> ai.stream.Tu
     let stream = ai.stream.TurnStream.from_sse(
         sse,
         (batch: string) -> {
-            decode_batch(batch, state) catch_all (e) {
+            decode_batch(batch, mut state) catch_all (e) {
                 _ => throw ai.errors.normalize(e),
             }
         },

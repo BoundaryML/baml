@@ -293,6 +293,7 @@ fn nested_test_register_call(
     let (params, register) = if is_set {
         let collector_param = Param {
             name: Name::new("testset"),
+            pass_mode: baml_base::PassMode::Mut,
             type_expr: Some(
                 TypeExprKind::named(baml_base::compiler_path!(testing.TestCollector)).at(span),
             ),
@@ -1386,6 +1387,7 @@ pub(crate) fn lower_params(
             });
         lowered.push(Param {
             name: param_name,
+            pass_mode: v.pass_mode(param.mode),
             type_expr,
             default: None,
             span: v.range_of(id),
@@ -1521,10 +1523,12 @@ pub(super) fn call_args(
         let label = arg
             .label
             .map(|label| (v.name(label.name), v.name_range(label.name)));
+        let pass_mode = v.pass_mode(arg.mode);
         let expr = expression(ctx, v, value);
         lowered.push((
             CallArg {
                 label: label.as_ref().map(|(name, _)| name.clone()),
+                pass_mode,
                 expr,
             },
             label.map(|(_, span)| span),

@@ -476,6 +476,18 @@ pub enum DiagnosticId {
     /// A folder holding BAML files has a name that cannot be a namespace
     /// (E0197).
     InvalidFolderName,
+    /// Use of a value after ownership was moved (E0198).
+    UseOfMovedValue,
+    /// Attempt to mutate through a `ReadOnly<T>` or read-borrowed binding (E0199).
+    CannotMutateReadOnly,
+    /// Attempt to move a non-copyable value out of a borrow or indexed container (E0200).
+    CannotMoveOutOfBorrow,
+    /// Call-site passing mode (`mut` / `move` / read) does not match parameter mode (E0201).
+    PassModeMismatch,
+    /// Conflicting mutable/move and shared borrows of the same place in one call (E0202).
+    AliasingConflict,
+    /// Method with `self: ReadOnly<Self>` called on a non-`ReadOnly` receiver (E0203).
+    ReadOnlyReceiverRequired,
 }
 
 impl DiagnosticId {
@@ -691,6 +703,12 @@ impl DiagnosticId {
             DiagnosticId::ExplicitCleanupCall => "E0195",
             DiagnosticId::RustClassImplementsCleanup => "E0196",
             DiagnosticId::InvalidFolderName => "E0197",
+            DiagnosticId::UseOfMovedValue => "E0198",
+            DiagnosticId::CannotMutateReadOnly => "E0199",
+            DiagnosticId::CannotMoveOutOfBorrow => "E0200",
+            DiagnosticId::PassModeMismatch => "E0201",
+            DiagnosticId::AliasingConflict => "E0202",
+            DiagnosticId::ReadOnlyReceiverRequired => "E0203",
         }
     }
 }

@@ -86,7 +86,7 @@ test "aliases closures and function fields get the call hint" {
 test "deferred generic function value gets the same diagnostic" {
     let warning = function_warning(
         `
-            function identity<T>(value: T) -> T { value }
+            function identity<T>(value: T) -> T { value.clone() }
             function condition() -> bool { false }
             function main() -> int { if (identity(condition)) { 1 } else { 0 } }
         `,
@@ -152,7 +152,7 @@ test "shared nullable fields are not treated as stable function values" {
             `
                 class Holder { predicate: (() -> bool throws never)? }
                 function condition() -> bool { false }
-                function main(holder: Holder) -> int {
+                function main(mut holder: Holder) -> int {
                     holder.predicate = condition;
                     let worker = spawn { holder.predicate = null; };
                     let result = if (holder.predicate) { 1 } else { 0 };

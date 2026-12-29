@@ -50,9 +50,9 @@ class Table {
     }
 
     /// Sets any TOML value: scalars, datetimes, arrays, or nested tables.
-    function set(self, key: string, value: Item) -> void throws never {
+    function set(mut self, key: string, move value: Item) -> void throws never {
         if (!self.items.has(key)) {
-            let renamed: map<string, string?> = self._renamed ?? map {};
+            let renamed: map<string, string?> = self._renamed.clone() ?? map {};
             renamed[key] = null;
             self._renamed = renamed;
         }
@@ -60,9 +60,9 @@ class Table {
     }
 
     /// Removes and returns a value, or null when the key is absent.
-    function remove(self, key: string) -> Item? throws never {
+    function remove(mut self, key: string) -> Item? throws never {
         let removed = self.items.delete(key);
-        let renamed: map<string, string?> = self._renamed ?? map {};
+        let renamed: map<string, string?> = self._renamed.clone() ?? map {};
         renamed.delete(key);
         self._renamed = renamed;
         removed
@@ -70,13 +70,15 @@ class Table {
 
     /// Returns a child table, creating it when absent. Throws if the existing
     /// value is not a table. Chain calls to work with nested configuration.
-    function table(self, key: string) -> Table throws root.errors.InvalidArgument {
+    function table(mut self, key: string) -> Table throws root.errors.InvalidArgument {
         match (self.items.get(key)) {
             let child: Table => child,
             null => {
-                let child = Table.new();
-                self.set(key, child);
-                child
+                self.set(key, Table.new());
+                match (self.items.get(key)) {
+                    let child: Table => child,
+                    _ => root.sys.panic("newly inserted TOML table missing"),
+                }
             },
             _ => throw root.errors.InvalidArgument {
                 message: "Expected TOML table: " + key,
@@ -87,7 +89,7 @@ class Table {
     /// Renames a key together with its value and comments. Returns false when
     /// absent; throws if the destination already exists. Renaming to the same
     /// name is a no-op. No comments move implicitly when removing/adding keys.
-    function rename(self, from: string, to: string) -> bool throws root.errors.InvalidArgument {
+    function rename(mut self, from: string, to: string) -> bool throws root.errors.InvalidArgument {
         if (!self.items.has(from)) {
             return false;
         }
@@ -101,7 +103,7 @@ class Table {
         }
         let value = self.items.delete(from) ?? root.sys.panic("TOML key disappeared during rename");
         self.items[to] = value;
-        let renamed: map<string, string?> = self._renamed ?? map {};
+        let renamed: map<string, string?> = self._renamed.clone() ?? map {};
         let original = if (renamed.has(from)) {
             renamed.delete(from)
         } else {

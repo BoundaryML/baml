@@ -86,11 +86,11 @@ class AiGatewayImageClient {
             size: size,
             aspect_ratio: aspect_ratio,
             seed: seed,
-            request_body: request_body,
-            headers: headers,
-            query_params: query_params,
+            request_body: request_body.clone(),
+            headers: headers.clone(),
+            query_params: query_params.clone(),
             capture_wire: capture_wire,
-            timeout: timeout,
+            timeout: timeout.clone(),
         }
     }
 

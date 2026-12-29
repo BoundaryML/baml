@@ -70,6 +70,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                    ╰── `root` is this package
     ╰────
 
+  [type] E0200
+
+  × cannot move out of `value`: `value` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[main.baml:17:5]
+ 17 │     value
+    ·     ─────
+    ╰────
+
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
@@ -115,6 +123,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                       ╰── `root` is this package
     ╰────
 
+  [type] E0200
+
+  × cannot move out of `value`: `value` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[main.baml:36:9]
+ 36 │         value
+    ·         ─────
+    ╰────
+
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
@@ -122,6 +138,14 @@ source: crates/baml_tests/src/generated_tests.rs
  40 │ implements<root> Bound<root> for Holder<root> {
     ·            ──┬─
     ·              ╰── `root` is this package
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `self.value`: `self` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[main.baml:42:9]
+ 42 │         self.value
+    ·         ──────────
     ╰────
 
   [hir] E0176
@@ -185,6 +209,14 @@ source: crates/baml_tests/src/generated_tests.rs
  83 │     let Holder<int> { value: let root } = holder
     ·                              ────┬───
     ·                                  ╰── `root` is this package
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `holder`: `holder` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[main.baml:83:43]
+ 83 │     let Holder<int> { value: let root } = holder
+    ·                                           ──────
     ╰────
 
   [hir] E0176

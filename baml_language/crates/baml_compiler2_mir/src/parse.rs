@@ -1470,6 +1470,7 @@ impl<'a> MirParser<'a> {
                             name: None,
                             ty,
                             mode: baml_type::FunctionParamMode::Required,
+                            pass_mode: baml_base::PassMode::Read,
                         })
                         .collect(),
                     ret: Box::new(ret),

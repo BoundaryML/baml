@@ -76,6 +76,7 @@ impl std::ops::Deref for SignatureTypeExpr {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignatureParam {
     pub name: Name,
+    pub pass_mode: baml_base::PassMode,
     pub ty: SignatureTypeExpr,
     pub has_default: bool,
 }
@@ -147,6 +148,7 @@ fn signature_param(p: &crate::item_tree::FunctionParam) -> SignatureParam {
         .unwrap_or_else(|| TypeExprKind::Missing.at(TextRange::default()));
     SignatureParam {
         name: p.name.clone(),
+        pass_mode: p.pass_mode,
         ty: SignatureTypeExpr::new(type_expr),
         has_default: p.default.is_some(),
     }

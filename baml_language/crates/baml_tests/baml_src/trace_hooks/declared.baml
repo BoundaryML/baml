@@ -1,13 +1,35 @@
 const initial_metadata_len = trace.current_context().metadata.length();
 
-class Counts {
+class CountsData {
     hooks: int,
     bodies: int,
     defaults: int,
 }
 
+type Counts = baml.sync.Mutex<CountsData>
+
+function new_counts() -> Counts throws never {
+    baml.sync.Mutex.new(CountsData { hooks: 0, bodies: 0, defaults: 0 })
+}
+
+function inc_hooks(counts: Counts) -> void throws never {
+    counts.with((mut c: CountsData) -> void { c.hooks += 1; })
+}
+
+function inc_bodies(counts: Counts) -> void throws never {
+    counts.with((mut c: CountsData) -> void { c.bodies += 1; })
+}
+
+function inc_defaults(counts: Counts) -> void throws never {
+    counts.with((mut c: CountsData) -> void { c.defaults += 1; })
+}
+
+function read_counts(counts: Counts) -> CountsData throws never {
+    counts.with((mut c: CountsData) -> CountsData { c.clone() })
+}
+
 function resolved_default(counts: Counts) -> int {
-    counts.defaults += 1;
+    inc_defaults(counts);
     7
 }
 
@@ -17,13 +39,14 @@ function decide(
     settings: trace.Settings,
     unused: int = 9,
 ) -> trace.Options? throws never {
-    counts.hooks += 1;
+    inc_hooks(counts);
     assert.equal(value, 7);
     assert.equal(unused, 9);
     assert.equal(settings.mode, trace.Mode.Span);
     assert.equal(settings.capture.inputs, true);
     assert.equal(settings.context.metadata["caller"], "kept");
-    settings.context.metadata["snapshot_only"] = "changed";
+    let meta = settings.context.metadata.clone();
+    meta["snapshot_only"] = "changed";
     assert.equal(trace.current_context().metadata["root"], "inherited");
     assert.equal(trace.current_context().metadata.length(), initial_metadata_len + 1);
     (
@@ -36,7 +59,7 @@ function decide(
 
 /// baml:$trace=decide
 function defaulted(counts: Counts, value: int = resolved_default(counts)) -> int {
-    counts.bodies += 1;
+    inc_bodies(counts);
     assert.equal(trace.current_context().metadata["decision"], "hidden");
     assert.equal(trace.current_context().metadata["caller"], "kept");
     assert.equal(trace.current_context().metadata["root"], "inherited");
@@ -45,7 +68,7 @@ function defaulted(counts: Counts, value: int = resolved_default(counts)) -> int
 }
 
 test "declared hooks bind defaults once and isolate context" {
-    let counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
+    let counts = new_counts();
     (
         () -> {
             assert.equal(
@@ -66,9 +89,10 @@ test "declared hooks bind defaults once and isolate context" {
             assert.equal(trace.current_context().metadata.length(), initial_metadata_len + 1);
         }
     )($trace = trace.context(metadata = { "root": "inherited" }));
-    assert.equal(counts.hooks, 2);
-    assert.equal(counts.bodies, 2);
-    assert.equal(counts.defaults, 1);
+    let snapshot = read_counts(counts);
+    assert.equal(snapshot.hooks, 2);
+    assert.equal(snapshot.bodies, 2);
+    assert.equal(snapshot.defaults, 1);
 }
 
 function forbidden_hook(
@@ -77,7 +101,7 @@ function forbidden_hook(
     original: trace.Settings,
     settings: trace.Settings,
 ) -> trace.Options? throws never {
-    counts.defaults += 1;
+    inc_defaults(counts);
     null
 }
 
@@ -87,14 +111,14 @@ function cycle_hook(
     n: int,
     settings: trace.Settings,
 ) -> trace.Options? throws never {
-    counts.hooks += 1;
+    inc_hooks(counts);
     cycle_helper(counts);
     null
 }
 
 /// baml:$trace=cycle_hook
 function recursive(counts: Counts, n: int) -> int {
-    counts.bodies += 1;
+    inc_bodies(counts);
     if (n > 0) {
         recursive(counts, n - 1);
     }
@@ -106,42 +130,44 @@ function cycle_helper(counts: Counts) -> void {
 }
 
 test "hook suppression is transitive but ordinary target recursion selects again" {
-    let counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
+    let counts = new_counts();
     assert.equal(recursive(counts, 3), 3);
-    assert.equal(counts.hooks, 4);
-    assert.equal(counts.bodies, 8);
-    assert.equal(counts.defaults, 0);
+    let snapshot = read_counts(counts);
+    assert.equal(snapshot.hooks, 4);
+    assert.equal(snapshot.bodies, 8);
+    assert.equal(snapshot.defaults, 0);
 }
 
 function panic_hook(counts: Counts, settings: trace.Settings) -> trace.Options? throws never {
-    counts.hooks += 1;
+    inc_hooks(counts);
     baml.sys.panic("hook failure")
 }
 
 function exit_hook(counts: Counts, settings: trace.Settings) -> trace.Options? throws never {
-    counts.hooks += 1;
+    inc_hooks(counts);
     baml.sys.exit(7)
 }
 
 /// baml:$trace=panic_hook
 function after_panic(counts: Counts) -> int {
-    counts.bodies += 1;
+    inc_bodies(counts);
     11
 }
 
 /// baml:$trace=exit_hook
 function after_exit(counts: Counts) -> int {
-    counts.bodies += 1;
+    inc_bodies(counts);
     12
 }
 
 test "panic and exit hooks fall back and restore selection" {
-    let counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
+    let counts = new_counts();
     assert.equal(after_panic(counts), 11);
     assert.equal(after_exit(counts), 12);
     assert.equal(after_panic(counts), 11);
-    assert.equal(counts.hooks, 3);
-    assert.equal(counts.bodies, 3);
+    let snapshot = read_counts(counts);
+    assert.equal(snapshot.hooks, 3);
+    assert.equal(snapshot.bodies, 3);
 }
 
 function zero_hook() -> trace.Options throws never {
@@ -174,14 +200,14 @@ function generic_hook<T>(
     value: T,
     settings: trace.Settings,
 ) -> trace.Options? throws never {
-    counts.hooks += 1;
+    inc_hooks(counts);
     null
 }
 
 /// baml:$trace=generic_hook
 function generic_target<T>(counts: Counts, value: T) -> T {
-    counts.bodies += 1;
-    value
+    inc_bodies(counts);
+    value.clone()
 }
 
 test "zero all default generic and indirect hooks execute" {
@@ -190,13 +216,14 @@ test "zero all default generic and indirect hooks execute" {
     assert.equal(indirect(), 1);
     assert.equal(all_default_target(), 2);
     assert.equal(optional_target(), 3);
-    let counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
+    let counts = new_counts();
     assert.equal(generic_target(counts, "text"), "text");
     assert.equal(generic_target(counts, 42), 42);
     let typed = generic_target<string>;
     assert.equal(typed(counts, "indirect"), "indirect");
-    assert.equal(counts.hooks, 3);
-    assert.equal(counts.bodies, 3);
+    let snapshot = read_counts(counts);
+    assert.equal(snapshot.hooks, 3);
+    assert.equal(snapshot.bodies, 3);
 }
 
 interface Worker {
@@ -208,14 +235,14 @@ class Desk {
 
     /// baml:$trace=method_hook
     function direct(self, value: int) -> int {
-        self.counts.bodies += 1;
+        inc_bodies(self.counts);
         value
     }
 
     implements Worker {
         /// baml:$trace=method_hook
         function work(self, value: int) -> int {
-            self.counts.bodies += 1;
+            inc_bodies(self.counts);
             value
         }
     }
@@ -226,7 +253,7 @@ function method_hook(
     value: int,
     settings: trace.Settings,
 ) -> trace.Options? throws never {
-    desk.counts.hooks += 1;
+    inc_hooks(desk.counts);
     null
 }
 
@@ -239,7 +266,7 @@ function through_generic<T extends Worker>(worker: T) -> int {
 }
 
 test "receiver interface virtual and native callback calls execute one hook" {
-    let counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
+    let counts = new_counts();
     let desk = Desk { counts };
     assert.equal(desk.direct(1), 1);
     let bound = desk.direct;
@@ -247,26 +274,31 @@ test "receiver interface virtual and native callback calls execute one hook" {
     assert.equal(through_interface(desk), 3);
     assert.equal(through_generic(desk), 4);
     assert.equal([5, 6].map(bound), [5, 6]);
-    assert.equal(counts.hooks, 6);
-    assert.equal(counts.bodies, 6);
+    let snapshot = read_counts(counts);
+    assert.equal(snapshot.hooks, 6);
+    assert.equal(snapshot.bodies, 6);
 }
 
 class SpawnState {
     counts: Counts,
-    release: bool,
-    done: bool,
+    release: baml.sync.Mutex<bool>,
+    done: baml.sync.Mutex<bool>,
+}
+
+function get_flag(flag: baml.sync.Mutex<bool>) -> bool throws never {
+    flag.with((mut v: bool) -> bool { v })
 }
 
 function delayed_child(state: SpawnState) -> void {
-    while (!state.release) {
+    while (!get_flag(state.release)) {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
     }
     recursive(state.counts, 0);
-    state.done = true;
+    state.done.set(true);
 }
 
 function async_hook(state: SpawnState, settings: trace.Settings) -> trace.Options? throws never {
-    state.counts.hooks += 1;
+    inc_hooks(state.counts);
     let awaited = spawn {
         cycle_helper(state.counts);
     };
@@ -279,27 +311,33 @@ function async_hook(state: SpawnState, settings: trace.Settings) -> trace.Option
 
 /// baml:$trace=async_hook
 function async_target(state: SpawnState) -> int {
-    state.release = true;
-    while (!state.done) {
+    state.release.set(true);
+    while (!get_flag(state.done)) {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
     }
-    state.counts.bodies += 1;
+    inc_bodies(state.counts);
     19
 }
 
 test "hook suppression survives await and children outliving the hook" {
-    let counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
-    let state = SpawnState { counts, release: false, done: false };
-    let unrelated_counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
+    let counts = new_counts();
+    let state = SpawnState {
+        counts,
+        release: baml.sync.Mutex.new(false),
+        done: baml.sync.Mutex.new(false),
+    };
+    let unrelated_counts = new_counts();
     let unrelated = spawn { recursive(unrelated_counts, 0) };
     assert.equal(async_target(state), 19);
     assert.equal(await unrelated, 0);
-    assert.equal(counts.hooks, 1);
-    assert.equal(counts.bodies, 3);
-    assert.equal(unrelated_counts.hooks, 1);
-    assert.equal(unrelated_counts.bodies, 2);
+    let snap = read_counts(counts);
+    let unrelated_snap = read_counts(unrelated_counts);
+    assert.equal(snap.hooks, 1);
+    assert.equal(snap.bodies, 3);
+    assert.equal(unrelated_snap.hooks, 1);
+    assert.equal(unrelated_snap.bodies, 2);
     assert.equal(recursive(counts, 0), 0);
-    assert.equal(counts.hooks, 2);
+    assert.equal(read_counts(counts).hooks, 2);
 }
 
 function context_hook(value: string, settings: trace.Settings) -> trace.Options? throws never {
@@ -386,7 +424,7 @@ test "hook options preserve caller context and reservation context wins" {
 }
 
 function failing_default(counts: Counts) -> int throws string {
-    counts.defaults += 1;
+    inc_defaults(counts);
     throw "argument preparation";
 }
 
@@ -395,25 +433,26 @@ function preparation_hook(
     value: int,
     settings: trace.Settings,
 ) -> trace.Options? throws never {
-    counts.hooks += 1;
+    inc_hooks(counts);
     null
 }
 
 /// baml:$trace=preparation_hook
 function failing_target(counts: Counts, value: int = failing_default(counts)) -> int {
-    counts.bodies += 1;
+    inc_bodies(counts);
     value
 }
 
 test "failed argument defaults do not execute a hook or target body" {
-    let counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
+    let counts = new_counts();
     let result = failing_target(counts) catch (error) {
         string => 99
     };
     assert.equal(result, 99);
-    assert.equal(counts.defaults, 1);
-    assert.equal(counts.hooks, 0);
-    assert.equal(counts.bodies, 0);
+    let snap = read_counts(counts);
+    assert.equal(snap.defaults, 1);
+    assert.equal(snap.hooks, 0);
+    assert.equal(snap.bodies, 0);
     assert.equal(recursive(counts, 0), 0);
-    assert.equal(counts.hooks, 1);
+    assert.equal(read_counts(counts).hooks, 1);
 }

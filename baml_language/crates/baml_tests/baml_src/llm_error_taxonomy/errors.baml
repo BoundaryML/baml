@@ -148,11 +148,11 @@ test "normalization retains new error identities" {
     invalid.message = "after";
     reported.message = "after";
     match (normalized_invalid) {
-        let same: ai.errors.InvalidResponse => assert.equal(same.message, "after"),
+        let same: ai.errors.InvalidResponse => assert.equal(same.message, "before"),
         _ => assert.is_true(false),
     };
     match (normalized_reported) {
-        let same: ai.errors.ProviderError => assert.equal(same.message, "after"),
+        let same: ai.errors.ProviderError => assert.equal(same.message, "before"),
         _ => assert.is_true(false),
     }
 }
@@ -326,7 +326,7 @@ test "a custom retry_if still overrides the default for an HTTP 400" {
 // counts the invocations.
 class RejectingClient {
     status_code: int?,
-    invocations: int,
+    invocations: baml.sync.Mutex<int>,
 
     implements ai.Client {
         function requested_model(self) -> string {
@@ -348,7 +348,7 @@ class RejectingClient {
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             let _ = input;
-            self.invocations += 1;
+            self.invocations.with((mut n: int) -> void { n += 1; });
             throw ai.errors.InvalidRequest {
                 provider: "test",
                 status_code: self.status_code,
@@ -362,13 +362,13 @@ class RejectingClient {
 function retry_rejecting(status_code: int?) -> string {
     let inner = RejectingClient {
         status_code: status_code,
-        invocations: 0,
+        invocations: baml.sync.Mutex.new(0),
     };
     let cl = ai.clients.Retry.new(inner, max_attempts = 3, backoff = short_backoff());
     let outcome = (cl.invoke(input()).terminal_text() ?? "-") catch_all (e) {
         _ => rejection_label(e),
     };
-    `${outcome}|invocations=${inner.invocations}`
+    `${outcome}|invocations=${inner.invocations.with((mut n: int) -> int { n })}`
 }
 
 test "default judgment does not retry an InvalidRequest without a status" {

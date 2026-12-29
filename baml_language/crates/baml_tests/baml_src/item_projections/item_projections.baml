@@ -159,9 +159,9 @@ class Sized {
     implements Sizer {
         function pick(self, other: Self) -> Self throws never {
             if (self.s > other.s) {
-                self
+                self.clone()
             } else {
-                other
+                other.clone()
             }
         }
     }

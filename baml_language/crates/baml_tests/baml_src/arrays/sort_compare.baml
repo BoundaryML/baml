@@ -112,23 +112,21 @@ test "compare_user_class_cmp_is_infallible" {
 // functions below are still *declared* (and compile) to pin that `sort()` is
 // `throws never` for parameter receivers at compile time.
 
-function sort_ints(xs: int[]) -> int[] throws never { xs.sort() }
-function sort_strings(xs: string[]) -> string[] throws never { xs.sort() }
-function sort_bigints(xs: bigint[]) -> bigint[] throws never { xs.sort() }
+function sort_ints(mut xs: int[]) -> void throws never { xs.sort() }
+function sort_strings(mut xs: string[]) -> void throws never { xs.sort() }
+function sort_bigints(mut xs: bigint[]) -> void throws never { xs.sort() }
 
 test "sort_ints_in_place_returns_self" {
     let xs = [3, 1, 2];
-    let result = xs.sort();
+    xs.sort();
     let expected = [1, 2, 3];
-    assert.is_true(result == xs);
     assert.equal(xs, expected)
 }
 
 test "sort_empty_is_noop" {
     let xs: int[] = [];
-    let result = xs.sort();
+    xs.sort();
     let expected: int[] = [];
-    assert.is_true(result == xs);
     assert.equal(xs, expected)
 }
 
@@ -153,7 +151,7 @@ test "sort_bigints_match_sort" {
     assert.equal(xs, expected)
 }
 
-function sort_floats(xs: float[]) -> float[] throws never {
+function sort_floats(mut xs: float[]) -> void throws never {
     xs.sort()
 }
 
@@ -199,7 +197,7 @@ class SortableItem {
 // Declared (and compiles) to pin that `sort()` on a user `Compare` type is
 // `throws never`; the runtime tests below dispatch on local receivers (see the
 // param-receiver limitation note above).
-function sort_items(xs: SortableItem[]) -> SortableItem[] throws never {
+function sort_items(mut xs: SortableItem[]) -> void throws never {
     xs.sort()
 }
 
@@ -209,8 +207,7 @@ test "sort_user_class_sorts_by_cmp" {
         SortableItem { rank: 1, label: "a" },
         SortableItem { rank: 2, label: "b" }
     ];
-    let result = xs.sort();
-    assert.is_true(result == xs);
+    xs.sort();
     let labels = xs.map((x: SortableItem) -> string { x.label });
     let expected = ["a", "b", "c"];
     assert.equal(labels, expected)
@@ -252,7 +249,7 @@ function flaky_cmp(a: Flaky, b: Flaky) -> baml.ops.Ordering throws SortCompareEr
     throw SortCompareError { message: "cannot compare null" }
 }
 
-function sort_flaky(xs: Flaky[]) -> Flaky[] throws SortCompareError {
+function sort_flaky(mut xs: Flaky[]) -> void throws SortCompareError {
     xs.sort_by(flaky_cmp)
 }
 
@@ -263,7 +260,7 @@ test "sort_by_throwing_comparator_rolls_back" {
         Flaky { value: 1 }
     ];
     let msg = {
-        sort_flaky(xs);
+        sort_flaky(mut xs);
         "no throw"
     } catch (e) {
         SortCompareError => e.message
@@ -287,7 +284,7 @@ test "sort_by_throwing_comparator_happy_path" {
     // Asserted inline — a catch result stored in a test-block `let` stays
     // boxed (same VM quirk as above) and `== false` would reject the box.
     assert.is_true(({
-        sort_flaky(xs);
+        sort_flaky(mut xs);
         false
     } catch (e) {
         SortCompareError => true
@@ -304,13 +301,14 @@ test "sort_by_throwing_comparator_happy_path" {
 // through it to pin the runtime instantiation too. The array is built in a
 // wrapper *function* — a test-block local passed to a generic function arrives
 // boxed (the VM quirk above) and the native sort rejects the box.
-function sort_generic<U extends baml.ops.Compare>(xs: U[]) -> U[] throws never {
+function sort_generic<U extends baml.ops.Compare>(mut xs: U[]) -> void throws never {
     xs.sort()
 }
 
 function run_sort_generic_ints() -> int[] throws never {
     let xs = [3, 1, 2];
-    sort_generic(xs)
+    sort_generic(mut xs);
+    xs
 }
 
 test "sort_generic_propagation" {

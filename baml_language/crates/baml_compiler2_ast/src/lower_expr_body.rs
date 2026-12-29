@@ -440,6 +440,7 @@ pub(crate) fn synthesize_llm_spec_body(
     );
     let of_param = Param {
         name: of_param_name,
+        pass_mode: baml_base::PassMode::Read,
         type_expr: Some(TypeExprKind::named(baml_base::compiler_path!(ai.OutputFormat)).at(span)),
         default: None,
         span,
@@ -606,6 +607,7 @@ fn synthesize_shorthand_providers(ctx: &mut LoweringContext, span: TextRange) ->
     let string_ty = || (TypeExprKind::String).at(span);
     let param = |name: &Name| Param {
         name: name.clone(),
+        pass_mode: baml_base::PassMode::Read,
         type_expr: Some(string_ty()),
         default: None,
         span,

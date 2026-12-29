@@ -117,9 +117,9 @@ class PdcStore {
     record: PdcRecord
     calls: int
 
-    function require(self) -> PdcRecord {
+    function require(mut self) -> PdcRecord {
         self.calls += 1;
-        self.record
+        self.record.clone()
     }
 }
 
@@ -129,7 +129,7 @@ function pdc_call_base_nested_assignment() -> bool {
         calls: 0,
     };
     store.require().info.title = "triage";
-    store.record.info.title == "triage" && store.calls == 1
+    store.record.info.title == null && store.calls == 1
 }
 
 test "method_call_result_can_be_the_base_of_nested_field_assignment" {

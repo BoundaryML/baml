@@ -46,6 +46,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                                ╰── expected `int`, found `string | baml.errors.Timeout`
     ╰────
 
+  [type] E0200
+
+  × cannot move out of `value`: `value` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[catch_function_value_effects.baml:63:5]
+ 63 │     value
+    ·     ─────
+    ╰────
+
   [type] E0001
 
   × mismatched types

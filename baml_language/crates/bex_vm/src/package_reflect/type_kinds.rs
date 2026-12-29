@@ -1941,6 +1941,7 @@ fn substitute_witness_field_type(
                         name: param.name.clone(),
                         ty: substitute_witness_field_type(&param.ty, interface, args, assoc)?,
                         mode: param.mode,
+                        pass_mode: param.pass_mode,
                     })
                 })
                 .collect::<Result<Box<[_]>, String>>()?,

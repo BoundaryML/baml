@@ -1,5 +1,5 @@
 function ident<T>(x: T) -> T throws never {
-    return x;
+    return x.clone();
 }
 
 function main() -> string throws never {

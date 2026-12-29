@@ -24,7 +24,7 @@ enum Model {
 // ── Bare name usage (must resolve to llm.openai.*) ──────────────
 
 function OpenAIIdentity(c: Client) -> Client {
-    c
+    c.clone()
 }
 
 function OpenAIConstruct(key: string) -> Client {

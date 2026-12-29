@@ -44,16 +44,17 @@ rust function _remove_accents(s: string) -> string throws never
 
 /// (internal) Cached type model used by incremental schema-aligned parsing.
 class _ParseCache<T> {
-    _model: _ParseModel,
+    _model: ReadOnly<_ParseModel>,
 
     /// (internal) Final SAP operation shared by streams and public SAP.
     function _parse_final(self, json: string) -> T throws baml.errors.LlmClient {
-        let parsed = _parse_text_with_model(self._model, json, true) catch (e) {
-            baml.errors.LlmClient => {
-                throw e;
-            },
-        };
-        match (parsed) {
+        match (
+            _parse_text_with_model(self._model, json, true) catch (e) {
+                baml.errors.LlmClient => {
+                    throw e;
+                },
+            }
+        ) {
             let _: _NoYield => {
                 throw baml.errors.LlmClient {
                     message: "SAP parse returned no value when complete",
@@ -70,12 +71,13 @@ class _ParseCache<T> {
 
     /// (internal) Partial SAP operation used by `ai.stream.Stream`.
     function _parse_partial(self, json: string) -> T | _NoYield throws baml.errors.LlmClient {
-        let parsed = _parse_text_with_model(self._model, json, false) catch (e) {
-            baml.errors.LlmClient => {
-                throw e;
-            },
-        };
-        match (parsed) {
+        match (
+            _parse_text_with_model(self._model, json, false) catch (e) {
+                baml.errors.LlmClient => {
+                    throw e;
+                },
+            }
+        ) {
             let ny: _NoYield => ny,
             let v: T => v,
             _ => {
@@ -186,8 +188,7 @@ function parse_type(t: reflect.Type, text: string) -> unknown throws baml.errors
 function coerce<T>(value: baml.json.json) -> T throws baml.errors.ParseError {
     let model = _build_model(reflect.Type.of<T>());
     let tree = _json_to_jsonish(value);
-    let parsed = _coerce_with_model(model, tree);
-    match (parsed) {
+    match (_coerce_with_model(model, tree)) {
         let v: T => v,
         _ => {
             baml.sys.panic(
@@ -201,7 +202,7 @@ function coerce<T>(value: baml.json.json) -> T throws baml.errors.ParseError {
 class _IdGen {
     next: int,
 
-    function alloc(self) -> int throws never {
+    function alloc(mut self) -> int throws never {
         let id = self.next;
         self.next += 1;
         id
@@ -211,7 +212,7 @@ class _IdGen {
 /// (internal) Converts an already-parsed `baml.json.json` into a complete `_JsonishValue` tree.
 function _json_to_jsonish(root_val: baml.json.json) -> _JsonishValue throws baml.errors.ParseError {
     let gen = _IdGen { next: 0 };
-    _json_to_jsonish_rec(root_val, root_val, "", 0, gen)
+    _json_to_jsonish_rec(root_val, root_val, "", 0, mut gen)
 }
 
 function _json_to_jsonish_rec(
@@ -219,7 +220,7 @@ function _json_to_jsonish_rec(
     val: baml.json.json,
     path: string,
     depth: int,
-    gen: _IdGen,
+    mut gen: _IdGen,
 ) -> _JsonishValue throws baml.errors.ParseError {
     if (depth > 256) {
         // Check for a cycle via `baml.json.stringify`, which reports the exact cycle path.
@@ -338,7 +339,7 @@ function _json_to_jsonish_rec(
             let i = 0;
             while (i < arr.length()) {
                 items.push(
-                    _json_to_jsonish_rec(root_val, arr[i], `${path}[${i}]`, depth + 1, gen),
+                    _json_to_jsonish_rec(root_val, arr[i], `${path}[${i}]`, depth + 1, mut gen),
                 );
                 i += 1;
             }
@@ -362,7 +363,7 @@ function _json_to_jsonish_rec(
                 };
                 keys.push(k);
                 items.push(
-                    _json_to_jsonish_rec(root_val, v, `${path}[${escaped}]`, depth + 1, gen),
+                    _json_to_jsonish_rec(root_val, v, `${path}[${escaped}]`, depth + 1, mut gen),
                 );
             }
             _JsonishValue {

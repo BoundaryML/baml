@@ -59,7 +59,7 @@ function json_box() -> Box<baml.json.json> {
     }
 }
 
-function tree(id: int, children: Tree[]) -> Tree {
+function tree(id: int, move children: Tree[]) -> Tree {
     Box<Tree[]> {
         id: id,
         value: children,
@@ -70,7 +70,7 @@ function read_id_through_parameter(holder: JsonBoxHolder) -> int {
     holder.box.id
 }
 
-function write_id_through_parameter(holder: JsonBoxHolder, id: int) -> int {
+function write_id_through_parameter(mut holder: JsonBoxHolder, id: int) -> int {
     holder.box.id = id;
     holder.box.id
 }
@@ -128,8 +128,9 @@ test "chained_read_through_a_parameter" {
 }
 
 test "chained_write_through_a_parameter" {
+    let holder = JsonBoxHolder { box: json_box() };
     assert.equal(
-        write_id_through_parameter(JsonBoxHolder { box: json_box() }, 8),
+        write_id_through_parameter(mut holder, 8),
         8,
     )
 }

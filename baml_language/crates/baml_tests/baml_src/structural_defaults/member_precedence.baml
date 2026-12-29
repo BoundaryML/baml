@@ -14,7 +14,7 @@ class EqualityHolder {
     item InherentEquality
 }
 
-function make_equality(calls: int[]) -> InherentEquality {
+function make_equality(mut calls: int[]) -> InherentEquality {
     calls[0] += 1;
     InherentEquality { value: 1 }
 }
@@ -26,7 +26,7 @@ function optional_equality(value: InherentEquality?) -> bool? throws never {
 test "inherent methods win across call spellings" {
     let value = InherentEquality { value: 1 };
     let other = InherentEquality { value: 2 };
-    let holder = EqualityHolder { item: value };
+    let holder = EqualityHolder { item: value.clone() };
     assert.equal(value.eq(value), false)
     assert.equal((value).eq(value), false)
     assert.equal(holder.item.eq(value), false)
@@ -50,7 +50,7 @@ test "inherent method references retain their selected body" {
 
 test "inherent calls evaluate receivers once and preserve optional chains" {
     let calls = [0];
-    assert.equal(make_equality(calls).eq(InherentEquality { value: 1 }), false)
+    assert.equal(make_equality(mut calls).eq(InherentEquality { value: 1 }), false)
     assert.equal(calls[0], 1)
     assert.equal(optional_equality(InherentEquality { value: 1 }), false)
     assert.equal(optional_equality(null), null)

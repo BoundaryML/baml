@@ -7,7 +7,7 @@ class CapturedMapKey {
 }
 
 function map_keys_echo(value: unknown) -> unknown {
-    value
+    value.clone()
 }
 
 function map_keys_capture(scenario: string) -> int {

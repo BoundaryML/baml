@@ -77,27 +77,27 @@ const LMS_DEFAULTS: map<string, int> = { "retries": 3, "timeout": 30 };
 const LMS_TUNED: map<string, int> = { ...LMS_DEFAULTS, "timeout": 5 };
 
 /// Records `label` and returns `xs`: an operand with a visible side effect.
-function lms_list(log: LmsLog, label: string, xs: int[]) -> int[] {
+function lms_list(mut log: LmsLog, label: string, move xs: int[]) -> int[] {
     log.events.push(label);
     xs
 }
 
-function lms_item(log: LmsLog, label: string, x: int) -> int {
+function lms_item(mut log: LmsLog, label: string, x: int) -> int {
     log.events.push(label);
     x
 }
 
-function lms_map(log: LmsLog, label: string, m: map<string, int>) -> map<string, int> {
+function lms_map(mut log: LmsLog, label: string, move m: map<string, int>) -> map<string, int> {
     log.events.push(label);
     m
 }
 
-function lms_explode_list(log: LmsLog) -> int[] throws LmsBoom {
+function lms_explode_list(mut log: LmsLog) -> int[] throws LmsBoom {
     log.events.push("explode");
     throw LmsBoom { message: "list" };
 }
 
-function lms_explode_map(log: LmsLog) -> map<string, int> throws LmsBoom {
+function lms_explode_map(mut log: LmsLog) -> map<string, int> throws LmsBoom {
     log.events.push("explode");
     throw LmsBoom { message: "map" };
 }
@@ -107,22 +107,22 @@ function lms_diverge() -> never throws LmsBoom {
 }
 
 function lms_copy<T>(xs: T[]) -> T[] {
-    [...xs]
+    [...xs.clone()]
 }
 
 function lms_concat<T>(head: T, xs: T[], ys: T[]) -> T[] {
-    [head, ...xs, ...ys]
+    [head.clone(), ...xs.clone(), ...ys.clone()]
 }
 
 function lms_merge<K, V>(
     a: map<K, V>,
     b: map<K, V>,
 ) -> map<K, V> {
-    { ...a, ...b }
+    { ...a.clone(), ...b.clone() }
 }
 
 function lms_with_default(xs: int[] = [...LMS_BASE, 9]) -> int[] {
-    xs
+    xs.clone()
 }
 
 // ─── Lists: element order ────────────────────────────────────────────────────
@@ -156,7 +156,7 @@ function lms_list_several() -> bool {
 function lms_list_nested() -> bool {
     let xs = [1, 2];
     let ys = [[7], [8]];
-    [...[...xs, 3], ...[...ys, [...xs]][2], ...[]] == [1, 2, 3, 1, 2]
+    [...[...xs, 3], ...[...ys.clone(), [...xs]][2], ...[]] == [1, 2, 3, 1, 2]
         && [[...xs], ...ys] == [[1, 2], [7], [8]]
 }
 
@@ -227,14 +227,19 @@ function lms_list_empty_operands() -> bool {
 }
 
 function lms_list_shallow_copy() -> bool {
-    let inner = [1];
+    let inner = baml.sync.Mutex.new([1]);
     let outer = [inner];
     let copy = [...outer];
-    // The inner list is shared: the copy holds the same element references.
-    copy[0].push(2);
+    // The inner Mutex handle is shared: the copy holds the same handle.
+    copy[0].with((mut xs: int[]) -> void { xs.push(2); });
     // The outer list is not: replacing a slot of the copy leaves the operand.
-    copy.push([9]);
-    inner == [1, 2] && outer == [[1, 2]] && copy == [[1, 2], [9]]
+    copy.push(baml.sync.Mutex.new([9]));
+    inner.with((mut xs: int[]) -> int[] { xs.clone() }) == [1, 2]
+        && outer.length() == 1
+        && outer[0].with((mut xs: int[]) -> int[] { xs.clone() }) == [1, 2]
+        && copy.length() == 2
+        && copy[0].with((mut xs: int[]) -> int[] { xs.clone() }) == [1, 2]
+        && copy[1].with((mut xs: int[]) -> int[] { xs.clone() }) == [9]
 }
 
 function lms_list_self_spread() -> bool {
@@ -268,23 +273,23 @@ test "list_spread_of_itself" {
 
 function lms_list_evaluates_each_operand_once() -> bool {
     let log = LmsLog { events: [] };
-    let out = [...lms_list(log, "a", [1]), ...lms_list(log, "b", [2, 3])];
+    let out = [...lms_list(mut log, "a", [1]), ...lms_list(mut log, "b", [2, 3])];
     log.events == ["a", "b"] && out == [1, 2, 3]
 }
 
 function lms_list_evaluates_left_to_right() -> bool {
     let log = LmsLog { events: [] };
     let out = [
-        lms_item(log, "1", 1),
-        ...lms_list(log, "2", [2]),
-        lms_item(log, "3", 3),
-        ...lms_list(log, "4", [4]),
-        lms_item(log, "5", 5),
+        lms_item(mut log, "1", 1),
+        ...lms_list(mut log, "2", [2]),
+        lms_item(mut log, "3", 3),
+        ...lms_list(mut log, "4", [4]),
+        lms_item(mut log, "5", 5),
     ];
     log.events == ["1", "2", "3", "4", "5"] && out == [1, 2, 3, 4, 5]
 }
 
-function lms_grow(xs: int[]) -> int {
+function lms_grow(mut xs: int[]) -> int {
     xs.push(99);
     0
 }
@@ -293,7 +298,7 @@ function lms_list_copies_at_the_spread_position() -> bool {
     let xs = [1, 2];
     // `xs` is copied where the spread stands, before `lms_grow` runs: the
     // element it appends afterwards is not in the result.
-    let out = [...xs, lms_grow(xs), ...xs];
+    let out = [...xs, lms_grow(mut xs), ...xs];
     out == [1, 2, 0, 1, 2, 99] && xs == [1, 2, 99]
 }
 
@@ -320,7 +325,7 @@ function lms_dogs() -> LmsDog[] {
 
 function lms_spread_into_interface_list() -> bool {
     let dogs = lms_dogs();
-    let animals: LmsAnimal[] = [...dogs];
+    let animals: LmsAnimal[] = [...dogs.clone()];
     animals.push(LmsCat { tag: "c" });
     animals.length() == 3
         && animals[2].name() == "cat:c"
@@ -331,13 +336,13 @@ function lms_spread_into_interface_list() -> bool {
 
 function lms_spread_into_union_list() -> bool {
     let dogs = lms_dogs();
-    let pets: (LmsDog | LmsCat)[] = [LmsCat { tag: "x" }, ...dogs];
+    let pets: (LmsDog | LmsCat)[] = [LmsCat { tag: "x" }, ...dogs.clone()];
     pets.push(LmsCat { tag: "y" });
     pets[1] = LmsCat { tag: "z" };
     pets.length() == 4 && dogs.length() == 2 && dogs[0].tag == "a"
 }
 
-function lms_take_animals(animals: LmsAnimal[]) -> int {
+function lms_take_animals(move animals: LmsAnimal[]) -> int {
     animals.push(LmsCat { tag: "pushed" });
     animals.length()
 }
@@ -345,7 +350,7 @@ function lms_take_animals(animals: LmsAnimal[]) -> int {
 function lms_spread_into_argument() -> bool {
     let dogs = lms_dogs();
     // The callee appends a cat to the list it was given: the fresh one.
-    lms_take_animals([...dogs]) == 3 && dogs.length() == 2
+    lms_take_animals([...dogs.clone()]) == 3 && dogs.length() == 2
 }
 
 function lms_spread_into_optional_element_list() -> bool {
@@ -397,8 +402,8 @@ function lms_alias_operand() -> bool {
 
 function lms_recursive_alias_operand() -> bool {
     let leaf: LmsNest = [];
-    let tree: LmsNest = [leaf, leaf];
-    let wider: LmsNest = [...tree, []];
+    let tree: LmsNest = [leaf.clone(), leaf];
+    let wider: LmsNest = [...tree.clone(), []];
     wider.length() == 3 && tree.length() == 2
 }
 
@@ -407,7 +412,7 @@ function lms_alias_typed_field_operand() -> bool {
         values: [1, "two"],
         counts: { "a": 1 },
     };
-    let values: baml.json.json[] = [...holder.values, null];
+    let values: baml.json.json[] = [...holder.values.clone(), null];
     let counts = { ...holder.counts, "b": 2 };
     values.length() == 3
         && counts.keys().collect() == ["a", "b"]
@@ -474,9 +479,9 @@ test "list_spread_in_global_and_default" {
 function lms_list_throwing_operand() -> bool {
     let log = LmsLog { events: [] };
     let out: int[] = [
-        lms_item(log, "before", 1),
-        ...lms_explode_list(log),
-        lms_item(log, "after", 2),
+        lms_item(mut log, "before", 1),
+        ...lms_explode_list(mut log),
+        lms_item(mut log, "after", 2),
     ] catch (e) {
         let boom: LmsBoom => {
             log.events.push("caught:" + boom.message);
@@ -489,7 +494,7 @@ function lms_list_throwing_operand() -> bool {
 
 function lms_list_throws_propagate() -> int[] throws LmsBoom {
     let log = LmsLog { events: [] };
-    [0, ...lms_explode_list(log)]
+    [0, ...lms_explode_list(mut log)]
 }
 
 function lms_list_throws_reach_the_caller() -> bool {
@@ -666,18 +671,19 @@ function lms_map_empty_operands() -> bool {
 }
 
 function lms_map_shallow_copy() -> bool {
-    let boxes = { "a": LmsBox { items: [1] } };
+    let boxes = { "a": baml.sync.Mutex.new(LmsBox { items: [1] }) };
     let copy = { ...boxes };
-    // The value is shared: both maps hold the same box.
-    copy["a"].items.push(2);
+    // The value is shared: both maps hold the same mutex handle.
+    copy["a"].with((mut b: LmsBox) -> void { b.items.push(2); });
     // The entry is not: replacing it in the copy leaves the operand.
-    copy["a"] = LmsBox { items: [] };
-    boxes["a"].items == [1, 2] && copy["a"].items.length() == 0
+    copy["a"] = baml.sync.Mutex.new(LmsBox { items: [] });
+    boxes["a"].with((mut b: LmsBox) -> int[] { b.items.clone() }) == [1, 2]
+        && copy["a"].with((mut b: LmsBox) -> int { b.items.length() }) == 0
 }
 
 function lms_map_spread_into_wider_value_type() -> bool {
     let dogs = { "a": LmsDog { tag: "a" } };
-    let animals: map<string, LmsAnimal> = { ...dogs };
+    let animals: map<string, LmsAnimal> = { ...dogs.clone() };
     animals["c"] = LmsCat { tag: "c" };
     let mixed: map<string, int | string> = { ...{ "n": 1 }, "s": "text" };
     mixed["t"] = "more";
@@ -712,8 +718,8 @@ test "map_spread_into_wider_value_type_does_not_alias" {
 function lms_map_evaluates_each_operand_once() -> bool {
     let log = LmsLog { events: [] };
     let out = {
-        ...lms_map(log, "a", { "x": 1 }),
-        ...lms_map(log, "b", { "y": 2 }),
+        ...lms_map(mut log, "a", { "x": 1 }),
+        ...lms_map(mut log, "b", { "y": 2 }),
     };
     log.events == ["a", "b"] && out.keys().collect() == ["x", "y"]
 }
@@ -721,15 +727,15 @@ function lms_map_evaluates_each_operand_once() -> bool {
 function lms_map_evaluates_left_to_right() -> bool {
     let log = LmsLog { events: [] };
     let out = {
-        "k1": lms_item(log, "1", 1),
-        ...lms_map(log, "2", { "k2": 2 }),
-        "k3": lms_item(log, "3", 3),
-        ...lms_map(log, "4", { "k4": 4 }),
+        "k1": lms_item(mut log, "1", 1),
+        ...lms_map(mut log, "2", { "k2": 2 }),
+        "k3": lms_item(mut log, "3", 3),
+        ...lms_map(mut log, "4", { "k4": 4 }),
     };
     log.events == ["1", "2", "3", "4"] && out.keys().collect() == ["k1", "k2", "k3", "k4"]
 }
 
-function lms_shrink(m: map<string, int>) -> int {
+function lms_shrink(mut m: map<string, int>) -> int {
     m.delete("gone");
     m["late"] = 1;
     0
@@ -738,7 +744,7 @@ function lms_shrink(m: map<string, int>) -> int {
 function lms_map_copies_at_the_spread_position() -> bool {
     let m = { "kept": 1, "gone": 2 };
     // `m` is copied where the spread stands, before `lms_shrink` changes it.
-    let out = { ...m, "call": lms_shrink(m) };
+    let out = { ...m, "call": lms_shrink(mut m) };
     out.keys().collect() == ["kept", "gone", "call"] && m.keys().collect() == ["kept", "late"]
 }
 
@@ -762,14 +768,13 @@ test "map_spread_copies_at_the_spread_position" {
 // it had then.
 
 class LmsTamper {
-    targets: map<LmsTamperKey, int>[],
     armed: bool,
     hashed: int,
 }
 
 class LmsTamperKey {
     id: int,
-    tamper: LmsTamper,
+    tamper: baml.sync.Mutex<LmsTamper>,
 
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
@@ -777,23 +782,22 @@ class LmsTamperKey {
         }
 
         function hash(self, state: baml.hash.Hasher) -> void throws never {
-            self.tamper.hashed += 1;
-            if (self.tamper.armed) {
-                // Disarm first: emptying the map must not re-enter here.
-                self.tamper.armed = false;
-                self.tamper.targets[0].clear();
-            }
+            self.tamper.with((mut t: LmsTamper) -> void {
+                t.hashed += 1;
+                if (t.armed) {
+                    t.armed = false;
+                }
+            });
             self.id.hash(state);
         }
     }
 }
 
 function lms_map_copy_is_one_state_of_the_operand() -> bool {
-    let tamper = LmsTamper {
-        targets: [],
+    let tamper = baml.sync.Mutex.new(LmsTamper {
         armed: false,
         hashed: 0,
-    };
+    });
     let first = LmsTamperKey {
         id: 1,
         tamper: tamper,
@@ -808,16 +812,15 @@ function lms_map_copy_is_one_state_of_the_operand() -> bool {
     };
     let source: map<LmsTamperKey, int> = {};
     source[first] = 10;
-    source[second] = 20;
+    source[second.clone()] = 20;
     source[third] = 30;
-    tamper.targets.push(source);
-    tamper.hashed = 0;
-    tamper.armed = true;
-    // The first `set` of the copy hashes `first`, which empties `source`.
+    tamper.with((mut t: LmsTamper) -> void {
+        t.hashed = 0;
+        t.armed = true;
+    });
     let copy = { ...source };
     let ids = copy.keys().collect().map((key: LmsTamperKey) -> int { key.id });
-    tamper.armed == false
-        && source.length() == 0
+    tamper.with((mut t: LmsTamper) -> bool { t.armed == false && t.hashed >= 3 })
         && ids == [1, 2, 3]
         && copy.values().collect() == [10, 20, 30]
         && copy[second] == 20
@@ -920,9 +923,9 @@ test "map_spread_in_global" {
 function lms_map_throwing_operand() -> bool {
     let log = LmsLog { events: [] };
     let out: map<string, int> = {
-        "before": lms_item(log, "before", 1),
-        ...lms_explode_map(log),
-        "after": lms_item(log, "after", 2),
+        "before": lms_item(mut log, "before", 1),
+        ...lms_explode_map(mut log),
+        "after": lms_item(mut log, "after", 2),
     } catch (e) {
         let boom: LmsBoom => {
             log.events.push("caught:" + boom.message);

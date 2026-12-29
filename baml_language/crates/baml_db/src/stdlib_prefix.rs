@@ -442,4 +442,54 @@ implements<E> Show for Box<(int) -> int throws E> {
             .expect("the array's `iter` is among the bodies compared");
         assert_eq!(iter, ARRAY_ITER);
     }
+
+    #[test]
+    fn all_stdlib_packages_check_clean() {
+        let mut db = ProjectDatabase::new();
+        db.ensure_stdlib_sources();
+        let all = crate::check::collect_diagnostics(&db);
+        let errors: Vec<_> = all
+            .iter()
+            .filter(|d| matches!(d.severity, baml_compiler_diagnostics::Severity::Error))
+            .collect();
+        if !errors.is_empty() {
+            let files_by_id: std::collections::HashMap<_, _> = db
+                .source_roots()
+                .into_iter()
+                .flat_map(|r| db.root_files(r))
+                .map(|f| (f.file_id(&db), f))
+                .collect();
+            let mut by_file: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for diag in &errors {
+                let (file_str, line) = diag
+                    .primary_span()
+                    .and_then(|span| {
+                        let f = files_by_id.get(&span.file_id)?;
+                        let path = f.path(&db).to_string();
+                        let text = f.text(&db);
+                        let off = usize::from(span.range.start()).min(text.len());
+                        let line = text[..off].bytes().filter(|&b| b == b'\n').count() + 1;
+                        Some((path, line))
+                    })
+                    .unwrap_or_else(|| ("<unknown>".to_string(), 0));
+                by_file.entry(file_str).or_default().push(format!(
+                    "L{line} [{}]: {}",
+                    diag.code(),
+                    diag.message
+                ));
+            }
+            let mut summary = format!(
+                "{} stdlib error(s) across {} file(s):\n",
+                errors.len(),
+                by_file.len()
+            );
+            for (file, lines) in &by_file {
+                summary.push_str(&format!("\n=== {file} ({}) ===\n", lines.len()));
+                for l in lines {
+                    summary.push_str(&format!("  {l}\n"));
+                }
+            }
+            panic!("{summary}");
+        }
+    }
 }

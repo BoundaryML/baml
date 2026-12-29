@@ -361,7 +361,7 @@ class Reader {
         ) -> root.iter.Iterator<Item = Record, Error = root.csv.Error | root.errors.Io>
             throws never
         {
-            self
+            self.clone()
         }
     }
 
@@ -376,7 +376,7 @@ class Reader {
         /// survives or the stream ends. Under `"throw"` the error propagates
         /// instead — but the record has already been consumed, so calling
         /// `next()` again resumes cleanly at the following record.
-        function next(self) -> Record | root.iter.Done throws Error | root.errors.Io {
+        function next(mut self) -> Record | root.iter.Done throws Error | root.errors.Io {
             while (true) {
                 match (self._poll()) {
                     let rec: Record => {
@@ -453,7 +453,7 @@ class Reader {
     {
         self.headers();
         _validate_columns<T>(self);
-        Rows<T> { reader: self }
+        Rows<T> { reader: self.clone() }
     }
 
     /// The first `max_skipped` (default 1,000) `Error` values skipped under
@@ -571,7 +571,7 @@ class Rows<T> {
         function iter(self) -> root.iter.Iterator<Item = T, Error = root.csv.Error | root.errors.Io>
             throws never
         {
-            self
+            self.clone()
         }
     }
 
@@ -585,7 +585,7 @@ class Rows<T> {
         /// drops records that will not *parse*, and this drops records that
         /// parse but will not *decode*. Both honor `ReaderOptions.on_skip`, and
         /// both count toward `skipped_count()`.
-        function next(self) -> T | root.iter.Done throws Error | root.errors.Io {
+        function next(mut self) -> T | root.iter.Done throws Error | root.errors.Io {
             while (true) {
                 match (self.reader.next()) {
                     let d: root.iter.Done => {
@@ -1093,7 +1093,7 @@ function to_markdown_records(
         i += 1;
     }
     let header_names: string[] = match (headers) {
-        let hs: string[] => hs,
+        let hs: string[] => hs.clone(),
         null => {
             let generated: string[] = [];
             let c = 1;

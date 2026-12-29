@@ -160,10 +160,11 @@ pub struct ArgList {
     pub r: Result<Token![")"], Missing>,
 }
 
-/// `value` or `label = value`.
+/// `[mut | move] value` or `label = [mut | move] value`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Arg {
     pub label: Option<ArgLabel>,
+    pub mode: Option<Token![PassModeKw]>,
     pub value: Result<AnyExpr, Missing>,
 }
 

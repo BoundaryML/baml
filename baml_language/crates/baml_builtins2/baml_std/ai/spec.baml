@@ -183,7 +183,7 @@ class FunctionSpec<Out> {
     }
 
     function target(self) -> reflect.AnyFunction {
-        self.target_function
+        self.target_function.clone()
     }
 
     function name(self) -> string {
@@ -191,7 +191,7 @@ class FunctionSpec<Out> {
     }
 
     function arguments(self) -> map<string, unknown> {
-        self.args
+        self.args.clone()
     }
 
     function output_type(self) -> reflect.Type throws reflect.errors.CompilationError {
@@ -205,7 +205,7 @@ class FunctionSpec<Out> {
     }
 
     function tools(self) -> root.tools.Toolbox {
-        self.toolbox
+        self.toolbox.clone()
     }
 
     function requested_model(self) -> string {

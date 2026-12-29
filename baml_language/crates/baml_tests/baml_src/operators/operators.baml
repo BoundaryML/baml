@@ -1269,7 +1269,7 @@ test "operator_compound_assignment_on_a_narrowed_variable" {
     assert.equal(ops_compound_rhs_clears(null), null)
 }
 
-function ops_five(log: int[]) -> 5 {
+function ops_five(mut log: int[]) -> 5 {
     log.push(1);
     5
 }
@@ -1277,8 +1277,8 @@ function ops_five(log: int[]) -> 5 {
 // The checker knows `5 + 1` and `-5`, and the operands run all the same.
 test "an_operator_the_checker_computes_runs_its_operands" {
     let log: int[] = [];
-    let sum = ops_five(log) + 1;
-    let negated = -ops_five(log);
+    let sum = ops_five(mut log) + 1;
+    let negated = -ops_five(mut log);
     assert.equal([sum, negated, log.length()], [6, -5, 2])
 }
 

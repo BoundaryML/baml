@@ -35,7 +35,7 @@ function _wire_unary_run(capture: bool) -> string {
             let box = WireCallBox { call: null };
             let cb = (e: ai.events.Event) -> void {
                 if let c: ai.events.ModelCall = e {
-                    box.call = c;
+                    box.call = c.clone();
                 };
             };
             let cl = openai.ResponsesClient.new(
@@ -102,7 +102,7 @@ function _wire_stream_run(capture: bool) -> string {
             let box = WireCallBox { call: null };
             let cb = (e: ai.events.Event) -> void {
                 if let c: ai.events.ModelCall = e {
-                    box.call = c;
+                    box.call = c.clone();
                 };
             };
             let cl = openai.ResponsesClient.new(

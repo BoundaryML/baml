@@ -130,7 +130,7 @@ test "with_timeout of a function value in a generic wrapper" {
 
 // The function value reaches `with_timeout` through another generic call.
 function with_timeout_pass_through<F>(value: F) -> F {
-    value
+    value.clone()
 }
 
 function with_timeout_of_passed_through_function_value() -> string {

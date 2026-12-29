@@ -65,7 +65,7 @@ test "map keys accept calls arithmetic indexing and constructors" {
 class Counter {
     value: int
 
-    function next(self) -> int throws never {
+    function next(mut self) -> int throws never {
         self.value += 1;
         self.value
     }

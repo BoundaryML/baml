@@ -20,12 +20,12 @@
 /// resumes.sort()
 /// ```
 interface Sortable {
-    function sort(self) -> Self throws never;
+    function sort(mut self) -> void throws never;
 }
 
 implement<T extends root.ops.Compare> Sortable for T[] {
     /// Sorts this array in place by the elements' natural order
-    /// (`baml.ops.Compare.cmp`), then returns `self`. The sort is stable.
+    /// (`baml.ops.Compare.cmp`). The sort is stable.
     ///
     /// Dispatch: naturally-sortable primitive element types
     /// (`int`/`bigint`/`string`/`float`, detected by `_is_primitive_array` from
@@ -39,11 +39,11 @@ implement<T extends root.ops.Compare> Sortable for T[] {
     /// resolves the impl from the receiver's runtime type. That reaches
     /// `Compare` impls in downstream packages this one cannot see, which is why
     /// the fallback needs no native dispatch shim.
-    function sort(self) -> Self throws never {
+    function sort(mut self) -> void throws never {
         if (root._is_primitive_array(self)) {
-            root._rust_sort(self)
+            let _ = root._rust_sort(self);
         } else {
-            self.sort_by((a: T, b: T) -> root.ops.Ordering throws never { a.cmp(b) })
+            self.sort_by((a: T, b: T) -> root.ops.Ordering throws never { a.cmp(b) });
         }
     }
 }

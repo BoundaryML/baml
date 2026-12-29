@@ -70,6 +70,7 @@ fn build() -> FileTree {
     let arg_a = a.alloc(
         Arg {
             label: None,
+            mode: None,
             value: Ok(arg_a),
         },
         span(8, 9),
@@ -78,6 +79,7 @@ fn build() -> FileTree {
     let arg_b = a.alloc(
         Arg {
             label: None,
+            mode: None,
             value: Ok(arg_b),
         },
         span(11, 12),

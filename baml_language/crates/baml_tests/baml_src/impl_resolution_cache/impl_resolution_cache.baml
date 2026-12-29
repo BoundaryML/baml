@@ -19,7 +19,7 @@ function irc_badge(label: string) -> IrcBadge {
     let type Badge = minted;
     let badge: Badge = baml.json.to<Badge>({ "label": label });
     match (badge) {
-        let b: IrcBadge => b,
+        let b: IrcBadge => b.clone(),
         _ => throw "the minted class does not implement IrcBadge",
     }
 }

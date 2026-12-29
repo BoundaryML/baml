@@ -60,7 +60,7 @@ class ReadPipeLines {
         function iter(self) -> root.iter.Iterator<Item = string, Error = root.errors.Io>
             throws never
         {
-            self
+            self.clone()
         }
     }
 
@@ -69,7 +69,7 @@ class ReadPipeLines {
         type Error = root.errors.Io;
 
         /// Wait for and return the next line, or `Done` at EOF.
-        function next(self) -> string | root.iter.Done throws root.errors.Io {
+        function next(mut self) -> string | root.iter.Done throws root.errors.Io {
             let line: string | root.iter.Done = root.iter.Done {};
             let framing = true;
             while (framing) {
@@ -258,7 +258,7 @@ function run(
 ) -> ProcessOutput throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument {
     let options = _ProcessOptions {
         cwd: cwd,
-        env: env,
+        env: env.clone(),
         inherit_env: inherit_env,
         timeout: timeout,
         input: input,
@@ -304,7 +304,7 @@ function shell(
 ) -> ProcessOutput throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument {
     let options = _ProcessOptions {
         cwd: cwd,
-        env: env,
+        env: env.clone(),
         inherit_env: inherit_env,
         timeout: timeout,
         input: input,
@@ -353,7 +353,7 @@ function subprocess(
 ) -> Subprocess throws root.errors.Io | root.errors.InvalidArgument {
     _subprocess(program, args, _ProcessOptions {
         cwd: cwd,
-        env: env,
+        env: env.clone(),
         inherit_env: inherit_env,
         timeout: null,
         input: input,
@@ -579,7 +579,7 @@ function _os_thread_spawn(name: string?, stack_size: int?) -> OsThread
 }
 
 implement<T, E> root.spawn.Modifier<T, E> for OsThread {
-    function apply(self, plan: root.spawn.Plan<T, E>) -> root.spawn.Plan<T, E> throws never {
+    function apply(self, move plan: root.spawn.Plan<T, E>) -> root.spawn.Plan<T, E> throws never {
         root.spawn.Plan {
             ...plan,
             os_thread: self,

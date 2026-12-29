@@ -115,11 +115,11 @@ class ImageClient {
             style: style,
             user: user,
             response_format: response_format,
-            request_body: request_body,
-            headers: headers,
-            query_params: query_params,
+            request_body: request_body.clone(),
+            headers: headers.clone(),
+            query_params: query_params.clone(),
             capture_wire: capture_wire,
-            timeout: timeout,
+            timeout: timeout.clone(),
         }
     }
 

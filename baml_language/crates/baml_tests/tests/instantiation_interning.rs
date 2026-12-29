@@ -53,7 +53,7 @@ fn concrete_instantiation_values_are_interned_and_distinct() {
 class Marker { id int }
 class Other { id int }
 
-function identity<T>(x: T) -> T { x }
+function identity<T>(move x: T) -> T { x }
 
 // Two references to the SAME specialization. Compared with `==` so the
 // bindings stay live through optimization.

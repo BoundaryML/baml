@@ -71,7 +71,7 @@ class Number {
 class MutableNumber {
     value int
 
-    function add(self, other: MutableNumber) -> bool {
+    function add(mut self, other: MutableNumber) -> bool {
         self.value += other.value;
         true
     }

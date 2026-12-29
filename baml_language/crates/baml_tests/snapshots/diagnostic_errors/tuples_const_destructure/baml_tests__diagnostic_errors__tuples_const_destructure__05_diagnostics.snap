@@ -132,6 +132,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·       ╰── the destructure starts with `const` here
     ╰────
 
+  [type] E0200
+
+  × cannot move out of `xs`: `xs` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[const_destructure.baml:28:39]
+ 28 │     const [const first, let second] = xs else { return 0; };
+    ·                                       ──
+    ╰────
+
   [hir] E0010
 
   ⚠ `const` is currently treated like `let`; BAML does not enforce immutability yet. Use `let` for current BAML semantics.
@@ -168,6 +176,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·     ──┬──                                   ─┬─
     ·       │                                      ╰── write `const` here, or start the destructure with `let` to mix introducers
     ·       ╰── the destructure starts with `const` here
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `p`: `p` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[const_destructure.baml:33:56]
+ 33 │     const CdPoint { x: let px, y: (const a, let b) } = p;
+    ·                                                        ─
     ╰────
 
   [hir] E0010

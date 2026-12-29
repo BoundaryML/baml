@@ -39,7 +39,7 @@ class ClaudeCodeClient {
             cwd: cwd,
             timeout_ms: timeout_ms,
             permission_mode: permission_mode,
-            harness_tools: harness_tools,
+            harness_tools: harness_tools.clone(),
             mcp_servers: mcp_servers ?? servers,
             capture_wire: capture_wire,
         }

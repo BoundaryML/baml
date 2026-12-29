@@ -165,6 +165,7 @@ fn lower<'db>(
                 .iter()
                 .map(|param| FunctionParamData {
                     name: param.name.clone(),
+                    pass_mode: param.pass_mode,
                     type_ref: param.type_expr.as_ref().map(|te| type_refs.lower(te)),
                     has_default: param.default.is_some(),
                 })

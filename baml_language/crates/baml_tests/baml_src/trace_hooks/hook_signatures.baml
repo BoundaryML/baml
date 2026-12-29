@@ -30,7 +30,7 @@ function sig_zero() -> int { 1 }
 // A generic hook is checked in each target's environment: generic or concrete.
 function sig_generic_policy<T>(value: T, settings: trace.Settings) -> trace.Options throws never { trace.timing() }
 /// baml:$trace=sig_generic_policy
-function sig_generic_target<T>(value: T) -> T { value }
+function sig_generic_target<T>(value: T) -> T { value.clone() }
 /// baml:$trace=sig_generic_policy
 function sig_generic_concrete(value: int) -> int { value }
 

@@ -339,6 +339,11 @@ fn write_ty_identity<N: baml_type::Head + CtorHead>(out: &mut String, ty: &Ty<N>
         Ty::Enum(qtn) => {
             let _ = write!(out, "E:{}", qtn.ctor_identity());
         }
+        Ty::ReadOnly(inner) => {
+            out.push_str("RO<");
+            write_ty_identity(out, inner);
+            out.push('>');
+        }
         Ty::Class(qtn, args) => {
             let _ = write!(out, "C:{}<", qtn.ctor_identity());
             for (i, a) in args.iter().enumerate() {

@@ -16,7 +16,7 @@ class Non {}
 
 function unwrap_or<T>(o: Opt<T> | Non, default: T) -> T {
   match (o) {
-    let s: Opt<T> => s.value,
-    _ => default,
+    let s: Opt<T> => s.value.clone(),
+    _ => default.clone(),
   }
 }

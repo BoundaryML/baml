@@ -1,6 +1,6 @@
 // Tests for the built-in `set<T>` (`baml.Set<T>`) type and `Array.is_empty()`.
 
-function take_int_set(xs: set<int>) -> set<int> throws never {
+function take_int_set(move xs: set<int>) -> set<int> throws never {
     xs
 }
 
@@ -56,7 +56,7 @@ test "set_from_and_class_spelling_equivalence" {
 
     let via_class: baml.Set<int> = baml.Set.new<int>();
     via_class.add(1);
-    let roundtrip = take_int_set(via_class);
+    let roundtrip = take_int_set(move via_class);
     assert.is_true(roundtrip.has(1));
     assert.equal(reflect.Type.of<set<int>>().to_string(), "set<int>");
     assert.is_true(reflect.Type.of<set<int>>() == reflect.Type.of<baml.Set<int>>())
@@ -92,7 +92,7 @@ test "set_iteration_and_iterable_interface" {
 }
 
 test "set_algebra_union_intersection_difference" {
-    let a = set.from([1, 2, 3]);
+    let a: set<int> = set.from([1, 2, 3]);
     let b = set.from([3, 4, 5]);
 
     let u = a.union(b);
@@ -120,7 +120,7 @@ test "set_algebra_union_intersection_difference" {
 }
 
 test "set_equality_hash_and_to_string" {
-    let a = set.from([1, 2, 3]);
+    let a: set<int> = set.from([1, 2, 3]);
     let b = set.from([3, 1, 2]);
     let c = set.from([1, 2, 4]);
 
@@ -131,7 +131,7 @@ test "set_equality_hash_and_to_string" {
 
     // Order-independent hashing allows sets to be used as map keys.
     let labels: map<set<int>, string> = {};
-    labels.set(a, "one-two-three");
+    labels.set(a.clone(), "one-two-three");
     assert.equal(labels.get(b), "one-two-three");
     assert.is_true(labels.has(b));
     assert.equal(labels.has(c), false);

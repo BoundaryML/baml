@@ -228,7 +228,7 @@ class ChatCompat {
             default_role: default_role,
             compat_query: compat_query ?? empty,
             cache_breakpoints: cache_breakpoints,
-            default_cache_args: default_cache_args,
+            default_cache_args: default_cache_args.clone(),
         }
     }
 }
@@ -275,11 +275,11 @@ class ChatParams {
             max_tokens: max_tokens,
             max_completion_tokens: max_completion_tokens,
             top_p: top_p,
-            stop: stop,
+            stop: stop.clone(),
             seed: seed,
-            headers: headers,
-            query_params: query_params,
-            request_body: request_body,
+            headers: headers.clone(),
+            query_params: query_params.clone(),
+            request_body: request_body.clone(),
             structured_output: structured_output,
         }
     }
@@ -355,7 +355,7 @@ class ChatExtraPart {
                 let object: map<string, baml.json.json> => {
                     let out: map<string, baml.json.json> = {};
                     for (let (let key, let entry_value) in object.entries()) {
-                        let _ = out.set(key, entry_value);
+                        let _ = out.set(key, move entry_value);
                     }
                     if (self.extra.length() > 0) {
                         let _ = out.set(_chat_directives_key(), baml.json.from(self.extra));
@@ -820,24 +820,33 @@ function _chat_lower_blocks(
 /// `${cache()}` with no default, which `ai.wire.prompt_parts` removes). A second
 /// delimiter with no part in between replaces the first.
 function _chat_apply_cache_delimiter(
-    parts: ChatContentPart[],
+    mut parts: ChatContentPart[],
     delimiter: ai.CacheDelimiter,
 ) -> void {
     if (delimiter.args == null) {
         return;
     }
-    if let last: ChatContentPart = parts.pop() {
-        let extra: map<string, baml.json.json> = {};
-        let _ = extra.set("prompt_cache_breakpoint", delimiter.args);
-        let inner = match (last) {
-            let marked: ChatExtraPart => marked.part,
-            _ => last,
-        };
-        parts.push(ChatExtraPart {
-            part: inner,
-            extra: extra,
-        });
-    }
+    match (parts.pop()) {
+        null => null,
+        let marked: ChatExtraPart => {
+            let extra: map<string, baml.json.json> = {};
+            let _ = extra.set("prompt_cache_breakpoint", delimiter.args.clone());
+            parts.push(ChatExtraPart {
+                part: marked.part,
+                extra: extra,
+            });
+            null
+        },
+        let last: ChatContentPart => {
+            let extra: map<string, baml.json.json> = {};
+            let _ = extra.set("prompt_cache_breakpoint", delimiter.args.clone());
+            parts.push(ChatExtraPart {
+                part: last,
+                extra: extra,
+            });
+            null
+        },
+    };
 }
 
 /// (internal) One prompt message as content parts. With `compat.cache_breakpoints` a
@@ -868,7 +877,7 @@ function _chat_prompt_parts(
                 null
             },
             let delimiter: ai.CacheDelimiter => {
-                _chat_apply_cache_delimiter(parts, delimiter);
+                _chat_apply_cache_delimiter(mut parts, delimiter);
                 null
             },
             let media: ai.MediaPart => {
@@ -898,7 +907,7 @@ function _chat_all_text(parts: ChatContentPart[]) -> bool {
 }
 
 /// (internal) Render the accumulated parts into the wire `content` value.
-function _chat_content(parts: ChatContentPart[], collapse: bool) -> ChatMessageContent {
+function _chat_content(move parts: ChatContentPart[], collapse: bool) -> ChatMessageContent {
     if (collapse && _chat_all_text(parts)) {
         let text = "";
         for (let part in parts) {
@@ -942,7 +951,7 @@ function chat_lower_prompt(
         if let last: ChatPromptMessage = lowered.at(lowered.length() - 1) {
             if (last.role == role) {
                 for (let part in parts) {
-                    last.parts.push(part);
+                    last.parts.push(move part);
                 }
                 merged = true;
             }
@@ -958,7 +967,7 @@ function chat_lower_prompt(
     for (let message in lowered) {
         out.push(ChatMessage {
             role: message.role,
-            content: _chat_content(message.parts, compat.collapse_text_content),
+            content: _chat_content(move message.parts, compat.collapse_text_content),
             tool_calls: null,
             tool_call_id: null,
         });
@@ -994,7 +1003,7 @@ function chat_lower_journal(
                 let parts = _chat_lower_blocks(user.content, compat, preview = preview);
                 out.push(ChatMessage {
                     role: "user",
-                    content: _chat_content(parts, true),
+                    content: _chat_content(move parts, true),
                     tool_calls: null,
                     tool_call_id: null,
                 });
@@ -1027,7 +1036,7 @@ function chat_lower_journal(
                 let content: ChatMessageContent? = if (parts.length() == 0) {
                     null
                 } else {
-                    _chat_content(parts, true)
+                    _chat_content(move parts, true)
                 };
                 let tool_calls: ChatToolCall[]? = if (calls.length() == 0) { null } else { calls };
                 if (content != null || tool_calls != null) {
@@ -1106,7 +1115,7 @@ function _chat_apply_directives(j: baml.json.json) -> baml.json.json {
             match (object.get(_chat_directives_key())) {
                 let directives: map<string, baml.json.json> => {
                     for (let (let key, let entry_value) in directives.entries()) {
-                        let _ = out.set(key, entry_value);
+                        let _ = out.set(key, move entry_value);
                     }
                     null
                 },
@@ -1133,7 +1142,7 @@ function _chat_prune_nulls(j: baml.json.json) -> baml.json.json {
                     null => null,
                     _ => {
                         if (_chat_is_opaque_key(key)) {
-                            let _ = out.set(key, value);
+                            let _ = out.set(key, move value);
                             null
                         } else {
                             let _ = out.set(key, _chat_prune_nulls(value));
@@ -1279,7 +1288,7 @@ function chat_build_request(
         [],
     );
     for (let message in chat_lower_journal(journal, compat, preview = preview)) {
-        messages.push(message);
+        messages.push(move message);
     }
 
     // `max_tokens` vs `max_completion_tokens`: the first-class parameter lowers
@@ -1332,7 +1341,7 @@ function chat_build_request(
         max_tokens: max_tokens,
         max_completion_tokens: max_completion_tokens,
         top_p: params.top_p,
-        stop: params.stop,
+        stop: params.stop.clone(),
         seed: params.seed,
         tools: tools,
         tool_choice: tool_choice,
@@ -1345,7 +1354,7 @@ function chat_build_request(
                     json_schema: ChatJsonSchema {
                         name: plan.name(),
                         strict: true,
-                        schema: plan.schema,
+                        schema: plan.schema.clone(),
                     },
                 }
             },
@@ -1457,7 +1466,7 @@ function _chat_tool_args(raw: string, provider: string) -> map<string, unknown> 
 }
 
 function _chat_push_tool_uses(
-    content: ai.content.ModelBlock[],
+    mut content: ai.content.ModelBlock[],
     calls: CcToolCall[],
     provider: string,
 ) -> void {
@@ -1512,7 +1521,7 @@ function chat_parse(
         },
     };
     let message: CcMessage = match (choice.message) {
-        let m: CcMessage => m,
+        let m: CcMessage => m.clone(),
         null => {
             throw ai.errors.InvalidResponse {
                 provider: provider,
@@ -1578,7 +1587,7 @@ function chat_parse(
         }
     }
     let calls: CcToolCall[] = message.tool_calls ?? [];
-    _chat_push_tool_uses(content, calls, provider);
+    _chat_push_tool_uses(mut content, calls, provider);
     if let refusal: string = message.refusal {
         content.push(ai.content.Text { text: refusal });
     }
@@ -1731,7 +1740,7 @@ function chat_invoke(
         audio_mime = _chat_audio_output_mime(params.request_body),
     );
     match (structured) {
-        let plan: StructuredOutput => with_structured_output(turn, plan, compat.provider),
+        let plan: StructuredOutput => with_structured_output(move turn, plan, compat.provider),
         null => turn,
     }
 }
@@ -1799,35 +1808,33 @@ class ChatStreamDecoder {
     }
 
     /// (internal) Extend (or open) the buffer for one tool-call delta.
-    function _absorb_call(self, delta: CcToolCall, position: int) -> void {
+    function _absorb_call(mut self, delta: CcToolCall, position: int) -> void {
         let index = delta.index ?? position;
-        let existing: ChatToolCallBuffer? = self.calls.find((call) -> { call.index == index });
-        let buffer = match (existing) {
-            let found: ChatToolCallBuffer => found,
-            null => {
-                let fresh = ChatToolCallBuffer {
-                    index: index,
-                    id: "",
-                    name: "",
-                    arguments: "",
-                };
-                self.calls.push(fresh);
-                fresh
-            },
+        for (let i = 0; i < self.calls.length(); i += 1) {
+            if (self.calls[i].index == index) {
+                if let id: string = delta.id {
+                    self.calls[i].id = id;
+                }
+                if let name: string = delta.fn?.name {
+                    self.calls[i].name = `${self.calls[i].name}${name}`;
+                }
+                if let fragment: string = delta.fn?.arguments {
+                    self.calls[i].arguments = `${self.calls[i].arguments}${fragment}`;
+                }
+                return;
+            }
+        }
+        let fresh = ChatToolCallBuffer {
+            index: index,
+            id: delta.id ?? "",
+            name: delta.fn?.name ?? "",
+            arguments: delta.fn?.arguments ?? "",
         };
-        if let id: string = delta.id {
-            buffer.id = id;
-        }
-        if let name: string = delta.fn?.name {
-            buffer.name = `${buffer.name}${name}`;
-        }
-        if let fragment: string = delta.fn?.arguments {
-            buffer.arguments = `${buffer.arguments}${fragment}`;
-        }
+        self.calls.push(move fresh);
     }
 
     /// One `SseStream.next()` batch -> provider-agnostic stream events.
-    function decode(self, batch: string) -> ai.stream.Event[] {
+    function decode(mut self, batch: string) -> ai.stream.Event[] {
         let out: ai.stream.Event[] = [];
         for (let raw in ai.stream.decode_sse_batch(batch)) {
             if let data: string = raw.data {
@@ -1934,10 +1941,10 @@ function _chat_stream_open_failure(
         | baml.panics.Cancelled,
 ) -> never {
     match (error) {
-        let timeout: baml.errors.Timeout => throw timeout,
-        let cancelled: baml.panics.Cancelled => throw cancelled,
+        let timeout: baml.errors.Timeout => throw timeout.clone(),
+        let cancelled: baml.panics.Cancelled => throw cancelled.clone(),
         let io: baml.errors.Io => throw ai.wire.sse_failure(provider, io),
-        let invalid: baml.errors.InvalidArgument => throw invalid,
+        let invalid: baml.errors.InvalidArgument => throw invalid.clone(),
     }
 }
 

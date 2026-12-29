@@ -383,4 +383,49 @@ function classify(v: int | string, xs: (int | string)[], b: Box) -> int {
         let twice = format(&once, &options).expect("formatted output must round-trip");
         assert_eq!(twice, once);
     }
+
+    #[test]
+    fn formats_mut_move_modes_readonly_and_contextual_keywords() {
+        let source = r#"
+class Order {
+    id: int,
+
+    function inspect(self: ReadOnly<Self>) -> int {
+        self.id
+    }
+
+    function bump(mut self, delta: int) -> void {
+        self.id += delta;
+    }
+
+    function finish(move self) -> int {
+        self.id
+    }
+}
+
+type MutCallback = (mut Order, move int) -> void;
+
+function demo(mut order: Order, move extra: Order, cb: (mut o: Order) -> void) -> int {
+    cb(mut order);
+    let mut = 1;
+    let move = 2;
+    order.bump(mut + move);
+    order.inspect() + extra.finish()
+}
+"#;
+        let options = FormatOptions::default();
+        let once = format(source, &options).expect("mut/move/ReadOnly syntax must format");
+        assert!(once.contains("self: ReadOnly<Self>"), "got:\n{once}");
+        assert!(once.contains("mut self"), "got:\n{once}");
+        assert!(once.contains("move self"), "got:\n{once}");
+        assert!(
+            once.contains("type MutCallback = (mut Order, move int) -> void;"),
+            "got:\n{once}"
+        );
+        assert!(once.contains("cb(mut order);"), "got:\n{once}");
+        assert!(once.contains("let mut = 1;"), "got:\n{once}");
+        assert!(once.contains("let move = 2;"), "got:\n{once}");
+        let twice = format(&once, &options).expect("formatted output must round-trip");
+        assert_eq!(twice, once);
+    }
 }

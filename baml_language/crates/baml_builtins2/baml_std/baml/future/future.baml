@@ -210,12 +210,12 @@ function all_settled<T, E>(
                 },
                 let error => {
                     let failure: root.future.Failure<E> = root.future.Failure { error: error };
-                    outcomes.push(failure);
+                    outcomes.push(move failure);
                     continue;
                 },
             };
             let success: root.future.Success<T> = root.future.Success { value: value };
-            outcomes.push(success);
+            outcomes.push(move success);
         }
         outcomes
     }
@@ -313,7 +313,7 @@ function any<T, Err>(
         // settled losers are dropped so the next `__await_any` doesn't keep
         // re-reporting the same one.
         let winners: T[] = [];
-        let remaining = futures;
+        let remaining = futures.slice(0, futures.length());
         while (remaining.length() > 0) {
             let i = root.future.__await_any(remaining);
             let f = remaining[i];
@@ -357,7 +357,7 @@ function any<T, Err>(
                 if (g.is_error()) {
                     (await g) catch (e) {
                         let e => {
-                            errors.push(e);
+                            errors.push(move e);
                             null
                         },
                     };
@@ -374,7 +374,7 @@ function any<T, Err>(
         }
         // A success was recorded; cancel the losers and return it.
         futures.map((g) -> { g.cancel() });
-        winners[0]
+        winners[0].clone()
     }
 }
 

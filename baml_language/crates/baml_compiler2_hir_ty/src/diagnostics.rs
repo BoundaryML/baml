@@ -1642,6 +1642,35 @@ pub enum TirTypeError {
     GlobalInitializationCycle {
         chain: Vec<Name>,
     },
+    /// Use of a value (or field of a value) after ownership was moved (E0198).
+    UseOfMovedValue {
+        name: Name,
+        field: Option<Name>,
+    },
+    /// Attempt to mutate through a `ReadOnly<T>` or read-borrowed binding (E0199).
+    CannotMutateReadOnly {
+        reason: String,
+    },
+    /// Attempt to move a non-copyable value out of a borrow or indexed container (E0200).
+    CannotMoveOutOfBorrow {
+        name: String,
+        reason: String,
+    },
+    /// Call-site passing mode (`mut`/`move`/read) does not match parameter mode (E0201).
+    PassModeMismatch {
+        expected: baml_base::PassMode,
+        got: baml_base::PassMode,
+        param_name: Option<Name>,
+    },
+    /// Conflicting mutable/move and shared borrows of the same place in one call (E0202).
+    AliasingConflict {
+        name: String,
+    },
+    /// Method with `self: ReadOnly<Self>` called on a non-`ReadOnly` receiver (E0203).
+    ReadOnlyReceiverRequired {
+        method: Name,
+        receiver: Ty,
+    },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3506,6 +3535,62 @@ impl TirTypeError {
                         "initialization cycle: global `{first}` needs its own value to be \
                      initialized ({path}) — globals are initialized once, at startup, in \
                      dependency order, and no order can satisfy a cycle"
+                    )
+                }
+                TirTypeError::UseOfMovedValue { name, field } => match field {
+                    Some(field) => write!(
+                        f,
+                        "use of moved field `{name}.{field}` (fix: borrow, `.readonly()`, or `.clone()`)"
+                    ),
+                    None => write!(
+                        f,
+                        "use of moved value `{name}` (fix: borrow, `.readonly()`, or `.clone()`)"
+                    ),
+                },
+                TirTypeError::CannotMutateReadOnly { reason } => {
+                    write!(f, "cannot mutate through read-only value: {reason}")
+                }
+                TirTypeError::CannotMoveOutOfBorrow { name, reason } => {
+                    write!(
+                        f,
+                        "cannot move out of `{name}`: {reason} (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)"
+                    )
+                }
+                TirTypeError::PassModeMismatch {
+                    expected,
+                    got,
+                    param_name,
+                } => {
+                    let param_desc = param_name
+                        .as_ref()
+                        .map(|n| format!(" for parameter `{n}`"))
+                        .unwrap_or_default();
+                    match (expected, got) {
+                        (baml_base::PassMode::Mut, _) => write!(
+                            f,
+                            "expected `mut` argument{param_desc} (write `mut <place>` at the call site)"
+                        ),
+                        (baml_base::PassMode::Move, _) => write!(
+                            f,
+                            "expected `move` argument{param_desc} (write `move <place>` at the call site)"
+                        ),
+                        (baml_base::PassMode::Read, got) => write!(
+                            f,
+                            "unexpected `{got}` modifier{param_desc} — this parameter is a read-only borrow"
+                        ),
+                    }
+                }
+                TirTypeError::AliasingConflict { name } => {
+                    write!(
+                        f,
+                        "cannot borrow `{name}` mutably or move it while it is also borrowed in the same call"
+                    )
+                }
+                TirTypeError::ReadOnlyReceiverRequired { method, receiver } => {
+                    write!(
+                        f,
+                        "method `{method}` requires a `ReadOnly<...>` receiver, got `{}` (call `.readonly()` first)",
+                        receiver.spell(vp)
                     )
                 }
             }

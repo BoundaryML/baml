@@ -68,6 +68,10 @@ pub enum TypeRefKind {
     List {
         inner: TypeRefId,
     },
+    /// `ReadOnly<T>`
+    ReadOnly {
+        inner: TypeRefId,
+    },
     /// `map<K, V>`
     Map {
         key: TypeRefId,
@@ -108,6 +112,7 @@ pub enum TypeRefKind {
 pub struct FunctionTypeParamRef {
     pub name: Option<Name>,
     pub optional: bool,
+    pub pass_mode: baml_base::PassMode,
     pub ty: TypeRefId,
 }
 
@@ -245,6 +250,9 @@ impl std::fmt::Display for TypeRefDisplay<'_> {
                 write_postfix_base(store, *inner, f)?;
                 write!(f, "[]")
             }
+            TypeRefKind::ReadOnly { inner } => {
+                write!(f, "ReadOnly<{}>", store.display(*inner))
+            }
             TypeRefKind::Map { key, value } => {
                 write!(f, "map<{}, {}>", store.display(*key), store.display(*value))
             }
@@ -285,11 +293,18 @@ impl std::fmt::Display for TypeRefDisplay<'_> {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
+                    let prefix = p.pass_mode.prefix_str();
                     if let Some(name) = &p.name {
                         let optional = if p.optional { "?" } else { "" };
-                        write!(f, "{}{}: {}", name.as_str(), optional, store.display(p.ty))?;
+                        write!(
+                            f,
+                            "{prefix}{}{}: {}",
+                            name.as_str(),
+                            optional,
+                            store.display(p.ty)
+                        )?;
                     } else {
-                        write!(f, "{}", store.display(p.ty))?;
+                        write!(f, "{prefix}{}", store.display(p.ty))?;
                     }
                 }
                 write!(f, ") -> ")?;
@@ -418,6 +433,9 @@ impl TypeRefBuilder {
             TypeExprKind::List { inner, .. } => TypeRefKind::List {
                 inner: self.lower(inner),
             },
+            TypeExprKind::ReadOnly { inner } => TypeRefKind::ReadOnly {
+                inner: self.lower(inner),
+            },
             TypeExprKind::Map { key, value, .. } => TypeRefKind::Map {
                 key: self.lower(key),
                 value: self.lower(value),
@@ -442,6 +460,7 @@ impl TypeRefBuilder {
                     .map(|p| FunctionTypeParamRef {
                         name: p.name.clone(),
                         optional: p.optional,
+                        pass_mode: p.pass_mode,
                         ty: self.lower(&p.ty),
                     })
                     .collect(),
@@ -629,11 +648,13 @@ mod tests {
                 vec![
                     FunctionTypeParam {
                         name: Some(Name::new("a")),
+                        pass_mode: baml_base::PassMode::Read,
                         optional: false,
                         ty: prim(TypeExprKind::Int),
                     },
                     FunctionTypeParam {
                         name: Some(Name::new("b")),
+                        pass_mode: baml_base::PassMode::Read,
                         optional: true,
                         ty: prim(TypeExprKind::String),
                     },

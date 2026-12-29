@@ -220,17 +220,17 @@ test "if_let_statement_form_with_return_in_then" {
 
 // ─── let-else ───────────────────────────────────────────────────────────────
 
-function get_value_or_fallback(r: Ok | Err) -> string {
+function get_value_or_fallback(move r: Ok | Err) -> string {
     let o: Ok = r else { return "fallback"; };
     o.value
 }
 
-function greet_let_else(u: User | Admin) -> string {
+function greet_let_else(move u: User | Admin) -> string {
     let User { name, age } = u else { return "admin"; };
     name
 }
 
-function pick_let_else(r: Ok | Warn | Err) -> string {
+function pick_let_else(move r: Ok | Warn | Err) -> string {
     let s: Ok | Warn = r else { return "err"; };
     s.value
 }
@@ -239,7 +239,7 @@ function pick_first_ok(items: (Ok | Err)[]) -> string {
     let result = "no-ok";
     let i = 0;
     while (i < 3) {
-        let item = items[i];
+        let item = items[i].clone();
         let o: Ok = item else { break; };
         result = o.value;
         i += 1;
@@ -251,7 +251,7 @@ function concat_oks(items: (Ok | Err)[]) -> string {
     let acc = "";
     let i = 0;
     while (i < 3) {
-        let item = items[i];
+        let item = items[i].clone();
         i += 1;
         let o: Ok = item else { continue; };
         acc = acc + o.value;
@@ -259,13 +259,13 @@ function concat_oks(items: (Ok | Err)[]) -> string {
     acc
 }
 
-function chain_two(a: Ok | Err, b: Ok | Err) -> string {
+function chain_two(move a: Ok | Err, move b: Ok | Err) -> string {
     let oa: Ok = a else { return "a-failed"; };
     let ob: Ok = b else { return "b-failed"; };
     oa.value + "-" + ob.value
 }
 
-function inner_throws(r: Ok | Err) -> string throws NoMatch {
+function inner_throws(move r: Ok | Err) -> string throws NoMatch {
     let o: Ok = r else { throw NoMatch {}; };
     o.value
 }

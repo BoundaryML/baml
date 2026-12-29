@@ -17,7 +17,7 @@ interface Buildable {
 class Box<T> {
     item T
 
-    function of(item: T) -> Box<T> throws never {
+    function of(move item: T) -> Box<T> throws never {
         Box { item: item }
     }
 

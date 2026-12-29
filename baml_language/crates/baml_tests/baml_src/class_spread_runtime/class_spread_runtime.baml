@@ -19,7 +19,7 @@ class CsrTask<T> {
     events: string[],
 }
 
-function csr_defaults<T>(value: T, transform: (T) -> T throws never) -> CsrTask<T> {
+function csr_defaults<T>(move value: T, transform: (T) -> T throws never) -> CsrTask<T> {
     CsrTask<T> { value: value, transform: transform, events: ["created"] }
 }
 
@@ -58,15 +58,15 @@ function csr_tool() -> CsrTool {
 }
 
 function csr_dispatch(values: int[]) -> int[] throws never {
-    values
+    values.clone()
 }
 
 function csr_option_defaults(
-    tools: CsrTool[],
+    move tools: CsrTool[],
     callback: (int[]) -> int[] throws never,
-    registry: CsrTool? = null,
-    hook: CsrTool? = null,
-    observers: CsrTool[] = [],
+    move registry: CsrTool? = null,
+    move hook: CsrTool? = null,
+    move observers: CsrTool[] = [],
 ) -> CsrOptions {
     CsrOptions {
         budget: 5,

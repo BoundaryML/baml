@@ -34,7 +34,7 @@ fn type_alias_unguarded_scc_matrix() {
 fn invalid_alias_used_downstream() {
     insta::assert_snapshot!(render_labeled_cases(&[(
         "type_alias_cycle_used_in_function",
-        "type Loop = Loop\nfunction f(x: Loop) -> Loop { return x; }",
+        "type Loop = Loop\nfunction f(move x: Loop) -> Loop { return x; }",
     )]));
 }
 

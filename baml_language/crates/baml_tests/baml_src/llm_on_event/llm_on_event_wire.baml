@@ -42,7 +42,7 @@ class WireClient {
 }
 
 class FlakyClient {
-    fails_left: int,
+    fails_left: baml.sync.Mutex<int>,
 
     implements ai.Client {
         function requested_model(self) -> string {
@@ -59,8 +59,15 @@ class FlakyClient {
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             let _ = input;
-            if (self.fails_left > 0) {
-                self.fails_left -= 1;
+            let should_fail = self.fails_left.with((mut n: int) -> bool {
+                if (n > 0) {
+                    n -= 1;
+                    true
+                } else {
+                    false
+                }
+            });
+            if (should_fail) {
                 throw ai.errors.classify_http("flaky", 503, "unavailable")
             }
             ai.ModelTurn {
@@ -103,7 +110,7 @@ test "a retry's failed attempts record their calls oldest first" {
             },
         };
     };
-    let retry = ai.clients.Retry.new(inner = FlakyClient { fails_left: 2 }, max_attempts = 3);
+    let retry = ai.clients.Retry.new(inner = FlakyClient { fails_left: baml.sync.Mutex.new(2) }, max_attempts = 3);
     let g = Greet("world", client = retry, on_event = cb);
     assert.equal(g.message, "ok");
     assert.equal(

@@ -1480,6 +1480,7 @@ fn build_ty_template(
                         name: p.name.as_deref().map(Name::new),
                         ty: get_ty(pool, p.ty)?,
                         mode: p.mode,
+                        pass_mode: baml_type::PassMode::Read,
                     })
                 })
                 .collect::<Result<Vec<_>, GraftError>>()?
@@ -1624,6 +1625,7 @@ fn build_realized_ty(
                         name: p.name.as_deref().map(Name::new),
                         ty: get_ty(pool, p.ty)?,
                         mode: p.mode,
+                        pass_mode: baml_type::PassMode::Read,
                     })
                 })
                 .collect::<Result<Vec<_>, GraftError>>()?

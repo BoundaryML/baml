@@ -25,12 +25,12 @@ class UmCustomEqHash {
     }
 }
 
-function um_put_and_get<K, V>(m: map<K, V>, k: K, v: V) -> V throws never {
-    m[k] = v;
-    m[k]
+function um_put_and_get<K, V>(mut m: map<K, V>, k: K, v: V) -> V throws never {
+    m[k.clone()] = v.clone();
+    m[k].clone()
 }
 
-function um_id_fn<T>(x: T) -> T throws never { x }
+function um_id_fn<T>(x: T) -> T throws never { x.clone() }
 
 function um_hash_any(v: unknown) -> int throws never {
     let h = baml.hash.DefaultHasher.new();
@@ -40,7 +40,7 @@ function um_hash_any(v: unknown) -> int throws never {
 
 test "tuple_keys_through_an_unbounded_generic_map" {
     let tm: map<(int, string), int> = {};
-    assert.equal(um_put_and_get(tm, (1, "a"), 10), 10);
+    assert.equal(um_put_and_get(mut tm, (1, "a"), 10), 10);
     assert.equal(tm[(1, "a")], 10);
     assert.is_true(!tm.has((1, "b")))
 }

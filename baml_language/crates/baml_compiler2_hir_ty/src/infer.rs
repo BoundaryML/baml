@@ -1049,6 +1049,12 @@ enum PendingDiag<'db> {
         target: ExprId,
         name: baml_type::Name,
     },
+    /// Method with `self: ReadOnly<Self>` called on a non-`ReadOnly` receiver.
+    ReadOnlyReceiverRequired {
+        expr: ExprId,
+        method: baml_type::Name,
+        receiver: Ty,
+    },
     UnresolvedMember {
         expr: ExprId,
         base: Ty,
@@ -2360,7 +2366,8 @@ fn checked_body_impl<'db>(
         .clone()
         .try_map_types(|ty| {
             let expanded = crate::facts::expand_generic_aliases(db, &ty);
-            baml_type::RuntimeTy::try_from(expanded)
+            let erased = baml_type::erase_readonly(&expanded);
+            baml_type::RuntimeTy::try_from(erased)
         })
         .unwrap_or_else(|_| unreachable!("no recorded type carries the error sentinel")))
 }
@@ -3019,6 +3026,43 @@ impl<'db> InferenceContext<'db> {
     /// produces it and names the remedy.
     fn check_expr(&mut self, body: &ExprBody, expr: ExprId, expected: &Ty) -> Ty {
         self.check_expr_fits(body, expr, expected).0
+    }
+
+    /// [`Self::check_expr`], with read-borrow coercion (`ReadOnly<T>` passes
+    /// directly to read-borrow parameter `x: T`).
+    fn check_read_borrow_arg(&mut self, body: &ExprBody, expr: ExprId, expected: &Ty) -> Ty {
+        let ty = self.infer_expr_with_hint(body, expr, Some(expected));
+        let tail = value_tail(body, expr);
+        if tail != expr {
+            self.unit_positions.insert(expr, (tail, UnitContext::Block));
+        }
+        let saved_anchor = self.obligation_anchor.replace(expr);
+        let mut checked_expected = expected.clone();
+        let mut fits = self.sub(&ty, expected);
+        if !fits {
+            let resolved_ty = self.table.shallow_resolve(&ty);
+            let has_ro = matches!(resolved_ty.kind(), InferTy::ReadOnly(_))
+                || matches!(resolved_ty.kind(), InferTy::Union(ms) if ms.iter().any(|m| matches!(m.kind(), InferTy::ReadOnly(_))))
+                || matches!(resolved_ty.kind(), InferTy::Tuple(es) if es.iter().any(|e| matches!(e.kind(), InferTy::ReadOnly(_))));
+            if has_ro {
+                let ro_expected = crate::facts::make_readonly_interned(&self.facts, expected);
+                fits = self.sub(&resolved_ty, &ro_expected);
+                if fits {
+                    checked_expected = ro_expected;
+                }
+            }
+        }
+        self.obligation_anchor = saved_anchor;
+        if !fits {
+            self.result
+                .type_mismatches
+                .insert(expr, (expected.clone(), ty.clone()));
+        } else if (checked_expected.has_infer() || ty.has_infer()) && !ty.has_error() {
+            self.journals
+                .provisional_checks
+                .push((expr, checked_expected, ty.clone()));
+        }
+        ty
     }
 
     /// [`Self::check_expr`], also answering whether the expression fits as
@@ -5451,6 +5495,8 @@ impl<'db> InferenceContext<'db> {
         // resolution); only STRUCTURED actuals take the fast path.
         if matches!(expected.kind(), InferTy::Unknown)
             && !matches!(actual.kind(), InferTy::InferVar { .. })
+            && !matches!(actual.kind(), InferTy::ReadOnly(_))
+            && !matches!(actual.kind(), InferTy::Union(ms) if ms.iter().any(|m| matches!(m.kind(), InferTy::ReadOnly(_))))
         {
             self.commit_establishments_to_unknown(&actual);
             return true;
@@ -5666,6 +5712,45 @@ impl<'db> InferenceContext<'db> {
             (InferTy::List(a), InferTy::List(b)) => {
                 let (a, b) = (a.clone(), b.clone());
                 self.eq_piece(&a, &b)
+            }
+            (InferTy::ReadOnly(a), InferTy::ReadOnly(b)) => {
+                let (a, b) = (a.clone(), b.clone());
+                match (a.kind(), b.kind()) {
+                    (_, InferTy::Unknown) => true,
+                    (InferTy::List(x), InferTy::List(y)) => {
+                        let rx = crate::facts::make_readonly_interned(&self.facts, x);
+                        let ry = crate::facts::make_readonly_interned(&self.facts, y);
+                        self.sub(&rx, &ry)
+                    }
+                    (
+                        InferTy::Map {
+                            key: ak, value: av, ..
+                        },
+                        InferTy::Map {
+                            key: bk, value: bv, ..
+                        },
+                    ) => {
+                        let (ak, bk) = (ak.clone(), bk.clone());
+                        let rv_a = crate::facts::make_readonly_interned(&self.facts, av);
+                        let rv_b = crate::facts::make_readonly_interned(&self.facts, bv);
+                        self.eq_piece(&ak, &bk) && self.sub(&rv_a, &rv_b)
+                    }
+                    _ => self.sub(&a, &b),
+                }
+            }
+            (InferTy::ReadOnly(inner), InferTy::Interface(iface_name, ..)) => {
+                if crate::facts::interface_is_readonly_compatible(self.db, iface_name) {
+                    let inner = inner.clone();
+                    self.sub(&inner, &expected)
+                } else {
+                    false
+                }
+            }
+            (_, InferTy::ReadOnly(sup_inner))
+                if matches!(sup_inner.kind(), InferTy::Unknown)
+                    && crate::facts::is_copy_ty_interned(self.db, &actual) =>
+            {
+                true
             }
             (
                 InferTy::Map {
@@ -6493,6 +6578,10 @@ impl<'db> InferenceContext<'db> {
                 key
             }
         };
+        let (resolved_subject, subject_is_readonly) = match resolved_subject.kind() {
+            InferTy::ReadOnly(inner) => (inner.clone(), true),
+            _ => (resolved_subject, false),
+        };
         let element = match resolved_subject.kind() {
             InferTy::List(element) => {
                 let element = element.clone();
@@ -6516,6 +6605,11 @@ impl<'db> InferenceContext<'db> {
                 let index_ty = self.infer_expr(body, index, &Expectation::None);
                 self.operator_or_obligation(expr, "Index", &resolved_subject, Some(&index_ty))
             }
+        };
+        let element = if subject_is_readonly {
+            crate::facts::make_readonly_interned(&self.facts, &element)
+        } else {
+            element
         };
         if optional {
             // A nullable INDEX short-circuits too (`arr?.[i]` with
@@ -7314,7 +7408,12 @@ impl<'db> InferenceContext<'db> {
                 }
                 match match_result.matched[index] {
                     Some(param_index) => {
-                        self.check_expr(body, arg.expr, &params[param_index].ty);
+                        let param = &params[param_index];
+                        if param.pass_mode.is_read() {
+                            self.check_read_borrow_arg(body, arg.expr, &param.ty);
+                        } else {
+                            self.check_expr(body, arg.expr, &param.ty);
+                        }
                     }
                     None => {
                         // Extra argument: the arity diagnostic is S17's.
@@ -7892,6 +7991,53 @@ impl<'db> InferenceContext<'db> {
                 self.report(PendingDiag::FunctionFieldNeedsParens { expr: member_expr });
                 return (Ty::error(), false, None);
             }
+            // Built-in `.readonly()` and `.clone()` fallback when no class/interface
+            // method or field with that name exists.
+            if field.has_error()
+                && !resolved.has_error()
+                && !resolved.has_infer()
+                && matches!(member.as_str(), "readonly" | "clone")
+            {
+                let builtin_name = if member.as_str() == "readonly" {
+                    "_readonly"
+                } else {
+                    "deep_copy"
+                };
+                if let Some(func) = crate::callable::lang_function(
+                    self.db,
+                    baml_base::LangPackage::Baml,
+                    &[],
+                    builtin_name,
+                ) {
+                    let (type_arg, ret_ty, self_pass_mode) = if member.as_str() == "readonly" {
+                        let ro = crate::facts::make_readonly_interned(&self.facts, &resolved);
+                        (resolved.clone(), ro, baml_base::PassMode::Move)
+                    } else {
+                        let mutable = crate::facts::strip_readonly_interned(&self.facts, &resolved);
+                        (mutable.clone(), mutable, baml_base::PassMode::Read)
+                    };
+                    let instantiation = vec![type_arg];
+                    self.write_call_type_args(call, &instantiation, 0);
+                    let fn_ty = Ty::intern(InferTy::Function {
+                        params: Box::new([baml_type::interned::InferFunctionParamTy {
+                            name: Some(baml_type::Name::new("self")),
+                            ty: resolved.clone(),
+                            mode: baml_type::FunctionParamMode::Required,
+                            pass_mode: self_pass_mode,
+                        }]),
+                        ret: ret_ty,
+                        throws: Ty::never(),
+                    });
+                    return (
+                        fn_ty,
+                        true,
+                        Some(MemberResolution::Method {
+                            callee: MethodCallee::Inherent(func),
+                            receiver: Receiver::Bound,
+                        }),
+                    );
+                }
+            }
             // Every tier exhausted: the COMMITTED member failure reports
             // here (probes above stayed silent). A union base says "no
             // common interface" - each arm may well declare `member` via
@@ -7947,6 +8093,21 @@ impl<'db> InferenceContext<'db> {
         self.register_callable_instantiation(method, &instantiation, call);
         let fn_ty = instantiate_callable_signature(self.db, method, &instantiation);
         let bound = callable_takes_self(self.db, method);
+        if bound
+            && !self.suppressed(Suppress::MemberProbe)
+            && !resolved.has_error()
+            && !resolved.has_infer()
+            && let InferTy::Function { params, .. } = fn_ty.kind()
+            && let Some(self_param) = params.first()
+            && matches!(self_param.ty.kind(), InferTy::ReadOnly(_))
+            && !matches!(resolved.kind(), InferTy::ReadOnly(_))
+        {
+            self.report(PendingDiag::ReadOnlyReceiverRequired {
+                expr: member_expr,
+                method: member.clone(),
+                receiver: resolved.clone(),
+            });
+        }
         let resolution = MemberResolution::Method {
             callee: MethodCallee::Inherent(method),
             receiver: if bound {
@@ -10119,6 +10280,7 @@ impl<'db> InferenceContext<'db> {
                 } else {
                     baml_type::FunctionParamMode::Required
                 },
+                pass_mode: param.pass_mode,
             })
             .collect();
         let ty = Ty::intern(InferTy::Function {
@@ -11057,7 +11219,11 @@ impl<'db> InferenceContext<'db> {
         receiver: &Ty,
         member: &baml_type::Name,
     ) -> Option<(Ty, Option<MemberResolution<'db, Ty>>)> {
-        let InferTy::Class(qtn, args) = receiver.kind() else {
+        let (inner_receiver, is_readonly) = match receiver.kind() {
+            InferTy::ReadOnly(inner) => (inner, true),
+            _ => (receiver, false),
+        };
+        let InferTy::Class(qtn, args) = inner_receiver.kind() else {
             return None;
         };
         if let Some(baml_compiler2_hir::contributions::Definition::Class(class)) =
@@ -11066,8 +11232,14 @@ impl<'db> InferenceContext<'db> {
                 .iter()
                 .find(|(field, _)| field == member)
         {
+            let ty = substitute_params(&crate::impls::interned_ty(field_ty), args);
+            let ty = if is_readonly {
+                crate::facts::make_readonly_interned(&self.facts, &ty)
+            } else {
+                ty
+            };
             return Some((
-                substitute_params(&crate::impls::interned_ty(field_ty), args),
+                ty,
                 Some(MemberResolution::Field {
                     class: DeclRef::Source(class),
                     field: member.clone(),
@@ -11081,8 +11253,14 @@ impl<'db> InferenceContext<'db> {
                 .iter()
                 .find(|(field, ..)| field == member)
         {
+            let ty = substitute_params(&Ty::from_plain(field_ty), args);
+            let ty = if is_readonly {
+                crate::facts::make_readonly_interned(&self.facts, &ty)
+            } else {
+                ty
+            };
             return Some((
-                substitute_params(&Ty::from_plain(field_ty), args),
+                ty,
                 Some(MemberResolution::Field {
                     class: DeclRef::External(class),
                     field: member.clone(),
@@ -12814,6 +12992,10 @@ impl<'db> InferenceContext<'db> {
         use baml_type::LoweringTy as LoweringTyShape;
         let kind = match ty {
             LoweringTyShape::List(inner) => InferTy::List(self.ingest_lowered(inner, policy)),
+            LoweringTyShape::ReadOnly(inner) => {
+                let inner = self.ingest_lowered(inner, policy);
+                return crate::facts::make_readonly_interned(&self.facts, &inner);
+            }
             LoweringTyShape::Map { key, value } => InferTy::Map {
                 key: self.ingest_lowered(key, policy),
                 value: self.ingest_lowered(value, policy),
@@ -12862,6 +13044,7 @@ impl<'db> InferenceContext<'db> {
                         name: param.name.clone(),
                         ty: self.ingest_lowered(&param.ty, policy),
                         mode: param.mode,
+                        pass_mode: param.pass_mode,
                     })
                     .collect(),
                 ret: self.ingest_lowered(ret, policy),
@@ -15675,6 +15858,20 @@ impl<'db> InferenceContext<'db> {
                         });
                         continue;
                     }
+                    PendingDiag::ReadOnlyReceiverRequired {
+                        expr,
+                        method,
+                        receiver,
+                    } => {
+                        let receiver = self.finalize_ty(&receiver).to_plain();
+                        diags.push(TirDiagnostic {
+                            error: TirTypeError::ReadOnlyReceiverRequired { method, receiver },
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
+                            primary: DiagnosticLocation::Expr(expr),
+                            related: Vec::new(),
+                        });
+                        continue;
+                    }
                     PendingDiag::BoundedLetTypeRequiresElse { stmt, name } => {
                         diags.push(TirDiagnostic {
                             error: TirTypeError::BoundedLetTypeRequiresElse { name },
@@ -16184,7 +16381,15 @@ impl<'db> InferenceContext<'db> {
                 adjustment.target = self.finalize_ty(&adjustment.target).into_ty();
             }
         }
-        self.materialize_result(result)
+        let owner = self.owner_function();
+        let db = self.db;
+        let mut materialized = self.materialize_result(result);
+        if let Some(body) = body {
+            let mut ownership_diags = Vec::new();
+            crate::ownership::check_body(db, owner, body, &materialized, &mut ownership_diags);
+            materialized.diagnostics.extend(ownership_diags);
+        }
+        materialized
     }
 
     /// `interface` (an existential) without the pins inference never solved.
@@ -17321,14 +17526,22 @@ fn function_param_pairs(
         params
             .iter()
             .filter(|param| param.mode == FunctionParamMode::Required)
-            .map(|param| param.ty.clone())
-            .collect::<Vec<Ty>>()
+            .map(|param| (param.pass_mode, param.ty.clone()))
+            .collect::<Vec<_>>()
     };
     let (actual_required, expected_required) = (required(actual), required(expected));
     if actual_required.len() != expected_required.len() {
         return None;
     }
-    let mut pairs: Vec<(Ty, Ty)> = expected_required.into_iter().zip(actual_required).collect();
+    let mut pairs = Vec::with_capacity(expected_required.len());
+    for ((exp_mode, exp_ty), (act_mode, act_ty)) in
+        expected_required.into_iter().zip(actual_required)
+    {
+        if exp_mode != act_mode {
+            return None;
+        }
+        pairs.push((exp_ty, act_ty));
+    }
     for expected_param in expected
         .iter()
         .filter(|param| param.mode == FunctionParamMode::Optional)
@@ -17337,7 +17550,9 @@ fn function_param_pairs(
         // matches nothing (the canonical relation's rule, `normalize`).
         expected_param.name.as_ref()?;
         let actual_param = actual.iter().find(|param| {
-            param.mode == FunctionParamMode::Optional && param.name == expected_param.name
+            param.mode == FunctionParamMode::Optional
+                && param.name == expected_param.name
+                && param.pass_mode == expected_param.pass_mode
         })?;
         pairs.push((expected_param.ty.clone(), actual_param.ty.clone()));
     }
@@ -17612,6 +17827,7 @@ fn nearest_scoped_relaxation(ty: &baml_type::Ty, variance: RelaxationVariance) -
                     name: param.name.clone(),
                     ty: nearest_scoped_relaxation(&param.ty, variance.flip()),
                     mode: param.mode,
+                    pass_mode: param.pass_mode,
                 })
                 .collect(),
             ret: Box::new(nearest_scoped_relaxation(ret, variance)),
@@ -17622,6 +17838,7 @@ fn nearest_scoped_relaxation(ty: &baml_type::Ty, variance: RelaxationVariance) -
         | Plain::GenericTypeAlias(..)
         | Plain::Interface(..)
         | Plain::List(..)
+        | Plain::ReadOnly(..)
         | Plain::Map { .. }
         | Plain::Future(..)
         | Plain::AssociatedTypeProjection { .. } => variance.bound(),
@@ -17838,6 +18055,7 @@ fn may_become_unit(ty: &Ty) -> bool {
         | InferTy::EnumVariant(..)
         | InferTy::FreshEnumVariant(..)
         | InferTy::List(..)
+        | InferTy::ReadOnly(..)
         | InferTy::Tuple(..)
         | InferTy::Map { .. }
         | InferTy::Function { .. }
@@ -18105,6 +18323,9 @@ fn ty_to_lowering_ty(ty: &Ty) -> baml_type::LoweringTy {
     match ty.kind() {
         InferTy::InferVar { .. } => baml_type::LoweringTy::Infer,
         InferTy::List(inner) => baml_type::LoweringTy::List(Box::new(ty_to_lowering_ty(inner))),
+        InferTy::ReadOnly(inner) => {
+            baml_type::LoweringTy::ReadOnly(Box::new(ty_to_lowering_ty(inner)))
+        }
         InferTy::Map { key, value } => baml_type::LoweringTy::Map {
             key: Box::new(ty_to_lowering_ty(key)),
             value: Box::new(ty_to_lowering_ty(value)),
@@ -18129,6 +18350,7 @@ fn ty_to_lowering_ty(ty: &Ty) -> baml_type::LoweringTy {
                     name: param.name.clone(),
                     ty: ty_to_lowering_ty(&param.ty),
                     mode: param.mode,
+                    pass_mode: param.pass_mode,
                 })
                 .collect(),
             ret: Box::new(ty_to_lowering_ty(ret)),
@@ -18246,7 +18468,7 @@ type A<T extends Marker> = I<T>
         );
 
         let ok = format!(
-            "{preamble}class Good {{}}\nimplement Marker for Good {{}}\nfunction check_fn(v: I<Good, Item = string>) -> int {{ let x: A<_, Item = string> = v\n 1 }}"
+            "{preamble}class Good {{}}\nimplement Marker for Good {{}}\nfunction check_fn(move v: I<Good, Item = string>) -> int {{ let x: A<_, Item = string> = v\n 1 }}"
         );
         let ok_errors = infer_function_errors(&ok, "check_fn");
         assert!(ok_errors.is_empty(), "valid case: got {ok_errors:?}");
@@ -18455,9 +18677,9 @@ type A<T> = I<T>
 ";
         let ok_src = format!(
             "{preamble}\
-function ok_fn(v: I<int, Item = int>) -> int {{
-    let x: A<_> = v
-    let y: I<_> = v
+function ok_fn(v: ReadOnly<I<int, Item = int>>) -> int {{
+    let x: ReadOnly<A<_>> = v
+    let y: ReadOnly<I<_>> = v
     1
 }}
 "

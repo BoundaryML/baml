@@ -70,7 +70,7 @@ test "an effect-only generic with no evidence is never" {
 }
 
 function pick<T>(a: T, b: T) -> T {
-    a
+    a.clone()
 }
 
 test "the expected type decides between conflicting arguments" {
@@ -120,7 +120,7 @@ class GirRes<T> {
 }
 
 function gir_run<O>(s: GirSpec<O>) -> GirRes<O> {
-    GirRes { value: s.v }
+    GirRes { value: s.v.clone() }
 }
 
 function gir_match_union() -> int {

@@ -410,7 +410,7 @@ class OptCollectionsTag {
     implements reflect.Tag {}
     implements reflect.FieldTag {
         function build_tag(items: string[]? = null, meta: map<string, int>? = null) -> Self throws never {
-            OptCollectionsTag { items: items, meta: meta }
+            OptCollectionsTag { items: items.clone(), meta: meta.clone() }
         }
     }
 }
@@ -505,7 +505,7 @@ class CachedTag {
     implements reflect.Tag {}
     implements reflect.ClassTag {
         function build_tag() -> Self throws never {
-            SHARED_TAG
+            SHARED_TAG.clone()
         }
     }
 }
@@ -653,7 +653,7 @@ class ListOrBool {
     implements reflect.Tag {}
     implements reflect.FieldTag {
         function build_tag(items: string[] | bool = false) -> ListOrBool throws never {
-            return ListOrBool { items: items };
+            return ListOrBool { items: items.clone() };
         }
     }
 }
@@ -664,7 +664,7 @@ class MapOrBool {
     implements reflect.Tag {}
     implements reflect.FieldTag {
         function build_tag(meta: map<string, int> | bool = false) -> MapOrBool throws never {
-            return MapOrBool { meta: meta };
+            return MapOrBool { meta: meta.clone() };
         }
     }
 }
@@ -726,7 +726,7 @@ class AliasedListTag {
     implements reflect.Tag {}
     implements reflect.FieldTag {
         function build_tag(labels: Labels = [], maybe: MaybeLabels = false) -> AliasedListTag throws never {
-            return AliasedListTag { labels: labels, maybe: maybe };
+            return AliasedListTag { labels: labels.clone(), maybe: maybe.clone() };
         }
     }
 }
@@ -738,7 +738,7 @@ class AliasedMapTag {
     implements reflect.Tag {}
     implements reflect.FieldTag {
         function build_tag(meta: Meta = {}, maybe: MaybeMeta = false) -> AliasedMapTag throws never {
-            return AliasedMapTag { meta: meta, maybe: maybe };
+            return AliasedMapTag { meta: meta.clone(), maybe: maybe.clone() };
         }
     }
 }
@@ -966,14 +966,14 @@ class EvilIter {
         type Item = int
         type Error = never
         function iter(self) -> EvilIter throws never {
-            return self;
+            return self.clone();
         }
     }
 
     implements baml.iter.Iterator {
         type Item = int
         type Error = never
-        function next(self) -> int | baml.iter.Done throws never {
+        function next(mut self) -> int | baml.iter.Done throws never {
             if (self.done) {
                 return baml.iter.Done {};
             }
@@ -991,14 +991,14 @@ class GoodIter {
         type Item = int
         type Error = never
         function iter(self) -> GoodIter throws never {
-            return self;
+            return self.clone();
         }
     }
 
     implements baml.iter.Iterator {
         type Item = int
         type Error = never
-        function next(self) -> int | baml.iter.Done throws never {
+        function next(mut self) -> int | baml.iter.Done throws never {
             if (self.done) {
                 return baml.iter.Done {};
             }
@@ -1144,14 +1144,14 @@ class EvilIter {
         type Item = string
         type Error = never
         function iter(self) -> EvilIter throws never {
-            return self;
+            return self.clone();
         }
     }
 
     implements baml.iter.Iterator {
         type Item = string
         type Error = never
-        function next(self) -> string | baml.iter.Done throws never {
+        function next(mut self) -> string | baml.iter.Done throws never {
             if (self.done) {
                 return baml.iter.Done {};
             }
@@ -1169,14 +1169,14 @@ class GoodIter {
         type Item = int
         type Error = never
         function iter(self) -> GoodIter throws never {
-            return self;
+            return self.clone();
         }
     }
 
     implements baml.iter.Iterator {
         type Item = int
         type Error = never
-        function next(self) -> int | baml.iter.Done throws never {
+        function next(mut self) -> int | baml.iter.Done throws never {
             if (self.done) {
                 return baml.iter.Done {};
             }
@@ -1291,14 +1291,14 @@ class GoodIter {
         type Item = int
         type Error = never
         function iter(self) -> GoodIter throws never {
-            return self;
+            return self.clone();
         }
     }
 
     implements baml.iter.Iterator {
         type Item = int
         type Error = never
-        function next(self) -> int | baml.iter.Done throws never {
+        function next(mut self) -> int | baml.iter.Done throws never {
             if (self.done) {
                 return baml.iter.Done {};
             }
@@ -1415,19 +1415,19 @@ implements<T extends Marker> baml.iter.Iterable for BoxIter<T> {
     type Item = T
     type Error = never
     function iter(self) -> BoxIter<T> throws never {
-        return self;
+        return self.clone();
     }
 }
 
 implements<T extends Marker> baml.iter.Iterator for BoxIter<T> {
     type Item = T
     type Error = never
-    function next(self) -> T | baml.iter.Done throws never {
+    function next(mut self) -> T | baml.iter.Done throws never {
         if (self.done) {
             return baml.iter.Done {};
         }
         self.done = true;
-        return self.val;
+        return self.val.clone();
     }
 }
 
@@ -1435,14 +1435,14 @@ implements baml.iter.Iterable for BoxIter<string> {
     type Item = string
     type Error = never
     function iter(self) -> BoxIter<string> throws never {
-        return self;
+        return self.clone();
     }
 }
 
 implements baml.iter.Iterator for BoxIter<string> {
     type Item = string
     type Error = never
-    function next(self) -> string | baml.iter.Done throws never {
+    function next(mut self) -> string | baml.iter.Done throws never {
         if (self.done) {
             return baml.iter.Done {};
         }
@@ -1460,7 +1460,7 @@ implements<T extends Marker> baml.iter.Iterable for Box<T> {
     type Item = T
     type Error = never
     function iter(self) -> BoxIter<T> throws never {
-        return BoxIter<T> { done: false, val: self.val };
+        return BoxIter<T> { done: false, val: self.val.clone() };
     }
 }
 
@@ -1506,7 +1506,7 @@ implements<T extends Marker> baml.ops.Add<Box<T>> for Box<T> {
     type Output = Box<T>
     function add(self, rhs: Box<T>) -> Box<T> throws never {
         let _ = baml.env.get("HOME") catch_all (_) { _ => null };
-        return self;
+        return self.clone();
     }
 }
 
@@ -1641,9 +1641,8 @@ class Meta {
 }
 
 const CFG = Meta { label: "cfg_wire", count: 7 };
-const CFG_BASE = Meta { label: "spread_wire", count: 9 };
-const CFG_SPREAD_WINS = Meta { label: "old_wire", ...CFG_BASE };
-const CFG_FIELD_WINS = Meta { ...CFG_BASE, label: "explicit_wire" };
+const CFG_SPREAD_WINS = Meta { label: "old_wire", ...Meta { label: "spread_wire", count: 9 } };
+const CFG_FIELD_WINS = Meta { ...Meta { label: "spread_wire", count: 9 }, label: "explicit_wire" };
 
 class RichTag {
     keys: string[],
@@ -1658,7 +1657,7 @@ class RichTag {
             pair: (string, bool) = ("", false),
             meta: Meta = Meta { label: "", count: 0 },
         ) -> Self throws never {
-            RichTag { keys: keys, scores: scores, pair: pair, meta: meta }
+            RichTag { keys: keys.clone(), scores: scores.clone(), pair: pair, meta: meta.clone() }
         }
     }
 }

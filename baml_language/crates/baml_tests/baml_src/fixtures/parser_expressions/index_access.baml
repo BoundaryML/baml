@@ -8,11 +8,11 @@ class IndexUser {
 
 function IndexAccess(users: IndexUser[]) -> string {
   // Array indexing with literal
-  let first = users[0];
+  let first = users[0].clone();
 
   // Array indexing with variable
   let idx = 1;
-  let second = users[idx];
+  let second = users[idx].clone();
 
   // Nested: array element field access
   let firstName = users[0].name;

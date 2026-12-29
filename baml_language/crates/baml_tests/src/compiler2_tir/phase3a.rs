@@ -739,7 +739,7 @@ fn raw_generic_constructor_infers_typevar_from_field_value() {
         r#"
 class Box<T> {
   value T
-  function unwrap(self) -> T { self.value }
+  function unwrap(move self) -> T { self.value }
 }
 
 function f() -> int {

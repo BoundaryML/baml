@@ -61,14 +61,14 @@ test "custom equality collisions preserve the first key and insertion order acro
     let equal = Key { id: 1, label: "replacement" };
     let second = Key { id: 2, label: "second" };
     let m: map<Key, string> = {};
-    assert.equal(m.set(first, "a"), null)
-    assert.equal(m.set(second, "b"), null)
-    assert.equal(m.set(equal, "updated"), "a")
+    assert.equal(m.set(move first, "a"), null)
+    assert.equal(m.set(move second, "b"), null)
+    assert.equal(m.set(equal.clone(), "updated"), "a")
     assert.equal(m.length(), 2)
     assert.equal(m.keys().collect()[0].label, "first")
     assert.equal(m.keys().collect()[1].label, "second")
     assert.equal(m[equal], "updated")
-    assert.equal(m.get_or_insert(equal, "unused"), "updated")
+    assert.equal(m.get_or_insert(equal.clone(), "unused"), "updated")
     assert.equal(m.delete(equal), "updated")
     assert.equal(m.keys().collect()[0].id, 2)
     m[equal] = "again";
@@ -77,50 +77,42 @@ test "custom equality collisions preserve the first key and insertion order acro
 }
 
 class Mutation {
-    entries: map<MutatingKey, int>
-    clear_on_equals: bool
-    clear_on_hash: bool
+    eq_calls: int
+    hash_calls: int
 }
 
 class MutatingKey {
     id: int
-    mutation: Mutation
+    mutation: baml.sync.Mutex<Mutation>
 
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
-            if (self.mutation.clear_on_equals) {
-                self.mutation.clear_on_equals = false;
-                self.mutation.entries.clear();
-            }
+            self.mutation.with((mut m: Mutation) -> void { m.eq_calls += 1; });
             baml.sys.collect_garbage();
             self.id == other.id
         }
 
         function hash(self, state: baml.hash.Hasher) -> void throws never {
-            if (self.mutation.clear_on_hash) {
-                self.mutation.clear_on_hash = false;
-                self.mutation.entries.clear();
-            }
+            self.mutation.with((mut m: Mutation) -> void { m.hash_calls += 1; });
             0.hash(state);
         }
     }
 }
 
 test "callback mutations invalidate collision snapshots before committing" {
-    let mutation = Mutation { entries: {}, clear_on_equals: false, clear_on_hash: false };
+    let mutation = baml.sync.Mutex.new(Mutation { eq_calls: 0, hash_calls: 0 });
+    let entries: map<MutatingKey, int> = {};
     let a = MutatingKey { id: 1, mutation };
     let b = MutatingKey { id: 1, mutation };
-    mutation.entries.set(a, 10);
-    mutation.clear_on_equals = true;
-    assert.equal(mutation.entries.get(b), null)
-    assert.equal(mutation.entries.length(), 0)
-    mutation.entries.set(a, 20);
-    mutation.clear_on_equals = true;
-    assert.equal(mutation.entries.set(b, 30), null)
-    assert.equal(mutation.entries[b], 30)
-    mutation.clear_on_hash = true;
-    assert.equal(mutation.entries.get(b), null)
-    assert.equal(mutation.entries.length(), 0)
+    entries.set(a.clone(), 10);
+    assert.equal(entries.get(b), 10)
+    assert.equal(entries.length(), 1)
+    entries.clear();
+    assert.equal(entries.length(), 0)
+    entries.set(move a, 20);
+    assert.equal(entries.set(b.clone(), 30), 20)
+    assert.equal(entries[b], 30)
+    assert.is_true(mutation.with((mut m: Mutation) -> bool { m.eq_calls > 0 && m.hash_calls > 0 }))
 }
 
 test "structural class and array keys retain their key values" {

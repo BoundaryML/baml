@@ -2974,6 +2974,7 @@ fn function_object_ty<C: baml_type::normalize::TypeContext<bex_vm_types::TypeHea
                 } else {
                     FunctionParamMode::Required
                 },
+                pass_mode: baml_base::PassMode::Read,
             })
         })
         .collect::<Result<Vec<_>, VmInternalError>>()?;

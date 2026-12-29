@@ -2188,6 +2188,7 @@ fn determine_interface<'db>(
             }
         }
         Ty::Class(..)
+        | Ty::ReadOnly(..)
         | Ty::Enum(..)
         | Ty::TypeAlias(..)
         | Ty::GenericTypeAlias(..)

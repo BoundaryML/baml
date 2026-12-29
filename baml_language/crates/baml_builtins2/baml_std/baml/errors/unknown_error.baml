@@ -9,19 +9,19 @@ class UnknownError {
         match (data) {
             let value: T => {
                 UnknownError._preserve_context(data, value);
-                value
+                value.clone()
             },
             UnknownError { data: let inner: T } => {
                 UnknownError._preserve_context(data, inner);
-                inner
+                inner.clone()
             },
             let error: UnknownError => {
                 UnknownError._preserve_context(data, error);
-                error
+                error.clone()
             },
             _ => {
                 let error = UnknownError {
-                    data: data,
+                    data: data.clone(),
                     message: [],
                 };
                 UnknownError._preserve_context(data, error);
@@ -36,20 +36,23 @@ class UnknownError {
         match (data) {
             let value: T => {
                 UnknownError._preserve_context(data, value);
-                value
+                value.clone()
             },
             UnknownError { data: let inner: T } => {
                 UnknownError._preserve_context(data, inner);
-                inner
+                inner.clone()
             },
             let error: UnknownError => {
-                error.message = error.message.concat([message]);
-                UnknownError._preserve_context(data, error);
-                error
+                let updated = UnknownError {
+                    data: error.data.clone(),
+                    message: error.message.concat([message]),
+                };
+                UnknownError._preserve_context(data, updated);
+                updated
             },
             _ => {
                 let error = UnknownError {
-                    data: data,
+                    data: data.clone(),
                     message: [message],
                 };
                 UnknownError._preserve_context(data, error);

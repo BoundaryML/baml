@@ -54,7 +54,8 @@ function minted_messages() -> string {
 test "a_coercion_error_names_a_runtime_class_as_its_source_spelled_it" {
     let compiled = compiled_messages().split("~");
     let minted = minted_messages().split("~");
-    assert.contains(compiled[0], "Expected user.Item");
+    assert.is_true(!compiled[0].includes("$dyn") && !minted[0].includes("$dyn"));
+    assert.contains(compiled[0], "Expected Item");
     assert.contains(minted[0], "Expected Item")
 }
 

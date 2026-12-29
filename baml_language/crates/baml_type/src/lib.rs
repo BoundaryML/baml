@@ -32,7 +32,7 @@ use std::fmt;
 // Re-export core baml_base types so downstream crates can depend on baml_type
 // instead of baml_base directly.
 pub use baml_base::qualified_name;
-pub use baml_base::{ConcreteMediaKind, Literal, MediaKind, Name, Span};
+pub use baml_base::{ConcreteMediaKind, Literal, MediaKind, Name, PassMode, Span};
 use borsh::{BorshDeserialize, BorshSerialize};
 
 pub mod accepts_null;
@@ -310,6 +310,7 @@ impl<N: Clone + PartialEq> Ty<N> {
             | Ty::Function { .. }
             | Ty::TypeAlias(..)
             | Ty::GenericTypeAlias(..)
+            | Ty::ReadOnly(..)
             | Ty::Unknown
             | Ty::Error => false,
         }
@@ -362,6 +363,7 @@ impl<N: Clone + PartialEq> Ty<N> {
             | Ty::Type
             | Ty::Resource
             | Ty::PromptAst => true,
+            Ty::ReadOnly(inner) => inner.is_concrete(),
             Ty::Union(..)
             | Ty::Interface(..)
             | Ty::Unknown
@@ -650,7 +652,7 @@ impl<N: Clone> LoweringTy<N> {
             return true;
         }
         match self {
-            LoweringTy::List(inner) => inner.any_node(pred),
+            LoweringTy::List(inner) | LoweringTy::ReadOnly(inner) => inner.any_node(pred),
             LoweringTy::Map { key, value, .. } => key.any_node(pred) || value.any_node(pred),
             LoweringTy::Union(members) | LoweringTy::Tuple(members) => {
                 members.iter().any(|member| member.any_node(pred))
@@ -892,6 +894,7 @@ impl<N: Clone> LoweringTy<N> {
             LoweringTy::Null => PrimitiveType::Null.to_string(),
             LoweringTy::Uint8Array => PrimitiveType::Uint8Array.to_string(),
             LoweringTy::List(inner) => format!("{}[]", inner.render_as_postfix_base(s)),
+            LoweringTy::ReadOnly(inner) => format!("ReadOnly<{}>", inner.render_with(s)),
             LoweringTy::Map {
                 key: k, value: v, ..
             } => format!("map<{}, {}>", k.render_with(s), v.render_with(s)),
@@ -927,11 +930,16 @@ impl<N: Clone> LoweringTy<N> {
                 let ps: Vec<String> = params
                     .iter()
                     .map(|param| {
+                        let prefix = param.pass_mode.prefix_str();
                         let ty = param.ty.render_with(s);
                         match (&param.name, param.mode) {
-                            (Some(name), FunctionParamMode::Optional) => format!("{name}?: {ty}"),
-                            (Some(name), FunctionParamMode::Required) => format!("{name}: {ty}"),
-                            (None, _) => ty,
+                            (Some(name), FunctionParamMode::Optional) => {
+                                format!("{prefix}{name}?: {ty}")
+                            }
+                            (Some(name), FunctionParamMode::Required) => {
+                                format!("{prefix}{name}: {ty}")
+                            }
+                            (None, _) => format!("{prefix}{ty}"),
                         }
                     })
                     .collect();
@@ -1127,6 +1135,7 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
                 inner.fmt_as_postfix_base(f)?;
                 write!(f, "[]")
             }
+            LoweringTy::ReadOnly(inner) => write!(f, "ReadOnly<{inner}>"),
             LoweringTy::Map { key, value, .. } => write!(f, "map<{key}, {value}>"),
             LoweringTy::Tuple(elements) => {
                 let parts: Vec<_> = elements.iter().map(ToString::to_string).collect();
@@ -1156,8 +1165,10 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
                 throws,
                 ..
             } => {
-                let param_strs: Vec<std::string::String> =
-                    params.iter().map(|p| p.ty.to_string()).collect();
+                let param_strs: Vec<std::string::String> = params
+                    .iter()
+                    .map(|p| format!("{}{}", p.pass_mode.prefix_str(), p.ty))
+                    .collect();
                 write!(f, "({}) -> ", param_strs.join(", "))?;
                 ret.fmt_as_function_result(f)?;
                 write!(f, " throws {throws}")

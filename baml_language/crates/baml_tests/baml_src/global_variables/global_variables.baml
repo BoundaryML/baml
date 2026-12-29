@@ -8,6 +8,7 @@
 const MAX_RETRIES = 3;
 const GREETING: string = "hello";
 const NAMES: string[] = ["ada", "grace"];
+const MUTABLE_NAMES: baml.sync.Mutex<string[]> = baml.sync.Mutex.new(["ada", "grace"]);
 const SCORES = { "ada": 1, "grace": 2 };
 const MESSAGE = `${GREETING}, ${NAMES[0]}`;
 const OPTIONAL_LIMIT: int? = null;
@@ -52,7 +53,7 @@ enum Shade {
     Dark,
 }
 
-const COUNTER = Counter { n: 0 };
+const COUNTER: baml.sync.Mutex<Counter> = baml.sync.Mutex.new(Counter { n: 0 });
 const FAVORITE_SHADE = Shade.Dark;
 
 // A handled throw: the initializer's value is the catch arm's.
@@ -76,13 +77,17 @@ const INT_TYPE = reflect.Type.of<int>();
 const CURRENT_PACKAGE = reflect.Package.current();
 
 function bump_counter() -> int {
-    COUNTER.n += 1;
-    COUNTER.n
+    COUNTER.with((mut c) -> {
+        c.n += 1;
+        c.n
+    })
 }
 
 function push_name_and_count(name: string) -> int {
-    NAMES.push(name);
-    NAMES.length()
+    MUTABLE_NAMES.with((mut names) -> {
+        names.push(name);
+        names.length()
+    })
 }
 
 function shadowed_by_local() -> int {
@@ -139,8 +144,10 @@ function qualified_function_value_call() -> int {
 }
 
 function qualified_field_mutation() -> int {
-    root.global_variables.settings.STATE.n += 1;
-    root.global_variables.settings.STATE.n
+    root.global_variables.settings.STATE.with((mut s) -> {
+        s.n += 1;
+        s.n
+    })
 }
 
 function optional_chain_on_qualified_global() -> int {
@@ -238,14 +245,14 @@ testset "global_variables" {
     }
 
     test "a global's contents are shared and mutable" {
-        let before = COUNTER.n;
+        let before = COUNTER.with((mut c) -> { c.n });
         let after = bump_counter();
         assert.equal(after, before + 1);
-        assert.equal(COUNTER.n, after)
+        assert.equal(COUNTER.with((mut c) -> { c.n }), after)
     }
 
     test "a global array can grow" {
-        let before = NAMES.length();
+        let before = MUTABLE_NAMES.with((mut names) -> { names.length() });
         assert.equal(push_name_and_count("katherine"), before + 1)
     }
 
@@ -287,7 +294,7 @@ testset "global_variables" {
     }
 
     test "a qualified global's contents are shared and mutable" {
-        let before = root.global_variables.settings.STATE.n;
+        let before = root.global_variables.settings.STATE.with((mut s) -> { s.n });
         assert.equal(qualified_field_mutation(), before + 1)
     }
 

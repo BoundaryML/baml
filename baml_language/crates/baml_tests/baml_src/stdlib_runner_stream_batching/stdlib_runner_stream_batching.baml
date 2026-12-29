@@ -37,31 +37,15 @@ function make_backlog(n: int) -> ai.stream.TurnStream {
         i = i + 1;
     }
     pending.push(ai.stream.TurnDone {  });
-    ai.stream.TurnStream {
-        _event_source: null,
-        _sse: null,
-        _decode: null,
-        _chunks: [],
-        _cursor: 0,
-        _pending: pending,
-        _pcursor: 0,
-        _text: "",
-        _stop_reason: null,
-        _usage: null,
-        _done: false,
-        _require_terminal: null,
-        _saw_terminal: false,
-        _wire_call: null,
-        _requested_model: null,
-        _child_turns: [],
-        _call_started: null,
-        _ttft_from: null,
-        _first_token_timeout: null,
-        _stream_token_timeout: null,
-        _content_deltas: 0,
-        _token_waited: baml.time.Duration.from_nanoseconds(0),
-        _capture_sse: false,
-    }
+    let sent = false;
+    ai.stream.TurnStream.from_event_source(() -> {
+        if (sent) {
+            ai.stream.Done {}
+        } else {
+            sent = true;
+            pending.clone()
+        }
+    })
 }
 
 test "agent_implements_runner_and_custom_runners_dispatch" {

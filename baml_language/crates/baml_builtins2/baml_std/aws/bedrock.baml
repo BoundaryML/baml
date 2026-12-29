@@ -146,16 +146,16 @@ class BedrockClient {
             max_tokens: max_tokens,
             temperature: temperature,
             top_p: top_p,
-            stop_sequences: stop_sequences,
+            stop_sequences: stop_sequences.clone(),
             tool_choice: tool_choice,
             cache_system_prompt: cache_system_prompt,
             cache_tools: cache_tools,
-            additional_model_request_fields: additional_model_request_fields,
-            request_body: request_body,
-            headers: headers,
-            query_params: query_params,
+            additional_model_request_fields: additional_model_request_fields.clone(),
+            request_body: request_body.clone(),
+            headers: headers.clone(),
+            query_params: query_params.clone(),
             capture_wire: capture_wire,
-            timeout: timeout,
+            timeout: timeout.clone(),
         }
     }
 

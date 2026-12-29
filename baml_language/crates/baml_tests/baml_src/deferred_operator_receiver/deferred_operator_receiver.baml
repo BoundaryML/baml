@@ -3,7 +3,7 @@
 // the operator resolved, typed the call `Error` with no diagnostic, and
 // emission panicked with "indirect calls require an explicit caller layout".
 // One case per way a generic can leave its result bounded but unsolved.
-function id<T>(x: T) -> T {
+function id<T>(move x: T) -> T {
     x
 }
 

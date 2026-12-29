@@ -2,55 +2,75 @@ function integration_dependency() -> reflect.Package {
     return reflect.Package.compile(
         {
             "dependency.baml": `
-                class Counts { hooks int defaults int bodies int }
+                class CountsData { hooks int defaults int bodies int }
+                type Counts = baml.sync.Mutex<CountsData>
+                function new_counts() -> Counts throws never {
+                    baml.sync.Mutex.new(CountsData { hooks: 0, defaults: 0, bodies: 0 })
+                }
+                function inc_hooks(counts: Counts) -> void throws never {
+                    counts.with((mut c: CountsData) -> void { c.hooks += 1; })
+                }
+                function inc_defaults(counts: Counts) -> void throws never {
+                    counts.with((mut c: CountsData) -> void { c.defaults += 1; })
+                }
+                function inc_bodies(counts: Counts) -> void throws never {
+                    counts.with((mut c: CountsData) -> void { c.bodies += 1; })
+                }
+                function read_counts(counts: Counts) -> CountsData throws never {
+                    counts.with((mut c: CountsData) -> CountsData { c.clone() })
+                }
                 interface Runner { function run(self, value: int) -> int throws never; }
                 function default_value(counts: Counts) -> int throws never {
-                    counts.defaults += 1;
+                    inc_defaults(counts);
                     17
                 }
                 function choose(counts: Counts, value: int, settings: trace.Settings) -> trace.Options throws never {
-                    counts.hooks += 1;
+                    inc_hooks(counts);
                     trace.context(metadata = { "selected": true })
                 }
                 /// baml:$trace=choose
                 function target(counts: Counts, value: int = default_value(counts)) -> int throws never {
                     assert.equal(trace.current_context().metadata["selected"], true);
-                    assert.equal(counts.hooks, counts.bodies + 1);
-                    counts.bodies += 1;
+                    let snap = read_counts(counts);
+                    assert.equal(snap.hooks, snap.bodies + 1);
+                    inc_bodies(counts);
                     value
                 }
                 function choose_generic<T>(counts: Counts, value: T, settings: trace.Settings) -> trace.Options throws never {
-                    counts.hooks += 1;
+                    inc_hooks(counts);
                     trace.span(inputs = true).context(metadata = { "selected": true })
                 }
                 /// baml:$trace=choose_generic
                 function generic<T>(counts: Counts, value: T) -> T throws never {
                     assert.equal(trace.current_context().metadata["selected"], true);
-                    assert.equal(counts.hooks, counts.bodies + 1);
-                    counts.bodies += 1;
-                    value
+                    let snap = read_counts(counts);
+                    assert.equal(snap.hooks, snap.bodies + 1);
+                    inc_bodies(counts);
+                    value.clone()
                 }
                 class Worker {
                     counts Counts
                     /// baml:$trace=choose_method
                     function run(self, value: int) -> int throws never {
                         assert.equal(trace.current_context().metadata["selected"], true);
-                        assert.equal(self.counts.hooks, self.counts.bodies + 1);
-                        self.counts.bodies += 1;
+                        let snap = read_counts(self.counts);
+                        assert.equal(snap.hooks, snap.bodies + 1);
+                        inc_bodies(self.counts);
                         value
                     }
                     implements Runner {
                         /// baml:$trace=choose_method
                         function run(self, value: int) -> int throws never {
                             assert.equal(trace.current_context().metadata["selected"], true);
-                            assert.equal(self.counts.hooks, self.counts.bodies + 1);
-                            self.counts.bodies += 1;
+                            let snap = read_counts(self.counts);
+                            assert.equal(snap.hooks, snap.bodies + 1);
+                            inc_bodies(self.counts);
                             value
                         }
                     }
                 }
                 function choose_method(receiver: Worker, value: int, settings: trace.Settings) -> trace.Options throws never {
-                    receiver.counts.hooks += 1;
+                    inc_hooks(receiver.counts);
                     trace.context(metadata = { "selected": true })
                 }
                 /// baml:$trace=trace.hidden
@@ -74,22 +94,23 @@ function integration_consumer(dependency: reflect.Package) -> reflect.Package {
                     target($trace = options)
                 }
                 function run() -> int {
-                    let counts = dep.Counts { hooks: 0, defaults: 0, bodies: 0 };
+                    let counts = dep.new_counts();
                     assert.equal(dep.target(counts), 17);
                     let indirect = dep.target;
                     assert.equal(indirect(counts, value = 18), 18);
                     assert.equal(dep.generic(counts, "generic"), "generic");
                     let worker = dep.Worker { counts };
                     assert.equal(worker.run(19), 19);
-                    let bound = worker.run;
+                    let bound = worker.clone().run;
                     assert.equal(bound(20), 20);
                     let virtual: dep.Runner = worker;
                     assert.equal(virtual.run(21), 21);
                     let child = spawn { dep.generic(counts, "child") };
                     assert.equal(await child, "child");
-                    assert.equal(counts.hooks, 7);
-                    assert.equal(counts.bodies, 7);
-                    assert.equal(counts.defaults, 1);
+                    let snap = dep.read_counts(counts);
+                    assert.equal(snap.hooks, 7);
+                    assert.equal(snap.bodies, 7);
+                    assert.equal(snap.defaults, 1);
                     assert.equal(dep.hidden($trace = trace.span(inputs = true)), false);
                     assert.equal(dep.timing($trace = trace.span(inputs = true)), false);
                     assert.equal(dep.span($trace = trace.hidden()), true);

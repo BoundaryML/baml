@@ -335,23 +335,26 @@ async fn a_runtime_packages_class_is_finalized_without_a_host_finalizer() {
     let output = baml_test!(
         r####"
 function main() -> string[] {
-  let log: string[] = [];
+  let empty: string[] = [];
+  let log: baml.sync.Mutex<string[]> = baml.sync.Mutex.new(move empty);
   let pkg = reflect.Package.compile({ "app.baml": `
 class Resource {
-  log string[]
+  log baml.sync.Mutex<string[]>
   implements baml.Cleanup {
-    function cleanup(self) -> void throws never { self.log.push("cleaned"); }
+    function cleanup(self) -> void throws never {
+      self.log.with((mut xs) -> void throws never { xs.push("cleaned"); });
+    }
   }
 }
-function abandon(log: string[]) -> void {
-  let resource = Resource { log: log };
-  resource.log.push("created");
+function abandon(log: baml.sync.Mutex<string[]>) -> void {
+  let resource = Resource { log: log.clone() };
+  resource.log.with((mut xs) -> void throws never { xs.push("created"); });
 }
 ` });
-  let abandon = pkg.get_function<(log: string[]) -> void>("root.abandon");
+  let abandon = pkg.get_function<(log: baml.sync.Mutex<string[]>) -> void>("root.abandon");
   abandon(log);
   baml.sys.collect_garbage();
-  log
+  log.with((mut xs) -> string[] throws never { xs.clone() })
 }
 "####
     );

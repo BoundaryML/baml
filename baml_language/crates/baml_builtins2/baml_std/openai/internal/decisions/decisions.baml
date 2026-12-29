@@ -59,7 +59,7 @@ function options(ty: reflect.Type) -> ChoiceOption[] {
         let out: ChoiceOption[] = [];
         for (let member in union.member_types()) {
             for (let option in options(member)) {
-                out.push(option);
+                out.push(move option);
             }
         }
         return out;
@@ -184,7 +184,7 @@ function collect(
                         ancestors.concat([ty]),
                     )
                 ) {
-                    out.push(leaf);
+                    out.push(move leaf);
                 }
             }
         }
@@ -200,7 +200,7 @@ function collect(
         for (let option in options(ty)) {
             if (!seen.has(option.key)) {
                 let _ = seen.set(option.key, true);
-                choices.push(option);
+                choices.push(move option);
             }
         }
         if (choices.length() < 2 || choices.length() > 255) {
@@ -285,13 +285,13 @@ function plan(input: ai.ModelTurnInput) -> Plan {
     // assistant text as ordered evidence, rather than a chat conversation.
     for (let entry in input.journal.entries()) {
         let blocks: ai.content.Block[] = match (entry) {
-            let user: ai.events.UserMessage => user.content,
+            let user: ai.events.UserMessage => user.content.clone(),
             let assistant: ai.events.AssistantMessage => {
                 let out: ai.content.Block[] = [];
                 for (let block in assistant.content) {
                     match (block) {
-                        let text: ai.content.Text => out.push(text),
-                        let media: ai.content.Media => out.push(media),
+                        let text: ai.content.Text => out.push(text.clone()),
+                        let media: ai.content.Media => out.push(media.clone()),
                         let tool: ai.content.ToolUse => {
                             throw reject("Decisions does not support tool history");
                         },
@@ -390,11 +390,11 @@ function request(
                 if let description: string = option.description {
                     let _ = choice.set("description", description);
                 }
-                choices.push(choice);
+                choices.push(move choice);
             }
-            let _ = question.set("choices", choices);
+            let _ = question.set("choices", move choices);
         }
-        questions.push(question);
+        questions.push(move question);
     }
     let headers: map<string, string> = { "content-type": "application/json" };
     if (!preview) {
@@ -522,7 +522,7 @@ function invoke(c: root.DecisionsClient, input: ai.ModelTurnInput) -> ai.ModelTu
         if (answers.has(name)) {
             throw failed(`Duplicate Decisions answer ${name}`);
         }
-        let _ = answers.set(name, answer);
+        let _ = answers.set(name, move answer);
     }
     let values: map<string, unknown> = {};
     for (let leaf in p.leaves) {

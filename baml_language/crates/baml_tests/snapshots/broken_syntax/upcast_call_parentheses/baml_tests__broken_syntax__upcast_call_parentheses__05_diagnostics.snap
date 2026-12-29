@@ -82,3 +82,27 @@ source: crates/baml_tests/src/generated_tests.rs
      ·                    ───────┬───────
      ·                           ╰── `.upcast<Named>()` takes no arguments; it views the value at an interface and is not a method call
      ╰────
+
+  [type] E0200
+
+  × cannot move out of `p`: `p` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+     ╭─[upcast_call_parentheses.baml:108:23]
+ 108 │     let view: Named = p.upcast<Named>();
+     ·                       ─
+     ╰────
+
+  [type] E0200
+
+  × cannot move out of `value`: `value` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+     ╭─[upcast_call_parentheses.baml:145:9]
+ 145 │         value
+     ·         ─────
+     ╰────
+
+  [type] E0200
+
+  × cannot move out of `s`: `s` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+     ╭─[upcast_call_parentheses.baml:156:26]
+ 156 │     let viewed: Titled = s.upcast<Titled>();
+     ·                          ─
+     ╰────

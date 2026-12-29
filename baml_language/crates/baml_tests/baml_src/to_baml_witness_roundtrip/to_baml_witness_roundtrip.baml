@@ -15,7 +15,7 @@ test "witnessed_to_baml_round_trip_preserves_the_definition_tuple" {
     let checked_source = source
         + `
 
-            function as_named(value: Person) -> Named<Value = string> {
+            function as_named(move value: Person) -> Named<Value = string> {
               value
             }
         `;

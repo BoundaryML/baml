@@ -234,7 +234,7 @@ testset "json attributes" {
     test "a flatten map is a copy that refuses a cycle" {
         let src = baml.json.parse(`{"id":"i","type":"t","n":{"a":1}}`);
         let c = baml.json.to<Config>(src);
-        match (c.extra["n"]) {
+        match (c.extra.delete("n")) {
             let m: map<string, json> => { m["a"] = 2; }
             _ => {}
         }

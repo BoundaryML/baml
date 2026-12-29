@@ -133,8 +133,8 @@ function _turn_input(
 ) -> ai.ModelTurnInput {
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
-        journal: journal,
-        toolbox: toolbox,
+        journal: journal.clone(),
+        toolbox: toolbox.clone(),
         output_type: spec.output_type(),
     }
 }
@@ -637,7 +637,7 @@ function bedrock_tool_replay() -> string {
         ai.events.UserMessage.new("weather in SF and NY?"),
         ai.events.AssistantMessage {
             content: [
-                ai.content.ToolUse { id: "tu_1", name: "get_weather", args: args },
+                ai.content.ToolUse { id: "tu_1", name: "get_weather", args: args.clone() },
                 ai.content.ToolUse { id: "tu_2", name: "get_weather", args: args },
             ],
             resolved_model: ai.events.ModelKey { provider: "aws-bedrock", model: _model() },
@@ -858,18 +858,18 @@ test "bedrock_cache_delimiter_media_ttl" {
 
 // A non-null `args` is not checked, defaulted or rewritten: a null member, a
 // nested value and a non-object all go on the wire as written.
-function BedrockCacheArgs(args: json) -> string {
+function BedrockCacheArgs(args: baml.sync.Mutex<json>) -> string {
     client: "openai/gpt-4o-mini"
     prompt: `
         ${role("user")}
         Stable.
-        ${cache(args)}
+        ${cache(args.with((mut a: json) -> json { a.clone() }))}
         Variable.
     `
 }
 
 function _cache_args_block(args: json) -> json {
-    let body = _cached_body(BedrockCacheArgs@spec(args));
+    let body = _cached_body(BedrockCacheArgs@spec(baml.sync.Mutex.new(args.clone())));
     baml.json.path<json>(body, ".messages[0].content[1]")
 }
 
@@ -983,12 +983,12 @@ test "bedrock_cache_default_args" {
     assert.equal(_default_cache_content("us.meta.llama3-3-70b-instruct-v1:0"), unmarked);
     // null `args` is the default
     let nulled: json = [{ "text": "Stable." }, { "cachePoint": { "type": "default" } }, { "text": "Variable." }];
-    assert.equal(baml.json.path<json>(_cached_body(BedrockCacheArgs@spec(null)), ".messages[0].content"), nulled);
+    assert.equal(baml.json.path<json>(_cached_body(BedrockCacheArgs@spec(baml.sync.Mutex.new<json>(null))), ".messages[0].content"), nulled);
     // explicit args are sent as written to a model the default skips
     let llama = aws.BedrockClient.new(model = "us.meta.llama3-3-70b-instruct-v1:0", region = "us-east-1");
     let explicit = _body(
         llama,
-        _turn_input(BedrockCacheArgs@spec({ "type": "default" }), _empty_journal(), _no_tools()),
+        _turn_input(BedrockCacheArgs@spec(baml.sync.Mutex.new<json>({ "type": "default" })), _empty_journal(), _no_tools()),
     );
     let checkpoint: json = { "cachePoint": { "type": "default" } };
     assert.equal(baml.json.path<json>(explicit, ".messages[0].content[1]"), checkpoint)

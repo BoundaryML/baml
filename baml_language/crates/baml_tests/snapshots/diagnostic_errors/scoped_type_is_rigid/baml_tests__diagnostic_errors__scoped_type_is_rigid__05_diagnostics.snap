@@ -2,6 +2,30 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0200
+
+  × cannot move out of `v`: `v` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[scoped_type_is_rigid.baml:14:44]
+ 14 │ function echo<T>(v: T) -> T throws never { v }
+    ·                                            ─
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `v`: `v` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[scoped_type_is_rigid.baml:17:42]
+ 17 │     if (fail) { throw Boom<T> { payload: v } }
+    ·                                          ─
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `x`: `x` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[scoped_type_is_rigid.baml:23:21]
+ 23 │         let x: T => x,
+    ·                     ─
+    ╰────
+
   [type] E0001
 
   × type `T` does not implement interface `Named`

@@ -76,7 +76,7 @@ test "captured_local_future_is_int_future" {
 // of this function. The spawn lowers `T` to a frame reference that the
 // runtime resolves against the caller-supplied type args.
 function spawn_is_int_future<T>(v: T) -> bool throws never {
-    let f = spawn { v };
+    let f = spawn { v.clone() };
     let observed = f is baml.future.Future<int, never>;
     let _ = await f;
     observed

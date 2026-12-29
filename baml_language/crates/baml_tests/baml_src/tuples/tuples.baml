@@ -123,11 +123,11 @@ test "union_of_tuples_slot_access" {
 
 
 function tp_swap<A, B>(t: (A, B)) -> (B, A) {
-    (t.1, t.0)
+    (t.1.clone(), t.0.clone())
 }
 
 function tp_identity<T>(x: T) -> T {
-    x
+    x.clone()
 }
 
 test "generic_tuple_functions" {
@@ -358,7 +358,7 @@ function tp_is_of<T>(v: unknown) -> bool {
 }
 
 function tp_wrap<T>(x: T) -> (T,) {
-    (x,)
+    (x.clone(),)
 }
 
 function tp_wrap_optional_is() -> bool {
@@ -472,7 +472,7 @@ test "decoded_tuple_carries_its_target_slot_types" {
     assert.is_true(tp_decoded_slot_type())
 }
 
-function tp_swap_by_pattern<A, B>(t: (A, B)) -> (B, A) {
+function tp_swap_by_pattern<A, B>(move t: (A, B)) -> (B, A) {
     let (let a, let b) = t;
     (b, a)
 }

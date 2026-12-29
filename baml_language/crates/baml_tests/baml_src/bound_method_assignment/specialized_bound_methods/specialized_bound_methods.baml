@@ -5,14 +5,14 @@
 
 class Box<T> {
     v: T,
-    function get(self) -> T throws never { self.v }
+    function get(self) -> T throws never { self.v.clone() }
     function pair<U>(self, u: U) -> string throws never {
         `${reflect.Type.of<T>().to_string()}:${self.v.to_string()}:${reflect.Type.of<U>().to_string()}:${u.to_string()}`
     }
 }
 
 class Echo {
-    function id<T>(self, x: T) -> T throws never { x }
+    function id<T>(self, x: T) -> T throws never { x.clone() }
 }
 
 interface Area {

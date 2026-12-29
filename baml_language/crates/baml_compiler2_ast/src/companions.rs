@@ -218,6 +218,7 @@ fn llm_parse(parent: &FunctionDef) -> Option<FunctionDef> {
     let return_type = parent.return_type.clone()?;
     let json_param = Param {
         name: Name::new("json"),
+        pass_mode: baml_base::PassMode::Read,
         type_expr: Some((TypeExprKind::String).at(parent.span)),
         default: None,
         span: parent.span,

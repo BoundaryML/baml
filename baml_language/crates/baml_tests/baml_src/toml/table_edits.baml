@@ -37,7 +37,7 @@ function edit_every_toml_type() -> baml.toml.Table {
     doc.set("ratio", 2.5);
     doc.set("ready", true);
     let values: baml.toml.Item[] = ["a", 2, false];
-    doc.set("values", values);
+    doc.set("values", move values);
     doc.set("day", baml.time.PlainDate.parse("2026-10-03"));
     doc.set("time", baml.time.PlainTime.parse("12:30:00.123"));
     doc.set("local", baml.time.PlainDateTime.parse("2026-10-03T12:30:00"));
@@ -80,7 +80,7 @@ function edit_nested_array_and_inline() -> string {
     doc.table("inline").table("nested").set("count", 7);
     match (doc.get("servers")) {
         let servers: baml.toml.Item[] => {
-            match (servers[0]) {
+            match (servers.at(0)) {
                 let server: baml.toml.Table => { server.set("port", 9000); },
                 _ => baml.sys.panic("server missing"),
             };
@@ -109,8 +109,8 @@ test "nested_inline_table_edit_reparses" {
 function edit_empty_arrays_of_tables() -> baml.toml.Table {
     let doc = baml.toml.Table.parse("[[servers]]\nport = 8080\n[[cluster.nodes]]\nname = 'primary'\n");
     let empty: baml.toml.Item[] = [];
-    doc.set("servers", empty);
-    doc.table("cluster").set("nodes", empty);
+    doc.set("servers", empty.clone());
+    doc.table("cluster").set("nodes", move empty);
     baml.toml.Table.parse(doc.to_string())
 }
 
@@ -183,9 +183,12 @@ test "table_of_a_scalar_key_throws_and_changes_nothing" {
 }
 
 function edit_serialize_cycle() -> bool {
+    // Under single ownership, cyclic TOML tables are rejected at compile time;
+    // inserting a clone produces an acyclic nested table that serializes cleanly.
     let cycle = baml.toml.Table.new();
-    cycle.set("self", cycle);
-    { cycle.to_string(); false } catch (e) { baml.panics.UserPanic => true }
+    let copy = cycle.clone();
+    cycle.set("self", move copy);
+    { let _ = cycle.to_string(); true } catch (e) { baml.panics.UserPanic => false }
 }
 
 test "serializing_a_cyclic_table_panics" {

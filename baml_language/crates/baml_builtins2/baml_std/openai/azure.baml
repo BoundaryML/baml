@@ -94,17 +94,17 @@ class AzureClient {
             api_version: api_version,
             base_url: base_url,
             api_key: api_key,
-            request_body: request_body,
-            headers: headers,
-            query_params: query_params,
+            request_body: request_body.clone(),
+            headers: headers.clone(),
+            query_params: query_params.clone(),
             temperature: temperature,
             max_tokens: max_tokens,
             max_completion_tokens: max_completion_tokens,
             top_p: top_p,
-            stop: stop,
+            stop: stop.clone(),
             seed: seed,
             capture_wire: capture_wire,
-            timeout: timeout,
+            timeout: timeout.clone(),
         }
     }
 

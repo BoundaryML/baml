@@ -32,7 +32,7 @@ function test_no_leak_after_lambda(obj: Outer) -> string {
   let get_value = () -> int { obj.inner.value }
   let v = get_value()
   // This field access is in the parent scope — must have its own clean resolutions
-  let result = obj
+  let result = obj.clone()
   result.name
 }
 

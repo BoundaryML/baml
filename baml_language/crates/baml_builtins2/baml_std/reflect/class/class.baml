@@ -62,13 +62,15 @@ class Field {
     /// Read this field from its bound owner. An ownerless type-side descriptor
     /// returns `null`.
     function value<T>(self) -> T? throws root.errors.TypeMismatch {
-        let owner: root.AnyClass = self._owner else {
-            return null;
-        };
-        root.Class.get_field<T>(owner, self.name) catch (e) {
-            root.errors.CompilationError { message } => {
-                throw root.errors.TypeMismatch { message: message };
+        match (self._owner) {
+            let owner: root.AnyClass => {
+                root.Class.get_field<T>(owner, self.name) catch (e) {
+                    root.errors.CompilationError { message } => {
+                        throw root.errors.TypeMismatch { message: message };
+                    },
+                }
             },
+            _ => null,
         }
     }
 }

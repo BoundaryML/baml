@@ -56,7 +56,7 @@ class ChunkedStreamClient {
 function stream_note(chunks: string[]) -> string {
     let stream = ai.stream.from_spec<Note>(
         ExtractNote@spec("x"),
-        client = ChunkedStreamClient { chunks: chunks },
+        client = ChunkedStreamClient { chunks: chunks.clone() },
     );
     let titles: string[] = [];
     while let partial: Note = stream.next() {
@@ -162,12 +162,10 @@ test "stream handoff retains lifetime through a spawned consumer" {
 }
 
 
-class HookCounter {
-    calls: int,
-}
+type HookCounter = baml.sync.Mutex<int>
 
 function record_entry(input: string, counter: HookCounter, settings: trace.Settings) -> trace.Options throws never {
-    counter.calls += 1;
+    counter.with((mut c: int) -> void { c += 1; });
     trace.span(inputs = true, output = true).context(metadata = { "entry": "direct" })
 }
 
@@ -178,19 +176,19 @@ function HookedNote(input: string, counter: HookCounter) -> Note {
 }
 
 test "AI declaration hooks run only on direct and pointer calls" {
-    let counter = HookCounter { calls: 0 };
+    let counter: HookCounter = baml.sync.Mutex.new(0);
     let provider = ChunkedStreamClient { chunks: ["{\"title\":\"Hi\",\"body\":\"there\"}"] };
     // With telemetry disabled hooks are suppressed; compare paths to the first call.
     assert.equal(HookedNote("x", counter, client = provider).title, "Hi");
-    let per_call = counter.calls;
+    let per_call = counter.with((mut c: int) -> int { c });
     let callable = HookedNote;
     assert.equal(callable("x", counter, client = provider).title, "Hi");
-    assert.equal(counter.calls, per_call * 2);
+    assert.equal(counter.with((mut c: int) -> int { c }), per_call * 2);
     let spec = HookedNote@spec("x", counter);
     assert.equal(spec.call(client = provider).title, "Hi");
     assert.equal(ai.Agent.new(client = provider).run(spec).value.title, "Hi");
     assert.equal(HookedNote@stream("x", counter, client = provider).final().title, "Hi");
-    assert.equal(counter.calls, per_call * 2);
+    assert.equal(counter.with((mut c: int) -> int { c }), per_call * 2);
     assert.equal(spec.arguments().has("client"), false);
     assert.equal(spec.arguments().has("on_event"), false);
 }

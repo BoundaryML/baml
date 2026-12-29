@@ -47,6 +47,7 @@ pub(crate) enum Truthiness {
 pub(crate) fn truthiness(ty: &Ty) -> Truthiness {
     match ty.kind() {
         InferTy::Null => Truthiness::AlwaysFalsy,
+        InferTy::ReadOnly(inner) => truthiness(inner),
         InferTy::Literal(lit, _) => literal_truthiness(lit),
         // Runtime-decided scalars and containers: any of them can hold a
         // falsy value.

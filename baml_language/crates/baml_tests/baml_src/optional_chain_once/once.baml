@@ -16,7 +16,7 @@ class OcItem {
     }
 
     function pick<T>(self, v: T) -> T {
-        v
+        v.clone()
     }
 
     function add(self, n: int) -> int {
@@ -33,12 +33,12 @@ class OcItem {
 class OcCounter {
     calls: int,
 
-    function bump(self) -> int {
+    function bump(mut self) -> int {
         self.calls += 1;
         self.calls
     }
 
-    function item(self) -> OcItem | null {
+    function item(mut self) -> OcItem | null {
         self.calls += 1;
         OcItem {
             name: "n",
@@ -49,7 +49,7 @@ class OcCounter {
     }
 
     // Present the first time, null after: a second evaluation shows.
-    function once(self) -> OcItem | null {
+    function once(mut self) -> OcItem | null {
         self.calls += 1;
         if (self.calls == 1) {
             OcItem {
@@ -68,7 +68,7 @@ class OcCounter {
         }
     }
 
-    function list(self) -> int[] | null {
+    function list(mut self) -> int[] | null {
         self.calls += 1;
         if (self.calls == 1) {
             [10, 20]
@@ -77,7 +77,7 @@ class OcCounter {
         }
     }
 
-    function table(self) -> map<string, int> | null {
+    function table(mut self) -> map<string, int> | null {
         self.calls += 1;
         if (self.calls == 1) {
             { "a": 5 }
@@ -86,7 +86,7 @@ class OcCounter {
         }
     }
 
-    function greeter(self) -> OcGreets | null {
+    function greeter(mut self) -> OcGreets | null {
         self.calls += 1;
         if (self.calls == 1) {
             OcItem {
@@ -138,7 +138,7 @@ test "interface_receiver_is_evaluated_once" {
 class OcMaker {
     calls: int,
 
-    function callback(self) -> ((int) -> int throws never) | null {
+    function callback(mut self) -> ((int) -> int throws never) | null {
         self.calls += 1;
         if (self.calls == 1) {
             (n: int) -> int throws never { n * 2 }

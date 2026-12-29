@@ -355,7 +355,7 @@ test "random_int_maps_64_bits" {
 }
 
 class RejectionThenAcceptedRng {
-    calls: int,
+    calls: baml.sync.Mutex<int>,
 
     implements baml.random.Rng {
         function random(self, bytes: int) -> uint8array {
@@ -364,8 +364,11 @@ class RejectionThenAcceptedRng {
         }
 
         function random_int(self) -> int {
-            self.calls += 1;
-            if (self.calls == 1) {
+            let n = self.calls.with((mut c) -> int {
+                c += 1;
+                c
+            });
+            if (n == 1) {
                 // 2^64 draws leave a one-value rejection tail for [0, 5):
                 // the maximum draw.
                 int.max_value()
@@ -379,9 +382,9 @@ class RejectionThenAcceptedRng {
 }
 
 test "int_random_rejection_boundary" {
-    let rng = RejectionThenAcceptedRng { calls: 0 };
+    let rng = RejectionThenAcceptedRng { calls: baml.sync.Mutex.new(0) };
     assert.equal(int.random(0, 5, rng = rng), 4);
-    assert.equal(rng.calls, 2)
+    assert.equal(rng.calls.with((mut c) -> int { c }), 2)
 }
 
 // Throw tests (deterministic — included regardless of randomness skip).
@@ -850,7 +853,8 @@ test "int_boxed_values_as_map_keys" {
 
 test "int_boxed_values_sort" {
     let xs = [int.max_value(), 1, int.min_value(), int_add_(4611686018427387903, 1), -1];
-    assert.equal(xs.sort(), [int.min_value(), -1, 1, 4611686018427387904, int.max_value()])
+    xs.sort();
+    assert.equal(xs, [int.min_value(), -1, 1, 4611686018427387904, int.max_value()])
 }
 
 // ─── regression: bare-literal method receiver (B-614) ─────────────────────────

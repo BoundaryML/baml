@@ -283,7 +283,7 @@ function codex_calls(id: string, name: string, args: json) -> string {
 function codex_fold(lines: string[]) -> codex.internal.RunState {
     let state = codex.internal.new_run_state();
     for (let line in lines) {
-        codex.internal.fold_event(state, baml.json.parse(line));
+        codex.internal.fold_event(mut state, baml.json.parse(line));
     }
     state
 }
@@ -320,8 +320,7 @@ test "codex_fold_failure" {
 function codex_calls_content() -> string {
     let blocks = codex.internal
         .envelope_content(codex_calls("c1", "lookup", { "q": "a \"quoted\" arg" }), 0);
-    let first = blocks[0];
-    match (first) {
+    match (blocks[0]) {
         let call: ai.content.ToolUse => `${blocks.length()}|${call.id}|${call.name}|${baml.json.stringify(baml.json.from(call.args))}`,
         _ => "not a tool call",
     }
@@ -507,7 +506,7 @@ const CODEX_FAKE = `
 function codex_answer(turn: ai.ModelTurn) -> CodexAnswer {
     let parsed = turn.parsed_output ?? baml.sys.panic("no parsed output");
     match (parsed.value) {
-        let answer: CodexAnswer => answer,
+        let answer: CodexAnswer => answer.clone(),
         _ => baml.sys.panic("the parsed output is not a CodexAnswer"),
     }
 }
@@ -534,7 +533,7 @@ function codex_input<T>(spec: ai.FunctionSpec<T>, toolbox: ai.tools.Toolbox) -> 
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal.new(spec),
-        toolbox: toolbox,
+        toolbox: toolbox.clone(),
         output_type: spec.output_type(),
     }
 }

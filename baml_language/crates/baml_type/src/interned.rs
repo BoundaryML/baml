@@ -277,6 +277,20 @@ impl InferFunctionParamTy {
             name,
             ty,
             mode: FunctionParamMode::Required,
+            pass_mode: baml_base::PassMode::Read,
+        }
+    }
+
+    pub fn required_with_pass_mode(
+        name: Option<Name>,
+        ty: Ty,
+        pass_mode: baml_base::PassMode,
+    ) -> InferFunctionParamTy {
+        InferFunctionParamTy {
+            name,
+            ty,
+            mode: FunctionParamMode::Required,
+            pass_mode,
         }
     }
 }
@@ -372,7 +386,7 @@ pub fn for_each_child(kind: &InferTy, mut visit: impl FnMut(&Ty)) {
             args.iter().for_each(&mut visit);
             assoc.iter().for_each(|(_, ty)| visit(ty));
         }
-        InferTy::List(inner) => visit(inner),
+        InferTy::List(inner) | InferTy::ReadOnly(inner) => visit(inner),
         InferTy::Map { key, value, .. } => {
             visit(key);
             visit(value);
@@ -448,6 +462,7 @@ impl InferTy {
                     .collect(),
             ),
             InferTy::List(inner) => InferTy::List(f(inner)),
+            InferTy::ReadOnly(inner) => InferTy::ReadOnly(f(inner)),
             InferTy::Map { key, value } => InferTy::Map {
                 key: f(key),
                 value: f(value),
@@ -465,6 +480,7 @@ impl InferTy {
                         name: param.name.clone(),
                         ty: f(&param.ty),
                         mode: param.mode,
+                        pass_mode: param.pass_mode,
                     })
                     .collect(),
                 ret: f(ret),
@@ -540,6 +556,7 @@ impl Ty {
                 InferTy::EnumVariant(name.clone(), variant.clone())
             }
             crate::Ty::List(inner) => InferTy::List(Ty::from_plain(inner)),
+            crate::Ty::ReadOnly(inner) => InferTy::ReadOnly(Ty::from_plain(inner)),
             crate::Ty::Map { key, value } => InferTy::Map {
                 key: Ty::from_plain(key),
                 value: Ty::from_plain(value),
@@ -557,6 +574,7 @@ impl Ty {
                         name: param.name.clone(),
                         ty: Ty::from_plain(&param.ty),
                         mode: param.mode,
+                        pass_mode: param.pass_mode,
                     })
                     .collect(),
                 ret: Ty::from_plain(ret),
@@ -634,6 +652,7 @@ impl Ty {
                 crate::Ty::EnumVariant(name.clone(), variant.clone())
             }
             InferTy::List(inner) => crate::Ty::List(Box::new(inner.to_plain_closed())),
+            InferTy::ReadOnly(inner) => crate::Ty::ReadOnly(Box::new(inner.to_plain_closed())),
             InferTy::Map { key, value } => crate::Ty::Map {
                 key: Box::new(key.to_plain_closed()),
                 value: Box::new(value.to_plain_closed()),
@@ -651,6 +670,7 @@ impl Ty {
                         name: param.name.clone(),
                         ty: param.ty.to_plain_closed(),
                         mode: param.mode,
+                        pass_mode: param.pass_mode,
                     })
                     .collect(),
                 ret: Box::new(ret.to_plain_closed()),

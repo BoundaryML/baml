@@ -79,14 +79,14 @@ test "defer_sees_final_value_of_mutated_local" {
 // a shared array the defer pushes to (read after the catch).
 function defer_call_throws_boom() -> void { throw "boom" }
 
-function defer_call_throws_risky(log: string[]) -> void {
+function defer_call_throws_risky(mut log: string[]) -> void {
   defer { log.push("cleanup") }
   defer_call_throws_boom()
 }
 
 function defer_call_throws_main() -> string[] {
   let log: string[] = []
-  defer_call_throws_risky(log) catch (e) {
+  defer_call_throws_risky(mut log) catch (e) {
     _ => { log.push("caught") }
   }
   log
@@ -99,7 +99,7 @@ test "defer_runs_when_called_function_throws" {
 // Two armed defers, then a call throws after both: they run last-first.
 function defer_unwind_lifo_boom() -> void { throw "boom" }
 
-function defer_unwind_lifo_risky(log: string[]) -> void {
+function defer_unwind_lifo_risky(mut log: string[]) -> void {
   defer { log.push("a") }
   defer { log.push("b") }
   defer_unwind_lifo_boom()
@@ -107,7 +107,7 @@ function defer_unwind_lifo_risky(log: string[]) -> void {
 
 function defer_unwind_lifo_main() -> string[] {
   let log: string[] = []
-  defer_unwind_lifo_risky(log) catch (e) {
+  defer_unwind_lifo_risky(mut log) catch (e) {
     _ => {}
   }
   log
@@ -124,7 +124,7 @@ function defer_armed_only_maybe_throw(x: int) -> void {
   if (x > 0) { throw "boom" }
 }
 
-function defer_armed_only_risky(log: string[]) -> void {
+function defer_armed_only_risky(mut log: string[]) -> void {
   defer { log.push("a") }
   defer_armed_only_maybe_throw(1)
   defer { log.push("b") }
@@ -133,7 +133,7 @@ function defer_armed_only_risky(log: string[]) -> void {
 
 function defer_armed_only_main() -> string[] {
   let log: string[] = []
-  defer_armed_only_risky(log) catch (e) {
+  defer_armed_only_risky(mut log) catch (e) {
     _ => {}
   }
   log
@@ -147,7 +147,7 @@ test "defer_unwind_runs_only_armed_defers" {
 
 // A defer runs when the function `return`s early (observed via a shared
 // array, since the early return skips the rest of the body).
-function defer_early_return_helper(log: string[], early: bool) -> int {
+function defer_early_return_helper(mut log: string[], early: bool) -> int {
   defer { log.push("cleanup") }
   if (early) { return 1 }
   log.push("after")
@@ -156,7 +156,7 @@ function defer_early_return_helper(log: string[], early: bool) -> int {
 
 function defer_early_return_main() -> string[] {
   let log: string[] = []
-  defer_early_return_helper(log, true)
+  defer_early_return_helper(mut log, true)
   log
 }
 
@@ -198,14 +198,14 @@ test "defer_runs_on_continue" {
 
 // An explicit `throw` in the deferring function runs the defer, then the
 // throw propagates to the caller's catch.
-function defer_explicit_throw_risky(log: string[]) -> void {
+function defer_explicit_throw_risky(mut log: string[]) -> void {
   defer { log.push("cleanup") }
   throw "boom"
 }
 
 function defer_explicit_throw_main() -> string[] {
   let log: string[] = []
-  defer_explicit_throw_risky(log) catch (e) {
+  defer_explicit_throw_risky(mut log) catch (e) {
     _ => { log.push("caught") }
   }
   log
@@ -221,7 +221,7 @@ test "defer_runs_on_explicit_throw_in_same_function" {
 // X and is what the caller catches.
 function defer_throwing_defer_trigger() -> void { throw "X" }
 
-function defer_throwing_defer_risky(log: string[]) -> void {
+function defer_throwing_defer_risky(mut log: string[]) -> void {
   defer { log.push("a") }                    // runs LAST
   defer { log.push("b"); throw "from_b" }    // runs FIRST, throws
   defer_throwing_defer_trigger()             // throws "X" -> unwind
@@ -229,7 +229,7 @@ function defer_throwing_defer_risky(log: string[]) -> void {
 
 function defer_throwing_defer_main() -> string[] {
   let log: string[] = []
-  defer_throwing_defer_risky(log) catch (e) {
+  defer_throwing_defer_risky(mut log) catch (e) {
     _ => { log.push(e) }
   }
   log
@@ -266,14 +266,14 @@ test "await_inside_defer" {
 // `return`'s inline defer replay, so the body ran on the way out AND again in
 // the pad. Each of these pins a "runs exactly once" property.
 
-function unwind_risky_one(log: string[]) -> int {
+function unwind_risky_one(mut log: string[]) -> int {
     defer { log.push("D") }
     return 10 / 0
 }
 
 function unwind_defer_runs_once() -> string[] {
     let log: string[] = [];
-    unwind_risky_one(log) catch (e) { baml.panics.DivisionByZero => -1 };
+    unwind_risky_one(mut log) catch (e) { baml.panics.DivisionByZero => -1 };
     log
 }
 
@@ -281,7 +281,7 @@ test "defer_runs_once_when_a_panic_unwinds_through_it" {
     assert.equal(unwind_defer_runs_once(), ["D"])
 }
 
-function unwind_risky_nested(log: string[]) -> int {
+function unwind_risky_nested(mut log: string[]) -> int {
     defer { log.push("outer") }
     defer { log.push("inner") }
     return 10 / 0
@@ -289,7 +289,7 @@ function unwind_risky_nested(log: string[]) -> int {
 
 function unwind_nested_defers() -> string[] {
     let log: string[] = [];
-    unwind_risky_nested(log) catch (e) { baml.panics.DivisionByZero => -1 };
+    unwind_risky_nested(mut log) catch (e) { baml.panics.DivisionByZero => -1 };
     log
 }
 
@@ -304,14 +304,14 @@ class UnwindCounter {
     n: int
 }
 
-function unwind_risky_counter(c: UnwindCounter) -> int {
+function unwind_risky_counter(mut c: UnwindCounter) -> int {
     defer { c.n = c.n - 1 }
     return 10 / 0
 }
 
 function unwind_call_free_defer_runs_once() -> int {
     let c = UnwindCounter { n: 10 };
-    unwind_risky_counter(c) catch (e) { baml.panics.DivisionByZero => -1 };
+    unwind_risky_counter(mut c) catch (e) { baml.panics.DivisionByZero => -1 };
     c.n
 }
 
@@ -321,7 +321,7 @@ test "defer_runs_once_when_a_call_free_body_sees_a_panic" {
 
 // The underlying emitter bug without any `defer`: `10 / 0` must panic where it
 // is bound, before the `push` that follows it.
-function unwind_risky_binding(log: string[]) -> int {
+function unwind_risky_binding(mut log: string[]) -> int {
     let x = 10 / 0;
     log.push("after");
     return x
@@ -329,7 +329,7 @@ function unwind_risky_binding(log: string[]) -> int {
 
 function unwind_panicking_binding_precedes_side_effects() -> string[] {
     let log: string[] = [];
-    unwind_risky_binding(log) catch (e) { baml.panics.DivisionByZero => -1 };
+    unwind_risky_binding(mut log) catch (e) { baml.panics.DivisionByZero => -1 };
     log
 }
 

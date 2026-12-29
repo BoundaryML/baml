@@ -1034,6 +1034,7 @@ impl Scope<'_, '_, '_> {
                         name: param.name.clone(),
                         ty: self.leaf(&param.ty, subst, visiting, budget),
                         mode: param.mode,
+                        pass_mode: param.pass_mode,
                     })
                     .collect(),
                 ret: Box::new(self.leaf(ret, subst, visiting, budget)),
@@ -1043,6 +1044,7 @@ impl Scope<'_, '_, '_> {
                 Box::new(self.leaf(value, subst, visiting, budget)),
                 Box::new(self.leaf(error, subst, visiting, budget)),
             ),
+            Ty::ReadOnly(inner) => self.leaf(inner, subst, visiting, budget),
             Ty::Type => cg::Ty::Type,
             Ty::Resource => cg::Ty::Resource,
             Ty::PromptAst => cg::Ty::PromptAst,

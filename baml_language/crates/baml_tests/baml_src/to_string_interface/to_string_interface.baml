@@ -228,11 +228,11 @@ class MedPair {
     marker: MedMarker,
 }
 
-function MedDescribe(pair: MedPair) -> string {
+function MedDescribe(pair: baml.sync.Mutex<MedPair>) -> string {
     client: "openai/gpt-4o-mini"
     prompt: `
         ${role("user")}
-        Describe ${pair}
+        Describe ${pair.with((mut p: MedPair) -> MedPair { p.clone() })}
     `
 }
 
@@ -241,7 +241,7 @@ test "an_override_after_a_media_value_is_still_used" {
     // holds is not rendered, so it takes no override's place.
     let image = baml.media.Image.from_bytes("hi".to_utf8(), null);
     let marker = MedMarker { n: 1 };
-    assert.equal(string.from([image, marker]), "[Image, MARKER]");
+    assert.equal(string.from([image, marker.clone()]), "[Image, MARKER]");
     assert.equal(string.from([marker, image]), "[MARKER, Image]");
 }
 
@@ -257,7 +257,7 @@ test "an_override_after_a_media_part_of_a_prompt_is_still_used" {
         },
         marker: MedMarker { n: 1 },
     };
-    let spec = MedDescribe@spec(pair);
+    let spec = MedDescribe@spec(baml.sync.Mutex.new(move pair));
     let request = openai.ChatClient.new(api_key = "k").render(ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },

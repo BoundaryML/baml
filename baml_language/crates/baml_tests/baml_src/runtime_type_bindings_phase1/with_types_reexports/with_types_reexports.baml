@@ -26,8 +26,8 @@ test "a base and its view are one package to a consumer" {
     let consumer = reflect.Package.compile(
         {
             "consumer.baml": `
-                function through(item: base.Item) -> app.Item { item }
-                function back(item: app.Item) -> base.Item { item }
+                function through(item: base.Item) -> app.Item { item.clone() }
+                function back(item: app.Item) -> base.Item { item.clone() }
                 function same() -> bool {
                     base.Item.type() == app.Item.type()
                 }
@@ -104,7 +104,7 @@ test "a minted class reached through two views is one type" {
     let consumer = reflect.Package.compile(
         {
             "consumer.baml": `
-                function across(value: one.Minted) -> two.Minted { value }
+                function across(move value: one.Minted) -> two.Minted { value }
                 function same() -> bool {
                     one.Minted.type() == two.Minted.type()
                 }

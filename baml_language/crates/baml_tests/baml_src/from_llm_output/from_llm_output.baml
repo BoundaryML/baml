@@ -432,7 +432,7 @@ class LlmOutputTree {
         type Shape = LlmOutputTreeShape;
 
         function from_llm_output(shape: LlmOutputTreeShape) -> Self throws never {
-            LlmOutputTree { label: shape.label.to_upper_case(), kids: shape.children }
+            LlmOutputTree { label: shape.label.to_upper_case(), kids: shape.children.clone() }
         }
     }
 
@@ -485,7 +485,7 @@ class LlmOutputLoop {
 
         function from_llm_output(shape: LlmOutputLoop | string) -> Self throws never {
             match (shape) {
-                let inner: LlmOutputLoop => inner,
+                let inner: LlmOutputLoop => inner.clone(),
                 let text: string => LlmOutputLoop { text: text },
             }
         }
@@ -578,7 +578,7 @@ class LlmOutputPair<T> {
             if (shape.length() != 2) {
                 throw baml.json.DecodeError { message: `a pair has two items, not ${shape.length()}`, path: "" }
             }
-            LlmOutputPair { first: shape[0], second: shape[1] }
+            LlmOutputPair { first: shape[0].clone(), second: shape[1].clone() }
         }
     }
 

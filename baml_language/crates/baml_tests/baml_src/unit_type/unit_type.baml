@@ -7,7 +7,7 @@ class UnitLog {
     entries: string[],
 }
 
-function unit_side_effect(log: UnitLog) -> void {
+function unit_side_effect(mut log: UnitLog) -> void {
     log.entries.push("ran");
 }
 
@@ -21,7 +21,7 @@ function unit_as_null() -> null {
 
 test "a void call's result is the unit value" {
     let log = UnitLog { entries: [] };
-    let result = unit_side_effect(log);
+    let result = unit_side_effect(mut log);
     assert.equal(result, null);
     assert.equal(log.entries, ["ran"])
 }
@@ -36,11 +36,11 @@ function unit_list_of_void_is_list_of_null() -> null[] {
     xs
 }
 
-function unit_map_of_null_is_map_of_void(m: map<string, null>) -> map<string, void> {
+function unit_map_of_null_is_map_of_void(move m: map<string, null>) -> map<string, void> {
     m
 }
 
-function unit_callbacks(fs: (() -> void throws never)[]) -> (() -> null throws never)[] {
+function unit_callbacks(move fs: (() -> void throws never)[]) -> (() -> null throws never)[] {
     fs
 }
 
@@ -102,7 +102,7 @@ function unit_param(x: void) -> UnitAlias {
 }
 
 function unit_identity<T>(x: T) -> T {
-    x
+    x.clone()
 }
 
 function unit_in_union(x: int | void) -> string {
@@ -128,7 +128,7 @@ test "void is valid in every type position" {
 
 // ---- the unit shorthands -----------------------------------------------------
 
-function unit_bare_return(log: UnitLog, early: bool) -> null {
+function unit_bare_return(mut log: UnitLog, early: bool) -> null {
     if (early) {
         return;
     }
@@ -137,8 +137,8 @@ function unit_bare_return(log: UnitLog, early: bool) -> null {
 
 test "return; and an omitted final expression are shorthand for null" {
     let log = UnitLog { entries: [] };
-    assert.equal(unit_bare_return(log, true), null);
-    assert.equal(unit_bare_return(log, false), null);
+    assert.equal(unit_bare_return(mut log, true), null);
+    assert.equal(unit_bare_return(mut log, false), null);
     assert.equal(log.entries, ["late"])
 }
 
@@ -147,14 +147,14 @@ test "return; and an omitted final expression are shorthand for null" {
 // With no expectation on it, a block with no final expression and an `if`
 // with no `else` simply have type `null`; from there on it is an ordinary
 // value, and `null <: int?`.
-function unit_block_value(log: UnitLog) -> int? {
+function unit_block_value(mut log: UnitLog) -> int? {
     let nothing = {
         log.entries.push("block");
     };
     nothing
 }
 
-function unit_if_value(log: UnitLog, run: bool) -> int? {
+function unit_if_value(mut log: UnitLog, run: bool) -> int? {
     let nothing = if (run) {
         log.entries.push("if");
     };
@@ -163,9 +163,9 @@ function unit_if_value(log: UnitLog, run: bool) -> int? {
 
 test "a block with no final expression and an if with no else evaluate to null" {
     let log = UnitLog { entries: [] };
-    assert.equal(unit_block_value(log), null);
-    assert.equal(unit_if_value(log, true), null);
-    assert.equal(unit_if_value(log, false), null);
+    assert.equal(unit_block_value(mut log), null);
+    assert.equal(unit_if_value(mut log, true), null);
+    assert.equal(unit_if_value(mut log, false), null);
     assert.equal(log.entries, ["block", "if"])
 }
 
@@ -173,7 +173,7 @@ test "a block with no final expression and an if with no else evaluate to null" 
 
 // Statement expressions, loop bodies and `defer` bodies are not read, so a
 // value left there is dropped without a `;` — `push` returns the new length.
-function unit_statement_positions(xs: int[], log: UnitLog) -> int {
+function unit_statement_positions(xs: int[], mut log: UnitLog) -> int {
     defer { log.entries.push("deferred") }
     for (let x in xs) {
         log.entries.push(`loop ${x}`)
@@ -186,61 +186,63 @@ function unit_statement_positions(xs: int[], log: UnitLog) -> int {
 
 test "values in statement positions are discarded" {
     let log = UnitLog { entries: [] };
-    assert.equal(unit_statement_positions([1, 2], log), 2);
+    assert.equal(unit_statement_positions([1, 2], mut log), 2);
     assert.equal(log.entries, ["loop 1", "loop 2", "if", "deferred"])
 }
 
 // ---- `baml.Cleanup` accepts any spelling of the unit return type ---------------------
 
 class UnitNullCleanup {
-    log: string[],
+    log: baml.sync.Mutex<string[]>,
 
     implements baml.Cleanup {
         function cleanup(self) -> null {
-            self.log.push("cleaned");
+            self.log.with((mut es: string[]) -> void { es.push("cleaned"); });
         }
     }
 }
 
-function abandon_unit_null_cleanup(log: string[]) -> void {
+function abandon_unit_null_cleanup(log: baml.sync.Mutex<string[]>) -> void {
     let _r = UnitNullCleanup { log };
 }
 
 test "cleanup declared with a null return is the finalizer and runs once" {
-    let log: string[] = [];
+    let init: string[] = [];
+    let log = baml.sync.Mutex.new(move init);
     abandon_unit_null_cleanup(log);
     baml.sys.collect_garbage();
     baml.sys.collect_garbage();
-    assert.equal(log, ["cleaned"])
+    assert.equal(log.with((mut es: string[]) -> string[] { es.clone() }), ["cleaned"])
 }
 
 type UnitFinalizerReturn = void;
 
 class UnitAliasCleanup {
-    log: string[],
+    log: baml.sync.Mutex<string[]>,
 
     implements baml.Cleanup {
         function cleanup(self) -> UnitFinalizerReturn {
-            self.log.push("cleaned");
+            self.log.with((mut es: string[]) -> void { es.push("cleaned"); });
         }
     }
 }
 
-function abandon_unit_alias_cleanup(log: string[]) -> void {
+function abandon_unit_alias_cleanup(log: baml.sync.Mutex<string[]>) -> void {
     let _r = UnitAliasCleanup { log };
 }
 
 test "cleanup declared with an alias of the unit type is the finalizer too" {
-    let log: string[] = [];
+    let init: string[] = [];
+    let log = baml.sync.Mutex.new(move init);
     abandon_unit_alias_cleanup(log);
     baml.sys.collect_garbage();
     baml.sys.collect_garbage();
-    assert.equal(log, ["cleaned"])
+    assert.equal(log.with((mut es: string[]) -> string[] { es.clone() }), ["cleaned"])
 }
 
 // ---- a join of nothing but unit values is itself unit ---------------------------------
 
-function unit_join(log: UnitLog, c: bool) -> null {
+function unit_join(mut log: UnitLog, c: bool) -> null {
     let joined = if (c) {
         null
     } else {
@@ -258,8 +260,8 @@ function unit_join(log: UnitLog, c: bool) -> null {
 
 test "implicit units join each other and an explicit null" {
     let log = UnitLog { entries: [] };
-    assert.equal(unit_join(log, true), null);
-    assert.equal(unit_join(log, false), null);
+    assert.equal(unit_join(mut log, true), null);
+    assert.equal(unit_join(mut log, false), null);
     assert.equal(log.entries, ["else", "ran"])
 }
 
@@ -270,11 +272,11 @@ function unit_tag(body: () -> baml.TaggedString) -> unknown[] {
     body().values
 }
 
-function unit_interpolations(log: UnitLog, run: bool) -> unknown[] {
+function unit_interpolations(mut log: UnitLog, run: bool) -> unknown[] {
     unit_tag`a${ log.entries.push("block"); }b${ if (run) { log.entries.push("if"); } }c${ 7 }`
 }
 
-function unit_interpolations_looped(log: UnitLog, times: int) -> unknown[] {
+function unit_interpolations_looped(mut log: UnitLog, times: int) -> unknown[] {
     unit_tag`${for (let i = 0; i < times; i += 1)}${ log.entries.push(`loop ${i}`); }${endfor}`
 }
 
@@ -290,9 +292,9 @@ function unit_parts(body: () -> baml.TaggedString) -> string[] {
 
 test "a tag receives nothing for an interpolation with no value" {
     let log = UnitLog { entries: [] };
-    assert.equal(unit_interpolations(log, true), [7]);
-    assert.equal(unit_interpolations(log, false), [7]);
-    assert.equal(unit_interpolations_looped(log, 2), []);
+    assert.equal(unit_interpolations(mut log, true), [7]);
+    assert.equal(unit_interpolations(mut log, false), [7]);
+    assert.equal(unit_interpolations_looped(mut log, 2), []);
     assert.equal(log.entries, ["block", "if", "block", "loop 0", "loop 1"]);
     assert.equal(unit_interpolation_binding([4, 5]), [2, [4, 5]]);
     // The text on either side of it joins.
@@ -304,13 +306,13 @@ test "a tag receives nothing for an interpolation with no value" {
 
 // ---- a header comment is a statement; after the final statement it changes nothing ----------
 
-function unit_header_after_statement(log: UnitLog) -> void {
+function unit_header_after_statement(mut log: UnitLog) -> void {
     log.entries.push("ran");
     //# done
 }
 
 test "a header comment after the final statement leaves the block a statement" {
     let log = UnitLog { entries: [] };
-    unit_header_after_statement(log);
+    unit_header_after_statement(mut log);
     assert.equal(log.entries, ["ran"])
 }

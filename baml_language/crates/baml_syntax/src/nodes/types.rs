@@ -64,9 +64,11 @@ pub struct FunctionType {
     pub throws: Option<Id<ThrowsClause>>,
 }
 
-/// `T`, or `name: T` / `name?: T` for a named (optionally omittable) parameter.
+/// `[mut | move] T`, or `[mut | move] name: T` / `name?: T` for a named
+/// (optionally omittable) parameter.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionTypeParam {
+    pub mode: Option<Token![PassModeKw]>,
     pub name: Option<FunctionTypeParamName>,
     pub ty: Result<AnyType, Missing>,
 }

@@ -234,6 +234,10 @@ fn pattern_atom_meet(pat: &Ty, member: &Ty, env: &PatternOverlapEnv<'_>) -> Over
         // Error sentinels overlap nothing (mirrors `unify_into`): the type already
         // carries its own diagnostic, and callers suppress cascading reports.
         (Ty::Error, _) | (_, Ty::Error) => Overlap::No,
+        // `ReadOnly<T>` shares its runtime representation with `T`; strip the
+        // qualifier for pattern-overlap checks (`match` on `ReadOnly<A | B>`).
+        (Ty::ReadOnly(a), b) => pattern_atom_meet(a, b, env),
+        (a, Ty::ReadOnly(b)) => pattern_atom_meet(a, b, env),
         // `unknown` is the top type: it shares values with every inhabited type
         // (`never` was rejected before unification).
         (Ty::Unknown, _) | (_, Ty::Unknown) => Overlap::Yes,

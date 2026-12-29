@@ -179,7 +179,7 @@ function pa_cache_delimiter_parts() -> json {
         for (let part in message.parts) {
             match (part) {
                 let text: string => parts.push({ "text": text }),
-                let delimiter: ai.CacheDelimiter => parts.push({ "cache": delimiter.args }),
+                let delimiter: ai.CacheDelimiter => parts.push({ "cache": delimiter.args.clone() }),
                 _ => parts.push("media"),
             }
         }

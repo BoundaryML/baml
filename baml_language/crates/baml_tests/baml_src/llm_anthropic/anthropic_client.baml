@@ -53,7 +53,7 @@ function AnthCachedMidTurn(picture: image, question: string) -> string {
 }
 
 // `args` as written, and the positions that send no breakpoint.
-function AnthCacheArgs(args: json) -> string {
+function AnthCacheArgs(args: baml.sync.Mutex<json>) -> string {
     client: "anthropic/claude-haiku-4-5"
     prompt: `
       ${role("system")}
@@ -61,7 +61,7 @@ function AnthCacheArgs(args: json) -> string {
       Rules.
       ${role("user")}
       Stable.
-      ${cache(args)}
+      ${cache(args.with((mut a: json) -> json { a.clone() }))}
       Variable.
     `
 }
@@ -163,7 +163,7 @@ function anth_batch(payloads: string[]) -> string {
         let _ = item.set("event", null);
         let _ = item.set("data", payload);
         let _ = item.set("id", null);
-        items.push(item);
+        items.push(move item);
     }
     baml.json.stringify(items)
 }
@@ -196,7 +196,7 @@ function anth_render_body(
         cl,
         ai.ModelTurnInput {
             prompt: spec.prompt_template,
-            journal: journal,
+            journal: journal.clone(),
             toolbox: spec.tools(),
             output_type: spec.output_type(),
         },
@@ -207,12 +207,11 @@ function anth_render_body(
 // The same ModelTurnInput `anth_render_body` builds, for calls that go through
 // the ai.Client interface instead of the internal render function.
 function anth_turn_input(spec: ai.FunctionSpec<string>) -> ai.ModelTurnInput {
-    let s = spec;
     ai.ModelTurnInput {
-        prompt: s.prompt_template,
+        prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },
-        toolbox: s.tools(),
-        output_type: s.output_type(),
+        toolbox: spec.tools(),
+        output_type: spec.output_type(),
     }
 }
 
@@ -450,7 +449,7 @@ test "anthropic_cache_delimiter_mid_turn" {
 
 function _anth_cache_args(args: json) -> json {
     let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
-    anth_render_body(cl, AnthCacheArgs@spec(args), ai.Journal { log: [] })
+    anth_render_body(cl, AnthCacheArgs@spec(baml.sync.Mutex.new(args.clone())), ai.Journal { log: [] })
 }
 
 // A non-null `args` is the value of `cache_control`, as written: not checked,
@@ -1092,7 +1091,7 @@ function anthropic_decode_tool_stream() -> json {
         ],
     );
     let seen: string[] = [];
-    for (let ev in anthropic.internal.decode_batch(batch, state)) {
+    for (let ev in anthropic.internal.decode_batch(batch, mut state)) {
         match (ev) {
             let d: ai.stream.TextDelta => {
                 seen.push(`text:${d.text}`);
@@ -1153,7 +1152,7 @@ test "anthropic_decode_tool_stream" {
 function anthropic_decode_rejects_garbage() -> bool {
     let state = anthropic.internal.AnthStreamState.new();
     let batch = anth_batch(["not json at all"]);
-    anthropic.internal.decode_batch(batch, state) catch_all (e) {
+    anthropic.internal.decode_batch(batch, mut state) catch_all (e) {
         let invalid: ai.errors.InvalidResponse => {
             return invalid.provider == "anthropic"
                 && invalid.raw_body == "not json at all"

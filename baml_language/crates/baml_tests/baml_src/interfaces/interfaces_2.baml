@@ -68,7 +68,7 @@ class F1gWrapper<T> {
     value: T
 }
 implements<T> F1gContainer<T> for F1gWrapper<T> {
-    function get(self) -> T { return self.value }
+    function get(self) -> T { return self.value.clone() }
 }
 function f1g_main() -> int {
     let w: F1gContainer<int> = F1gWrapper<int> { value: 42 }
@@ -118,7 +118,7 @@ class UrniWrapper<T> {
     values: T[]
 }
 implements<T> UrniContainer<T[]> for UrniWrapper<T> {
-    function get(self) -> T[] { return self.values }
+    function get(self) -> T[] { return self.values.clone() }
 }
 function urni_main() -> int {
     let w: UrniContainer<int[]> = UrniWrapper<int> { values: [1, 2, 3] }
@@ -464,7 +464,7 @@ class UrrcWrapper<T> {
     value: T
 }
 implements<T> UrrcParent<T> for UrrcWrapper<T> {
-    function get(self) -> T { return self.value }
+    function get(self) -> T { return self.value.clone() }
 }
 implements<T> UrrcChild<T> for UrrcWrapper<T> {}
 function urrc_take(child: UrrcChild<int>) -> int {
@@ -549,7 +549,7 @@ test "fuzz_bug05_requires_child_override_does_not_leak_into_parent_slot" {
 // fuzz_bug07_generic_default_method_body_can_use_type_param
 interface Fz07Echo<T> {
     function echo(self, x: T) -> T throws never {
-        return x
+        return x.clone()
     }
 }
 class Fz07IntEcho {
@@ -736,7 +736,7 @@ interface Fz24Container<T> {
     // Default method using the interface's type parameter `T` in both its
     // signature and body — `T` must be in scope here.
     function identity(self, x: T) -> T throws never {
-        return x
+        return x.clone()
     }
     function get(self) -> T throws never  // required
 }
@@ -1031,7 +1031,7 @@ test "fuzz_bug43_generic_fn_with_generic_interface_param_dispatches" {
 // fuzz_bug44_generic_interface_default_method_body_uses_type_param
 interface Fz44Wrapper<T> {
     function wrap(self, x: T) -> T throws never {
-        return x
+        return x.clone()
     }
 }
 class Fz44IntWrapper {

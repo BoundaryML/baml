@@ -16,18 +16,22 @@ function rpc_line(id: int?, method: string, params: map<string, unknown>?) -> st
         let _ = m.set("id", i);
     }
     if let p: map<string, unknown> = params {
-        let _ = m.set("params", p);
+        let _ = m.set("params", p.clone());
     }
     baml.json.stringify(m)
+}
+
+class _ConnectionState {
+    out: baml.sys.ReadPipeLines,
+    next_id: int,
+    closed: bool,
 }
 
 class Connection {
     server_name: string,
     p: baml.sys.Subprocess,
-    out: baml.sys.ReadPipeLines,
     timeout_ms: int,
-    next_id: int,
-    _closed: bool,
+    _state: baml.sync.Mutex<_ConnectionState>,
 
     /// Spawn the server and perform the initialize handshake. The connection
     /// is live until close(); the caller owns the lifetime.
@@ -54,18 +58,22 @@ class Connection {
                 };
             },
         };
+        let out = (p.stdout ?? baml.sys.panic("stdout is not piped")).lines();
         let conn = Connection {
             server_name: name,
             p: p,
-            out: (p.stdout ?? baml.sys.panic("stdout is not piped")).lines(),
             timeout_ms: timeout_ms,
-            next_id: 1,
-            _closed: false,
+            _state: baml.sync.Mutex.new(_ConnectionState {
+                out: out,
+                next_id: 1,
+                closed: false,
+            }),
         };
+        let cleanup_conn = conn.clone();
         let connected = false;
         defer {
             if (!connected) {
-                conn.close();
+                cleanup_conn.close();
             }
         }
         let init: map<string, unknown> = {
@@ -99,23 +107,30 @@ class Connection {
     /// (internal) One request/response round-trip. Server notifications and unrelated
     /// ids are skipped; a JSON-RPC error object throws.
     function _request(self, method: string, params: map<string, unknown>) -> json {
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self._state.with((mut st: _ConnectionState) -> int throws never {
+            let current = st.next_id;
+            st.next_id += 1;
+            current
+        });
         self._send(rpc_line(id, method, params));
         baml.future.with_timeout(
             baml.time.Duration.from_milliseconds(self.timeout_ms),
             () -> {
                 while (true) {
-                    let next = self.out.next() catch_all (e) {
-                        _ => {
-                            throw root.errors.NetworkFailure {
-                                status_code: null,
-                                provider: `mcp/${self.server_name}`,
-                                detail: `reading from the MCP server failed: ${e.to_string()}`,
-                                raw_body: null,
-                            };
+                    let next = self._state.with(
+                        (mut st: _ConnectionState) -> string | baml.iter.Done throws root.errors.NetworkFailure {
+                            st.out.next() catch_all (e) {
+                                _ => {
+                                    throw root.errors.NetworkFailure {
+                                        status_code: null,
+                                        provider: `mcp/${self.server_name}`,
+                                        detail: `reading from the MCP server failed: ${e.to_string()}`,
+                                        raw_body: null,
+                                    };
+                                },
+                            }
                         },
-                    };
+                    );
                     match (next) {
                         let line: string => {
                             let trimmed = line.trim();
@@ -192,7 +207,7 @@ class Connection {
     /// One tools/call. Text content items join as the tool's result; an
     /// isError result throws, which the runner journals as ToolFailed.
     function call_tool(self, name: string, args: map<string, unknown>) -> string {
-        let params: map<string, unknown> = { "name": name, "arguments": args };
+        let params: map<string, unknown> = { "name": name, "arguments": args.clone() };
         let result = self._request("tools/call", params);
         let texts: string[] = [];
         for (let item in baml.json.path_or<json[]>(result, ".content", [])) {
@@ -211,10 +226,17 @@ class Connection {
 
     /// Terminate the server and release its independently owned pipes, even after a kill error.
     function close(self) -> void {
-        if (self._closed) {
+        let already_closed = self._state.with((mut st: _ConnectionState) -> bool throws never {
+            if (st.closed) {
+                true
+            } else {
+                st.closed = true;
+                false
+            }
+        });
+        if (already_closed) {
             return;
         }
-        self._closed = true;
         defer {
             self.p.close();
         }

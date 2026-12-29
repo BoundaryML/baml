@@ -144,7 +144,7 @@ interface VclGenOp<A> {
     ) -> string throws never {
         let a_ok = a_val is A;
         let t_ok = t_val is T;
-        let self_unk: unknown = self;
+        let self_unk: unknown = self.clone();
         let self_ok = self_unk is Self;
         `${prefix}${a_ok},${t_ok},${self_ok}${suffix}`
     }

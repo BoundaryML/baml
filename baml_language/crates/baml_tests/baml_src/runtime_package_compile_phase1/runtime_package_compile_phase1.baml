@@ -109,7 +109,7 @@ function rpc_compile_method_plugin() -> reflect.Package {
                     let parts = [
                         widget.describe(),
                         widget.shout(),
-                        app.describe_all([widget, host, app.Other { id: 7 }]),
+                        app.describe_all([widget.clone(), host.clone(), app.Other { id: 7 }]),
                         call_host_inherent(host),
                         call_host_static("s"),
                         call_host_impl_block(host),
@@ -163,7 +163,7 @@ test "mounted associated bindings resolve earlier Self witnesses before emit" {
                         type Items = Self.Item[]
 
                         function all(self) -> Self.Items throws never {
-                            self.values
+                            self.values.clone()
                         }
                     }
                 }
@@ -176,7 +176,7 @@ test "mounted associated bindings resolve earlier Self witnesses before emit" {
                         type Items = (Self as app.Batch).Item[]
 
                         function all(self) -> Self.Items throws never {
-                            self.values
+                            self.values.clone()
                         }
                     }
                 }
@@ -464,7 +464,7 @@ test "function listing omits unspecialized generics" {
     let pkg = reflect.Package.compile(
         {
             "main.baml": `
-                function identity<T>(value: T) -> T { value }
+                function identity<T>(move value: T) -> T { value }
                 function Present(value: string) -> string { value }
             `,
         },
@@ -559,7 +559,7 @@ test "one package under two aliases is one package" {
         {
             "main.baml": `
                 function cross(
-                    value: app.Twin,
+                    move value: app.Twin,
                 ) -> z_last.Twin {
                     let same: z_last.Twin = value
                     same

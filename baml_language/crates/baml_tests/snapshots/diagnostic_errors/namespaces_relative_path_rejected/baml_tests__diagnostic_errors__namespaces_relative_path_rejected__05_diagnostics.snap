@@ -58,6 +58,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·         ─────────────────────
     ╰────
 
+  [type] E0200
+
+  × cannot move out of `response`: `response` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[main.baml:30:33]
+ 30 │     let llm.Response { text } = response;
+    ·                                 ────────
+    ╰────
+
   [type] E0002
 
   × unresolved type: llm.vendor.Box. Did you mean `root.llm.vendor.Box`?

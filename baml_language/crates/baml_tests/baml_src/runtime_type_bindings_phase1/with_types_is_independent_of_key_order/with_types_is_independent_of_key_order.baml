@@ -19,7 +19,7 @@ function consumer_of(view: reflect.Package) -> reflect.Package {
     reflect.Package.compile(
         {
             "consumer.baml": `
-                function home_of(person: app.Person) -> app.Address { person.home }
+                function home_of(person: app.Person) -> app.Address { person.home.clone() }
                 function same() -> bool {
                     app.Address.type() == reflect.Type.of_value(home_of(app.Person { home: app.Address { city: "x" } }))
                 }

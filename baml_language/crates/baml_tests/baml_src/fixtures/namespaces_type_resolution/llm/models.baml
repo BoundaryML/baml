@@ -39,7 +39,7 @@ type ResponseAlias = Response
 
 // Bare Config param: must be llm.Config (has .model), not root.fixtures.namespaces_type_resolution.Config (has .key)
 function LlmIdentity(cfg: Config) -> Config {
-    cfg
+    cfg.clone()
 }
 
 // Bare constructor: must build llm.Config

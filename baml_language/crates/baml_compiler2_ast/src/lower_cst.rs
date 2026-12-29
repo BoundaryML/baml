@@ -51,6 +51,7 @@ pub(crate) fn append_spec_client_param(
     let client_ty = TypeExprKind::named(baml_base::compiler_path!(ai.Client)).at(span);
     params.push(Param {
         name: Name::new("client"),
+        pass_mode: baml_base::PassMode::Read,
         type_expr: Some(
             TypeExprKind::Optional {
                 inner: Box::new(client_ty),
@@ -85,6 +86,7 @@ pub(crate) fn append_spec_on_event_param(
         params: vec![crate::ast::FunctionTypeParam {
             name: None,
             optional: false,
+            pass_mode: baml_base::PassMode::Read,
             ty: event_ty,
         }],
         ret: Box::new(TypeExprKind::Null.at(span)),
@@ -93,6 +95,7 @@ pub(crate) fn append_spec_on_event_param(
     .at(span);
     params.push(Param {
         name: Name::new("on_event"),
+        pass_mode: baml_base::PassMode::Read,
         type_expr: Some(
             TypeExprKind::Optional {
                 inner: Box::new(listener_ty),
@@ -410,6 +413,7 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
     // with a leading space so no test body can name it.
     let registry_param = Param {
         name: Name::new(" __registry"),
+        pass_mode: baml_base::PassMode::Mut,
         type_expr: Some(
             crate::ast::TypeExprKind::named(baml_base::compiler_path!(testing.TestCollector))
                 .at(span),
@@ -567,6 +571,7 @@ fn synthesize_register_call<R: TestRegistration>(
     let span = text_size::TextRange::default();
     let collector_param = || Param {
         name: Name::new("testset"),
+        pass_mode: baml_base::PassMode::Mut,
         type_expr: Some(
             crate::ast::TypeExprKind::named(baml_base::compiler_path!(testing.TestCollector))
                 .at(span),

@@ -1431,7 +1431,7 @@ fn describe_builtin_method_drill_in_via_class_name() {
     let cases = [
         (
             "Array.reduce",
-            "function reduce<A, E>(self, reducer: (A, T) -> A throws E, initial: A) -> A throws E",
+            "function reduce<A, E>(self, reducer: (A, T) -> A throws E, move initial: A) -> A throws E",
         ),
         (
             "String.split",

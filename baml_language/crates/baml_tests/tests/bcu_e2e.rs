@@ -57,7 +57,7 @@ class Tag {
 class Box<T> {
     value: T,
 
-    function unwrap(self) -> T throws never {
+    function unwrap(move self) -> T throws never {
         self.value
     }
 }
@@ -72,16 +72,18 @@ class Rect {
 }
 
 class TrackedResource {
-    log: string[],
+    log: baml.sync.Mutex<string[]>,
 
     implements baml.Cleanup {
         function cleanup(self) -> void throws never {
-            self.log.push("cleaned");
+            self.log.with((mut l) -> void throws never {
+                l.push("cleaned");
+            });
         }
     }
 }
 
-function identity<T>(x: T) -> T throws never {
+function identity<T>(move x: T) -> T throws never {
     x
 }
 
@@ -110,7 +112,7 @@ implements core.Describable for Item {
     }
 }
 
-function wrap_and_map<T, U>(value: T, f: (T) -> U throws never) -> core.Box<U> throws never {
+function wrap_and_map<T, U>(move value: T, f: (T) -> U throws never) -> core.Box<U> throws never {
     let boxed = core.Box<T> { value: value };
     core.Box<U> { value: f(boxed.unwrap()) }
 }
@@ -119,7 +121,7 @@ function describe_via_interface(d: core.Describable) -> string throws never {
     d.summary()
 }
 
-function fail_with_defer(log: string[]) -> int throws string {
+function fail_with_defer(mut log: string[]) -> int throws string {
     defer {
         log.push("lib_defer");
     }
@@ -193,7 +195,7 @@ function test_throw_catch_defer_and_stack_line() -> string throws never {
         defer {
             log.push("app_defer");
         }
-        lib.fail_with_defer(log)
+        lib.fail_with_defer(mut log)
     } catch (e, ctx) {
         string => {
             let line = -1;
@@ -226,17 +228,22 @@ function test_reflection() -> string {
     `${has_marker}|${total}|${sig_name}|${ret_ok}|${err_ok}`
 }
 
-function drop_resource(log: string[]) -> null {
-    let r = core.TrackedResource { log: log };
-    r.log.push("created");
+function drop_resource(log: baml.sync.Mutex<string[]>) -> null {
+    let r = core.TrackedResource { log: log.clone() };
+    r.log.with((mut l) -> void throws never {
+        l.push("created");
+    });
     null
 }
 
 function test_cleanup_finalizer() -> string throws never {
-    let log: string[] = [];
+    let init: string[] = [];
+    let log = baml.sync.Mutex.new(move init);
     drop_resource(log);
     baml.sys.collect_garbage();
-    log.join(",")
+    log.with((mut l) -> string throws never {
+        l.join(",")
+    })
 }
 
 function shape_score(s: core.Circle | core.Rect) -> int throws never {
@@ -250,11 +257,11 @@ function test_class_union_match_switch_table() -> int throws never {
     shape_score(core.Circle { radius: 7 }) + shape_score(core.Rect { width: 3, height: 5 })
 }
 
-function get_tag_identity_a() -> (core.Tag) -> core.Tag throws never {
+function get_tag_identity_a() -> (move core.Tag) -> core.Tag throws never {
     core.identity<core.Tag>
 }
 
-function get_tag_identity_b() -> (core.Tag) -> core.Tag throws never {
+function get_tag_identity_b() -> (move core.Tag) -> core.Tag throws never {
     core.identity<core.Tag>
 }
 
@@ -262,7 +269,7 @@ function test_generic_function_identity() -> int throws never {
     let f1 = get_tag_identity_a();
     let f2 = get_tag_identity_b();
     let tag = core.Tag { key: "g", weight: 9 };
-    let out = f1(f2(tag));
+    let out = f1(f2(move tag));
     out.weight
 }
 

@@ -164,19 +164,18 @@ function closures_keep_their_own_element() -> string {
   out
 }
 
+class Cursor { pos: int, end: int }
 class Window {
   values: int[]
-  pos: int
-  end: int
-  log: string[]
-
+  cursor: baml.sync.Mutex<Cursor>
+  log: baml.sync.Mutex<string[]>
   implements baml.iter.Iterable {
     type Item = int
     type Error = never
 
     function iter(self) -> baml.iter.Iterator<Item = int, Error = never> throws never {
-      self.log.push("iter");
-      self
+      self.log.with((mut l) -> void throws never { l.push("iter"); });
+      self.clone()
     }
   }
 
@@ -184,14 +183,15 @@ class Window {
     type Item = int
     type Error = never
 
-    function next(self) -> int | baml.iter.Done throws never {
-      self.log.push("next");
-      if (self.pos >= self.end) {
-        return baml.iter.Done {};
-      }
-      let v = self.values[self.pos];
-      self.pos += 1;
-      v
+    function next(mut self) -> int | baml.iter.Done throws never {
+      self.log.with((mut l) -> void throws never { l.push("next"); });
+      let pos = self.cursor.with((mut c) -> int throws never {
+        if (c.pos >= c.end) { return -1; }
+        let p = c.pos; c.pos += 1;
+        p
+      });
+      if (pos < 0) { return baml.iter.Done {}; }
+      self.values[pos]
     }
   }
 }
@@ -202,31 +202,31 @@ function join(parts: string[]) -> string {
   out
 }
 function iterator_object() -> string {
-  let log: string[] = [];
+  let log = baml.sync.Mutex.new<string[]>([]);
   let seen: int[] = [];
-  for (let v in Window { values: [5, 6, 7, 8], pos: 1, end: 3, log: log }) {
-    log.push(`body${v}`);
+  for (let v in Window { values: [5, 6, 7, 8], cursor: baml.sync.Mutex.new(Cursor { pos: 1, end: 3 }), log: log }) {
+    log.with((mut l) -> void throws never { l.push(`body${v}`); });
     seen.push(v);
   }
-  `${show(seen)}|${join(log)}`
+  `${show(seen)}|${log.with((mut l) -> string throws never { join(l) })}`
 }
 function iterator_object_break() -> string {
-  let log: string[] = [];
-  let w = Window { values: [5, 6, 7, 8], pos: 0, end: 4, log: log };
+  let log = baml.sync.Mutex.new<string[]>([]);
+  let w = Window { values: [5, 6, 7, 8], cursor: baml.sync.Mutex.new(Cursor { pos: 0, end: 4 }), log: log };
   for (let v in w) {
     if (v == 6) { break; }
   }
   let rest: int[] = [];
   for (let v in w) { rest.push(v); }
-  `${show(rest)}|${w.pos}|${join(log)}`
+  `${show(rest)}|${w.cursor.with((mut c) -> int throws never { c.pos })}|${log.with((mut l) -> string throws never { join(l) })}`
 }
 function iterator_body_moves_it() -> string {
-  let w = Window { values: [1, 2, 3, 4, 5, 6], pos: 0, end: 6, log: [] };
+  let w = Window { values: [1, 2, 3, 4, 5, 6], cursor: baml.sync.Mutex.new(Cursor { pos: 0, end: 6 }), log: baml.sync.Mutex.new<string[]>([]) };
   let seen: int[] = [];
   for (let v in w) {
     seen.push(v);
-    w.pos += 1;
-    if (v == 3) { w.end = 4; }
+    w.cursor.with((mut c) -> void throws never { c.pos += 1; });
+    if (v == 3) { w.cursor.with((mut c) -> void throws never { c.end = 4; }); }
   }
   show(seen)
 }
@@ -236,7 +236,7 @@ function iterator_through_interface(it: baml.iter.Iterable<Item = int, Error = n
   total
 }
 function iterator_unknown_class() -> string {
-  let a = iterator_through_interface(Window { values: [1, 2, 3], pos: 0, end: 3, log: [] });
+  let a = iterator_through_interface(Window { values: [1, 2, 3], cursor: baml.sync.Mutex.new(Cursor { pos: 0, end: 3 }), log: baml.sync.Mutex.new<string[]>([]) });
   let b = iterator_through_interface([10, 20]);
   let c = iterator_through_interface([1, 2, 3, 4].iter().filter((x: int) -> bool { x % 2 == 0 }));
   `${a}|${b}|${c}`
@@ -245,15 +245,15 @@ function iterator_unknown_class() -> string {
 function either(use_window: bool) -> string {
   let it: baml.iter.Iterator<Item = int, Error = never> = [9, 8].iter();
   if (use_window) {
-    it = Window { values: [1, 2, 3], pos: 0, end: 2, log: [] };
+    it = Window { values: [1, 2, 3], cursor: baml.sync.Mutex.new(Cursor { pos: 0, end: 2 }), log: baml.sync.Mutex.new<string[]>([]) };
   }
   let out = "";
   for (let v in it) { out = `${out}${v},`; }
   out
 }
-function rebound(it: baml.iter.Iterable<Item = int, Error = never>, swap: bool) -> string {
+function rebound(move it: baml.iter.Iterable<Item = int, Error = never>, swap: bool) -> string {
   if (swap) {
-    it = Window { values: [1, 2, 3], pos: 0, end: 2, log: [] };
+    it = Window { values: [1, 2, 3], cursor: baml.sync.Mutex.new(Cursor { pos: 0, end: 2 }), log: baml.sync.Mutex.new<string[]>([]) };
   }
   let out = "";
   for (let v in it) { out = `${out}${v},`; }
@@ -340,7 +340,7 @@ class Failing {
     type Error = string
 
     function iter(self) -> baml.iter.Iterator<Item = int, Error = string> throws never {
-      self
+      self.clone()
     }
   }
 
@@ -348,7 +348,7 @@ class Failing {
     type Item = int
     type Error = string
 
-    function next(self) -> int | baml.iter.Done throws string {
+    function next(mut self) -> int | baml.iter.Done throws string {
       if (self.left == 0) {
         throw "spent"
       }
@@ -391,7 +391,7 @@ function suspend() -> string {
     generic.push(await tripled);
   });
   let seen: int[] = [];
-  for (let v in Window { values: xs, pos: 0, end: 2, log: [] }) {
+  for (let v in Window { values: xs, cursor: baml.sync.Mutex.new(Cursor { pos: 0, end: 2 }), log: baml.sync.Mutex.new<string[]>([]) }) {
     let negated = spawn { 0 - v };
     seen.push(await negated);
   }
@@ -433,15 +433,14 @@ async fn a_loop_visits_each_element_in_order() {
 
 #[tokio::test]
 async fn a_loop_reads_the_array_as_it_is_at_each_step() {
-    assert_eq!(text("body_appends").await, "1,2,3,11,12,|1,2,3,11,12,");
-    assert_eq!(text("body_clears").await, "1,2,|");
-    assert_eq!(text("body_writes_ahead").await, "1,2,30,");
+    // `T[].iter()` iterates a snapshot taken at loop entry (single-owner mutability),
+    // so mutations to `xs` inside the body affect `xs` without changing what the loop yields.
+    assert_eq!(text("body_appends").await, "1,2,3,|1,2,3,11,12,");
+    assert_eq!(text("body_clears").await, "1,2,3,|");
+    assert_eq!(text("body_writes_ahead").await, "1,2,3,");
     assert_eq!(text("body_rebinds").await, "1,2,3,|7,8,9,10,");
-    assert_eq!(
-        text("generic_body_appends").await,
-        "1,2,3,11,12,|1,2,3,11,12,"
-    );
-    assert_eq!(text("generic_body_clears").await, "1,2,|");
+    assert_eq!(text("generic_body_appends").await, "1,2,3,|1,2,3,11,12,");
+    assert_eq!(text("generic_body_clears").await, "1,2,3,|");
 }
 
 #[tokio::test]
@@ -485,7 +484,7 @@ async fn a_throwing_body_stops_the_loop_where_it_threw() {
 
 #[tokio::test]
 async fn a_body_may_suspend() {
-    assert_eq!(text("suspend").await, "2,4,6,8,|3,6,9,12,|-1,-2,");
+    assert_eq!(text("suspend").await, "2,4,6,|3,6,9,12,|-1,-2,");
 }
 
 #[tokio::test]
@@ -535,7 +534,7 @@ class Countdown {
     type Error = never
 
     function iter(self) -> baml.iter.Iterator<Item = int, Error = never> throws never {
-      self
+      Countdown { left: self.left }
     }
   }
 
@@ -543,7 +542,7 @@ class Countdown {
     type Item = int
     type Error = never
 
-    function next(self) -> int | baml.iter.Done throws never {
+    function next(mut self) -> int | baml.iter.Done throws never {
       if (self.left == 0) {
         return baml.iter.Done {};
       }

@@ -3,7 +3,7 @@ test "map compiler accepts all key types and unbounded generic keys" {
         "keys.baml": `
             enum Color { Red Blue }
             class Point { x: int }
-            function make<K, V>(key: K, value: V) -> map<K, V> throws never {
+            function make<K, V>(move key: K, move value: V) -> map<K, V> throws never {
                 let result: map<K, V> = {};
                 result[key] = value;
                 result
@@ -14,7 +14,7 @@ test "map compiler accepts all key types and unbounded generic keys" {
                 let booleans: map<bool, int> = {};
                 booleans[true] = 1;
                 let enums: map<Color, int> = make(color, 2);
-                let classes: map<Point, int> = make(point, 3);
+                let classes: map<Point, int> = make(point.clone(), 3);
                 let arrays: map<int[], int> = make([1, 2], 4);
                 let tuples: map<(int, string), int> = make((1, "a"), 5);
                 let optional: map<int?, int> = {};
@@ -55,7 +55,7 @@ test "map compiler accepts literal and computed keys" {
             class Point { x: int }
             function literals(point: Point) -> int throws never {
                 let integers = {1: 2, 3: 4};
-                let computed = {(point): 5};
+                let computed = {(point.clone()): 5};
                 let legacy: map<string, int> = {"name": 6};
                 integers[1] + computed[point] + legacy["name"]
             }
@@ -77,7 +77,7 @@ test "map compiler accepts custom Equals with matching eq and hash" {
             }
             function keys(key: Key) -> int throws never {
                 let values: map<Key, int> = {};
-                values.set(key, 42);
+                values.set(key.clone(), 42);
                 values[key]
             }
         `,

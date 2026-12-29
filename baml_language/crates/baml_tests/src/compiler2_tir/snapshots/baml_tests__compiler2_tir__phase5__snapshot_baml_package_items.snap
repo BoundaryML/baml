@@ -22,6 +22,7 @@ namespace baml:
   type ToJson
   type ToString
   class Uint8Array { methods: [length, at, concat, includes, index_of, reverse, slice, zeroes, from_array, to_array, from_hex, to_hex, from_base64, to_base64, _to_string_impl, _eq, sort] }
+  class _MutRef<T> { methods: [] }
   function _cleanup_begin
   function _compare_structural_default
   function _equals_structural_default
@@ -29,6 +30,7 @@ namespace baml:
   function _from_json_structural_default<T>
   function _hash_structural_default
   function _is_primitive_array<T>
+  function _readonly<T>
   function _rust_sort<A>
   function _to_json_default<T>
   function _to_string_default<T>
@@ -241,7 +243,7 @@ namespace baml.json:
   class _AliasKeyEntry { methods: [] }
   class _MapKeyConstraint { methods: [] }
   class _SchemaAnalysis { methods: [new, _find_alias_index, _insert_def, discover, solve, _enum_leaf_status, inhabited, status, _finite, _body_inhabited, _body_status, _body_finite, witness_reason, _witness_walk, _witness_def] }
-  class _SchemaBuilder { methods: [new, _allocate_key, _class_def_key, _alias_entry, emit, shaped, union_schema, reference_class, reference_alias, class_object] }
+  class _SchemaBuilder { methods: [new, _allocate_key, _class_def_key, _alias_entry_idx, emit, shaped, union_schema, reference_class, reference_alias, class_object] }
   class _SchemaDef { methods: [] }
   enum _SchemaDefKind
   class _SchemaFieldInfo { methods: [] }
@@ -386,6 +388,7 @@ namespace baml.sync:
   class ChannelClosed { methods: [] }
   class ChannelEmpty { methods: [] }
   class ChannelFull { methods: [] }
+  class Mutex<T> { methods: [new, with, set, replace, _get, _set] }
   class Permit { methods: [release] }
   class Semaphore { methods: [new, capacity, active_count, queued_count, acquire, with, _admit] }
   class Ticket { methods: [] }

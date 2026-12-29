@@ -504,7 +504,8 @@ function proc_released_child_outcome(explicit: bool) -> string {
 // are harmless and the status stays the same.
 function proc_scoped_kill() -> baml.sys.Subprocess {
     let child = baml.sys.subprocess("sleep", args = ["5"]);
-    defer { child.kill(); }
+    let handle = child.clone();
+    defer { handle.kill(); }
     child
 }
 

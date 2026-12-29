@@ -20,8 +20,8 @@ use std::collections::{HashMap, HashSet};
 
 pub use baml_compiler2_mir::OptLevel;
 use baml_compiler2_mir::{
-    BlockId, Constant, IntrinsicOp, Local, MirFunctionBody, Operand, Place, Rvalue, StatementKind,
-    Terminator, memory,
+    BlockId, CellId, Constant, IntrinsicOp, Local, MirFunctionBody, Operand, Place, Rvalue,
+    StatementKind, Terminator, memory,
 };
 use memory::Resources;
 
@@ -151,6 +151,13 @@ pub(crate) struct AnalysisResult {
     /// Copy propagation: maps locals classified as `CopyOf` to their source local.
     /// When emitting a use of local X, if X is in this map, load from the mapped local instead.
     pub copy_sources: HashMap<Local, Local>,
+    /// `IntrinsicOp::KeepAlive` statements `(block, stmt_idx)` -> dead `Real`
+    /// locals whose VM stack slots should be cleared to `null` at that barrier
+    /// so GC can reclaim `baml.Cleanup` values immediately after scope exit.
+    pub keep_alive_clears: HashMap<(BlockId, usize), Vec<Local>>,
+    /// Exception-handler landing blocks -> dead `KeepAlive`/`NarrowBind` locals
+    /// whose VM stack slots should be cleared to `null` upon entering the handler.
+    pub landing_clears: HashMap<BlockId, Vec<Local>>,
 }
 
 // ============================================================================
@@ -217,12 +224,17 @@ impl AnalysisResult {
             copy_sources = recopy_sources;
         }
 
+        let (keep_alive_clears, landing_clears) =
+            compute_keep_alive_clears(body, arity, &def_use, &classifications, &copy_sources);
+
         Self {
             classifications,
             def_use,
             rpo,
             redirect_targets,
             copy_sources,
+            keep_alive_clears,
+            landing_clears,
         }
     }
 
@@ -1024,6 +1036,437 @@ fn collect_uses_in_terminator(
     }
 }
 
+/// Compute which dead `Real` locals should have their VM stack slots cleared to
+/// `null` at `IntrinsicOp::KeepAlive` statements and at exception-handler
+/// landing blocks so GC can reclaim `baml.Cleanup` values immediately after
+/// scope/statement exit or unwind.
+fn compute_keep_alive_clears(
+    body: &MirFunctionBody,
+    arity: usize,
+    def_use: &HashMap<Local, LocalDefUse>,
+    classifications: &HashMap<Local, LocalClassification>,
+    copy_sources: &HashMap<Local, Local>,
+) -> (
+    HashMap<(BlockId, usize), Vec<Local>>,
+    HashMap<BlockId, Vec<Local>>,
+) {
+    let has_keep_alive = body.blocks.iter().any(|b| {
+        b.statements.iter().any(|s| {
+            matches!(
+                s.kind,
+                StatementKind::Intrinsic {
+                    op: IntrinsicOp::KeepAlive,
+                    ..
+                }
+            )
+        })
+    });
+    if !has_keep_alive {
+        return (HashMap::new(), HashMap::new());
+    }
+
+    let n_locals = body.locals.len();
+    let resolve = |mut l: Local| -> Local {
+        let mut steps = 0;
+        while let Some(&src) = copy_sources.get(&l) {
+            l = src;
+            steps += 1;
+            if steps > n_locals {
+                break;
+            }
+        }
+        l
+    };
+
+    // Mark `l` live, expanding through `CopyOf` and `Virtual` locals because
+    // `Virtual` definitions are emitted lazily at their use sites rather than
+    // at their MIR definition statements.
+    let mark_live = |start: Local, live: &mut HashSet<Local>| {
+        let mut work = vec![start];
+        let mut seen = HashSet::new();
+        while let Some(raw) = work.pop() {
+            let l = resolve(raw);
+            if !seen.insert(l) {
+                continue;
+            }
+            if classifications.get(&l) == Some(&LocalClassification::Virtual)
+                && let Some(du) = def_use.get(&l)
+                && let Some(def) = &du.def
+            {
+                walk_rvalue_locals(&def.rvalue, &mut |inner| work.push(inner));
+            } else {
+                live.insert(l);
+            }
+        }
+    };
+
+    // Never clear any handler's `error_local` or `context_local`: the runtime's
+    // BEP-042 cause/context walk reads enclosing handlers' context slots
+    // directly from the VM stack frame without explicit MIR reads.
+    let all_landing_locals: HashSet<Local> = body
+        .handlers()
+        .flat_map(|(_, landing)| [landing.error_local, landing.context_local])
+        .collect();
+
+    // Any `Real` non-parameter non-`_0` local whose type can hold a heap object
+    // (including `KeepAlive` operands, `NarrowBind`/`Rvalue::Narrow` copies,
+    // and call-result temporaries holding a `Cleanup` value or container) that
+    // is dead at a `KeepAlive` barrier or handler entry is cleared to `null` so
+    // the VM frame does not retain stale GC roots past scope exit.
+    let clearable_locals: Vec<Local> = body
+        .locals
+        .iter()
+        .enumerate()
+        .skip(arity + 1)
+        .filter_map(|(idx, decl)| {
+            let local = Local(idx);
+            if all_landing_locals.contains(&local) {
+                return None;
+            }
+            let is_primitive = matches!(
+                decl.ty,
+                baml_compiler2_mir::RuntimeTy::Int
+                    | baml_compiler2_mir::RuntimeTy::Bigint
+                    | baml_compiler2_mir::RuntimeTy::Float
+                    | baml_compiler2_mir::RuntimeTy::String
+                    | baml_compiler2_mir::RuntimeTy::Bool
+                    | baml_compiler2_mir::RuntimeTy::Null
+                    | baml_compiler2_mir::RuntimeTy::Literal(..)
+                    | baml_compiler2_mir::RuntimeTy::Enum(_)
+                    | baml_compiler2_mir::RuntimeTy::EnumVariant(..)
+                    | baml_compiler2_mir::RuntimeTy::Never
+            );
+            (!is_primitive && classifications.get(&local) == Some(&LocalClassification::Real))
+                .then_some(local)
+        })
+        .collect();
+
+    let handlers_of = catch_handlers_of(body);
+    let mut live_in: Vec<HashSet<Local>> = vec![HashSet::new(); body.blocks.len()];
+
+    let transfer_block = |block: &baml_compiler2_mir::BasicBlock,
+                          live_in: &[HashSet<Local>],
+                          mut record_clears: Option<&mut HashMap<(BlockId, usize), Vec<Local>>>|
+     -> HashSet<Local> {
+        let mut handler_live: HashSet<Local> = HashSet::new();
+        if let Some(unwind) = block.unwind {
+            handler_live.extend(&live_in[unwind.0]);
+        }
+        if let Some(handlers) = handlers_of.get(&block.id) {
+            for &h in handlers {
+                handler_live.extend(&live_in[h.0]);
+            }
+        }
+
+        let mut live = handler_live.clone();
+        if let Some(term) = &block.terminator {
+            match term {
+                Terminator::Goto { target } => {
+                    live.extend(&live_in[target.0]);
+                }
+                Terminator::Branch {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    live.extend(&live_in[then_block.0]);
+                    live.extend(&live_in[else_block.0]);
+                    walk_operand_locals(condition, &mut |l| mark_live(l, &mut live));
+                }
+                Terminator::Switch {
+                    discriminant,
+                    arms,
+                    otherwise,
+                    ..
+                } => {
+                    for &(_, tgt) in arms {
+                        live.extend(&live_in[tgt.0]);
+                    }
+                    live.extend(&live_in[otherwise.0]);
+                    walk_operand_locals(discriminant, &mut |l| mark_live(l, &mut live));
+                }
+                Terminator::Return => {
+                    mark_live(Local(0), &mut live);
+                }
+                Terminator::Unreachable => {}
+                Terminator::Throw { value } => {
+                    walk_operand_locals(value, &mut |l| mark_live(l, &mut live));
+                }
+                Terminator::Rethrow { value, context } => {
+                    walk_operand_locals(value, &mut |l| mark_live(l, &mut live));
+                    walk_operand_locals(context, &mut |l| mark_live(l, &mut live));
+                }
+                Terminator::NarrowBind {
+                    source,
+                    destination,
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    let dest = resolve(*destination);
+                    for &l in &live_in[then_block.0] {
+                        if l != dest {
+                            live.insert(l);
+                        }
+                    }
+                    live.extend(&live_in[else_block.0]);
+                    walk_operand_locals(source, &mut |l| mark_live(l, &mut live));
+                }
+                Terminator::Call {
+                    callee,
+                    args,
+                    destination,
+                    target,
+                    unwind,
+                    ..
+                }
+                | Terminator::CallValue {
+                    callee,
+                    args,
+                    destination,
+                    target,
+                    unwind,
+                    ..
+                } => {
+                    let killed = match destination {
+                        Place::Local(l) => Some(resolve(*l)),
+                        _ => None,
+                    };
+                    for &l in &live_in[target.0] {
+                        if Some(l) != killed {
+                            live.insert(l);
+                        }
+                    }
+                    if let Some(u) = unwind {
+                        live.extend(&live_in[u.0]);
+                    }
+                    if killed.is_none() {
+                        walk_place_locals(destination, &mut |l| mark_live(l, &mut live));
+                    }
+                    walk_operand_locals(callee, &mut |l| mark_live(l, &mut live));
+                    for arg in args {
+                        walk_operand_locals(arg, &mut |l| mark_live(l, &mut live));
+                    }
+                }
+                Terminator::VirtualCall {
+                    args,
+                    destination,
+                    target,
+                    unwind,
+                    ..
+                } => {
+                    let killed = match destination {
+                        Place::Local(l) => Some(resolve(*l)),
+                        _ => None,
+                    };
+                    for &l in &live_in[target.0] {
+                        if Some(l) != killed {
+                            live.insert(l);
+                        }
+                    }
+                    if let Some(u) = unwind {
+                        live.extend(&live_in[u.0]);
+                    }
+                    if killed.is_none() {
+                        walk_place_locals(destination, &mut |l| mark_live(l, &mut live));
+                    }
+                    for arg in args {
+                        walk_operand_locals(arg, &mut |l| mark_live(l, &mut live));
+                    }
+                }
+                Terminator::Spawn {
+                    plan,
+                    future,
+                    resume,
+                } => {
+                    let killed = match future {
+                        Place::Local(l) => Some(resolve(*l)),
+                        _ => None,
+                    };
+                    for &l in &live_in[resume.0] {
+                        if Some(l) != killed {
+                            live.insert(l);
+                        }
+                    }
+                    if killed.is_none() {
+                        walk_place_locals(future, &mut |l| mark_live(l, &mut live));
+                    }
+                    walk_operand_locals(plan, &mut |l| mark_live(l, &mut live));
+                }
+                Terminator::Await {
+                    future,
+                    destination,
+                    target,
+                    unwind,
+                } => {
+                    let killed = match destination {
+                        Place::Local(l) => Some(resolve(*l)),
+                        _ => None,
+                    };
+                    for &l in &live_in[target.0] {
+                        if Some(l) != killed {
+                            live.insert(l);
+                        }
+                    }
+                    if let Some(u) = unwind {
+                        live.extend(&live_in[u.0]);
+                    }
+                    if killed.is_none() {
+                        walk_place_locals(destination, &mut |l| mark_live(l, &mut live));
+                    }
+                    walk_place_locals(future, &mut |l| mark_live(l, &mut live));
+                }
+                Terminator::HeapCall {
+                    type_args,
+                    args,
+                    destination,
+                    target,
+                    unwind,
+                    ..
+                } => {
+                    let killed = match destination {
+                        Place::Local(l) => Some(resolve(*l)),
+                        _ => None,
+                    };
+                    for &l in &live_in[target.0] {
+                        if Some(l) != killed {
+                            live.insert(l);
+                        }
+                    }
+                    if let Some(u) = unwind {
+                        live.extend(&live_in[u.0]);
+                    }
+                    if killed.is_none() {
+                        walk_place_locals(destination, &mut |l| mark_live(l, &mut live));
+                    }
+                    for arg in type_args {
+                        walk_operand_locals(arg, &mut |l| mark_live(l, &mut live));
+                    }
+                    for arg in args {
+                        walk_operand_locals(arg, &mut |l| mark_live(l, &mut live));
+                    }
+                }
+            }
+        }
+
+        for (stmt_idx, stmt) in block.statements.iter().enumerate().rev() {
+            live.extend(&handler_live);
+            match &stmt.kind {
+                StatementKind::Assign { destination, value } => {
+                    if let Place::Local(l) = destination {
+                        if matches!(
+                            classifications.get(l),
+                            Some(
+                                LocalClassification::Virtual
+                                    | LocalClassification::CopyOf
+                                    | LocalClassification::Dead
+                            )
+                        ) {
+                            // Skipped at codegen time: emits no instructions here.
+                            continue;
+                        }
+                        live.remove(&resolve(*l));
+                    } else {
+                        walk_place_locals(destination, &mut |l| mark_live(l, &mut live));
+                    }
+                    walk_rvalue_locals(value, &mut |l| mark_live(l, &mut live));
+                }
+                StatementKind::FreshCell { local, carry_value } => {
+                    let resolved = resolve(*local);
+                    live.remove(&resolved);
+                    if *carry_value {
+                        live.insert(resolved);
+                    }
+                }
+                StatementKind::VirtualFieldStore {
+                    receiver, value, ..
+                } => {
+                    walk_operand_locals(receiver, &mut |l| mark_live(l, &mut live));
+                    walk_operand_locals(value, &mut |l| mark_live(l, &mut live));
+                }
+                StatementKind::StoreGlobal { value, .. } => {
+                    walk_operand_locals(value, &mut |l| mark_live(l, &mut live));
+                }
+                StatementKind::Drop(place) => {
+                    walk_place_locals(place, &mut |l| mark_live(l, &mut live));
+                }
+                StatementKind::Intrinsic { op, args } => {
+                    if matches!(op, IntrinsicOp::KeepAlive)
+                        && let Some(clears) = record_clears.as_deref_mut()
+                    {
+                        let mut to_clear = Vec::new();
+                        for arg in args {
+                            let local = match arg {
+                                Operand::Copy(Place::Local(l))
+                                | Operand::Move(Place::Local(l))
+                                | Operand::Copy(Place::Deref(CellId::Local(l)))
+                                | Operand::Move(Place::Deref(CellId::Local(l))) => Some(*l),
+                                _ => None,
+                            };
+                            if let Some(l) = local
+                                && l.0 > arity
+                                && !all_landing_locals.contains(&l)
+                                && !live.contains(&resolve(l))
+                                && !to_clear.contains(&l)
+                            {
+                                to_clear.push(l);
+                            }
+                        }
+                        for &cand in &clearable_locals {
+                            if !live.contains(&resolve(cand)) && !to_clear.contains(&cand) {
+                                to_clear.push(cand);
+                            }
+                        }
+                        if !to_clear.is_empty() {
+                            clears.insert((block.id, stmt_idx), to_clear);
+                        }
+                    }
+                    for arg in args {
+                        walk_operand_locals(arg, &mut |l| mark_live(l, &mut live));
+                    }
+                }
+                StatementKind::Nop => {}
+            }
+        }
+        live
+    };
+
+    loop {
+        let mut changed = false;
+        for block in body.blocks.iter().rev() {
+            let new_in = transfer_block(block, &live_in, None);
+            if new_in != live_in[block.id.0] {
+                live_in[block.id.0] = new_in;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut clears = HashMap::new();
+    let mut landing_clears = HashMap::new();
+    for block in &body.blocks {
+        let _ = transfer_block(block, &live_in, Some(&mut clears));
+        if let Some(landing) = &block.landing {
+            let dead_at_landing: Vec<Local> = clearable_locals
+                .iter()
+                .copied()
+                .filter(|&l| {
+                    l != landing.error_local
+                        && l != landing.context_local
+                        && !live_in[block.id.0].contains(&resolve(l))
+                })
+                .collect();
+            if !dead_at_landing.is_empty() {
+                landing_clears.insert(block.id, dead_at_landing);
+            }
+        }
+    }
+    (clears, landing_clears)
+}
+
 // ============================================================================
 // Local Classification
 // ============================================================================
@@ -1087,7 +1530,28 @@ impl Clobbers {
                 let statements: Vec<Resources> = block
                     .statements
                     .iter()
-                    .map(|stmt| memory::statement_clobbers(model, &stmt.kind))
+                    .map(|stmt| {
+                        let mut res = memory::statement_clobbers(model, &stmt.kind);
+                        // A `KeepAlive` barrier may clear its dead local's VM slot
+                        // to `null`, so neither `Virtual` sinking nor `CopyOf`
+                        // propagation may extend a read of that local past it.
+                        if let StatementKind::Intrinsic {
+                            op: IntrinsicOp::KeepAlive,
+                            args,
+                        } = &stmt.kind
+                        {
+                            for arg in args {
+                                if let Operand::Copy(Place::Local(l))
+                                | Operand::Move(Place::Local(l))
+                                | Operand::Copy(Place::Deref(CellId::Local(l)))
+                                | Operand::Move(Place::Deref(CellId::Local(l))) = arg
+                                {
+                                    res.locals.insert(*l);
+                                }
+                            }
+                        }
+                        res
+                    })
                     .collect();
                 let terminator = block
                     .terminator
@@ -1433,6 +1897,30 @@ fn classify_locals(
         .handlers()
         .flat_map(|(_, landing)| [landing.error_local, landing.context_local])
         .collect();
+    // Any local protected by `IntrinsicOp::KeepAlive` must have a real VM stack
+    // slot so it stays rooted across GC until the `KeepAlive` barrier runs (and
+    // is neither virtualized onto the transient operand stack nor folded away
+    // via `CopyOf` / `Dead`).
+    let keep_alive_locals: HashSet<Local> = body
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|stmt| match &stmt.kind {
+            StatementKind::Intrinsic {
+                op: IntrinsicOp::KeepAlive,
+                args,
+            } => Some(args.iter()),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|arg| match arg {
+            Operand::Copy(Place::Local(l))
+            | Operand::Move(Place::Local(l))
+            | Operand::Copy(Place::Deref(CellId::Local(l)))
+            | Operand::Move(Place::Deref(CellId::Local(l))) => Some(*l),
+            _ => None,
+        })
+        .collect();
 
     for (idx, _local_decl) in body.locals.iter().enumerate() {
         let local = Local(idx);
@@ -1461,6 +1949,8 @@ fn classify_locals(
             // Virtual/CopyOf/PhiLike classification would inline away the slot.
             LocalClassification::Real
         } else if narrow_bind_destinations.contains(&local) || landing_locals.contains(&local) {
+            LocalClassification::Real
+        } else if idx != 0 && keep_alive_locals.contains(&local) {
             LocalClassification::Real
         } else if idx != 0 && du.uses.is_empty() && def_must_execute(body, du) {
             // Side-effecting, trapping, or finalizable assignment whose only

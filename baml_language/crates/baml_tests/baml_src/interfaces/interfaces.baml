@@ -39,7 +39,7 @@ class IfccServer {
 }
 function ifcc_main() -> bool {
     let s = IfccServer { host: "localhost", port: 8080, max_connections: 50 }
-    let c: IfccConfig = s
+    let c: IfccConfig = s.clone()
     return c.host == "localhost"
         && c.port == 8080
         && s.host == "localhost"
@@ -62,7 +62,7 @@ class CofsServer {
 }
 function cofs_main() -> bool {
     let s = CofsServer { host: 0, config_host: "localhost" }
-    let c: CofsConfig = s
+    let c: CofsConfig = s.clone()
     return s.host == 0 && c.host == "localhost"
 }
 test "class_own_field_shadowing_interface_field_is_separate_at_runtime" {
@@ -80,7 +80,7 @@ class TisfItem {
 }
 function tisf_main() -> bool {
     let i = TisfItem { named_name: "widget", labeled_name: "WIDGET-001" }
-    let n: TisfNamed = i
+    let n: TisfNamed = i.clone()
     let l: TisfLabeled = i
     return n.name == "widget" && l.name == "WIDGET-001"
 }
@@ -99,7 +99,7 @@ class SfndThing {
 }
 function sfnd_main() -> bool {
     let t = SfndThing { text_id: "abc", numeric_id: 42 }
-    let text: SfndHasId = t
+    let text: SfndHasId = t.clone()
     let numeric: SfndHasNumId = t
     return text.id == "abc" && numeric.id == 42
 }
@@ -123,7 +123,7 @@ class SgifPair {
 }
 function sgif_main() -> bool {
     let p = SgifPair { int_value: 7, string_value: "seven" }
-    let i: SgifSlot<int> = p
+    let i: SgifSlot<int> = p.clone()
     let s: SgifSlot<string> = p
     return i.value == 7 && s.value == "seven"
 }
@@ -136,7 +136,7 @@ test "same_generic_interface_field_links_select_matching_type_args_runtime" {
 // SAME object, so no runtime test of the receiver can tell the two links apart.
 // Only carrying the requested view to the resolver discriminates them.
 function sgif_read<T>(g: SgifSlot<T>) -> T {
-    g.value
+    g.value.clone()
 }
 function sgif_symbolic_main() -> bool {
     let p = SgifPair { int_value: 7, string_value: "seven" }
@@ -156,24 +156,27 @@ class IfwBox {
     implements IfwCounter {}
 }
 function ifw_main() -> bool {
-    let b = IfwBox { label: "b", count: 1 }
-    let c: IfwCounter = b
+    let c: IfwCounter = IfwBox { label: "b", count: 1 }
     c.count = 10
-    let after_assign = b.count == 10
+    let after_assign = c.count == 10
     c.count += 5
-    return after_assign && b.count == 15
+    let box_ok = match (c) {
+        let b: IfwBox => b.count == 15
+        _ => false
+    }
+    return after_assign && box_ok
 }
 test "interface_field_write_through_existential_runtime" {
     assert.is_true(ifw_main())
 }
 
 // interface_field_write_through_bounded_type_var_runtime
-function ifw_bump<T extends IfwCounter>(t: T) -> void {
+function ifw_bump<T extends IfwCounter>(mut t: T) -> void {
     t.count += 100
 }
 function ifw_typevar_main() -> bool {
     let b = IfwBox { label: "b", count: 1 }
-    ifw_bump<IfwBox>(b)
+    ifw_bump<IfwBox>(mut b)
     return b.count == 101
 }
 test "interface_field_write_through_bounded_type_var_runtime" {
@@ -795,14 +798,14 @@ test "match_open_interface_with_wildcard_works" {
 
 // generic_interface_concrete_type_param_runtime
 interface GictContainer<T> {
-    function add(self, item: T) -> void throws never
+    function add(mut self, item: T) -> void throws never
     function get(self, index: int) -> T? throws never
     function size(self) -> int throws never
 }
 class GictIntStack {
     items: int[]
     implements GictContainer<int> {
-        function add(self, item: int) -> void {
+        function add(mut self, item: int) -> void {
             self.items.push(item);
         }
         function get(self, index: int) -> int? {
@@ -1099,7 +1102,7 @@ interface GimpEcho<T> {
 class GimpEchoer {
     implements GimpEcho<int> {
         function echo<U>(self, value: U) -> U {
-            return value
+            return value.clone()
         }
     }
 }
@@ -1264,7 +1267,7 @@ function itic_main() -> string {
     let value: unknown = a
     return match (value) {
         let d: IticDog => {
-            let s: IticSwimmer = d
+            let s: IticSwimmer = d.clone()
             s.swim()
         }
         _ => "not a swimmer"
@@ -1405,7 +1408,7 @@ class DctfCat {
 function dctf_fresh() -> DctfAnimal {
     return DctfCat {}
 }
-function dctf_rebox(a: DctfAnimal) -> DctfAnimal {
+function dctf_rebox(move a: DctfAnimal) -> DctfAnimal {
     return a
 }
 function dctf_main() -> string {
@@ -1418,7 +1421,7 @@ test "dispatch_chained_three_function_calls_returning_interfaces" {
 // dispatch_chained_methods_returning_interface_each_level
 interface DcmrAnimal {
     function speak(self) -> string throws never
-    function next(self) -> DcmrAnimal throws never { return self }
+    function next(self) -> DcmrAnimal throws never { return self.clone() }
 }
 class DcmrCat {
     implements DcmrAnimal {
@@ -1997,7 +2000,7 @@ class ItampBoth {
 }
 function itamp_main() -> bool {
     let p = ItampBoth {}
-    let forward: ItampConv<int, string> = p
+    let forward: ItampConv<int, string> = p.clone()
     let reverse: ItampConv<string, int> = p
     return forward.tag() == "int->string" && reverse.tag() == "string->int"
 }

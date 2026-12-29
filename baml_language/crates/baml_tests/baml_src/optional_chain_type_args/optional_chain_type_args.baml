@@ -114,13 +114,13 @@ class Callables {
     }
 }
 
-function counted(c: EvalCounter) -> Callables? {
+function counted(mut c: EvalCounter) -> Callables? {
     c.n = c.n + 1
     Callables { describe: (v: int) -> string { "field:" + v.to_string() } }
 }
 
 /// Non-null for the first evaluation, null afterwards.
-function counted_null_after_one(c: EvalCounter) -> Callables? {
+function counted_null_after_one(mut c: EvalCounter) -> Callables? {
     c.n = c.n + 1
     if (c.n <= 1) {
         return Callables { describe: (v: int) -> string { "field:" + v.to_string() } }
@@ -351,13 +351,13 @@ test "sys_op_method_through_optional_chain_matches_plain_call" {
 
 function callable_field_eval_count_fn() -> string {
     let c = EvalCounter { n: 0 }
-    let out = (counted(c)?.describe)?.(1)
+    let out = (counted(mut c)?.describe)?.(1)
     `${out ?? "null"}/${c.n}`
 }
 
 function method_eval_count_fn() -> string {
     let c = EvalCounter { n: 0 }
-    let out = counted(c)?.method(1)
+    let out = counted(mut c)?.method(1)
     `${out ?? "null"}/${c.n}`
 }
 
@@ -365,7 +365,7 @@ function method_eval_count_fn() -> string {
 /// returning.
 function callable_field_null_after_one_fn() -> string {
     let c = EvalCounter { n: 0 }
-    let out = (counted_null_after_one(c)?.describe)?.(1)
+    let out = (counted_null_after_one(mut c)?.describe)?.(1)
     `${out ?? "null"}/${c.n}`
 }
 

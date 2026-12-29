@@ -32,23 +32,13 @@ interface Media requires reflect.AnyClass {
     function bytes(self) -> uint8array
         throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
     {
-        let kept = root.sync.atomic(
-            self,
-            () -> uint8array
-                throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
-            {
-                if let held: uint8array = self._bytes {
-                    return held;
-                }
-                let made = if let text: string = self._base64 {
-                    uint8array.from_base64(text)
-                } else {
-                    _fetch(self._url)
-                };
-                self._bytes = made;
-                made
-            },
-        );
+        let kept = if let held: uint8array = self._bytes {
+            held
+        } else if let text: string = self._base64 {
+            uint8array.from_base64(text)
+        } else {
+            _fetch(self._url)
+        };
         // The kept array stays the value's own.
         kept.slice(0, kept.length())
     }
@@ -62,17 +52,10 @@ interface Media requires reflect.AnyClass {
     function base64(self) -> string
         throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
     {
-        root.sync.atomic(
-            self,
-            () -> string throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument {
-                if let held: string = self._base64 {
-                    return held;
-                }
-                let made = self.bytes().to_base64();
-                self._base64 = made;
-                made
-            },
-        )
+        if let held: string = self._base64 {
+            return held;
+        }
+        self.bytes().to_base64()
     }
 
     /// Fetches the content from the URL again, keeps it as the bytes, and drops
@@ -83,14 +66,12 @@ interface Media requires reflect.AnyClass {
     /// - `Io` if the URL cannot be fetched or answers with an error status.
     /// - `Timeout` if fetching takes longer than 30 seconds.
     /// - `InvalidArgument` if the value has no URL.
-    function refresh(self) -> void
+    function refresh(mut self) -> void
         throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
     {
         let fresh = _fetch(self._url);
-        root.sync.atomic(self, () -> void throws never {
-            self._bytes = fresh;
-            self._base64 = null;
-        })
+        self._bytes = fresh;
+        self._base64 = null;
     }
 
     /// Returns the URL, or `null` if the value was not built from one.
@@ -318,7 +299,7 @@ class _Envelope {
 /// that is not a string reads as absent.
 function _from_json(j: root.json.json, kind: string) -> _Envelope throws root.json.DecodeError {
     let object = match (j) {
-        let object: map<string, root.json.json> => object,
+        let object: map<string, root.json.json> => object.clone(),
         _ => {
             throw root.json.DecodeError {
                 message: "expected tagged media object {kind, source, value, mime}",

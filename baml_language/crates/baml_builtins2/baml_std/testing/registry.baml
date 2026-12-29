@@ -49,12 +49,12 @@ class TestCollector {
         }
     }
 
-    function register_test(self, name: string, body: TestBody, runner: TestRunner?) -> void {
+    function register_test(mut self, name: string, body: TestBody, runner: TestRunner?) -> void {
         self._register_test(name, body, runner, null)
     }
 
     function _register_test(
-        self,
+        mut self,
         name: string,
         body: TestBody,
         runner: TestRunner?,
@@ -62,7 +62,7 @@ class TestCollector {
     ) -> void {
         let full_name = root._qualified_test_name("test", self.prefix, name);
         let _ = self.tests.push(TestRegistration {
-            name: root._claim_test_name(self.test_counts, full_name),
+            name: root._claim_test_name(mut self.test_counts, full_name),
             body: body,
             runner: runner,
             site: self._nested_site(declaration_offset),
@@ -70,7 +70,7 @@ class TestCollector {
     }
 
     function register_test_set(
-        self,
+        mut self,
         name: string,
         collector: TestSetBody,
         runner: TestSetRunner?,
@@ -79,7 +79,7 @@ class TestCollector {
     }
 
     function _register_test_set(
-        self,
+        mut self,
         name: string,
         collector: TestSetBody,
         runner: TestSetRunner?,
@@ -87,7 +87,7 @@ class TestCollector {
     ) -> void {
         let full_name = root._qualified_test_name("testset", self.prefix, name);
         let _ = self.testsets.push(TestSetRegistration {
-            name: root._claim_test_name(self.testset_counts, full_name),
+            name: root._claim_test_name(mut self.testset_counts, full_name),
             collector: collector,
             runner: runner,
             site: self._nested_site(declaration_offset),
@@ -108,7 +108,7 @@ class TestCollector {
     /// keep a subset of declarations without knowing their runtime names (see
     /// `TestRegistry.retain_sites`).
     function register_test_at(
-        self,
+        mut self,
         owner: string,
         name: string,
         body: TestBody,
@@ -117,7 +117,7 @@ class TestCollector {
     ) -> void {
         let full_name = root._qualified_test_name("test", owner, name);
         let _ = self.tests.push(TestRegistration {
-            name: root._claim_test_name(self.test_counts, full_name),
+            name: root._claim_test_name(mut self.test_counts, full_name),
             body: body,
             runner: runner,
             site: site,
@@ -125,7 +125,7 @@ class TestCollector {
     }
 
     function register_test_set_at(
-        self,
+        mut self,
         owner: string,
         name: string,
         collector: TestSetBody,
@@ -134,7 +134,7 @@ class TestCollector {
     ) -> void {
         let full_name = root._qualified_test_name("testset", owner, name);
         let _ = self.testsets.push(TestSetRegistration {
-            name: root._claim_test_name(self.testset_counts, full_name),
+            name: root._claim_test_name(mut self.testset_counts, full_name),
             collector: collector,
             runner: runner,
             site: site,
@@ -170,7 +170,7 @@ function _numbered_test_name(full_name: string, count: int) -> string {
 /// (internal) Number `full_name` against `counts`, and count the id it takes.
 /// An id counts toward itself and toward its prefix before every `#`, so an
 /// explicit `name#x` is a duplicate of `name`.
-function _claim_test_name(counts: map<string, int>, full_name: string) -> string {
+function _claim_test_name(mut counts: map<string, int>, full_name: string) -> string {
     let final_name = root._numbered_test_name(full_name, counts.get(full_name) ?? 0);
     let parts = final_name.split("#");
     let counted = parts[0];
@@ -220,7 +220,7 @@ function registry(package: reflect.Package = reflect.Package.root()) -> TestRegi
             if let sources: reflect._TestSource[] = globals[name] {
                 for (let source in sources) {
                     if let file: TestFile = source {
-                        (file.register)(collector)
+                        (file.register)(mut collector)
                     }
                 }
             }
@@ -248,13 +248,14 @@ type SerializedTestDef = SerializedTest | SerializedTestSet;
 
 class TestRegistry {
     collector: TestCollector,
-    expansions: map<string, TestRegistry>,
+    expansions: baml.sync.Mutex<map<string, TestRegistry>>,
     loading_time_ms: int,
 
     function new(collector: TestCollector) -> TestRegistry {
+        let expansions: map<string, TestRegistry> = {};
         TestRegistry {
-            collector: collector,
-            expansions: {},
+            collector: collector.clone(),
+            expansions: baml.sync.Mutex.new(move expansions),
             loading_time_ms: 0,
         }
     }
@@ -273,7 +274,12 @@ class TestRegistry {
             })
         }
         for (let ts in self.collector.testsets) {
-            let expanded = self.expansions.get(ts.name);
+            let expanded: TestRegistry? = self.expansions.with((mut m) -> TestRegistry? {
+                match (m.get(ts.name)) {
+                    let sub: TestRegistry => sub.clone(),
+                    null => null,
+                }
+            });
             match (expanded) {
                 let sub: TestRegistry => {
                     items.push(SerializedTestSet {
@@ -302,11 +308,17 @@ class TestRegistry {
             }
         }
         // Recurse into expanded sub-registries
-        for (let (let k, let sub) in self.expansions.entries()) {
-            // Check if the name could be in this sub-registry (segment-aware prefix match)
-            if (name.starts_with(k + "::")) {
-                return sub.run_test(name);
+        let found: TestRegistry? = self.expansions.with((mut m) -> TestRegistry? {
+            for (let (let k, let sub) in m.entries()) {
+                // Check if the name could be in this sub-registry (segment-aware prefix match)
+                if (name.starts_with(k + "::")) {
+                    return sub.clone();
+                }
             }
+            null
+        });
+        if let sub: TestRegistry = found {
+            return sub.run_test(name);
         }
         throw ("Test not found: " + name);
     }
@@ -324,10 +336,16 @@ class TestRegistry {
                 );
             }
         }
-        for (let (let k, let sub) in self.expansions.entries()) {
-            if (name.starts_with(k + "::")) {
-                return sub.run_testset(name);
+        let found: TestRegistry? = self.expansions.with((mut m) -> TestRegistry? {
+            for (let (let k, let sub) in m.entries()) {
+                if (name.starts_with(k + "::")) {
+                    return sub.clone();
+                }
             }
+            null
+        });
+        if let sub: TestRegistry = found {
+            return sub.run_testset(name);
         }
         throw ("TestSet not found: " + name);
     }
@@ -387,7 +405,7 @@ class TestRegistry {
             )
         };
         let flat = root._flatten_with_tolerated(report, selected_names);
-        root._collect_priorities(self, run.schedule, flat.priorities);
+        root._collect_priorities(self, run.schedule, mut flat.priorities);
         flat
     }
 
@@ -402,7 +420,7 @@ class TestRegistry {
     /// site, or with a site not in `known`, is one the selection could not see,
     /// so it is kept. `known` is null only when nothing changed, and then only
     /// `sites` (empty) is kept.
-    function retain_sites(self, sites: string[], known: string[]?) -> null {
+    function retain_sites(mut self, sites: string[], known: string[]?) -> null {
         let wanted: map<string, bool> = {};
         for (let s in sites) {
             let _ = wanted.set(s, true);
@@ -420,13 +438,13 @@ class TestRegistry {
         let tests: TestRegistration[] = [];
         for (let t in self.collector.tests) {
             if (root._site_retained(t.site, wanted, analyzed, everything_analyzed)) {
-                tests.push(t);
+                tests.push(move t);
             }
         }
         let testsets: TestSetRegistration[] = [];
         for (let ts in self.collector.testsets) {
             if (root._site_retained(ts.site, wanted, analyzed, everything_analyzed)) {
-                testsets.push(ts);
+                testsets.push(move ts);
             }
         }
         self.collector.tests = tests;
@@ -466,7 +484,7 @@ class TestRegistry {
         root._collect_priorities(
             self,
             root._schedule(priority_names, priority_values, "off", 0.0),
-            priorities,
+            mut priorities,
         );
         (names, priorities)
     }
@@ -482,22 +500,34 @@ class TestRegistry {
             }
         }
         // Search in expanded sub-registries using segment-aware prefix match
-        for (let (let k, let sub) in self.expansions.entries()) {
-            if (name.starts_with(k + "::")) {
-                return sub.expand_set(name);
+        let found: TestRegistry? = self.expansions.with((mut m) -> TestRegistry? {
+            for (let (let k, let sub) in m.entries()) {
+                if (name.starts_with(k + "::")) {
+                    return sub.clone();
+                }
             }
+            null
+        });
+        if let sub: TestRegistry = found {
+            return sub.expand_set(name);
         }
         throw ("TestSet not found for expansion: " + name);
     }
 
     function _expand_testset_registry(self, ts: TestSetRegistration) -> TestRegistry {
-        match (self.expansions.get(ts.name)) {
-            let existing: TestRegistry => existing,
+        let existing: TestRegistry? = self.expansions.with((mut m) -> TestRegistry? {
+            match (m.get(ts.name)) {
+                let sub: TestRegistry => sub.clone(),
+                null => null,
+            }
+        });
+        match (existing) {
+            let sub: TestRegistry => sub.clone(),
             null => {
                 let start = baml.time.Instant.now();
                 let sub_collector = TestCollector.new(ts.name);
                 sub_collector.source_site = ts.site;
-                (ts.collector)(sub_collector);
+                (ts.collector)(mut sub_collector);
                 // `loading_time_ms` is an `int`, so narrowing the bigint millisecond
                 // count is declared fallible. An expansion would have to run for
                 // ~146 million years to leave `int`'s range; there is no honest
@@ -507,12 +537,16 @@ class TestRegistry {
                         baml.sys.panic("testing: expansion duration: " + message)
                     },
                 };
+                let empty: map<string, TestRegistry> = {};
                 let sub_registry = TestRegistry {
                     collector: sub_collector,
-                    expansions: {},
+                    expansions: baml.sync.Mutex.new(move empty),
                     loading_time_ms: elapsed,
                 };
-                self.expansions.set(ts.name, sub_registry);
+                let cached = sub_registry.clone();
+                self.expansions.with((mut m) -> void {
+                    m.set(ts.name, move cached);
+                });
                 sub_registry
             },
         }
@@ -580,10 +614,10 @@ function _test_child(
     under_runner: bool,
 ) -> TestSetChild {
     let name = registration.name;
-    let schedule = run.schedule;
+    let schedule = run.schedule.clone();
     let priority = schedule.priority_of(name, registration.site);
     if (schedule.priorities.length() > 0) {
-        run.leaf_parents.set(name, parent);
+        run.set_leaf_parent(name, parent);
     }
     TestSetChild {
         name: name,
@@ -604,7 +638,7 @@ function _test_child(
             }
             report
         },
-        test_run: run,
+        test_run: run.clone(),
         is_container: false,
         priority: priority,
         admit: () -> bool {
@@ -620,12 +654,12 @@ function _testset_child(
     run: _TestRun,
     under_runner: bool,
 ) -> TestSetChild {
-    let schedule = run.schedule;
+    let schedule = run.schedule.clone();
     let priority = schedule.testset_priority_of(ts.name, ts.site);
     let inner_under_runner = under_runner || ts.runner != null;
     TestSetChild {
         name: ts.name,
-        test_run: run,
+        test_run: run.clone(),
         is_container: true,
         run: () -> ChildReport {
             // A custom runner can call `run` without asking `admit`: a
@@ -669,7 +703,7 @@ function _testset_child(
                 schedule,
                 priority,
                 (ts.runner != null || expansion_failed) && !under_runner,
-                report,
+                move report,
             );
             run.unreserve(ts.name);
             signaled
@@ -689,12 +723,12 @@ function _testset_child_selected(
     run: _TestRun,
     under_runner: bool,
 ) -> TestSetChild {
-    let schedule = run.schedule;
+    let schedule = run.schedule.clone();
     let priority = schedule.testset_priority_of(ts.name, ts.site);
     let inner_under_runner = under_runner || ts.runner != null;
     TestSetChild {
         name: ts.name,
-        test_run: run,
+        test_run: run.clone(),
         is_container: true,
         run: () -> ChildReport {
             // A custom runner can call `run` without asking `admit`: a
@@ -739,7 +773,7 @@ function _testset_child_selected(
                 schedule,
                 priority,
                 (ts.runner != null || expansion_failed) && !under_runner,
-                report,
+                move report,
             );
             run.unreserve(ts.name);
             signaled
@@ -759,7 +793,7 @@ function _signal_testset(
     schedule: _Schedule,
     priority: float,
     signals: bool,
-    report: TestSetReport,
+    move report: TestSetReport,
 ) -> ChildReport {
     if (signals && report.outcome != "pass") {
         schedule.signal(priority)
@@ -785,31 +819,32 @@ function _aggregate_reports(named_results: _NamedChildReport[]) -> TestSetReport
         if (outcome == "skip") {
             continue;
         }
-        results.push(result);
-        result_names.push(child_name);
         if (outcome == "pass") {
             passed += 1;
         } else {
             failed += 1;
-            let child_failed_names = match (result) {
-                let report: TestReport => [child_name],
+            match (result) {
+                TestReport => {
+                    failed_names.push(child_name);
+                },
                 let report: TestSetReport => {
                     if (report.failed_names.length() > 0) {
-                        report.failed_names
+                        for (let name in report.failed_names) {
+                            failed_names.push(name);
+                        }
                     } else {
-                        [child_name]
+                        failed_names.push(child_name);
                     }
                 },
             };
-            for (let name in child_failed_names) {
-                failed_names.push(name)
-            }
             if (outcome == "error") {
                 has_error = true;
             } else {
                 null
             }
         }
+        results.push(move result);
+        result_names.push(child_name);
     }
     let outcome: Outcome = if (has_error) {
         "error"
@@ -839,11 +874,9 @@ function _aggregate_reports(named_results: _NamedChildReport[]) -> TestSetReport
 /// goes to the highest-priority waiting leaf, earliest first among equals, so
 /// `baml test --since` starts the most likely affected tests first across
 /// every testset, not only among siblings.
-class _TestRun {
+class _TestRunState {
     // Free slots.
     free: int,
-    // Per-test deadline in milliseconds. Zero or negative means no deadline.
-    timeout_ms: int,
     waiters: _Waiter[],
     // Testsets spawned but not yet dispatching, by name, at their priority.
     // A free slot does not go to a lower-priority leaf while one is pending:
@@ -851,122 +884,150 @@ class _TestRun {
     // has expanded far enough to ask. Cleared when anything beneath the
     // testset is dispatched, and when it finishes.
     reserved: map<string, float>,
-    schedule: _Schedule,
     leaf_parents: map<string, string>,
+}
+
+class _TestRun {
+    state: baml.sync.Mutex<_TestRunState>,
+    // Per-test deadline in milliseconds. Zero or negative means no deadline.
+    timeout_ms: int,
+    schedule: _Schedule,
 
     /// Wait for a slot for the leaf `name` at `priority`.
     function acquire(self, name: string, priority: float) -> null throws never {
+        let granted = baml.sync.Mutex.new(false);
         let me = _Waiter {
             priority: priority,
-            granted: false,
+            granted: granted,
         };
-        baml.sync.atomic(self, () -> null {
-            self._clear_ancestors(name);
-            self.waiters.push(me);
-            self._grant()
+        self.state.with((mut st) -> null {
+            root._clear_ancestors(mut st, name);
+            st.waiters.push(move me);
+            root._grant(mut st);
+            null
         });
         // Park briefly rather than spin. Only a waiting dispatcher polls, and
         // there is at most one per currently-expanding testset, so the wakeup
         // load is bounded by testset nesting, not by test count.
-        while (!me.granted) {
+        while (!granted.with((mut g) -> bool { g })) {
             baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
         }
         null
     }
 
     function release(self) -> null throws never {
-        baml.sync.atomic(self, () -> null {
-            self.free = self.free + 1;
-            self._grant()
+        self.state.with((mut st) -> null {
+            st.free = st.free + 1;
+            root._grant(mut st);
+            null
         })
     }
 
     /// Hold free slots for the testset `name`, just spawned at `priority`.
     function reserve(self, name: string, priority: float) -> null throws never {
-        baml.sync.atomic(self, () -> null {
-            self._clear_ancestors(name);
-            self.reserved.set(name, priority);
-            self._grant()
+        self.state.with((mut st) -> null {
+            root._clear_ancestors(mut st, name);
+            st.reserved.set(name, priority);
+            root._grant(mut st);
+            null
         })
     }
 
     /// Something beneath `name`'s ancestors is dispatching (`name` itself):
     /// drop their reservations, which it satisfies.
     function clear(self, name: string) -> null throws never {
-        if (self.reserved.length() == 0) {
-            return null;
-        }
-        baml.sync.atomic(self, () -> null {
-            self._clear_ancestors(name);
-            self._grant()
+        self.state.with((mut st) -> null {
+            if (st.reserved.length() == 0) {
+                return null;
+            }
+            root._clear_ancestors(mut st, name);
+            root._grant(mut st);
+            null
         })
     }
 
     /// The testset `name` finished, or never started: drop its own
     /// reservation.
     function unreserve(self, name: string) -> null throws never {
-        if (self.reserved.length() == 0) {
-            return null;
-        }
-        baml.sync.atomic(self, () -> null {
-            self.reserved.delete(name);
-            self._grant()
+        self.state.with((mut st) -> null {
+            if (st.reserved.length() == 0) {
+                return null;
+            }
+            st.reserved.delete(name);
+            root._grant(mut st);
+            null
         })
     }
 
-    // Callers hold `atomic(self)`.
-    function _clear_ancestors(self, name: string) -> null throws never {
-        for (let key in self.reserved.keys()) {
-            if (name.starts_with(key + "::")) {
-                self.reserved.delete(key);
-            } else {
-                null
-            }
-        }
-        null
+    function set_leaf_parent(self, name: string, parent: string) -> null throws never {
+        self.state.with((mut st) -> null {
+            st.leaf_parents.set(name, parent);
+            null
+        })
     }
 
-    // Hand free slots to the highest-priority waiters, earliest first among
-    // equals, while none is outranked by a pending reservation. Callers hold
-    // `atomic(self)`.
-    function _grant(self) -> null throws never {
-        let floor = -1.0;
-        for (let p in self.reserved.values()) {
-            if (p > floor) {
-                floor = p;
-            } else {
-                null
-            }
-        }
-        while (self.free > 0 && self.waiters.length() > 0) {
-            let best = 0;
-            let i = 0;
-            for (let waiter in self.waiters) {
-                if (waiter.priority > self.waiters[best].priority) {
-                    best = i;
-                } else {
-                    null
-                }
-                i = i + 1;
-            }
-            if (self.waiters[best].priority < floor) {
-                return null;
-            }
-            self.free = self.free - 1;
-            if let waiter: _Waiter = self.waiters.remove_at(best) {
-                waiter.granted = true;
-            } else {
-                null
-            }
-        }
-        null
+    function leaf_parent(self, name: string) -> string? throws never {
+        self.state.with((mut st) -> string? { st.leaf_parents.get(name) })
     }
+}
+
+// Callers hold `_TestRun.state`'s mutex.
+function _clear_ancestors(mut st: _TestRunState, name: string) -> null throws never {
+    for (let key in st.reserved.keys()) {
+        if (name.starts_with(key + "::")) {
+            st.reserved.delete(key);
+        } else {
+            null
+        }
+    }
+    null
+}
+
+// Hand free slots to the highest-priority waiters, earliest first among
+// equals, while none is outranked by a pending reservation. Callers hold
+// `_TestRun.state`'s mutex.
+function _grant(mut st: _TestRunState) -> null throws never {
+    let floor = -1.0;
+    for (let p in st.reserved.values()) {
+        if (p > floor) {
+            floor = p;
+        } else {
+            null
+        }
+    }
+    while (st.free > 0 && st.waiters.length() > 0) {
+        let best = 0;
+        let i = 0;
+        for (let waiter in st.waiters) {
+            if (waiter.priority > st.waiters[best].priority) {
+                best = i;
+            } else {
+                null
+            }
+            i = i + 1;
+        }
+        if (st.waiters[best].priority < floor) {
+            return null;
+        }
+        st.free = st.free - 1;
+        if let waiter: _Waiter = st.waiters.remove_at(best) {
+            waiter.granted.set(true);
+        } else {
+            null
+        }
+    }
+    null
 }
 
 /// (internal) A leaf waiting for a slot.
 class _Waiter {
     priority: float,
-    granted: bool,
+    granted: baml.sync.Mutex<bool>,
+}
+
+/// (internal) Mutable cutoff holder guarded by a mutex.
+class _Cutoff {
+    value: float,
 }
 
 /// (internal) The run's change-aware schedule: each leaf's priority from
@@ -979,7 +1040,7 @@ class _Schedule {
     // `tiered`: after a failure at priority p, children at or above
     // `ratio * p` still start.
     ratio: float,
-    cutoff: float,
+    cutoff: baml.sync.Mutex<_Cutoff>,
 
     /// A leaf's priority by its full name. 0 for a name the change analysis
     /// never saw (one only known at run time), so it starts last and is cut
@@ -1050,7 +1111,7 @@ class _Schedule {
 
     /// Whether a child at `priority` may still start.
     function admits(self, priority: float) -> bool {
-        priority >= self.cutoff
+        priority >= self.cutoff.with((mut c) -> float { c.value })
     }
 
     /// A failure at `priority`: raise the cutoff. With no priorities, `tiered`
@@ -1064,9 +1125,9 @@ class _Schedule {
         } else {
             self.ratio * priority
         };
-        baml.sync.atomic(self, () -> null {
-            if (next > self.cutoff) {
-                self.cutoff = next;
+        self.cutoff.with((mut c) -> null {
+            if (next > c.value) {
+                c.value = next;
             } else {
                 null
             }
@@ -1116,7 +1177,7 @@ function _schedule(names: string[], values: float[], fail_fast: string, ratio: f
         priorities: priorities,
         fail_fast: fail_fast,
         ratio: ratio,
-        cutoff: -1.0,
+        cutoff: baml.sync.Mutex.new(_Cutoff { value: -1.0 }),
     }
 }
 
@@ -1136,12 +1197,15 @@ function _test_run(max_concurrency: int, timeout_ms: int) -> _TestRun {
     } else {
         64
     };
-    _TestRun {
+    let state = _TestRunState {
         free: capacity,
-        timeout_ms: timeout_ms,
         waiters: [],
         reserved: {},
         leaf_parents: {},
+    };
+    _TestRun {
+        state: baml.sync.Mutex.new(move state),
+        timeout_ms: timeout_ms,
         schedule: root._schedule([], [], "off", 0.0),
     }
 }
@@ -1150,11 +1214,10 @@ function _run_children_parallel(children: TestSetChild[]) -> TestSetReport throw
     let futures: baml.future.Future<_NamedChildReport, never>[] = [];
     // Highest priority first; stable, so without `--since` (every priority 0)
     // children start in registration order.
-    let ordered = children
-        .slice(0, children.length())
-        .sort_by_key((child: TestSetChild) -> float { 0.0 - child.priority });
+    let ordered = children.slice(0, children.length());
+    ordered.sort_by_key((child: TestSetChild) -> float { 0.0 - child.priority });
     for (let child in ordered) {
-        let run = child.test_run;
+        let run = child.test_run.clone();
         // A child `--fail-fast` has cut off is left out of the report. Each
         // check runs only once the child holds its place in the shared order
         // (a reservation, or a slot): `admit` releases the parent testset's
@@ -1547,7 +1610,7 @@ function _select_names_layered(
 function _collect_priorities(
     registry: TestRegistry,
     schedule: _Schedule,
-    priorities: map<string, float>,
+    mut priorities: map<string, float>,
 ) -> null {
     if (schedule.priorities.length() == 0) {
         return null;
@@ -1558,8 +1621,15 @@ function _collect_priorities(
             schedule.priority_of(registration.name, registration.site),
         );
     }
-    for (let child in registry.expansions.values()) {
-        root._collect_priorities(child, schedule, priorities);
+    let children: TestRegistry[] = registry.expansions.with((mut m) -> TestRegistry[] {
+        let out: TestRegistry[] = [];
+        for (let child in m.values()) {
+            out.push(move child);
+        }
+        out
+    });
+    for (let child in children) {
+        root._collect_priorities(child, schedule, mut priorities);
     }
     null
 }
@@ -1737,9 +1807,9 @@ function _flatten_with_tolerated(
         }
     };
     let messages: string[] = [];
-    root._collect_leaf_messages(report.results, messages);
+    root._collect_leaf_messages(report.results, mut messages);
     let all_failed_names: string[] = [];
-    root._collect_all_failed_names(report, all_failed_names);
+    root._collect_all_failed_names(report, mut all_failed_names);
     let executed = _LeafIdentities {
         passed: [],
         failed: [],
@@ -1748,7 +1818,7 @@ function _flatten_with_tolerated(
         failed_ms: [],
         tolerated_ms: [],
     };
-    root._collect_leaf_identities(report, top_tolerated, selected_names, executed);
+    root._collect_leaf_identities(report, top_tolerated, selected_names, mut executed);
     // Built-in reports carry names parallel to their executed child results.
     // Custom runners written before result_names existed may not; fall back to
     // selection/failure correlation only when the executed partition cannot
@@ -1818,10 +1888,14 @@ function _skipped_names(flat: FlatTestReport, selected_names: string[]) -> strin
         return null;
     }
     let ran: map<string, bool> = {};
-    for (let names in [flat.passed_names, flat.failed_names, flat.tolerated_names]) {
-        for (let name in names) {
-            ran.set(name, true);
-        }
+    for (let name in flat.passed_names) {
+        ran.set(name, true);
+    }
+    for (let name in flat.failed_names) {
+        ran.set(name, true);
+    }
+    for (let name in flat.tolerated_names) {
+        ran.set(name, true);
     }
     selected_names.filter((name: string) -> bool { !ran.has(name) })
 }
@@ -1882,7 +1956,7 @@ function _collect_leaf_identities(
     report: TestSetReport,
     tolerated_by_parent: bool,
     selected_names: string[],
-    out: _LeafIdentities,
+    mut out: _LeafIdentities,
 ) -> void {
     match (report.result_names) {
         null => null,
@@ -1921,7 +1995,7 @@ function _collect_leaf_identities(
                                 nested,
                                 nested_tolerated,
                                 selected_names,
-                                out,
+                                mut out,
                             )
                         } else if (nested.failed > 0) {
                             let sentinel = name + "::(failed to expand)";
@@ -1951,7 +2025,7 @@ function _collect_leaf_identities(
 
 /// (internal) Collect failures from every nested report, including failures hidden from a
 /// parent aggregate because a testset runner tolerated them.
-function _collect_all_failed_names(report: TestSetReport, out: string[]) -> void {
+function _collect_all_failed_names(report: TestSetReport, mut out: string[]) -> void {
     for (let name in report.failed_names) {
         if (!root._name_in(name, out)) {
             out.push(name)
@@ -1960,14 +2034,14 @@ function _collect_all_failed_names(report: TestSetReport, out: string[]) -> void
     for (let child in report.results) {
         match (child) {
             TestReport => null,
-            let nested: TestSetReport => root._collect_all_failed_names(nested, out),
+            let nested: TestSetReport => root._collect_all_failed_names(nested, mut out),
         }
     }
 }
 
 /// (internal) Gather failure messages from every failing run of every leaf, recursing into
 /// nested testsets.
-function _collect_leaf_messages(results: ChildReport[], out: string[]) -> void {
+function _collect_leaf_messages(results: ChildReport[], mut out: string[]) -> void {
     for (let r in results) {
         match (r) {
             let tr: TestReport => {
@@ -1980,7 +2054,7 @@ function _collect_leaf_messages(results: ChildReport[], out: string[]) -> void {
                 }
             },
             let tsr: TestSetReport => {
-                root._collect_leaf_messages(tsr.results, out);
+                root._collect_leaf_messages(tsr.results, mut out);
             },
         }
     }

@@ -168,6 +168,7 @@ pub fn function_signature_ty<'db>(
             } else {
                 baml_type::FunctionParamMode::Required
             },
+            pass_mode: param.pass_mode,
         })
         .collect();
     let builtin_kind = match baml_compiler2_hir::body::function_body(db, function).as_ref() {
@@ -428,6 +429,7 @@ pub fn instantiate_callable_signature<'db>(
             name: param.name.clone(),
             ty: substitute(&param.ty),
             mode: param.mode,
+            pass_mode: param.pass_mode,
         })
         .collect();
     Ty::intern(InferTy::Function {

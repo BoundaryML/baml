@@ -451,6 +451,7 @@ fn function_param_to_runtime(
         name: p.name.as_ref().map(Name::new),
         ty: opt_to_wire_ty(p.ty.as_ref(), "function parameter's type")?,
         mode: function_param_mode(p.mode)?,
+        pass_mode: baml_type::PassMode::Read,
     })
 }
 

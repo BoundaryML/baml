@@ -32,7 +32,7 @@ function _merge_json(base: baml.json.json, patch: baml.json.json) -> baml.json.j
                     // copy first so the base key order is preserved: `set` on an
                     // existing key keeps that key's original position.
                     for (let (let key, let entry_value) in base_object.entries()) {
-                        let _ = out.set(key, entry_value);
+                        let _ = out.set(key, move entry_value);
                     }
                     null
                 },
@@ -56,7 +56,7 @@ function _merge_json(base: baml.json.json, patch: baml.json.json) -> baml.json.j
             }
             out
         },
-        _ => patch,
+        _ => patch.clone(),
     }
 }
 
@@ -73,18 +73,18 @@ function _wire_blocks(
         match (block) {
             let text: root.content.Text => {
                 if (text.text.trim() != "") {
-                    out.push(text);
+                    out.push(text.clone());
                 }
                 null
             },
             let reasoning: root.content.Reasoning => {
                 if (keep_reasoning) {
-                    out.push(reasoning);
+                    out.push(reasoning.clone());
                 }
                 null
             },
             let use: root.content.ToolUse => {
-                out.push(use);
+                out.push(use.clone());
                 null
             },
             // A generated media output is a product of the turn, not
@@ -100,7 +100,7 @@ function _wire_blocks(
 /// the pending list. `out` and `pending` are mutated in place. The repair is a
 /// FAILED result rather than a successful empty one: the model must be able to
 /// tell that the call did not run.
-function _flush_orphaned_calls(out: root.events.Event[], pending: string[]) -> void {
+function _flush_orphaned_calls(mut out: root.events.Event[], mut pending: string[]) -> void {
     for (let id in pending) {
         out.push(root.events.ToolFailed {
             id: id,
@@ -111,7 +111,7 @@ function _flush_orphaned_calls(out: root.events.Event[], pending: string[]) -> v
 }
 
 /// (internal) Mark one tool call answered.
-function _resolve_pending_call(pending: string[], id: string) -> void {
+function _resolve_pending_call(mut pending: string[], id: string) -> void {
     if let index: int = pending.index_of(id) {
         let _ = pending.remove_at(index);
     }

@@ -34,11 +34,7 @@ class _GcpToken {
     expires_at: bigint?,
 }
 
-class _GcpTokenCache {
-    tokens: map<string, _GcpToken>,
-}
-
-const _GCP_TOKEN_CACHE: _GcpTokenCache = _GcpTokenCache { tokens: {} };
+const _GCP_TOKEN_CACHE: baml.sync.Mutex<map<string, _GcpToken>> = baml.sync.Mutex.new({});
 
 class _GcpHttpResponse {
     status: int,
@@ -115,7 +111,7 @@ function _gcp_parse_credential_document(text: string) -> _GcpParsedDocument? thr
     match (parsed) {
         let obj: map<string, baml.json.json> => _GcpParsedDocument {
             text: text,
-            doc: obj,
+            doc: obj.clone(),
         },
         let inner: string => {
             let inner_parsed = baml.json.parse(inner) catch (_) {
@@ -126,7 +122,7 @@ function _gcp_parse_credential_document(text: string) -> _GcpParsedDocument? thr
             match (inner_parsed) {
                 let obj: map<string, baml.json.json> => _GcpParsedDocument {
                     text: inner,
-                    doc: obj,
+                    doc: obj.clone(),
                 },
                 _ => null,
             }
@@ -310,8 +306,8 @@ function _gcp_metadata_cache_key(scope: string) -> string throws never {
 
 function _gcp_cached_token(key: string) -> string? throws never {
     let now = _gcp_now_unix();
-    baml.sync.atomic(_GCP_TOKEN_CACHE, () -> string? throws never {
-        match (_GCP_TOKEN_CACHE.tokens.get(key)) {
+    _GCP_TOKEN_CACHE.with((mut tokens: map<string, _GcpToken>) -> string? throws never {
+        match (tokens.get(key)) {
             null => null,
             let entry: _GcpToken => match (entry.expires_at) {
                 null => entry.access_token,
@@ -326,8 +322,8 @@ function _gcp_cached_token(key: string) -> string? throws never {
 }
 
 function _gcp_store_token(key: string, token: _GcpToken) -> void throws never {
-    baml.sync.atomic(_GCP_TOKEN_CACHE, () -> void throws never {
-        let _ = _GCP_TOKEN_CACHE.tokens.set(key, token);
+    _GCP_TOKEN_CACHE.with((mut tokens: map<string, _GcpToken>) -> void throws never {
+        let _ = tokens.set(key, token.clone());
     })
 }
 
@@ -564,7 +560,7 @@ function _gcp_http(
     let req = baml.http.Request {
         method: method,
         url: url,
-        headers: headers,
+        headers: headers.clone(),
         body: body,
         // 5s total timeout (no separate connect timeout) so non-GCE metadata
         // probes are strictly bounded.
@@ -638,7 +634,7 @@ function _gcp_parse_json_object(text: string, what: string) -> map<string, baml.
         },
     };
     match (parsed) {
-        let obj: map<string, baml.json.json> => obj,
+        let obj: map<string, baml.json.json> => obj.clone(),
         _ => _gcp_empty_json_object(),
     }
 }
@@ -721,7 +717,7 @@ function _gcp_describe_error_body(body: string, secrets: string[]) -> string thr
         baml.json.ParseError => null,
     };
     let obj: map<string, baml.json.json> = match (parsed) {
-        let m: map<string, baml.json.json> => m,
+        let m: map<string, baml.json.json> => m.clone(),
         _ => {
             return `a ${body.byte_length()}-byte body (not shown)`;
         },
@@ -1131,7 +1127,7 @@ function _gcp_impersonate(
     let scopes: baml.json.json[] = [scope];
     let req_body: map<string, baml.json.json> = { "scope": scopes, "lifetime": "3600s" };
     if (has_delegates) {
-        let _ = req_body.set("delegates", delegates);
+        let _ = req_body.set("delegates", delegates.clone());
     }
     let headers: map<string, string> = {
         "content-type": "application/json",
@@ -1404,7 +1400,7 @@ function _gcp_project_id_from_json(json_str: string) -> string? throws never {
         },
     };
     let obj: map<string, baml.json.json> = match (parsed) {
-        let m: map<string, baml.json.json> => m,
+        let m: map<string, baml.json.json> => m.clone(),
         _ => {
             return null;
         },
@@ -1422,7 +1418,7 @@ function _gcp_quota_project_id_from_json(json_str: string) -> string? throws nev
         },
     };
     let obj: map<string, baml.json.json> = match (parsed) {
-        let m: map<string, baml.json.json> => m,
+        let m: map<string, baml.json.json> => m.clone(),
         _ => {
             return null;
         },

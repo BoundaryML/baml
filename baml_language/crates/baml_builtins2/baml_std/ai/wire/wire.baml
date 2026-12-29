@@ -240,7 +240,7 @@ function send_as_with_wire<T>(
         },
     };
     let call = root.events.ModelCall {
-        resolved_model: model,
+        resolved_model: model.clone(),
         usage: null,
         timing: root.events.Timing {
             start_time: started,
@@ -344,7 +344,7 @@ function resolve_media_preview(media: baml.media.Media) -> ResolvedMedia {
 /// it never deletes the whole body.
 function merge_request_body(base: baml.json.json, overrides: baml.json.json?) -> baml.json.json {
     match (overrides) {
-        null => base,
+        null => base.clone(),
         _ => root.internal._merge_json(base, overrides),
     }
 }
@@ -411,9 +411,10 @@ function prompt_blocks(message: root.PromptMessage) -> root.content.Block[] {
         match (part) {
             let text: string => {
                 let joined = false;
-                if (rejoin) {
+                if (rejoin && out.length() > 0) {
                     if let last: root.content.Text = out.at(out.length() - 1) {
-                        last.text = `${last.text}${text}`;
+                        let _ = out.pop();
+                        out.push(root.content.Text { text: `${last.text}${text}` });
                         joined = true;
                     }
                 }
@@ -498,9 +499,9 @@ function prompt_parts(
             },
             let delimiter: root.CacheDelimiter => {
                 let args = if (delimiter.args == null) {
-                    default_cache_args
+                    default_cache_args.clone()
                 } else {
-                    delimiter.args
+                    delimiter.args.clone()
                 };
                 if (args == null) {
                     rejoin = !trim_next;
@@ -562,14 +563,14 @@ function degrade_tool_media(j: root.Journal, carries: string[]) -> root.Journal 
                 for (let block in completed.content) {
                     match (block) {
                         let text: root.content.Text => {
-                            inline.push(text);
+                            inline.push(text.clone());
                             null
                         },
                         let media: root.content.Media => {
                             if (carries.includes(media.kind())) {
-                                inline.push(media);
+                                inline.push(media.clone());
                             } else {
-                                moved.push(media);
+                                moved.push(media.clone());
                             }
                             null
                         },
@@ -586,7 +587,7 @@ function degrade_tool_media(j: root.Journal, carries: string[]) -> root.Journal 
                         text: "attached from the result of tool `" + tool + "`",
                     });
                     for (let block in moved) {
-                        attached.push(block);
+                        attached.push(move block);
                     }
                 }
                 out.push(root.events.ToolCompleted {
@@ -596,7 +597,7 @@ function degrade_tool_media(j: root.Journal, carries: string[]) -> root.Journal 
                 null
             },
             let failed: root.events.ToolFailed => {
-                out.push(failed);
+                out.push(failed.clone());
                 null
             },
             _ => {
@@ -607,7 +608,7 @@ function degrade_tool_media(j: root.Journal, carries: string[]) -> root.Journal 
                     });
                     attached = [];
                 }
-                out.push(event);
+                out.push(move event);
                 null
             },
         };
@@ -655,21 +656,21 @@ function sanitize_for_client(
     for (let event in j.entries()) {
         match (event) {
             let assistant: root.events.AssistantMessage => {
-                root.internal._flush_orphaned_calls(out, pending);
+                root.internal._flush_orphaned_calls(mut out, mut pending);
                 let same_model = assistant.resolved_model?.provider == provider
                     && assistant.requested_model == requested_model;
                 let blocks = root.internal._wire_blocks(assistant.content, same_model);
                 if (blocks.length() > 0) {
-                    out.push(root.events.AssistantMessage {
-                        content: blocks,
-                        resolved_model: assistant.resolved_model,
-                        requested_model: assistant.requested_model,
-                    });
                     for (let block in blocks) {
                         if let use: root.content.ToolUse = block {
                             pending.push(use.id);
                         }
                     }
+                    out.push(root.events.AssistantMessage {
+                        content: blocks,
+                        resolved_model: assistant.resolved_model.clone(),
+                        requested_model: assistant.requested_model,
+                    });
                     null
                 } else {
                     null
@@ -677,26 +678,26 @@ function sanitize_for_client(
                 null
             },
             let user: root.events.UserMessage => {
-                root.internal._flush_orphaned_calls(out, pending);
-                out.push(user);
+                root.internal._flush_orphaned_calls(mut out, mut pending);
+                out.push(user.clone());
                 null
             },
             let completed: root.events.ToolCompleted => {
-                root.internal._resolve_pending_call(pending, completed.id);
-                out.push(completed);
+                root.internal._resolve_pending_call(mut pending, completed.id);
+                out.push(completed.clone());
                 null
             },
             let failed: root.events.ToolFailed => {
-                root.internal._resolve_pending_call(pending, failed.id);
-                out.push(failed);
+                root.internal._resolve_pending_call(mut pending, failed.id);
+                out.push(failed.clone());
                 null
             },
             _ => {
-                out.push(event);
+                out.push(move event);
                 null
             },
         };
     }
-    root.internal._flush_orphaned_calls(out, pending);
+    root.internal._flush_orphaned_calls(mut out, mut pending);
     root.Journal { log: out }
 }

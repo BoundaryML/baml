@@ -1,19 +1,19 @@
 function matrix_echo(value: unknown) -> unknown {
-    value
+    value.clone()
 }
 
 function matrix_fail(value: unknown) -> unknown throws unknown {
-    throw value;
+    throw value.clone();
 }
 
 /// baml:$trace=trace.span
 function matrix_hook_span(value: unknown, fail: bool) -> unknown throws unknown {
-    if (fail) { throw value; } else { value }
+    if (fail) { throw value.clone(); } else { value.clone() }
 }
 
 /// baml:$trace=trace.empty_span
 function matrix_hook_empty_span(value: unknown, fail: bool) -> unknown throws unknown {
-    if (fail) { throw value; } else { value }
+    if (fail) { throw value.clone(); } else { value.clone() }
 }
 
 function matrix_hook_defaults(value: unknown, empty: bool, fail: bool) -> unknown throws unknown {
@@ -161,7 +161,7 @@ class MatrixNode {
     next: MatrixNode?,
 }
 
-function matrix_mutate(node: MatrixNode) -> MatrixNode {
+function matrix_mutate(move node: MatrixNode) -> MatrixNode {
     node.value = 2;
     node
 }
@@ -169,9 +169,9 @@ function matrix_mutate(node: MatrixNode) -> MatrixNode {
 function matrix_cycle(cycle: bool) -> int {
     let node = MatrixNode { value: 1, next: null };
     if (cycle) {
-        node.next = node;
+        node.next = node.clone();
     }
-    let result = matrix_mutate(node, $trace = trace.span(inputs = true, output = true));
+    let result = matrix_mutate(move node, $trace = trace.span(inputs = true, output = true));
     result.value = 3;
     result.value
 }
@@ -186,8 +186,8 @@ function matrix_enum() -> unknown {
 }
 
 function matrix_aliases() -> unknown {
-    let shared: int[] = [1, 2];
-    let values: int[][] = [shared, shared];
+    let shared = ([1, 2]).readonly();
+    let values = [shared, shared];
     matrix_echo(values, $trace = trace.span(inputs = true, output = true))
 }
 

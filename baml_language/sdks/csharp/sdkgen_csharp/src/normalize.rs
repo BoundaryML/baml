@@ -173,6 +173,7 @@ fn normalize_canonical(ty: Ty) -> Ty {
                         CodegenFunctionParamMode::Required => CodegenFunctionParamMode::Required,
                         CodegenFunctionParamMode::Optional => CodegenFunctionParamMode::Optional,
                     },
+                    pass_mode: param.pass_mode,
                 })
                 .collect(),
             ret: Box::new(normalize_ty(&ret)),

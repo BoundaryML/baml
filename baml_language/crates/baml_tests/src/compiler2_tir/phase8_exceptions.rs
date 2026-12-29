@@ -1001,7 +1001,7 @@ fn spawn_with_type_changing_modifier_carries_its_output() {
         r#"class Stringify {}
 implements<T, E> baml.spawn.Modifier<T, E> for Stringify {
   type Output = string
-  function apply(self, plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<string, E> throws never {
+  function apply(self, move plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<string, E> throws never {
     plan.wrap((body: () -> T throws E) -> string throws E { let _ = body(); "wrapped" })
   }
 }

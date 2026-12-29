@@ -122,7 +122,7 @@ class MyDriver {
     implements Driver {
         type Session = MySession;
         function session(self) -> MySession throws never {
-            self.sess
+            self.sess.clone()
         }
     }
 }

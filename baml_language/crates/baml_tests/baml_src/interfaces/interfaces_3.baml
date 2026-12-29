@@ -146,7 +146,7 @@ class W312Cat {
     }
 }
 function w312_as_animal(x: W312Dog | W312Cat) -> W312Animal {
-    return x
+    return x.clone()
 }
 function w312_main() -> string {
     let c: W312Cat = W312Cat {}
@@ -473,7 +473,7 @@ class Uf08Dog {
     function fetch(self) -> string { return "fetched" }
 }
 function uf08_identity<T extends Uf08Animal>(a: T) -> T {
-    return a
+    return a.clone()
 }
 function uf08_main() -> string {
     let d = uf08_identity<Uf08Dog>(Uf08Dog {})
@@ -595,13 +595,14 @@ class UfwB {
     implements UfwNamed {}
 }
 
-function ufw_rename(value: UfwA | UfwB) -> string {
+function ufw_rename(mut value: UfwA | UfwB) -> string {
     value.name = "renamed";
     value.name
 }
 
 test "union_field_write_uses_shared_interface" {
-    assert.equal(ufw_rename(UfwA { name: "original" }), "renamed")
+    let a: UfwA | UfwB = UfwA { name: "original" };
+    assert.equal(ufw_rename(mut a), "renamed")
 }
 
 // A rigid var proves a goal from the bounds it carries. Two bounds whose

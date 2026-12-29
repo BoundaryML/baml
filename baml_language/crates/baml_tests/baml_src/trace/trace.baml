@@ -173,12 +173,12 @@ test "reusable options produce independent invocation identities" {
     assert.equal(reusable_options(), true);
 }
 
-function record_value(order: int[], value: int) -> int {
+function record_value(mut order: int[], value: int) -> int {
     order.push(value);
     value
 }
 
-function record_options(order: int[]) -> trace.Options {
+function record_options(mut order: int[]) -> trace.Options {
     order.push(2);
     trace.span()
 }
@@ -190,9 +190,9 @@ function sum(first: int, second: int) -> int {
 test "reserved arguments retain source evaluation order" {
     let order: int[] = [];
     assert.equal(sum(
-        second = record_value(order, 1),
-        $trace = record_options(order),
-        first = record_value(order, 3),
+        second = record_value(mut order, 1),
+        $trace = record_options(mut order),
+        first = record_value(mut order, 3),
     ), 4);
     assert.equal(order, [1, 2, 3]);
 }

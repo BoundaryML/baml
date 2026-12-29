@@ -251,7 +251,7 @@ test "while_let_zero_iterations_post_loop_throw_is_reachable" {
 class Counter {
     n int
     calls int
-    function next(self) -> int | null {
+    function next(mut self) -> int | null {
         self.calls += 1;
         if self.n <= 0 {
             null

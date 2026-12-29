@@ -18,7 +18,7 @@ function call_value(v: int | () -> string throws never) -> string {
     }
 }
 
-function identity<T>(v: T) -> T {
+function identity<T>(move v: T) -> T {
     v
 }
 

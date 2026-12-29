@@ -1483,6 +1483,10 @@ pub(crate) mod support {
                 baml_compiler2_ast::TypeExprKind::Type => "reflect.Type".into(),
                 baml_compiler2_ast::TypeExprKind::Error => "error".into(),
                 baml_compiler2_ast::TypeExprKind::Missing => "?".into(),
+                baml_compiler2_ast::TypeExprKind::ReadOnly { inner } => format!(
+                    "ReadOnly<{}>",
+                    type_expr_to_string_hir(inner, pkg_prefix, local_type_names)
+                ),
                 baml_compiler2_ast::TypeExprKind::Infer => "_".into(),
             }
         }
@@ -1534,6 +1538,10 @@ pub(crate) mod support {
                     }
                     rendered
                 }
+                K::ReadOnly { inner } => format!(
+                    "ReadOnly<{}>",
+                    type_ref_to_string(store, *inner, pkg_prefix, local_type_names)
+                ),
                 K::Int => "int".into(),
                 K::Bigint => "bigint".into(),
                 K::Float => "float".into(),

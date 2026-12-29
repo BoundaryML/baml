@@ -264,8 +264,8 @@ test "phase2_user_class_compare_with_explicit_binding_in_main" {
 
 function phase3_sort_ints_main() -> int throws never {
     let xs = [3, 1, 2]
-    let s = xs.sort()
-    return s[0] * 100 + s[1] * 10 + s[2]
+    xs.sort()
+    return xs[0] * 100 + xs[1] * 10 + xs[2]
 }
 
 test "phase3_runtime_sort_ints" {
@@ -313,8 +313,8 @@ test "phase3_runtime_generic_compare_on_user_class" {
 
 function phase3_sort_user_class_main() -> int throws never {
     let xs = [ScorePts { points: 3 }, ScorePts { points: 1 }, ScorePts { points: 2 }]
-    let sorted = xs.sort()
-    return sorted[0].points
+    xs.sort()
+    return xs[0].points
 }
 
 test "phase3_runtime_sort_user_class" {
@@ -323,14 +323,14 @@ test "phase3_runtime_sort_user_class" {
 
 // Same body as the blanket `sort`, but as a plain generic function — isolates
 // whether a failure is the blanket-impl context or generic lambda dispatch.
-function gsort<T extends baml.ops.Compare>(xs: T[]) -> T[] throws never {
-    return xs.sort_by((a: T, b: T) -> baml.ops.Ordering throws never { a.cmp(b) })
+function gsort<T extends baml.ops.Compare>(mut xs: T[]) -> void throws never {
+    xs.sort_by((a: T, b: T) -> baml.ops.Ordering throws never { a.cmp(b) })
 }
 
 function phase3_gsort_ints_main() -> int throws never {
     let xs = [3, 1, 2]
-    let s = gsort(xs)
-    return s[0] * 100 + s[1] * 10 + s[2]
+    gsort(mut xs)
+    return xs[0] * 100 + xs[1] * 10 + xs[2]
 }
 
 test "phase3_runtime_generic_fn_sort_by_compare_ints" {
@@ -342,8 +342,8 @@ test "phase3_runtime_generic_fn_sort_by_compare_ints" {
 // lowers to a virtual call resolved on the runtime type.
 function phase3_gsort_user_class_main() -> int throws never {
     let xs = [ScorePts { points: 3 }, ScorePts { points: 1 }, ScorePts { points: 2 }]
-    let s = gsort(xs)
-    return s[0].points * 100 + s[1].points * 10 + s[2].points
+    gsort(mut xs)
+    return xs[0].points * 100 + xs[1].points * 10 + xs[2].points
 }
 
 test "phase3_runtime_user_generic_sort_by_compare_user_class" {
@@ -351,14 +351,14 @@ test "phase3_runtime_user_generic_sort_by_compare_user_class" {
 }
 
 // Param-receiver dispatch in a real function (not a test block).
-function do_sort(xs: int[]) -> int[] throws never {
-    return xs.sort()
+function do_sort(mut xs: int[]) -> void throws never {
+    xs.sort()
 }
 
 function phase3_param_receiver_main() -> int throws never {
     let xs = [3, 1, 2]
-    let s = do_sort(xs)
-    return s[0] * 100 + s[1] * 10 + s[2]
+    do_sort(mut xs)
+    return xs[0] * 100 + xs[1] * 10 + xs[2]
 }
 
 test "phase3_runtime_sort_param_receiver_in_function" {
@@ -382,8 +382,8 @@ class Resume {
 
 function phase5_resume_sort_main() -> int throws never {
     let xs = [Resume { rank: 3 }, Resume { rank: 1 }, Resume { rank: 2 }]
-    let sorted = xs.sort()
-    return sorted[0].rank
+    xs.sort()
+    return xs[0].rank
 }
 
 test "phase5_class_with_comparable_sort_compiles_and_runs" {
@@ -420,19 +420,19 @@ function is_fast<T extends baml.ops.Compare>(xs: T[]) -> bool throws never {
     return xs.length() == 0
 }
 
-function fast_g<T extends baml.ops.Compare>(xs: T[]) -> T[] throws never {
+function fast_g<T extends baml.ops.Compare>(move xs: T[]) -> T[] throws never {
     return xs
 }
 
-function slow_g<T extends baml.ops.Compare>(xs: T[]) -> T[] throws never {
+function slow_g<T extends baml.ops.Compare>(move xs: T[]) -> T[] throws never {
     return xs
 }
 
-function dispatch_f<T extends baml.ops.Compare>(xs: T[]) -> T[] throws never {
+function dispatch_f<T extends baml.ops.Compare>(move xs: T[]) -> T[] throws never {
     if (is_fast(xs)) {
-        fast_g(xs)
+        fast_g(move xs)
     } else {
-        slow_g(xs)
+        slow_g(move xs)
     }
 }
 
@@ -457,9 +457,9 @@ function element_dispatch_main() -> int throws never {
     let empty: int[] = []
     let ints = [3, 1]
     let items = [RouteItem { rank: 7 }]
-    if (dispatch_f(empty).length() != 0) { return -1 }
-    if (dispatch_f(ints).length() != 2) { return -2 }
-    return dispatch_f(items)[0].rank
+    if (dispatch_f(move empty).length() != 0) { return -1 }
+    if (dispatch_f(move ints).length() != 2) { return -2 }
+    return dispatch_f(move items)[0].rank
 }
 
 test "element_is_dispatch_runtime_both_branches" {
@@ -490,7 +490,7 @@ class ParityItem {
 // the very ordering the two sort paths are being compared on rather than on
 // `==`. `Compare for float` is BAML's total float order, which is total over
 // the NaN/±inf/±0 domain below.
-function check<T extends baml.ops.Compare>(xs: T[], ys: T[]) -> bool throws never {
+function check<T extends baml.ops.Compare>(mut xs: T[], mut ys: T[]) -> bool throws never {
     xs.sort();
     ys.sort_by((a: T, b: T) -> baml.ops.Ordering throws never { a.cmp(b) });
     if (xs.length() != ys.length()) { return false }
@@ -503,16 +503,21 @@ function check<T extends baml.ops.Compare>(xs: T[], ys: T[]) -> bool throws neve
 }
 
 function parity_main() -> int throws never {
-    if (!check([3, 1, 2, 1, 3], [3, 1, 2, 1, 3])) { return 1 }
+    let i1 = [3, 1, 2, 1, 3]
+    let i2 = [3, 1, 2, 1, 3]
+    if (!check(mut i1, mut i2)) { return 1 }
     let f = [2.5, float.nan(), 0.0 - float.inf(), 0.5, float.inf(), 0.0, -0.0, float.nan(), 1.5]
     let g = [2.5, float.nan(), 0.0 - float.inf(), 0.5, float.inf(), 0.0, -0.0, float.nan(), 1.5]
-    if (!check(f, g)) { return 2 }
-    if (!check(["b", "a", "aa", "b"], ["b", "a", "aa", "b"])) { return 3 }
-    if (!check([3n, 1n, 2n, 1n], [3n, 1n, 2n, 1n])) { return 4 }
-    if (!check(
-        [ParityItem { rank: 3 }, ParityItem { rank: 1 }, ParityItem { rank: 2 }],
-        [ParityItem { rank: 3 }, ParityItem { rank: 1 }, ParityItem { rank: 2 }]
-    )) { return 5 }
+    if (!check(mut f, mut g)) { return 2 }
+    let s1 = ["b", "a", "aa", "b"]
+    let s2 = ["b", "a", "aa", "b"]
+    if (!check(mut s1, mut s2)) { return 3 }
+    let b1 = [3n, 1n, 2n, 1n]
+    let b2 = [3n, 1n, 2n, 1n]
+    if (!check(mut b1, mut b2)) { return 4 }
+    let p1 = [ParityItem { rank: 3 }, ParityItem { rank: 1 }, ParityItem { rank: 2 }]
+    let p2 = [ParityItem { rank: 3 }, ParityItem { rank: 1 }, ParityItem { rank: 2 }]
+    if (!check(mut p1, mut p2)) { return 5 }
     return 0
 }
 
@@ -557,8 +562,8 @@ implements baml.ops.Compare for OobScore {
 
 function oob_score_sort_main() -> int throws never {
     let xs = [OobScore { points: 3 }, OobScore { points: 1 }, OobScore { points: 2 }]
-    let s = xs.sort()
-    return s[0].points * 100 + s[1].points * 10 + s[2].points
+    xs.sort()
+    return xs[0].points * 100 + xs[1].points * 10 + xs[2].points
 }
 
 test "sort_user_class_with_out_of_body_comparable_impl" {
@@ -589,8 +594,7 @@ function ranked_sort_main() -> string throws never {
         Ranked { rank: 2, tag: "c" },
         Ranked { rank: 1, tag: "d" }
     ]
-    let result = xs.sort()
-    if (result != xs) { return "not self" }
+    xs.sort()
     return xs.map((x: Ranked) -> string { x.tag }).join("")
 }
 

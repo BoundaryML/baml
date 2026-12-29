@@ -136,20 +136,25 @@ function _contains_under_ctor(
     outer: reflect.Type,
     inner: reflect.Type,
     under_ctor: bool,
-    active_aliases: reflect.TypeAlias[],
+    mut active_aliases: reflect.TypeAlias[],
 ) -> bool throws never {
     if (under_ctor && outer == inner) {
         return true;
     }
     match (outer.kind()) {
-        let a: reflect.Array => _contains_under_ctor(a.element_type(), inner, true, active_aliases),
+        let a: reflect.Array => _contains_under_ctor(
+            a.element_type(),
+            inner,
+            true,
+            mut active_aliases,
+        ),
         let m: reflect.Map => {
-            _contains_under_ctor(m.key_type(), inner, true, active_aliases)
-                || _contains_under_ctor(m.value_type(), inner, true, active_aliases)
+            _contains_under_ctor(m.key_type(), inner, true, mut active_aliases)
+                || _contains_under_ctor(m.value_type(), inner, true, mut active_aliases)
         },
         let t: reflect.Tuple => {
             for (let elem in t.element_types()) {
-                if (_contains_under_ctor(elem, inner, true, active_aliases)) {
+                if (_contains_under_ctor(elem, inner, true, mut active_aliases)) {
                     return true;
                 }
             }
@@ -157,7 +162,7 @@ function _contains_under_ctor(
         },
         let c: reflect.Class => {
             for (let arg in c.type_args()) {
-                if (_contains_under_ctor(arg, inner, true, active_aliases)) {
+                if (_contains_under_ctor(arg, inner, true, mut active_aliases)) {
                     return true;
                 }
             }
@@ -165,7 +170,7 @@ function _contains_under_ctor(
         },
         let iface: reflect.Interface => {
             for (let arg in iface.type_args()) {
-                if (_contains_under_ctor(arg, inner, true, active_aliases)) {
+                if (_contains_under_ctor(arg, inner, true, mut active_aliases)) {
                     return true;
                 }
             }
@@ -173,7 +178,7 @@ function _contains_under_ctor(
         },
         let u: reflect.Union => {
             for (let mem in u.member_types()) {
-                if (_contains_under_ctor(mem, inner, under_ctor, active_aliases)) {
+                if (_contains_under_ctor(mem, inner, under_ctor, mut active_aliases)) {
                     return true;
                 }
             }
@@ -186,7 +191,7 @@ function _contains_under_ctor(
                 }
             }
             active_aliases.push(ta);
-            let res = _contains_under_ctor(ta.target(), inner, under_ctor, active_aliases);
+            let res = _contains_under_ctor(ta.target(), inner, under_ctor, mut active_aliases);
             let _ = active_aliases.pop();
             res
         },
@@ -204,7 +209,7 @@ function _args_expand_non_regularly(anc: reflect.Class, cls: reflect.Class) -> b
     for (let ca in cls_args) {
         for (let aa in anc_args) {
             let active: reflect.TypeAlias[] = [];
-            if (_contains_under_ctor(ca, aa, false, active)) {
+            if (_contains_under_ctor(ca, aa, false, mut active)) {
                 return true;
             }
         }
@@ -249,7 +254,7 @@ class _ModelBuilder {
 
     /// Checks whether `ty` (a class or enum) implements `sap.FromLlmOutput`.
     /// On first sight, records its `Shape` and walks it.
-    function visit_shaped(self, ty: reflect.Type) -> bool throws baml.errors.ParseError {
+    function visit_shaped(mut self, ty: reflect.Type) -> bool throws baml.errors.ParseError {
         if let cached: bool = self.shape_checked.get(ty) {
             return cached;
         }
@@ -279,7 +284,7 @@ class _ModelBuilder {
         }
     }
 
-    function visit(self, ty: reflect.Type) -> void throws baml.errors.ParseError {
+    function visit(mut self, ty: reflect.Type) -> void throws baml.errors.ParseError {
         match (ty.kind()) {
             let gc: reflect.GenericClass => {
                 let expected = gc.type_param_count();
@@ -347,7 +352,7 @@ class _ModelBuilder {
         }
     }
 
-    function visit_enum(self, en: reflect.Enum) -> void throws never {
+    function visit_enum(mut self, en: reflect.Enum) -> void throws never {
         let ty = en.as_type();
         if (self.seen_enums.has(ty)) {
             return;
@@ -384,7 +389,7 @@ class _ModelBuilder {
         });
     }
 
-    function visit_class(self, cls: reflect.Class) -> void throws baml.errors.ParseError {
+    function visit_class(mut self, cls: reflect.Class) -> void throws baml.errors.ParseError {
         let ty = cls.as_type();
         if (self.visit_shaped(ty)) {
             return;
@@ -455,7 +460,7 @@ class _ModelBuilder {
                     name: f.name,
                     ty: f.type,
                 });
-                if (unfillable_field == null && !_has_empty_value(f.type, [], [])) {
+                if (unfillable_field == null && !_has_empty_value(f.type)) {
                     unfillable_field = f.name;
                 }
             } else {
@@ -478,6 +483,10 @@ class _ModelBuilder {
                 });
             }
         }
+        let field_tys: reflect.Type[] = [];
+        for (let f in fields) {
+            field_tys.push(f.ty);
+        }
         let info = _ClassInfo {
             ty: ty,
             name: cls.name(),
@@ -488,12 +497,12 @@ class _ModelBuilder {
             media: null,
             unfillable_field: unfillable_field,
         };
-        let _ = self.classes.set(ty, info);
+        let _ = self.classes.set(ty, move info);
         self.def_order.push(ty);
 
         self.ancestry.push(cls);
-        for (let f in fields) {
-            self.visit(f.ty);
+        for (let ft in field_tys) {
+            self.visit(ft);
         }
         let _ = self.ancestry.pop();
     }
@@ -526,8 +535,8 @@ function _shape_reaches(
     shapes: map<reflect.Type, reflect.Type>,
     ty: reflect.Type,
     target_shaped: reflect.Type,
-    seen_shaped: set<reflect.Type>,
-    seen_aliases: reflect.TypeAlias[],
+    mut seen_shaped: set<reflect.Type>,
+    mut seen_aliases: reflect.TypeAlias[],
 ) -> bool throws never {
     match (ty.kind()) {
         let _: reflect.Class => {
@@ -540,8 +549,8 @@ function _shape_reaches(
                         shapes,
                         inner_shape,
                         target_shaped,
-                        seen_shaped,
-                        seen_aliases,
+                        mut seen_shaped,
+                        mut seen_aliases,
                     );
                 }
             }
@@ -557,8 +566,8 @@ function _shape_reaches(
                         shapes,
                         inner_shape,
                         target_shaped,
-                        seen_shaped,
-                        seen_aliases,
+                        mut seen_shaped,
+                        mut seen_aliases,
                     );
                 }
             }
@@ -575,8 +584,8 @@ function _shape_reaches(
                 shapes,
                 ta.target(),
                 target_shaped,
-                seen_shaped,
-                seen_aliases,
+                mut seen_shaped,
+                mut seen_aliases,
             );
             let _ = seen_aliases.pop();
             res
@@ -585,27 +594,27 @@ function _shape_reaches(
             shapes,
             a.element_type(),
             target_shaped,
-            seen_shaped,
-            seen_aliases,
+            mut seen_shaped,
+            mut seen_aliases,
         ),
         let m: reflect.Map => {
             _shape_reaches(
                 shapes,
                 m.key_type(),
                 target_shaped,
-                seen_shaped,
-                seen_aliases,
+                mut seen_shaped,
+                mut seen_aliases,
             ) || _shape_reaches(
                 shapes,
                 m.value_type(),
                 target_shaped,
-                seen_shaped,
-                seen_aliases,
+                mut seen_shaped,
+                mut seen_aliases,
             )
         },
         let u: reflect.Union => {
             for (let mem in u.member_types()) {
-                if (_shape_reaches(shapes, mem, target_shaped, seen_shaped, seen_aliases)) {
+                if (_shape_reaches(shapes, mem, target_shaped, mut seen_shaped, mut seen_aliases)) {
                     return true;
                 }
             }
@@ -622,7 +631,7 @@ function _reject_self_holding_shapes(shapes: map<reflect.Type, reflect.Type>) ->
     for (let (let ty, let shape) in shapes.entries()) {
         let seen_shaped: set<reflect.Type> = set.new();
         let seen_aliases: reflect.TypeAlias[] = [];
-        if (_shape_reaches(shapes, shape, ty, seen_shaped, seen_aliases)) {
+        if (_shape_reaches(shapes, shape, ty, mut seen_shaped, mut seen_aliases)) {
             throw baml.errors.ParseError {
                 message: `schema-aligned parsing cannot model this type: The sap.FromLlmOutput shape of '${ty.to_string()}' holds '${ty.to_string()}' itself`,
             };
@@ -631,7 +640,7 @@ function _reject_self_holding_shapes(shapes: map<reflect.Type, reflect.Type>) ->
 }
 
 /// (internal) Builds and validates the `_ParseModel` for `target`.
-function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.ParseError {
+function _build_model(target: reflect.Type) -> ReadOnly<_ParseModel> throws baml.errors.ParseError {
     let iface = reflect.Type.of<FromLlmOutput<Shape = unknown>>();
     let builder = _ModelBuilder {
         from_llm_output_iface: iface,
@@ -847,7 +856,7 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
         alias_decls: builder.seen_aliases,
         alias_status: alias_status,
         from_llm_output_iface: iface,
-    };
+    }.readonly();
 
     // Reject unparsable root targets.
     let root_status = _model_status(model, target);
@@ -1206,7 +1215,7 @@ function _def_body_finite(
 }
 
 /// (internal) Queries the solved JSON inhabitance status of `ty` in a built `_ParseModel`.
-function _model_status(model: _ParseModel, ty: reflect.Type) -> _JsonStatus throws never {
+function _model_status(model: ReadOnly<_ParseModel>, ty: reflect.Type) -> _JsonStatus throws never {
     match (ty.kind()) {
         let p: reflect.Primitive => {
             match (p.kind()) {
@@ -1279,7 +1288,15 @@ function _model_status(model: _ParseModel, ty: reflect.Type) -> _JsonStatus thro
             if (model.shapes.has(ty)) {
                 return model.def_status.get(ty) ?? _JsonStatus.Json;
             }
-            _enum_status(en, model.enums)
+            if let info: ReadOnly<_EnumInfo> = model.enums.get(en.as_type()) {
+                if (info.declared_count == 0) {
+                    return _JsonStatus.Empty;
+                }
+                if (info.variants.is_empty()) {
+                    return _JsonStatus.NoJson;
+                }
+            }
+            _JsonStatus.Json
         },
         let ev: reflect.EnumVariant => _enum_variant_status(ev),
         let _: reflect.Class => {
@@ -1304,10 +1321,16 @@ function _model_status(model: _ParseModel, ty: reflect.Type) -> _JsonStatus thro
 // ─── Empty value (for `@sap.Skip` fields) ────────────────────────────────────
 
 /// (internal) True iff `ty` has an empty value that a `@sap.Skip` field can hold.
-function _has_empty_value(
+function _has_empty_value(ty: reflect.Type) -> bool throws never {
+    let within_classes: reflect.Class[] = [];
+    let within_aliases: reflect.TypeAlias[] = [];
+    _has_empty_value_rec(ty, mut within_classes, mut within_aliases)
+}
+
+function _has_empty_value_rec(
     ty: reflect.Type,
-    within_classes: reflect.Class[],
-    within_aliases: reflect.TypeAlias[],
+    mut within_classes: reflect.Class[],
+    mut within_aliases: reflect.TypeAlias[],
 ) -> bool throws never {
     match (ty.kind()) {
         let p: reflect.Primitive => {
@@ -1328,7 +1351,7 @@ function _has_empty_value(
         let _: reflect.Map => true,
         let tup: reflect.Tuple => {
             for (let elem in tup.element_types()) {
-                if (!_has_empty_value(elem, within_classes, within_aliases)) {
+                if (!_has_empty_value_rec(elem, mut within_classes, mut within_aliases)) {
                     return false;
                 }
             }
@@ -1351,7 +1374,7 @@ function _has_empty_value(
                 }
             }
             for (let mem in members) {
-                if (_has_empty_value(mem, within_classes, within_aliases)) {
+                if (_has_empty_value_rec(mem, mut within_classes, mut within_aliases)) {
                     return true;
                 }
             }
@@ -1369,7 +1392,7 @@ function _has_empty_value(
             within_classes.push(cls);
             let ok = true;
             for (let f in cls.fields()) {
-                if (!_has_empty_value(f.type, within_classes, within_aliases)) {
+                if (!_has_empty_value_rec(f.type, mut within_classes, mut within_aliases)) {
                     ok = false;
                     break;
                 }
@@ -1384,7 +1407,7 @@ function _has_empty_value(
                 }
             }
             within_aliases.push(ta);
-            let ok = _has_empty_value(ta.target(), within_classes, within_aliases);
+            let ok = _has_empty_value_rec(ta.target(), mut within_classes, mut within_aliases);
             let _ = within_aliases.pop();
             ok
         },
@@ -1414,10 +1437,16 @@ function _make_empty_map(key_ty: reflect.Type, val_ty: reflect.Type) -> unknown 
 
 /// (internal) Produces the empty value of `ty` for filling a `@sap.Skip` field,
 /// or `null` (absent `_DefaultBox`) if `ty` has none.
-function _empty_value(
+function _empty_value(ty: reflect.Type) -> _DefaultBox? throws never {
+    let within_classes: reflect.Class[] = [];
+    let within_aliases: reflect.TypeAlias[] = [];
+    _empty_value_rec(ty, mut within_classes, mut within_aliases)
+}
+
+function _empty_value_rec(
     ty: reflect.Type,
-    within_classes: reflect.Class[],
-    within_aliases: reflect.TypeAlias[],
+    mut within_classes: reflect.Class[],
+    mut within_aliases: reflect.TypeAlias[],
 ) -> _DefaultBox? throws never {
     match (ty.kind()) {
         let p: reflect.Primitive => {
@@ -1443,12 +1472,12 @@ function _empty_value(
         let tup: reflect.Tuple => {
             let items: unknown[] = [];
             for (let elem in tup.element_types()) {
-                match (_empty_value(elem, within_classes, within_aliases)) {
+                match (_empty_value_rec(elem, mut within_classes, mut within_aliases)) {
                     null => {
                         return null;
                     },
                     let b: _DefaultBox => {
-                        items.push(b.value);
+                        items.push(move b.value);
                     },
                 }
             }
@@ -1485,7 +1514,7 @@ function _empty_value(
                 }
             }
             for (let mem in members) {
-                if let b: _DefaultBox = _empty_value(mem, within_classes, within_aliases) {
+                if let b: _DefaultBox = _empty_value_rec(mem, mut within_classes, mut within_aliases) {
                     return b;
                 }
             }
@@ -1503,13 +1532,13 @@ function _empty_value(
             within_classes.push(cls);
             let field_map: map<string, unknown> = {};
             for (let f in cls.fields()) {
-                match (_empty_value(f.type, within_classes, within_aliases)) {
+                match (_empty_value_rec(f.type, mut within_classes, mut within_aliases)) {
                     null => {
                         let _ = within_classes.pop();
                         return null;
                     },
                     let b: _DefaultBox => {
-                        let _ = field_map.set(f.name, b.value);
+                        let _ = field_map.set(f.name, move b.value);
                     },
                 }
             }
@@ -1529,7 +1558,7 @@ function _empty_value(
                 }
             }
             within_aliases.push(ta);
-            let res = _empty_value(ta.target(), within_classes, within_aliases);
+            let res = _empty_value_rec(ta.target(), mut within_classes, mut within_aliases);
             let _ = within_aliases.pop();
             res
         },
@@ -1553,7 +1582,12 @@ function _is_null_type(ty: reflect.Type) -> bool throws never {
 }
 
 /// (internal) True iff `ty` admits `null` (is `null` or a union containing `null`).
-function _is_optional_type(ty: reflect.Type, active_aliases: reflect.TypeAlias[]) -> bool
+function _is_optional_type(ty: reflect.Type) -> bool throws never {
+    let active_aliases: reflect.TypeAlias[] = [];
+    _is_optional_type_rec(ty, mut active_aliases)
+}
+
+function _is_optional_type_rec(ty: reflect.Type, mut active_aliases: reflect.TypeAlias[]) -> bool
     throws never
 {
     match (ty.kind()) {
@@ -1565,7 +1599,7 @@ function _is_optional_type(ty: reflect.Type, active_aliases: reflect.TypeAlias[]
         },
         let u: reflect.Union => {
             for (let mem in u.member_types()) {
-                if (_is_optional_type(mem, active_aliases)) {
+                if (_is_optional_type_rec(mem, mut active_aliases)) {
                     return true;
                 }
             }
@@ -1578,7 +1612,7 @@ function _is_optional_type(ty: reflect.Type, active_aliases: reflect.TypeAlias[]
                 }
             }
             active_aliases.push(ta);
-            let res = _is_optional_type(ta.target(), active_aliases);
+            let res = _is_optional_type_rec(ta.target(), mut active_aliases);
             let _ = active_aliases.pop();
             res
         },
@@ -1588,11 +1622,17 @@ function _is_optional_type(ty: reflect.Type, active_aliases: reflect.TypeAlias[]
 
 /// (internal) BEP-075 field partial default while an enclosing object/tuple is incomplete.
 /// Returns `null` (no default -> `DefaultValue::Never`) when the container must wait.
-function _partial_default(
-    model: _ParseModel,
+function _partial_default(model: ReadOnly<_ParseModel>, ty: reflect.Type) -> _DefaultBox? throws never {
+    let within_classes: set<reflect.Type> = set.new();
+    let within_aliases: reflect.TypeAlias[] = [];
+    _partial_default_rec(model, ty, mut within_classes, mut within_aliases)
+}
+
+function _partial_default_rec(
+    model: ReadOnly<_ParseModel>,
     ty: reflect.Type,
-    within_classes: set<reflect.Type>,
-    within_aliases: reflect.TypeAlias[],
+    mut within_classes: set<reflect.Type>,
+    mut within_aliases: reflect.TypeAlias[],
 ) -> _DefaultBox? throws never {
     if (!_status_is_json(_model_status(model, ty))) {
         return null;
@@ -1616,7 +1656,7 @@ function _partial_default(
             value: _make_empty_map(m.key_type(), m.value_type()),
         },
         let en: reflect.Enum => {
-            if let info: _EnumInfo = model.enums.get(ty) {
+            if let info: ReadOnly<_EnumInfo> = model.enums.get(ty) {
                 if (info.variants.length() == 1) {
                     let type E = ty;
                     let built: unknown = reflect.Enum.value_of<E>(info.variants[0].name) catch (_) {
@@ -1634,7 +1674,7 @@ function _partial_default(
         },
         let u: reflect.Union => {
             for (let mem in u.member_types()) {
-                if (_is_optional_type(mem, [])) {
+                if (_is_optional_type(mem)) {
                     return _DefaultBox { value: null };
                 }
             }
@@ -1643,12 +1683,12 @@ function _partial_default(
         let tup: reflect.Tuple => {
             let items: unknown[] = [];
             for (let elem in tup.element_types()) {
-                match (_partial_default(model, elem, within_classes, within_aliases)) {
+                match (_partial_default_rec(model, elem, mut within_classes, mut within_aliases)) {
                     null => {
                         return null;
                     },
                     let b: _DefaultBox => {
-                        items.push(b.value);
+                        items.push(move b.value);
                     },
                 }
             }
@@ -1664,7 +1704,7 @@ function _partial_default(
             if (within_classes.has(ty)) {
                 return null;
             }
-            let info: _ClassInfo = model.classes.get(ty) else {
+            let info: ReadOnly<_ClassInfo> = model.classes.get(ty) else {
                 return null;
             };
             if (info.runtime_owned || info.media != null) {
@@ -1672,29 +1712,31 @@ function _partial_default(
             }
             let _ = within_classes.add(ty);
             let field_map: map<string, unknown> = {};
-            for (let f in info.fields) {
+            for (let fi = 0; fi < info.fields.length(); fi += 1) {
+                let f = info.fields[fi];
                 if (f.must_exist) {
                     let _ = within_classes.remove(ty);
                     return null;
                 }
-                match (_partial_default(model, f.ty, within_classes, within_aliases)) {
+                match (_partial_default_rec(model, f.ty, mut within_classes, mut within_aliases)) {
                     null => {
                         let _ = within_classes.remove(ty);
                         return null;
                     },
                     let b: _DefaultBox => {
-                        let _ = field_map.set(f.name, b.value);
+                        let _ = field_map.set(f.name, move b.value);
                     },
                 }
             }
-            for (let sf in info.skipped_fields) {
-                match (_empty_value(sf.ty, [], [])) {
+            for (let sfi = 0; sfi < info.skipped_fields.length(); sfi += 1) {
+                let sf = info.skipped_fields[sfi];
+                match (_empty_value(sf.ty)) {
                     null => {
                         let _ = within_classes.remove(ty);
                         return null;
                     },
                     let b: _DefaultBox => {
-                        let _ = field_map.set(sf.name, b.value);
+                        let _ = field_map.set(sf.name, move b.value);
                     },
                 }
             }
@@ -1714,7 +1756,7 @@ function _partial_default(
                 }
             }
             within_aliases.push(ta);
-            let res = _partial_default(model, ta.target(), within_classes, within_aliases);
+            let res = _partial_default_rec(model, ta.target(), mut within_classes, mut within_aliases);
             let _ = within_aliases.pop();
             res
         },
@@ -1724,10 +1766,15 @@ function _partial_default(
 
 /// (internal) What a complete object/tuple may omit: `null` for nullable types,
 /// empty array for lists, and empty map for maps.
-function _missing_default(
-    model: _ParseModel,
+function _missing_default(model: ReadOnly<_ParseModel>, ty: reflect.Type) -> _DefaultBox? throws never {
+    let within_aliases: reflect.TypeAlias[] = [];
+    _missing_default_rec(model, ty, mut within_aliases)
+}
+
+function _missing_default_rec(
+    model: ReadOnly<_ParseModel>,
     ty: reflect.Type,
-    within_aliases: reflect.TypeAlias[],
+    mut within_aliases: reflect.TypeAlias[],
 ) -> _DefaultBox? throws never {
     if (!_status_is_json(_model_status(model, ty))) {
         return null;
@@ -1750,7 +1797,7 @@ function _missing_default(
         },
         let u: reflect.Union => {
             for (let mem in u.member_types()) {
-                if (_is_optional_type(mem, [])) {
+                if (_is_optional_type(mem)) {
                     return _DefaultBox { value: null };
                 }
             }
@@ -1763,7 +1810,7 @@ function _missing_default(
                 }
             }
             within_aliases.push(ta);
-            let res = _missing_default(model, ta.target(), within_aliases);
+            let res = _missing_default_rec(model, ta.target(), mut within_aliases);
             let _ = within_aliases.pop();
             res
         },

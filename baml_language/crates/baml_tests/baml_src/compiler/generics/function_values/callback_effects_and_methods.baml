@@ -67,7 +67,7 @@ test "generic method values follow the same realization rule" {
         {
             "case.baml": `
                 class Box {
-                    function same<T>(self, value: T) -> T { value }
+                    function same<T>(self, value: T) -> T { value.clone() }
                 }
                 function demo(box: Box) -> string[] {
                     let copy = box.same;
@@ -90,7 +90,7 @@ test "generic method value can specialize from callback context" {
             "case.baml": `
                 type StringCallback = (string) -> string throws never
                 class Box {
-                    function same<T>(self, value: T) -> T { value }
+                    function same<T>(self, value: T) -> T { value.clone() }
                 }
                 function takes_string(cb: StringCallback) -> string { cb("ok") }
                 function demo(box: Box) -> string { takes_string(box.same) }

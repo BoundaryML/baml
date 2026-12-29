@@ -5,7 +5,7 @@ class Box<T> {
     v: T,
 }
 
-function mk<T>(x: T) -> Box<T> {
+function mk<T>(move x: T) -> Box<T> {
     let b: Box<T> = Box { v: x };
     b
 }

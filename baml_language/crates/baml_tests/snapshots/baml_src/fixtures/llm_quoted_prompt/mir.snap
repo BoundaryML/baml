@@ -113,9 +113,11 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@build_request(topic: string, cli
     let _20: ai.events.RunStarted
     let _21: string
     let _22: map<string, unknown>
-    let _23: reflect.Type // output_type
-    let _24: null
-    let _25: reflect.Type
+    let _23: ai.tools.Toolbox
+    let _24: reflect.Type // output_type
+    let _25: null
+    let _26: reflect.Type
+    let _27: map<string, unknown>
 
     bb0: {
         _4 = is_omitted(_2);
@@ -182,82 +184,92 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@build_request(topic: string, cli
     }
 
     bb12 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.arguments]: {
-        _22 = copy _5.2;
+        _27 = copy _5.2;
         goto -> bb13;
     }
 
-    bb13 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.arguments]: {
-        intrinsic keep_alive(copy _5);
+    bb13 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.arguments > baml.deep_copy]: {
+        _22 = heap.deep_copy(copy _27);
         goto -> bb14;
     }
 
-    bb14 [inlined ai.FunctionSpec.build_request > ai.Journal.new]: {
+    bb14 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.arguments]: {
+        intrinsic keep_alive(copy _5);
+        goto -> bb15;
+    }
+
+    bb15 [inlined ai.FunctionSpec.build_request > ai.Journal.new]: {
         _20 = ai.events.RunStarted { copy _21, copy _22 };
         _19 = [copy _20]: ai.events.RunStarted | ai.events.UserMessage | ai.events.AssistantMessage | ai.events.ToolRequested | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ModelCall | ai.events.FinalProduced[];
         _16 = ai.Journal { copy _19 };
         intrinsic keep_alive(copy _19);
         intrinsic keep_alive(copy _20);
         intrinsic keep_alive(copy _22);
-        goto -> bb15;
-    }
-
-    bb15 [inlined ai.FunctionSpec.build_request > ai.Journal.new]: {
-        intrinsic keep_alive(copy _5);
         goto -> bb16;
     }
 
-    bb16 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.tools]: {
-        _17 = copy _5.4;
+    bb16 [inlined ai.FunctionSpec.build_request > ai.Journal.new]: {
+        intrinsic keep_alive(copy _5);
         goto -> bb17;
     }
 
     bb17 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.tools]: {
-        intrinsic keep_alive(copy _5);
+        _23 = copy _5.4;
         goto -> bb18;
     }
 
-    bb18 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type > reflect.Type.of]: {
-        _23 = load_type(string);
+    bb18 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.tools > baml.deep_copy]: {
+        _17 = heap.deep_copy(copy _23);
         goto -> bb19;
     }
 
-    bb19 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
-        _25 = copy _23;
-        _24 = call const fn ai.internal.validate_output_type(copy _25) -> [bb20];
+    bb19 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.tools]: {
+        intrinsic keep_alive(copy _5);
+        goto -> bb20;
     }
 
-    bb20 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
-        _18 = copy _23;
+    bb20 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type > reflect.Type.of]: {
+        _24 = load_type(string);
         goto -> bb21;
     }
 
     bb21 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
+        _26 = copy _24;
+        _25 = call const fn ai.internal.validate_output_type(copy _26) -> [bb22];
+    }
+
+    bb22 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
+        _18 = copy _24;
+        goto -> bb23;
+    }
+
+    bb23 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
         intrinsic keep_alive(copy _5);
-        goto -> bb22;
+        goto -> bb24;
     }
 
-    bb22 [inlined ai.FunctionSpec.build_request]: {
+    bb24 [inlined ai.FunctionSpec.build_request]: {
         _14 = ai.ModelTurnInput { copy _15, copy _16, copy _17, copy _18 };
-        _0 = virtual_call render as ai.Client(copy _9, copy _14) -> [bb23];
+        _0 = virtual_call render as ai.Client(copy _9, copy _14) -> [bb25];
     }
 
-    bb23 [inlined ai.FunctionSpec.build_request]: {
+    bb25 [inlined ai.FunctionSpec.build_request]: {
         intrinsic keep_alive(copy _14);
         intrinsic keep_alive(copy _17);
         intrinsic keep_alive(copy _16);
         intrinsic keep_alive(copy _5);
         intrinsic keep_alive(copy _15);
         intrinsic keep_alive(copy _9);
-        goto -> bb24;
+        goto -> bb26;
     }
 
-    bb24 [inlined ai.FunctionSpec.build_request]: {
+    bb26 [inlined ai.FunctionSpec.build_request]: {
         intrinsic keep_alive(copy _7);
         intrinsic keep_alive(copy _5);
-        goto -> bb25;
+        goto -> bb27;
     }
 
-    bb25: {
+    bb27: {
         intrinsic keep_alive(copy _6);
         intrinsic keep_alive(copy _5);
         intrinsic keep_alive(copy _3);
@@ -912,9 +924,11 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@build_request(topic: string, c
     let _20: ai.events.RunStarted
     let _21: string
     let _22: map<string, unknown>
-    let _23: reflect.Type // output_type
-    let _24: null
-    let _25: reflect.Type
+    let _23: ai.tools.Toolbox
+    let _24: reflect.Type // output_type
+    let _25: null
+    let _26: reflect.Type
+    let _27: map<string, unknown>
 
     bb0: {
         _4 = is_omitted(_2);
@@ -981,82 +995,92 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@build_request(topic: string, c
     }
 
     bb12 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.arguments]: {
-        _22 = copy _5.2;
+        _27 = copy _5.2;
         goto -> bb13;
     }
 
-    bb13 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.arguments]: {
-        intrinsic keep_alive(copy _5);
+    bb13 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.arguments > baml.deep_copy]: {
+        _22 = heap.deep_copy(copy _27);
         goto -> bb14;
     }
 
-    bb14 [inlined ai.FunctionSpec.build_request > ai.Journal.new]: {
+    bb14 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.arguments]: {
+        intrinsic keep_alive(copy _5);
+        goto -> bb15;
+    }
+
+    bb15 [inlined ai.FunctionSpec.build_request > ai.Journal.new]: {
         _20 = ai.events.RunStarted { copy _21, copy _22 };
         _19 = [copy _20]: ai.events.RunStarted | ai.events.UserMessage | ai.events.AssistantMessage | ai.events.ToolRequested | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ModelCall | ai.events.FinalProduced[];
         _16 = ai.Journal { copy _19 };
         intrinsic keep_alive(copy _19);
         intrinsic keep_alive(copy _20);
         intrinsic keep_alive(copy _22);
-        goto -> bb15;
-    }
-
-    bb15 [inlined ai.FunctionSpec.build_request > ai.Journal.new]: {
-        intrinsic keep_alive(copy _5);
         goto -> bb16;
     }
 
-    bb16 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.tools]: {
-        _17 = copy _5.4;
+    bb16 [inlined ai.FunctionSpec.build_request > ai.Journal.new]: {
+        intrinsic keep_alive(copy _5);
         goto -> bb17;
     }
 
     bb17 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.tools]: {
-        intrinsic keep_alive(copy _5);
+        _23 = copy _5.4;
         goto -> bb18;
     }
 
-    bb18 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type > reflect.Type.of]: {
-        _23 = load_type(string);
+    bb18 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.tools > baml.deep_copy]: {
+        _17 = heap.deep_copy(copy _23);
         goto -> bb19;
     }
 
-    bb19 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
-        _25 = copy _23;
-        _24 = call const fn ai.internal.validate_output_type(copy _25) -> [bb20];
+    bb19 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.tools]: {
+        intrinsic keep_alive(copy _5);
+        goto -> bb20;
     }
 
-    bb20 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
-        _18 = copy _23;
+    bb20 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type > reflect.Type.of]: {
+        _24 = load_type(string);
         goto -> bb21;
     }
 
     bb21 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
+        _26 = copy _24;
+        _25 = call const fn ai.internal.validate_output_type(copy _26) -> [bb22];
+    }
+
+    bb22 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
+        _18 = copy _24;
+        goto -> bb23;
+    }
+
+    bb23 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
         intrinsic keep_alive(copy _5);
-        goto -> bb22;
+        goto -> bb24;
     }
 
-    bb22 [inlined ai.FunctionSpec.build_request]: {
+    bb24 [inlined ai.FunctionSpec.build_request]: {
         _14 = ai.ModelTurnInput { copy _15, copy _16, copy _17, copy _18 };
-        _0 = virtual_call render as ai.Client(copy _9, copy _14) -> [bb23];
+        _0 = virtual_call render as ai.Client(copy _9, copy _14) -> [bb25];
     }
 
-    bb23 [inlined ai.FunctionSpec.build_request]: {
+    bb25 [inlined ai.FunctionSpec.build_request]: {
         intrinsic keep_alive(copy _14);
         intrinsic keep_alive(copy _17);
         intrinsic keep_alive(copy _16);
         intrinsic keep_alive(copy _5);
         intrinsic keep_alive(copy _15);
         intrinsic keep_alive(copy _9);
-        goto -> bb24;
+        goto -> bb26;
     }
 
-    bb24 [inlined ai.FunctionSpec.build_request]: {
+    bb26 [inlined ai.FunctionSpec.build_request]: {
         intrinsic keep_alive(copy _7);
         intrinsic keep_alive(copy _5);
-        goto -> bb25;
+        goto -> bb27;
     }
 
-    bb25: {
+    bb27: {
         intrinsic keep_alive(copy _6);
         intrinsic keep_alive(copy _5);
         intrinsic keep_alive(copy _3);

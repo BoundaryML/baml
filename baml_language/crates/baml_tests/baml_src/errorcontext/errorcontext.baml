@@ -479,19 +479,23 @@ test "non-class error rendering is structural" {
 }
 
 class EcRecursiveError {
-    next: EcRecursiveError?,
+    next: baml.sync.Mutex<ReadOnly<EcRecursiveError>?>,
 }
 
 function ec_render_recursive_error() -> string {
-    let error = EcRecursiveError { next: null };
-    error.next = error;
-    (throw error) catch (e, ctx) {
+    let next: baml.sync.Mutex<ReadOnly<EcRecursiveError>?> = baml.sync.Mutex.new(null);
+    let error = EcRecursiveError { next: next }.readonly();
+    next.set(error);
+    let thrown = EcRecursiveError { next: next };
+    (throw thrown) catch (e, ctx) {
         _ => ctx.to_string(),
     }
 }
 
 test "structural error rendering truncates object cycles" {
-    assert.contains(ec_render_recursive_error(), "user.errorcontext.EcRecursiveError { next: … }")
+    let rendered = ec_render_recursive_error();
+    assert.contains(rendered, "user.errorcontext.EcRecursiveError");
+    assert.contains(rendered, "…")
 }
 
 class EcBudgetLink {
@@ -500,12 +504,9 @@ class EcBudgetLink {
 
 function ec_render_deep_error() -> string {
     let first_link = EcBudgetLink { next: null };
-    let current = first_link;
     let i = 0;
     while (i < 40) {
-        let next = EcBudgetLink { next: null };
-        current.next = next;
-        current = next;
+        first_link = EcBudgetLink { next: first_link };
         i += 1;
     }
     (throw first_link) catch (e, ctx) {
@@ -541,13 +542,11 @@ test "structural error rendering enforces depth and node budgets" {
 // rethrown error's trace nor becomes its cause.
 
 function ec_last_line(ctx: baml.errors.Context) -> int {
-    let frames = ctx.stack_trace.frames;
-    frames[frames.length() - 1].line
+    ctx.stack_trace.frames[ctx.stack_trace.frames.length() - 1].line
 }
 
 function ec_last_function(ctx: baml.errors.Context) -> string {
-    let frames = ctx.stack_trace.frames;
-    frames[frames.length() - 1].function_name
+    ctx.stack_trace.frames[ctx.stack_trace.frames.length() - 1].function_name
 }
 
 function ec_cause_error(ctx: baml.errors.Context) -> string {

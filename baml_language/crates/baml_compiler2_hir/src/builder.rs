@@ -1881,6 +1881,9 @@ impl<'db> SemanticIndexBuilder<'db> {
                 format!("{}?", Self::render_type_expr(inner))
             }
             ast::TypeExprKind::List { inner, .. } => format!("{}[]", Self::render_type_expr(inner)),
+            ast::TypeExprKind::ReadOnly { inner } => {
+                format!("ReadOnly<{}>", Self::render_type_expr(inner))
+            }
             ast::TypeExprKind::Map { key, value, .. } => format!(
                 "map<{}, {}>",
                 Self::render_type_expr(key),

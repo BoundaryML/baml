@@ -170,7 +170,7 @@ test "each_role_keeps_its_metadata" {
 
 function apa_messages_are_isolated() -> string {
     let meta: map<string, json> = { "tag": "original" };
-    let r = ai.Role { name: "system", metadata: meta };
+    let r = ai.Role { name: "system", metadata: meta.clone() };
     let p = apa_prompt`${r}Hello`;
     // Mutating caller metadata after assembly must not affect the assembled prompt.
     meta["tag"] = "mutated_caller";
@@ -301,7 +301,7 @@ function apa_cache_delimiter_parts() -> json {
         for (let part in message.parts) {
             match (part) {
                 let text: string => parts.push({ "text": text }),
-                let delimiter: ai.CacheDelimiter => parts.push({ "cache": delimiter.args }),
+                let delimiter: ai.CacheDelimiter => parts.push({ "cache": delimiter.args.clone() }),
                 _ => parts.push("media"),
             }
         }
@@ -377,8 +377,8 @@ function apa_nested_media() -> string {
         document: pdf.from_url("https://example.com/document.pdf", "application/pdf"),
     };
     let envelope = ApaMediaEnvelope {
-        primary: bundle,
-        gallery: [bundle],
+        primary: bundle.clone(),
+        gallery: [bundle.clone()],
         lookup: { "copy": bundle },
     };
     apa_prompt`${role("user")}Inspect ${envelope}`.text()

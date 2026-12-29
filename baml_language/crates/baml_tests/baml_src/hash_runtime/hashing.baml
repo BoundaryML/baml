@@ -1,23 +1,33 @@
 class RecordingHasher {
-    bytes: int[]
-    writes: int
+    bytes: baml.sync.Mutex<int[]>
+    writes: baml.sync.Mutex<int>
 
     implements baml.hash.Hasher {
         function write(self, bytes: uint8array) -> void throws never {
-            for (let byte in bytes.to_array()) {
-                self.bytes.push(byte);
-            }
-            self.writes += 1;
+            let arr = bytes.to_array();
+            self.bytes.with((mut out) -> void throws never {
+                for (let byte in arr) {
+                    out.push(byte);
+                }
+            });
+            self.writes.with((mut w) -> void throws never {
+                w += 1;
+            });
         }
 
-        function finish(self) -> int throws never { self.bytes.length() }
+        function finish(self) -> int throws never {
+            self.bytes.with((mut out) -> int throws never { out.length() })
+        }
     }
 }
 
 function feed<T extends baml.ops.Equals>(value: T) -> int[] throws never {
-    let state = RecordingHasher { bytes: [], writes: 0 };
+    let state = RecordingHasher {
+        bytes: baml.sync.Mutex.new([]),
+        writes: baml.sync.Mutex.new(0),
+    };
     value.hash(state);
-    state.bytes
+    state.bytes.replace([])
 }
 
 function digest<T extends baml.ops.Equals>(value: T) -> int throws never {
@@ -93,15 +103,21 @@ test "nested custom hash and user hasher suspend and resume" {
     let a = Key { id: 7, ignored: "left" };
     let b = Key { id: 7, ignored: "right" };
     assert.equal(feed(a), feed(b))
-    assert.equal(feed(Data<Key> { first: a, rest: [a, b] }), feed(Data<Key> { first: b, rest: [b, a] }))
-    let left: map<string, Key> = { "x": a };
-    let right: map<string, Key> = { "x": b };
+    assert.equal(
+        feed(Data<Key> { first: a.clone(), rest: [a.clone(), b.clone()] }),
+        feed(Data<Key> { first: b.clone(), rest: [b.clone(), a.clone()] }),
+    )
+    let left: map<string, Key> = { "x": a.clone() };
+    let right: map<string, Key> = { "x": b.clone() };
     assert.equal(feed(left), feed(right))
     assert.equal(digest(left), digest(right))
-    let state = RecordingHasher { bytes: [], writes: 0 };
-    [a, b].hash(state);
-    assert.is_true(state.writes > 1)
-    assert.equal(state.bytes, feed([a, b]))
+    let state = RecordingHasher {
+        bytes: baml.sync.Mutex.new([]),
+        writes: baml.sync.Mutex.new(0),
+    };
+    [a.clone(), b.clone()].hash(state);
+    assert.is_true(state.writes.with((mut w) -> int throws never { w }) > 1)
+    assert.equal(state.bytes.replace([]), feed([a, b]))
 }
 
 class DefaultEq {
@@ -118,16 +134,22 @@ class Node {
 }
 
 test "shared subtrees hash like duplicated equal subtrees" {
-    let shared = Node { value: 2, next: null };
+    let shared = Node { value: 2, next: null }.readonly();
     let a = [shared, shared];
-    let b = [Node { value: 2, next: null }, Node { value: 2, next: null }];
+    let b = [Node { value: 2, next: null }.readonly(), Node { value: 2, next: null }.readonly()];
     assert.equal(a, b)
     assert.equal(feed(a), feed(b))
 }
 
+class CycleNode {
+    value: int
+    next: baml.sync.Mutex<ReadOnly<CycleNode>?>
+}
+
 test "cyclic structural values panic" {
-    let node = Node { value: 1, next: null };
-    node.next = node;
+    let next: baml.sync.Mutex<ReadOnly<CycleNode>?> = baml.sync.Mutex.new(null);
+    let node = CycleNode { value: 1, next: next }.readonly();
+    next.set(node);
     let caught = false;
     {
         feed(node);

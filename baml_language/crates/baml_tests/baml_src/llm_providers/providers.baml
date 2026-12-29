@@ -13,7 +13,7 @@ function HelloWorld() -> string {
 function check_hello_world(client: ai.Client) -> void {
     assert.equal(ai.Agent.new(client = client).run(HelloWorld@spec()).value, "hello world");
     let streaming: ai.stream.StreamingClient = match (client) {
-        let s: ai.stream.StreamingClient => s,
+        let s: ai.stream.StreamingClient => s.clone(),
         _ => {
             throw ai.errors.StreamingUnsupported { requested_model: client.requested_model() }
         },

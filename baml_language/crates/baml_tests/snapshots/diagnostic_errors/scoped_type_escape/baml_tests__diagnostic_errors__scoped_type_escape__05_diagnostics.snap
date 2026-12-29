@@ -2,6 +2,22 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0200
+
+  × cannot move out of `v`: `v` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[scoped_type_escape.baml:11:42]
+ 11 │     if (fail) { throw Boom<T> { payload: v } }
+    ·                                          ─
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `x`: `x` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[scoped_type_escape.baml:17:21]
+ 17 │         let x: T => x,
+    ·                     ─
+    ╰────
+
   [type] E0172
 
   × scoped type `T` cannot leave the block that binds it
@@ -103,6 +119,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·     ─────
     ╰────
 
+  [type] E0200
+
+  × cannot move out of `v`: `v` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[scoped_type_escape.baml:99:45]
+ 99 │ function ident<T>(v: T) -> T throws never { v }
+    ·                                             ─
+    ╰────
+
   [type] E0097
 
   × `throws unknown` is imprecise: this function throws `string | (() -> unknown throws never)`; write `throws string | (() -> unknown throws never)`
@@ -176,6 +200,14 @@ source: crates/baml_tests/src/generated_tests.rs
      ·                            ╰── the type inferred here would be `T`; give the binding it flows into a type that does not mention `T`, such as `unknown`
      ╰────
 
+  [type] E0201
+
+  × expected `move` argument for parameter `item` (write `move <place>` at the call site)
+     ╭─[scoped_type_escape.baml:183:17]
+ 183 │         xs.push(ys)
+     ·                 ──
+     ╰────
+
   [type] E0172
 
   × scoped type `T` cannot leave the block that binds it
@@ -183,6 +215,14 @@ source: crates/baml_tests/src/generated_tests.rs
  193 │         ys.push(ident(as_t<T>(1)))
      ·                       ─────┬────
      ·                            ╰── the type inferred here would be `T`; give the binding it flows into a type that does not mention `T`, such as `unknown`
+     ╰────
+
+  [type] E0201
+
+  × expected `move` argument for parameter `value` (write `move <place>` at the call site)
+     ╭─[scoped_type_escape.baml:194:20]
+ 194 │         m.set("k", ys)
+     ·                    ──
      ╰────
 
   [type] E0172

@@ -109,6 +109,14 @@ source: crates/baml_tests/src/generated_tests.rs
  69 │ ╰─▶ }
     ╰────
 
+  [type] E0200
+
+  × cannot move out of `value`: `value` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[throws_unknown_help.baml:68:11]
+ 68 │     throw value;
+    ·           ─────
+    ╰────
+
   [type] E0096
 
   × declared throws is `Boom`, but this function may also throw `unknown`

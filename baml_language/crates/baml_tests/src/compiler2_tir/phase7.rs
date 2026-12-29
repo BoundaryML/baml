@@ -283,7 +283,7 @@ fn captured_local_is_not_narrowed() {
         r#"
 class Foo { field: int }
 
-function f(x: Foo | int) -> int {
+function f(move x: Foo | int) -> int {
   let task = spawn { x = 0; };
   match (x) {
     Foo => x.field,
@@ -333,7 +333,7 @@ fn uncaptured_local_is_narrowed() {
         r#"
 class Foo { field: int }
 
-function f(x: Foo | int) -> int {
+function f(move x: Foo | int) -> int {
   match (x) {
     Foo => x.field,
     int => x,
@@ -383,7 +383,7 @@ fn uncaptured_snapshot_of_captured_local_is_narrowed() {
         r#"
 class Foo { field: int }
 
-function f(x: Foo | int) -> int {
+function f(move x: Foo | int) -> int {
   let task = spawn { x = 0; };
   let snapshot = x;
   match (snapshot) {
@@ -410,7 +410,7 @@ fn destructured_field_local_is_narrowed() {
 class Bar { value: int }
 class Foo { field: Bar | int }
 
-function f(x: Foo | int) -> int {
+function f(move x: Foo | int) -> int {
   match (x) {
     Foo => {
       let Foo { field } = x;

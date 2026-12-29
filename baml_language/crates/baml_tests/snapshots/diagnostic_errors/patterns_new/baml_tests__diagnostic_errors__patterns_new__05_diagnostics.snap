@@ -70,12 +70,28 @@ source: crates/baml_tests/src/generated_tests.rs
     ·         ──
     ╰────
 
+  [type] E0200
+
+  × cannot move out of `xs`: `xs` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[patterns_new.baml:67:14]
+ 67 │     let [] = xs;
+    ·              ──
+    ╰────
+
   [type] E0111
 
   × refutable pattern in let binding; refutable patterns belong in `match`
     ╭─[patterns_new.baml:73:9]
  73 │     let [let first, ..] = xs;
     ·         ───────────────
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `xs`: `xs` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[patterns_new.baml:73:27]
+ 73 │     let [let first, ..] = xs;
+    ·                           ──
     ╰────
 
   [type] E0111

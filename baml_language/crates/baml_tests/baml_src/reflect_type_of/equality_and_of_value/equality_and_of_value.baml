@@ -35,7 +35,7 @@ function add(a: int, b: int) -> int throws never {
     a + b
 }
 
-function spawn_val<T>(x: T) -> baml.future.Future<T, never> throws never {
+function spawn_val<T>(move x: T) -> baml.future.Future<T, never> throws never {
     spawn { x }
 }
 

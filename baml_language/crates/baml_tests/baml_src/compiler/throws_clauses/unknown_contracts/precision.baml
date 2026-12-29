@@ -68,11 +68,11 @@ test "an escaping unknown satisfies direct and aliased bounds" {
                 type OpenErrors = unknown
 
                 function direct(value: unknown) -> int throws unknown {
-                    throw value
+                    throw value.clone()
                 }
 
                 function aliased(value: unknown) -> int throws OpenErrors {
-                    throw value
+                    throw value.clone()
                 }
             `,
         },
@@ -88,7 +88,7 @@ test "signature and callback unknown boundaries compile" {
                 }
 
                 function plain_unknown(value: unknown) -> unknown {
-                    value
+                    value.clone()
                 }
 
                 function callback_boundary(
@@ -107,7 +107,7 @@ test "unknown propagating through a call satisfies the bound" {
     root.compiler.AssertCompiles(
         {
             "case.baml": `
-                function source(value: unknown) -> int { throw value }
+                function source(value: unknown) -> int { throw value.clone() }
 
                 function run(value: unknown) -> int throws unknown {
                     source(value)
@@ -125,7 +125,7 @@ test "a mixed bound compiles when every member can escape" {
                     if (mode == 0) {
                         throw "boom"
                     }
-                    throw value
+                    throw value.clone()
                 }
             `,
         },
@@ -141,7 +141,7 @@ test "an unused concrete member does not invalidate a satisfied unknown bound" {
                 class UnusedError {}
 
                 function run(value: unknown) -> int throws unknown | UnusedError {
-                    throw value
+                    throw value.clone()
                 }
             `,
         },
@@ -189,7 +189,7 @@ test "nested lambda throws do not cover their enclosing lambda contract" {
             "case.baml": `
                 function run(value: unknown) -> int {
                     let outer = () -> int throws unknown {
-                        let inner = () -> int throws unknown { throw value };
+                        let inner = () -> int throws unknown { throw value.clone() };
                         1
                     };
                     1
@@ -222,9 +222,9 @@ test "a lambda unknown union is precise when unknown escapes" {
             "case.baml": `
                 type OpenErrors = unknown
                 function run(value: unknown) -> int {
-                    let direct = () -> int throws unknown { throw value };
-                    let aliased = () -> int throws OpenErrors { throw value };
-                    let mixed = () -> int throws string | unknown { throw value };
+                    let direct = () -> int throws unknown { throw value.clone() };
+                    let aliased = () -> int throws OpenErrors { throw value.clone() };
+                    let mixed = () -> int throws string | unknown { throw value.clone() };
                     1
                 }
             `,
@@ -241,7 +241,7 @@ test "lambda coverage uses finalized callback effects" {
                 }
                 function run(value: unknown) -> int {
                     let callback = () -> int throws unknown {
-                        invoke(() -> int { throw value })
+                        invoke(() -> int { throw value.clone() })
                     };
                     1
                 }

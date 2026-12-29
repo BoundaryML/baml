@@ -600,6 +600,7 @@ fn substitute_plain(ty: &Ty, bindings: &TypeBindings) -> Ty {
                     name: p.name.clone(),
                     ty: substitute_plain(&p.ty, bindings),
                     mode: p.mode,
+                    pass_mode: p.pass_mode,
                 })
                 .collect(),
             ret: Box::new(substitute_plain(ret, bindings)),

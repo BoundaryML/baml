@@ -35,7 +35,7 @@ test "bytecode_1d_array_write_local" {
 class BytecodeContainer {
     items string[]
 
-    function set(self, idx: int, val: string) -> null {
+    function set(mut self, idx: int, val: string) -> null {
         self.items[idx] = val;
         null
     }
@@ -87,7 +87,7 @@ test "bytecode_2d_array_write_local" {
 class BytecodeGrid {
     cells string[][]
 
-    function set(self, row: int, col: int, val: string) -> null {
+    function set(mut self, row: int, col: int, val: string) -> null {
         self.cells[row][col] = val;
         null
     }
@@ -108,7 +108,7 @@ test "bytecode_2d_array_write_through_field" {
 class BytecodeScores {
     data map<string, int>
 
-    function set(self, key: string, val: int) -> null {
+    function set(mut self, key: string, val: int) -> null {
         self.data[key] = val;
         null
     }
@@ -142,14 +142,14 @@ class BytecodeContainerNonSelf {
     items string[]
 }
 
-function bytecode_set_item(c: BytecodeContainerNonSelf, idx: int, val: string) -> null {
+function bytecode_set_item(mut c: BytecodeContainerNonSelf, idx: int, val: string) -> null {
     c.items[idx] = val;
     null
 }
 
 function bytecode_non_self_param_array_write_body() -> null {
     let c = BytecodeContainerNonSelf { items: ["a", "b", "c"] };
-    bytecode_set_item(c, 1, "z");
+    bytecode_set_item(mut c, 1, "z");
     null
 }
 
@@ -299,7 +299,7 @@ class BoardWrite {
         }
     }
 
-    function play(self, player: string, row: int, col: int) -> null {
+    function play(mut self, player: string, row: int, col: int) -> null {
         self.cells[row][col] = player;
         null
     }
@@ -380,7 +380,7 @@ class ContainerSelf {
         ContainerSelf { items: ["a", "b", "c"] }
     }
 
-    function set(self, idx: int, val: string) -> null {
+    function set(mut self, idx: int, val: string) -> null {
         self.items[idx] = val;
         null
     }
@@ -414,7 +414,7 @@ class GridSelf {
         }
     }
 
-    function set(self, row: int, col: int, val: string) -> null {
+    function set(mut self, row: int, col: int, val: string) -> null {
         self.cells[row][col] = val;
         null
     }
@@ -448,7 +448,7 @@ class BoardMinimal {
         }
     }
 
-    function play(self, player: string, row: int, col: int) -> null {
+    function play(mut self, player: string, row: int, col: int) -> null {
         self.cells[row][col] = player;
         null
     }
@@ -476,7 +476,7 @@ class ScoresSelf {
         ScoresSelf { data: {} }
     }
 
-    function set(self, key: string, val: int) -> null {
+    function set(mut self, key: string, val: int) -> null {
         self.data[key] = val;
         null
     }
@@ -523,7 +523,7 @@ class OuterItems {
         OuterItems { inner: InnerItems { items: ["a", "b", "c"] } }
     }
 
-    function set(self, idx: int, val: string) -> null {
+    function set(mut self, idx: int, val: string) -> null {
         self.inner.items[idx] = val;
         null
     }
@@ -555,7 +555,7 @@ class Registry {
         Registry { data: { "nums": [1, 2, 3] } }
     }
 
-    function set(self, key: string, idx: int, val: int) -> null {
+    function set(mut self, key: string, idx: int, val: int) -> null {
         self.data[key][idx] = val;
         null
     }
@@ -587,7 +587,7 @@ class Cube {
         Cube { data: [[[0, 0], [0, 0]], [[0, 0], [0, 0]]] }
     }
 
-    function set(self, x: int, y: int, z: int, val: int) -> null {
+    function set(mut self, x: int, y: int, z: int, val: int) -> null {
         self.data[x][y][z] = val;
         null
     }
@@ -620,7 +620,7 @@ class Stack {
         Stack { items: [] }
     }
 
-    function push(self, val: int) -> null {
+    function push(mut self, val: int) -> null {
         self.items.push(val);
         null
     }
@@ -649,14 +649,14 @@ class ContainerNonSelf {
     items string[]
 }
 
-function set_item_non_self(c: ContainerNonSelf, idx: int, val: string) -> null {
+function set_item_non_self(mut c: ContainerNonSelf, idx: int, val: string) -> null {
     c.items[idx] = val;
     null
 }
 
 function non_self_param_array_write_body() -> string {
     let c = ContainerNonSelf { items: ["a", "b", "c"] };
-    set_item_non_self(c, 1, "z");
+    set_item_non_self(mut c, 1, "z");
     c.items[1]
 }
 

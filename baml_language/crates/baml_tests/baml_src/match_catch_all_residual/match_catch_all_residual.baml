@@ -107,7 +107,7 @@ function mcr_chain(item: McrA?) -> int {
 // The binding is a new local of the residual type: it can be assigned a
 // value of that type, and the scrutinee is not changed.
 function mcr_binding_is_a_local(item: McrA?) -> int {
-    match (item) {
+    match (item.clone()) {
         null => 0,
         let found => {
             found = McrA { a: found.a + 1 };

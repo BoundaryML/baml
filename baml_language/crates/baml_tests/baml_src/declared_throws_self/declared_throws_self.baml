@@ -6,7 +6,7 @@ class DtsOops {
     code int
 
     function raise(self) -> int throws Self {
-        throw self
+        throw self.clone()
     }
 }
 

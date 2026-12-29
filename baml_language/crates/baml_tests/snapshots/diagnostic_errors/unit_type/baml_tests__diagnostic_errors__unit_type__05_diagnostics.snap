@@ -261,6 +261,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                                        ╰── an `if` without `else` evaluates to `null`, so its branch cannot produce `"Explain in detail. "`; add an `else` branch, or end this with `;` to discard the value
     ╰────
 
+  [type] E0200
+
+  × cannot move out of `a`: `a` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[joined_unit.baml:15:37]
+ 15 │ function pick<T>(a: T, b: T) -> T { a }
+    ·                                     ─
+    ╰────
+
   [type] E0029
 
   × missing value

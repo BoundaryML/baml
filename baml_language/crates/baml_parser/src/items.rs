@@ -18,8 +18,8 @@ use baml_syntax::{
     token::{
         Ident, KindSet, TokenIdx, TokenKind, TokenSet, ctx, doc, kw, lit, punct,
         sets::{
-            FunctionModifier, ImplementsKw, LetIntroducer, MemberSep, NameToken, StringToken,
-            TestKw,
+            FunctionModifier, ImplementsKw, LetIntroducer, MemberSep, NameToken, PassModeKw,
+            StringToken, TestKw,
         },
     },
     tree::{AnyNodeId, Bogus, Id, List, Missing, TokenRange},
@@ -817,10 +817,48 @@ pub(crate) fn param_list(
     p.alloc(Mark::of(l), ParamList { l, params, r })
 }
 
-/// `name: T = default`; `self` takes no type. The colon is optional, but
-/// without it the type must share the name's line.
+/// Whether `mut` / `move` at the cursor introduces a parameter passing mode
+/// rather than a parameter literally named `mut` or `move`.
+fn at_param_mode(cur: Cursor<'_>, annotation: Annotation) -> bool {
+    if !cur.at_set(PassModeKw::KINDS) {
+        return false;
+    }
+    let Some(next) = cur.kind(1) else {
+        return false;
+    };
+    if next == TokenKind::SelfValue {
+        return true;
+    }
+    if !EXPR_NAME.contains(next) {
+        return false;
+    }
+    match annotation {
+        // Lambdas never use colon-less `name Type`, so `mut m` / `move x` is unambiguous.
+        Annotation::Optional => true,
+        // Function/method declarations allow colon-less `name Type`, so require a
+        // third token that starts the type/ascription/default (e.g. `mut x: T`,
+        // `mut x = d`, `mut x T`), preserving `move int` as a param named `move`.
+        Annotation::Required => {
+            matches!(cur.kind(2), Some(TokenKind::Colon | TokenKind::Equals))
+                || cur.kind(2).is_some_and(|k| {
+                    !matches!(
+                        k,
+                        TokenKind::Comma | TokenKind::RParen | TokenKind::LBrace | TokenKind::Arrow
+                    )
+                })
+        }
+    }
+}
+
+/// `[mut | move] name: T = default`; `self` may be bare or typed (`self: ReadOnly<Self>`).
+/// The colon is optional on non-`self` params, but without it the type must share the name's line.
 fn param(p: &mut Parser<'_, '_>, annotation: Annotation) -> Option<Id<Param>> {
     let mark = p.cur.mark();
+    let mode = if at_param_mode(p.cur, annotation) {
+        p.cur.eat_in::<PassModeKw>()
+    } else {
+        None
+    };
     reject_reserved_trace_parameter(p);
     let is_self = p.cur.at(TokenKind::SelfValue);
     let name = if let Some(name) = p.eat_name(EXPR_NAME) {
@@ -833,7 +871,18 @@ fn param(p: &mut Parser<'_, '_>, annotation: Annotation) -> Option<Id<Param>> {
         return None;
     };
     let ascription = if is_self {
-        None
+        p.cur.eat::<punct::Colon>().map(|colon| {
+            let ascription_mark = Mark::of(colon);
+            let ty = any_type(p);
+            reject_unmatched_greater(p);
+            p.alloc(
+                ascription_mark,
+                TypeAscription {
+                    colon: Some(colon),
+                    ty,
+                },
+            )
+        })
     } else {
         let ascription_mark = p.cur.mark();
         let colon = p.cur.eat::<punct::Colon>();
@@ -873,6 +922,7 @@ fn param(p: &mut Parser<'_, '_>, annotation: Annotation) -> Option<Id<Param>> {
     Some(p.alloc(
         mark,
         Param {
+            mode,
             name,
             ascription,
             default,

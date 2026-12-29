@@ -496,13 +496,13 @@ function cd_unknown_not_null(value: unknown) -> bool { value != null }
 function cd_int_or_null_is_null(value: int?) -> bool { value == null }
 
 // The tested side is evaluated exactly once.
-function cd_counted(counter: int[], link: CdLink?) -> CdLink? {
+function cd_counted(mut counter: int[], move link: CdLink?) -> CdLink? {
     counter.push(1);
     link
 }
 function cd_null_test_evaluates_once() -> bool {
     let counter: int[] = [];
-    let is_null = cd_counted(counter, null) == null;
+    let is_null = cd_counted(mut counter, null) == null;
     is_null && counter.length() == 1
 }
 

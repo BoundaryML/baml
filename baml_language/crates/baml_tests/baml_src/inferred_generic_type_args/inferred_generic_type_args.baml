@@ -56,13 +56,13 @@ class ArrayCursor<T> {
     idx: int,
 
     // Static constructor: `T` is INFERRED from the argument, never written.
-    function of(items: T[]) -> ArrayCursor<T> {
+    function of(move items: T[]) -> ArrayCursor<T> {
         return ArrayCursor<T> { arr: items, idx: 0 };
     }
 
     implements Cursor<T> {
         function head(self) -> T throws never {
-            return self.arr[0];
+            return self.arr[0].clone();
         }
     }
 }
@@ -72,7 +72,7 @@ class SingleCursor<T> {
 
     implements Cursor<T> {
         function head(self) -> T throws never {
-            return self.value;
+            return self.value.clone();
         }
     }
 }
@@ -104,7 +104,7 @@ interface Animal {
 class Dog<T> {
     value: T,
 
-    function make(v: T) -> Dog<T> {
+    function make(move v: T) -> Dog<T> {
         return Dog<T> { value: v };
     }
 
@@ -146,13 +146,13 @@ class ArrBag<T> {
     arr: T[],
     idx: int,
 
-    function make(a: T[]) -> ArrBag<T> {
+    function make(move a: T[]) -> ArrBag<T> {
         return ArrBag<T> { arr: a, idx: 0 };
     }
 
     implements Bag<T> {
         function first(self) -> T throws never {
-            return self.arr[0];
+            return self.arr[0].clone();
         }
     }
 }
@@ -162,7 +162,7 @@ class OneBag<T> {
 
     implements Bag<T> {
         function first(self) -> T throws never {
-            return self.only;
+            return self.only.clone();
         }
     }
 }
@@ -193,7 +193,7 @@ class ArrNamed<T> {
     idx: int,
     implements Named<T> {
         function first(self) -> T throws never {
-            return self.arr[0];
+            return self.arr[0].clone();
         }
     }
 }
@@ -202,7 +202,7 @@ class OneNamed<T> {
     only: T,
     implements Named<T> {
         function first(self) -> T throws never {
-            return self.only;
+            return self.only.clone();
         }
     }
 }
@@ -231,12 +231,12 @@ class SrcWrap<T> {
     // A regular class method (not an interface default) that constructs a
     // generic `Boxed<T>` from the class-level `T`.
     function boxed(self) -> Wrap<T> throws never {
-        return Boxed<T> { val: self.arr[0] };
+        return Boxed<T> { val: self.arr[0].clone() };
     }
 
     implements Wrap<T> {
         function first(self) -> T throws never {
-            return self.arr[0];
+            return self.arr[0].clone();
         }
     }
 }
@@ -245,7 +245,7 @@ class Boxed<T> {
     val: T,
     implements Wrap<T> {
         function first(self) -> T throws never {
-            return self.val;
+            return self.val.clone();
         }
     }
 }
@@ -388,14 +388,14 @@ test "inferred_static_ctor_instance_carries_class_type_args" {
 // (e.g. `next` resolving to `Lone.next` against an `ArrIter` receiver)
 // yields 0 or 1 instead of 3.
 interface NextIter<T, E> {
-  function next2(self) -> T | IterDone throws E
+  function next2(mut self) -> T | IterDone throws E
 
-  function collect2(self) -> T[] throws E {
+  function collect2(mut self) -> T[] throws E {
     let out: T[] = [];
     while (true) {
       match (self.next2()) {
         IterDone => { break; },
-        let x: T => { out.push(x); }
+        let x: T => { out.push(move x); }
       }
     }
     out
@@ -409,12 +409,12 @@ class ArrIter<T> {
     arr: T[],
     idx: int,
 
-    function of(a: T[]) -> ArrIter<T> throws never {
+    function of(move a: T[]) -> ArrIter<T> throws never {
         return ArrIter<T> { arr: a, idx: 0 };
     }
 
     implements NextIter<T, never> {
-        function next2(self) -> T | IterDone throws never {
+        function next2(mut self) -> T | IterDone throws never {
             match (self.arr.at(self.idx)) {
                 null => IterDone {  },
                 let x: T => {
@@ -431,12 +431,12 @@ class LoneIter<T> {
     used: bool,
 
     implements NextIter<T, never> {
-        function next2(self) -> T | IterDone throws never {
+        function next2(mut self) -> T | IterDone throws never {
             if (self.used) {
                 IterDone {  }
             } else {
                 self.used = true;
-                self.v
+                self.v.clone()
             }
         }
     }
@@ -467,7 +467,7 @@ function echo_type<T>(a: T) -> string {
 interface SelfEcho {
   function tag(self) -> string throws never
   function nested_self_type(self) -> string throws never {
-    return echo_type([self])
+    return echo_type([self.clone()])
   }
 }
 

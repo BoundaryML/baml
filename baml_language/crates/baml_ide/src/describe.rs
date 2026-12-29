@@ -2125,7 +2125,9 @@ fn collect_type_expr_deps(
                 collect_type_expr_deps(db, file, ga, deps, seen);
             }
         }
-        TypeExprKind::Optional { inner, .. } | TypeExprKind::List { inner, .. } => {
+        TypeExprKind::Optional { inner, .. }
+        | TypeExprKind::List { inner, .. }
+        | TypeExprKind::ReadOnly { inner } => {
             collect_type_expr_deps(db, file, inner, deps, seen);
         }
         TypeExprKind::Map { key, value, .. } => {
@@ -2187,7 +2189,9 @@ fn collect_type_ref_deps(
                 collect_type_ref_deps(db, file, store, ga, deps, seen);
             }
         }
-        TypeRefKind::Optional { inner } | TypeRefKind::List { inner } => {
+        TypeRefKind::Optional { inner }
+        | TypeRefKind::List { inner }
+        | TypeRefKind::ReadOnly { inner } => {
             collect_type_ref_deps(db, file, store, *inner, deps, seen);
         }
         TypeRefKind::Map { key, value } => {

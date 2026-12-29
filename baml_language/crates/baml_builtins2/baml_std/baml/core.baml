@@ -16,6 +16,22 @@ function deep_copy<T>(value: T) -> T throws never {
     `
 }
 
+/// Converts an owned value into `ReadOnly<T>` in O(1) without allocating or copying.
+//baml:trust_me_bro
+function _readonly<T>(move value: T) -> ReadOnly<T> throws never {
+    `
+        bb0: {
+            _0 = move _1;
+            return;
+        }
+    `
+}
+
+/// Internal single-field carrier used by MIR lowering for non-`self` `mut` parameters.
+class _MutRef<T> {
+    value: T,
+}
+
 /// Implemented by all concrete types.
 ///
 /// Use it to test whether a type is concrete, or as a bound restricting a type

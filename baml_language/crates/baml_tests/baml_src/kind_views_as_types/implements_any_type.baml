@@ -63,7 +63,7 @@ class Flaky {
         function iter(
             self,
         ) -> baml.iter.Iterator<Item = int, Error = baml.errors.InvalidArgument> throws never {
-            self
+            self.clone()
         }
     }
 
@@ -71,7 +71,7 @@ class Flaky {
         type Item = int;
         type Error = baml.errors.InvalidArgument;
 
-        function next(self) -> int | baml.iter.Done throws baml.errors.InvalidArgument {
+        function next(mut self) -> int | baml.iter.Done throws baml.errors.InvalidArgument {
             throw baml.errors.InvalidArgument { message: "flaky" }
         }
     }

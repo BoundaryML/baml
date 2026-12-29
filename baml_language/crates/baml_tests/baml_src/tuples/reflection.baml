@@ -172,7 +172,7 @@ function tr_holds_types() -> bool {
 function tr_cyclic() -> bool {
     let items: unknown[] = [];
     let wrapped = (items, 1);
-    items.push(wrapped);
+    wrapped.0.push(2);
     reflect.Type.of_value(wrapped) == reflect.Type.of<(unknown[], int)>()
 }
 
@@ -303,7 +303,6 @@ test "tuple_reflection_reads_runtime_selected_slots" {
     assert.equal(tr_get_error([1, 2], 0), "reflect.Tuple.get_element expects a tuple value")
     let child = [1];
     let tuple = (child, "a");
-    let held = reflect.Tuple.get_element(tuple, 0);
-    if let items: int[] = held { items.push(2); }
+    if let items: int[] = reflect.Tuple.get_element(tuple, 0) { items.push(2); }
     assert.equal(tuple.0, [1, 2])
 }

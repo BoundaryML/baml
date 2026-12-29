@@ -81,8 +81,9 @@ function arb_pushing_to_rest_does_not_mutate_source() -> int {
     let xs = [1, 2, 3];
     match (xs) {
         [let a, ..let r] => {
-            r.push(99);
-            xs.length() * 10 + r.length()
+            let r_copy = r.clone();
+            r_copy.push(99);
+            xs.length() * 10 + r_copy.length()
         },
         _ => -1
     }
@@ -109,16 +110,16 @@ test "pushing_to_source_does_not_mutate_rest" {
 }
 
 class ArbCell {
-    v int
+    v baml.sync.Mutex<int>
 }
 
 function arb_rest_copy_is_shallow_elements_are_shared() -> int {
-    let c = ArbCell { v: 1 };
-    let xs = [ArbCell { v: 2 }, c];
+    let cell = baml.sync.Mutex.new(1);
+    let xs = [ArbCell { v: baml.sync.Mutex.new(2) }, ArbCell { v: cell }];
     match (xs) {
         [let first, ..let r] => {
-            c.v = 5;
-            r[0].v
+            cell.set(5);
+            r[0].v.with((mut x) -> { x })
         },
         _ => -1
     }

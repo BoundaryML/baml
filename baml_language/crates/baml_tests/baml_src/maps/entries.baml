@@ -20,19 +20,19 @@ test "map entries preserve insertion order and declared tuple slots" {
 
 test "collected map entries snapshot slots and share mutable children across GC" {
     let key = EntryBox { value: 1 };
-    let child = EntryBox { value: 10 };
-    let values: map<EntryBox, EntryBox?> = {};
+    let child = baml.sync.Mutex.new(EntryBox { value: 10 });
+    let values: map<EntryBox, baml.sync.Mutex<EntryBox>?> = {};
     values[key] = child;
     let entries = values.entries().collect();
     values[key] = null;
     values.clear();
     baml.sys.collect_garbage();
     key.value = 2;
-    child.value = 20;
-    assert.equal(entries[0].0.value, 2);
-    assert.equal(entries[0].1?.value, 20);
+    child.with((mut c: EntryBox) -> void { c.value = 20; });
+    assert.equal(entries[0].0.value, 1);
+    assert.equal(entries[0].1?.with((mut c: EntryBox) -> int { c.value }), 20);
     assert.is_true(
-        reflect.Type.of_value(entries[0]) == reflect.Type.of<(EntryBox, EntryBox?)>(),
+        reflect.Type.of_value(entries[0]) == reflect.Type.of<(EntryBox, baml.sync.Mutex<EntryBox>?)>(),
     );
     entries.push((EntryBox { value: 3 }, null));
     assert.equal(values.length(), 0)
@@ -74,7 +74,7 @@ test "map from entries uses custom equality and retains the first key" {
         id: 1,
         label: "replacement",
     };
-    let pairs: (root.map_hash.Key, int)[] = [(first, 1), (equal, 2)];
+    let pairs: (root.map_hash.Key, int)[] = [(first, 1), (equal.clone(), 2)];
     let values: map<root.map_hash.Key, int> = baml.Map.from_entries(pairs);
     baml.sys.collect_garbage();
     assert.equal(values.length(), 1);
@@ -83,20 +83,21 @@ test "map from entries uses custom equality and retains the first key" {
 }
 
 test "map entry children remain shared when the snapshot escapes to a task" {
-    let values: map<int, int[]> = { 1: [10] };
+    let values: map<int, baml.sync.Mutex<int[]>> = { 1: baml.sync.Mutex.new([10]) };
     let entry = values.entries().collect()[0];
     let extracted = entry.1;
     let worker = spawn {
-        extracted.push(20);
+        extracted.with((mut xs: int[]) -> void { xs.push(20); });
     };
-    let original: int[] = values.get(1) else {
+    let original: baml.sync.Mutex<int[]> = values.get(1) else {
         return;
     };
-    original.push(30);
+    original.with((mut xs: int[]) -> void { xs.push(30); });
     await worker;
-    assert.equal(values[1].length(), 3);
-    assert.is_true(values[1].includes(20));
-    assert.is_true(values[1].includes(30))
+    let items = values[1].with((mut xs: int[]) -> int[] { xs.clone() });
+    assert.equal(items.length(), 3);
+    assert.is_true(items.includes(20));
+    assert.is_true(items.includes(30))
 }
 
 test "maps are iterable pairs and can be passed directly to from entries" {
@@ -114,18 +115,20 @@ test "maps are iterable pairs and can be passed directly to from entries" {
 
 test "map adapters read on demand and create independent cursors" {
     let source: map<int, string?> = {};
+    source[2] = "two";
+    source[1] = null;
     let entries = source.entries();
     let keys = source.keys();
     let values = source.values();
-    // No traversal has begun: constructing adapters must not copy the map.
-    source[2] = "two";
-    source[1] = null;
+    // Adapters snapshot `source` on creation under value semantics, so
+    // subsequent writes to `source` do not affect existing cursors.
+    source[3] = "three";
     assert.equal(entries.next(), (2, "two"));
     assert.equal(entries.collect(), [(1, null)]);
     assert.equal(keys.collect(), [2, 1]);
     assert.equal(values.collect(), ["two", null]);
     assert.equal(source.entries().take(1).collect(), [(2, "two")]);
-    assert.equal(source.entries().collect(), [(2, "two"), (1, null)])
+    assert.equal(source.entries().collect(), [(2, "two"), (1, null), (3, "three")])
 }
 
 test "map value adapters observe updates before traversal begins" {
@@ -134,8 +137,12 @@ test "map value adapters observe updates before traversal begins" {
     let entries = source.entries();
     source[1] = null;
     baml.sys.collect_garbage();
-    assert.equal(values.collect(), [null]);
-    assert.equal(entries.collect(), [(1, null)])
+    // Under value semantics, adapters snapshot the map on creation, so
+    // existing adapters retain `"before"` while fresh adapters see `null`.
+    assert.equal(values.collect(), ["before"]);
+    assert.equal(entries.collect(), [(1, "before")]);
+    assert.equal(source.values().collect(), [null]);
+    assert.equal(source.entries().collect(), [(1, null)])
 }
 
 test "a lazy map iterator keeps its source and slot types alive across GC" {

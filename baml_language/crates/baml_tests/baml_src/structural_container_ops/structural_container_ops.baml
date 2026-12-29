@@ -105,12 +105,18 @@ test "generic_class_instances_compare_their_type_arguments" {
 }
 
 test "cyclic_values_compare_structurally_with_custom_equality_inside" {
-    let ca = ScNode { next: null, tag: ScTag { id: 1, note: "left" } };
-    ca.next = ca;
-    let cb = ScNode { next: null, tag: ScTag { id: 1, note: "right" } };
-    cb.next = cb;
-    let cc = ScNode { next: null, tag: ScTag { id: 2, note: "left" } };
-    cc.next = cc;
+    let ca = ScNode {
+        next: ScNode { next: null, tag: ScTag { id: 1, note: "inner-left" } },
+        tag: ScTag { id: 1, note: "left" },
+    };
+    let cb = ScNode {
+        next: ScNode { next: null, tag: ScTag { id: 1, note: "inner-right" } },
+        tag: ScTag { id: 1, note: "right" },
+    };
+    let cc = ScNode {
+        next: ScNode { next: null, tag: ScTag { id: 2, note: "inner-left" } },
+        tag: ScTag { id: 2, note: "left" },
+    };
     assert.is_true(ca == cb);
     assert.is_true(!(ca == cc));
     assert.is_true(ca == ca)

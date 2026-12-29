@@ -136,15 +136,25 @@ test "deep_copy_complex_nested_structure" {
 
 // ── deep_copy_circular_reference ─────────────────────────────────────────────
 
-// Circular reference: a → [b] → [a]. Deep-copy then mutate original; copy.value
-// should stay 1.
+class CycleNode {
+    value int
+    children baml.sync.Mutex<CycleNode[]>
+}
+
+// Circular reference via Mutex: a → [b] → [a]. Deep-copy then mutate original;
+// copy.value should stay 1.
 function deep_copy_circular_helper() -> int {
-    let a = Node { value: 1, children: [] };
-    let b = Node { value: 2, children: [a] };
-    a.children = [b];
-    let copy = baml.deep_copy(a);
-    a.value = 99;
-    copy.value
+    let a_children: baml.sync.Mutex<CycleNode[]> = baml.sync.Mutex.new([]);
+    let b_children: baml.sync.Mutex<CycleNode[]> = baml.sync.Mutex.new([]);
+    let a = CycleNode { value: 1, children: a_children };
+    let b = CycleNode { value: 2, children: b_children };
+    a_children.set([b]);
+    b_children.set([a]);
+    b_children.with((mut xs) -> int {
+        let copy = baml.deep_copy(xs[0]);
+        xs[0].value = 99;
+        copy.value
+    })
 }
 
 test "deep_copy_circular_reference" {
@@ -242,15 +252,16 @@ test "eq_same_reference" {
 // ── circular structures ───────────────────────────────────────────────────────
 
 function eq_circular_helper() -> bool {
-    let a1 = Node { value: 1, children: [] };
-    let b1 = Node { value: 2, children: [a1] };
-    a1.children = [b1];
-
-    let a2 = Node { value: 1, children: [] };
-    let b2 = Node { value: 2, children: [a2] };
-    a2.children = [b2];
-
-    a1 == a2
+    let a_children: baml.sync.Mutex<CycleNode[]> = baml.sync.Mutex.new([]);
+    let b_children: baml.sync.Mutex<CycleNode[]> = baml.sync.Mutex.new([]);
+    let a = CycleNode { value: 1, children: a_children };
+    let b = CycleNode { value: 2, children: b_children };
+    a_children.set([b]);
+    b_children.set([a]);
+    b_children.with((mut xs) -> bool {
+        let copy = baml.deep_copy(xs[0]);
+        xs[0] == copy
+    })
 }
 
 test "eq_circular_structure" {

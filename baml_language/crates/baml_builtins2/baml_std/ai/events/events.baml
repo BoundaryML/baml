@@ -30,7 +30,7 @@ class UserMessage {
     ) -> UserMessage {
         UserMessage {
             content: root.content.blocks(items),
-            metadata: metadata,
+            metadata: metadata.clone(),
         }
     }
 
@@ -134,10 +134,10 @@ function call_usage(calls: ModelCall[]) -> ModelUsage[] {
     let out: ModelUsage[] = [];
     for (let call in calls) {
         if let u: Usage = call.usage {
-            merge_usage(out, [
+            merge_usage(mut out, [
                 ModelUsage {
                     resolved_model: call.resolved_model,
-                    usage: u,
+                    usage: u.clone(),
                 },
             ]);
         }
@@ -155,25 +155,24 @@ function usage_for(usage: ModelUsage[], model: ModelKey) -> Usage? {
 /// Add every entry of `from` into `into`, summing the counts of a model both
 /// list. A nullable count stays null only when both sides are null. `into`
 /// keeps one entry per model, in the order models first appear.
-function merge_usage(into: ModelUsage[], from: ModelUsage[]) -> void {
+function merge_usage(mut into: ModelUsage[], from: ModelUsage[]) -> void {
     for (let added in from) {
-        let existing = into.find((entry: ModelUsage) -> bool {
-            entry.resolved_model == added.resolved_model
-        });
-        match (existing) {
-            let entry: ModelUsage => {
-                entry.usage = _sum_usage(entry.usage, added.usage);
-                null
-            },
-            // A copy, so summing into it later leaves `from` unchanged.
-            null => {
-                into.push(ModelUsage {
-                    resolved_model: added.resolved_model,
-                    usage: added.usage,
-                });
-                null
-            },
-        };
+        let found = false;
+        let i = 0;
+        while (i < into.length()) {
+            if (into[i].resolved_model == added.resolved_model) {
+                into[i].usage = _sum_usage(into[i].usage, added.usage);
+                found = true;
+                break;
+            }
+            i += 1;
+        }
+        if (!found) {
+            into.push(ModelUsage {
+                resolved_model: added.resolved_model,
+                usage: added.usage,
+            });
+        }
     }
 }
 

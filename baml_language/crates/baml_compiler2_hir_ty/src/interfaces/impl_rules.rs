@@ -718,6 +718,7 @@ enum SigTypeRef {
 
 struct InterfaceMethodParam {
     name: Name,
+    pass_mode: baml_base::PassMode,
     ty: SigTypeRef,
 }
 
@@ -756,6 +757,7 @@ impl<'db> InterfaceMethodSpec<'db> {
                 is_self,
                 p.has_default,
                 p.name.clone(),
+                p.pass_mode,
                 SigTypeRef::Id(p.type_ref),
             )
         }));
@@ -780,7 +782,7 @@ impl<'db> InterfaceMethodSpec<'db> {
         let (args, kwargs) = split_params(sig.params.iter().map(|p| {
             let is_self = p.name.as_str() == "self" && p.type_ref.is_none();
             let ty = p.type_ref.map_or(SigTypeRef::Missing, SigTypeRef::Id);
-            (is_self, p.has_default, p.name.clone(), ty)
+            (is_self, p.has_default, p.name.clone(), p.pass_mode, ty)
         }));
         let generics = sig.generic_params.clone();
         Self {
@@ -844,6 +846,7 @@ impl<'db> InterfaceMethodSpec<'db> {
                 name: Some(p.name.clone()),
                 ty: lower(p.ty, diags),
                 mode,
+                pass_mode: p.pass_mode,
             })
             .collect();
         Ty::Function {
@@ -857,17 +860,21 @@ impl<'db> InterfaceMethodSpec<'db> {
 /// Split `(is_self, has_default, name, ty)` tuples into positional args and
 /// keyword/optional kwargs. The `self` receiver desugars to `self: Self`.
 fn split_params(
-    params: impl Iterator<Item = (bool, bool, Name, SigTypeRef)>,
+    params: impl Iterator<Item = (bool, bool, Name, baml_base::PassMode, SigTypeRef)>,
 ) -> (Vec<InterfaceMethodParam>, Vec<InterfaceMethodParam>) {
     let mut args = Vec::new();
     let mut kwargs = Vec::new();
-    for (is_self, has_default, name, ty) in params {
+    for (is_self, has_default, name, pass_mode, ty) in params {
         let ty = if is_self {
             SigTypeRef::SelfReceiver
         } else {
             ty
         };
-        let param = InterfaceMethodParam { name, ty };
+        let param = InterfaceMethodParam {
+            name,
+            pass_mode,
+            ty,
+        };
         if has_default {
             kwargs.push(param);
         } else {
@@ -1826,7 +1833,7 @@ fn collect_ty_packages(ty: &Ty, out: &mut Vec<baml_base::SourceRoot>) {
             }
         }
         Ty::Enum(qtn) | Ty::EnumVariant(qtn, _) | Ty::TypeAlias(qtn) => push(qtn, out),
-        Ty::List(inner) => {
+        Ty::List(inner) | Ty::ReadOnly(inner) => {
             collect_ty_packages(inner, out);
         }
         Ty::Map { key, value, .. } | Ty::Future(key, value) => {

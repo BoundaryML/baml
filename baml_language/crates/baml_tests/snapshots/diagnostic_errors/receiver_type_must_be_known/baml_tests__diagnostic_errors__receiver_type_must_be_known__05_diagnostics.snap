@@ -26,6 +26,22 @@ source: crates/baml_tests/src/generated_tests.rs
     ·             ─────────
     ╰────
 
+  [type] E0200
+
+  × cannot move out of `a`: `a` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[receiver_type_must_be_known.baml:32:26]
+ 32 │         let u = if (c) { a } else { p };
+    ·                          ─
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `p`: `p` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[receiver_type_must_be_known.baml:32:37]
+ 32 │         let u = if (c) { a } else { p };
+    ·                                     ─
+    ╰────
+
   [type] E0155
 
   × type annotations needed: the type of this value must be known before accessing `x`

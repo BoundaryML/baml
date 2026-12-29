@@ -230,8 +230,9 @@ function main() -> int {
 }
 
 /// Independent globals initialize in source order — file path, then position
-/// — whatever order the files were loaded in. Initializers that append to a
-/// shared global make the order observable.
+/// — whatever order the files were loaded in. Initializers observe which
+/// globals have already been initialized via reflection to make the order
+/// observable.
 #[tokio::test]
 async fn independent_globals_initialize_in_source_order_regardless_of_load_order() {
     let mut db = ProjectDatabase::new();
@@ -239,21 +240,22 @@ async fn independent_globals_initialize_in_source_order_regardless_of_load_order
     // Loaded in reverse path order on purpose.
     db.file(
         "/globals/order/b.baml",
-        "const B1 = record(\"b1\");\nconst B2 = record(\"b2\");\n",
+        "const B1 = snapshot(\"b1\");\nconst B2 = snapshot(\"b2\");\n",
     );
     db.file(
         "/globals/order/a.baml",
-        r#"const LOG: string[] = [];
-
-function record(name: string) -> string {
-    LOG.push(name);
-    name
+        r#"function snapshot(name: string) -> string {
+    let g = reflect.Package.current().globals();
+    let a1 = g.has("root.A1");
+    let b1 = g.has("root.B1");
+    let b2 = g.has("root.B2");
+    `${name}:${a1},${b1},${b2}`
 }
 
-const A1 = record("a1");
+const A1 = snapshot("a1");
 
 function main() -> string {
-    LOG.join(",")
+    `${A1}|${B1}|${B2}`
 }
 "#,
     );
@@ -264,7 +266,9 @@ function main() -> string {
     let engine = engine(program).expect("`$init` runs");
     assert_eq!(
         call(&engine, "user.main").await,
-        BexExternalValue::String("a1,b1,b2".into())
+        BexExternalValue::String(
+            "a1:false,false,false|b1:true,false,false|b2:true,true,false".into()
+        )
     );
 }
 

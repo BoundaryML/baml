@@ -33,7 +33,7 @@ test "source_defaults_named_overrides_and_required_by_name" {
 
 // ─── mutable_default_array_is_fresh_per_call ─────────────────────────────────
 
-function push_default(value: int, items: int[] = []) -> int {
+function push_default(value: int, move items: int[] = []) -> int {
   items.push(value)
   items.length()
 }

@@ -43,7 +43,7 @@ class Factory {
   counter Counter
 
   function get_counter(self) -> Counter {
-    self.counter
+    self.counter.clone()
   }
 }
 

@@ -294,7 +294,7 @@ function _vertex_anthropic_body(
         temperature: c.temperature,
         top_p: c.top_p,
         top_k: c.top_k,
-        stop_sequences: c.stop_sequences,
+        stop_sequences: c.stop_sequences.clone(),
         thinking: null,
         tool_choice: null,
         // The caller's request_body merges over the Vertex constants, so an
@@ -352,7 +352,7 @@ function _vertex_request(
     };
     let url = vertex_url(c, stream, preview = preview);
     let headers: map<string, string> = { "content-type": "application/json" };
-    let with_user = root.internal._gm_apply_headers(headers, c.headers);
+    let with_user = root.internal._gm_apply_headers(move headers, c.headers);
     if (_vertex_is_express(c, preview = preview)) {
         // The key rides the URL; nothing else to authenticate.
         null
@@ -449,7 +449,7 @@ function vertex_invoke_stream(
         ai.stream.TurnStream.from_sse(
             sse,
             (batch: string) -> {
-                anthropic.internal.decode_batch(batch, state) catch_all (e) {
+                anthropic.internal.decode_batch(batch, mut state) catch_all (e) {
                     _ => throw ai.errors.normalize(e),
                 }
             },

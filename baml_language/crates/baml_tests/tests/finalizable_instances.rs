@@ -111,25 +111,31 @@ async fn an_instance_built_through_reflection_is_finalized() {
     let output = baml_test!(
         r####"
 class Resource {
-  log: string[],
+  log: baml.sync.Mutex<string[]>,
   implements baml.Cleanup {
     function cleanup(self) -> void throws never {
-      self.log.push("cleaned");
+      self.log.with((mut l) -> void throws never {
+        l.push("cleaned");
+      });
     }
   }
 }
 
-function abandon(log: string[]) -> null {
-  let resource = reflect.Class.instantiate<Resource>({ "log": log });
-  resource.log.push("created");
+/// baml:$trace=trace.timing
+function abandon(log: baml.sync.Mutex<string[]>) -> null {
+  let resource = reflect.Class.instantiate<Resource>({ "log": log.clone() });
+  resource.log.with((mut l) -> void throws never {
+    l.push("created");
+  });
   null
 }
 
 function main() -> string[] {
-  let log: string[] = [];
+  let init: string[] = [];
+  let log = baml.sync.Mutex.new(move init);
   abandon(log);
   baml.sys.collect_garbage();
-  log
+  log.with((mut l) -> string[] throws never { l.clone() })
 }
 "####
     );
@@ -145,28 +151,35 @@ async fn an_instance_nothing_reads_is_still_finalized() {
     use baml_tests::engine::{OptLevel, run_test};
     let source = r####"
 class Resource {
-  log: string[],
+  log: baml.sync.Mutex<string[]>,
   implements baml.Cleanup {
     function cleanup(self) -> void throws never {
-      self.log.push("cleaned");
+      self.log.with((mut l) -> void throws never {
+        l.push("cleaned");
+      });
     }
   }
 }
 
-function make(log: string[]) -> Resource { Resource { log: log } }
+function make(log: baml.sync.Mutex<string[]>) -> Resource { Resource { log: log } }
 
-function abandon(log: string[]) -> null {
+/// baml:$trace=trace.timing
+function abandon(log: baml.sync.Mutex<string[]>) -> null {
   let unused = Resource { log: log };
   let _ = Resource { log: log };
   let made = make(log);
   null
 }
 
+function read_log(log: baml.sync.Mutex<string[]>) -> string[] {
+  log.with((mut l) -> string[] throws never { l.clone() })
+}
+
 function main() -> string[] {
-  let log: string[] = [];
+  let log = baml.sync.Mutex.new<string[]>([]);
   abandon(log);
   baml.sys.collect_garbage();
-  log
+  read_log(log)
 }
 "####;
     for opt in [OptLevel::Zero, OptLevel::One, OptLevel::Two] {

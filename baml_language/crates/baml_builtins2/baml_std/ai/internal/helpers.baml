@@ -34,10 +34,10 @@ function _schema_for_signature(handler: reflect.AnyFunction) -> map<string, unkn
         let property = baml.json.to<map<string, unknown>>(lowered);
         let reached = baml.json.path_or<map<string, unknown>>(lowered, ".$defs", {});
         for (let (let name, let entry_value) in reached.entries()) {
-            let _ = definitions.set(prefix + name, entry_value);
+            let _ = definitions.set(prefix + name, move entry_value);
         }
         let _ = property.delete("$defs");
-        let _ = props.set(a.name, property);
+        let _ = props.set(a.name, move property);
         required.push(a.name);
     }
     let schema: map<string, unknown> = {
@@ -47,7 +47,7 @@ function _schema_for_signature(handler: reflect.AnyFunction) -> map<string, unkn
         "additionalProperties": false,
     };
     if (definitions.length() > 0) {
-        let _ = schema.set("$defs", definitions);
+        let _ = schema.set("$defs", move definitions);
     }
     schema
 }
@@ -153,7 +153,7 @@ function assemble_llm_prompt(parts: string[], values: unknown[]) -> root.Prompt 
         }
         let llm_values: unknown[] = [system];
         for (let value in values) {
-            llm_values.push(value);
+            llm_values.push(move value);
         }
         assemble_prompt(llm_parts, llm_values)
     } else {
@@ -200,16 +200,19 @@ function with_own_call(
     requested_model: string?,
     resolved_model: string?,
 ) -> root.ModelTurn {
-    call.usage = usage;
-    call.resolved_model = root.events.ModelKey {
-        provider: call.resolved_model.provider,
-        model: resolved_model ?? requested_model ?? call.resolved_model.model,
+    let resolved_call = call.clone();
+    resolved_call.usage = usage.clone();
+    resolved_call.resolved_model = root.events.ModelKey {
+        provider: resolved_call.resolved_model.provider,
+        model: resolved_model ?? requested_model ?? resolved_call.resolved_model.model,
     };
+    let resolved_model_key = resolved_call.resolved_model.clone();
+    let base_turn = turn.clone();
     root.ModelTurn {
-        ...turn,
-        resolved_model: call.resolved_model,
+        ...base_turn,
+        resolved_model: resolved_model_key,
         requested_model: requested_model,
-        calls: [call],
+        calls: [resolved_call],
         child_turns: [],
         error: null,
     }

@@ -14,7 +14,7 @@ class State {
 const SCALE = (x: int) -> int {
     x * 2
 };
-const STATE = State { n: 0 };
+const STATE: baml.sync.Mutex<State> = baml.sync.Mutex.new(State { n: 0 });
 const MAYBE_STATE: State? = State { n: 7 };
 
 // Spelled like the body parameter a tagged template gives `${name}` in the

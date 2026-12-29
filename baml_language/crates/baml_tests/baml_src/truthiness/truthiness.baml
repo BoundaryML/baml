@@ -251,7 +251,7 @@ test "guard_empty_falsy" { assert.equal(tr_guard(3, ""), "3-plain") }
 // 6. Deferred decisions: conditions typed by an inference variable
 // ============================================================================
 
-function tr_id<T>(v: T) -> T { v }
+function tr_id<T>(v: T) -> T { v.clone() }
 
 function tr_generic_conditions() -> string {
     let r = "";

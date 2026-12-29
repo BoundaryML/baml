@@ -2463,6 +2463,12 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::AssignmentToGlobal { .. } => DiagnosticId::AssignmentToGlobal,
         TirTypeError::ReturnOutsideFunctionBody { .. } => DiagnosticId::ReturnOutsideFunctionBody,
         TirTypeError::GlobalInitializationCycle { .. } => DiagnosticId::GlobalInitializationCycle,
+        TirTypeError::UseOfMovedValue { .. } => DiagnosticId::UseOfMovedValue,
+        TirTypeError::CannotMutateReadOnly { .. } => DiagnosticId::CannotMutateReadOnly,
+        TirTypeError::CannotMoveOutOfBorrow { .. } => DiagnosticId::CannotMoveOutOfBorrow,
+        TirTypeError::PassModeMismatch { .. } => DiagnosticId::PassModeMismatch,
+        TirTypeError::AliasingConflict { .. } => DiagnosticId::AliasingConflict,
+        TirTypeError::ReadOnlyReceiverRequired { .. } => DiagnosticId::ReadOnlyReceiverRequired,
         // Interface impl conformance (BEP-044, E0113–E0139): tir2 owns these and
         // check.rs surfaces them via `check_interfaces`.
         TirTypeError::MissingInterfaceMethod { .. } => DiagnosticId::MissingInterfaceMethod,

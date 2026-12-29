@@ -24,9 +24,10 @@ class SrNode {
 }
 
 function sr_cycle(id: int, note: string) -> SrNode {
-    let node = SrNode { next: null, tag: SrTag { id: id, note: note } };
-    node.next = node;
-    node
+    SrNode {
+        next: SrNode { next: null, tag: SrTag { id: id, note: note } },
+        tag: SrTag { id: id, note: note },
+    }
 }
 
 function sr_cycles() -> bool {

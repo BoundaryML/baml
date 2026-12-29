@@ -671,7 +671,29 @@ impl<'db> InferenceContext<'db> {
                     .copied()
                     .map(|type_ref| self.lower_body_annotation(type_ref))
                     .unwrap_or_else(Ty::error);
-                self.type_pattern_outcome(pat, scrut, &pat_ty)
+                // If the scrutinee is `ReadOnly<...>` (or every non-copyable arm
+                // of a union scrutinee is `ReadOnly`), preserve `ReadOnly` on the
+                // narrowed type so `is` / `match` cannot launder away `ReadOnly`.
+                let scrut_is_readonly = match scrut.kind() {
+                    InferTy::ReadOnly(_) => true,
+                    InferTy::Union(members) => {
+                        !members.is_empty()
+                            && members.iter().all(|m| {
+                                matches!(m.kind(), InferTy::ReadOnly(_))
+                                    || crate::facts::is_copy_ty_interned(self.db, m)
+                            })
+                            && members
+                                .iter()
+                                .any(|m| matches!(m.kind(), InferTy::ReadOnly(_)))
+                    }
+                    _ => false,
+                };
+                let effective_pat_ty = if scrut_is_readonly {
+                    crate::facts::make_readonly_interned(&self.facts, &pat_ty)
+                } else {
+                    pat_ty
+                };
+                self.type_pattern_outcome(pat, scrut, &effective_pat_ty)
             }
             Pattern::Class { class, fields, .. } => {
                 let class = class.clone();
@@ -2226,6 +2248,12 @@ enum ListHolding {
 fn list_holding(ty: &Ty) -> Option<ListHolding> {
     match ty.kind() {
         InferTy::List(element) => Some(ListHolding::Elements(element.clone())),
+        InferTy::ReadOnly(inner) => match list_holding(inner) {
+            Some(ListHolding::Elements(element)) => Some(ListHolding::Elements(Ty::intern(
+                InferTy::ReadOnly(element),
+            ))),
+            other => other,
+        },
         // Any value at all, an implementor of an interface, whatever a type
         // parameter or projection is instantiated with, or a type that is
         // still being inferred: each may be a list of any element.

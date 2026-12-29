@@ -18,6 +18,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                         ───────────────────
     ╰────
 
+  [type] E0200
+
+  × cannot move out of `f`: `f` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[anyfunction.baml:13:12]
+ 13 │     return f
+    ·            ─
+    ╰────
+
   [type] E0154
 
   × `reflect.AnyFunction` cannot be used as a generic bound; use it as a value type instead (e.g. `f: reflect.AnyFunction`)

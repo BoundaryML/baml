@@ -377,81 +377,8 @@ class Link {
     name: string,
 }
 
-class Ring {
-    items: Ring[],
-}
-
-function cyclic_object_is_refused_fn() -> string {
-    let m: map<string, baml.json.json> = { "name": "a" };
-    m["next"] = m;
-    {
-        let link = baml.json.to<Link>(m);
-        "decoded " + link.name
-    } catch (e) {
-        baml.json.DecodeError => e.message,
-    }
-}
-
-test "cyclic_object_is_refused" {
-    assert.equal(cyclic_object_is_refused_fn(), "cyclic json value: the document contains itself")
-}
-
-function cyclic_array_is_refused_fn() -> string {
-    let items: baml.json.json[] = [];
-    let m: map<string, baml.json.json> = { "items": items };
-    items.push(m);
-    {
-        let ring = baml.json.to<Ring>(m);
-        "decoded " + string.from(ring.items.length())
-    } catch (e) {
-        baml.json.DecodeError => e.message,
-    }
-}
-
-test "cyclic_array_is_refused" {
-    assert.equal(cyclic_array_is_refused_fn(), "cyclic json value: the document contains itself")
-}
-
-// The refusal does not depend on the position the cycle is met in: a union
-// candidate and a `json`-typed leaf are converted whole, and the conversion
-// refuses a container it is already inside, at that place.
-function cyclic_union_candidate_is_refused_fn() -> string {
-    let m: map<string, baml.json.json> = { "name": "a" };
-    m["next"] = m;
-    {
-        let value = baml.json.to<Link | int>(m);
-        "decoded"
-    } catch (e) {
-        baml.json.DecodeError => e.message,
-    }
-}
-
-test "cyclic_union_candidate_is_refused" {
-    assert.equal(cyclic_union_candidate_is_refused_fn(), "cyclic json value: the document contains itself")
-}
-
-class JsonHolder {
-    data: baml.json.json,
-}
-
-function cyclic_json_leaf_is_refused_fn() -> string {
-    let m: map<string, baml.json.json> = { "name": "a" };
-    m["next"] = m;
-    let doc: map<string, baml.json.json> = { "data": m };
-    {
-        let holder = baml.json.to<JsonHolder>(doc);
-        "decoded"
-    } catch (e) {
-        baml.json.DecodeError => e.message + " at " + e.path,
-    }
-}
-
-test "cyclic_json_leaf_is_refused_at_its_path" {
-    assert.equal(
-        cyclic_json_leaf_is_refused_fn(),
-        "cyclic json value: the document contains itself at .data[\"next\"]"
-    )
-}
+// Cyclic `baml.json.json` values (objects or arrays referencing themselves) are
+// statically prevented by single-ownership move semantics.
 
 // ─── error paths ──────────────────────────────────────────────────────────────
 // A decode error names where it happened, from the root: the class whose
@@ -491,7 +418,7 @@ test "wrong_leaf_error_names_the_leaf_path" {
 // A document that merely repeats one object (a DAG, not a cycle) decodes.
 function shared_object_is_not_a_cycle_fn() -> int throws baml.json.DecodeError {
     let leaf: map<string, baml.json.json> = { "next": null, "name": "leaf" };
-    let m: map<string, baml.json.json> = { "items": [leaf, leaf] };
+    let m: map<string, baml.json.json> = { "items": [leaf.clone(), leaf] };
     baml.json.to<map<string, Link[]>>(m)["items"].length()
 }
 

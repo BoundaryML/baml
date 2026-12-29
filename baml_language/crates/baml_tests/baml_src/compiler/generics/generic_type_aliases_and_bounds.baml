@@ -110,7 +110,7 @@ test "regular recursive generic alias is rejected with E0068" {
 test "non-generic recursive Json alias still compiles cleanly" {
     let diags = root.compiler.CompileSuccessDiagnostics({ "main.baml": `
         type Json = null | bool | int | float | string | Json[] | map<string, Json>;
-        function id(j: Json) -> Json throws never { j }
+        function id(j: Json) -> Json throws never { j.clone() }
     ` });
     assert.equal(diags.length(), 0);
 }

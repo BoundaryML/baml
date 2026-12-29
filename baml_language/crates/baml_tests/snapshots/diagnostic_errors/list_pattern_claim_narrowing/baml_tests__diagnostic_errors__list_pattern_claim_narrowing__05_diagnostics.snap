@@ -2,6 +2,14 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0200
+
+  × cannot move out of `x`: `x` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[main.baml:21:26]
+ 21 │         [A { value }] => x,
+    ·                          ─
+    ╰────
+
   [type] E0001
 
   × mismatched types
@@ -9,6 +17,22 @@ source: crates/baml_tests/src/generated_tests.rs
  21 │         [A { value }] => x,
     ·                          ┬
     ·                          ╰── expected `T`, found `A[] | T`
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `d`: `d` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[main.baml:22:14]
+ 22 │         _ => d,
+    ·              ─
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `x`: `x` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[main.baml:29:33]
+ 29 │         [Src<int> { value }] => x,
+    ·                                 ─
     ╰────
 
   [type] E0001
@@ -20,6 +44,22 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                                 ╰── expected `T`, found `A[] | T`
     ╰────
 
+  [type] E0200
+
+  × cannot move out of `d`: `d` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[main.baml:30:14]
+ 30 │         _ => d,
+    ·              ─
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `x`: `x` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[main.baml:37:26]
+ 37 │         [A { value }] => x,
+    ·                          ─
+    ╰────
+
   [type] E0001
 
   × mismatched types
@@ -27,6 +67,14 @@ source: crates/baml_tests/src/generated_tests.rs
  37 │         [A { value }] => x,
     ·                          ┬
     ·                          ╰── expected `T`, found `(string | A)[] | T`
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `d`: `d` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[main.baml:38:14]
+ 38 │         _ => d,
+    ·              ─
     ╰────
 
   [type] E0007

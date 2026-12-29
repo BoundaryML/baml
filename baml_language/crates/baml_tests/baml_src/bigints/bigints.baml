@@ -79,7 +79,7 @@ test "test_bigint_compound_assign_int_nonliteral_rhs" {
     assert.equal(bigint_compound_assign_nonliteral_fn(), 102n)
 }
 
-function bigint_identity<T>(x: T) -> T { x }
+function bigint_identity<T>(move x: T) -> T { x }
 
 function bigint_identity_caller() -> bigint { bigint_identity<bigint>(1n) }
 
@@ -89,7 +89,7 @@ test "test_bigint_generic_fn_explicit_type_arg" {
 
 class BigintBox<T> {
     v T
-    function set(self, x: T) -> T { self.v = x; x }
+    function set(mut self, move x: T) -> T { self.v = x.clone(); x }
 }
 
 function bigint_box_caller() -> bigint {
@@ -521,7 +521,7 @@ test "bigint_random_lower_greater_throws" {
 }
 
 class BigintRejectionThenAcceptedRng {
-    calls: int,
+    calls: baml.sync.Mutex<int>,
 
     implements baml.random.Rng {
         function random(self, bytes: int) -> uint8array {
@@ -530,9 +530,12 @@ class BigintRejectionThenAcceptedRng {
             } else {
                 null
             }
-            self.calls += 1;
+            let count = self.calls.with((mut c) -> {
+                c += 1;
+                c
+            });
             let draw = b"";
-            if (self.calls == 1) {
+            if (count == 1) {
                 // 257 is the first rejected value for [0n, 257n).
                 draw = b"\x01\x01"
             } else {
@@ -544,9 +547,9 @@ class BigintRejectionThenAcceptedRng {
 }
 
 test "bigint_random_rejection_boundary" {
-    let rng = BigintRejectionThenAcceptedRng { calls: 0 };
+    let rng = BigintRejectionThenAcceptedRng { calls: baml.sync.Mutex.new(0) };
     assert.equal(bigint.random(0n, 257n, rng = rng), 4n);
-    assert.equal(rng.calls, 2)
+    assert.equal(rng.calls.with((mut c) -> { c }), 2)
 }
 
 // ─── equality and ordering ────────────────────────────────────────────────────

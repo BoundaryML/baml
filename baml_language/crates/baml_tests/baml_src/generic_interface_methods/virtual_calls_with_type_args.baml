@@ -18,7 +18,7 @@ class PlainOp {
 
     implements BoxOp {
         function id<T>(self, x: T) -> T throws never {
-            x
+            x.clone()
         }
 
         function is_match<T>(self, x: unknown) -> bool throws never {
@@ -32,7 +32,7 @@ class GenOp<A> {
 
     implements BoxOp {
         function id<T>(self, x: T) -> T throws never {
-            x
+            x.clone()
         }
 
         function is_match<T>(self, x: unknown) -> bool throws never {

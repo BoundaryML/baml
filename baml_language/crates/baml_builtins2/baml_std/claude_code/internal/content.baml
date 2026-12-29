@@ -27,20 +27,20 @@ function content_blocks(parts: ai.internal.HarnessPart[]) -> json[] {
                 null
             },
             let media: ai.MediaPart => {
-                _push_text(blocks, pending);
+                _push_text(mut blocks, pending);
                 pending = "";
                 blocks.push(_media_block(media));
                 null
             },
         };
     }
-    _push_text(blocks, pending);
+    _push_text(mut blocks, pending);
     blocks
 }
 
 /// (internal) The API rejects empty and whitespace-only text blocks, and a
 /// rendered prompt routinely produces them around media parts.
-function _push_text(blocks: json[], text: string) -> void {
+function _push_text(mut blocks: json[], text: string) -> void {
     if (text.trim() != "") {
         blocks.push({ "type": "text", "text": text });
     }

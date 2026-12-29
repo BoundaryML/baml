@@ -377,6 +377,7 @@ impl<'a> Types<'a> {
             Ty::Never => RustTy::Never,
             Ty::Class(head, _) => self.class(head, place.in_signature),
             Ty::Enum(head) => self.baml_enum(head),
+            Ty::ReadOnly(inner) => self.lower_part(inner, place),
             Ty::List(item) => RustTy::List(Box::new(self.lower(item, &place.inner()))),
             Ty::Map { key, value } => {
                 let place = place.inner();

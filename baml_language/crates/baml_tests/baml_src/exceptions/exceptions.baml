@@ -1953,15 +1953,15 @@ function s21_throw_inner() -> string {
 function s21_caught_throw_trace() -> string {
     s21_throw_inner() catch (e, context) {
         _ => {
-            let frames = context.stack_trace.frames;
-            if (frames.length() < 2) {
+            let n = context.stack_trace.frames.length();
+            if (n < 2) {
                 baml.sys.panic("caught throw lost its source frames")
             }
             // A native test contributes its own outer caller frame. Preserve
             // the same two throw-site frames the former direct host call
             // asserted by checking the innermost suffix.
-            let caught = frames[frames.length() - 2];
-            let inner = frames[frames.length() - 1];
+            let caught = context.stack_trace.frames[n - 2].clone();
+            let inner = context.stack_trace.frames[n - 1].clone();
             if (
                 !caught.file.ends_with("exceptions.baml")
                     || !inner.file.ends_with("exceptions.baml")
@@ -1998,12 +1998,12 @@ function s21_divide() -> int {
 function s21_caught_panic_trace() -> string {
     s21_divide().to_string() catch (e, context) {
         baml.panics.DivisionByZero => {
-            let frames = context.stack_trace.frames;
-            if (frames.length() < 2) {
+            let n = context.stack_trace.frames.length();
+            if (n < 2) {
                 baml.sys.panic("caught panic lost its source frames")
             }
-            let caught = frames[frames.length() - 2];
-            let inner = frames[frames.length() - 1];
+            let caught = context.stack_trace.frames[n - 2].clone();
+            let inner = context.stack_trace.frames[n - 1].clone();
             if (
                 !caught.file.ends_with("exceptions.baml")
                     || !inner.file.ends_with("exceptions.baml")

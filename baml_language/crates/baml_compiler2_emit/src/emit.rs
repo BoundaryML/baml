@@ -1540,6 +1540,21 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
     /// landed (`Bytecode::block_pcs`).
     fn emit_block(&mut self, block: &BasicBlock) {
         self.current_inline = self.block_inline[block.id.0];
+        // Clear any dead `KeepAlive`/`NarrowBind` locals at handler entry so
+        // resources owned by an unwound scope or inlined callee become
+        // collectible immediately inside/after the catch handler.
+        if let Some(locals) = self.analysis.landing_clears.get(&block.id) {
+            let locals = locals.clone();
+            for local in locals {
+                if let Some(&slot) = self.local_slots.get(&local) {
+                    let null_idx = self.add_constant(ConstValue::Null);
+                    let load = self.emit(Instruction::LoadConst(null_idx));
+                    self.set_operand(load, OperandMeta::Const("null".to_string()));
+                    let store = self.emit(Instruction::StoreVar(slot));
+                    self.set_var_operand(store, slot);
+                }
+            }
+        }
         // Emit all statements. A statement's PC is its last instruction,
         // where its final operation runs: the line bytecode reports for an
         // error it raises. One that emits nothing (a definition inlined at its
@@ -1547,7 +1562,7 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         for (index, stmt) in block.statements.iter().enumerate() {
             self.set_debug_span(self.resolve_span(stmt.span), true);
             let start = self.current_pc();
-            self.emit_statement(&stmt.kind);
+            self.emit_statement(block.id, index, &stmt.kind);
             let end = self.current_pc();
             if end > start {
                 self.bytecode.block_pcs[block.id.0].statements[index] = Some(end - 1);
@@ -1565,7 +1580,7 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
     }
 
     /// Emit a statement (with virtual assignment skipping).
-    fn emit_statement(&mut self, kind: &StatementKind) {
+    fn emit_statement(&mut self, block_id: BlockId, stmt_idx: usize, kind: &StatementKind) {
         match kind {
             StatementKind::Assign { destination, value } => {
                 // Check if this is an assignment to a Virtual, PhiLike, or Dead local
@@ -1691,8 +1706,26 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                         self.emit_operand_pull(value);
                         self.emit(Instruction::BindType(*slot as usize));
                     }
-                    // VM frames keep every local slot rooted until function exit.
-                    IntrinsicOp::KeepAlive => {}
+                    // `KeepAlive` keeps the local's VM slot rooted up to this point;
+                    // if liveness proved any protected or narrowed local is dead
+                    // afterwards, clear its slot to `null` so GC can reclaim
+                    // `baml.Cleanup` values immediately after scope/statement exit.
+                    IntrinsicOp::KeepAlive => {
+                        if let Some(locals) =
+                            self.analysis.keep_alive_clears.get(&(block_id, stmt_idx))
+                        {
+                            let locals = locals.clone();
+                            for local in locals {
+                                if let Some(&slot) = self.local_slots.get(&local) {
+                                    let null_idx = self.add_constant(ConstValue::Null);
+                                    let load = self.emit(Instruction::LoadConst(null_idx));
+                                    self.set_operand(load, OperandMeta::Const("null".to_string()));
+                                    let store = self.emit(Instruction::StoreVar(slot));
+                                    self.set_var_operand(store, slot);
+                                }
+                            }
+                        }
+                    }
                     IntrinsicOp::Log(level) => {
                         // Emit the reserved "$baml_log" event with payload
                         // { level: "<level>", data: <user_arg>, event_name }, where
@@ -2247,6 +2280,7 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                         name: p.name.clone(),
                         ty: self.runtime_ty_to_template(&p.ty),
                         mode: p.mode,
+                        pass_mode: p.pass_mode,
                     })
                     .collect(),
                 ret: Box::new(self.runtime_ty_to_template(ret)),

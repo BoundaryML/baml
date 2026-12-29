@@ -44,7 +44,7 @@ test "shared collection entries remain runtime conditions after writes" {
         let source in [
             `
                 function predicate() -> bool { true }
-                function main(values: ((() -> bool throws never)?)[]) -> int {
+                function main(mut values: ((() -> bool throws never)?)[]) -> int {
                     values[0] = predicate;
                     let worker = spawn { values[0] = null; };
                     await worker;
@@ -53,7 +53,7 @@ test "shared collection entries remain runtime conditions after writes" {
             `,
             `
                 function predicate() -> bool { true }
-                function main(values: map<string, (() -> bool throws never)?>) -> int {
+                function main(mut values: map<string, (() -> bool throws never)?>) -> int {
                     values["key"] = predicate;
                     let worker = spawn { values["key"] = null; };
                     await worker;

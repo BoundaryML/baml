@@ -93,18 +93,21 @@ test "deep_copy of an enum value is equal to it" {
 
 // ── deep_copy: sharing and independence ─────────────────────────────────────
 
-// Two references to one box stay one box in the copy, apart from the original.
+// Two references to one Mutex stay one shared Mutex handle in the copy.
 function pin_copy_keeps_sharing() -> int[] {
-    let shared = PinBox { items: [1] };
+    let shared = baml.sync.Mutex.new(PinBox { items: [1] });
     let pair = [shared, shared];
     let copy = baml.deep_copy(pair);
     baml.sys.collect_garbage();
-    copy[0].items.push(2);
-    [copy[1].items.length(), pair[0].items.length()]
+    copy[0].with((mut b: PinBox) -> void { b.items.push(2); });
+    [
+        copy[1].with((mut b: PinBox) -> int { b.items.length() }),
+        pair[0].with((mut b: PinBox) -> int { b.items.length() }),
+    ]
 }
 
 test "deep_copy keeps shared references shared" {
-    assert.equal(pin_copy_keeps_sharing(), [2, 1])
+    assert.equal(pin_copy_keeps_sharing(), [2, 2])
 }
 
 function pin_copy_mixed_fields() -> string {

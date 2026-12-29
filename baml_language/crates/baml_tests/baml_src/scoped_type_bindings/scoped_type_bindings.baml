@@ -7,15 +7,15 @@ class Holder<T> { label string }
 
 class Wrapper<T> { inner T }
 
-function wrap<T>(v: T) -> Wrapper<T> throws never { Wrapper<T> { inner: v } }
+function wrap<T>(move v: T) -> Wrapper<T> throws never { Wrapper<T> { inner: v } }
 
-function ident<T>(v: T) -> T throws never { v }
+function ident<T>(v: T) -> T throws never { v.clone() }
 
 // A value of a rigid `T` comes from an explicit `match` downcast, never from
 // a literal.
 function as_t<T>(v: unknown) -> T throws string {
     match (v) {
-        let x: T => x,
+        let x: T => x.clone(),
         _ => throw "not a T",
     }
 }
@@ -63,7 +63,7 @@ test "a scoped binding in a pattern tests membership against the bound type" {
 }
 
 class Source {
-    function pick<T>(self, v: T) -> T throws never { v }
+    function pick<T>(self, v: T) -> T throws never { v.clone() }
 }
 
 // Every construct that transports a call's result, on one scoped runtime
@@ -89,7 +89,7 @@ test "every transport of a result keeps the runtime type" {
 // runs with a caller that declares no clause of its own.
 class Boom<T> { payload T }
 
-function risky<T>(v: T, fail: bool) -> int throws Boom<T> {
+function risky<T>(move v: T, fail: bool) -> int throws Boom<T> {
     if (fail) { throw Boom<T> { payload: v } }
     0
 }
@@ -162,7 +162,7 @@ function narrowing_ends_with_the_block(t: reflect.Type, v: unknown) -> bool {
     {
         let type T = t;
         if (v is T) {
-            let narrowed: T = v
+            let narrowed: T = v.clone()
             let _ = narrowed
         }
     }
@@ -470,7 +470,7 @@ test "an agent spec takes a scoped runtime type" {
 // it is written — the scoped binding inside its block, the function's
 // parameter outside — by identity, not by which same-named parameter was
 // bound most recently.
-function written_args_under_a_shadow<T>(log: string[], t: reflect.Type) -> void {
+function written_args_under_a_shadow<T>(mut log: string[], t: reflect.Type) -> void {
     {
         let type T = t;
         log.push(reflect.Type.of<T>().to_string())
@@ -482,6 +482,6 @@ function written_args_under_a_shadow<T>(log: string[], t: reflect.Type) -> void 
 
 test "a written type argument names the parameter visible where it is written" {
     let log: string[] = []
-    written_args_under_a_shadow<string>(log, int.type())
+    written_args_under_a_shadow<string>(mut log, int.type())
     assert.equal(log, ["int", "int[]", "string", "string[]"])
 }

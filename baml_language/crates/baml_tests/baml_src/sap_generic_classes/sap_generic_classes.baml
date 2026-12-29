@@ -170,7 +170,7 @@ test "an LLM function returning a generic class parses its reply" {
     assert.equal(boxed.item.title, "Hi")
 }
 
-function stream_boxed_note(chunks: string[]) -> string {
+function stream_boxed_note(move chunks: string[]) -> string {
     let stream = ai.stream.from_spec<Box<Note>>(
         ExtractBoxedNote@spec("x"),
         client = CannedClient { chunks: chunks },

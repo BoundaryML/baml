@@ -49,7 +49,7 @@ function area(c: shapes.Circle) -> int throws never {
     shapes.square(c.radius) * 3
 }
 
-function pick(a: Anything, mode: Mode) -> Anything throws never {
+function pick(move a: Anything, mode: Mode) -> Anything throws never {
     match (mode) {
         Mode.Draft => a,
         Mode.Final => "final",

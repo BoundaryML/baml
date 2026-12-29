@@ -2040,7 +2040,7 @@ fn bind_type_params(
             .iter()
             .map(|arg| {
                 let closed = baml_type::interned::ClosedTy::try_from(arg).ok()?;
-                DeclRuntimeTy::try_from(&closed.to_plain()).ok()
+                DeclRuntimeTy::try_from(&baml_type::erase_readonly(&closed.to_plain())).ok()
             })
             .collect::<Option<_>>()?;
         Some((Owner::Builtin(definition), args))

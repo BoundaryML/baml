@@ -129,7 +129,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     ///
     /// - `Self.Error` if an error occurs while iterating. Depends on the
     ///   implementation.
-    function next(self) -> Self.Item | Done throws Self.Error;
+    function next(mut self) -> Self.Item | Done throws Self.Error;
 
     /// Returns an iterator that applies `fn` to each element — Python's `map`,
     /// JavaScript's `Iterator.prototype.map`.
@@ -141,7 +141,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     ///
     /// A `baml.iter.Map` yielding `R`, of the same length as `self`.
     function map<R, E2>(
-        self,
+        move self,
         fn: (Self.Item) -> R throws E2,
     ) -> Iterator<Item = R, Error = Self.Error | E2> throws never {
         Map<Self.Item, R, Self.Error, E2> {
@@ -160,7 +160,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     ///
     /// A `baml.iter.Filter` yielding the kept elements.
     function filter<E2>(
-        self,
+        move self,
         predicate: (Self.Item) -> bool throws E2,
     ) -> Iterator<Item = Self.Item, Error = Self.Error | E2> throws never {
         Filter<Self.Item, Self.Error, E2> {
@@ -180,7 +180,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     ///
     /// A `baml.iter.FilterMap` yielding the non-null results, in order.
     function filter_map<R, E2>(
-        self,
+        move self,
         fn: (Self.Item) -> R? throws E2,
     ) -> Iterator<Item = R, Error = Self.Error | E2> throws never {
         FilterMap<Self.Item, R, Self.Error, E2> {
@@ -201,7 +201,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     ///
     /// A `baml.iter.FlatMap` yielding `R`.
     function flat_map<R, E2, E3>(
-        self,
+        move self,
         fn: (Self.Item) -> Iterable<Item = R, Error = E3> throws E2,
     ) -> Iterator<Item = R, Error = Self.Error | E2 | E3> throws never {
         FlatMap<Self.Item, R, Self.Error, E2, E3> {
@@ -225,7 +225,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     /// # Returns
     ///
     /// A `baml.iter.StepBy`.
-    function step_by(self, n: int) -> Iterator<Item = Self.Item, Error = Self.Error> throws never {
+    function step_by(move self, n: int) -> Iterator<Item = Self.Item, Error = Self.Error> throws never {
         StepBy<Self.Item, Self.Error> {
             source: self,
             n: n,
@@ -244,7 +244,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     ///
     /// A `baml.iter.Chain`.
     function chain<E2>(
-        self,
+        move self,
         other: Iterable<Item = Self.Item, Error = E2>,
     ) -> Iterator<Item = Self.Item, Error = Self.Error | E2> throws never {
         Chain<Self.Item, Self.Error, E2> {
@@ -264,7 +264,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     ///
     /// A `baml.iter.Peekable` yielding exactly what `self` yields, plus a `peek`
     /// that reads the next element without consuming it.
-    function peekable(self) -> Peekable<Self.Item, Self.Error> throws never {
+    function peekable(move self) -> Peekable<Self.Item, Self.Error> throws never {
         Peekable<Self.Item, Self.Error> {
             source: self,
             buffer: Done {},
@@ -297,7 +297,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     /// baml.iter.Repeat.new(0).take(5).collect()   // [0, 0, 0, 0, 0]
     /// baml.iter.Range.new(0, 10).take(3).collect() // [0, 1, 2]
     /// ```
-    function take(self, n: int) -> Iterator<Item = Self.Item, Error = Self.Error> throws never {
+    function take(move self, n: int) -> Iterator<Item = Self.Item, Error = Self.Error> throws never {
         Take<Self.Item, Self.Error> {
             source: self,
             remaining: n,
@@ -325,7 +325,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     /// ```baml
     /// baml.iter.Range.new(0, 5).skip(2).collect() // [2, 3, 4]
     /// ```
-    function skip(self, n: int) -> Iterator<Item = Self.Item, Error = Self.Error> throws never {
+    function skip(move self, n: int) -> Iterator<Item = Self.Item, Error = Self.Error> throws never {
         Skip<Self.Item, Self.Error> {
             source: self,
             remaining: n,
@@ -351,7 +351,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     /// [2, 4, 5, 6, 8].iter().take_while((x: int) -> bool { x % 2 == 0 }).collect() // [2, 4]
     /// ```
     function take_while<E2>(
-        self,
+        move self,
         predicate: (Self.Item) -> bool throws E2,
     ) -> Iterator<Item = Self.Item, Error = Self.Error | E2> throws never {
         TakeWhile<Self.Item, Self.Error, E2> {
@@ -379,7 +379,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     /// [1, 2, 3, 1, 2].iter().skip_while((x: int) -> bool { x < 3 }).collect() // [3, 1, 2]
     /// ```
     function skip_while<E2>(
-        self,
+        move self,
         predicate: (Self.Item) -> bool throws E2,
     ) -> Iterator<Item = Self.Item, Error = Self.Error | E2> throws never {
         SkipWhile<Self.Item, Self.Error, E2> {
@@ -398,14 +398,14 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     ///
     /// - `Self.Error` if advancing the iterator fails. The elements gathered so
     ///   far are lost, since the array is only returned on success.
-    function collect(self) -> Self.Item[] throws Self.Error {
+    function collect(mut self) -> Self.Item[] throws Self.Error {
         let r: Self.Item[] = [];
         while (true) {
             match (self.next()) {
                 Done => {
                     break;
                 },
-                let x: Self.Item => r.push(x),
+                let x: Self.Item => r.push(move x),
             }
         }
         r
@@ -415,7 +415,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     /// first, rejected elements second. Both preserve source order and nullable
     /// elements. Each element is tested once; source and predicate errors propagate.
     function partition<E2>(
-        self,
+        mut self,
         predicate: (Self.Item) -> bool throws E2,
     ) -> (Self.Item[], Self.Item[]) throws Self.Error | E2 {
         let accepted: Self.Item[] = [];
@@ -427,9 +427,9 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
                 },
                 let item: Self.Item => {
                     if (predicate(item)) {
-                        accepted.push(item);
+                        accepted.push(move item);
                     } else {
-                        rejected.push(item);
+                        rejected.push(move item);
                     }
                 },
             }
@@ -458,7 +458,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     ///   not recoverable.
     ///
     /// ALIASES: fold
-    function reduce<A, E2>(self, fn: (A, Self.Item) -> A throws E2, initial: A) -> A
+    function reduce<A, E2>(mut self, fn: (A, Self.Item) -> A throws E2, move initial: A) -> A
         throws Self.Error | E2
     {
         let acc: A = initial;
@@ -484,7 +484,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     /// # Throws
     ///
     /// - `Self.Error` if advancing the iterator fails.
-    function count(self) -> int throws Self.Error {
+    function count(mut self) -> int throws Self.Error {
         let n: int = 0;
         while (true) {
             match (self.next()) {
@@ -510,7 +510,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     ///
     /// - `Self.Error` if advancing the iterator fails.
     /// - `E2` if `fn` throws, which ends the traversal at that element.
-    function for_each<E2>(self, fn: (Self.Item) -> void throws E2) -> void throws Self.Error | E2 {
+    function for_each<E2>(mut self, fn: (Self.Item) -> void throws E2) -> void throws Self.Error | E2 {
         while (true) {
             match (self.next()) {
                 Done => {
@@ -536,7 +536,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     /// - `E2` if `predicate` throws.
     ///
     /// ALIASES: any
-    function some<E2>(self, predicate: (Self.Item) -> bool throws E2) -> bool
+    function some<E2>(mut self, predicate: (Self.Item) -> bool throws E2) -> bool
         throws Self.Error | E2
     {
         while (true) {
@@ -567,7 +567,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     /// - `E2` if `predicate` throws.
     ///
     /// ALIASES: all
-    function every<E2>(self, predicate: (Self.Item) -> bool throws E2) -> bool
+    function every<E2>(mut self, predicate: (Self.Item) -> bool throws E2) -> bool
         throws Self.Error | E2
     {
         while (true) {
@@ -601,7 +601,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     ///
     /// - `Self.Error` if advancing the iterator fails.
     /// - `E2` if `predicate` throws.
-    function find<E2>(self, predicate: (Self.Item) -> bool throws E2) -> Self.Item?
+    function find<E2>(mut self, predicate: (Self.Item) -> bool throws E2) -> Self.Item?
         throws Self.Error | E2
     {
         while (true) {
@@ -634,7 +634,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
 /// A `baml.iter.Flatten` yielding the inner elements laid end to end. It throws
 /// both the outer iterator's errors and the inner ones'.
 function flatten<R, E, E3, I extends Iterable<Item = R, Error = E3>>(
-    src: Iterator<Item = I, Error = E>,
+    move src: Iterator<Item = I, Error = E>,
 ) -> Iterator<Item = R, Error = E | E3> throws never {
     Flatten<I, R, E, E3> {
         source: src,
@@ -654,8 +654,8 @@ function unzip<A, B, E>(source: Iterable<Item = (A, B), Error = E>) -> (A[], B[]
                 break;
             },
             let pair: (A, B) => {
-                left.push(pair.0);
-                right.push(pair.1);
+                left.push(move pair.0);
+                right.push(move pair.1);
             },
         }
     }
@@ -671,13 +671,13 @@ class Enumerate<T, E> {
         type Item = (int, T);
         type Error = E;
         function iter(self) -> Iterator<Item = (int, T), Error = E> throws never {
-            self
+            self.clone()
         }
     }
     implements Iterator {
         type Item = (int, T);
         type Error = E;
-        function next(self) -> (int, T) | Done throws E {
+        function next(mut self) -> (int, T) | Done throws E {
             match (self.source.next()) {
                 Done => Done {},
                 let value: T => {
@@ -701,13 +701,13 @@ class Zip<T, U, E, E2> {
         type Item = (T, U);
         type Error = E | E2;
         function iter(self) -> Iterator<Item = (T, U), Error = E | E2> throws never {
-            self
+            self.clone()
         }
     }
     implements Iterator {
         type Item = (T, U);
         type Error = E | E2;
-        function next(self) -> (T, U) | Done throws E | E2 {
+        function next(mut self) -> (T, U) | Done throws E | E2 {
             if (self.done) {
                 return Done {};
             }
@@ -725,7 +725,7 @@ class Zip<T, U, E, E2> {
                     Done {}
                 },
                 let right: U => {
-                    let left: T = self.pending else {
+                    let left: T = self.pending.clone() else {
                         return Done {};
                     };
                     self.pending = Done {};
@@ -753,7 +753,7 @@ class ArrayIterator<T> {
     /// Creates an iterator positioned at the start of `arr`, which is not
     /// copied.
     /// baml:$trace=trace.hidden
-    function new(arr: T[]) -> ArrayIterator<T> throws never {
+    function new(move arr: T[]) -> ArrayIterator<T> throws never {
         ArrayIterator<T> { arr: arr, idx: 0 }
     }
 
@@ -763,7 +763,7 @@ class ArrayIterator<T> {
 
         /// baml:$trace=trace.hidden
         function iter(self) -> Iterator<Item = T, Error = never> throws never {
-            self
+            self.clone()
         }
     }
 
@@ -772,7 +772,7 @@ class ArrayIterator<T> {
         type Error = never;
 
         /// baml:$trace=trace.hidden
-        function next(self) -> T | Done throws never {
+        function next(mut self) -> T | Done throws never {
             // Bounds-check by index, not by matching the element against null: when
             // T is itself nullable, a stored null element must be yielded, not
             // treated as the end of iteration.
@@ -783,7 +783,7 @@ class ArrayIterator<T> {
             // the check above. No `at()`-plus-match: gating every element on a
             // runtime `let value: T` test would cost a type test per element for a
             // read the bounds check has already proven safe.
-            let item = self.arr[self.idx];
+            let item = self.arr[self.idx].clone();
             self.idx += 1;
             return item;
         }
@@ -804,7 +804,7 @@ class MapIterator<K, V> {
         type Error = never;
         /// baml:$trace=trace.hidden
         function iter(self) -> Iterator<Item = (K, V), Error = never> throws never {
-            self
+            self.clone()
         }
     }
 
@@ -812,7 +812,7 @@ class MapIterator<K, V> {
         type Item = (K, V);
         type Error = never;
         /// baml:$trace=trace.hidden
-        function next(self) -> (K, V) | Done throws never {
+        function next(mut self) -> (K, V) | Done throws never {
             // Test only the outer null sentinel. A type test on `(K, V)`
             // needlessly walks recursive slot types such as `baml.json.json`.
             match (self.source._entry_at(self.index)) {
@@ -875,7 +875,7 @@ class Range {
 
         /// baml:$trace=trace.hidden
         function iter(self) -> Iterator<Item = int, Error = never> throws never {
-            self
+            self.clone()
         }
     }
 
@@ -884,7 +884,7 @@ class Range {
         type Error = never;
 
         /// baml:$trace=trace.hidden
-        function next(self) -> int | Done throws never {
+        function next(mut self) -> int | Done throws never {
             if (self.i < self.max) {
                 let cur = self.i;
                 // `+` wraps; a step past `int.max_value()` ends the range.
@@ -923,7 +923,7 @@ class Repeat<T> {
     /// - `count`: how many times to yield it. `0` yields nothing; any negative
     ///   value, including the default, repeats without end.
     /// baml:$trace=trace.hidden
-    function new(value: T, count: int = -1) -> Repeat<T> throws never {
+    function new(move value: T, count: int = -1) -> Repeat<T> throws never {
         Repeat<T> {
             value: value,
             count: count,
@@ -936,7 +936,7 @@ class Repeat<T> {
 
         /// baml:$trace=trace.hidden
         function iter(self) -> Iterator<Item = T, Error = never> throws never {
-            self
+            self.clone()
         }
     }
 
@@ -945,12 +945,12 @@ class Repeat<T> {
         type Error = never;
 
         /// baml:$trace=trace.hidden
-        function next(self) -> T | Done throws never {
+        function next(mut self) -> T | Done throws never {
             if (self.count < 0) {
-                self.value
+                self.value.clone()
             } else if (self.count > 0) {
                 self.count -= 1;
-                self.value
+                self.value.clone()
             } else {
                 Done {}
             }
@@ -979,7 +979,7 @@ class Map<T, R, E, E2> {
 
         /// baml:$trace=trace.hidden
         function iter(self) -> Iterator<Item = R, Error = E | E2> throws never {
-            self
+            self.clone()
         }
     }
 
@@ -987,7 +987,7 @@ class Map<T, R, E, E2> {
         type Item = R;
         type Error = E | E2;
 
-        function next(self) -> R | Done throws E | E2 {
+        function next(mut self) -> R | Done throws E | E2 {
             match (self.source.next()) {
                 Done => Done {},
                 let x: T => (self.func)(x),
@@ -1013,7 +1013,7 @@ class Filter<T, E, E2> {
 
         /// baml:$trace=trace.hidden
         function iter(self) -> Iterator<Item = T, Error = E | E2> throws never {
-            self
+            self.clone()
         }
     }
 
@@ -1021,7 +1021,7 @@ class Filter<T, E, E2> {
         type Item = T;
         type Error = E | E2;
 
-        function next(self) -> T | Done throws E | E2 {
+        function next(mut self) -> T | Done throws E | E2 {
             while (true) {
                 match (self.source.next()) {
                     Done => {
@@ -1055,7 +1055,7 @@ class FilterMap<T, R, E, E2> {
 
         /// baml:$trace=trace.hidden
         function iter(self) -> Iterator<Item = R, Error = E | E2> throws never {
-            self
+            self.clone()
         }
     }
 
@@ -1063,7 +1063,7 @@ class FilterMap<T, R, E, E2> {
         type Item = R;
         type Error = E | E2;
 
-        function next(self) -> R | Done throws E | E2 {
+        function next(mut self) -> R | Done throws E | E2 {
             while (true) {
                 match (self.source.next()) {
                     Done => {
@@ -1105,7 +1105,7 @@ class FlatMap<T, R, E, E2, E3> {
 
         /// baml:$trace=trace.hidden
         function iter(self) -> Iterator<Item = R, Error = E | E2 | E3> throws never {
-            self
+            self.clone()
         }
     }
 
@@ -1113,15 +1113,16 @@ class FlatMap<T, R, E, E2, E3> {
         type Item = R;
         type Error = E | E2 | E3;
 
-        function next(self) -> R | Done throws E | E2 | E3 {
+        function next(mut self) -> R | Done throws E | E2 | E3 {
             while (true) {
-                match (self.inner) {
+                match (self.inner.clone()) {
                     let cur: Iterator<Item = R, Error = E3> => {
                         match (cur.next()) {
                             Done => {
                                 self.inner = Done {};
                             },
                             let y: R => {
+                                self.inner = cur;
                                 return y;
                             },
                         }
@@ -1161,7 +1162,7 @@ class Flatten<I extends Iterable<Item = R, Error = E3>, R, E, E3> {
 
         /// baml:$trace=trace.hidden
         function iter(self) -> Iterator<Item = R, Error = E | E3> throws never {
-            self
+            self.clone()
         }
     }
 
@@ -1169,15 +1170,16 @@ class Flatten<I extends Iterable<Item = R, Error = E3>, R, E, E3> {
         type Item = R;
         type Error = E | E3;
 
-        function next(self) -> R | Done throws E | E3 {
+        function next(mut self) -> R | Done throws E | E3 {
             while (true) {
-                match (self.inner) {
+                match (self.inner.clone()) {
                     let cur: Iterator<Item = R, Error = E3> => {
                         match (cur.next()) {
                             Done => {
                                 self.inner = Done {};
                             },
                             let y: R => {
+                                self.inner = cur;
                                 return y;
                             },
                         }
@@ -1228,12 +1230,12 @@ class Peekable<T, E> {
     ///
     /// - `E` if advancing the source fails. Nothing is buffered in that case,
     ///   so a retry pulls again rather than replaying the failure.
-    function peek(self) -> T | Done throws E {
+    function peek(mut self) -> T | Done throws E {
         if (self.has_buffer) {
-            return self.buffer;
+            return self.buffer.clone();
         }
         let v = self.source.next();
-        self.buffer = v;
+        self.buffer = v.clone();
         self.has_buffer = true;
         v
     }
@@ -1244,7 +1246,7 @@ class Peekable<T, E> {
 
         /// baml:$trace=trace.hidden
         function iter(self) -> Iterator<Item = T, Error = E> throws never {
-            self
+            self.clone()
         }
     }
 
@@ -1252,9 +1254,9 @@ class Peekable<T, E> {
         type Item = T;
         type Error = E;
 
-        function next(self) -> T | Done throws E {
+        function next(mut self) -> T | Done throws E {
             if (self.has_buffer) {
-                let v = self.buffer;
+                let v = self.buffer.clone();
                 self.buffer = Done {};
                 self.has_buffer = false;
                 return v;
@@ -1285,7 +1287,7 @@ class StepBy<T, E> {
 
         /// baml:$trace=trace.hidden
         function iter(self) -> Iterator<Item = T, Error = E> throws never {
-            self
+            self.clone()
         }
     }
 
@@ -1293,7 +1295,7 @@ class StepBy<T, E> {
         type Item = T;
         type Error = E;
 
-        function next(self) -> T | Done throws E {
+        function next(mut self) -> T | Done throws E {
             if (self.first) {
                 self.first = false;
                 return self.source.next();
@@ -1330,7 +1332,7 @@ class Chain<T, E, E2> {
 
         /// baml:$trace=trace.hidden
         function iter(self) -> Iterator<Item = T, Error = E | E2> throws never {
-            self
+            self.clone()
         }
     }
 
@@ -1338,7 +1340,7 @@ class Chain<T, E, E2> {
         type Item = T;
         type Error = E | E2;
 
-        function next(self) -> T | Done throws E | E2 {
+        function next(mut self) -> T | Done throws E | E2 {
             if (!self.first_done) {
                 match (self.first.next()) {
                     Done => {
@@ -1372,7 +1374,7 @@ class Take<T, E> {
 
         /// baml:$trace=trace.hidden
         function iter(self) -> Iterator<Item = T, Error = E> throws never {
-            self
+            self.clone()
         }
     }
 
@@ -1380,7 +1382,7 @@ class Take<T, E> {
         type Item = T;
         type Error = E;
 
-        function next(self) -> T | Done throws E {
+        function next(mut self) -> T | Done throws E {
             if (self.remaining <= 0) {
                 return Done {};
             }
@@ -1421,7 +1423,7 @@ class Skip<T, E> {
 
         /// baml:$trace=trace.hidden
         function iter(self) -> Iterator<Item = T, Error = E> throws never {
-            self
+            self.clone()
         }
     }
 
@@ -1429,7 +1431,7 @@ class Skip<T, E> {
         type Item = T;
         type Error = E;
 
-        function next(self) -> T | Done throws E {
+        function next(mut self) -> T | Done throws E {
             while (self.remaining > 0) {
                 // Count a skip only once the source has actually yielded an
                 // item, for the same reason as `Take`: a throw the caller
@@ -1470,7 +1472,7 @@ class TakeWhile<T, E, E2> {
 
         /// baml:$trace=trace.hidden
         function iter(self) -> Iterator<Item = T, Error = E | E2> throws never {
-            self
+            self.clone()
         }
     }
 
@@ -1478,7 +1480,7 @@ class TakeWhile<T, E, E2> {
         type Item = T;
         type Error = E | E2;
 
-        function next(self) -> T | Done throws E | E2 {
+        function next(mut self) -> T | Done throws E | E2 {
             if (self.done) {
                 return Done {};
             }
@@ -1517,7 +1519,7 @@ class SkipWhile<T, E, E2> {
 
         /// baml:$trace=trace.hidden
         function iter(self) -> Iterator<Item = T, Error = E | E2> throws never {
-            self
+            self.clone()
         }
     }
 
@@ -1525,7 +1527,7 @@ class SkipWhile<T, E, E2> {
         type Item = T;
         type Error = E | E2;
 
-        function next(self) -> T | Done throws E | E2 {
+        function next(mut self) -> T | Done throws E | E2 {
             while (self.skipping) {
                 match (self.source.next()) {
                     Done => {
@@ -1558,7 +1560,7 @@ implement<T> Iterable for T[] {
     /// cannot fail.
     /// baml:$trace=trace.hidden
     function iter(self) -> Iterator<Item = T, Error = never> throws never {
-        ArrayIterator.new(self)
+        ArrayIterator.new(self.slice(0, self.length()))
     }
 }
 
@@ -1571,7 +1573,7 @@ implement<K, V> Iterable for map<K, V> {
     /// baml:$trace=trace.hidden
     function iter(self) -> Iterator<Item = (K, V), Error = never> throws never {
         MapIterator<K, V> {
-            source: self,
+            source: self.clone(),
             index: 0,
         }
     }

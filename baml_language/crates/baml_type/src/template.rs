@@ -632,6 +632,7 @@ impl<N: crate::Head> TyTemplate<N> {
                             name: p.name.clone(),
                             ty: p.ty.substitute_with_fuel(type_args, ctx, fuel)?,
                             mode: p.mode,
+                            pass_mode: p.pass_mode,
                         })
                     })
                     .collect::<Result<_, _>>()?,
@@ -834,6 +835,7 @@ impl<N: Clone> TyTemplate<N> {
                         name: p.name.clone(),
                         ty: p.ty.substitute_symbolic(type_args),
                         mode: p.mode,
+                        pass_mode: p.pass_mode,
                     })
                     .collect(),
                 ret: Box::new(ret.substitute_symbolic(type_args)),
@@ -946,6 +948,7 @@ impl<N: Clone> TyTemplate<N> {
                         name: p.name.clone(),
                         ty: p.ty.to_display_ty(),
                         mode: p.mode,
+                        pass_mode: p.pass_mode,
                     })
                     .collect(),
                 ret: Box::new(ret.to_display_ty()),
@@ -1154,6 +1157,7 @@ mod tests {
                         name: Some(crate::Name::new("a")),
                         ty: TyTemplate::TypeArgRef(9),
                         mode: crate::FunctionParamMode::Required,
+                        pass_mode: baml_base::PassMode::Read,
                     }]),
                     ret: Box::new(TyTemplate::TypeArgRef(10)),
                     throws: Box::new(TyTemplate::TypeArgRef(11)),

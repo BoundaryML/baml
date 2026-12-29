@@ -50,14 +50,14 @@ class TppBox {
     v: int?,
 }
 
-function tpp_clear(b: TppBox) -> bool {
+function tpp_clear(mut b: TppBox) -> bool {
     b.v = null;
     true
 }
 
-function tpp_class_bind_from_tested(b: TppBox) -> int? {
+function tpp_class_bind_from_tested(move b: TppBox) -> int? {
     match (b) {
-        TppBox { v: let n: int } if (tpp_clear(b)) => n,
+        TppBox { v: let n: int } if (tpp_clear(mut b)) => n,
         _ => -1,
     }
 }

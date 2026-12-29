@@ -2749,7 +2749,10 @@ mod tests {
     #[test]
     fn signature_catalog_matches_loaded_engine() {
         let program = baml_tests::stdlib_prefix::compile_multi_file(&[
-            ("main.baml", "function Identity<T>(value: T) -> T { value }"),
+            (
+                "main.baml",
+                "function Identity<T>(move value: T) -> T { value }",
+            ),
             (
                 "nominal/main.baml",
                 include_str!("../tests/fixtures/catalog_types/baml_src/main.baml"),

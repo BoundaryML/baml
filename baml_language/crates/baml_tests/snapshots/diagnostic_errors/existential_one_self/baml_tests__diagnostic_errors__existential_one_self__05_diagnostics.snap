@@ -2,6 +2,14 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0200
+
+  × cannot move out of `self`: `self` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[existential_one_self.baml:47:53]
+ 47 │         function boxed(self) -> P[] throws never { [self] }
+    ·                                                     ────
+    ╰────
+
   [type] E0001
 
   × method `pair` on interface `Pairable` has no `self` receiver, so it cannot be called on a value — qualify the type instead: `(SomeImplementor as Pairable).pair(...)`

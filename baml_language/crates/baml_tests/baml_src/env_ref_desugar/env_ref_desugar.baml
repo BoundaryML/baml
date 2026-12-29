@@ -80,7 +80,7 @@ const EnvRefDesugarClient = openai.ResponsesClient.new(
 // `EnvRefDesugarClient.requested_model()` reports `unresolved name: requested_model` — so bind it to an
 // `ai.Client` local first and dispatch through the interface.)
 function EnvRefClientId() -> string {
-    let c: ai.Client = EnvRefDesugarClient;
+    let c: ai.Client = EnvRefDesugarClient.clone();
     c.requested_model()
 }
 

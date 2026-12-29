@@ -171,7 +171,7 @@ function AssertRejected(
     expected: DiagnosticExpectation,
     packages: map<string, reflect.Package> = {},
 ) -> void throws never {
-    AssertMultiRejected(files, [expected], packages = packages)
+    AssertMultiRejected(files, [expected.clone()], packages = packages)
 }
 
 function AssertMultiRejected(

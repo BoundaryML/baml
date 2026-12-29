@@ -2,6 +2,14 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0199
+
+  × cannot mutate through read-only value: `self` is a read-only parameter (declare `mut self` to mutate)
+   ╭─[closure_errors.baml:8:37]
+ 8 │   function increment(self) -> int { self.value += 1; self.value }
+   ·                                     ──────────
+   ╰────
+
   [type] E0005
 
   × expected 1 argument(s), got 2

@@ -24,14 +24,14 @@ function envelope_schema(output_type: reflect.Type, with_calls: bool) -> map<str
         final_root
     };
     let props: map<string, unknown> = {};
-    let _ = props.set("outcome", outcome);
+    let _ = props.set("outcome", move outcome);
     let envelope: map<string, unknown> = {};
     let _ = envelope.set("type", "object");
-    let _ = envelope.set("properties", props);
+    let _ = envelope.set("properties", move props);
     let _ = envelope.set("required", ["outcome"]);
     let _ = envelope.set("additionalProperties", false);
     if (definitions != null) {
-        let _ = envelope.set("$defs", definitions);
+        let _ = envelope.set("$defs", move definitions);
     }
     envelope
 }
@@ -44,17 +44,17 @@ function _calls_schema() -> map<string, unknown> {
     let _ = call_props.set("args", _type_schema("object"));
     let call_item: map<string, unknown> = {};
     let _ = call_item.set("type", "object");
-    let _ = call_item.set("properties", call_props);
+    let _ = call_item.set("properties", move call_props);
     let _ = call_item.set("required", ["id", "name", "args"]);
     let _ = call_item.set("additionalProperties", false);
     let calls_array: map<string, unknown> = {};
     let _ = calls_array.set("type", "array");
-    let _ = calls_array.set("items", call_item);
+    let _ = calls_array.set("items", move call_item);
     let calls_props: map<string, unknown> = {};
-    let _ = calls_props.set("calls", calls_array);
+    let _ = calls_props.set("calls", move calls_array);
     let calls_schema: map<string, unknown> = {};
     let _ = calls_schema.set("type", "object");
-    let _ = calls_schema.set("properties", calls_props);
+    let _ = calls_schema.set("properties", move calls_props);
     let _ = calls_schema.set("required", ["calls"]);
     let _ = calls_schema.set("additionalProperties", false);
     calls_schema
@@ -179,7 +179,7 @@ function mcp_config_json(c: root.ClaudeCodeClient) -> string? {
         null
     } else {
         let wrapper: map<string, unknown> = {};
-        let _ = wrapper.set("mcpServers", c.mcp_servers);
+        let _ = wrapper.set("mcpServers", c.mcp_servers.clone());
         baml.json.stringify(wrapper)
     }
 }
@@ -378,7 +378,7 @@ function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelT
     let stop: ai.content.StopReason = ai.content.StopReason.Complete;
     // Only structured_output carries the envelope; a text fallback is the
     // answer itself.
-    let outcome = baml.json.path_or<json>(result, ".structured_output.outcome", structured);
+    let outcome = baml.json.path_or<json>(result, ".structured_output.outcome", move structured);
     let calls = if (has_tools) {
         baml.json.path_or<json[]?>(outcome, ".calls", null)
     } else {

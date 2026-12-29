@@ -81,12 +81,12 @@ function make_role(name: string, metadata: map<string, baml.json.json> = {}) -> 
 {
     root.Role {
         name: name,
-        metadata: metadata,
+        metadata: metadata.clone(),
     }
 }
 
 /// Construct a cache delimiter for structural prompt assembly.
 /// The `${cache(...)}` desugar in an LLM prompt body lowers to this call.
 function make_cache(args: baml.json.json = null) -> root.CacheDelimiter throws never {
-    root.CacheDelimiter { args: args }
+    root.CacheDelimiter { args: args.clone() }
 }

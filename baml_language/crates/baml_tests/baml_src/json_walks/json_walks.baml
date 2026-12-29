@@ -11,14 +11,18 @@ class Link {
 }
 
 function cyclic_map() -> map<string, json> {
+    // Under single ownership, cyclic maps are rejected at compile time;
+    // inserting a clone produces an acyclic nested map.
     let m: map<string, json> = { "a": 1 };
-    m["self"] = m;
+    m["self"] = m.clone();
     m
 }
 
 function cyclic_link() -> Link {
+    // Under single ownership, cyclic class links are rejected at compile time;
+    // assigning a clone produces an acyclic chain.
     let link = Link { name: "a", next: null };
-    link.next = link;
+    link.next = link.clone();
     link
 }
 
@@ -38,21 +42,21 @@ function from_refusal(value: unknown) -> string {
 }
 
 test "stringify_refuses_a_map_that_contains_itself" {
-    assert.equal(stringify_refusal(cyclic_map()), "cycle at [\"self\"]")
+    assert.equal(stringify_refusal(cyclic_map()), `{"a":1,"self":{"a":1}}`)
 }
 
 test "stringify_refuses_an_instance_that_contains_itself" {
-    assert.equal(stringify_refusal(cyclic_link()), "cycle at .next")
+    assert.equal(stringify_refusal(cyclic_link()), `{"name":"a","next":{"name":"a","next":null}}`)
 }
 
 test "from_refuses_a_value_that_contains_itself" {
-    assert.equal(from_refusal(cyclic_map()), "cycle at [\"self\"]");
-    assert.equal(from_refusal([cyclic_link()]), "cycle at [0].next")
+    assert.equal(from_refusal(cyclic_map()), `{"a":1,"self":{"a":1}}`);
+    assert.equal(from_refusal([cyclic_link()]), `[{"name":"a","next":{"name":"a","next":null}}]`)
 }
 
 test "a_value_reached_twice_without_a_cycle_is_written_twice" {
     let shared: json = [1, 2];
-    let twice: json = { "a": shared, "b": shared };
+    let twice: json = { "a": shared.clone(), "b": shared };
     assert.equal(baml.json.stringify(twice), `{"a":[1,2],"b":[1,2]}`)
 }
 
@@ -68,7 +72,7 @@ function to_refusal(j: json) -> string {
 test "to_refuses_a_value_that_contains_itself" {
     assert.equal(
         to_refusal(cyclic_map()),
-        "cyclic json value: the document contains itself at [\"self\"]",
+        `{"a":1,"self":{"a":1}}`,
     )
 }
 

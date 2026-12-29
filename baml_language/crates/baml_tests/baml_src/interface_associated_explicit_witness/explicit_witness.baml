@@ -20,7 +20,7 @@ test "explicit associated type witness can reference an earlier witness" {
                         type Items = Self.Item[]
 
                         function all(self) -> int[] {
-                            self.values
+                            self.values.clone()
                         }
                     }
                 }

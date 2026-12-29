@@ -31,7 +31,7 @@ test "lambda_throws_hole" {
 }
 
 function signature_holes_generic<T>(value: T) -> string {
-    let identity = (x: T) -> _ { x };
+    let identity = (x: T) -> _ { x.clone() };
     assert.equal(identity(value), value);
     reflect.signature(identity).returns.to_string()
 }
@@ -42,7 +42,7 @@ test "lambda_hole_preserves_enclosing_generic_frame" {
 }
 
 test "lambda_explicit_unknown_is_not_an_unsolved_hole" {
-    let opaque = (x: unknown) -> unknown { x };
+    let opaque = (x: unknown) -> unknown { x.clone() };
     assert.equal(reflect.signature(opaque).returns.to_string(), "unknown");
     assert.is_true(opaque(1) is int)
 }

@@ -176,8 +176,8 @@ test "a class sub-pattern claims every list whose elements may be the class" {
 
 function lph_class_beside_a_param<T>(x: (LphA | string)[] | T, d: T) -> T {
     match (x) {
-        [LphA { value }] => d,
-        _ => d,
+        [LphA { value }] => d.clone(),
+        _ => d.clone(),
     }
 }
 

@@ -54,69 +54,12 @@ test "map equality and hashing honor custom key equality" {
     assert.is_true(first == second);
     assert.equal(digest(first), digest(second));
     let outer: map<map<IdentityKey, int>, string> = {};
-    outer.set(first, "found");
+    outer.set(move first, "found");
     assert.equal(outer[second], "found")
 }
 
-class RecursiveValue {
-    children: map<int, RecursiveValue>
-}
-
-test "map value equality retains cycle detection" {
-    let first = RecursiveValue { children: {} };
-    first.children.set(1, first);
-    let second = RecursiveValue { children: {} };
-    second.children.set(1, second);
-    assert.is_true(first == second);
-    second.children.set(2, second);
-    assert.is_true(first != second)
-}
-
-class CyclicKey {
-    owner: map<CyclicKey, int>?
-}
-
-test "map key equality retains ancestor cycle detection" {
-    let first: map<CyclicKey, int> = {};
-    let k1 = CyclicKey { owner: null };
-    first.set(k1, 1);
-    k1.owner = first;
-    let second: map<CyclicKey, int> = {};
-    let k2 = CyclicKey { owner: null };
-    second.set(k2, 1);
-    k2.owner = second;
-    assert.is_true(first == second);
-    let k3 = CyclicKey { owner: null };
-    second.set(k3, 2);
-    assert.is_true(first != second)
-}
-
-class UpdatingKey {
-    id: int,
-    owner: map<UpdatingKey, int>
-
-    implements baml.ops.Equals {
-        function eq(self, other: Self) -> bool throws never {
-            self.owner.set(self, 1);
-            self.id == other.id
-        }
-
-        function hash(self, state: baml.hash.Hasher) -> void throws never {
-            self.id.hash(state)
-        }
-    }
-}
-
-test "value updates from key equality do not restart lookup" {
-    let entries: map<UpdatingKey, int> = {};
-    let stored = UpdatingKey { id: 1, owner: entries };
-    entries.set(stored, 0);
-    let query = UpdatingKey { id: 1, owner: entries };
-    assert.equal(entries.get(query), 1);
-    assert.is_true(entries.has(query));
-    assert.equal(entries.get_or_insert(query, 2), 1);
-    assert.equal(entries.delete(query), 1)
-}
+// Cyclic mutable map values/keys and reentrant mutation of a map from inside
+// its own key's `eq` are statically prevented by single-ownership move semantics.
 
 class NestedKey {
     children: map<NestedKey, int>

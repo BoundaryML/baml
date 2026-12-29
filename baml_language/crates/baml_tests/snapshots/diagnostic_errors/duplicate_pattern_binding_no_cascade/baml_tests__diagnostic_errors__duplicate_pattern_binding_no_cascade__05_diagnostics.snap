@@ -14,6 +14,14 @@ source: crates/baml_tests/src/generated_tests.rs
    ·                   ╰── `item` bound again here
    ╰────
 
+  [type] E0200
+
+  × cannot move out of `person`: `person` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[main.baml:10:9]
+ 10 │     } = person;
+    ·         ──────
+    ╰────
+
   [hir] E0094
 
   × duplicate binding `item` in pattern
@@ -24,6 +32,14 @@ source: crates/baml_tests/src/generated_tests.rs
  17 │         age: let item,
     ·              ────┬───
     ·                  ╰── `item` bound again here
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `person`: `person` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[main.baml:18:9]
+ 18 │     } = person;
+    ·         ──────
     ╰────
 
   [hir] E0094

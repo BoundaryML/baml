@@ -99,15 +99,15 @@ function _of_llm_shape_hint(ty: reflect.Type) -> string? throws never {
 
 function _of_flatten_union_members(ty: reflect.Type) -> reflect.Type[] throws never {
     let out: reflect.Type[] = [];
-    _of_collect_union_members(ty, out);
+    _of_collect_union_members(ty, mut out);
     out
 }
 
-function _of_collect_union_members(ty: reflect.Type, out: reflect.Type[]) -> void throws never {
+function _of_collect_union_members(ty: reflect.Type, mut out: reflect.Type[]) -> void throws never {
     match (ty.kind()) {
         let u: reflect.Union => {
             for (let m in u.member_types()) {
-                _of_collect_union_members(m, out);
+                _of_collect_union_members(m, mut out);
             }
         },
         _ => {
@@ -350,9 +350,9 @@ class _JsonInhabitance {
         null
     }
 
-    function _insert(self, body: _JsonDefBody) -> int throws never {
+    function _insert(mut self, move body: _JsonDefBody) -> int throws never {
         let at = self.bodies.length();
-        self.bodies.push(body);
+        self.bodies.push(move body);
         self.status_table.push(_JsonStatus.Json);
         self.inhabited_table.push(true);
         at
@@ -598,7 +598,7 @@ class _JsonInhabitance {
         }
     }
 
-    function solve(self) -> void throws never {
+    function solve(mut self) -> void throws never {
         let count = self.bodies.length();
         // Greatest fixpoint of "has a value".
         while (true) {
@@ -846,8 +846,8 @@ function _of_empty_expansion_growth(
 function _of_has_empty_value(
     ty: reflect.Type,
     reader: _JsonReader,
-    within_classes: _OfEmptyClassFrame[],
-    within_aliases: reflect.TypeAlias[],
+    mut within_classes: _OfEmptyClassFrame[],
+    mut within_aliases: reflect.TypeAlias[],
 ) -> bool throws never {
     match (ty.kind()) {
         let p: reflect.Primitive => match (p.kind()) {
@@ -879,7 +879,7 @@ function _of_has_empty_value(
                 }
             }
             for (let m in members) {
-                if (_of_has_empty_value(m, reader, within_classes, within_aliases)) {
+                if (_of_has_empty_value(m, reader, mut within_classes, mut within_aliases)) {
                     return true;
                 }
             }
@@ -927,7 +927,7 @@ function _of_has_empty_value(
             });
             let all = true;
             for (let f in cls.fields()) {
-                if (!_of_has_empty_value(f.type, reader, within_classes, within_aliases)) {
+                if (!_of_has_empty_value(f.type, reader, mut within_classes, mut within_aliases)) {
                     all = false;
                     break;
                 }
@@ -937,7 +937,7 @@ function _of_has_empty_value(
         },
         let tup: reflect.Tuple => {
             for (let elem in tup.element_types()) {
-                if (!_of_has_empty_value(elem, reader, within_classes, within_aliases)) {
+                if (!_of_has_empty_value(elem, reader, mut within_classes, mut within_aliases)) {
                     return false;
                 }
             }
@@ -948,7 +948,8 @@ function _of_has_empty_value(
                 return false;
             }
             within_aliases.push(alias);
-            let has = _of_has_empty_value(alias.target(), reader, within_classes, within_aliases);
+            let has =
+                _of_has_empty_value(alias.target(), reader, mut within_classes, mut within_aliases);
             let _ = within_aliases.pop();
             has
         },
@@ -957,9 +958,9 @@ function _of_has_empty_value(
 }
 
 function _of_json_discover(
-    analysis: _JsonInhabitance,
+    mut analysis: _JsonInhabitance,
     ty: reflect.Type,
-    ancestry: _OfEmptyClassFrame[],
+    mut ancestry: _OfEmptyClassFrame[],
 ) -> void throws baml.errors.Unsupported {
     _of_check_for_reader(ty, analysis.reader);
     match (ty.kind()) {
@@ -993,7 +994,7 @@ function _of_json_discover(
                 analysis.shaped_count += 1;
                 let at = analysis._insert(_JsonDefShaped { target: shape });
                 let _ = analysis.enum_index.set(ty, at);
-                _of_json_discover(analysis, shape, ancestry);
+                _of_json_discover(mut analysis, shape, mut ancestry);
                 return;
             }
             let vs: _JsonVariantInfo[] = [];
@@ -1003,7 +1004,7 @@ function _of_json_discover(
                     skip: v.has_tag<sap.Skip>(),
                 });
             }
-            let _ = analysis.variants.set(ty, vs);
+            let _ = analysis.variants.set(ty, move vs);
         },
         let ev: reflect.EnumVariant => {
             let enm = ev.enum_type();
@@ -1024,7 +1025,7 @@ function _of_json_discover(
                 analysis.shaped_count += 1;
                 let at = analysis._insert(_JsonDefShaped { target: shape });
                 let _ = analysis.enum_index.set(enum_ty, at);
-                _of_json_discover(analysis, shape, ancestry);
+                _of_json_discover(mut analysis, shape, mut ancestry);
                 return;
             }
             let vs: _JsonVariantInfo[] = [];
@@ -1034,22 +1035,22 @@ function _of_json_discover(
                     skip: v.has_tag<sap.Skip>(),
                 });
             }
-            let _ = analysis.variants.set(enum_ty, vs);
+            let _ = analysis.variants.set(enum_ty, move vs);
         },
         let _: reflect.Union => {
             for (let member in _of_flatten_union_members(ty)) {
-                _of_json_discover(analysis, member, ancestry);
+                _of_json_discover(mut analysis, member, mut ancestry);
             }
         },
         let arr: reflect.Array => {
-            _of_json_discover(analysis, arr.element_type(), ancestry);
+            _of_json_discover(mut analysis, arr.element_type(), mut ancestry);
         },
         let m: reflect.Map => {
-            _of_json_discover(analysis, m.value_type(), ancestry);
+            _of_json_discover(mut analysis, m.value_type(), mut ancestry);
         },
         let tup: reflect.Tuple => {
             for (let elem in tup.element_types()) {
-                _of_json_discover(analysis, elem, ancestry);
+                _of_json_discover(mut analysis, elem, mut ancestry);
             }
         },
         let cls: reflect.Class => {
@@ -1106,7 +1107,7 @@ function _of_json_discover(
                     growth_steps: cur_growth,
                     generic_refs: cur_generic_refs,
                 });
-                _of_json_discover(analysis, shape, ancestry);
+                _of_json_discover(mut analysis, shape, mut ancestry);
                 let _ = ancestry.pop();
                 return;
             }
@@ -1141,13 +1142,22 @@ function _of_json_discover(
                 if (!f.has_tag<sap.Skip>()) {
                     fields.push(f.type);
                 } else if (!has_unfillable) {
-                    if (!_of_has_empty_value(f.type, analysis.reader, [], [])) {
+                    let within_classes: _OfEmptyClassFrame[] = [];
+                    let within_aliases: reflect.TypeAlias[] = [];
+                    if (
+                        !_of_has_empty_value(
+                            f.type,
+                            analysis.reader,
+                            mut within_classes,
+                            mut within_aliases,
+                        )
+                    ) {
                         has_unfillable = true;
                     }
                 }
             }
             let at = analysis._insert(_JsonDefClass {
-                fields: fields,
+                fields: fields.clone(),
                 has_unfillable: has_unfillable,
             });
             let _ = analysis.class_index.set(ty, at);
@@ -1160,7 +1170,7 @@ function _of_json_discover(
                 generic_refs: cur_generic_refs,
             });
             for (let ft in fields) {
-                _of_json_discover(analysis, ft, ancestry);
+                _of_json_discover(mut analysis, ft, mut ancestry);
             }
             let _ = ancestry.pop();
         },
@@ -1174,7 +1184,7 @@ function _of_json_discover(
                 alias: alias,
                 index: at,
             });
-            _of_json_discover(analysis, target, ancestry);
+            _of_json_discover(mut analysis, target, mut ancestry);
         },
         _ => {},
     }
@@ -1199,7 +1209,8 @@ function _of_json_inhabit_of(root_ty: reflect.Type, reader: _JsonReader) -> _Jso
         opaque: opaque,
         shaped_count: 0,
     };
-    _of_json_discover(analysis, root_ty, []);
+    let ancestry: _OfEmptyClassFrame[] = [];
+    _of_json_discover(mut analysis, root_ty, mut ancestry);
     analysis.solve();
     analysis
 }
@@ -1211,9 +1222,9 @@ function _of_json_inhabit_of(root_ty: reflect.Type, reader: _JsonReader) -> _Jso
 function _reaches_media_walk(
     ty: reflect.Type,
     analysis: _JsonInhabitance,
-    seen_classes: set<reflect.Type>,
-    seen_shaped: set<reflect.Type>,
-    seen_aliases: reflect.TypeAlias[],
+    mut seen_classes: set<reflect.Type>,
+    mut seen_shaped: set<reflect.Type>,
+    mut seen_aliases: reflect.TypeAlias[],
 ) -> bool throws never {
     if (analysis.status(ty) != _JsonStatus.Json) {
         return false;
@@ -1222,7 +1233,13 @@ function _reaches_media_walk(
         if (seen_shaped.length() >= _OF_MAX_SHAPED_TYPES || !seen_shaped.add(ty)) {
             return false;
         }
-        return _reaches_media_walk(shape, analysis, seen_classes, seen_shaped, seen_aliases);
+        return _reaches_media_walk(
+            shape,
+            analysis,
+            mut seen_classes,
+            mut seen_shaped,
+            mut seen_aliases,
+        );
     }
     match (ty.kind()) {
         let cls: reflect.Class => {
@@ -1241,9 +1258,9 @@ function _reaches_media_walk(
                         _reaches_media_walk(
                             f.type,
                             analysis,
-                            seen_classes,
-                            seen_shaped,
-                            seen_aliases,
+                            mut seen_classes,
+                            mut seen_shaped,
+                            mut seen_aliases,
                         )
                     ) {
                         return true;
@@ -1255,7 +1272,13 @@ function _reaches_media_walk(
         let _: reflect.Union => {
             for (let member in _of_flatten_union_members(ty)) {
                 if (
-                    _reaches_media_walk(member, analysis, seen_classes, seen_shaped, seen_aliases)
+                    _reaches_media_walk(
+                        member,
+                        analysis,
+                        mut seen_classes,
+                        mut seen_shaped,
+                        mut seen_aliases,
+                    )
                 ) {
                     return true;
                 }
@@ -1266,23 +1289,31 @@ function _reaches_media_walk(
             _reaches_media_walk(
                 arr.element_type(),
                 analysis,
-                seen_classes,
-                seen_shaped,
-                seen_aliases,
+                mut seen_classes,
+                mut seen_shaped,
+                mut seen_aliases,
             )
         },
         let m: reflect.Map => {
             _reaches_media_walk(
                 m.value_type(),
                 analysis,
-                seen_classes,
-                seen_shaped,
-                seen_aliases,
+                mut seen_classes,
+                mut seen_shaped,
+                mut seen_aliases,
             )
         },
         let tup: reflect.Tuple => {
             for (let elem in tup.element_types()) {
-                if (_reaches_media_walk(elem, analysis, seen_classes, seen_shaped, seen_aliases)) {
+                if (
+                    _reaches_media_walk(
+                        elem,
+                        analysis,
+                        mut seen_classes,
+                        mut seen_shaped,
+                        mut seen_aliases,
+                    )
+                ) {
                     return true;
                 }
             }
@@ -1296,9 +1327,9 @@ function _reaches_media_walk(
             _reaches_media_walk(
                 alias.target(),
                 analysis,
-                seen_classes,
-                seen_shaped,
-                seen_aliases,
+                mut seen_classes,
+                mut seen_shaped,
+                mut seen_aliases,
             )
         },
         _ => false,
@@ -1310,7 +1341,7 @@ function _reaches_media_impl(t: reflect.Type) -> bool throws baml.errors.Unsuppo
     let seen_classes: set<reflect.Type> = set.new();
     let seen_shaped: set<reflect.Type> = set.new();
     let seen_aliases: reflect.TypeAlias[] = [];
-    _reaches_media_walk(t, analysis, seen_classes, seen_shaped, seen_aliases)
+    _reaches_media_walk(t, analysis, mut seen_classes, mut seen_shaped, mut seen_aliases)
 }
 
 // ============================================================================
@@ -1418,9 +1449,9 @@ class _OfClassFrame {
 
 function _of_collect_generic_classes(
     ty: reflect.Type,
-    seen: set<reflect.Type>,
-    seen_aliases: reflect.TypeAlias[],
-    found: set<reflect.Type>,
+    mut seen: set<reflect.Type>,
+    mut seen_aliases: reflect.TypeAlias[],
+    mut found: set<reflect.Type>,
 ) -> void throws never {
     if (seen.has(ty)) {
         return;
@@ -1434,37 +1465,37 @@ function _of_collect_generic_classes(
         },
         let _: reflect.Union => {
             for (let m in _of_flatten_union_members(ty)) {
-                _of_collect_generic_classes(m, seen, seen_aliases, found);
+                _of_collect_generic_classes(m, mut seen, mut seen_aliases, mut found);
             }
         },
         let arr: reflect.Array => {
-            _of_collect_generic_classes(arr.element_type(), seen, seen_aliases, found);
+            _of_collect_generic_classes(arr.element_type(), mut seen, mut seen_aliases, mut found);
         },
         let m: reflect.Map => {
-            _of_collect_generic_classes(m.key_type(), seen, seen_aliases, found);
-            _of_collect_generic_classes(m.value_type(), seen, seen_aliases, found);
+            _of_collect_generic_classes(m.key_type(), mut seen, mut seen_aliases, mut found);
+            _of_collect_generic_classes(m.value_type(), mut seen, mut seen_aliases, mut found);
         },
         let tup: reflect.Tuple => {
             for (let elem in tup.element_types()) {
-                _of_collect_generic_classes(elem, seen, seen_aliases, found);
+                _of_collect_generic_classes(elem, mut seen, mut seen_aliases, mut found);
             }
         },
         let iface: reflect.Interface => {
             for (let arg in iface.type_args()) {
-                _of_collect_generic_classes(arg, seen, seen_aliases, found);
+                _of_collect_generic_classes(arg, mut seen, mut seen_aliases, mut found);
             }
         },
         let fn_ty: reflect.Function => {
             for (let param in fn_ty.params()) {
-                _of_collect_generic_classes(param.type, seen, seen_aliases, found);
+                _of_collect_generic_classes(param.type, mut seen, mut seen_aliases, mut found);
             }
-            _of_collect_generic_classes(fn_ty.return_type(), seen, seen_aliases, found);
-            _of_collect_generic_classes(fn_ty.throws_type(), seen, seen_aliases, found);
+            _of_collect_generic_classes(fn_ty.return_type(), mut seen, mut seen_aliases, mut found);
+            _of_collect_generic_classes(fn_ty.throws_type(), mut seen, mut seen_aliases, mut found);
         },
         let alias: reflect.TypeAlias => {
             if (!_of_alias_list_has(seen_aliases, alias)) {
                 seen_aliases.push(alias);
-                _of_collect_generic_classes(alias.target(), seen, seen_aliases, found);
+                _of_collect_generic_classes(alias.target(), mut seen, mut seen_aliases, mut found);
                 let _ = seen_aliases.pop();
             }
         },
@@ -1475,8 +1506,9 @@ function _of_collect_generic_classes(
 function _of_generic_field_count(cls: reflect.Class) -> int throws never {
     let seen: set<reflect.Type> = set.new();
     let found: set<reflect.Type> = set.new();
+    let seen_aliases: reflect.TypeAlias[] = [];
     for (let f in cls.fields()) {
-        _of_collect_generic_classes(f.type, seen, [], found);
+        _of_collect_generic_classes(f.type, mut seen, mut seen_aliases, mut found);
     }
     found.length()
 }
@@ -1484,7 +1516,8 @@ function _of_generic_field_count(cls: reflect.Class) -> int throws never {
 function _of_generic_type_count(ty: reflect.Type) -> int throws never {
     let seen: set<reflect.Type> = set.new();
     let found: set<reflect.Type> = set.new();
-    _of_collect_generic_classes(ty, seen, [], found);
+    let seen_aliases: reflect.TypeAlias[] = [];
+    _of_collect_generic_classes(ty, mut seen, mut seen_aliases, mut found);
     found.length()
 }
 
@@ -1537,7 +1570,7 @@ function _of_check_generic_expansion(
                     if (step > cur_growth) {
                         cur_growth = step;
                         cur_expanded_from = if let prior: _OfExpansion = anc.expanded_from {
-                            prior
+                            prior.clone()
                         } else {
                             _OfExpansion {
                                 ancestor_ty: anc.ty,
@@ -1561,7 +1594,7 @@ function _of_check_generic_expansion(
     }
     if (cur_growth > budget) {
         let report = if let prior: _OfExpansion = cur_expanded_from {
-            prior
+            prior.clone()
         } else {
             _OfExpansion {
                 ancestor_ty: ty,
@@ -1590,8 +1623,8 @@ function _of_check_generic_expansion(
 
 function _of_ctor_depth(
     ty: reflect.Type,
-    seen_aliases: reflect.TypeAlias[],
-    memo: map<reflect.Type, int>,
+    mut seen_aliases: reflect.TypeAlias[],
+    mut memo: map<reflect.Type, int>,
 ) -> int throws never {
     if (seen_aliases.is_empty()) {
         if let cached: int = memo.get(ty) {
@@ -1602,23 +1635,23 @@ function _of_ctor_depth(
         let _: reflect.Union => {
             let best = 0;
             for (let m in _of_flatten_union_members(ty)) {
-                let d = _of_ctor_depth(m, seen_aliases, memo);
+                let d = _of_ctor_depth(m, mut seen_aliases, mut memo);
                 if (d > best) {
                     best = d;
                 }
             }
             best
         },
-        let arr: reflect.Array => 1 + _of_ctor_depth(arr.element_type(), seen_aliases, memo),
+        let arr: reflect.Array => 1 + _of_ctor_depth(arr.element_type(), mut seen_aliases, mut memo),
         let m: reflect.Map => {
-            let kd = _of_ctor_depth(m.key_type(), seen_aliases, memo);
-            let vd = _of_ctor_depth(m.value_type(), seen_aliases, memo);
+            let kd = _of_ctor_depth(m.key_type(), mut seen_aliases, mut memo);
+            let vd = _of_ctor_depth(m.value_type(), mut seen_aliases, mut memo);
             1 + (if (kd > vd) { kd } else { vd })
         },
         let tup: reflect.Tuple => {
             let best = 0;
             for (let elem in tup.element_types()) {
-                let d = _of_ctor_depth(elem, seen_aliases, memo);
+                let d = _of_ctor_depth(elem, mut seen_aliases, mut memo);
                 if (d > best) {
                     best = d;
                 }
@@ -1632,7 +1665,7 @@ function _of_ctor_depth(
             } else {
                 let best = 0;
                 for (let arg in args) {
-                    let d = _of_ctor_depth(arg, seen_aliases, memo);
+                    let d = _of_ctor_depth(arg, mut seen_aliases, mut memo);
                     if (d > best) {
                         best = d;
                     }
@@ -1647,7 +1680,7 @@ function _of_ctor_depth(
             } else {
                 let best = 0;
                 for (let arg in args) {
-                    let d = _of_ctor_depth(arg, seen_aliases, memo);
+                    let d = _of_ctor_depth(arg, mut seen_aliases, mut memo);
                     if (d > best) {
                         best = d;
                     }
@@ -1656,13 +1689,13 @@ function _of_ctor_depth(
             }
         },
         let fn_ty: reflect.Function => {
-            let best = _of_ctor_depth(fn_ty.return_type(), seen_aliases, memo);
-            let td = _of_ctor_depth(fn_ty.throws_type(), seen_aliases, memo);
+            let best = _of_ctor_depth(fn_ty.return_type(), mut seen_aliases, mut memo);
+            let td = _of_ctor_depth(fn_ty.throws_type(), mut seen_aliases, mut memo);
             if (td > best) {
                 best = td;
             }
             for (let param in fn_ty.params()) {
-                let pd = _of_ctor_depth(param.type, seen_aliases, memo);
+                let pd = _of_ctor_depth(param.type, mut seen_aliases, mut memo);
                 if (pd > best) {
                     best = pd;
                 }
@@ -1674,7 +1707,7 @@ function _of_ctor_depth(
                 0
             } else {
                 seen_aliases.push(alias);
-                let d = _of_ctor_depth(alias.target(), seen_aliases, memo);
+                let d = _of_ctor_depth(alias.target(), mut seen_aliases, mut memo);
                 let _ = seen_aliases.pop();
                 d
             }
@@ -1689,9 +1722,10 @@ function _of_ctor_depth(
 
 function _of_args_max_depth(args: reflect.Type[]) -> int throws never {
     let memo: map<reflect.Type, int> = {};
+    let seen_aliases: reflect.TypeAlias[] = [];
     let best = 0;
     for (let arg in args) {
-        let d = _of_ctor_depth(arg, [], memo);
+        let d = _of_ctor_depth(arg, mut seen_aliases, mut memo);
         if (d > best) {
             best = d;
         }
@@ -1718,16 +1752,19 @@ function _of_args_strictly_embed_under_ctor(
 function _of_strictly_embeds_under_ctor(haystack: reflect.Type, needle: reflect.Type) -> bool
     throws never
 {
-    _of_contains_under_ctor(haystack, needle, false, [], set.new(), set.new())
+    let seen_aliases: reflect.TypeAlias[] = [];
+    let seen_top: set<reflect.Type> = set.new();
+    let seen_under: set<reflect.Type> = set.new();
+    _of_contains_under_ctor(haystack, needle, false, mut seen_aliases, mut seen_top, mut seen_under)
 }
 
 function _of_contains_under_ctor(
     haystack: reflect.Type,
     needle: reflect.Type,
     passed_ctor: bool,
-    seen_aliases: reflect.TypeAlias[],
-    seen_top: set<reflect.Type>,
-    seen_under: set<reflect.Type>,
+    mut seen_aliases: reflect.TypeAlias[],
+    mut seen_top: set<reflect.Type>,
+    mut seen_under: set<reflect.Type>,
 ) -> bool throws never {
     if (passed_ctor && haystack == needle) {
         return true;
@@ -1755,9 +1792,9 @@ function _of_contains_under_ctor(
                         m,
                         needle,
                         passed_ctor,
-                        seen_aliases,
-                        seen_top,
-                        seen_under,
+                        mut seen_aliases,
+                        mut seen_top,
+                        mut seen_under,
                     )
                 ) {
                     return true;
@@ -1770,9 +1807,9 @@ function _of_contains_under_ctor(
                 arr.element_type(),
                 needle,
                 true,
-                seen_aliases,
-                seen_top,
-                seen_under,
+                mut seen_aliases,
+                mut seen_top,
+                mut seen_under,
             )
         },
         let m: reflect.Map => {
@@ -1780,22 +1817,29 @@ function _of_contains_under_ctor(
                 m.key_type(),
                 needle,
                 true,
-                seen_aliases,
-                seen_top,
-                seen_under,
+                mut seen_aliases,
+                mut seen_top,
+                mut seen_under,
             ) || _of_contains_under_ctor(
                 m.value_type(),
                 needle,
                 true,
-                seen_aliases,
-                seen_top,
-                seen_under,
+                mut seen_aliases,
+                mut seen_top,
+                mut seen_under,
             )
         },
         let tup: reflect.Tuple => {
             for (let elem in tup.element_types()) {
                 if (
-                    _of_contains_under_ctor(elem, needle, true, seen_aliases, seen_top, seen_under)
+                    _of_contains_under_ctor(
+                        elem,
+                        needle,
+                        true,
+                        mut seen_aliases,
+                        mut seen_top,
+                        mut seen_under,
+                    )
                 ) {
                     return true;
                 }
@@ -1805,7 +1849,14 @@ function _of_contains_under_ctor(
         let cls: reflect.Class => {
             for (let arg in cls.type_args()) {
                 if (
-                    _of_contains_under_ctor(arg, needle, true, seen_aliases, seen_top, seen_under)
+                    _of_contains_under_ctor(
+                        arg,
+                        needle,
+                        true,
+                        mut seen_aliases,
+                        mut seen_top,
+                        mut seen_under,
+                    )
                 ) {
                     return true;
                 }
@@ -1815,7 +1866,14 @@ function _of_contains_under_ctor(
         let iface: reflect.Interface => {
             for (let arg in iface.type_args()) {
                 if (
-                    _of_contains_under_ctor(arg, needle, true, seen_aliases, seen_top, seen_under)
+                    _of_contains_under_ctor(
+                        arg,
+                        needle,
+                        true,
+                        mut seen_aliases,
+                        mut seen_top,
+                        mut seen_under,
+                    )
                 ) {
                     return true;
                 }
@@ -1829,9 +1887,9 @@ function _of_contains_under_ctor(
                         param.type,
                         needle,
                         true,
-                        seen_aliases,
-                        seen_top,
-                        seen_under,
+                        mut seen_aliases,
+                        mut seen_top,
+                        mut seen_under,
                     )
                 ) {
                     return true;
@@ -1841,16 +1899,16 @@ function _of_contains_under_ctor(
                 fn_ty.return_type(),
                 needle,
                 true,
-                seen_aliases,
-                seen_top,
-                seen_under,
+                mut seen_aliases,
+                mut seen_top,
+                mut seen_under,
             ) || _of_contains_under_ctor(
                 fn_ty.throws_type(),
                 needle,
                 true,
-                seen_aliases,
-                seen_top,
-                seen_under,
+                mut seen_aliases,
+                mut seen_top,
+                mut seen_under,
             )
         },
         let alias: reflect.TypeAlias => {
@@ -1862,9 +1920,9 @@ function _of_contains_under_ctor(
                 alias.target(),
                 needle,
                 passed_ctor,
-                seen_aliases,
-                seen_top,
-                seen_under,
+                mut seen_aliases,
+                mut seen_top,
+                mut seen_under,
             );
             let _ = seen_aliases.pop();
             found
@@ -1876,10 +1934,10 @@ function _of_contains_under_ctor(
 function _of_walk_shaped(
     ty: reflect.Type,
     shape: reflect.Type,
-    content: _OutputFormatContent,
-    visited_enums: set<reflect.Type>,
-    visited_aliases: reflect.TypeAlias[],
-    ancestry: _OfClassFrame[],
+    mut content: _OutputFormatContent,
+    mut visited_enums: set<reflect.Type>,
+    mut visited_aliases: reflect.TypeAlias[],
+    mut ancestry: _OfClassFrame[],
 ) -> string? throws never {
     for (let start = 0; start < ancestry.length(); start += 1) {
         if (ancestry[start].ty == ty) {
@@ -1951,17 +2009,23 @@ function _of_walk_shaped(
         generic_refs: frame_generic_refs,
         expanded_from: frame_expanded_from,
     });
-    let err = _of_walk_ty(shape, content, visited_enums, visited_aliases, ancestry);
+    let err = _of_walk_ty(
+        shape,
+        mut content,
+        mut visited_enums,
+        mut visited_aliases,
+        mut ancestry,
+    );
     let _ = ancestry.pop();
     err
 }
 
 function _of_walk_ty(
     ty: reflect.Type,
-    content: _OutputFormatContent,
-    visited_enums: set<reflect.Type>,
-    visited_aliases: reflect.TypeAlias[],
-    ancestry: _OfClassFrame[],
+    mut content: _OutputFormatContent,
+    mut visited_enums: set<reflect.Type>,
+    mut visited_aliases: reflect.TypeAlias[],
+    mut ancestry: _OfClassFrame[],
 ) -> string? throws never {
     match (ty.kind()) {
         let cls: reflect.Class => {
@@ -1969,10 +2033,10 @@ function _of_walk_ty(
                 return _of_walk_shaped(
                     ty,
                     shape,
-                    content,
-                    visited_enums,
-                    visited_aliases,
-                    ancestry,
+                    mut content,
+                    mut visited_enums,
+                    mut visited_aliases,
+                    mut ancestry,
                 );
             }
             if let kind: _MediaKind = _of_media_kind(ty) {
@@ -2043,7 +2107,7 @@ function _of_walk_ty(
                 alias: _of_class_alias(cls),
                 description: _of_class_description(cls),
                 docstring: cls.docstring(),
-                fields: fields,
+                fields: fields.clone(),
             });
 
             ancestry.push(_OfClassFrame {
@@ -2060,10 +2124,10 @@ function _of_walk_ty(
             for (let field in fields) {
                 if let err: string = _of_walk_ty(
                     field.field_type,
-                    content,
-                    visited_enums,
-                    visited_aliases,
-                    ancestry,
+                    mut content,
+                    mut visited_enums,
+                    mut visited_aliases,
+                    mut ancestry,
                 ) {
                     let _ = ancestry.pop();
                     return err;
@@ -2077,10 +2141,10 @@ function _of_walk_ty(
                 return _of_walk_shaped(
                     ty,
                     shape,
-                    content,
-                    visited_enums,
-                    visited_aliases,
-                    ancestry,
+                    mut content,
+                    mut visited_enums,
+                    mut visited_aliases,
+                    mut ancestry,
                 );
             }
             if (!visited_enums.add(ty)) {
@@ -2147,25 +2211,31 @@ function _of_walk_ty(
             } else {
                 let _ = content.recursive_type_aliases.set(output_name, target_ty);
             }
-            _of_walk_ty(target_ty, content, visited_enums, visited_aliases, ancestry)
+            _of_walk_ty(
+                target_ty,
+                mut content,
+                mut visited_enums,
+                mut visited_aliases,
+                mut ancestry,
+            )
         },
         let arr: reflect.Array => {
             _of_walk_ty(
                 arr.element_type(),
-                content,
-                visited_enums,
-                visited_aliases,
-                ancestry,
+                mut content,
+                mut visited_enums,
+                mut visited_aliases,
+                mut ancestry,
             )
         },
         let tup: reflect.Tuple => {
             for (let item in tup.element_types()) {
                 if let err: string = _of_walk_ty(
                     item,
-                    content,
-                    visited_enums,
-                    visited_aliases,
-                    ancestry,
+                    mut content,
+                    mut visited_enums,
+                    mut visited_aliases,
+                    mut ancestry,
                 ) {
                     return err;
                 }
@@ -2175,19 +2245,19 @@ function _of_walk_ty(
         let m: reflect.Map => {
             if let err: string = _of_walk_ty(
                 m.key_type(),
-                content,
-                visited_enums,
-                visited_aliases,
-                ancestry,
+                mut content,
+                mut visited_enums,
+                mut visited_aliases,
+                mut ancestry,
             ) {
                 return err;
             }
             _of_walk_ty(
                 m.value_type(),
-                content,
-                visited_enums,
-                visited_aliases,
-                ancestry,
+                mut content,
+                mut visited_enums,
+                mut visited_aliases,
+                mut ancestry,
             )
         },
         let _: reflect.Union => {
@@ -2197,10 +2267,10 @@ function _of_walk_ty(
                 }
                 if let err: string = _of_walk_ty(
                     member,
-                    content,
-                    visited_enums,
-                    visited_aliases,
-                    ancestry,
+                    mut content,
+                    mut visited_enums,
+                    mut visited_aliases,
+                    mut ancestry,
                 ) {
                     return err;
                 }
@@ -2229,7 +2299,7 @@ function _of_new_content(target: reflect.Type, json: _JsonInhabitance?) -> _Outp
         recursive_type_aliases: recursive_type_aliases,
         shapes: shapes,
         media: media,
-        json: json,
+        json: json.clone(),
         build_error: null,
     }
 }
@@ -2239,7 +2309,11 @@ function _build_output_format_content(return_type: reflect.Type) -> _OutputForma
 {
     let first = _of_new_content(return_type, null);
     let visited_enums: set<reflect.Type> = set.new();
-    if let err: string = _of_walk_ty(return_type, first, visited_enums, [], []) {
+    let visited_aliases: reflect.TypeAlias[] = [];
+    let ancestry: _OfClassFrame[] = [];
+    if let err: string =
+        _of_walk_ty(return_type, mut first, mut visited_enums, mut visited_aliases, mut ancestry)
+    {
         first.build_error = err;
         return first;
     }
@@ -2249,7 +2323,15 @@ function _build_output_format_content(return_type: reflect.Type) -> _OutputForma
     if let analysis: _JsonInhabitance = json {
         let second = _of_new_content(return_type, analysis);
         let visited_enums2: set<reflect.Type> = set.new();
-        let _ = _of_walk_ty(return_type, second, visited_enums2, [], []);
+        let visited_aliases2: reflect.TypeAlias[] = [];
+        let ancestry2: _OfClassFrame[] = [];
+        let _ = _of_walk_ty(
+            return_type,
+            mut second,
+            mut visited_enums2,
+            mut visited_aliases2,
+            mut ancestry2,
+        );
         return second;
     }
     first
@@ -2433,9 +2515,9 @@ function _of_rt_answerable(content: _OutputFormatContent, rt: _RenderTy) -> _Ren
                 }
             }
             if (kept.is_empty()) {
-                rt
+                rt.clone()
             } else if (kept.length() == 1) {
-                kept[0]
+                kept[0].clone()
             } else {
                 _RtUnion { members: kept }
             }
@@ -2447,7 +2529,7 @@ function _of_rt_answerable(content: _OutputFormatContent, rt: _RenderTy) -> _Ren
             key: m.key,
             value: _of_rt_answerable(content, m.value),
         },
-        let leaf: _RtLeaf => leaf,
+        let leaf: _RtLeaf => leaf.clone(),
     }
 }
 
@@ -2457,7 +2539,7 @@ function _of_rt_shown(content: _OutputFormatContent, rt: _RenderTy) -> _RenderTy
             if let shaped: _OfShaped = content.shaped(leaf.ty) {
                 return _of_rt_shown(content, _of_to_render_ty(shaped.shape));
             }
-            leaf
+            leaf.clone()
         },
         let u: _RtUnion => {
             let out: _RenderTy[] = [];
@@ -2479,8 +2561,8 @@ function _of_rt_shown(content: _OutputFormatContent, rt: _RenderTy) -> _RenderTy
 function _of_rt_collect_hints(
     content: _OutputFormatContent,
     rt: _RenderTy,
-    hints: string[],
-    seen: set<reflect.Type>,
+    mut hints: string[],
+    mut seen: set<reflect.Type>,
 ) -> void throws never {
     match (rt) {
         let leaf: _RtLeaf => {
@@ -2493,22 +2575,22 @@ function _of_rt_collect_hints(
                         hints.push(hint);
                     }
                 }
-                _of_rt_collect_hints(content, _of_to_render_ty(shaped.shape), hints, seen);
+                _of_rt_collect_hints(content, _of_to_render_ty(shaped.shape), mut hints, mut seen);
                 return;
             }
         },
         let u: _RtUnion => {
             for (let m in u.members) {
                 if (_of_rt_fillable(content, m)) {
-                    _of_rt_collect_hints(content, m, hints, seen);
+                    _of_rt_collect_hints(content, m, mut hints, mut seen);
                 }
             }
         },
         let arr: _RtArray => {
-            _of_rt_collect_hints(content, arr.inner, hints, seen);
+            _of_rt_collect_hints(content, arr.inner, mut hints, mut seen);
         },
         let m: _RtMap => {
-            _of_rt_collect_hints(content, m.value, hints, seen);
+            _of_rt_collect_hints(content, m.value, mut hints, mut seen);
         },
     }
 }
@@ -2603,7 +2685,7 @@ function _of_is_text_or_image_union(content: _OutputFormatContent, target: _Rend
     throws never
 {
     let variants = match (target) {
-        let u: _RtUnion => u.members,
+        let u: _RtUnion => u.members.clone(),
         _ => {
             return false;
         },
@@ -2753,7 +2835,7 @@ function _of_validate_hoisted_definition_names(
 ) -> string? throws never {
     let by_rendered_name: map<string, string> = {};
     for (let alias_name in content.recursive_type_aliases.keys()) {
-        let _ = by_rendered_name.set(alias_name, alias_name);
+        let _ = by_rendered_name.set(alias_name, alias_name.clone());
     }
     for (let def_key in hoisted_classes) {
         if let cls: _OfClass = content.classes.get(def_key) {
@@ -2802,11 +2884,11 @@ function _of_auto_prefix(
             let non_null: _RenderTy[] = [];
             for (let m in u.members) {
                 if (!_of_rt_is_null(m)) {
-                    non_null.push(m);
+                    non_null.push(move m);
                 }
             }
             if (non_null.length() == 1 && non_null.length() < u.members.length()) {
-                let inner = non_null[0];
+                let inner = non_null[0].clone();
                 if (_of_rt_is_scalar_primitive(inner)) {
                     "Answer in JSON using this " + type_word + ":\n"
                 } else {
@@ -2973,8 +3055,8 @@ function _of_render_class_hoisted(
         _of_rt_collect_hints(
             content,
             _of_to_render_ty(field.field_type),
-            hints,
-            seen_hints,
+            mut hints,
+            mut seen_hints,
         );
 
         let doc_entries: string[] = [];
@@ -3031,7 +3113,7 @@ function _of_render_type_hoisted(
     hoisted_enums: set<string>,
 ) -> _OfRenderResult throws never {
     let ty = if (content.shapes.length() == 0) {
-        raw_ty
+        raw_ty.clone()
     } else {
         _of_rt_shown(content, raw_ty)
     };
@@ -3149,17 +3231,17 @@ function _of_render_type_hoisted(
                     continue;
                 }
                 if (_of_rt_is_null(v)) {
-                    null_variants.push(v);
+                    null_variants.push(move v);
                 } else {
-                    value_variants.push(v);
+                    value_variants.push(move v);
                 }
             }
             let ordered: _RenderTy[] = [];
             for (let v in value_variants) {
-                ordered.push(v);
+                ordered.push(move v);
             }
             for (let v in null_variants) {
-                ordered.push(v);
+                ordered.push(move v);
             }
             let rendered: string[] = [];
             for (let v in ordered) {
@@ -3314,7 +3396,7 @@ function _of_render_impl(
     let answerable = _of_rt_answerable(content, _of_to_render_ty(content.target));
     let hints: string[] = [];
     let seen_hints: set<reflect.Type> = set.new();
-    _of_rt_collect_hints(content, answerable, hints, seen_hints);
+    _of_rt_collect_hints(content, answerable, mut hints, mut seen_hints);
     let target = _of_rt_shown(content, answerable);
 
     if (options.prefix.kind == _OfSettingKind.Auto) {
@@ -3673,7 +3755,7 @@ function _render_output_format_handle(
             },
             let classes: string[] => _OfHoistClasses {
                 kind: _OfHoistClassesKind.Subset,
-                subset: classes,
+                subset: classes.clone(),
             },
         },
         always_hoist_enums: match (always_hoist_enums) {

@@ -42,21 +42,21 @@ use crate::{
 ty_family! {
     pointers crate::refs;
 
-    axes { concrete, abstract, literal, never, typevar, projection, lower, infer, error, special, generic_alias, frame, media }
+    axes { concrete, abstract, literal, never, typevar, projection, lower, infer, error, special, generic_alias, frame, media, readonly }
 
     // The FINALIZED compiler type: what type checking hands downstream (TIR
     // facts, throw-facts persistence, the normalize oracle, MIR input). It can
     // carry the `Error` sentinel — a diagnosed failure is a legitimate final
     // answer — but not an inference hole: a `_` is a question, and finalized
     // types are answers. Holes live in `LoweringTy` only.
-    type Ty                 { includes: [concrete, abstract, literal, never, typevar, projection, error, special, generic_alias],        child: Self, head: DefaultCompilerHead }
+    type Ty                 { includes: [concrete, abstract, literal, never, typevar, projection, error, special, generic_alias, readonly],        child: Self, head: DefaultCompilerHead }
     // The pre-inference lowering type: `Ty` plus the `_` hole (`Infer`). The
     // output vocabulary of pure type-expression lowering, consumed by the two
     // policy folds — signatures reject holes (`reject_holes`), inference
     // instantiates them as fresh table variables (`instantiate_holes`). The
     // widest plain member, so the hand-written renderer lives here and every
     // narrower member renders through its upcast.
-    type LoweringTy         { includes: [concrete, abstract, literal, never, typevar, projection, lower, error, special, generic_alias], child: Self, head: DefaultCompilerHead }
+    type LoweringTy         { includes: [concrete, abstract, literal, never, typevar, projection, lower, error, special, generic_alias, readonly], child: Self, head: DefaultCompilerHead }
     type RuntimeTy          { includes: [concrete, abstract, literal, never, typevar, projection, special],               child: Self }
     // A deep, generator-independent public API type. Unlike `RealizedTy`, it
     // retains named type variables for generic declarations. It carries an
@@ -96,18 +96,33 @@ ty_family! {
     // by construction. Excluded from the conversion matrix and walkers; its
     // boundary conversions (total interning, fallible finalization) are
     // hand-written in `interned.rs` alongside the pool.
-    type InferTy            { includes: [concrete, abstract, literal, never, typevar, projection, infer, error, special, generic_alias], child: interned(crate::interned::Ty), head: DefaultCompilerHead }
+    type InferTy            { includes: [concrete, abstract, literal, never, typevar, projection, infer, error, special, generic_alias, readonly], child: interned(crate::interned::Ty), head: DefaultCompilerHead }
 
     satellite FunctionParamTy<N: Clone = TypeName> {
         pub name: Option<Name>,
         pub ty: Ty<N>,
         pub mode: FunctionParamMode,
+        pub pass_mode: baml_base::PassMode,
     } methods {
         pub fn required(name: Option<Name>, ty: Ty<N>) -> Self {
             Self {
                 name,
                 ty,
                 mode: FunctionParamMode::Required,
+                pass_mode: baml_base::PassMode::Read,
+            }
+        }
+
+        pub fn required_with_pass_mode(
+            name: Option<Name>,
+            ty: Ty<N>,
+            pass_mode: baml_base::PassMode,
+        ) -> Self {
+            Self {
+                name,
+                ty,
+                mode: FunctionParamMode::Required,
+                pass_mode,
             }
         }
 
@@ -116,6 +131,20 @@ ty_family! {
                 name,
                 ty,
                 mode: FunctionParamMode::Optional,
+                pass_mode: baml_base::PassMode::Read,
+            }
+        }
+
+        pub fn optional_with_pass_mode(
+            name: Option<Name>,
+            ty: Ty<N>,
+            pass_mode: baml_base::PassMode,
+        ) -> Self {
+            Self {
+                name,
+                ty,
+                mode: FunctionParamMode::Optional,
+                pass_mode,
             }
         }
 
@@ -381,6 +410,10 @@ ty_family! {
         /// conversion out of them gives the `EnumVariant`.
         #[axis(infer)]
         FreshEnumVariant(N, Name) = 40,
+        /// Built-in deep read-only compiler type qualifier (`ReadOnly<T>`).
+        /// Erased to `T` at the MIR / runtime boundary.
+        #[axis(readonly)]
+        ReadOnly(Box<Ty<N>>) = 41,
     }
 }
 
@@ -861,6 +894,7 @@ mod tests {
                 1, 1, 0, 0, 0, b'x', // name: Some("x")
                 13, 0, // ty: List(Int)
                 1, // mode: Optional
+                0, // pass_mode: Read
                 10, 7, 0, 0, 0, // ret: Interface(7, ..)
                 1, 0, 0, 0, 11, 8, 0, 0, 0, // generics: [Enum(8)]
                 1, 0, 0, 0, // associated types: one
@@ -1062,11 +1096,13 @@ mod tests {
                         name: Some(Name::new("x")),
                         ty: SharedTy::Int,
                         mode: FunctionParamMode::Required,
+                        pass_mode: baml_base::PassMode::Read,
                     },
                     SharedParam {
                         name: Some(Name::new("y")),
                         ty: SharedTy::List(Rc::new(SharedTy::Bool)),
                         mode: FunctionParamMode::Optional,
+                        pass_mode: baml_base::PassMode::Read,
                     },
                 ]),
                 ret: Rc::new(SharedTy::Interface(

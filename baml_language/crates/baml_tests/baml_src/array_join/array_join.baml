@@ -22,10 +22,12 @@ class JoinWallet {
 
 class JoinLogged {
     name: string,
-    log: string[],
+    log: baml.sync.Mutex<string[]>,
     implements baml.ToString {
         function to_string(self) -> string throws never {
-            self.log.push(self.name);
+            self.log.with((mut entries) -> {
+                entries.push(self.name);
+            });
             self.name
         }
     }
@@ -101,14 +103,14 @@ test "join_renders_structural_classes" {
 }
 
 test "join_calls_overrides_in_element_order" {
-    let log: string[] = [];
+    let log = baml.sync.Mutex.new<string[]>([]);
     let values = [
         JoinLogged { name: "a", log: log },
         JoinLogged { name: "b", log: log },
         JoinLogged { name: "c", log: log },
     ];
     assert.equal(values.join(","), "a,b,c");
-    assert.equal(log, ["a", "b", "c"])
+    assert.equal(log.with((mut entries) -> { entries.clone() }), ["a", "b", "c"])
 }
 
 test "join_long_array" {

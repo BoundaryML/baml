@@ -99,6 +99,39 @@ pub(crate) fn external_class_for_type(
     fuel: u32,
 ) -> Option<(DeclName, Vec<Ty>)> {
     match receiver.kind() {
+        InferTy::ReadOnly(inner) => match inner.kind() {
+            InferTy::List(elem) => {
+                let def = baml_type::compiler_aliases::by_target(
+                    baml_type::compiler_aliases::AliasTarget::List,
+                )
+                .definition?;
+                let ro_elem = crate::facts::make_readonly_interned(facts, elem);
+                Some((def.decl_name(facts.lang())?, vec![ro_elem]))
+            }
+            InferTy::Map { key, value, .. } => {
+                let def = baml_type::compiler_aliases::by_target(
+                    baml_type::compiler_aliases::AliasTarget::Map,
+                )
+                .definition?;
+                let ro_val = crate::facts::make_readonly_interned(facts, value);
+                Some((def.decl_name(facts.lang())?, vec![key.clone(), ro_val]))
+            }
+            InferTy::Class(qtn, args) => {
+                if baml_type::compiler_aliases::by_target(
+                    baml_type::compiler_aliases::AliasTarget::Set,
+                )
+                .definition
+                .is_some_and(|d| d.matches(facts.lang(), qtn))
+                    && args.len() == 1
+                {
+                    let ro_elem = crate::facts::make_readonly_interned(facts, &args[0]);
+                    Some((qtn.clone(), vec![ro_elem]))
+                } else {
+                    Some((qtn.clone(), args.to_vec()))
+                }
+            }
+            _ => external_class_for_type(facts, inner, fuel.checked_sub(1)?),
+        },
         InferTy::Class(qtn, args) => Some((qtn.clone(), args.to_vec())),
         InferTy::TypeAlias(qtn) => {
             let expanded = facts.alias_def(qtn)?;
@@ -369,6 +402,10 @@ pub fn lookup_interface_member<'db>(
     receiver: &Ty,
     name: &Name,
 ) -> InterfaceMemberLookup<'db> {
+    let receiver = match receiver.kind() {
+        InferTy::ReadOnly(inner) => inner,
+        _ => receiver,
+    };
     let Some((roots, existential)) = member_roots(db, facts, receiver) else {
         // Concrete receivers resolve through the impls they match - the
         // trait-impl candidate tier (I6).
@@ -486,6 +523,10 @@ pub fn concrete_member_ambiguity<'db>(
     receiver: &Ty,
     name: &Name,
 ) -> Option<(Vec<InferInterface>, bool)> {
+    let receiver = match receiver.kind() {
+        InferTy::ReadOnly(inner) => inner,
+        _ => receiver,
+    };
     match lookup_impl_member(db, viewer, facts, receiver, name) {
         InterfaceMemberLookup::Ambiguous { sources, is_field } => Some((sources, is_field)),
         _ => None,
@@ -1901,6 +1942,7 @@ pub(crate) fn instantiate_member_signature<'db>(
                         )
                         .remove(0),
                         mode: param.mode,
+                        pass_mode: param.pass_mode,
                     })
                     .collect(),
                 ret: outward(&signature.return_type),

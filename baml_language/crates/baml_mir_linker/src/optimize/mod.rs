@@ -780,6 +780,7 @@ pub(crate) fn canonicalize_runtime_ty(ty: RuntimeTy) -> RuntimeTy {
                     name: p.name,
                     ty: canonicalize_runtime_ty(p.ty),
                     mode: p.mode,
+                    pass_mode: p.pass_mode,
                 })
                 .collect(),
             ret: Box::new(canonicalize_runtime_ty(*ret)),

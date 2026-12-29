@@ -44,7 +44,7 @@ function trees() -> reflect.Package {
     reflect.Package.compile({ "lib.baml": `
         type Tree = int | Tree[]
         function leaf(n: int) -> Tree throws never { n }
-        function wrap(t: Tree) -> Tree throws never { [t] }
+        function wrap(move t: Tree) -> Tree throws never { [t] }
         function count(t: Tree) -> int throws never {
             match (t) {
                 let n: int => 1,

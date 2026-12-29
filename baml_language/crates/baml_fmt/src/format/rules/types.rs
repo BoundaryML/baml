@@ -115,8 +115,11 @@ impl FormatNode for FunctionTypeParam {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
         let d = f.docs;
+        let mode = node
+            .mode
+            .map_or(Doc::NIL, |m| d.concat([f.token(m), Doc::SPACE]));
         let ty = f.tree.present(node.ty);
-        match node.name {
+        let rest = match node.name {
             Some(name) => d.concat([
                 f.node(name.name),
                 name.question.map_or(Doc::NIL, |question| f.token(question)),
@@ -124,7 +127,8 @@ impl FormatNode for FunctionTypeParam {
                 f.after_operator([name.colon.idx], ty),
             ]),
             None => f.alt(ty),
-        }
+        };
+        d.concat([mode, rest])
     }
 }
 

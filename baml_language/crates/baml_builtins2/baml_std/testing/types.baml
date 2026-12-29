@@ -48,7 +48,7 @@ type _NamedChildReport = (string, ChildReport);
 /// TestRunner wraps "run test once" into a new execution lambda.
 type TestBody = () -> void throws unknown;
 
-type TestSetBody = (TestCollector) -> void throws unknown;
+type TestSetBody = (mut TestCollector) -> void throws unknown;
 
 type TestReportThunk = () -> TestReport throws never;
 

@@ -22,8 +22,7 @@ async fn perf_large_int_array_uses_native_fast_path() {
                 xs.push(seed)
                 i += 1
             }
-            let result = xs.sort()
-            if (result != xs) { return -3 }
+            xs.sort()
             let j = 1
             while (j < 10000) {
                 match (xs.at(j - 1)) {

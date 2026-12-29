@@ -786,11 +786,12 @@ function _aws_is_excluded_header(lower_name: string) -> bool throws never {
 }
 
 /// (internal) Appends a header value to the grouped header map.
-function _aws_push_header(grouped: map<string, string[]>, name: string, value: string) -> void
+function _aws_push_header(mut grouped: map<string, string[]>, name: string, value: string) -> void
     throws never
 {
     if let vals: string[] = grouped.get(name) {
         vals.push(value);
+        let _ = grouped.set(name, move vals);
     } else {
         let _ = grouped.set(name, [value]);
     }
@@ -840,12 +841,12 @@ function _aws_sign_headers_at(
         if (_aws_is_signer_owned_header(lower)) {
             continue;
         }
-        _aws_push_header(grouped, lower, _aws_trim_all(value));
+        _aws_push_header(mut grouped, lower, _aws_trim_all(value));
     }
-    _aws_push_header(grouped, "host", _aws_host_header(parts));
-    _aws_push_header(grouped, "x-amz-date", date_time);
+    _aws_push_header(mut grouped, "host", _aws_host_header(parts));
+    _aws_push_header(mut grouped, "x-amz-date", date_time);
     if let token: string = creds.session_token {
-        _aws_push_header(grouped, "x-amz-security-token", token);
+        _aws_push_header(mut grouped, "x-amz-security-token", token);
     }
 
     let signed_names: string[] = [];
@@ -923,7 +924,7 @@ function _aws_parse_ini(text: string) -> map<string, map<string, string>> throws
                 let name = line.slice(1, line.length() - 1).trim();
                 if (!sections.has(name)) {
                     let empty: map<string, string> = {};
-                    let _ = sections.set(name, empty);
+                    let _ = sections.set(name, move empty);
                 }
                 current = name;
             }
@@ -936,10 +937,11 @@ function _aws_parse_ini(text: string) -> map<string, map<string, string>> throws
                 if (!key.is_empty()) {
                     if let entries: map<string, string> = sections.get(section) {
                         let _ = entries.set(key, value);
+                        let _ = sections.set(section, move entries);
                     } else {
                         let entries: map<string, string> = {};
                         let _ = entries.set(key, value);
-                        let _ = sections.set(section, entries);
+                        let _ = sections.set(section, move entries);
                     }
                 }
             }
@@ -1036,7 +1038,7 @@ function _aws_config_section_to_profile(section: string) -> string? throws never
 
 /// (internal) Merges `entries` into `profiles[name]`.
 function _aws_merge_section(
-    profiles: map<string, map<string, string>>,
+    mut profiles: map<string, map<string, string>>,
     name: string,
     entries: map<string, string>,
 ) -> void throws never {
@@ -1044,12 +1046,13 @@ function _aws_merge_section(
         for (let (let k, let v) in entries.entries()) {
             let _ = existing.set(k, v);
         }
+        let _ = profiles.set(name, move existing);
     } else {
         let copy: map<string, string> = {};
         for (let (let k, let v) in entries.entries()) {
             let _ = copy.set(k, v);
         }
-        let _ = profiles.set(name, copy);
+        let _ = profiles.set(name, move copy);
     }
 }
 
@@ -1063,7 +1066,7 @@ function _aws_load_profiles() -> map<string, map<string, string>> throws never {
             let ini = _aws_parse_ini(text);
             for (let (let section, let entries) in ini.entries()) {
                 if let name: string = _aws_config_section_to_profile(section) {
-                    _aws_merge_section(profiles, name, entries);
+                    _aws_merge_section(mut profiles, name, entries);
                 }
             }
         }
@@ -1073,7 +1076,7 @@ function _aws_load_profiles() -> map<string, map<string, string>> throws never {
         if let text: string = _aws_read_file(path) {
             let ini = _aws_parse_ini(text);
             for (let (let section, let entries) in ini.entries()) {
-                _aws_merge_section(profiles, section, entries);
+                _aws_merge_section(mut profiles, section, entries);
             }
         }
     }
@@ -1090,7 +1093,7 @@ function _aws_load_sso_sessions() -> map<string, map<string, string>> throws nev
             for (let (let section, let entries) in ini.entries()) {
                 if (section.starts_with("sso-session ")) {
                     let name = section.slice(12, section.length()).trim();
-                    let _ = sessions.set(name, entries);
+                    let _ = sessions.set(name, move entries);
                 }
             }
         }
@@ -1390,7 +1393,7 @@ function _aws_http_request(
     let req = baml.http.Request {
         method: method,
         url: url,
-        headers: headers,
+        headers: headers.clone(),
         body: "",
         timeout: baml.time.Duration.from_seconds(5),
         connect_timeout: baml.time.Duration.from_seconds(0),

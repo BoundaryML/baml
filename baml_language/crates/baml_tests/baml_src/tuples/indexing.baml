@@ -1,7 +1,7 @@
 class TpiName { name: string }
 class TpiCounter { n: int }
 
-function tpi_counted(counter: TpiCounter) -> (int, string)? {
+function tpi_counted(mut counter: TpiCounter) -> (int, string)? {
     counter.n += 1;
     (counter.n, "x")
 }
@@ -32,7 +32,7 @@ function tpi_fields_from_tuple(t: (int, string)) -> TpiFields {
 
 test "tuple_dot_access" {
     let counter = TpiCounter { n: 0 };
-    assert.equal(tpi_counted(counter)?.0, 1)
+    assert.equal(tpi_counted(mut counter)?.0, 1)
     assert.equal(counter.n, 1)
     assert.equal(tpi_optional((1, "a")), "a")
     assert.equal(tpi_optional(null), null)

@@ -306,26 +306,27 @@ class Box {
     get: () -> FnList throws never,
 }
 class Outer { inner: Box }
-function make_getter(xs: FnList) -> () -> FnList throws never { () -> { xs } }
+function make_getter(move xs: FnList) -> () -> FnList throws never { () -> { xs } }
 function via_field_call() -> string {
     let xs: FnList = [() -> { "ok" }];
-    let b = Box { items: xs, get: () -> { xs } };
+    let b = Box { items: [], get: () -> { xs } };
     let alias = (b.get)();
     alias.push(() -> { baml.io.println("boom"); "" });
     xs[0]()
 }
 function via_nested_field_call() -> string {
     let xs: FnList = [() -> { "ok" }];
-    let o = Outer { inner: Box { items: xs, get: () -> { xs } } };
+    let o = Outer { inner: Box { items: [], get: () -> { xs } } };
     let alias = (o.inner.get)();
     alias.push(() -> { baml.fs.read("p") catch (e) { _ => "" } });
     xs[0]()
 }
 function via_computed_callee() -> string {
     let xs: FnList = [() -> { "ok" }];
-    let alias = make_getter(xs)();
+    let read_first = () -> { xs[0]() };
+    let alias = make_getter(move xs)();
     alias.push(() -> { baml.io.println("boom"); "" });
-    xs[0]()
+    read_first()
 }
 function pure_array_map_does_not_alias_callback_with_elements() -> int[] {
     let fns: FnList = [() -> { baml.io.println("unused"); "" }];

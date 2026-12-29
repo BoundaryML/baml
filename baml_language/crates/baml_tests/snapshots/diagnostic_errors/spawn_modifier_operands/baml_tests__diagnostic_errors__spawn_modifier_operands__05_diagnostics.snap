@@ -2,6 +2,25 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0120
+
+  × method `apply` has signature (self: OnlyInts, plan: baml.spawn.Plan<int, never>) -> baml.spawn.Plan<int, never> throws never, which does not conform to interface `baml.spawn.Modifier`'s declared
+  │ (self: OnlyInts, move plan: baml.spawn.Plan<int, never>) -> baml.spawn.Plan<(OnlyInts as baml.spawn.Modifier<int, never>).Output, (OnlyInts as baml.spawn.Modifier<int, never>).Error> throws
+  │ (OnlyInts as baml.spawn.Modifier<int, never>).ApplyError
+    ╭─[spawn_modifier_operands.baml:8:5]
+  8 │ ╭─▶     function apply(self, plan: baml.spawn.Plan<int, never>) -> baml.spawn.Plan<int, never> throws never {
+  9 │ │           plan
+ 10 │ ╰─▶     }
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `plan`: `plan` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+   ╭─[spawn_modifier_operands.baml:9:9]
+ 9 │         plan
+   ·         ────
+   ╰────
+
   [type] E0001
 
   × type `5` does not implement interface `baml.spawn.Modifier<int, never, Output = int>`

@@ -149,11 +149,11 @@ function _is_null_type(ty: reflect.Type) -> bool throws never {
 
 /// (internal) Flattens nested `reflect.Union` members into `out` without
 /// expanding `reflect.TypeAlias`.
-function _flatten_union(ty: reflect.Type, out: reflect.Type[]) -> void throws never {
+function _flatten_union(ty: reflect.Type, mut out: reflect.Type[]) -> void throws never {
     match (ty.kind()) {
         let u: reflect.Union => {
             for (let member in u.member_types()) {
-                _flatten_union(member, out);
+                _flatten_union(member, mut out);
             }
         },
         _ => {
@@ -182,7 +182,7 @@ class _MapKeyConstraint {
     literals: string[],
 }
 
-function _push_unique_str(list: string[], value: string) -> void throws never {
+function _push_unique_str(mut list: string[], value: string) -> void throws never {
     for (let existing in list) {
         if (existing == value) {
             return;
@@ -208,7 +208,7 @@ function _map_keys(key: reflect.Type, naming: Naming) -> _MapKeyConstraint
         literals: [],
     };
     let within: reflect.TypeAlias[] = [];
-    _map_keys_walk(key, key, naming, within, out);
+    _map_keys_walk(key, key, naming, mut within, mut out);
     out
 }
 
@@ -216,8 +216,8 @@ function _map_keys_walk(
     root_key: reflect.Type,
     ty: reflect.Type,
     naming: Naming,
-    within: reflect.TypeAlias[],
-    out: _MapKeyConstraint,
+    mut within: reflect.TypeAlias[],
+    mut out: _MapKeyConstraint,
 ) -> void throws root.errors.Unsupported {
     match (ty.kind()) {
         let u: reflect.Union => {
@@ -226,7 +226,7 @@ function _map_keys_walk(
                 throw _unsupported_map_key(root_key);
             }
             for (let member in members) {
-                _map_keys_walk(root_key, member, naming, within, out);
+                _map_keys_walk(root_key, member, naming, mut within, mut out);
             }
         },
         let alias: reflect.TypeAlias => {
@@ -234,7 +234,7 @@ function _map_keys_walk(
                 throw _unsupported_map_key(root_key);
             }
             within.push(alias);
-            _map_keys_walk(root_key, alias.target(), naming, within, out);
+            _map_keys_walk(root_key, alias.target(), naming, mut within, mut out);
             let _ = within.pop();
         },
         let prim: reflect.Primitive => match (prim.kind()) {
@@ -245,8 +245,8 @@ function _map_keys_walk(
                 out.int_pattern = true;
             },
             reflect.primitive.Kind.Bool => {
-                _push_unique_str(out.literals, "false");
-                _push_unique_str(out.literals, "true");
+                _push_unique_str(mut out.literals, "false");
+                _push_unique_str(mut out.literals, "true");
             },
             reflect.primitive.Kind.Never => {},
             _ => {
@@ -255,16 +255,16 @@ function _map_keys_walk(
         },
         let lit: reflect.Literal => match (lit.value()) {
             let s: string => {
-                _push_unique_str(out.literals, s);
+                _push_unique_str(mut out.literals, s);
             },
             let i: int => {
-                _push_unique_str(out.literals, i.to_string());
+                _push_unique_str(mut out.literals, i.to_string());
             },
             let bi: bigint => {
-                _push_unique_str(out.literals, bi.to_string());
+                _push_unique_str(mut out.literals, bi.to_string());
             },
             let b: bool => {
-                _push_unique_str(out.literals, if (b) { "true" } else { "false" });
+                _push_unique_str(mut out.literals, if (b) { "true" } else { "false" });
             },
             _ => {
                 throw _unsupported_map_key(root_key);
@@ -288,7 +288,7 @@ function _map_keys_walk(
                     null
                 };
                 _push_unique_str(
-                    out.literals,
+                    mut out.literals,
                     _naming_key(naming, v.name, alias_name, rename_key),
                 );
             }
@@ -309,7 +309,7 @@ function _map_keys_walk(
                     null
                 };
                 _push_unique_str(
-                    out.literals,
+                    mut out.literals,
                     _naming_key(naming, v.name, alias_name, rename_key),
                 );
             }
@@ -325,10 +325,10 @@ function _map_keys_walk(
 /// from JSON and omitted from `required`.
 function _accepts_null(ty: reflect.Type) -> bool throws never {
     let within: reflect.TypeAlias[] = [];
-    _accepts_null_within(ty, within)
+    _accepts_null_within(ty, mut within)
 }
 
-function _accepts_null_within(ty: reflect.Type, within: reflect.TypeAlias[]) -> bool throws never {
+function _accepts_null_within(ty: reflect.Type, mut within: reflect.TypeAlias[]) -> bool throws never {
     match (ty.kind()) {
         let prim: reflect.Primitive => match (prim.kind()) {
             reflect.primitive.Kind.Null | reflect.primitive.Kind.Unknown => true,
@@ -336,7 +336,7 @@ function _accepts_null_within(ty: reflect.Type, within: reflect.TypeAlias[]) -> 
         },
         let u: reflect.Union => {
             for (let member in u.member_types()) {
-                if (_accepts_null_within(member, within)) {
+                if (_accepts_null_within(member, mut within)) {
                     return true;
                 }
             }
@@ -347,7 +347,7 @@ function _accepts_null_within(ty: reflect.Type, within: reflect.TypeAlias[]) -> 
                 return false;
             }
             within.push(alias);
-            let result = _accepts_null_within(alias.target(), within);
+            let result = _accepts_null_within(alias.target(), mut within);
             let _ = within.pop();
             result
         },
@@ -360,13 +360,13 @@ function _accepts_null_within(ty: reflect.Type, within: reflect.TypeAlias[]) -> 
 function _has_empty_value(ty: reflect.Type) -> bool throws never {
     let seen_classes: set<reflect.Type> = set.new();
     let seen_aliases: reflect.TypeAlias[] = [];
-    _has_empty_value_within(ty, seen_classes, seen_aliases)
+    _has_empty_value_within(ty, mut seen_classes, mut seen_aliases)
 }
 
 function _has_empty_value_within(
     ty: reflect.Type,
-    seen_classes: set<reflect.Type>,
-    seen_aliases: reflect.TypeAlias[],
+    mut seen_classes: set<reflect.Type>,
+    mut seen_aliases: reflect.TypeAlias[],
 ) -> bool throws never {
     match (ty.kind()) {
         let prim: reflect.Primitive => match (prim.kind()) {
@@ -400,7 +400,7 @@ function _has_empty_value_within(
                 }
             }
             for (let m in members) {
-                if (_has_empty_value_within(m, seen_classes, seen_aliases)) {
+                if (_has_empty_value_within(m, mut seen_classes, mut seen_aliases)) {
                     return true;
                 }
             }
@@ -416,7 +416,7 @@ function _has_empty_value_within(
             }
             let all_have_empty = true;
             for (let field in cls.fields()) {
-                if (!_has_empty_value_within(field.type, seen_classes, seen_aliases)) {
+                if (!_has_empty_value_within(field.type, mut seen_classes, mut seen_aliases)) {
                     all_have_empty = false;
                     break;
                 }
@@ -426,7 +426,7 @@ function _has_empty_value_within(
         },
         let tup: reflect.Tuple => {
             for (let elem in tup.element_types()) {
-                if (!_has_empty_value_within(elem, seen_classes, seen_aliases)) {
+                if (!_has_empty_value_within(elem, mut seen_classes, mut seen_aliases)) {
                     return false;
                 }
             }
@@ -437,7 +437,7 @@ function _has_empty_value_within(
                 return false;
             }
             seen_aliases.push(alias);
-            let result = _has_empty_value_within(alias.target(), seen_classes, seen_aliases);
+            let result = _has_empty_value_within(alias.target(), mut seen_classes, mut seen_aliases);
             let _ = seen_aliases.pop();
             result
         },
@@ -522,13 +522,13 @@ class _SchemaAnalysis {
         null
     }
 
-    function _insert_def(self, def: _SchemaDef) -> int throws never {
+    function _insert_def(mut self, move def: _SchemaDef) -> int throws never {
         let idx = self.defs.length();
-        self.defs.push(def);
+        self.defs.push(move def);
         idx
     }
 
-    function discover(self, ty: reflect.Type) -> void throws root.errors.Unsupported {
+    function discover(mut self, ty: reflect.Type) -> void throws root.errors.Unsupported {
         match (ty.kind()) {
             let prim: reflect.Primitive => match (prim.kind()) {
                 reflect.primitive.Kind.Unknown => {
@@ -570,7 +570,7 @@ class _SchemaAnalysis {
             },
             let u: reflect.Union => {
                 let members: reflect.Type[] = [];
-                _flatten_union(u.as_type(), members);
+                _flatten_union(u.as_type(), mut members);
                 for (let member in members) {
                     self.discover(member);
                 }
@@ -649,6 +649,10 @@ class _SchemaAnalysis {
                         }
                     }
                 }
+                let field_tys: reflect.Type[] = [];
+                for (let f in shown_fields) {
+                    field_tys.push(f.ty);
+                }
                 let idx = self._insert_def(_SchemaDef {
                     kind: _SchemaDefKind.Class,
                     display_name: cls.name(),
@@ -659,8 +663,8 @@ class _SchemaAnalysis {
                     status: _SchemaStatus.Json,
                 });
                 let _ = self.class_index.set(cls_ty, idx);
-                for (let f in shown_fields) {
-                    self.discover(f.ty);
+                for (let ft in field_tys) {
+                    self.discover(ft);
                 }
             },
             let alias: reflect.TypeAlias => {
@@ -686,7 +690,7 @@ class _SchemaAnalysis {
         }
     }
 
-    function solve(self) -> void throws never {
+    function solve(mut self) -> void throws never {
         let count = self.defs.length();
 
         // Phase 1: greatest fixpoint of `inhabited`.
@@ -795,7 +799,7 @@ class _SchemaAnalysis {
             },
             let u: reflect.Union => {
                 let members: reflect.Type[] = [];
-                _flatten_union(u.as_type(), members);
+                _flatten_union(u.as_type(), mut members);
                 for (let m in members) {
                     if (self.inhabited(m)) {
                         return true;
@@ -868,7 +872,7 @@ class _SchemaAnalysis {
             },
             let u: reflect.Union => {
                 let members: reflect.Type[] = [];
-                _flatten_union(u.as_type(), members);
+                _flatten_union(u.as_type(), mut members);
                 for (let m in members) {
                     if (self.status(m) == _SchemaStatus.Json) {
                         return _SchemaStatus.Json;
@@ -939,7 +943,7 @@ class _SchemaAnalysis {
                 _naming_shows(self.naming, ev.value().has_tag<sap.Skip>()),
             let u: reflect.Union => {
                 let members: reflect.Type[] = [];
-                _flatten_union(u.as_type(), members);
+                _flatten_union(u.as_type(), mut members);
                 for (let m in members) {
                     if (self.status(m) == _SchemaStatus.Json && self._finite(m, finite)) {
                         return true;
@@ -975,10 +979,9 @@ class _SchemaAnalysis {
     }
 
     function _body_inhabited(self, idx: int) -> bool throws never {
-        let def = self.defs[idx];
-        match (def.kind) {
+        match (self.defs[idx].kind) {
             _SchemaDefKind.Class => {
-                for (let f in def.fields) {
+                for (let f in self.defs[idx].fields) {
                     if (!self.inhabited(f.ty)) {
                         return false;
                     }
@@ -986,7 +989,7 @@ class _SchemaAnalysis {
                 true
             },
             _SchemaDefKind.Alias | _SchemaDefKind.Shaped => {
-                if let target: reflect.Type = def.target {
+                if let target: reflect.Type = self.defs[idx].target {
                     return self.inhabited(target);
                 }
                 true
@@ -996,13 +999,12 @@ class _SchemaAnalysis {
     }
 
     function _body_status(self, idx: int) -> _SchemaStatus throws never {
-        let def = self.defs[idx];
-        match (def.kind) {
+        match (self.defs[idx].kind) {
             _SchemaDefKind.Class => {
-                if (def.unfillable_field != null) {
+                if (self.defs[idx].unfillable_field != null) {
                     return _SchemaStatus.NoJson;
                 }
-                for (let f in def.fields) {
+                for (let f in self.defs[idx].fields) {
                     if (self.status(f.ty) != _SchemaStatus.Json) {
                         return _SchemaStatus.NoJson;
                     }
@@ -1010,7 +1012,7 @@ class _SchemaAnalysis {
                 _SchemaStatus.Json
             },
             _SchemaDefKind.Alias | _SchemaDefKind.Shaped => {
-                if let target: reflect.Type = def.target {
+                if let target: reflect.Type = self.defs[idx].target {
                     return self.status(target);
                 }
                 _SchemaStatus.Json
@@ -1020,13 +1022,12 @@ class _SchemaAnalysis {
     }
 
     function _body_finite(self, idx: int, finite: bool[]) -> bool throws never {
-        let def = self.defs[idx];
-        match (def.kind) {
+        match (self.defs[idx].kind) {
             _SchemaDefKind.Class => {
-                if (def.unfillable_field != null) {
+                if (self.defs[idx].unfillable_field != null) {
                     return false;
                 }
-                for (let f in def.fields) {
+                for (let f in self.defs[idx].fields) {
                     if (!self._finite(f.ty, finite)) {
                         return false;
                     }
@@ -1034,7 +1035,7 @@ class _SchemaAnalysis {
                 true
             },
             _SchemaDefKind.Alias | _SchemaDefKind.Shaped => {
-                if let target: reflect.Type = def.target {
+                if let target: reflect.Type = self.defs[idx].target {
                     return self._finite(target, finite);
                 }
                 true
@@ -1048,27 +1049,27 @@ class _SchemaAnalysis {
     function witness_reason(self, ty: reflect.Type) -> string throws never {
         let steps: string[] = [];
         let seen: set<int> = set.new();
-        let cause = self._witness_walk(ty, steps, seen);
+        let cause = self._witness_walk(ty, mut steps, mut seen);
         steps.join("") + cause
     }
 
-    function _witness_walk(self, ty: reflect.Type, steps: string[], seen: set<int>) -> string
+    function _witness_walk(self, ty: reflect.Type, mut steps: string[], mut seen: set<int>) -> string
         throws never
     {
         let st = self.status(ty);
         match (ty.kind()) {
             let u: reflect.Union => {
                 let members: reflect.Type[] = [];
-                _flatten_union(u.as_type(), members);
+                _flatten_union(u.as_type(), mut members);
                 for (let m in members) {
                     if (self.status(m) == st) {
-                        return self._witness_walk(m, steps, seen);
+                        return self._witness_walk(m, mut steps, mut seen);
                     }
                 }
                 `\`${ty.to_string()}\` has no JSON form`
             },
-            let arr: reflect.Array => self._witness_walk(arr.element_type(), steps, seen),
-            let m: reflect.Map => self._witness_walk(m.value_type(), steps, seen),
+            let arr: reflect.Array => self._witness_walk(arr.element_type(), mut steps, mut seen),
+            let m: reflect.Map => self._witness_walk(m.value_type(), mut steps, mut seen),
             let tup: reflect.Tuple => {
                 for (let elem in tup.element_types()) {
                     let is_culprit = if (st == _SchemaStatus.Empty) {
@@ -1077,26 +1078,26 @@ class _SchemaAnalysis {
                         self.status(elem) == _SchemaStatus.NoJson
                     };
                     if (is_culprit) {
-                        return self._witness_walk(elem, steps, seen);
+                        return self._witness_walk(elem, mut steps, mut seen);
                     }
                 }
                 `\`${ty.to_string()}\` has no JSON form`
             },
             let enm: reflect.Enum => {
                 if let idx: int = self.enum_index.get(enm.as_type()) {
-                    return self._witness_def(idx, ty, st, steps, seen);
+                    return self._witness_def(idx, ty, st, mut steps, mut seen);
                 }
                 `\`${ty.to_string()}\` has no JSON form`
             },
             let cls: reflect.Class => {
                 if let idx: int = self.class_index.get(cls.as_type()) {
-                    return self._witness_def(idx, ty, st, steps, seen);
+                    return self._witness_def(idx, ty, st, mut steps, mut seen);
                 }
                 `\`${ty.to_string()}\` has no JSON form`
             },
             let alias: reflect.TypeAlias => {
                 if let idx: int = self._find_alias_index(alias) {
-                    return self._witness_def(idx, ty, st, steps, seen);
+                    return self._witness_def(idx, ty, st, mut steps, mut seen);
                 }
                 `\`${ty.to_string()}\` has no JSON form`
             },
@@ -1109,36 +1110,35 @@ class _SchemaAnalysis {
         idx: int,
         ty: reflect.Type,
         st: _SchemaStatus,
-        steps: string[],
-        seen: set<int>,
+        mut steps: string[],
+        mut seen: set<int>,
     ) -> string throws never {
-        let def = self.defs[idx];
         if (!seen.add(idx)) {
-            return `every value of \`${def.display_name}\` is cyclic`;
+            return `every value of \`${self.defs[idx].display_name}\` is cyclic`;
         }
-        match (def.kind) {
+        match (self.defs[idx].kind) {
             _SchemaDefKind.Class => {
                 if (st != _SchemaStatus.Empty) {
-                    if let unfillable: string = def.unfillable_field {
-                        return `field \`${def.display_name}.${unfillable}\` is \`@sap.Skip\`, so JSON leaves it out, and its type has no empty value to hold`;
+                    if let unfillable: string = self.defs[idx].unfillable_field {
+                        return `field \`${self.defs[idx].display_name}.${unfillable}\` is \`@sap.Skip\`, so JSON leaves it out, and its type has no empty value to hold`;
                     }
                 }
-                for (let f in def.fields) {
+                for (let f in self.defs[idx].fields) {
                     let is_culprit = if (st == _SchemaStatus.Empty) {
                         !self.inhabited(f.ty)
                     } else {
                         self.status(f.ty) == _SchemaStatus.NoJson
                     };
                     if (is_culprit) {
-                        steps.push(`field \`${def.display_name}.${f.name}\`: `);
-                        return self._witness_walk(f.ty, steps, seen);
+                        steps.push(`field \`${self.defs[idx].display_name}.${f.name}\`: `);
+                        return self._witness_walk(f.ty, mut steps, mut seen);
                     }
                 }
-                `every value of \`${def.display_name}\` is cyclic, and JSON holds only finite values`
+                `every value of \`${self.defs[idx].display_name}\` is cyclic, and JSON holds only finite values`
             },
             _SchemaDefKind.Alias | _SchemaDefKind.Shaped => {
-                if let target: reflect.Type = def.target {
-                    return self._witness_walk(target, steps, seen);
+                if let target: reflect.Type = self.defs[idx].target {
+                    return self._witness_walk(target, mut steps, mut seen);
                 }
                 `\`${ty.to_string()}\` has no JSON form`
             },
@@ -1161,15 +1161,15 @@ class _AliasKeyEntry {
 /// (internal) Sets `doc` as the schema's `description`. A schema that already
 /// has one (such as an enum documenting its variants, or a shaped type) keeps
 /// its existing description after `doc`, separated by `"\n\n"`.
-function _describe_json(schema: json, doc: string?) -> void throws never {
+function _describe_json(mut schema: json, doc: string?) -> void throws never {
     let text: string = doc else {
         return;
     };
-    if let obj: map<string, json> = schema {
-        if let existing: string = obj.get("description") {
-            let _ = obj.set("description", `${text}\n\n${existing}`);
+    if (schema is map<string, json>) {
+        if let existing: string = schema.get("description") {
+            let _ = schema.set("description", `${text}\n\n${existing}`);
         } else {
-            let _ = obj.set("description", text);
+            let _ = schema.set("description", text);
         }
     }
 }
@@ -1177,20 +1177,22 @@ function _describe_json(schema: json, doc: string?) -> void throws never {
 /// (internal) Widens a schema to accept `null`. A plain `type` becomes a type
 /// list `[kind, "null"]` (and an `enum` gains `null`); a `const` or `$ref`
 /// becomes `anyOf`.
-function _with_null(base: json) -> json throws never {
-    if let obj: map<string, json> = base {
-        if (!obj.has("const")) {
-            if let kind: string = obj.get("type") {
+function _with_null(move base: json) -> json throws never {
+    if (base is map<string, json>) {
+        if (!base.has("const")) {
+            if let kind: string = base.get("type") {
                 let widened: json[] = [kind, "null"];
-                let _ = obj.set("type", widened);
-                if let values: json[] = obj.get("enum") {
-                    values.push(null);
+                let _ = base.set("type", move widened);
+                if let values: json[] = base.get("enum") {
+                    let updated = values;
+                    updated.push(null);
+                    let _ = base.set("enum", move updated);
                 }
-                return obj;
+                return base;
             }
         }
         let null_schema: map<string, json> = { "type": "null" };
-        let arms: json[] = [obj, null_schema];
+        let arms: json[] = [base, null_schema];
         let wrapper: map<string, json> = { "anyOf": arms };
         return wrapper;
     }
@@ -1282,7 +1284,7 @@ function _enum_documentation(enm: reflect.Enum, naming: Naming) -> string? throw
 function _shallow_copy_json_map(src: map<string, json>) -> map<string, json> throws never {
     let out: map<string, json> = {};
     for (let (let k, let v) in src.entries()) {
-        let _ = out.set(k, v);
+        let _ = out.set(k, move v);
     }
     out
 }
@@ -1299,7 +1301,7 @@ class _SchemaBuilder {
     referenced_classes: set<reflect.Type>,
     shaping: set<reflect.Type>,
 
-    function new(naming: Naming, analysis: _SchemaAnalysis) -> _SchemaBuilder throws never {
+    function new(naming: Naming, move analysis: _SchemaAnalysis) -> _SchemaBuilder throws never {
         let class_keys: map<reflect.Type, string> = {};
         let definitions: map<string, json> = {};
         _SchemaBuilder {
@@ -1315,7 +1317,7 @@ class _SchemaBuilder {
         }
     }
 
-    function _allocate_key(self, name: string) -> string throws never {
+    function _allocate_key(mut self, name: string) -> string throws never {
         let candidate = name;
         let n = 2;
         while (self.used_keys.has(candidate)) {
@@ -1326,7 +1328,7 @@ class _SchemaBuilder {
         candidate
     }
 
-    function _class_def_key(self, cls: reflect.Class) -> string throws never {
+    function _class_def_key(mut self, cls: reflect.Class) -> string throws never {
         let cls_ty = cls.as_type();
         if let existing: string = self.class_keys.get(cls_ty) {
             return existing;
@@ -1336,31 +1338,31 @@ class _SchemaBuilder {
         key
     }
 
-    function _alias_entry(self, alias: reflect.TypeAlias) -> _AliasKeyEntry throws never {
-        for (let entry in self.alias_entries) {
-            if (alias.same_declaration(entry.alias)) {
-                return entry;
+    function _alias_entry_idx(mut self, alias: reflect.TypeAlias) -> int throws never {
+        for (let i = 0; i < self.alias_entries.length(); i += 1) {
+            if (alias.same_declaration(self.alias_entries[i].alias)) {
+                return i;
             }
         }
         let key = self._allocate_key(alias.name());
-        let entry = _AliasKeyEntry {
+        let idx = self.alias_entries.length();
+        self.alias_entries.push(_AliasKeyEntry {
             alias: alias,
             key: key,
             building: false,
             referenced: false,
-        };
-        self.alias_entries.push(entry);
-        entry
+        });
+        idx
     }
 
-    function emit(self, ty: reflect.Type) -> json throws root.errors.Unsupported {
+    function emit(mut self, ty: reflect.Type) -> json throws root.errors.Unsupported {
         if let shape: reflect.Type = _llm_shape(ty) {
             return self.shaped(ty, shape);
         }
         match (ty.kind()) {
             let u: reflect.Union => {
                 let flat: reflect.Type[] = [];
-                _flatten_union(u.as_type(), flat);
+                _flatten_union(u.as_type(), mut flat);
                 self.union_schema(flat)
             },
             let arr: reflect.Array => {
@@ -1404,14 +1406,14 @@ class _SchemaBuilder {
                 if (!keys.any_string) {
                     if (keys.int_pattern && keys.literals.is_empty()) {
                         let prop_names: map<string, json> = { "pattern": _bigint_pattern() };
-                        let _ = out.set("propertyNames", prop_names);
+                        let _ = out.set("propertyNames", move prop_names);
                     } else if (!keys.int_pattern) {
                         let enum_vals: json[] = [];
                         for (let k in keys.literals) {
                             enum_vals.push(k);
                         }
                         let prop_names: map<string, json> = { "enum": enum_vals };
-                        let _ = out.set("propertyNames", prop_names);
+                        let _ = out.set("propertyNames", move prop_names);
                     } else {
                         let enum_vals: json[] = [];
                         for (let k in keys.literals) {
@@ -1421,7 +1423,7 @@ class _SchemaBuilder {
                         let enum_branch: map<string, json> = { "enum": enum_vals };
                         let branches: json[] = [pattern_branch, enum_branch];
                         let prop_names: map<string, json> = { "anyOf": branches };
-                        let _ = out.set("propertyNames", prop_names);
+                        let _ = out.set("propertyNames", move prop_names);
                     }
                 }
                 out
@@ -1512,8 +1514,8 @@ class _SchemaBuilder {
                     };
                     variants.push(_naming_key(self.naming, v.name, alias_name, rename_key));
                 }
-                let out: map<string, json> = { "type": "string", "enum": variants };
-                _describe_json(out, _enum_documentation(enm, self.naming));
+                let out: json = map { "type": "string", "enum": variants };
+                _describe_json(mut out, _enum_documentation(enm, self.naming));
                 out
             },
             let ev: reflect.EnumVariant => {
@@ -1542,7 +1544,7 @@ class _SchemaBuilder {
         }
     }
 
-    function shaped(self, ty: reflect.Type, shape: reflect.Type) -> json
+    function shaped(mut self, ty: reflect.Type, shape: reflect.Type) -> json
         throws root.errors.Unsupported
     {
         if (!self.shaping.add(ty)) {
@@ -1552,11 +1554,11 @@ class _SchemaBuilder {
         }
         let schema = self.emit(shape);
         let _ = self.shaping.remove(ty);
-        _describe_json(schema, _llm_shape_hint(ty));
+        _describe_json(mut schema, _llm_shape_hint(ty));
         schema
     }
 
-    function union_schema(self, members: reflect.Type[]) -> json throws root.errors.Unsupported {
+    function union_schema(mut self, members: reflect.Type[]) -> json throws root.errors.Unsupported {
         let has_null = false;
         let kept: reflect.Type[] = [];
         for (let m in members) {
@@ -1575,20 +1577,21 @@ class _SchemaBuilder {
             return out;
         }
         if (schemas.length() == 1) {
+            let only = schemas.pop() ?? root.sys.panic("non-empty schemas");
             if (has_null) {
-                return _with_null(schemas[0]);
+                return _with_null(move only);
             }
-            return schemas[0];
+            return only;
         }
         if (has_null) {
             let null_schema: map<string, json> = { "type": "null" };
-            schemas.push(null_schema);
+            schemas.push(move null_schema);
         }
         let out: map<string, json> = { "anyOf": schemas };
         out
     }
 
-    function reference_class(self, cls: reflect.Class) -> json throws root.errors.Unsupported {
+    function reference_class(mut self, cls: reflect.Class) -> json throws root.errors.Unsupported {
         let cls_ty = cls.as_type();
         let _ = self.referenced_classes.add(cls_ty);
         let key = self._class_def_key(cls);
@@ -1597,37 +1600,37 @@ class _SchemaBuilder {
             // A shape that holds its own type through a class definition ends
             // at the `$ref` back to it, so clear the active shape guard while
             // building the definition body.
-            let saved_shaping = self.shaping;
+            let saved_shaping = self.shaping.clone();
             self.shaping = set.new();
             let def_schema = self.class_object(cls);
             self.shaping = saved_shaping;
             let _ = self.building_classes.remove(cls_ty);
-            let _ = self.definitions.set(key, def_schema);
+            let _ = self.definitions.set(key, move def_schema);
         }
         let out: map<string, json> = { "$ref": `#/$defs/${_json_pointer_escape(key)}` };
         out
     }
 
-    function reference_alias(self, alias: reflect.TypeAlias) -> json
+    function reference_alias(mut self, alias: reflect.TypeAlias) -> json
         throws root.errors.Unsupported
     {
-        let entry = self._alias_entry(alias);
-        entry.referenced = true;
-        let key = entry.key;
-        if (!self.definitions.has(key) && !entry.building) {
-            entry.building = true;
-            let saved_shaping = self.shaping;
+        let idx = self._alias_entry_idx(alias);
+        self.alias_entries[idx].referenced = true;
+        let key = self.alias_entries[idx].key;
+        if (!self.definitions.has(key) && !self.alias_entries[idx].building) {
+            self.alias_entries[idx].building = true;
+            let saved_shaping = self.shaping.clone();
             self.shaping = set.new();
             let def_schema = self.emit(alias.target());
             self.shaping = saved_shaping;
-            entry.building = false;
-            let _ = self.definitions.set(key, def_schema);
+            self.alias_entries[idx].building = false;
+            let _ = self.definitions.set(key, move def_schema);
         }
         let out: map<string, json> = { "$ref": `#/$defs/${_json_pointer_escape(key)}` };
         out
     }
 
-    function class_object(self, cls: reflect.Class) -> json throws root.errors.Unsupported {
+    function class_object(mut self, cls: reflect.Class) -> json throws root.errors.Unsupported {
         if (_is_runtime_owned_class(cls)) {
             throw root.errors.Unsupported {
                 message: `json_schema: \`${cls.name()}\` has no JSON form`,
@@ -1671,9 +1674,9 @@ class _SchemaBuilder {
             // A fallback class's literal fields name its tag: any value of the
             // tag's kind matches, which is what makes it the fallback arm.
             if (fallback) {
-                if let tag_obj: map<string, json> = property {
-                    if (tag_obj.has("const")) {
-                        let const_val = tag_obj.delete("const");
+                if (property is map<string, json>) {
+                    if (property.has("const")) {
+                        let const_val = property.delete("const");
                         let kind = match (const_val) {
                             let _: bool => "boolean",
                             let _: int => "number",
@@ -1681,7 +1684,7 @@ class _SchemaBuilder {
                             let _: bigint => "number",
                             _ => "string",
                         };
-                        let _ = tag_obj.set("type", kind);
+                        let _ = property.set("type", kind);
                     }
                 }
             }
@@ -1691,19 +1694,21 @@ class _SchemaBuilder {
             } else {
                 null
             };
-            _describe_json(property, _documentation(field_desc, f.docstring()));
-            let _ = properties.set(key, property);
+            _describe_json(mut property, _documentation(field_desc, f.docstring()));
+            let _ = properties.set(key, move property);
             if (!_accepts_null(f.type)) {
                 required.push(key);
             }
         }
-        let out: map<string, json> = {
+        let out: json = map {
             "type": "object",
             "properties": properties,
             "required": required,
         };
         if (flatten || fallback) {
-            let _ = out.set("additionalProperties", true);
+            if (out is map<string, json>) {
+                let _ = out.set("additionalProperties", true);
+            }
         }
         let cls_desc_tag = cls.tag<sap.Description>();
         let cls_desc: string? = if let tag: sap.Description = cls_desc_tag {
@@ -1711,7 +1716,7 @@ class _SchemaBuilder {
         } else {
             null
         };
-        _describe_json(out, _documentation(cls_desc, cls.docstring()));
+        _describe_json(mut out, _documentation(cls_desc, cls.docstring()));
         out
     }
 }
@@ -1735,7 +1740,7 @@ function _build_schema(t: reflect.Type, naming: Naming) -> json throws root.erro
         },
     }
 
-    let builder = _SchemaBuilder.new(naming, analysis);
+    let builder = _SchemaBuilder.new(naming, move analysis);
     let root_class: reflect.Class? = match (t.kind()) {
         let cls: reflect.Class => {
             if (_llm_shape(cls.as_type()) == null && _media_kind(cls.as_type()) == null) {
@@ -1768,8 +1773,8 @@ function _build_schema(t: reflect.Type, naming: Naming) -> json throws root.erro
     }
 
     if (builder.definitions.length() > 0) {
-        if let root_obj: map<string, json> = root_schema {
-            let _ = root_obj.set("$defs", builder.definitions);
+        if (root_schema is map<string, json>) {
+            let _ = root_schema.set("$defs", move builder.definitions);
         } else {
             throw root.errors.Unsupported {
                 message: "json_schema: schema root must be a JSON object",

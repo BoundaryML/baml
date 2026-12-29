@@ -40,8 +40,8 @@ interface        reflect.VariantTag               <builtin>/reflect/tags.baml:29
 class            reflect.Type                     <builtin>/reflect/type.baml:8
 enum             reflect.class.Kind               <builtin>/reflect/class/class.baml:2
 class            reflect.class.Field              <builtin>/reflect/class/class.baml:14
-class            reflect.class.Builder            <builtin>/reflect/class/class.baml:89
-class            reflect.class.PendingType        <builtin>/reflect/class/class.baml:140
+class            reflect.class.Builder            <builtin>/reflect/class/class.baml:91
+class            reflect.class.PendingType        <builtin>/reflect/class/class.baml:142
 class            reflect.enum.Value               <builtin>/reflect/enum/enum.baml:2
 class            reflect.errors.CompilationError  <builtin>/reflect/errors/errors.baml:2
 class            reflect.errors.NotFound          <builtin>/reflect/errors/errors.baml:13

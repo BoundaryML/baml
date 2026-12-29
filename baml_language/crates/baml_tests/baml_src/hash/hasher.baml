@@ -1,15 +1,19 @@
 class RecordingHasher {
-    bytes uint8array
-    writes int
+    bytes baml.sync.Mutex<uint8array>
+    writes baml.sync.Mutex<int>
 
     implements baml.hash.Hasher {
         function write(self, bytes: uint8array) -> void throws never {
-            self.bytes = self.bytes.concat(bytes);
-            self.writes += 1;
+            self.bytes.with((mut cur) -> {
+                cur = cur.concat(bytes);
+            });
+            self.writes.with((mut n) -> {
+                n += 1;
+            });
         }
 
         function finish(self) -> int throws never {
-            self.bytes.length()
+            self.bytes.with((mut cur) -> { cur.length() })
         }
     }
 }
@@ -29,7 +33,10 @@ class ManualHash {
 }
 
 function new_recording_hasher() -> RecordingHasher throws never {
-    RecordingHasher { bytes: b"", writes: 0 }
+    RecordingHasher {
+        bytes: baml.sync.Mutex.new(b""),
+        writes: baml.sync.Mutex.new(0),
+    }
 }
 
 function feed<T extends baml.ops.Equals>(value: T, state: baml.hash.Hasher) -> void throws never {
@@ -63,7 +70,7 @@ test "finish is repeatable and does not reset" {
 }
 
 test "hasher references share the same state" {
-    let state = baml.hash.DefaultHasher.new();
+    let state = baml.hash.DefaultHasher.new().readonly();
     let alias: baml.hash.Hasher = state;
     alias.write("shared".to_utf8())
     let expected = baml.hash.DefaultHasher.new();
@@ -74,12 +81,12 @@ test "hasher references share the same state" {
 test "users can implement Hasher and use its methods as values" {
     let state = new_recording_hasher();
     assert.equal(write_through_interface(state, "abc".to_utf8()), 3)
-    let view: baml.hash.Hasher = state;
+    let view: baml.hash.Hasher = state.clone();
     let write = view.write;
     let finish = view.finish;
     write("de".to_utf8())
     assert.equal(finish(), 5)
-    assert.equal(state.bytes, "abcde".to_utf8())
+    assert.equal(state.bytes.with((mut cur) -> { cur.clone() }), "abcde".to_utf8())
 }
 
 test "custom Hash feeds the caller's Hasher without extra encoding" {
@@ -87,9 +94,12 @@ test "custom Hash feeds the caller's Hasher without extra encoding" {
     feed(ManualHash { value: "hello" }, state)
     let expected = new_recording_hasher();
     "hello".hash(expected)
-    assert.equal(state.bytes, expected.bytes)
-    assert.is_true(state.writes > 0)
-    assert.equal(state.finish(), state.bytes.length())
+    assert.equal(
+        state.bytes.with((mut cur) -> { cur.clone() }),
+        expected.bytes.with((mut cur) -> { cur.clone() }),
+    )
+    assert.is_true(state.writes.with((mut n) -> { n }) > 0)
+    assert.equal(state.finish(), state.bytes.with((mut cur) -> { cur.length() }))
 }
 
 interface HashableItem requires baml.ops.Equals {}
@@ -117,13 +127,13 @@ test "Hash requirements remain visible through abstract fields" {
 
 class AllocatingHasher {
     delegate baml.hash.DefaultHasher
-    scratch int[]
+    scratch baml.sync.Mutex<int[]>
 
     implements baml.hash.Hasher {
         function write(self, bytes: uint8array) -> void throws never {
             let index = 0;
             while (index < 4096) {
-                self.scratch = [index, index + 1];
+                self.scratch.set([index, index + 1]);
                 index += 1;
             }
             self.delegate.write(bytes)
@@ -145,11 +155,11 @@ test "structural hashing retains pending values across allocation callbacks" {
     values.hash(expected)
     let allocating = AllocatingHasher {
         delegate: baml.hash.DefaultHasher.new(),
-        scratch: [],
+        scratch: baml.sync.Mutex.new([]),
     };
     values.hash(allocating)
     assert.equal(allocating.finish(), expected.finish())
-    assert.equal(allocating.scratch, [4095, 4096])
+    assert.equal(allocating.scratch.with((mut s) -> { s.clone() }), [4095, 4096])
 }
 
 class FailingHasher {
@@ -195,11 +205,11 @@ class OptionalHash {
 
 class OptionalWriter {
     delegate baml.hash.DefaultHasher
-    observed int
+    observed baml.sync.Mutex<int>
 
     implements baml.hash.Hasher {
         function write(self, bytes: uint8array, marker: int = 17) -> void throws never {
-            self.observed = marker;
+            self.observed.set(marker);
             self.delegate.write(bytes)
         }
 
@@ -210,10 +220,10 @@ class OptionalWriter {
 }
 
 test "Hash and Hasher callbacks preserve optional implementation parameters" {
-    let state = OptionalWriter { delegate: baml.hash.DefaultHasher.new(), observed: 0 };
+    let state = OptionalWriter { delegate: baml.hash.DefaultHasher.new(), observed: baml.sync.Mutex.new(0) };
     feed(OptionalHash { value: 1 }, state)
     let expected = baml.hash.DefaultHasher.new();
     8.hash(expected)
     assert.equal(state.finish(), expected.finish())
-    assert.equal(state.observed, 17)
+    assert.equal(state.observed.with((mut n) -> { n }), 17)
 }

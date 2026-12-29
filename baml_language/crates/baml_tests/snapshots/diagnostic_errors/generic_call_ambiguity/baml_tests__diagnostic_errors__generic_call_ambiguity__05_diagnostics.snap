@@ -11,6 +11,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·        ╰── expected `int`, found `bool`
     ╰────
 
+  [type] E0200
+
+  × cannot move out of `v`: `v` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[generic_call.baml:11:5]
+ 11 │     v
+    ·     ─
+    ╰────
+
   [type] E0001
 
   × mismatched types

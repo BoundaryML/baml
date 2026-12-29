@@ -1446,7 +1446,7 @@ fn nb133_interface_default_nested_field_assign_lowers_cleanly() {
 class Var { x: int }
 interface HasOut {
     output: Var
-    function bump(self) -> void throws never { self.output.x = 5; }
+    function bump(mut self) -> void throws never { self.output.x = 5; }
 }
 class C {
     output: Var
@@ -1466,7 +1466,7 @@ fn nb134_never_call_narrows_like_return() {
     assert_lowers_cleanly(
         "nb134",
         r#"
-function pick(xs: int[][]) -> int {
+function pick(move xs: int[][]) -> int {
     let x = xs.pop();
     if (x == null) {
         baml.sys.panic("non-empty");

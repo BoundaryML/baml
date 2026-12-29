@@ -56,9 +56,10 @@ function _media_shape(t: reflect.Type) -> string {
 function _media_envelope(m: root.content.Media) -> baml.json.json {
     baml.json.from(m.media) catch_all (e) {
         _ => {
+            let msg = e.to_string();
             throw baml.errors.UnknownError {
                 data: e,
-                message: [e.to_string()],
+                message: [msg],
             };
         },
     }

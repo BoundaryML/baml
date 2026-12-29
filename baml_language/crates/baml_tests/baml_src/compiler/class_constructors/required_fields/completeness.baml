@@ -78,7 +78,7 @@ test "an unresolved field type throws only its primary diagnostic" {
         {
             "explicit.baml": `
                 class Holder { value: MissingType }
-                function run(value: unknown) -> Holder { Holder { value } }
+                function run(move value: unknown) -> Holder { Holder { value } }
             `,
         },
         root.compiler.ExactDiagnostic {
@@ -151,7 +151,7 @@ test "rigid generic parameters require explicit values" {
         {
             "explicit.baml": `
                 class Box<T> { value: T }
-                function make<T>(value: T) -> Box<T> { Box<T> { value } }
+                function make<T>(move value: T) -> Box<T> { Box<T> { value } }
             `,
         },
     )
@@ -245,7 +245,7 @@ test "an exact class spread supplies omitted fields" {
         {
             "spread.baml": `
                 class Job { id: int, label: string }
-                function run(base: Job) -> Job { Job { ...base } }
+                function run(move base: Job) -> Job { Job { ...base } }
             `,
         },
     )

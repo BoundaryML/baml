@@ -40,31 +40,31 @@ class Request {
     }
 
     /// Sets the HTTP method, e.g. `"GET"` or `"POST"`. Mutates and returns `self`.
-    function set_method(self, method: string) -> Request throws never {
+    function set_method(move self, method: string) -> Request throws never {
         self.method = method;
         self
     }
 
     /// Replaces all headers with `headers`. Mutates and returns `self`.
-    function set_headers(self, headers: map<string, string>) -> Request throws never {
+    function set_headers(move self, move headers: map<string, string>) -> Request throws never {
         self.headers = headers;
         self
     }
 
     /// Sets the request body. Mutates and returns `self`.
-    function set_body(self, body: string) -> Request throws never {
+    function set_body(move self, body: string) -> Request throws never {
         self.body = body;
         self
     }
 
     /// Sets the end-to-end limit (see `timeout`). Mutates and returns `self`.
-    function set_timeout(self, timeout: root.time.Duration?) -> Request throws never {
+    function set_timeout(move self, timeout: root.time.Duration?) -> Request throws never {
         self.timeout = timeout;
         self
     }
 
     /// Sets the connection limit (see `connect_timeout`). Mutates and returns `self`.
-    function set_connect_timeout(self, connect_timeout: root.time.Duration?) -> Request
+    function set_connect_timeout(move self, connect_timeout: root.time.Duration?) -> Request
         throws never
     {
         self.connect_timeout = connect_timeout;

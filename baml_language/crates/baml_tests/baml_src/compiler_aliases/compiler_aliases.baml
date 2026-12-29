@@ -13,7 +13,7 @@ test "compiler_alias_media_factories_and_methods" {
     assert.equal(p.mime_type(), "application/pdf")
 }
 
-function iterate_alias(values: string[]) -> string throws never {
+function iterate_alias(move values: string[]) -> string throws never {
     let iterable: baml.iter.Iterable<Item=string, Error=never> = values;
     iterable.iter().collect().join(",")
 }

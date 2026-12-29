@@ -47,14 +47,14 @@ interface Index<Idx> requires root.Concrete {
 implement<T> Index<int> for T[] {
     type Output = T;
     function index(self, idx: int) -> T throws never {
-        self[idx]
+        self[idx].clone()
     }
 }
 
 implement<K, V> Index<K> for map<K, V> {
     type Output = V;
     function index(self, idx: K) -> V throws never {
-        self[idx]
+        self[idx].clone()
     }
 }
 

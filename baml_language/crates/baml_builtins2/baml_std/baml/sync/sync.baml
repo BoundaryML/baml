@@ -293,7 +293,7 @@ rust "baml_runtime" class Permit {
 }
 
 implement<T, E> root.spawn.Modifier<T, E> for Semaphore {
-    function apply(self, plan: root.spawn.Plan<T, E>) -> root.spawn.Plan<T, E> throws never {
+    function apply(self, move plan: root.spawn.Plan<T, E>) -> root.spawn.Plan<T, E> throws never {
         root.spawn.Plan {
             ...plan,
             semaphores: plan.semaphores.concat([self]),
@@ -649,7 +649,7 @@ rust "baml_runtime" class Channel<T> {
         type Item = T;
         type Error = never;
 
-        function next(self) -> T | root.iter.Done throws never {
+        function next(mut self) -> T | root.iter.Done throws never {
             self.recv() catch (_) {
                 ChannelClosed => root.iter.Done {},
             }
@@ -668,4 +668,75 @@ function _channel_new<T>(capacity: int) -> Channel<T> throws never {
             return;
         }
     `
+}
+
+/// Exclusive mutable access to an owned `T` shared across tasks.
+///
+/// `Mutex<T>` is a shared handle (like [`Semaphore`]): copying or cloning a
+/// `Mutex<T>` shares the same underlying lock and value. Access is mutually
+/// exclusive and non-reentrant; `with` holds the lock across `fn` and releases
+/// it however `fn` exits (returning, throwing, panicking, or being cancelled).
+class Mutex<T> {
+    _sem: Semaphore,
+    _value: T,
+
+    /// Creates a new mutex owning `value`.
+    function new(move value: T) -> Mutex<T> throws never {
+        let sem = Semaphore.new(1) catch (_) {
+            _ => root.sys.panic("Mutex: Semaphore.new(1) failed"),
+        };
+        Mutex<T> {
+            _sem: sem,
+            _value: value,
+        }
+    }
+
+    /// Runs `fn` with exclusive mutable access to the inner value and returns
+    /// what `fn` returns. The lock is released however `fn` exits.
+    function with<R, E>(self, fn: (mut T) -> R throws E) -> R throws E {
+        self._sem.with(() -> R throws E {
+            let val = self._get();
+            defer {
+                self._set(move val);
+            }
+            fn(mut val)
+        })
+    }
+
+    /// Replaces the inner value with `value`.
+    function set(self, move value: T) -> void throws never {
+        self._sem.with(() -> void throws never {
+            self._set(move value);
+        })
+    }
+
+    /// Replaces the inner value with `value` and returns the previous value.
+    function replace(self, move value: T) -> T throws never {
+        self._sem.with(() -> T throws never {
+            let old = self._get();
+            self._set(move value);
+            old
+        })
+    }
+
+    //baml:trust_me_bro
+    function _get(self) -> T throws never {
+        `
+            bb0: {
+                _0 = copy _1.1;
+                return;
+            }
+        `
+    }
+
+    //baml:trust_me_bro
+    function _set(self, move value: T) -> void throws never {
+        `
+            bb0: {
+                _1.1 = copy _2;
+                _0 = const null;
+                return;
+            }
+        `
+    }
 }

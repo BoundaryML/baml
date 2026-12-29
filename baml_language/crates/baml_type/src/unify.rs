@@ -321,7 +321,7 @@ pub fn var_under_union(param: &ParamTy, ty: &Ty) -> bool {
                 args.iter().any(|a| occurs(param, a, in_union))
                     || assoc.iter().any(|(_, t)| occurs(param, t, in_union))
             }
-            Ty::List(inner) => occurs(param, inner, in_union),
+            Ty::List(inner) | Ty::ReadOnly(inner) => occurs(param, inner, in_union),
             Ty::Map {
                 key: k, value: v, ..
             }
@@ -497,6 +497,7 @@ pub fn nf(ty: &Ty, enum_variants: EnumVariants) -> Ty {
                     name: p.name.clone(),
                     ty: nf(&p.ty, enum_variants),
                     mode: p.mode,
+                    pass_mode: p.pass_mode,
                 })
                 .collect(),
             ret: Box::new(nf(ret, enum_variants)),
@@ -745,7 +746,10 @@ fn unify_into_at(
                 depth + 1,
             ))
         }
-        (Ty::List(xi), Ty::List(yi)) => unify_into_at(xi, yi, vars, env, bindings, depth + 1),
+        (Ty::List(xi), Ty::List(yi)) | (Ty::ReadOnly(xi), Ty::ReadOnly(yi)) => {
+            unify_into_at(xi, yi, vars, env, bindings, depth + 1)
+        }
+        (Ty::ReadOnly(_), _) | (_, Ty::ReadOnly(_)) => Overlap::No,
         (Ty::Tuple(xs), Ty::Tuple(ys)) if xs.len() == ys.len() => match env.tuple_elements {
             TupleElements::StopAtDisjoint => unify_all(xs, ys, vars, env, bindings, depth + 1),
             TupleElements::All => xs
@@ -1077,6 +1081,7 @@ pub fn rewrite_ty<N: Head>(ty: &Ty<N>, rewrite: &mut dyn FnMut(&Ty<N>) -> Option
     }
     match ty {
         Ty::List(inner) => Ty::List(Box::new(rewrite_ty(inner, rewrite))),
+        Ty::ReadOnly(inner) => Ty::ReadOnly(Box::new(rewrite_ty(inner, rewrite))),
         Ty::Map { key: k, value: v } => Ty::Map {
             key: Box::new(rewrite_ty(k, rewrite)),
             value: Box::new(rewrite_ty(v, rewrite)),
@@ -1113,6 +1118,7 @@ pub fn rewrite_ty<N: Head>(ty: &Ty<N>, rewrite: &mut dyn FnMut(&Ty<N>) -> Option
                         name: param.name.clone(),
                         ty: rewrite_ty(&param.ty, rewrite),
                         mode: param.mode,
+                        pass_mode: param.pass_mode,
                     })
                     .collect(),
                 ret: Box::new(rewrite_ty(ret, rewrite)),

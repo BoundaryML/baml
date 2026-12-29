@@ -67,14 +67,19 @@ test "bound_validator_mapped" {
 
 // Uses a separate Counter class to avoid collision with assignments.Counter.
 class ClsCounter {
-  value int
-  function increment(self) -> int { self.value += 1; self.value }
+  value baml.sync.Mutex<int>
+  function increment(self) -> int {
+    self.value.with((mut v) -> {
+      v += 1;
+      v
+    })
+  }
 }
 
 function closures_mutation_after_bind() -> int {
-  let c = ClsCounter { value: 0 };
+  let c = ClsCounter { value: baml.sync.Mutex.new(0) };
   let inc = c.increment;
-  c.value = 100;
+  c.value.set(100);
   inc()
 }
 
@@ -85,7 +90,7 @@ test "mutation_after_bind" {
 // ─── repeated_bound_calls ─────────────────────────────────────────────────────
 
 function closures_repeated_bound_calls() -> int {
-  let c = ClsCounter { value: 0 };
+  let c = ClsCounter { value: baml.sync.Mutex.new(0) };
   let inc = c.increment;
   inc();
   inc();
@@ -144,7 +149,7 @@ test "strategy_swap" {
 
 class ClsBox<T> {
   value T
-  function unwrap(self) -> T { self.value }
+  function unwrap(self) -> T { self.value.clone() }
 }
 
 function closures_generic_unwrap() -> int {

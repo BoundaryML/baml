@@ -2,6 +2,54 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0200
+
+  × cannot move out of `self.value`: `self` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+   ╭─[classes.baml:9:9]
+ 9 │         self.value
+   ·         ──────────
+   ╰────
+
+  [type] E0200
+
+  × cannot move out of `value`: `value` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[classes.baml:26:28]
+ 26 │         Wrapper<T> { data: value }
+    ·                            ─────
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `self.first`: `self` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[classes.baml:43:9]
+ 43 │         self.first
+    ·         ──────────
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `self.second`: `self` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[classes.baml:47:9]
+ 47 │         self.second
+    ·         ───────────
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `self.second`: `self` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[classes.baml:51:29]
+ 51 │         Pair<B, A> { first: self.second, second: self.first }
+    ·                             ───────────
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `self.first`: `self` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[classes.baml:51:50]
+ 51 │         Pair<B, A> { first: self.second, second: self.first }
+    ·                                                  ──────────
+    ╰────
+
   [type] E0001
 
   × mismatched types
@@ -9,6 +57,14 @@ source: crates/baml_tests/src/generated_tests.rs
  75 │         Maker<T> { data: params }
     ·                          ───┬──
     ·                             ╰── expected `T`, found `string`
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `params`: `params` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[classes.baml:79:26]
+ 79 │         Maker<T> { data: params }
+    ·                          ──────
     ╰────
 
   [type] E0001
@@ -28,6 +84,14 @@ source: crates/baml_tests/src/generated_tests.rs
      ╭─[classes.baml:113:14]
  113 │     function bad<T>(x: T) -> T {
      ·              ───
+     ╰────
+
+  [type] E0200
+
+  × cannot move out of `x`: `x` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+     ╭─[classes.baml:114:9]
+ 114 │         x
+     ·         ─
      ╰────
 
   [type] E0001
@@ -60,6 +124,46 @@ source: crates/baml_tests/src/generated_tests.rs
      ╭─[classes.baml:145:42]
  145 │ function wrong_arity_on_non_generic() -> Plain<int> {
      ·                                          ──────────
+     ╰────
+
+  [type] E0200
+
+  × cannot move out of `value`: `value` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+     ╭─[classes.baml:174:28]
+ 174 │         Factory<T> { data: value }
+     ·                            ─────
+     ╰────
+
+  [type] E0200
+
+  × cannot move out of `self.data`: `self` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+     ╭─[classes.baml:178:9]
+ 178 │         self.data
+     ·         ─────────
+     ╰────
+
+  [type] E0200
+
+  × cannot move out of `v`: `v` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+     ╭─[classes.baml:196:25]
+ 196 │             let v: T => v,
+     ·                         ─
+     ╰────
+
+  [type] E0200
+
+  × cannot move out of `default`: `default` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+     ╭─[classes.baml:197:21]
+ 197 │             null => default,
+     ·                     ───────
+     ╰────
+
+  [type] E0200
+
+  × cannot move out of `self.items[..]`: cannot move an element out of an indexed container (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+     ╭─[classes.baml:215:9]
+ 215 │         self.items[0]
+     ·         ─────────────
      ╰────
 
   [type] E0001

@@ -326,7 +326,7 @@ class Uint8Array {
 
     /// Sorts the bytes in place, ascending.
     //baml:trust_me_bro
-    function sort(self) -> null throws never {
+    function sort(mut self) -> null throws never {
         `
             bb0: {
                 _0 = heap.bytes_sort(copy _1);

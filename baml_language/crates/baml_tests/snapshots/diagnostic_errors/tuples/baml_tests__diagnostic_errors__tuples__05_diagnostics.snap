@@ -10,6 +10,14 @@ source: crates/baml_tests/src/generated_tests.rs
    ·                                              ───
    ╰────
 
+  [type] E0199
+
+  × cannot mutate through read-only value: `t` is a read-only parameter (declare `mut t` to mutate)
+   ╭─[immutable.baml:1:46]
+ 1 │ function replace(t: (int, string)) -> null { t.0 = 2; }
+   ·                                              ───
+   ╰────
+
   [type] E0001
 
   × cannot assign to a tuple field: tuples are immutable; build a new tuple instead
@@ -18,9 +26,25 @@ source: crates/baml_tests/src/generated_tests.rs
    ·                                               ───
    ╰────
 
+  [type] E0199
+
+  × cannot mutate through read-only value: `t` is a read-only parameter (declare `mut t` to mutate)
+   ╭─[immutable.baml:2:47]
+ 2 │ function compound(t: (int, string)) -> null { t.0 += 2; }
+   ·                                               ───
+   ╰────
+
   [type] E0001
 
   × cannot assign to a tuple field: tuples are immutable; build a new tuple instead
+   ╭─[immutable.baml:3:48]
+ 3 │ function nested(t: ((int,), string)) -> null { t.0.0 = 2; }
+   ·                                                ─────
+   ╰────
+
+  [type] E0199
+
+  × cannot mutate through read-only value: `t` is a read-only parameter (declare `mut t` to mutate)
    ╭─[immutable.baml:3:48]
  3 │ function nested(t: ((int,), string)) -> null { t.0.0 = 2; }
    ·                                                ─────
@@ -265,6 +289,14 @@ source: crates/baml_tests/src/generated_tests.rs
  68 │ │       c
  69 │ ├─▶ }
     · ╰──── expected `TpCell<(int, bool) | (string, bool)>`, found `TpCell<(int | string, bool)>`
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `c`: `c` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[tuples.baml:68:5]
+ 68 │     c
+    ·     ─
     ╰────
 
   [type] E0001

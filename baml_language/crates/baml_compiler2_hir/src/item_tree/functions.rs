@@ -77,6 +77,7 @@ pub enum MethodOwner {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionParam {
     pub name: Name,
+    pub pass_mode: baml_base::PassMode,
     pub type_expr: Option<ast::TypeExpr>,
     pub default: Option<DefaultExprRef>,
     /// The whole `name: Type`, which is what a diagnostic underlines.

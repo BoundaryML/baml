@@ -980,6 +980,7 @@ fn substitute_template_to_runtime(
                     name: p.name.clone(),
                     ty: substitute_template_to_runtime(env, &p.ty, args)?,
                     mode: p.mode,
+                    pass_mode: p.pass_mode,
                 });
             }
             Some(RuntimeTy::Function {
@@ -1094,6 +1095,7 @@ fn strip_required_param_names(ty: &RuntimeTy) -> RuntimeTy {
                     name: p.name.clone().filter(|_| p.is_optional()),
                     ty: strip_required_param_names(&p.ty),
                     mode: p.mode,
+                    pass_mode: p.pass_mode,
                 })
                 .collect(),
             ret: Box::new(strip_required_param_names(ret)),

@@ -2,6 +2,14 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0199
+
+  × cannot mutate through read-only value: `x` is a read-only parameter (declare `mut x` to mutate)
+    ╭─[short_circuit_narrowing.baml:22:9]
+ 22 │         x = B { b: "replaced" };
+    ·         ─
+    ╰────
+
   [type] E0007
 
   × type `A | B` has no member `a`: its members implement no common interface that declares `a`
@@ -24,6 +32,22 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[short_circuit_narrowing.baml:37:24]
  37 │     let ok = x is A && x.a == 1;
     ·                        ───
+    ╰────
+
+  [type] E0199
+
+  × cannot mutate through read-only value: `x` is a read-only parameter (declare `mut x` to mutate)
+    ╭─[short_circuit_narrowing.baml:39:9]
+ 39 │         x = B { b: "replaced" };
+    ·         ─
+    ╰────
+
+  [type] E0199
+
+  × cannot mutate through read-only value: `x` is a read-only parameter (declare `mut x` to mutate)
+    ╭─[short_circuit_narrowing.baml:47:9]
+ 47 │         x = B { b: "replaced" };
+    ·         ─
     ╰────
 
   [type] E0007
@@ -106,12 +130,28 @@ source: crates/baml_tests/src/generated_tests.rs
     ·     ───
     ╰────
 
+  [type] E0199
+
+  × cannot mutate through read-only value: `x` is a read-only parameter (declare `mut x` to mutate)
+     ╭─[short_circuit_narrowing.baml:104:21]
+ 104 │     if (x is A && { x = B { b: "replaced" }; true }) {
+     ·                     ─
+     ╰────
+
   [type] E0007
 
   × type `A | B` has no member `a`: its members implement no common interface that declares `a`
      ╭─[short_circuit_narrowing.baml:105:9]
  105 │         x.a
      ·         ───
+     ╰────
+
+  [type] E0199
+
+  × cannot mutate through read-only value: `x` is a read-only parameter (declare `mut x` to mutate)
+     ╭─[short_circuit_narrowing.baml:114:17]
+ 114 │     x is A && { x = B { b: "replaced" }; x.a == 1 }
+     ·                 ─
      ╰────
 
   [type] E0007

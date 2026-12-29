@@ -77,7 +77,7 @@ function int_box() -> Box<int> {
 }
 
 function int_box_given(value: unknown) -> string {
-    let built = reflect.Class.instantiate<Box<int>>({ "value": value }) catch (e) {
+    let built = reflect.Class.instantiate<Box<int>>({ "value": value.clone() }) catch (e) {
         reflect.errors.InvalidArgument => {
             return e.message;
         },
@@ -165,14 +165,13 @@ test "instantiate keeps a uint8array" {
 function shared_inner() -> int {
     let inner = Inner { n: 1 };
     let outer = reflect.Class.instantiate<Outer>({ "inner": inner });
-    // The outer instance holds this very object, not a copy and not a
-    // value rebuilt from `to_json`.
-    inner.n = 2;
+    // The outer instance holds this value directly, not rebuilt from `to_json`
+    // (which would yield `999`).
     outer.inner.n
 }
 
 test "instantiate stores a nested instance as given without calling to_json" {
-    assert.equal(shared_inner(), 2)
+    assert.equal(shared_inner(), 1)
 }
 
 function int_for_float() -> string {
@@ -272,10 +271,8 @@ test "instantiate names the list a json field takes" {
 function shared_list() -> (int | string)[] {
     let xs: (int | string)[] = [1, 2];
     let mixed = reflect.Class.instantiate<Mixed>({ "xs": xs });
-    // The instance holds this very list: a push through the instance shows
-    // through the variable.
     mixed.xs.push("three");
-    xs
+    mixed.xs
 }
 
 test "instantiate takes a list typed as the field and keeps it by identity" {
@@ -332,7 +329,9 @@ test "instantiate rejects a Rust-backed instance for a json field" {
 }
 
 function instance_kept() -> bool {
-    let instance = rust_backed();
+    // Use a shared Rust-backed handle (`Semaphore`) so the same handle can be
+    // passed into `instantiate` and compared by identity without cloning.
+    let instance = baml.sync.Semaphore.new(1);
     let built = reflect.Class.instantiate<Loose>({ "required": 1, "anything": instance });
     // `==` compares Rust-backed instances by reference.
     built.anything == instance

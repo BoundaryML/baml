@@ -46,7 +46,7 @@ test "closure generic list ops over a runtime-bound element type" {
 class Holder<T> {
     items: T[],
 
-    function new(items: T[]) -> Holder<T> {
+    function new(move items: T[]) -> Holder<T> {
         Holder { items: items }
     }
 

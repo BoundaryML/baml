@@ -34,6 +34,14 @@ source: crates/baml_tests/src/generated_tests.rs
    ·                                                           ───────────────
    ╰────
 
+  [type] E0200
+
+  × cannot move out of `value`: `value` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+   ╭─[contracts.baml:9:67]
+ 9 │     let mixed = () -> int throws OpenErrors | UnusedError { throw value };
+   ·                                                                   ─────
+   ╰────
+
   [type] E0097
 
   ⚠ extraneous throws declaration: string

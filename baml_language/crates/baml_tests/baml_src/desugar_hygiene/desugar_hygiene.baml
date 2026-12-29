@@ -87,7 +87,7 @@ function hygiene_lambda_parameter() -> int {
 
 class HygieneBox { baml: int }
 
-function hygiene_destructured(box: HygieneBox) -> int {
+function hygiene_destructured(move box: HygieneBox) -> int {
     let HygieneBox { baml } = box;
     let task = spawn { baml + 1 };
     await task

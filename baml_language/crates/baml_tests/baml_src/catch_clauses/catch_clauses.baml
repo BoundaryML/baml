@@ -322,7 +322,7 @@ function cc_timeout_source() -> string {
     throw ChainedTimeout { ms: 5 }
 }
 
-function cc_timeout_rethrow(events: string[]) -> string throws never {
+function cc_timeout_rethrow(mut events: string[]) -> string throws never {
     cc_timeout_source() catch (first, first_context) {
         ChainedTimeout => {
             events.push("timeout handler 1");
@@ -342,9 +342,8 @@ function cc_timeout_rethrow(events: string[]) -> string throws never {
 }
 
 function first_line_for_timeout(ctx: baml.errors.Context) -> string {
-    let frames = ctx.stack_trace.frames;
-    let origin = frames[frames.length() - 1];
-    if (origin.function_name.includes("cc_timeout_source")) {
+    let n = ctx.stack_trace.frames.length();
+    if (ctx.stack_trace.frames[n - 1].function_name.includes("cc_timeout_source")) {
         "timeout error"
     } else {
         "lost original trace"
@@ -353,7 +352,7 @@ function first_line_for_timeout(ctx: baml.errors.Context) -> string {
 
 function cc_timeout_log() -> string {
     let events: string[] = [];
-    let result = cc_timeout_rethrow(events);
+    let result = cc_timeout_rethrow(mut events);
     events.join("|") + ";" + result
 }
 

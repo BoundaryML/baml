@@ -132,7 +132,7 @@ test "fields_from_two_classes_that_claim_the_rest_throws" {
 
     assert.equal(
         message,
-        "class `TwoRests` has more than one `@baml.json.Flatten` or `@baml.json.Fallback` field"
+        "class `TwoRests` has more than one `@json.flatten` or `@json.fallback` field"
     )
 }
 

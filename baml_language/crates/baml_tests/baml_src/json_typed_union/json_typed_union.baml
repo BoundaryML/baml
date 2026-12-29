@@ -39,7 +39,7 @@ type JsonNestedPayload = JsonNestedRecord | string;
 
 test "typed class and union serialization are equivalent" {
     let record = JsonNestedRecord { name: "Ada", detail: JsonNestedDetail { label: "nested" } };
-    let payload: JsonNestedPayload = record;
+    let payload: JsonNestedPayload = record.clone();
     assert.equal(
         baml.json.stringify(record) + "|" + baml.json.stringify(payload),
         `{"name":"Ada","detail":{"label":"nested"}}|{"name":"Ada","detail":{"label":"nested"}}`,

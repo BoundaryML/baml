@@ -1,16 +1,16 @@
 class Box { value: int }
 
-function and_inline(a: bool, box: Box) -> int {
+function and_inline(a: bool, move box: Box) -> int {
     a && { box.value = box.value + 1; true }
     box.value
 }
 
-function or_inline(a: bool, box: Box) -> int {
+function or_inline(a: bool, move box: Box) -> int {
     a || { box.value = box.value + 1; true }
     box.value
 }
 
-function and_index(a: bool, values: int[]) -> int {
+function and_index(a: bool, move values: int[]) -> int {
     a && { values[0] = values[0] + 1; true }
     values[0]
 }

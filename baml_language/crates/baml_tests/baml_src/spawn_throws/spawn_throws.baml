@@ -151,7 +151,7 @@ class RethrowProgress {
 
 // Records that the unrelated `await` returned before `failing` is awaited, so an
 // error delivered early at the unrelated `await` cannot pass for the rethrow.
-function rethrow_after_unrelated_await(progress: RethrowProgress) -> int throws string {
+function rethrow_after_unrelated_await(mut progress: RethrowProgress) -> int throws string {
     let failing = spawn { boom_string() };
     let unrelated = spawn { slow_seven() };
     let _ = (await unrelated) catch (e) { baml.errors.Io => 0 };
@@ -161,7 +161,7 @@ function rethrow_after_unrelated_await(progress: RethrowProgress) -> int throws 
 
 function rethrown_error_not_preempted_fn() -> int {
     let progress = RethrowProgress { passed_unrelated_await: false };
-    let caught = rethrow_after_unrelated_await(progress) catch (e) { let e: string => 99 };
+    let caught = rethrow_after_unrelated_await(mut progress) catch (e) { let e: string => 99 };
     if (progress.passed_unrelated_await) { caught } else { -1 }
 }
 

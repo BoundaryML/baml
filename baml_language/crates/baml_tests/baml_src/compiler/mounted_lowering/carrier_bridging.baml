@@ -13,9 +13,9 @@ test "mounted carrier classes bridge to their structural types" {
             "case.baml": `
                 function take_int(x: baml.Int) -> int { x }
                 function give_int() -> baml.Int { take_int(1) }
-                function take_list(xs: baml.Array<int>) -> int[] { xs }
+                function take_list(xs: baml.Array<int>) -> int[] { xs.clone() }
                 function give_list() -> baml.Array<int> { take_list([1, 2]) }
-                function take_map(m: baml.Map<string, int>) -> map<string, int> { m }
+                function take_map(m: baml.Map<string, int>) -> map<string, int> { m.clone() }
             `,
         },
     )

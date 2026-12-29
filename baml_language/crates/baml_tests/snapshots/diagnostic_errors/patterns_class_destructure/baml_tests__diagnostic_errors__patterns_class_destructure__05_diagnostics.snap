@@ -123,12 +123,36 @@ source: crates/baml_tests/src/generated_tests.rs
      ·         ─────────────
      ╰────
 
+  [type] E0200
+
+  × cannot move out of `boxed`: `boxed` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+     ╭─[patterns_class_destructure.baml:146:25]
+ 146 │     let Box { value } = boxed;
+     ·                         ─────
+     ╰────
+
+  [type] E0200
+
+  × cannot move out of `boxed`: `boxed` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+     ╭─[patterns_class_destructure.baml:151:30]
+ 151 │     let Box<int> { value } = boxed;
+     ·                              ─────
+     ╰────
+
   [type] E0111
 
   × refutable pattern in let binding; refutable patterns belong in `match`
      ╭─[patterns_class_destructure.baml:164:9]
  164 │     let Person { age } = v;
      ·         ──────────────
+     ╰────
+
+  [type] E0200
+
+  × cannot move out of `v`: `v` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+     ╭─[patterns_class_destructure.baml:164:26]
+ 164 │     let Person { age } = v;
+     ·                          ─
      ╰────
 
   [type] E0111
@@ -290,4 +314,20 @@ source: crates/baml_tests/src/generated_tests.rs
  289 │         let Person { age: string } = p;
      ·                           ───┬──
      ·                              ╰── expected `int`, found `string`
+     ╰────
+
+  [type] E0200
+
+  × cannot move out of `p`: `p` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+     ╭─[patterns_class_destructure.baml:289:38]
+ 289 │         let Person { age: string } = p;
+     ·                                      ─
+     ╰────
+
+  [type] E0198
+
+  × use of moved value `input` (fix: borrow, `.readonly()`, or `.clone()`)
+     ╭─[patterns_class_destructure.baml:316:12]
+ 316 │     match (input) {
+     ·            ─────
      ╰────

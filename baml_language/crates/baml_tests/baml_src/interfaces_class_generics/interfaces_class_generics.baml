@@ -93,7 +93,7 @@ class AemValue<T> {
 
     implements AemEq<T> {
         function get(self) -> T {
-            self.value
+            self.value.clone()
         }
     }
 }

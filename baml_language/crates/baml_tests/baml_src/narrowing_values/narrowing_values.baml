@@ -132,10 +132,10 @@ function na_after_match(x: NaBox | null) -> int {
     x.v
 }
 
-function na_after_match_assigns(x: NaBox | NaPair, fallback: NaBox) -> int {
+function na_after_match_assigns(move x: NaBox | NaPair, move fallback: NaBox) -> int {
     match (x) {
         let b: NaBox => {
-            x = b;
+            x = b.clone();
         },
         let p: NaPair => {
             x = fallback;
@@ -156,25 +156,25 @@ test "match_narrows_arms_and_after" {
 
 // -- let ... else ------------------------------------------------------------
 
-function na_let_else(x: NaBox | null) -> int {
-    let b: NaBox = x else {
+function na_let_else(x: ReadOnly<NaBox> | null) -> int {
+    let b: ReadOnly<NaBox> = x else {
         return 0;
     };
     b.v + x.v
 }
 
-function na_let_else_residual(x: NaBox | NaPair) -> int {
-    let b: NaBox = x else {
+function na_let_else_residual(x: ReadOnly<NaBox> | ReadOnly<NaPair>) -> int {
+    let b: ReadOnly<NaBox> = x else {
         return x.w;
     };
     b.v
 }
 
 test "let_else_narrows_its_initializer" {
-    assert.equal(na_let_else(NaBox { v: 4 }), 8);
+    assert.equal(na_let_else(NaBox { v: 4 }.readonly()), 8);
     assert.equal(na_let_else(null), 0);
-    assert.equal(na_let_else_residual(NaPair { w: 6 }), 6);
-    assert.equal(na_let_else_residual(NaBox { v: 2 }), 2)
+    assert.equal(na_let_else_residual(NaPair { w: 6 }.readonly()), 6);
+    assert.equal(na_let_else_residual(NaBox { v: 2 }.readonly()), 2)
 }
 
 // -- catch ---------------------------------------------------------------------
@@ -222,7 +222,7 @@ function na_risky_two(n: int) -> int throws NaOops | NaOther {
 }
 
 // Arms exclude each other: what one arm writes is nothing to another.
-function na_catch_sibling_write(x: NaBox | null, n: int) -> int {
+function na_catch_sibling_write(move x: NaBox | null, n: int) -> int {
     if (x == null) {
         return 0;
     }
@@ -244,7 +244,7 @@ test "catch_arms_do_not_see_each_others_writes" {
 // -- match guards --------------------------------------------------------------
 
 // A guard runs before the arms after it, not before those above it.
-function na_guard_writes_later(x: NaBox | NaPair, y: NaBox | null, c: bool) -> int {
+function na_guard_writes_later(x: NaBox | NaPair, move y: NaBox | null, c: bool) -> int {
     if (y == null) {
         return 0;
     }
@@ -398,7 +398,7 @@ function na_falsy_drops_variants(c: 0 | NaColor) -> int {
     1
 }
 
-function na_truthy_drops_bigint_zero(x: 0n | NaBox) -> int {
+function na_truthy_drops_bigint_zero(move x: 0n | NaBox) -> int {
     if (x) {
         let b: NaBox = x;
         return b.v;
@@ -702,7 +702,7 @@ function na_only(o: NaOnly) -> NaOnly.Only {
     o
 }
 
-function na_only_list(o: NaOnly[]) -> NaOnly.Only[] {
+function na_only_list(move o: NaOnly[]) -> NaOnly.Only[] {
     o
 }
 
@@ -736,7 +736,7 @@ class NaSwitch {
 
 // No arm takes all of `NaSwitch` by type, but together they cover it, so no
 // path skips both assignments.
-function na_after_shape_match(g: NaSwitch, x: NaBox | null) -> int {
+function na_after_shape_match(g: NaSwitch, move x: NaBox | null) -> int {
     match (g) {
         NaSwitch { on: true } => {
             x = NaBox { v: 1 };

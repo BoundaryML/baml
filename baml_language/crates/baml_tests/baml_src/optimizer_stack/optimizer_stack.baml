@@ -1,24 +1,24 @@
 class Counter { value: int }
 
 interface Source {
-    function next(self) -> int throws never
+    function next(mut self) -> int throws never
 }
 
 class Sequence {
     counter: Counter
     implements Source {
-        function next(self) -> int { tick(self.counter) }
+        function next(mut self) -> int { tick(mut self.counter) }
     }
 }
 
-function tick(counter: Counter) -> int {
+function tick(mut counter: Counter) -> int {
     counter.value = counter.value + 1
     counter.value
 }
 
 function number(value: int) -> int { value }
 function combine(a: int, b: int) -> int { a * 10 + b }
-function identity<T>(value: T) -> T { value }
+function identity<T>(value: T) -> T { value.clone() }
 
 function and_value(a: bool, b: bool, c: bool) -> bool { a && b && c }
 function or_value(a: bool, b: bool, c: bool) -> bool { a || b || c }
@@ -53,14 +53,14 @@ function truth_tables() -> bool {
 
 function condition_effects(a: bool, b: bool) -> int {
     let counter = Counter { value: 0 }
-    if (a && { tick(counter); b } && { tick(counter); true }) { tick(counter) }
+    if (a && { tick(mut counter); b } && { tick(mut counter); true }) { tick(mut counter) }
     counter.value
 }
 
 function coalesce(value: int?) -> int { value ?? 42 }
 function coalesce_effect(value: int?) -> int {
     let counter = Counter { value: 0 }
-    let result = value ?? tick(counter)
+    let result = value ?? tick(mut counter)
     result * 10 + counter.value
 }
 function coalesce_mutable(value: int?) -> int {
@@ -72,40 +72,40 @@ function coalesce_mutable(value: int?) -> int {
 function array_mixed() -> int[] { [number(1), 2, number(3)] }
 function array_effects() -> int[] {
     let counter = Counter { value: 0 };
-    [tick(counter), 42, tick(counter), counter.value]
+    [tick(mut counter), 42, tick(mut counter), counter.value]
 }
-function failing_operand(counter: Counter, divisor: int) -> int {
-    tick(counter)
+function failing_operand(mut counter: Counter, divisor: int) -> int {
+    tick(mut counter)
     1 / divisor
 }
 function prefix_unwind(divisor: int) -> int {
     let counter = Counter { value: 0 }
     {
-        let values = [tick(counter), 42, failing_operand(counter, divisor)]
+        let values = [tick(mut counter), 42, failing_operand(mut counter, divisor)]
         values[0] + values[1] + values[2]
     } catch (e) { baml.panics.DivisionByZero => counter.value }
 }
 function call_effects() -> int {
     let counter = Counter { value: 0 }
-    combine(tick(counter), tick(counter))
+    combine(tick(mut counter), tick(mut counter))
 }
 function indirect_effects() -> int {
     let counter = Counter { value: 0 }
     let call = (a: int, b: int) => { a * 10 + b }
-    call(tick(counter), tick(counter))
+    call(tick(mut counter), tick(mut counter))
 }
 function binary_effects() -> int {
     let counter = Counter { value: 0 }
-    tick(counter) - tick(counter)
+    tick(mut counter) - tick(mut counter)
 }
-function virtual_result(source: Source) -> int { source.next() }
+function virtual_result(mut source: Source) -> int { source.next() }
 function virtual_effects() -> int[] {
     let source: Source = Sequence { counter: Counter { value: 0 } };
-    [virtual_result(source), 42, source.next()]
+    [virtual_result(mut source), 42, source.next()]
 }
 function generic_effects() -> int {
     let counter = Counter { value: 0 }
-    combine(identity<int>(tick(counter)), identity<int>(tick(counter)))
+    combine(identity<int>(tick(mut counter)), identity<int>(tick(mut counter)))
 }
 
 function constants() -> int { let a = 1 + 2; let b = a * 3; b + 4 }

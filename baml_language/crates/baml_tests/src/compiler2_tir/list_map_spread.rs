@@ -133,7 +133,7 @@ fn list_spread_rejects_json() {
     // Narrowed to its list arm, it is a list.
     assert_accepted(
         r#"function f(xs: baml.json.json) -> baml.json.json[] {
-    match (xs) {
+    match (xs.clone()) {
         let items: baml.json.json[] => [...items],
         _ => [],
     }
@@ -190,7 +190,7 @@ fn list_spread_rejects_a_type_variable() {
         "list",
     );
     // A list OF a type variable is a list.
-    assert_accepted("function f<T>(xs: T[]) -> T[] { [...xs] }");
+    assert_accepted("function f<T>(move xs: T[]) -> T[] { [...xs] }");
 }
 
 #[test]
@@ -221,13 +221,13 @@ fn list_spread_does_not_relax_invariance_of_the_operand_itself() {
     assert_mismatch(
         r#"interface Animal { function name(self) -> string throws never }
 class Dog { implements Animal { function name(self) -> string throws never { "d" } } }
-function f(dogs: Dog[]) -> Animal[] { dogs }"#,
+function f(move dogs: Dog[]) -> Animal[] { dogs }"#,
         "expected `Animal[]`, found `Dog[]`",
     );
     assert_accepted(
         r#"interface Animal { function name(self) -> string throws never }
 class Dog { implements Animal { function name(self) -> string throws never { "d" } } }
-function f(dogs: Dog[]) -> Animal[] { [...dogs] }"#,
+function f(move dogs: Dog[]) -> Animal[] { [...dogs] }"#,
     );
 }
 
@@ -362,7 +362,7 @@ fn map_spread_rejects_json() {
     );
     assert_accepted(
         r#"function f(m: baml.json.json) -> map<string, baml.json.json> {
-    match (m) {
+    match (m.clone()) {
         let entries: map<string, baml.json.json> => ({ ...entries }),
         _ => ({}),
     }
@@ -378,7 +378,7 @@ fn map_spread_rejects_a_class_instance() {
         "P",
         "map",
     );
-    assert_accepted("class P { x: int, y: int }\nfunction f(p: P) -> P { P { ...p, y: 5 } }");
+    assert_accepted("class P { x: int, y: int }\nfunction f(move p: P) -> P { P { ...p, y: 5 } }");
 }
 
 #[test]
@@ -397,7 +397,7 @@ fn map_spread_rejects_a_type_variable() {
         "T",
         "map",
     );
-    assert_accepted("function f<K, V>(m: map<K, V>) -> map<K, V> { { ...m } }");
+    assert_accepted("function f<K, V>(move m: map<K, V>) -> map<K, V> { { ...m } }");
 }
 
 #[test]

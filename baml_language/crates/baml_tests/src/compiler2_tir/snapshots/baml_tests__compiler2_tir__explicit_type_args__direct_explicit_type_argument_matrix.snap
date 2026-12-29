@@ -31,13 +31,13 @@ function user.wrong_type_arg_arity_nongeneric() -> int throws never {
   { : int
     no_generics(42) : int
   }
-  !! 656..676: function `no_generics` expects 0 type argument(s), got 1
+  !! 661..681: function `no_generics` expects 0 type argument(s), got 1
 }
 function user.wrong_type_arg_arity_too_many() -> int throws never {
   { : int
     identity(42) : int
   }
-  !! 767..792: function `identity` expects 1 type argument(s), got 2
+  !! 772..797: function `identity` expects 1 type argument(s), got 2
 }
 function user.explicit_two_type_args() -> string throws never {
   { : string

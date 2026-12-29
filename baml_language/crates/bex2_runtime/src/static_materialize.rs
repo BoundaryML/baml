@@ -649,6 +649,7 @@ impl MaterializeCtx<'_> {
                         name: p.name.as_deref().map(Name::new),
                         ty: self.build_realized_ty(p.ty_idx),
                         mode: p.mode,
+                        pass_mode: baml_type::PassMode::Read,
                     })
                     .collect(),
                 ret: Box::new(self.build_realized_ty(*ret)),
@@ -753,6 +754,7 @@ impl MaterializeCtx<'_> {
                         name: p.name.as_deref().map(Name::new),
                         ty: self.build_ty_template_head(p.ty_idx),
                         mode: p.mode,
+                        pass_mode: baml_type::PassMode::Read,
                     })
                     .collect(),
                 ret: Box::new(self.build_ty_template_head(*ret)),

@@ -18,11 +18,12 @@ test "erasing an empty map does not erase its hashable key type" {
             function nested() -> map<string, unknown> throws never {
                 { "capabilities": {} }
             }
+            function erase(v: unknown) -> void throws never {}
             function used() -> unknown throws never {
                 let values = {};
-                let erased: unknown = values;
+                erase(values);
                 values[1] = 2;
-                erased
+                values
             }
         `,
     })

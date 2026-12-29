@@ -125,18 +125,18 @@ interface Compare requires Equals {
     /// without being interchangeable.
     function max(self, other: Self) -> Self throws never {
         match (self.cmp(other)) {
-            Ordering.Less => other,
-            Ordering.Equal => self,
-            Ordering.Greater => self,
+            Ordering.Less => other.clone(),
+            Ordering.Equal => self.clone(),
+            Ordering.Greater => self.clone(),
         }
     }
 
     /// Ties return `self`, matching `max`.
     function min(self, other: Self) -> Self throws never {
         match (self.cmp(other)) {
-            Ordering.Less => self,
-            Ordering.Equal => self,
-            Ordering.Greater => other,
+            Ordering.Less => self.clone(),
+            Ordering.Equal => self.clone(),
+            Ordering.Greater => other.clone(),
         }
     }
 

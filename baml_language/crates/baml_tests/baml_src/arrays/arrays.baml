@@ -44,26 +44,23 @@ test "array_push" {
 
 test "array_sort_ints_in_place" {
     let xs = [3, 1, 2];
-    let result = xs.sort();
+    xs.sort();
     let expected = [1, 2, 3];
-    assert.is_true(result == xs);
     assert.equal(xs, expected)
 }
 
 test "array_sort_returns_self" {
     let xs = [3, 1, 2];
-    let result = xs.sort();
-    assert.is_true(result == xs);
-    result.push(4);
+    xs.sort();
+    xs.push(4);
     let expected = [1, 2, 3, 4];
     assert.equal(xs, expected)
 }
 
 test "array_sort_empty_is_noop" {
     let xs: int[] = [];
-    let result = xs.sort();
+    xs.sort();
     let expected: int[] = [];
-    assert.is_true(result == xs);
     assert.equal(xs, expected)
 }
 
@@ -90,9 +87,8 @@ test "array_sort_bigints" {
 
 test "array_sort_floats" {
     let xs = [2.5, 0.5, 1.5];
-    let result = xs.sort();
+    xs.sort();
     let expected = [0.5, 1.5, 2.5];
-    assert.is_true(result == xs);
     assert.equal(xs, expected)
 }
 
@@ -129,9 +125,8 @@ test "array_sort_by_descending" {
 
 test "array_sort_by_returns_self" {
     let xs = [1, 3, 2];
-    let result = xs.sort_by((a: int, b: int) -> baml.ops.Ordering { a.cmp(b) });
-    assert.is_true(result == xs);
-    result.push(4);
+    xs.sort_by((a: int, b: int) -> baml.ops.Ordering { a.cmp(b) });
+    xs.push(4);
     let expected = [1, 2, 3, 4];
     assert.equal(xs, expected)
 }
@@ -277,9 +272,8 @@ test "array_sort_by_key_calls_left_to_right_once" {
 
 test "array_sort_by_key_empty_does_not_call_callback" {
     let xs: int[] = [];
-    let result = xs.sort_by_key((x: int) -> int throws string { throw "should not call" });
+    xs.sort_by_key((x: int) -> int throws string { throw "should not call" });
     let expected: int[] = [];
-    assert.is_true(result == xs);
     assert.equal(xs, expected)
 }
 
@@ -323,9 +317,8 @@ test "array_sort_by_key_throw_does_not_write_back" {
 
 test "array_sort_by_key_returns_self" {
     let xs = [3, 1, 2];
-    let result = xs.sort_by_key((x: int) -> int { x });
-    assert.is_true(result == xs);
-    result.push(4);
+    xs.sort_by_key((x: int) -> int { x });
+    xs.push(4);
     let expected = [1, 2, 3, 4];
     assert.equal(xs, expected)
 }

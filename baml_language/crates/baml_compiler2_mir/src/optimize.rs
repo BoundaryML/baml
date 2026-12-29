@@ -2890,10 +2890,11 @@ fn verify_mir<'db>(
         let Some(function) = lookup.resolve_function_ref(*func_id) else {
             return false;
         };
-        let declared = baml_compiler2_hir_ty::facts::expand_generic_aliases(
-            db,
-            &baml_compiler2_hir_ty::callable::callable_signature(db, function).return_type,
-        );
+        let declared =
+            baml_type::erase_readonly(&baml_compiler2_hir_ty::facts::expand_generic_aliases(
+                db,
+                &baml_compiler2_hir_ty::callable::callable_signature(db, function).return_type,
+            ));
         DeclRuntimeTy::try_from(&declared).is_ok_and(|declared| excludes_null(&declared))
     });
 
@@ -3206,7 +3207,13 @@ fn verify_operand_types<'db>(
             continue;
         }
         for (index, (param, argument)) in signature.params.iter().zip(values).enumerate() {
-            let expanded = baml_compiler2_hir_ty::facts::expand_generic_aliases(db, &param.ty);
+            if param.pass_mode == baml_base::PassMode::Mut && param.name.as_deref() != Some("self")
+            {
+                continue;
+            }
+            let expanded = baml_type::erase_readonly(
+                &baml_compiler2_hir_ty::facts::expand_generic_aliases(db, &param.ty),
+            );
             let Ok(wanted) = DeclRuntimeTy::try_from(&expanded) else {
                 continue;
             };
@@ -4068,7 +4075,7 @@ function read_nested(o: Outer) -> int {
     o.inner.x
 }
 
-function write_nested(o: Outer) -> int {
+function write_nested(move o: Outer) -> int {
     o.inner.x = 42;
     o.inner.x
 }

@@ -19,10 +19,10 @@ function kind(value: unknown) -> string {
 
 // Each generic function calls itself, so the optimizer leaves it a call.
 
-function one<T>(v: T, again: bool) -> T[] {
-  if (again) { return one(v, false); }
+function one<T>(move v: T, again: bool) -> T[] {
+  if (again) { return one(move v, false); }
   let out: T[] = [];
-  out.push(v);
+  out.push(move v);
   out
 }
 function element_types() -> string {
@@ -45,16 +45,16 @@ function parameter_names() -> string {
   log
 }
 
-function pushed<T>(xs: T[], v: T, again: bool) -> int {
-  if (again) { return pushed(xs, v, false); }
-  xs.push(v)
+function pushed<T>(mut xs: T[], move v: T, again: bool) -> int {
+  if (again) { return pushed(mut xs, move v, false); }
+  xs.push(move v)
 }
 function pushes() -> string {
   let ints: int[] = [];
   let texts: string[] = [];
   let log = "";
   for (let i = 0; i < 3; i += 1) {
-    log = `${log}${pushed(ints, i, false)}${pushed(texts, "a", true)}`;
+    log = `${log}${pushed(mut ints, i, false)}${pushed(mut texts, "a", true)}`;
   }
   `${log}|${kind(ints)}|${kind(texts)}|${ints.length()}|${texts.length()}`
 }

@@ -12,6 +12,6 @@ class Outer<T> {
 }
 
 function DestructureBareInNamespace(response: Response) -> int {
-    let Response { score } = response;
+    let Response { score } = response.clone();
     score
 }

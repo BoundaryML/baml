@@ -13,21 +13,21 @@ function call(source: string, entry: string) -> unknown {
 }
 
 function string_result(value: unknown) -> string {
-    let result: string = value else {
+    let result: string = value.clone() else {
         throw "expected string result"
     };
     result
 }
 
 function int_result(value: unknown) -> int {
-    let result: int = value else {
+    let result: int = value.clone() else {
         throw "expected int result"
     };
     result
 }
 
 function bool_result(value: unknown) -> bool {
-    let result: bool = value else {
+    let result: bool = value.clone() else {
         throw "expected bool result"
     };
     result

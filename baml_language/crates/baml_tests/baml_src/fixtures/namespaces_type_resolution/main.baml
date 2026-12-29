@@ -27,7 +27,7 @@ type ConfigAlias = Config
 
 // Param + return types: bare Config/Status must be root.fixtures.namespaces_type_resolution.Config/root.fixtures.namespaces_type_resolution.Status
 function RootIdentity(cfg: Config) -> Config {
-    cfg
+    cfg.clone()
 }
 
 // Constructor: bare Config must build root.fixtures.namespaces_type_resolution.Config

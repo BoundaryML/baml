@@ -208,7 +208,7 @@ type ElementCode = int;
 
 type ElementCodes = ElementCode[];
 
-function throwNestedAlias(codes: int[]) -> int throws ElementCodes {
+function throwNestedAlias(move codes: int[]) -> int throws ElementCodes {
     throw codes;
 }
 
@@ -245,11 +245,11 @@ function throwTreeLeaf() -> int throws CodeTree {
     throw 1;
 }
 
-function throwTreeBranch(branch: CodeTree[]) -> int throws CodeTree {
+function throwTreeBranch(move branch: CodeTree[]) -> int throws CodeTree {
     throw branch;
 }
 
-function throwPongs(pongs: Pong[]) -> int throws Ping {
+function throwPongs(move pongs: Pong[]) -> int throws Ping {
     throw pongs;
 }
 

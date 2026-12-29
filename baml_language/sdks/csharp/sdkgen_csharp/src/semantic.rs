@@ -1181,6 +1181,7 @@ fn wire_type_in(model: &CodegenModel, ty: &Ty) -> Ty {
                     name: parameter.name.clone(),
                     ty: wire_type_in(model, &parameter.ty),
                     mode: parameter.mode,
+                    pass_mode: parameter.pass_mode,
                 })
                 .collect(),
             ret: Box::new(wire_type_in(model, ret)),
@@ -2435,6 +2436,7 @@ fn codec_type(ty: &Ty) -> Ty {
                     name: parameter.name.clone(),
                     ty: codec_type(&parameter.ty),
                     mode: parameter.mode,
+                    pass_mode: parameter.pass_mode,
                 })
                 .collect(),
             ret: Box::new(codec_type(ret)),
@@ -3344,6 +3346,7 @@ fn substitute_type_variables(ty: &Ty, parameters: &[BaseName], arguments: &[Ty])
                     name: parameter.name.clone(),
                     ty: substitute_type_variables(&parameter.ty, parameters, arguments),
                     mode: parameter.mode,
+                    pass_mode: parameter.pass_mode,
                 })
                 .collect(),
             ret: Box::new(substitute_type_variables(ret, parameters, arguments)),

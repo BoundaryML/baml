@@ -10,6 +10,14 @@ source: crates/baml_tests/src/generated_tests.rs
    ·                            ──────────
    ╰────
 
+  [type] E0200
+
+  × cannot move out of `value`: `value` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[patterns.baml:11:14]
+ 11 │         _ => value,
+    ·              ─────
+    ╰────
+
   [type] E0001
 
   × mismatched types
@@ -17,6 +25,14 @@ source: crates/baml_tests/src/generated_tests.rs
  11 │         _ => value,
     ·              ──┬──
     ·                ╰── expected `null`, found `T | null`
+    ╰────
+
+  [type] E0200
+
+  × cannot move out of `value`: `value` is a read-borrowed parameter (fix: take `move`, call `.clone()`, or use `ReadOnly<T>`)
+    ╭─[patterns.baml:17:27]
+ 17 │         (let a, let b) => value,
+    ·                           ─────
     ╰────
 
   [type] E0001

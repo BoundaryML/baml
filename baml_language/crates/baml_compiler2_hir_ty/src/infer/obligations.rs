@@ -165,6 +165,7 @@ fn is_abstract_head(head: &InferTy) -> bool {
         | InferTy::Class(..)
         | InferTy::Enum(..)
         | InferTy::List(..)
+        | InferTy::ReadOnly(..)
         | InferTy::Tuple(..)
         | InferTy::Map { .. }
         | InferTy::Function { .. }

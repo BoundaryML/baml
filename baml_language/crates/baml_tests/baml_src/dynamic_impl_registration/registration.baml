@@ -102,7 +102,7 @@ function dir_greeter_instance() -> DirGreeter {
     let type Adapter = adapter;
     let instance: Adapter = baml.json.to<Adapter>({});
     match (instance) {
-        let greeter: DirGreeter => greeter,
+        let greeter: DirGreeter => greeter.clone(),
         _ => throw "the witnessed class does not implement DirGreeter",
     }
 }

@@ -194,6 +194,7 @@ pub struct ElaboratedFunctionData {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ElaboratedParamData {
     pub name: Name,
+    pub pass_mode: baml_base::PassMode,
     pub type_ref: TypeRefId,
     pub has_default: bool,
 }
@@ -240,6 +241,7 @@ fn lower_elaborated<'db>(
         .iter()
         .map(|param| ElaboratedParamData {
             name: param.name.clone(),
+            pass_mode: param.pass_mode,
             type_ref: type_refs.lower(&param.ty),
             has_default: param.has_default,
         })
@@ -432,6 +434,7 @@ fn lower<'db>(
         .iter()
         .map(|param| FunctionParamData {
             name: param.name.clone(),
+            pass_mode: param.pass_mode,
             type_ref: param.type_expr.as_ref().map(|te| type_refs.lower(te)),
             has_default: param.default.is_some(),
         })

@@ -67,27 +67,32 @@ fn user.fixtures.short_circuit_locals.conditional_short_circuit_in_loop(items: i
     let _13: bool
     let _14: int
     let _15: bool
-    let _16: bool
+    let _16: int[]
     let _17: int
-    let _18: int
-    let _19: int[]
-    let _20: baml.iter.Done
-    let _21: int // item
-    let _22: int[]
-    let _23: int
+    let _18: bool
+    let _19: int
+    let _20: int
+    let _21: int[]
+    let _22: baml.iter.Done
+    let _23: int // item
     let _24: int
-    let _25: int
-    let _26: bool
+    let _25: int[]
+    let _26: int
     let _27: int
     let _28: int
-    let _29: int[]
-    let _30: baml.iter.Done
-    let _31: int // item
+    let _29: bool
+    let _30: int
+    let _31: int
     let _32: int[]
-    let _33: int
-    let _34: int
+    let _33: baml.iter.Done
+    let _34: int // item
     let _35: int
-    let _36: int
+    let _36: int[]
+    let _37: int
+    let _38: int
+    let _39: int
+    let _40: int[]
+    let _41: int
 
     bb0: {
         _4 = const false;
@@ -95,118 +100,147 @@ fn user.fixtures.short_circuit_locals.conditional_short_circuit_in_loop(items: i
         goto -> bb1;
     }
 
-    bb1 [inlined baml.<(#0[] as baml.iter.Iterable)>.iter > baml.iter.ArrayIterator.new]: {
-        _36 = const 0_i64;
+    bb1 [inlined baml.<(#0[] as baml.iter.Iterable)>.iter]: {
+        _17 = len(_1);
         goto -> bb2;
     }
 
-    bb2 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
-        _17 = copy _36;
-        _19 = copy _1;
-        _18 = len(_19);
+    bb2 [inlined baml.<(#0[] as baml.iter.Iterable)>.iter > baml.Array.slice]: {
+        _16 = heap.array_slice(copy _1, const 0_i64, copy _17);
         goto -> bb3;
     }
 
-    bb3 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
-        _16 = int_ge copy _17, copy _18;
-        branch copy _16 -> [bb5, bb4];
+    bb3 [inlined baml.<(#0[] as baml.iter.Iterable)>.iter > baml.iter.ArrayIterator.new]: {
+        _40 = copy _16;
+        _41 = const 0_i64;
+        goto -> bb4;
     }
 
     bb4 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
-        _22 = copy _1;
-        _23 = copy _36;
-        _21 = copy _22[_23];
-        _24 = copy _36;
-        _36 = int_add copy _24, const 1_i64;
-        _25 = copy _21;
-        _6 = widen copy _25; // int -> int | baml.iter.Done
-        goto -> bb6;
+        _19 = copy _41;
+        _21 = copy _40;
+        _20 = len(_21);
+        goto -> bb5;
     }
 
     bb5 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
-        _20 = baml.iter.Done {  };
-        _6 = widen copy _20; // baml.iter.Done -> int | baml.iter.Done
-        goto -> bb6;
+        _18 = int_ge copy _19, copy _20;
+        branch copy _18 -> [bb9, bb6];
     }
 
-    bb6: {
+    bb6 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
+        _25 = copy _40;
+        _26 = copy _41;
+        _24 = copy _25[_26];
+        goto -> bb7;
+    }
+
+    bb7 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next > baml.deep_copy]: {
+        _23 = heap.deep_copy(copy _24);
+        goto -> bb8;
+    }
+
+    bb8 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
+        _27 = copy _41;
+        _41 = int_add copy _27, const 1_i64;
+        _28 = copy _23;
+        _6 = widen copy _28; // int -> int | baml.iter.Done
+        goto -> bb10;
+    }
+
+    bb9 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
+        _22 = baml.iter.Done {  };
+        _6 = widen copy _22; // baml.iter.Done -> int | baml.iter.Done
+        goto -> bb10;
+    }
+
+    bb10: {
         _7 = is_type(copy _6, baml.iter.Done);
-        branch copy _7 -> [bb19, bb7];
+        branch copy _7 -> [bb25, bb11];
     }
 
-    bb7: {
+    bb11: {
         _8 = narrow copy _6; // int | baml.iter.Done -> int
         _9 = copy _8;
         _11 = copy _9;
         _10 = int_gt copy _11, const 0_i64;
-        branch copy _10 -> [bb8, bb12];
-    }
-
-    bb8: {
-        branch copy _2 -> [bb10, bb9];
-    }
-
-    bb9: {
-        _12 = const false;
-        goto -> bb11;
-    }
-
-    bb10: {
-        _12 = copy _3;
-        goto -> bb11;
-    }
-
-    bb11: {
-        _4 = copy _12;
-        goto -> bb12;
+        branch copy _10 -> [bb12, bb16];
     }
 
     bb12: {
-        _13 = copy _4;
-        branch copy _13 -> [bb13, bb14];
+        branch copy _2 -> [bb14, bb13];
     }
 
     bb13: {
-        _14 = copy _5;
-        _5 = int_add copy _14, const 1_i64;
-        goto -> bb14;
-    }
-
-    bb14 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
-        _27 = copy _36;
-        _29 = copy _1;
-        _28 = len(_29);
+        _12 = const false;
         goto -> bb15;
     }
 
-    bb15 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
-        _26 = int_ge copy _27, copy _28;
-        branch copy _26 -> [bb17, bb16];
+    bb14: {
+        _12 = copy _3;
+        goto -> bb15;
     }
 
-    bb16 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
-        _32 = copy _1;
-        _33 = copy _36;
-        _31 = copy _32[_33];
-        _34 = copy _36;
-        _36 = int_add copy _34, const 1_i64;
-        _35 = copy _31;
-        _6 = widen copy _35; // int -> int | baml.iter.Done
+    bb15: {
+        _4 = copy _12;
+        goto -> bb16;
+    }
+
+    bb16: {
+        _13 = copy _4;
+        branch copy _13 -> [bb17, bb18];
+    }
+
+    bb17: {
+        _14 = copy _5;
+        _5 = int_add copy _14, const 1_i64;
         goto -> bb18;
     }
 
-    bb17 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
-        _30 = baml.iter.Done {  };
-        _6 = widen copy _30; // baml.iter.Done -> int | baml.iter.Done
-        goto -> bb18;
+    bb18 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
+        _30 = copy _41;
+        _32 = copy _40;
+        _31 = len(_32);
+        goto -> bb19;
     }
 
-    bb18: {
+    bb19 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
+        _29 = int_ge copy _30, copy _31;
+        branch copy _29 -> [bb23, bb20];
+    }
+
+    bb20 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
+        _36 = copy _40;
+        _37 = copy _41;
+        _35 = copy _36[_37];
+        goto -> bb21;
+    }
+
+    bb21 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next > baml.deep_copy]: {
+        _34 = heap.deep_copy(copy _35);
+        goto -> bb22;
+    }
+
+    bb22 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
+        _38 = copy _41;
+        _41 = int_add copy _38, const 1_i64;
+        _39 = copy _34;
+        _6 = widen copy _39; // int -> int | baml.iter.Done
+        goto -> bb24;
+    }
+
+    bb23 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
+        _33 = baml.iter.Done {  };
+        _6 = widen copy _33; // baml.iter.Done -> int | baml.iter.Done
+        goto -> bb24;
+    }
+
+    bb24: {
         _15 = is_type(copy _6, baml.iter.Done);
-        branch copy _15 -> [bb19, bb7];
+        branch copy _15 -> [bb25, bb11];
     }
 
-    bb19: {
+    bb25: {
         _0 = copy _5;
         return;
     }

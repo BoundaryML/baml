@@ -61,6 +61,7 @@ impl ItemTreeBuilder {
             .iter()
             .map(|p| FunctionParam {
                 name: p.name.clone(),
+                pass_mode: p.pass_mode,
                 type_expr: p.type_expr.clone(),
                 default: p.default.map(|expr| DefaultExprRef { function: id, expr }),
                 span: p.span,
@@ -241,6 +242,7 @@ impl ItemTreeBuilder {
             .iter()
             .map(|p| FunctionParam {
                 name: p.name.clone(),
+                pass_mode: p.pass_mode,
                 type_expr: p.type_expr.clone(),
                 default: None,
                 span: p.span,

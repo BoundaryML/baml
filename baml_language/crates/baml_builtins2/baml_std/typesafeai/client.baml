@@ -36,10 +36,10 @@ class Client {
             model: model,
             api_key: api_key,
             base_url: base_url,
-            timeout: timeout,
+            timeout: timeout.clone(),
             capture_wire: capture_wire,
             long_context: long_context,
-            headers: headers,
+            headers: headers.clone(),
         }
     }
 

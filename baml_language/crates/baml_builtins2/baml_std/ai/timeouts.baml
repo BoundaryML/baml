@@ -44,7 +44,7 @@ class LlmTimeoutOptions {
         throws never
     {
         match (timeout) {
-            let options: LlmTimeoutOptions => options,
+            let options: LlmTimeoutOptions => options.clone(),
             let total: baml.time.Duration => {
                 LlmTimeoutOptions {
                     timeout: total,
@@ -68,8 +68,9 @@ class LlmTimeoutOptions {
     /// `baml.http` then enforces, and returns it. The two token deadlines are
     /// enforced by `ai.stream.TurnStream`.
     function _apply(self, request: baml.http.Request) -> baml.http.Request throws never {
-        request.timeout = self.timeout;
-        request.connect_timeout = self.connect_timeout;
-        request
+        let out = request.clone();
+        out.timeout = self.timeout;
+        out.connect_timeout = self.connect_timeout;
+        out
     }
 }

@@ -6,7 +6,7 @@ expression: outcome.dump
 440..529 '{\n   ...tal\n}': int
 450..455 'total': int
 458..467 '[1, 2, 3]': int[]
-458..474 '[1, 2,...reduce': (self: int[], reducer: (int, int) -> int throws never, initial: int) -> int throws never
+458..474 '[1, 2,...reduce': (self: int[], reducer: (int, int) -> int throws never, move initial: int) -> int throws never
 458..498 '[1, 2,... }, 0)': int
 459..460 '1': 1
 462..463 '2': 2

@@ -6,7 +6,7 @@ class ConcatLog {
     entries: string[],
 }
 
-function logged(log: ConcatLog, part: string) -> string {
+function logged(mut log: ConcatLog, part: string) -> string {
     log.entries.push(part);
     part
 }
@@ -65,10 +65,10 @@ test "append_loops_build_the_same_text" {
 
 test "chains_run_parts_left_to_right" {
     let log = ConcatLog { entries: [] };
-    let s = logged(log, "a") + logged(log, "b") + "-" + logged(log, "c") + logged(log, "d");
+    let s = logged(mut log, "a") + logged(mut log, "b") + "-" + logged(mut log, "c") + logged(mut log, "d");
     assert.equal(s, "ab-cd");
     assert.equal(log.entries, ["a", "b", "c", "d"]);
-    let t = `${logged(log, "e")}/${logged(log, "f")}/${logged(log, "g")}`;
+    let t = `${logged(mut log, "e")}/${logged(mut log, "f")}/${logged(mut log, "g")}`;
     assert.equal(t, "e/f/g");
     assert.equal(log.entries, ["a", "b", "c", "d", "e", "f", "g"])
 }

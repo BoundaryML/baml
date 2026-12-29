@@ -19,7 +19,7 @@ function prefix_identity(value: int) -> int {
     if (value < 0) { return prefix_identity(0 - value) }
     value
 }
-function prefix_tick(counter: PrefixCounter) -> int {
+function prefix_tick(mut counter: PrefixCounter) -> int {
     counter.value = counter.value + 1
     counter.value
 }
@@ -30,15 +30,15 @@ function prefix_nested() -> int { (20 - prefix_number(3)) * 2 }
 function prefix_call_arg() -> int { prefix_identity(20 - prefix_number(3)) }
 function prefix_order() -> int {
     let counter = PrefixCounter { value: 0 }
-    prefix_tick(counter) - prefix_tick(counter)
+    prefix_tick(mut counter) - prefix_tick(mut counter)
 }
-function prefix_fail(counter: PrefixCounter, divisor: int) -> int {
-    prefix_tick(counter)
+function prefix_fail(mut counter: PrefixCounter, divisor: int) -> int {
+    prefix_tick(mut counter)
     1 / divisor
 }
 function binary_prefix_unwind(divisor: int) -> int {
     let counter = PrefixCounter { value: 0 }
-    { 20 - prefix_fail(counter, divisor) }
+    { 20 - prefix_fail(mut counter, divisor) }
         catch (e) { baml.panics.DivisionByZero => counter.value + 40 }
 }
 function binary_prefix_overflow() -> int {

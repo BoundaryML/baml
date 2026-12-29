@@ -2014,8 +2014,8 @@ fn a_re_export_resolves_to_the_defining_declaration() {
     // Source sees one type under both spellings.
     db.file(
         "main.baml",
-        "function f(value: view.Twin) -> view.Entry throws never { value }\n\
-         function g(value: view.Entry) -> view.Twin throws never { value }",
+        "function f(move value: view.Twin) -> view.Entry throws never { value }\n\
+         function g(move value: view.Entry) -> view.Twin throws never { value }",
     );
     assert_no_diagnostic_errors(&db);
 
@@ -2207,8 +2207,8 @@ fn generic_throws_type_var_is_preserved_in_bmeta_and_runtime_signature() {
     let mut db = ProjectDatabase::new();
     db.workspace(std::path::Path::new("/generic-throws-bmeta"));
     let source = r#"
-function fail<T>(x: T) -> int throws T { throw x }
-function fail_or_int<T>(x: T, flag: bool) -> int throws int | T {
+function fail<T>(move x: T) -> int throws T { throw x }
+function fail_or_int<T>(move x: T, flag: bool) -> int throws int | T {
     if (flag) { throw 1 }
     throw x
 }

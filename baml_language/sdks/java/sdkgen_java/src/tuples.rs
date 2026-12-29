@@ -165,6 +165,7 @@ fn erase_aliases(ty: &Ty, aliases: &AliasTable) -> Ty {
                     name: param.name.clone(),
                     ty: erase(&param.ty),
                     mode: param.mode,
+                    pass_mode: param.pass_mode,
                 })
                 .collect(),
             ret: Box::new(erase(ret)),

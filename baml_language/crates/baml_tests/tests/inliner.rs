@@ -282,22 +282,23 @@ function main() -> int { target(41) }
 
 #[tokio::test]
 async fn a_for_loop_over_an_array_calls_nothing() {
-    // `total` sees the element pushed while it iterates.
+    // `total` iterates the snapshot of `items` taken at loop entry while still
+    // mutating `items` inside the body.
     let source = r#"
-function total(items: int[]) -> int {
+function total(move items: int[]) -> int {
   let sum = 0
   for (let item in items) {
     if (item == 2) { items.push(30) }
     sum += item
   }
-  sum
+  sum * 10 + items.length()
 }
 function main() -> int { total([1, 2, 3]) * 100 + total([]) }
 "#;
     let (mir, _) = lowered(source, "total", OptLevel::Two);
     assert!(!mir.contains(" call "), "{mir}");
     assert!(!mir.contains("virtual_call"), "{mir}");
-    assert_eq!(run(source).await, Ok(BexExternalValue::Int(3600)));
+    assert_eq!(run(source).await, Ok(BexExternalValue::Int(6400)));
 
     // The linker inlines for itself.
     let db = database(&[("test.baml", source)]);
@@ -375,8 +376,8 @@ async fn a_generic_call_with_types_from_the_callers_frame_is_inlined() {
     // `B` is slot #1 in `forward`, while `T` is slot #0 in `target`: inlining
     // rewrites the callee's `#0` to the caller's `#1`.
     let source = r#"
-function target<T>(x: T) -> T[] { [x] }
-function forward<A, B>(a: A, b: B) -> B[] { target(b) }
+function target<T>(move x: T) -> T[] { [x] }
+function forward<A, B>(a: A, move b: B) -> B[] { target(move b) }
 function main() -> bool {
   let xs = forward(1, "hi")
   reflect.Type.of_value(xs) == reflect.Type.of<string[]>() && xs[0] == "hi"
@@ -563,13 +564,13 @@ fn an_inlined_finalizable_instance_is_still_built() {
     // Nothing reads the handle, but the collector will run its `cleanup`.
     let source = r#"
 class Handle {
-  log string[]
+  log baml.sync.Mutex<string[]>
   implements baml.Cleanup {
-    function cleanup(self) -> void throws never { self.log.push("closed"); }
+    function cleanup(self) -> void throws never { self.log.with((mut l) -> void throws never { l.push("closed"); }); }
   }
 }
-function open(log: string[]) -> Handle { Handle { log: log } }
-function main(log: string[]) -> void { let handle = open(log); }
+function open(log: baml.sync.Mutex<string[]>) -> Handle { Handle { log: log.clone() } }
+function main(log: baml.sync.Mutex<string[]>) -> void { let handle = open(log); }
 "#;
     let (mir, calls) = lowered(source, "main", OptLevel::Two);
     assert_eq!(calls, 0, "{mir}");
@@ -622,15 +623,15 @@ async fn a_hook_that_raises_falls_back_to_the_target() {
     // The hook raises in its own frame, with no call in between.
     let source = r#"
 class Counts { hooks: int, bodies: int }
-function failing_hook(counts: Counts, settings: trace.Settings) -> trace.Options? throws never {
-    counts.hooks += 1;
+function failing_hook(counts: baml.sync.Mutex<Counts>, settings: trace.Settings) -> trace.Options? throws never {
+    counts.with((mut c) -> void throws never { c.hooks += 1; });
     throw baml.panics.UserPanic { message: "hook failure" };
 }
 /// baml:$trace=failing_hook
-function target(counts: Counts) -> int { counts.bodies += 1; 11 }
+function target(counts: baml.sync.Mutex<Counts>) -> int { counts.with((mut c) -> void throws never { c.bodies += 1; }); 11 }
 function main() -> int {
-    let counts = Counts { hooks: 0, bodies: 0 };
-    target(counts) + counts.hooks * 100 + counts.bodies * 1000
+    let counts = baml.sync.Mutex.new(Counts { hooks: 0, bodies: 0 });
+    target(counts) + counts.with((mut c) -> int throws never { c.hooks * 100 + c.bodies * 1000 })
 }
 "#;
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(60), run(source))
@@ -709,10 +710,10 @@ async fn a_generic_callee_reads_the_types_the_call_names() {
     let source = r#"
 class Box<T> {
   value: T
-  function get(self) -> T { self.value }
-  function listed(self) -> T[] { [self.value] }
+  function get(self) -> T { self.value.clone() }
+  function listed(self) -> T[] { [self.value.clone()] }
 }
-function wrap<T>(x: T) -> T[] { [x] }
+function wrap<T>(move x: T) -> T[] { [x] }
 function describe(xs: unknown) -> string {
   if (xs is int[]) { "ints" } else if (xs is string[]) { "strings" } else { "other" }
 }
@@ -741,7 +742,7 @@ function first<T>(xs: T[]) -> T {
   if (xs.length() == 0) {
     throw "empty"
   }
-  xs[0]
+  xs[0].clone()
 }
 
 function main() -> int {
@@ -1263,7 +1264,7 @@ async fn a_loop_test_is_not_hoisted_past_an_inlined_write() {
 class Bag {
   items: int[]
 }
-function grow(bag: Bag, n: int) -> int {
+function grow(mut bag: Bag, n: int) -> int {
   if (bag.items.length() < n) {
     bag.items.push(1);
   }
@@ -1274,7 +1275,7 @@ function main() -> int {
   let trips = 0;
   let i = 0;
   while (i < bag.items.length()) {
-    trips += grow(bag, 5);
+    trips += grow(mut bag, 5);
     i += 1;
   }
   trips * 10 + bag.items.length()

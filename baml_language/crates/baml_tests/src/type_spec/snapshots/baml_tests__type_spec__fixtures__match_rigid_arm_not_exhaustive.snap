@@ -6,7 +6,7 @@ expression: outcome.dump
 485..631 '{\n   ...  r\n}': !error
 495..496 'r': !error
 499..538 'match ...=> x }': !error
-506..517 'h.items.pop': (self: T[]) -> T | null throws never
+506..517 'h.items.pop': (mut self: T[]) -> T | null throws never
 506..519 'h.items.pop()': T | null
 523..531 'let x: T': T
 530..531 'T': T

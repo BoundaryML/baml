@@ -109,7 +109,7 @@ test "generated build_request companion is reflection-visible" {
             | baml.panics.Cancelled
             | reflect.errors.CompilationError
     > = RequestShape@build_request;
-    let request = reflect.call_any(f, { "input": "hello", "client": PreviewResponses });
+    let request = reflect.call_any(f, { "input": "hello", "client": PreviewResponses.clone() });
     assert.equal(request.url, "http://localhost:1234/v1/responses")
 }
 
@@ -156,8 +156,8 @@ function FirstShape() -> string {
 test "client wrapper rendering is pure and deterministic" {
     let input = _input_for(FirstShape@spec());
     let retry = ai.clients.Retry.new(PreviewResponses);
-    let fallback = ai.clients.Fallback { members: [PreviewResponses, SecondResponses] };
-    let round_robin = ai.clients.RoundRobin.new([PreviewResponses, SecondResponses]);
+    let fallback = ai.clients.Fallback { members: [PreviewResponses.clone(), SecondResponses.clone()] };
+    let round_robin = ai.clients.RoundRobin.new([PreviewResponses.clone(), SecondResponses.clone()]);
     assert.equal(retry.render(input).url, "http://localhost:1234/v1/responses");
     assert.equal(fallback.render(input).url, "http://localhost:1234/v1/responses");
     // Rendering previews member 0 and never advances the rotation counter.
@@ -167,11 +167,11 @@ test "client wrapper rendering is pure and deterministic" {
 
 test "client render smoke covers non-responses providers" {
     let input = _input_for(FirstShape@spec());
-    let a: ai.Client = PreviewAnthropic;
-    let g: ai.Client = PreviewGemini;
-    let b: ai.Client = PreviewBedrock;
-    let c: ai.Client = PreviewChat;
-    let i: ai.Client = PreviewImages;
+    let a: ai.Client = PreviewAnthropic.clone();
+    let g: ai.Client = PreviewGemini.clone();
+    let b: ai.Client = PreviewBedrock.clone();
+    let c: ai.Client = PreviewChat.clone();
+    let i: ai.Client = PreviewImages.clone();
     assert.equal(a.render(input).url, "http://localhost:1234/v1/messages");
     assert.equal(g.render(input).url, "http://localhost:1234/v1/models/gemini-test:generateContent");
     assert.equal(b.render(input).url, "http://localhost:1234/model/amazon.test/converse");
@@ -483,7 +483,7 @@ test "google lowers every supported media part" {
     let inline: baml.json.json[] = [];
     for (let part in parts) {
         if (baml.json.path_or<string>(part, ".inlineData.mimeType", "") != "") {
-            inline.push(part);
+            inline.push(move part);
         }
     }
     assert.equal(inline.length(), 4);
@@ -718,21 +718,21 @@ test "default_cache_args per client" {
         location = "us-east5",
     );
     let clients: ai.Client[] = [
-        PreviewAnthropic,
-        DefaultBedrockClaude,
-        PreviewBedrock,
-        DefaultResponses,
-        OldResponses,
-        DefaultChat,
-        OldChat,
-        DefaultAzure,
-        OldAzure,
+        PreviewAnthropic.clone(),
+        DefaultBedrockClaude.clone(),
+        PreviewBedrock.clone(),
+        DefaultResponses.clone(),
+        OldResponses.clone(),
+        DefaultChat.clone(),
+        OldChat.clone(),
+        DefaultAzure.clone(),
+        OldAzure.clone(),
         vertex_claude,
         vertex_gemini,
-        PreviewGemini,
-        PreviewGeneric,
-        PreviewOpenRouter,
-        UnroutableOllama,
+        PreviewGemini.clone(),
+        PreviewGeneric.clone(),
+        PreviewOpenRouter.clone(),
+        UnroutableOllama.clone(),
     ];
     let got: json[] = [];
     for (let c in clients) {
@@ -791,8 +791,8 @@ test "a client that does not override default_cache_args has none" {
 // (`Fallback.render` previews only its first member, so the members are
 // rendered directly.)
 test "each fallback member resolves its own default" {
-    let fallback = ai.clients.Fallback { members: [DefaultBedrockClaude, PreviewAnthropic] };
-    let whole: ai.Client = fallback;
+    let fallback = ai.clients.Fallback { members: [DefaultBedrockClaude.clone(), PreviewAnthropic.clone()] };
+    let whole: ai.Client = fallback.clone();
     assert.equal(whole.default_cache_args(), null);
     let bodies: string[] = [];
     for (let member in fallback.members) {
