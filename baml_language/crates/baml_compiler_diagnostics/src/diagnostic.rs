@@ -436,12 +436,14 @@ pub enum DiagnosticId {
     /// (a warning). An uncaught throw in `$init` stops the engine from being
     /// created at all.
     InitThrowNotHandled,
-    /// A member of an LLM function's return type that a model's JSON answer
-    /// can never be, such as `uint8array` in `uint8array | string` (a
-    /// warning). The runtime drops it from the output schema.
+    /// Retired (E0184): a member of an AI function's return type could never
+    /// be a model's JSON answer. AI functions were removed. The variant stays
+    /// so later variants keep their cached discriminants.
     LlmOutputMemberDropped,
-    /// An optional field of an LLM output class that a model's JSON answer
-    /// can never fill, so it is always `null` (a warning).
+    /// Retired (E0185): an optional field of an AI function's output class
+    /// could never be filled by a model's JSON answer. AI functions were
+    /// removed. The variant stays so later variants keep their cached
+    /// discriminants.
     LlmOutputFieldAlwaysNull,
     /// `@json` attributes that cannot hold: on a class with a `baml.ToJson` or
     /// `baml.FromJson` override, on the wrong field, or on a union whose
@@ -487,7 +489,7 @@ pub enum DiagnosticId {
     /// `default implements` interface method (E0199, BEP-104).
     InherentMethodCollidesWithDefaultImpl,
     /// `inline` was placed on an unsupported function kind (interface method,
-    /// `implements` method, `rust function`, `builtin function`, LLM function,
+    /// `implements` method, `rust function`, `builtin function`,
     /// or trace-hooked function) (E0200, BEP-105).
     InvalidInlineTarget,
     /// Direct or mutual recursion among `inline function`s (E0201, BEP-105).
@@ -1021,6 +1023,11 @@ mod tests {
         assert_eq!(
             borsh::to_vec(&DiagnosticId::ScopedTypeEscapesBlock).unwrap(),
             vec![123]
+        );
+        // After the retired E0184 and E0185.
+        assert_eq!(
+            borsh::to_vec(&DiagnosticId::InvalidJsonAttribute).unwrap(),
+            vec![138]
         );
         assert_eq!(borsh::to_vec(&Severity::Error).unwrap(), vec![0]);
         assert_eq!(borsh::to_vec(&Severity::Warning).unwrap(), vec![1]);

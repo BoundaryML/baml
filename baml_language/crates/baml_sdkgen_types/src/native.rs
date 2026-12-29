@@ -804,12 +804,6 @@ impl Builder<'_> {
         if !name.is_local() && export.is_none() {
             return Err(format!("{OTHER_PACKAGE}, not package `{}`", name.package()));
         }
-        if name.name().as_str().contains('@') || f.name.as_str().contains('@') {
-            return Err("LLM spec and stream companions do not compile natively yet".into());
-        }
-        if f.arguments.iter().any(|a| a.injected) {
-            return Err("LLM functions do not compile natively yet".into());
-        }
         let describe_name = match (kind, &export) {
             (_, Some(export)) => export.describe.to_string(),
             (FnKind::Free, None) => describe_name(name),
@@ -1656,7 +1650,6 @@ mod tests {
                     docstring: None,
                     ty,
                     default: None,
-                    injected: false,
                 })
                 .collect(),
             return_type: ret,

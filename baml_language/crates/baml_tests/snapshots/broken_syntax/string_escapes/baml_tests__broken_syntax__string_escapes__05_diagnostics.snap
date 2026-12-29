@@ -163,18 +163,9 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [parse] E0109
 
-  × unknown escape sequence "\l" - did you mean "\\l" (escaped backslash) or r"\l" (raw string)?
-    ╭─[main.baml:38:15]
- 38 │   prompt: "hel\lo"
-    ·               ─┬
-    ·                ╰── unknown escape
-    ╰────
-
-  [parse] E0109
-
   × unknown escape sequence "\m" - did you mean "\\m" (escaped backslash) or r"\m" (raw string)?
-    ╭─[main.baml:41:9]
- 41 │ test "na\me" {
+    ╭─[main.baml:36:9]
+ 36 │ test "na\me" {
     ·         ─┬
     ·          ╰── unknown escape
     ╰────

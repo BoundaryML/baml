@@ -26,8 +26,7 @@ pub struct Function {
     pub throws: Option<ast::TypeExpr>,
     /// Function body — either an expression or a builtin.
     pub body: Option<ast::FunctionBodyDef>,
-    /// Declarative metadata, if this function was declared with declarative syntax.
-    pub declarative_meta: Option<ast::DeclarativeMeta>,
+    /// Provenance and tracing flags.
     pub metadata: ast::FunctionMetadata,
     /// Joined `///` doc-comment lines preceding this declaration.
     pub docstring: Option<String>,

@@ -131,249 +131,611 @@ function state() -> string {
 
 // ─── the user's functions, verbatim from the design notes ────────────────────
 
-function IsUrgent(tier: string, message: string) -> bool {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function IsUrgent_spec(tier: string, message: string) -> ai.FunctionSpec<bool> {
+    ai.FunctionSpec<bool> {
+        spec_name: "IsUrgent",
+        target_function: IsUrgent,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
         Does this ticket require immediate attention?
         ${role("user")}
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function UrgencyProbability(tier: string, message: string) -> float {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function IsUrgent(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> bool {
+    IsUrgent_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function IsUrgent_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    IsUrgent_spec(tier = tier, message = message).build_request(client = client)
+}
+
+function UrgencyProbability_spec(tier: string, message: string) -> ai.FunctionSpec<float> {
+    ai.FunctionSpec<float> {
+        spec_name: "UrgencyProbability",
+        target_function: UrgencyProbability,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
         Does this ticket require immediate attention?
         ${role("user")}
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function IsUrgentNoInstructions(tier: string, message: string) -> bool {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function UrgencyProbability(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> float {
+    UrgencyProbability_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function UrgencyProbability_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    UrgencyProbability_spec(tier = tier, message = message).build_request(client = client)
+}
+
+function IsUrgentNoInstructions_spec(tier: string, message: string) -> ai.FunctionSpec<bool> {
+    ai.FunctionSpec<bool> {
+        spec_name: "IsUrgentNoInstructions",
+        target_function: IsUrgentNoInstructions,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function RouteTicket(tier: string, message: string) -> Team {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function IsUrgentNoInstructions(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> bool {
+    IsUrgentNoInstructions_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function RouteTicket_spec(tier: string, message: string) -> ai.FunctionSpec<Team> {
+    ai.FunctionSpec<Team> {
+        spec_name: "RouteTicket",
+        target_function: RouteTicket,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function Prioritize(tier: string, message: string) -> Priority {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function RouteTicket(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Team {
+    RouteTicket_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function RouteTicket_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    RouteTicket_spec(tier = tier, message = message).build_request(client = client)
+}
+
+function Prioritize_spec(tier: string, message: string) -> ai.FunctionSpec<Priority> {
+    ai.FunctionSpec<Priority> {
+        spec_name: "Prioritize",
+        target_function: Prioritize,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function RouteTicketWithContext(tier: string, message: string) -> Team {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function Prioritize(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Priority {
+    Prioritize_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function Prioritize_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    Prioritize_spec(tier = tier, message = message).build_request(client = client)
+}
+
+function RouteTicketWithContext_spec(tier: string, message: string) -> ai.FunctionSpec<Team> {
+    ai.FunctionSpec<Team> {
+        spec_name: "RouteTicketWithContext",
+        target_function: RouteTicketWithContext,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
         You are triaging support tickets for an API company.
         ${role("user")}
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function ClassifyMood(tier: string, message: string) -> Mood {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function RouteTicketWithContext(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Team {
+    RouteTicketWithContext_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function RouteTicketWithContext_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    RouteTicketWithContext_spec(tier = tier, message = message).build_request(client = client)
+}
+
+function ClassifyMood_spec(tier: string, message: string) -> ai.FunctionSpec<Mood> {
+    ai.FunctionSpec<Mood> {
+        spec_name: "ClassifyMood",
+        target_function: ClassifyMood,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
         What is the customer's emotional state?
         ${role("user")}
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function StarRating(review: string) -> 1 | 2 | 3 | 4 | 5 {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function ClassifyMood(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Mood {
+    ClassifyMood_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function ClassifyMood_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    ClassifyMood_spec(tier = tier, message = message).build_request(client = client)
+}
+
+function StarRating_spec(review: string) -> ai.FunctionSpec<1 | 2 | 3 | 4 | 5> {
+    ai.FunctionSpec<1 | 2 | 3 | 4 | 5> {
+        spec_name: "StarRating",
+        target_function: StarRating,
+        args: { "review": review },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
         How many stars does this review give the product?
         ${role("user")}
         ${review}
-    `
+    `,
+    }
 }
 
-function Mixed(message: string) -> true | "unsure" | 9007199254740993 {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function StarRating(review: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> 1 | 2 | 3 | 4 | 5 {
+    StarRating_spec(review = review).call(client = client, on_event = on_event)
+}
+
+function StarRating_build_request(review: string, client: ai.Client? = null) -> baml.http.Request {
+    StarRating_spec(review = review).build_request(client = client)
+}
+
+function Mixed_spec(message: string) -> ai.FunctionSpec<true | "unsure" | 9007199254740993> {
+    ai.FunctionSpec<true | "unsure" | 9007199254740993> {
+        spec_name: "Mixed",
+        target_function: Mixed,
+        args: { "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
         Pick the option that best describes the message.
         ${role("user")}
         ${message}
-    `
+    `,
+    }
 }
 
-function RouteOrLeave(tier: string, message: string) -> Team? {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function Mixed(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> true | "unsure" | 9007199254740993 {
+    Mixed_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function Mixed_build_request(message: string, client: ai.Client? = null) -> baml.http.Request {
+    Mixed_spec(message = message).build_request(client = client)
+}
+
+function RouteOrLeave_spec(tier: string, message: string) -> ai.FunctionSpec<Team?> {
+    ai.FunctionSpec<Team?> {
+        spec_name: "RouteOrLeave",
+        target_function: RouteOrLeave,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
         Which team should handle this ticket, if any?
         ${role("user")}
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function RouteOrLeaveNoInstructions(tier: string, message: string) -> Team? {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function RouteOrLeave(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Team? {
+    RouteOrLeave_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function RouteOrLeave_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    RouteOrLeave_spec(tier = tier, message = message).build_request(client = client)
+}
+
+function RouteOrLeaveNoInstructions_spec(tier: string, message: string) -> ai.FunctionSpec<Team?> {
+    ai.FunctionSpec<Team?> {
+        spec_name: "RouteOrLeaveNoInstructions",
+        target_function: RouteOrLeaveNoInstructions,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function RouteOrHold(tier: string, message: string) -> Team | "hold" {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function RouteOrLeaveNoInstructions(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Team? {
+    RouteOrLeaveNoInstructions_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function RouteOrHold_spec(tier: string, message: string) -> ai.FunctionSpec<Team | "hold"> {
+    ai.FunctionSpec<Team | "hold"> {
+        spec_name: "RouteOrHold",
+        target_function: RouteOrHold,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
         Which team should handle this ticket, or should it be held?
         ${role("user")}
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function Collide(message: string) -> Priority | "high" {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function RouteOrHold(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Team | "hold" {
+    RouteOrHold_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function RouteOrHold_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    RouteOrHold_spec(tier = tier, message = message).build_request(client = client)
+}
+
+function Collide_spec(message: string) -> ai.FunctionSpec<Priority | "high"> {
+    ai.FunctionSpec<Priority | "high"> {
+        spec_name: "Collide",
+        target_function: Collide,
+        args: { "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
         How urgent is this?
         ${role("user")}
         ${message}
-    `
+    `,
+    }
 }
 
-function CollideReversed(message: string) -> "high" | Priority {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function Collide(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Priority | "high" {
+    Collide_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function Collide_build_request(message: string, client: ai.Client? = null) -> baml.http.Request {
+    Collide_spec(message = message).build_request(client = client)
+}
+
+function CollideReversed_spec(message: string) -> ai.FunctionSpec<"high" | Priority> {
+    ai.FunctionSpec<"high" | Priority> {
+        spec_name: "CollideReversed",
+        target_function: CollideReversed,
+        args: { "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
         How urgent is this?
         ${role("user")}
         ${message}
-    `
+    `,
+    }
 }
 
-function AssessTicket(tier: string, message: string) -> TicketAssessment {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function CollideReversed(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> "high" | Priority {
+    CollideReversed_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function CollideReversed_build_request(message: string, client: ai.Client? = null) -> baml.http.Request {
+    CollideReversed_spec(message = message).build_request(client = client)
+}
+
+function AssessTicket_spec(tier: string, message: string) -> ai.FunctionSpec<TicketAssessment> {
+    ai.FunctionSpec<TicketAssessment> {
+        spec_name: "AssessTicket",
+        target_function: AssessTicket,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function Escalate(tier: string, message: string) -> Escalation {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function AssessTicket(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> TicketAssessment {
+    AssessTicket_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function AssessTicket_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    AssessTicket_spec(tier = tier, message = message).build_request(client = client)
+}
+
+function Escalate_spec(tier: string, message: string) -> ai.FunctionSpec<Escalation> {
+    ai.FunctionSpec<Escalation> {
+        spec_name: "Escalate",
+        target_function: Escalate,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function RouteAliased(tier: string, message: string) -> Routed {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function Escalate(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Escalation {
+    Escalate_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function Escalate_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    Escalate_spec(tier = tier, message = message).build_request(client = client)
+}
+
+function RouteAliased_spec(tier: string, message: string) -> ai.FunctionSpec<Routed> {
+    ai.FunctionSpec<Routed> {
+        spec_name: "RouteAliased",
+        target_function: RouteAliased,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function AssessTicketWithContext(tier: string, message: string) -> TicketAssessment {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function RouteAliased(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Routed {
+    RouteAliased_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function RouteAliased_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    RouteAliased_spec(tier = tier, message = message).build_request(client = client)
+}
+
+function AssessTicketWithContext_spec(tier: string, message: string) -> ai.FunctionSpec<TicketAssessment> {
+    ai.FunctionSpec<TicketAssessment> {
+        spec_name: "AssessTicketWithContext",
+        target_function: AssessTicketWithContext,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
         You are triaging support tickets for an API company.
         ${role("user")}
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function ReportTicket(tier: string, message: string) -> TicketReport {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function AssessTicketWithContext(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> TicketAssessment {
+    AssessTicketWithContext_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function AssessTicketWithContext_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    AssessTicketWithContext_spec(tier = tier, message = message).build_request(client = client)
+}
+
+function ReportTicket_spec(tier: string, message: string) -> ai.FunctionSpec<TicketReport> {
+    ai.FunctionSpec<TicketReport> {
+        spec_name: "ReportTicket",
+        target_function: ReportTicket,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function JudgeThread(tier: string, message: string) -> Thread {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function ReportTicket(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> TicketReport {
+    ReportTicket_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function ReportTicket_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    ReportTicket_spec(tier = tier, message = message).build_request(client = client)
+}
+
+function JudgeThread_spec(tier: string, message: string) -> ai.FunctionSpec<Thread> {
+    ai.FunctionSpec<Thread> {
+        spec_name: "JudgeThread",
+        target_function: JudgeThread,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function JudgeThreadAliased(tier: string, message: string) -> ThreadAliased {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function JudgeThread(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Thread {
+    JudgeThread_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function JudgeThread_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    JudgeThread_spec(tier = tier, message = message).build_request(client = client)
+}
+
+function JudgeThreadAliased_spec(tier: string, message: string) -> ai.FunctionSpec<ThreadAliased> {
+    ai.FunctionSpec<ThreadAliased> {
+        spec_name: "JudgeThreadAliased",
+        target_function: JudgeThreadAliased,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function JudgeRoute(tier: string, message: string) -> Judged<Team> {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function JudgeThreadAliased(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> ThreadAliased {
+    JudgeThreadAliased_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function JudgeThreadAliased_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    JudgeThreadAliased_spec(tier = tier, message = message).build_request(client = client)
+}
+
+function JudgeRoute_spec(tier: string, message: string) -> ai.FunctionSpec<Judged<Team>> {
+    ai.FunctionSpec<Judged<Team>> {
+        spec_name: "JudgeRoute",
+        target_function: JudgeRoute,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function AssessWithConfidence(tier: string, message: string) -> AssessmentWithConfidence {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function JudgeRoute(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Judged<Team> {
+    JudgeRoute_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function JudgeRoute_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    JudgeRoute_spec(tier = tier, message = message).build_request(client = client)
+}
+
+function AssessWithConfidence_spec(tier: string, message: string) -> ai.FunctionSpec<AssessmentWithConfidence> {
+    ai.FunctionSpec<AssessmentWithConfidence> {
+        spec_name: "AssessWithConfidence",
+        target_function: AssessWithConfidence,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function DescribeScreenshot(shot: image) -> Team {
-    client: "typesafeai/jev-latest"
-    prompt: `Which team should handle this? ${shot}`
+function AssessWithConfidence(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> AssessmentWithConfidence {
+    AssessWithConfidence_spec(tier = tier, message = message).call(client = client, on_event = on_event)
 }
 
-function TagTicket(tier: string, message: string) -> Tagged {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function AssessWithConfidence_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    AssessWithConfidence_spec(tier = tier, message = message).build_request(client = client)
+}
+
+function DescribeScreenshot_spec(shot: image) -> ai.FunctionSpec<Team> {
+    ai.FunctionSpec<Team> {
+        spec_name: "DescribeScreenshot",
+        target_function: DescribeScreenshot,
+        args: { "shot": shot },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Which team should handle this? ${shot}`,
+    }
+}
+
+function DescribeScreenshot(shot: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Team {
+    DescribeScreenshot_spec(shot = shot).call(client = client, on_event = on_event)
+}
+
+function TagTicket_spec(tier: string, message: string) -> ai.FunctionSpec<Tagged> {
+    ai.FunctionSpec<Tagged> {
+        spec_name: "TagTicket",
+        target_function: TagTicket,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function TrueOrFalse(tier: string, message: string) -> true | false {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function TagTicket(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Tagged {
+    TagTicket_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function TrueOrFalse_spec(tier: string, message: string) -> ai.FunctionSpec<true | false> {
+    ai.FunctionSpec<true | false> {
+        spec_name: "TrueOrFalse",
+        target_function: TrueOrFalse,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
         Does this ticket require immediate attention?
         ${role("user")}
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
 }
 
-function PickPartial(tier: string, message: string) -> Partial {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function TrueOrFalse(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> true | false {
+    TrueOrFalse_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function TrueOrFalse_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    TrueOrFalse_spec(tier = tier, message = message).build_request(client = client)
+}
+
+function PickPartial_spec(tier: string, message: string) -> ai.FunctionSpec<Partial> {
+    ai.FunctionSpec<Partial> {
+        spec_name: "PickPartial",
+        target_function: PickPartial,
+        args: { "tier": tier, "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Customer tier: ${tier}
         Ticket message: ${message}
-    `
+    `,
+    }
+}
+
+function PickPartial(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Partial {
+    PickPartial_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+}
+
+function PickPartial_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
+    PickPartial_spec(tier = tier, message = message).build_request(client = client)
 }
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
@@ -506,7 +868,7 @@ function build_rejected<T>(spec: ai.FunctionSpec<T>) -> bool {
 // The IsUrgent prompt with a different declared output type, for the
 // not-convertible table. Same prompt, same instructions, only the type varies.
 function input_for(ty: reflect.Type) -> ai.ModelTurnInput {
-    let spec = IsUrgent@spec(tier(), message());
+    let spec = IsUrgent_spec(tier(), message());
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         output_type: ty,
@@ -535,7 +897,7 @@ function type_rejected(ty: reflect.Type) -> bool {
 // ─── 1.1 bool becomes Noul, thresholded at 0.5 ───────────────────────────────
 
 function case_1_1_request() -> bool {
-    let req = IsUrgent@build_request(tier(), message());
+    let req = IsUrgent_build_request(tier(), message());
     assert.equal(req.method, "POST");
     assert.equal(req.url, "https://api.typesafe.ai/v1/systemone");
     assert.equal(
@@ -550,9 +912,9 @@ test "1.1 bool request shape" {
 }
 
 function case_1_1_decode(n: float) -> bool {
-    let outcome = run(scalar(noul_answer(n)), IsUrgent@spec(tier(), message()));
+    let outcome = run(scalar(noul_answer(n)), IsUrgent_spec(tier(), message()));
     // The body on the wire is the one build_request() previews.
-    assert.equal(outcome.sent, shape(IsUrgent@build_request(tier(), message())));
+    assert.equal(outcome.sent, shape(IsUrgent_build_request(tier(), message())));
     outcome.value
 }
 
@@ -578,7 +940,7 @@ function case_1_1_full_response() -> bool {
         mock: root.llm_mock.MockJsonServer,
     ) -> {
         let cl = typesafeai.Client.new(api_key = "test-key", base_url = mock.base_url());
-        let result = ai.Agent.new(client = cl).run(IsUrgent@spec(tier(), message()));
+        let result = ai.Agent.new(client = cl).run(IsUrgent_spec(tier(), message()));
         assert.is_true(result.value);
         let usage = ai.events.usage_for(result.usage, ai.events.ModelKey { provider: "typesafeai", model: "jev-latest" });
         assert.equal(usage?.input_tokens, 142);
@@ -596,8 +958,8 @@ test "1.1 full response carries usage" {
 
 function case_1_2_request() -> bool {
     assert.equal(
-        shape(UrgencyProbability@build_request(tier(), message())),
-        shape(IsUrgent@build_request(tier(), message())),
+        shape(UrgencyProbability_build_request(tier(), message())),
+        shape(IsUrgent_build_request(tier(), message())),
     );
     true
 }
@@ -607,7 +969,7 @@ test "1.2 float request is identical to bool" {
 }
 
 function case_1_2_decode(n: float) -> float {
-    run(scalar(noul_answer(n)), UrgencyProbability@spec(tier(), message())).value
+    run(scalar(noul_answer(n)), UrgencyProbability_spec(tier(), message())).value
 }
 
 test "1.2 float keeps 0.91" {
@@ -625,18 +987,18 @@ test "1.2 float keeps 0.0" {
 // ─── 1.3 scalar return with no role("instructions") ──────────────────────────
 
 test "1.3 bare bool is rejected by build_request" {
-    assert.is_true(build_rejected(IsUrgentNoInstructions@spec(tier(), message())))
+    assert.is_true(build_rejected(IsUrgentNoInstructions_spec(tier(), message())))
 }
 
 test "1.3 bare bool is rejected before HTTP" {
-    assert.is_true(rejected_before_http(IsUrgentNoInstructions@spec(tier(), message())))
+    assert.is_true(rejected_before_http(IsUrgentNoInstructions_spec(tier(), message())))
 }
 
 // ─── 1.4 enum becomes Choice ─────────────────────────────────────────────────
 
 function case_1_4_request() -> bool {
     assert.equal(
-        shape(RouteTicket@build_request(tier(), message())),
+        shape(RouteTicket_build_request(tier(), message())),
         full_request({ "result": choice("Which team should handle this ticket?", team_criteria()) }),
     );
     true
@@ -648,7 +1010,7 @@ test "1.4 enum request shape" {
 
 function case_1_4_decode() -> Team {
     let body = `{"model":"jev-latest","answers":{"result":{"type":"choice","choice":"Technical","probabilities":{"Billing":0.03,"Technical":0.94,"Account":0.03},"confidence":0.9}},"usage":{"input_tokens":171,"output_tokens":14}}`;
-    run(body, RouteTicket@spec(tier(), message())).value
+    run(body, RouteTicket_spec(tier(), message())).value
 }
 
 test "1.4 enum decodes choice" {
@@ -658,7 +1020,7 @@ test "1.4 enum decodes choice" {
 function case_1_4_ignores_probabilities() -> Team {
     // probabilities disagree with choice: only choice is consulted (D3).
     let body = `{"answers":{"result":{"type":"choice","choice":"Billing","probabilities":{"Billing":0.01,"Technical":0.99,"Account":0.0}}}}`;
-    run(body, RouteTicket@spec(tier(), message())).value
+    run(body, RouteTicket_spec(tier(), message())).value
 }
 
 test "1.4 probabilities are not consulted" {
@@ -668,7 +1030,7 @@ test "1.4 probabilities are not consulted" {
 // ─── 1.5 enum with @alias and a variant without @description ─────────────────
 
 function case_1_5_request() -> bool {
-    let req = Prioritize@build_request(tier(), message());
+    let req = Prioritize_build_request(tier(), message());
     assert.equal(
         questions_of(req),
         {
@@ -692,7 +1054,7 @@ test "1.5 alias keys and null descriptions" {
 }
 
 function case_1_5_decode() -> Priority {
-    run(scalar(choice_answer("critical")), Prioritize@spec(tier(), message())).value
+    run(scalar(choice_answer("critical")), Prioritize_spec(tier(), message())).value
 }
 
 test "1.5 alias key decodes to variant" {
@@ -702,7 +1064,7 @@ test "1.5 alias key decodes to variant" {
 // ─── 1.6 enum with both role("instructions") and @@description ───────────────
 
 function case_1_6_request() -> bool {
-    let req = RouteTicketWithContext@build_request(tier(), message());
+    let req = RouteTicketWithContext_build_request(tier(), message());
     let text = instructions_of(req, "result");
     let context = "You are triaging support tickets for an API company.";
     let derived = "Which team should handle this ticket?";
@@ -723,7 +1085,7 @@ test "1.6 instructions prepend type-derived instruction" {
 
 function case_1_7_request() -> bool {
     assert.equal(
-        questions_of(ClassifyMood@build_request(tier(), message())),
+        questions_of(ClassifyMood_build_request(tier(), message())),
         {
             "result": choice(
                 "What is the customer's emotional state?",
@@ -740,7 +1102,7 @@ test "1.7 string literal union request shape" {
 
 function case_1_7_decode() -> Mood {
     let body = `{"answers":{"result":{"type":"choice","choice":"angry","probabilities":{"calm":0.02,"concerned":0.18,"angry":0.80}}}}`;
-    run(body, ClassifyMood@spec(tier(), message())).value
+    run(body, ClassifyMood_spec(tier(), message())).value
 }
 
 test "1.7 string literal decodes" {
@@ -754,7 +1116,7 @@ function review() -> string {
 }
 
 function case_1_8_request() -> bool {
-    let req = StarRating@build_request(review());
+    let req = StarRating_build_request(review());
     assert.equal(baml.json.path<string>(shape(req), ".state"), review());
     assert.equal(
         questions_of(req),
@@ -774,7 +1136,7 @@ test "1.8 int literal union request shape" {
 
 function case_1_8_decode() -> int {
     let body = `{"answers":{"result":{"type":"choice","choice":"3","probabilities":{"1":0.02,"2":0.10,"3":0.61,"4":0.24,"5":0.03}}}}`;
-    run(body, StarRating@spec(review())).value
+    run(body, StarRating_spec(review())).value
 }
 
 test "1.8 int literal decodes by table lookup" {
@@ -785,7 +1147,7 @@ test "1.8 int literal decodes by table lookup" {
 
 function case_1_9_request() -> bool {
     assert.equal(
-        criteria_of(Mixed@build_request(message()), "result"),
+        criteria_of(Mixed_build_request(message()), "result"),
         null_criteria(["true", "unsure", "9007199254740993"]),
     );
     true
@@ -796,7 +1158,7 @@ test "1.9 mixed literal criteria" {
 }
 
 function case_1_9_decode(key: string) -> true | "unsure" | 9007199254740993 {
-    run(scalar(choice_answer(key)), Mixed@spec(message())).value
+    run(scalar(choice_answer(key)), Mixed_spec(message())).value
 }
 
 test "1.9 bool literal decodes" {
@@ -816,7 +1178,7 @@ test "1.9 large int literal decodes" {
 // ─── 1.10 optional enum becomes Choice with a "<null>" key ───────────────────
 
 function case_1_10_request() -> bool {
-    let req = RouteOrLeave@build_request(tier(), message());
+    let req = RouteOrLeave_build_request(tier(), message());
     let expected = team_criteria();
     let _ = expected.set("<null>", null);
     assert.equal(criteria_of(req, "result"), expected);
@@ -830,7 +1192,7 @@ test "1.10 optional enum request shape" {
 }
 
 function case_1_10_decode(key: string) -> Team? {
-    run(scalar(choice_answer(key)), RouteOrLeave@spec(tier(), message())).value
+    run(scalar(choice_answer(key)), RouteOrLeave_spec(tier(), message())).value
 }
 
 test "1.10 optional enum decodes variant" {
@@ -842,7 +1204,7 @@ test "1.10 optional enum decodes null" {
 }
 
 test "1.10 optional enum without instructions is rejected" {
-    assert.is_true(rejected_before_http(RouteOrLeaveNoInstructions@spec(tier(), message())))
+    assert.is_true(rejected_before_http(RouteOrLeaveNoInstructions_spec(tier(), message())))
 }
 
 // ─── 1.11 enum plus literal union ────────────────────────────────────────────
@@ -850,7 +1212,7 @@ test "1.10 optional enum without instructions is rejected" {
 function case_1_11_request() -> bool {
     let expected = team_criteria();
     let _ = expected.set("hold", null);
-    assert.equal(criteria_of(RouteOrHold@build_request(tier(), message()), "result"), expected);
+    assert.equal(criteria_of(RouteOrHold_build_request(tier(), message()), "result"), expected);
     true
 }
 
@@ -859,7 +1221,7 @@ test "1.11 enum plus literal criteria" {
 }
 
 function case_1_11_decode(key: string) -> Team | "hold" {
-    run(scalar(choice_answer(key)), RouteOrHold@spec(tier(), message())).value
+    run(scalar(choice_answer(key)), RouteOrHold_spec(tier(), message())).value
 }
 
 test "1.11 enum member decodes" {
@@ -873,7 +1235,7 @@ test "1.11 literal member decodes" {
 // ─── 1.12 enum variant subset ────────────────────────────────────────────────
 
 // The runner's output-type validation (`_validate_renderable`, E0164) does
-// not yet accept an enum-variant subset as a declared LLM function return
+// not yet accept an enum-variant subset as a spec's output
 // type, so this case drives the client directly with the reflected type. The
 // adapter itself handles the subset.
 function narrow() -> reflect.Type {
@@ -912,11 +1274,11 @@ test "1.12 variant subset decodes" {
 // ─── 1.13 key collision in a union is tolerated ──────────────────────────────
 
 function case_1_13_request() -> bool {
-    let criteria = criteria_of(Collide@build_request(message()), "result");
+    let criteria = criteria_of(Collide_build_request(message()), "result");
     assert.equal(criteria.length(), 3);
     assert.is_true(criteria.has("high"));
     assert.equal(criteria.get("critical"), "Production is down or data is at risk");
-    assert.equal(criteria_of(CollideReversed@build_request(message()), "result"), criteria);
+    assert.equal(criteria_of(CollideReversed_build_request(message()), "result"), criteria);
     true
 }
 
@@ -925,8 +1287,8 @@ test "1.13 collided key appears once" {
 }
 
 function case_1_13_decode() -> string {
-    let forward = run(scalar(choice_answer("high")), Collide@spec(message())).value;
-    let reversed = run(scalar(choice_answer("high")), CollideReversed@spec(message())).value;
+    let forward = run(scalar(choice_answer("high")), Collide_spec(message())).value;
+    let reversed = run(scalar(choice_answer("high")), CollideReversed_spec(message())).value;
     `${forward}|${reversed}`
 }
 
@@ -951,7 +1313,7 @@ function assessment_questions() -> map<string, baml.json.json> {
 
 function case_2_1_request() -> bool {
     assert.equal(
-        shape(AssessTicket@build_request(tier(), message())),
+        shape(AssessTicket_build_request(tier(), message())),
         full_request(assessment_questions()),
     );
     true
@@ -966,7 +1328,7 @@ function assessment_body() -> string {
 }
 
 function case_2_1_decode() -> bool {
-    let value = run(assessment_body(), AssessTicket@spec(tier(), message())).value;
+    let value = run(assessment_body(), AssessTicket_spec(tier(), message())).value;
     assert.equal(
         value,
         TicketAssessment {
@@ -986,7 +1348,7 @@ test "2.1 flat class decodes" {
 // ─── 2.2 field @description overrides the enum's @@description ───────────────
 
 function case_2_2_request() -> bool {
-    let req = Escalate@build_request(tier(), message());
+    let req = Escalate_build_request(tier(), message());
     assert.equal(
         instructions_of(req, "owner"),
         "Which team should own the escalation, not the first response?",
@@ -1000,7 +1362,7 @@ test "2.2 field description wins" {
 }
 
 function case_2_2_decode() -> Escalation {
-    run(answers({ "owner": choice_answer("Account") }), Escalate@spec(tier(), message())).value
+    run(answers({ "owner": choice_answer("Account") }), Escalate_spec(tier(), message())).value
 }
 
 test "2.2 field with overridden instructions decodes" {
@@ -1011,7 +1373,7 @@ test "2.2 field with overridden instructions decodes" {
 
 function case_2_3_request() -> bool {
     assert.equal(
-        questions_of(RouteAliased@build_request(tier(), message())),
+        questions_of(RouteAliased_build_request(tier(), message())),
         {
             "route": choice("department: Which team should handle this ticket?", team_criteria()),
             "urgent": noul("Does this ticket require immediate attention?"),
@@ -1027,7 +1389,7 @@ test "2.3 alias prefixes instruction, not id" {
 function case_2_3_decode() -> Routed {
     run(
         answers({ "route": choice_answer("Billing"), "urgent": noul_answer(0.2) }),
-        RouteAliased@spec(tier(), message()),
+        RouteAliased_spec(tier(), message()),
     ).value
 }
 
@@ -1038,7 +1400,7 @@ test "2.3 aliased field decodes by declared name" {
 // ─── 2.4 class with role("instructions") prefixes every question ─────────────
 
 function case_2_4_request() -> bool {
-    let req = AssessTicketWithContext@build_request(tier(), message());
+    let req = AssessTicketWithContext_build_request(tier(), message());
     let context = "You are triaging support tickets for an API company.";
     let questions = questions_of(req);
     assert.equal(questions.length(), 4);
@@ -1051,7 +1413,7 @@ function case_2_4_request() -> bool {
     // State is unchanged from 2.1.
     assert.equal(
         baml.json.path<string>(shape(req), ".state"),
-        baml.json.path<string>(shape(AssessTicket@build_request(tier(), message())), ".state"),
+        baml.json.path<string>(shape(AssessTicket_build_request(tier(), message())), ".state"),
     );
     true
 }
@@ -1061,7 +1423,7 @@ test "2.4 every question is prefixed" {
 }
 
 function case_2_4_decode() -> TicketAssessment {
-    run(assessment_body(), AssessTicketWithContext@spec(tier(), message())).value
+    run(assessment_body(), AssessTicketWithContext_spec(tier(), message())).value
 }
 
 test "2.4 prefixed class decodes" {
@@ -1080,7 +1442,7 @@ test "2.4 prefixed class decodes" {
 
 function case_2_5_request() -> bool {
     assert.equal(
-        questions_of(ReportTicket@build_request(tier(), message())),
+        questions_of(ReportTicket_build_request(tier(), message())),
         {
             "route": choice("Which team should handle this ticket?", team_criteria()),
             "customer.angry": noul("customer.angry: Is the customer angry?"),
@@ -1103,7 +1465,7 @@ function case_2_5_decode() -> TicketReport {
                 "customer.churn_risk": noul_answer(0.42),
             },
         ),
-        ReportTicket@spec(tier(), message()),
+        ReportTicket_spec(tier(), message()),
     ).value
 }
 
@@ -1120,7 +1482,7 @@ test "2.5 nested class rebuilds the tree" {
 // ─── 2.6 two levels of nesting ───────────────────────────────────────────────
 
 function case_2_6_request() -> bool {
-    let req = JudgeThread@build_request(tier(), message());
+    let req = JudgeThread_build_request(tier(), message());
     let questions = questions_of(req);
     let keys = questions.keys().collect();
     keys.sort();
@@ -1162,7 +1524,7 @@ function case_2_6_decode() -> Thread {
                 "agent.sentiment.churn_risk": noul_answer(0.0),
             },
         ),
-        JudgeThread@spec(tier(), message()),
+        JudgeThread_spec(tier(), message()),
     ).value
 }
 
@@ -1180,7 +1542,7 @@ test "2.6 two-level nesting decodes" {
 
 function case_2_7_request() -> bool {
     assert.equal(
-        questions_of(JudgeThreadAliased@build_request(tier(), message())),
+        questions_of(JudgeThreadAliased_build_request(tier(), message())),
         {
             "customer.angry": noul("the customer.angry: Is the customer angry?"),
             "customer.churn_risk": noul("the customer.churn_risk: How likely is the customer to cancel?"),
@@ -1205,7 +1567,7 @@ function case_2_7_decode() -> ThreadAliased {
                 "agent.churn_risk": noul_answer(0.3),
             },
         ),
-        JudgeThreadAliased@spec(tier(), message()),
+        JudgeThreadAliased_spec(tier(), message()),
     ).value
 }
 
@@ -1223,7 +1585,7 @@ test "2.7 aliased parents decode by declared name" {
 
 function case_2_8_request() -> bool {
     assert.equal(
-        questions_of(JudgeRoute@build_request(tier(), message())),
+        questions_of(JudgeRoute_build_request(tier(), message())),
         {
             "value": choice("Which team should handle this ticket?", team_criteria()),
             "confident": noul("Is the judgment about this ticket clear-cut?"),
@@ -1239,7 +1601,7 @@ test "2.8 generic class request shape" {
 function case_2_8_decode() -> Judged<Team> {
     run(
         answers({ "value": choice_answer("Technical"), "confident": noul_answer(0.95) }),
-        JudgeRoute@spec(tier(), message()),
+        JudgeRoute_spec(tier(), message()),
     ).value
 }
 
@@ -1250,7 +1612,7 @@ test "2.8 generic class decodes" {
 // ─── 3.1 evidence is discarded at the typed layer ────────────────────────────
 
 function case_3_1_request() -> bool {
-    let questions = questions_of(AssessWithConfidence@build_request(tier(), message()));
+    let questions = questions_of(AssessWithConfidence_build_request(tier(), message()));
     assert.equal(questions.length(), 5);
     assert.equal(questions.get("route_confidence"), noul("How confident are you in the route?"));
     true
@@ -1267,7 +1629,7 @@ function case_3_1_envelope() -> bool {
     ) -> {
         let cl = typesafeai.Client.new(api_key = "test-key", base_url = mock.base_url());
         let seen: string[] = [];
-        let _ = AssessTicket@spec(tier(), message()).call(client = cl, on_event = (event: ai.events.Event) -> {
+        let _ = AssessTicket_spec(tier(), message()).call(client = cl, on_event = (event: ai.events.Event) -> {
             match (event) {
                 let call: ai.events.ModelCall => {
                     seen.push(call.http_response?.body ?? "<none>");
@@ -1358,7 +1720,7 @@ test "4 reject pdf output" {
 test "4 reject image input" {
     assert.is_true(
         rejected_before_http(
-            DescribeScreenshot@spec(baml.media.Image.from_url("https://example.invalid/shot.png", null)),
+            DescribeScreenshot_spec(baml.media.Image.from_url("https://example.invalid/shot.png", null)),
         ),
     )
 }
@@ -1378,13 +1740,13 @@ test "5 empty class is rejected" {
 }
 
 test "5 literal-typed field rejects the class" {
-    assert.is_true(rejected_before_http(TagTicket@spec(tier(), message())))
+    assert.is_true(rejected_before_http(TagTicket_spec(tier(), message())))
 }
 
 function case_5_true_or_false() -> bool {
     assert.equal(
-        shape(TrueOrFalse@build_request(tier(), message())),
-        shape(IsUrgent@build_request(tier(), message())),
+        shape(TrueOrFalse_build_request(tier(), message())),
+        shape(IsUrgent_build_request(tier(), message())),
     );
     true
 }
@@ -1394,7 +1756,7 @@ test "5 true | false plans as noul" {
 }
 
 function case_5_true_or_false_decode() -> true | false {
-    run(scalar(noul_answer(0.7)), TrueOrFalse@spec(tier(), message())).value
+    run(scalar(noul_answer(0.7)), TrueOrFalse_spec(tier(), message())).value
 }
 
 test "5 true | false decodes" {
@@ -1403,7 +1765,7 @@ test "5 true | false decodes" {
 
 function case_5_skipped_variant() -> bool {
     assert.equal(
-        criteria_of(PickPartial@build_request(tier(), message()), "result"),
+        criteria_of(PickPartial_build_request(tier(), message()), "result"),
         { "Visible": "Shown", "Also": null },
     );
     true

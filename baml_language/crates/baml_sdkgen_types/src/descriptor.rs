@@ -346,7 +346,6 @@ mod tests {
             docstring: None,
             ty,
             default,
-            injected: false,
         }
     }
 

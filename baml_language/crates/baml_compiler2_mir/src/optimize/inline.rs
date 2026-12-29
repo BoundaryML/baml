@@ -1388,7 +1388,6 @@ pub(crate) fn traced<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) ->
 /// Whether tracing needs `function`'s own frame whatever its declared hook.
 fn keeps_frame_for_trace<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> bool {
     function_data(db, function).metadata.trace_passthrough
-        || baml_compiler2_hir::item_data::function_llm_meta(db, function).is_some()
         || crate::lower::is_model_invoke(db, function)
 }
 

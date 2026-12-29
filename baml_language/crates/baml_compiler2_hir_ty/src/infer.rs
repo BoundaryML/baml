@@ -6905,7 +6905,6 @@ impl<'db> InferenceContext<'db> {
     ) -> Ty {
         let (callee_fn_ty, bound_receiver) = self.infer_callee(body, call, callee);
         self.report_mounted_reserved_call(call, callee);
-        self.seed_implicit_llm_schema(body, call, callee, args);
         let ret = self.check_call_args(body, call, callee, &callee_fn_ty, bound_receiver, args);
         self.report_constant_regex_pattern(body, call, callee);
         ret
@@ -7071,113 +7070,6 @@ impl<'db> InferenceContext<'db> {
         // The ordinary checking road: a ground mismatch is recorded here, an
         // open operand is re-judged at finish once its variable solves.
         self.check_inferred(operand, got, &expected);
-    }
-
-    /// Seed the otherwise-unconstrained schema parameter of the three legacy
-    /// `baml.llm` helper functions from their named, non-generic LLM target.
-    fn seed_implicit_llm_schema(
-        &mut self,
-        body: &ExprBody,
-        call: ExprId,
-        callee: ExprId,
-        args: &[baml_compiler2_ast::CallArg],
-    ) {
-        let callee_name = match &body.exprs[callee] {
-            Expr::Path(segments) => segments.last(),
-            Expr::MemberAccess { member, .. } | Expr::OptionalMemberAccess { member, .. } => {
-                Some(member)
-            }
-            _ => None,
-        };
-        if !callee_name.is_some_and(|name| {
-            matches!(
-                name.as_str(),
-                "render_prompt" | "build_request" | "build_request_stream"
-            )
-        }) {
-            return;
-        }
-        if self.type_refs.expr_type_args.contains_key(&call) {
-            return;
-        }
-        let Some(MemberResolution::Free {
-            func: DeclRef::Source(func),
-        }) = self.result.member_resolutions.get(&callee).cloned()
-        else {
-            return;
-        };
-        let package = baml_compiler2_hir::file_package::file_package(self.db, func.file(self.db));
-        let data = baml_compiler2_hir::item_data::function_data(self.db, func);
-        if !self.lang().is(baml_base::LangPackage::Baml, package.root)
-            || !package
-                .namespace_path
-                .iter()
-                .map(baml_type::Name::as_str)
-                .eq(["llm"])
-            || !matches!(
-                data.name.as_str(),
-                "render_prompt" | "build_request" | "build_request_stream"
-            )
-        {
-            return;
-        }
-        let signature = function_signature(self.db, func);
-        let writable: Vec<_> = signature
-            .generic_params
-            .iter()
-            .filter(|param| !baml_type::is_synthetic_effect_param(param.name()))
-            .collect();
-        let [schema_param] = writable.as_slice() else {
-            return;
-        };
-        let Some(function_name_arg) = args
-            .iter()
-            .find(|arg| {
-                arg.label
-                    .as_ref()
-                    .is_some_and(|label| label.as_str() == "function_name")
-            })
-            .or_else(|| args.get(1))
-        else {
-            return;
-        };
-        let Expr::Literal(Literal::String(function_name)) = &body.exprs[function_name_arg.expr]
-        else {
-            return;
-        };
-        let path: Vec<baml_type::Name> =
-            function_name.split('.').map(baml_type::Name::new).collect();
-        let Some(ResolvedValue::Source(baml_compiler2_hir::contributions::Definition::Function(
-            target,
-        ))) = self.lower.resolve_value(self.lower.path_head(&path), &path)
-        else {
-            return;
-        };
-        if baml_compiler2_hir::item_data::function_llm_meta(self.db, target).is_none()
-            || !baml_compiler2_hir::item_data::function_data(self.db, target)
-                .generic_params
-                .is_empty()
-        {
-            return;
-        }
-        let target_ret = function_signature(self.db, target).ret.clone();
-        if target_ret.as_lowering_ty().contains_error()
-            || matches!(target_ret, baml_type::Ty::Unknown)
-        {
-            return;
-        }
-        let Some(schema_arg) = self
-            .result
-            .call_plans
-            .get(&call)
-            .and_then(|plan| plan.type_args.get(schema_param.index() as usize))
-            .cloned()
-        else {
-            return;
-        };
-        let _ = self
-            .table
-            .unify(&schema_arg, &crate::impls::interned_ty(&target_ret));
     }
 
     /// The argument/return half of a call, shared by ordinary calls and
@@ -10804,8 +10696,7 @@ impl<'db> InferenceContext<'db> {
             instantiation.push(self.table.new_var_ty());
         }
         self.register_class_bounds(class, &instantiation, object);
-        // The object's head: the written spelling (a `$stream` companion
-        // re-qualifies under its own name), or through an alias the class
+        // The object's head: the written spelling, or through an alias the class
         // the alias denotes.
         let object_head = if through_alias {
             class_name.clone()

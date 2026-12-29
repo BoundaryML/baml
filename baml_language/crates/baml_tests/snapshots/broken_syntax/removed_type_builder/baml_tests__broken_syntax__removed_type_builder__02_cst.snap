@@ -23,60 +23,64 @@ SourceFile@331..723
       ty: PathType@381..387
         head: Name@381..387
           token: Word "string" @381..387
-    body: LlmBody@388..556
-      l: LBrace "{" @388..389
-      fields: ClientField@392..420
-        kw: Client "client" @392..398
-        colon: Colon ":" @398..399
-        value: StringLit@400..420
-          token: String "\"openai/gpt-4o-mini\"" @400..420
-      fields: PromptField@423..438
-        kw: Prompt "prompt" @423..429
-        colon: Colon ":" @429..430
-        value: BacktickString@431..438
-          open: BacktickStart "`" @431..432
-          parts: TemplateChunk "Hello" @432..437
-          close: BacktickEnd "`" @437..438
-      fields: Bogus@441..554
-        tokens: TypeBuilder "type_builder" @441..453
-        tokens: Whitespace " " @453..454
-        tokens: LBrace "{" @454..455
-        tokens: Newline "\n" @455..456
-        tokens: Whitespace "    " @456..460
-        tokens: Class "class" @460..465
-        tokens: Whitespace " " @465..466
-        tokens: Word "LlmInner" @466..474
-        tokens: Whitespace " " @474..475
-        tokens: LBrace "{" @475..476
-        tokens: Newline "\n" @476..477
-        tokens: Whitespace "      " @477..483
-        tokens: Word "foo" @483..486
-        tokens: Whitespace " " @486..487
-        tokens: Word "string" @487..493
-        tokens: Newline "\n" @493..494
-        tokens: Whitespace "    " @494..498
-        tokens: RBrace "}" @498..499
-        tokens: Newline "\n" @499..500
-        tokens: Whitespace "    " @500..504
-        tokens: Dynamic "dynamic" @504..511
-        tokens: Whitespace " " @511..512
-        tokens: Class "class" @512..517
-        tokens: Whitespace " " @517..518
-        tokens: Word "LlmDynamic" @518..528
-        tokens: Whitespace " " @528..529
-        tokens: LBrace "{" @529..530
-        tokens: Newline "\n" @530..531
-        tokens: Whitespace "      " @531..537
-        tokens: Word "bar" @537..540
-        tokens: Whitespace " " @540..541
-        tokens: Word "int" @541..544
-        tokens: Newline "\n" @544..545
-        tokens: Whitespace "    " @545..549
-        tokens: RBrace "}" @549..550
-        tokens: Newline "\n" @550..551
-        tokens: Whitespace "  " @551..553
-        tokens: RBrace "}" @553..554
-      r: RBrace "}" @555..556
+    body: Bogus@388..556
+      tokens: LBrace "{" @388..389
+      tokens: Newline "\n" @389..390
+      tokens: Whitespace "  " @390..392
+      tokens: Client "client" @392..398
+      tokens: Colon ":" @398..399
+      tokens: Whitespace " " @399..400
+      tokens: String "\"openai/gpt-4o-mini\"" @400..420
+      tokens: Newline "\n" @420..421
+      tokens: Whitespace "  " @421..423
+      tokens: Word "prompt" @423..429
+      tokens: Colon ":" @429..430
+      tokens: Whitespace " " @430..431
+      tokens: BacktickStart "`" @431..432
+      tokens: TemplateChunk "Hello" @432..437
+      tokens: BacktickEnd "`" @437..438
+      tokens: Newline "\n" @438..439
+      tokens: Whitespace "  " @439..441
+      tokens: TypeBuilder "type_builder" @441..453
+      tokens: Whitespace " " @453..454
+      tokens: LBrace "{" @454..455
+      tokens: Newline "\n" @455..456
+      tokens: Whitespace "    " @456..460
+      tokens: Class "class" @460..465
+      tokens: Whitespace " " @465..466
+      tokens: Word "LlmInner" @466..474
+      tokens: Whitespace " " @474..475
+      tokens: LBrace "{" @475..476
+      tokens: Newline "\n" @476..477
+      tokens: Whitespace "      " @477..483
+      tokens: Word "foo" @483..486
+      tokens: Whitespace " " @486..487
+      tokens: Word "string" @487..493
+      tokens: Newline "\n" @493..494
+      tokens: Whitespace "    " @494..498
+      tokens: RBrace "}" @498..499
+      tokens: Newline "\n" @499..500
+      tokens: Whitespace "    " @500..504
+      tokens: Dynamic "dynamic" @504..511
+      tokens: Whitespace " " @511..512
+      tokens: Class "class" @512..517
+      tokens: Whitespace " " @517..518
+      tokens: Word "LlmDynamic" @518..528
+      tokens: Whitespace " " @528..529
+      tokens: LBrace "{" @529..530
+      tokens: Newline "\n" @530..531
+      tokens: Whitespace "      " @531..537
+      tokens: Word "bar" @537..540
+      tokens: Whitespace " " @540..541
+      tokens: Word "int" @541..544
+      tokens: Newline "\n" @544..545
+      tokens: Whitespace "    " @545..549
+      tokens: RBrace "}" @549..550
+      tokens: Newline "\n" @550..551
+      tokens: Whitespace "  " @551..553
+      tokens: RBrace "}" @553..554
+      tokens: Newline "\n" @554..555
+      tokens: RBrace "}" @555..556
   items: RemovedItem@593..647
     kw: TypeBuilder "type_builder" @593..605
     body: LBrace "{" @606..607
@@ -111,5 +115,6 @@ SourceFile@331..723
     body: Newline "\n" @721..722
     body: RBrace "}" @722..723
 error @441..453: `type_builder` blocks were removed; runtime type construction is `reflect` (BEP-066)
+error @392..398: `client`/`prompt` functions were removed; build an `ai.FunctionSpec` in an ordinary function body and run it with `ai.Agent`
 error @593..605: `type_builder` blocks were removed; runtime type construction is `reflect` (BEP-066)
 error @679..686: `dynamic class` definitions were removed; runtime type construction is `reflect` (BEP-066)

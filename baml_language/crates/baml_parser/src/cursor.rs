@@ -230,7 +230,14 @@ impl<'t> Cursor<'t> {
         if !self.at(TokenKind::LBrace) {
             return true;
         }
-        let mut depth = 0u32;
+        self.skip();
+        self.skip_open_braces(|cur, _| resync(cur))
+    }
+
+    /// [`Cursor::skip_balanced_braces`] after its `{` was consumed. `resync`
+    /// also gets the number of braces open, 1 directly in the body.
+    pub(crate) fn skip_open_braces(&mut self, resync: impl Fn(Self, u32) -> bool) -> bool {
+        let mut depth = 1u32;
         while let Some(kind) = self.kind(0) {
             match kind {
                 TokenKind::LBrace | TokenKind::DollarLBrace => depth += 1,
@@ -242,7 +249,7 @@ impl<'t> Cursor<'t> {
                     }
                     continue;
                 }
-                _ if self.starts_line(0) && resync(*self) => return false,
+                _ if self.starts_line(0) && resync(*self, depth) => return false,
                 _ => {}
             }
             self.skip();
@@ -444,13 +451,13 @@ impl<'t> Cursor<'t> {
 
     // ----- lookahead -----------------------------------------------------------------
 
-    /// Whether the body opening at `open` is an LLM body: its first member is
-    /// `client:`, `prompt:` or `tools:` (scalar LLM fields require the colon,
-    /// so these starts are never expression statements).
-    pub(crate) fn looks_like_llm_function_body_from(&self, open: usize) -> bool {
+    /// Whether the body opening at `open` is a removed `client`/`prompt`
+    /// function body: its first member is `client:`, `prompt:` or `tools:`,
+    /// which never start an expression statement.
+    pub(crate) fn looks_like_removed_ai_function_body(&self, open: usize) -> bool {
         matches!(
-            self.kind_at_sig(open + 1),
-            Some(TokenKind::Client | TokenKind::Prompt | TokenKind::Tools)
+            self.sig(open + 1).map(|idx| self.text_of(idx)),
+            Some("client" | "prompt" | "tools")
         ) && self.kind_at_sig(open + 2) == Some(TokenKind::Colon)
     }
 }

@@ -17,7 +17,7 @@ pub(crate) enum SyncAsync {
 /// line — sync and async are distinct stubs that share the authored FQN and
 /// `param_names`.
 pub(crate) struct PyFunction {
-    /// Collision-allocated Python identifier for a direct, spec, or stream
+    /// Collision-allocated Python identifier for a direct
     /// role. The sync role conventionally ends in `_sync`.
     pub(crate) py_name: String,
     /// Authored FQN passed to `__define_function` for every role.

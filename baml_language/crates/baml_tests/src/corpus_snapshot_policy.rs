@@ -17,11 +17,6 @@ pub(super) const HIR: &[Example] = &[
         reason: "Cross-namespace name resolution and item expansion.",
     },
     Example {
-        path: "fixtures/llm_spec_mode/main.baml",
-        functions: &[],
-        reason: "LLM spec and tool companion desugaring.",
-    },
-    Example {
         path: "fixtures/testset_dynamic/main.baml",
         functions: &[],
         reason: "Dynamic testset registry expansion.",
@@ -86,11 +81,6 @@ pub(super) const MIR: &[Example] = &[
         path: "fixtures/parser_statements/while_loop.baml",
         functions: &["simple_while_loop"],
         reason: "Loop backedge and mutable local lowering.",
-    },
-    Example {
-        path: "fixtures/llm_quoted_prompt/main.baml",
-        functions: &["QuotedPrompt", "BacktickPrompt"],
-        reason: "Both prompt syntaxes emit real executable bodies.",
     },
 ];
 

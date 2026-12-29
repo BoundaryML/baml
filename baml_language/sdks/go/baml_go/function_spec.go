@@ -17,38 +17,6 @@ type FunctionSpec[TOut any] struct {
 	decodeOut func(Value) (TOut, error)
 }
 
-// EventCallback is the Go callback surface for stream lifecycle events. Event
-// is an open, evolving BAML union, so the callback receives the canonical Value
-// instead of a lossy reflected Go shape.
-type EventCallback func(context.Context, Value)
-
-// EventCallbackInput adapts an EventCallback to the ordinary host-callable ABI.
-func EventCallbackInput(callback EventCallback) Input {
-	if callback == nil {
-		return NullInput(Null{})
-	}
-	// The callback takes any event (a parameter may be stated wider than the
-	// slot declares) and returns nothing. Its declared throws is an open
-	// effect parameter, stated `unknown`: a panicking callback or an arity
-	// mismatch still fails, and that failure must stay a catchable BAML error
-	// rather than a violation of a `never` contract.
-	eventCallbackType := FunctionBAMLType(
-		[]FunctionParamBAMLType{{Type: UnknownBAMLType()}},
-		PrimitiveBAMLType(NullType),
-		UnknownBAMLType(),
-	)
-	return HostCallable(func(arguments HostCallArguments) (Input, error) {
-		if arguments.RequiredCount() != 1 {
-			return InvalidInput("invalid stream event callback arity"), HostCallableArityError(1, arguments.RequiredCount())
-		}
-		if arguments.OptionalCount() != 0 {
-			return InvalidInput("unexpected stream event callback argument"), HostCallableOptionalCountError(0, arguments.OptionalCount())
-		}
-		callback(arguments.Context(), arguments.Required(0))
-		return NullInput(Null{}), nil
-	}, eventCallbackType)
-}
-
 // DecodeFunctionSpec is the generated-code decoder for a Spec operation.
 func DecodeFunctionSpec[TOut any](
 	decodeOut func(Value) (TOut, error),
@@ -79,8 +47,8 @@ func (spec FunctionSpec[TOut]) BAMLInput() Input {
 }
 
 // Call executes the bound recipe and decodes its final output. Options may
-// override the client or attach an event callback through the canonical spec
-// method without synthesizing another function binding.
+// override the client through the canonical spec
+// method.
 func (spec FunctionSpec[TOut]) Call(ctx context.Context, options ...CallOption) (TOut, error) {
 	arguments := map[string]Input{"self": spec.BAMLInput()}
 	prepared := ApplyInvocationOptions(arguments, nil, options...)

@@ -1,13 +1,13 @@
 ---
 name: baml-core
-description: "Use when writing, editing, or reviewing BAML code. BAML is a statically-typed, expression-oriented language with first-class LLM functions: TypeScript-like syntax, snake_case methods, Rust-like strictness. Covers the CLI, the language and its traps, LLM functions, tests, and style guidelines. Useful for building ai workflows, agents, evals."
+description: "Use when writing, editing, or reviewing BAML code. BAML is a statically-typed, expression-oriented language with typed LLM calls: TypeScript-like syntax, snake_case methods, Rust-like strictness. Covers the CLI, the language and its traps, LLM calls, tests, and style guidelines. Useful for building ai workflows, agents, evals."
 metadata:
   baml-toolchain-version: "{{BAML_TOOLCHAIN_VERSION}}"
 ---
 
 # baml
 
-BAML is a statically-typed, expression-oriented *language* with `snake_case` methods, `name: type,` fields, enums, interfaces, generics, closures, optional chaining, backtick strings with `${...}` interpolation, `.to_string()` on any value, a real stdlib. And a declarative *DSL* for LLM calls (`function … { client: prompt: }`, `test`) that desugars into it, so a model's structured output is just a typed return value.
+BAML is a statically-typed, expression-oriented *language* with `snake_case` methods, `name: type,` fields, enums, interfaces, generics, closures, optional chaining, backtick strings with `${...}` interpolation, `.to_string()` on any value, a real stdlib. LLM calls are library values (`ai.FunctionSpec<Out>`, run by `ai.Agent`), so a model's structured output is just a typed return value.
 
 It largely behaves like something between TypeScript and Rust: the syntax reads like TypeScript, and the semantics are stricter, closer to Rust (exhaustive `match`, typed errors). Write it in Rust's functional style: expressions instead of statements, `map`/`filter`/`reduce` instead of loops that mutate an accumulator, and `match` instead of `if` chains. Errors are thrown and declared with `throws`, which plays the role of Rust's `Result`; don't return sentinel values or error fields.
 
@@ -136,10 +136,10 @@ The rest of the language:
 
 Every `baml run` and `baml test` records what ran, and `baml local recordings query` reads it back (see [Debugging a recorded call](#debugging-a-recorded-call)).
 
-- **Spans and timing.** A recording keeps a call as a *span* or as *timing*. A span is one row of the `spans` table, with its parent, times, status and captured values. A timing call adds to its function's totals in `profiler` and keeps no row and no values. AI functions are spans by default, and other functions are timing. A root call and every `spawn` are spans of type `future`.
+- **Spans and timing.** A recording keeps a call as a *span* or as *timing*. A span is one row of the `spans` table, with its parent, times, status and captured values. A timing call adds to its function's totals in `profiler` and keeps no row and no values. Functions are timing by default. A root call and every `spawn` are spans of type `future`.
 - **Make a function a span** with a directive above its declaration: `/// baml:$trace=trace.span`. `trace.empty_span` (a span without values), `trace.timing` and `trace.hidden` are the other choices.
 - **Or choose per call.** Every function takes a hidden `$trace` parameter, passed by name: `fee(paid, $trace = trace.span())`. `trace.context(distinct_id = …, metadata = {…})` labels the call and everything it runs; `spans` serves the labels as `context_distinct_id` and `context_metadata['phase']`. Builders chain: `trace.context(…).span()`.
-- **What a span captures.** `trace.span()` captures the call's inputs and output (`input_args`, `output_value`). `inputs = false` or `output = false` leaves one out, and `trace.empty_span()` leaves out both. AI functions are the exception: they capture their inputs, output and error by default, and a call-site `false` or `trace.empty_span()` does not turn that off. To keep an AI function's values out of a recording, use `@trace.Redact`, or call it with `trace.timing()` or `trace.hidden()`. When a call throws or panics, the innermost span the error escapes records it as `error_value`. An outer span records it again only with `error = true`, and `error = false` passes it to the next span out. An AI function's span is the exception: it records every error that escapes it, whatever its `error` option. A cancelled span records no error. A failed future, a failed root call included, carries the error that escaped it. `http_bodies = false` in `baml.toml` keeps every error value out, since an error can quote a response body. A timing call captures nothing.
+- **What a span captures.** `trace.span()` captures the call's inputs and output (`input_args`, `output_value`). `inputs = false` or `output = false` leaves one out, and `trace.empty_span()` leaves out both. When a call throws or panics, the innermost span the error escapes records it as `error_value`. An outer span records it again only with `error = true`, and `error = false` passes it to the next span out. A cancelled span records no error. A failed future, a failed root call included, carries the error that escaped it. `http_bodies = false` in `baml.toml` keeps every error value out, since an error can quote a response body. A timing call captures nothing.
 - **Keep a value out** with `@trace.Redact` on a class field or `@@trace.Redact` on a class. A recording holds a marker in its place wherever the value would be captured. Redaction does not follow copies: a value copied out of a redacted field into a plain string or another field is recorded as that copy.
 
 ```baml
@@ -176,17 +176,61 @@ test "checkout charges and adds the fee" {
 
 `baml describe '$trace'` / `baml describe trace` / `baml describe trace.Redact`.
 
-## LLM functions
+## LLM calls
 
-- **LLM function = typed return.** The RETURN TYPE *is* the schema the model must produce (`class`, `enum`, literal union, `string[]`, `T?`). Structured output is just a typed value; hand it to ordinary code.
-- **Prompts are backtick strings with `${...}` interpolation.** Write `prompt:` ``… ${arg} …``, and **always inject `${ctx.output_format()}`** for a structured return.
-- **Bind a client value with `const`.** `const Fast = openai.ResponsesClient.new(model = "…", api_key = env.OPENAI_API_KEY);`. Anything implementing `ai.Client` works (`openai.ResponsesClient`, `openai.ChatClient`, `anthropic.Client`, …; constructor parameters differ by provider). `api_key` and `base_url` accept `ai.Credential`: a literal string, `null` for the provider default, or a late-bound `env.NAME` reference resolved at request time. Compose reliability by **wrapping**: `ai.clients.Retry.new(inner = c, max_attempts = 3)` and `ai.clients.RoundRobin.new(members = […])` have `.new`, but `ai.clients.Fallback { members: […] }` does **not**; construct it as a class literal. Then use `client: Fast` in the function, or the shorthand `client: "openai/gpt-6-luna"`. `baml describe openai` / `baml describe ai.Credential` / `baml describe ai.clients`.
+An LLM call is an ordinary function that builds an `ai.FunctionSpec<Out>` and runs it. There is no special syntax: a body of `client:` / `prompt:` fields and the `F@spec` / `F@stream` / `F@parse` companions were removed (E0098).
+
+```baml
+class Resume {
+    name: string,
+}
+
+/// Fills `ai.FunctionSpec.prompt_template` from a `prompt` template.
+function from_prompt(
+    render: (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError,
+) -> (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError {
+    (output_format: ai.OutputFormat) -> {
+        render(ai.Context {
+            client: ai.ContextClient {
+                name: "",
+                provider: "",
+                default_role: "user",
+                allowed_roles: ["system", "user", "assistant"],
+            },
+            tags: {},
+            _output_format: output_format,
+        })
+    }
+}
+
+function Extract_spec(raw: string) -> ai.FunctionSpec<Resume> {
+    ai.FunctionSpec<Resume> {
+        spec_name: "Extract",
+        target_function: Extract,
+        args: { "raw": raw },
+        default_client: openai.ResponsesClient.new(model = "gpt-6-luna"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: from_prompt(prompt`Extract. ${ctx.output_format()}\n${raw}`),
+    }
+}
+
+function Extract(raw: string, client: ai.Client? = null) -> Resume {
+    Extract_spec(raw).call(client = client)
+}
+```
+
+- **`Out` is the schema** the model must produce (`class`, `enum`, literal union, `string[]`, `T?`). Structured output is just a typed value; hand it to ordinary code.
+- **Prompts are `prompt` templates with `${...}` interpolation.** `ctx` and `role(...)` are in scope. **Always inject `${ctx.output_format()}`** for a structured return. `from_prompt` above adapts a template to the spec; declare it once per project.
+- **Tools** go in the spec: `toolbox: ai.tools.Toolbox.new([ai.tools.tool(lookup)])`. Pass an empty list for none.
+- **A host SDK skips a function with a parameter it cannot represent**, and `ai.Client` is one. Export a function without the `client` parameter.
+- **Bind a client value with `const`.** `const Fast = openai.ResponsesClient.new(model = "…", api_key = env.OPENAI_API_KEY);`. Anything implementing `ai.Client` works (`openai.ResponsesClient`, `openai.ChatClient`, `anthropic.Client`, …; constructor parameters differ by provider). `api_key` and `base_url` accept `ai.Credential`: a literal string, `null` for the provider default, or a late-bound `env.NAME` reference resolved at request time. Compose reliability by **wrapping**: `ai.clients.Retry.new(inner = c, max_attempts = 3)` and `ai.clients.RoundRobin.new(members = […])` have `.new`, but `ai.clients.Fallback { members: […] }` does **not**; construct it as a class literal. Then set `default_client: Fast` in the spec; `ai.clients.resolve("openai/gpt-6-luna")` turns a runtime string into a client. `baml describe openai` / `baml describe ai.Credential` / `baml describe ai.clients`.
 - **Shape the schema with field attributes.** `@sap.Description(text = "…")` adds a `///` hint the model sees in `${ctx.output_format()}`; `@sap.Alias(name = "name")` renames the emitted JSON key. Chain: `tags: string[] @sap.Alias(name = "labels") @sap.Description(text = "…")`. On output types, `///` comments, `@sap.Description`, and enum names all render into `ctx.output_format()`, so editing them edits the prompt; put notes in `//` comments.
 
-### Running AI functions
+### Running a spec
 
-`F(args)` is shorthand for `ai.Agent.new(client = …).run(F@spec(args)).value`. `F@spec(args)` is an unrun, immutable `ai.FunctionSpec<Out>`:
-- `.call(client = c)` runs it.
+An `ai.FunctionSpec<Out>` is unrun and immutable:
+- `.call(client = c)` runs it: shorthand for `ai.Agent.new(client = c).run(spec).value`.
+- `ai.stream.from_spec<Out>(spec, client = c)` runs it as an `ai.stream.Stream<Out>`.
 - `.build_request(client = c)` returns the provider HTTP request with no I/O; use it to test prompts and clients.
 - `.parse(reply)` parses a saved reply.
 - `.prompt()` and `.output_type()` inspect it.
@@ -202,11 +246,11 @@ test "checkout charges and adds the fee" {
 
 Use it for logs, progress, and cost. A listener that throws can't fail the run (`ai.events.guard`).
 
-To add cross-cutting behavior (metering, caching, replay, budgets), write a class that `implements ai.Runner { type Error = …; function run<Out>(self, spec: ai.FunctionSpec<Out>) -> ai.RunResult<Out> throws Self.Error }`, usually wrapping an inner `ai.Agent`. To fake or wrap a model, write one that `implements ai.Client { requested_model, provider, render, invoke }`. Pass either wherever a client or runner is taken, and keep AI functions free of that plumbing.
+To add cross-cutting behavior (metering, caching, replay, budgets), write a class that `implements ai.Runner { type Error = …; function run<Out>(self, spec: ai.FunctionSpec<Out>) -> ai.RunResult<Out> throws Self.Error }`, usually wrapping an inner `ai.Agent`. To fake or wrap a model, write one that `implements ai.Client { requested_model, provider, render, invoke }`. Pass either wherever a client or runner is taken, and keep prompts free of that plumbing.
 
 ### Debugging a recorded call
 
-Runs record their calls. AI functions record their inputs, output, error and type arguments by default. A failed call's error is recorded on the innermost span that does not pass `error = false` and on every AI function's span it escapes, and a failed future records the error that escaped it. Neither is recorded when `baml.toml` sets `http_bodies = false` (see [Tracing](#tracing)). `baml local recordings query` answers SQL over them (`baml local recordings schema` lists the tables). To turn a failing call into a test:
+Runs record their calls. Mark a function `/// baml:$trace=trace.span` to record its inputs, output, error and type arguments (see [Tracing](#tracing)). A failed call's error is recorded on the innermost span that does not pass `error = false`, and a failed future records the error that escaped it. Neither is recorded when `baml.toml` sets `http_bodies = false` (see [Tracing](#tracing)). `baml local recordings query` answers SQL over them (`baml local recordings schema` lists the tables). To turn a failing call into a test:
 
 ```bash
 # 1. Find the call.
@@ -220,7 +264,7 @@ baml local recordings query "SELECT network_event_values FROM spans
   WHERE span_type = 'network_span' AND parent_span_id = '<span_id>' ORDER BY start_time"
 ```
 
-`baml_code` returns a block whose value is the recorded type: bind it with `let type`. Replay the model's reply with `F@parse`, so the test never calls the model:
+`baml_code` returns a block whose value is the recorded type: bind it with `let type`. Replay the model's reply with `sap.parse`, so the test never calls the model:
 
 ```baml
 class Row {
@@ -228,17 +272,12 @@ class Row {
     qty: int,
 }
 
-function Extract<T>(raw: string) -> T {
-    client: "openai/gpt-6-luna"
-    prompt: `Extract. ${ctx.output_format()}\n${raw}`
-}
-
 test "Extract parses the recorded reply" {
     // Step 2's output: a block whose value is the recorded type.
     let t = { reflect.Type.of<Row>() };
     let type T = t;
-    // Step 3's message text. `F@parse` replays it, so the test never calls the model.
-    let row = Extract@parse<T>(`{"name": "widget", "qty": 3}`);
+    // Step 3's message text. `sap.parse` replays it, so the test never calls the model.
+    let row = sap.parse<T>(`{"name": "widget", "qty": 3}`);
     assert.equal(row, Row {
         name: "widget",
         qty: 3,
@@ -250,11 +289,11 @@ test "Extract parses the recorded reply" {
 
 - **Shape:** lone `test "name" { ... }` (no wrapper); `testset` only GROUPS. Asserts (only 6): `assert.equal`/`approx_equal`/`is_true`/`is_type`/`not_null`/`contains`. `assert.equal` compares **structurally** (deep, across classes/arrays/maps), and so does plain `==`, which is the bool form. `assert.equal` is *exact* on floats; use `assert.approx_equal(actual, expected, eps)` for computed ones. Last assert: no trailing `;`.
 - **Running:** canonical IDs are `root::TestName` for a top-level test and `root::Testset::TestName` inside a testset. Run one with `baml test -i "root::TestName"` (`-x` to exclude); `baml test --list` prints valid selectors.
-- **Test the pure code, not the model.** Unit-test orchestration/post-processing on literal data with `assert.*`. Calling an LLM function in a `test` with a live client makes a real request. To test prompts, requests, and parsing offline, use `F@spec(args)` or a fake client that implements `ai.Client` (see [Running AI functions](#running-ai-functions)).
+- **Test the pure code, not the model.** Unit-test orchestration/post-processing on literal data with `assert.*`. Running a spec in a `test` with a live client makes a real request. To test prompts, requests, and parsing offline, use the spec's `.prompt()`, `.build_request()` and `.parse()`, or a fake client that implements `ai.Client` (see [Running a spec](#running-a-spec)).
 
 ## Examples
 
-### Example 1: LLM DSL + glue (schema, attributes, client, backtick prompt, post-processing)
+### Example 1: LLM call + glue (schema, attributes, client, backtick prompt, post-processing)
 
 ```baml
 // The return type IS the schema; @sap.Description/@sap.Alias shape what the model sees.
@@ -288,9 +327,37 @@ const Safe = ai.clients.Fallback {
     members: [Reliable, anthropic.Client.new(model = "claude-sonnet-5-5")],
 };
 
-function Extract(raw: string) -> Invoice {
-    client: Reliable // or shorthand: "openai/gpt-6-luna"
-    prompt: `Extract the invoice. ${ctx.output_format()}\n${raw}`
+/// Fills `ai.FunctionSpec.prompt_template` from a `prompt` template.
+function from_prompt(
+    render: (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError,
+) -> (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError {
+    (output_format: ai.OutputFormat) -> {
+        render(ai.Context {
+            client: ai.ContextClient {
+                name: "",
+                provider: "",
+                default_role: "user",
+                allowed_roles: ["system", "user", "assistant"],
+            },
+            tags: {},
+            _output_format: output_format,
+        })
+    }
+}
+
+function Extract_spec(raw: string) -> ai.FunctionSpec<Invoice> {
+    ai.FunctionSpec<Invoice> {
+        spec_name: "Extract",
+        target_function: Extract,
+        args: { "raw": raw },
+        default_client: Reliable,
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: from_prompt(prompt`Extract the invoice. ${ctx.output_format()}\n${raw}`),
+    }
+}
+
+function Extract(raw: string, client: ai.Client? = null) -> Invoice {
+    Extract_spec(raw).call(client = client)
 }
 
 // Structured output is just a typed value - hand it to ordinary code.
@@ -324,9 +391,9 @@ test "post-process a literal Invoice - no model call" {
     };
     assert.equal(high_total(inv), 900.0); // default min_amount = 0.0
     assert.equal(high_total(inv, min_amount = 1000.0), 0.0); // keyword arg
-    // `Extract@spec(...)` binds the call without running it; `.parse` reads a saved reply.
+    // `Extract_spec(...)` binds the call without running it; `.parse` reads a saved reply.
     let parsed =
-        Extract@spec("raw").parse(`{"seller":"Acme","status":"draft","items":[],"note":null}`);
+        Extract_spec("raw").parse(`{"seller":"Acme","status":"draft","items":[],"note":null}`);
     assert.equal(parsed.vendor, "Acme")
 }
 ```
@@ -1317,8 +1384,6 @@ function describe(job: Job) -> string {
 Bad:
 
 ```baml
-const Fast = openai.ResponsesClient.new(model = "gpt-5.6-luna");
-
 class Summary {
     text: string,
 }
@@ -1327,25 +1392,20 @@ class Outline {
     points: string[],
 }
 
-function ExtractSummary(notes: string) -> Summary {
-    client: Fast
-    prompt: `Read these notes: ${notes}`
+function parse_summary(reply: string) -> Summary {
+    sap.parse<Summary>(reply)
 }
 
-function ExtractOutline(notes: string) -> Outline {
-    client: Fast
-    prompt: `Read these notes: ${notes}`
+function parse_outline(reply: string) -> Outline {
+    sap.parse<Outline>(reply)
 }
 ```
 
 Good:
 
 ```baml
-const Fast = openai.ResponsesClient.new(model = "gpt-5.6-luna");
-
-function Extract<Output>(notes: string) -> Output {
-    client: Fast
-    prompt: `Read these notes: ${notes}`
+function parse_reply<Output>(reply: string) -> Output {
+    sap.parse<Output>(reply)
 }
 ```
 
@@ -1714,8 +1774,8 @@ it enters with `baml.errors.UnknownError.from<ToolFailed>(e)` and declare
 
 1. For a multi-step LLM workflow, you can mirror its steps in the tree: one folder per step (`extract/`, `classify/`) and a top function that only calls the steps in order.
 2. Every folder is a namespace, so add one for a part of the program that deserves its own name, not to tidy up. When a folder only gets crowded (past about 8 files), group related files in a folder starting with `_` (`_parsing/`), which adds no namespace.
-3. AI functions and their output classes go in `<name>_prompt.baml` with no logic; the code around them in `<name>.baml`; tests in `<name>_test.baml`, or at the bottom of the source file, as in Rust.
-4. Entry points take `client: ai.Client? = null` and pass it to every call; tests run offline on saved replies (`F@spec(args).parse(reply)`) or a fake client.
+3. Functions that build specs, and their output classes, go in `<name>_prompt.baml` with no logic; the code around them in `<name>.baml`; tests in `<name>_test.baml`, or at the bottom of the source file, as in Rust.
+4. Entry points take `client: ai.Client? = null` and pass it to every call; tests run offline on saved replies (`extract_spec(args).parse(reply)`) or a fake client.
 5. Mark the main steps of a workflow with `//#` comments; the BAML visualizer shows them. Annotate the flow, not every line:
 
 ```baml

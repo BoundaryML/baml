@@ -263,9 +263,19 @@ class ToolArgScriptedClient {
     }
 }
 
-function ToolArgSaveGym(request: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `${request}`
+function ToolArgSaveGym_spec(request: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "ToolArgSaveGym",
+        target_function: ToolArgSaveGym,
+        args: { "request": request },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${request}`,
+    }
+}
+
+function ToolArgSaveGym(request: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ToolArgSaveGym_spec(request = request).call(client = client, on_event = on_event)
 }
 
 function tool_arg_agent_run() -> string {
@@ -274,7 +284,7 @@ function tool_arg_agent_run() -> string {
         probe.saved.push(`${gym.name}:${gym.gym_type.to_string()}`);
         "ok"
     };
-    let spec = ToolArgSaveGym@spec("Save my home gym.");
+    let spec = ToolArgSaveGym_spec("Save my home gym.");
     spec.toolbox = ai.tools.Toolbox.new([ai.tools.tool(save_gym, name = "save_gym", description = "Saves a gym.")]);
     let reply = ai.Agent.new(client = ToolArgScriptedClient { turns: 0 }).run(spec).value;
     `${reply}|${probe.saved.join(",")}`

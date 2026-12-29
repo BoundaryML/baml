@@ -3258,7 +3258,6 @@ pub(crate) fn root_items(analysis: &Analysis) -> TokenStream {
 /// Every native skip reason a function signature can have, or `None` when
 /// the function can be generated.
 pub(crate) fn function_skip(
-    fqn: &str,
     function: &baml_sdkgen_types::Function,
     local: bool,
     is_method: bool,
@@ -3269,15 +3268,6 @@ pub(crate) fn function_skip(
     // library exports it (`baml.spawn.CancelToken` by default), and says
     // "not available natively" otherwise.
     let _ = (local, is_method, receiver_generic);
-    if fqn.contains('@') {
-        return Some(
-            "native back end: streaming and spec companions do not compile natively yet"
-                .to_string(),
-        );
-    }
-    if function.arguments.iter().any(|a| a.injected) {
-        return Some("native back end: LLM functions do not compile natively yet".to_string());
-    }
     for arg in &function.arguments {
         // A callback: a whole parameter of a function type.
         if let Ty::Function { .. } = &arg.ty {

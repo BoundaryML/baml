@@ -1,21 +1,20 @@
 //! Declarations and their parts: functions and method signatures, classes,
 //! enums, interfaces, implementations, aliases, tests, globals, and the
-//! parameter lists, docs and LLM bodies they own. One member per line in a
+//! parameter lists and docs they own. One member per line in a
 //! body, `name: T,` for a field, `;` after a signature or associated type,
 //! parameters one per line with a trailing comma when the signature breaks.
 
 use baml_syntax::{
     Token,
     nodes::{
-        AnyDoc, AnyFunctionBody, AnyLlmField, AnyType, AssocTypeDecl, AssocTypeDef, Attribute,
-        ClassDef, ClientField, DefaultValue, Directive, DocLine, EnumDef, EnumVariant, Field,
-        FunctionDef, GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef,
-        InterfaceFieldLink, LetItem, LlmBody, MethodSig, Name, Param, ParamList, PromptField,
-        RequiresClause, ReturnType, StringLit, TestDef, ThrowsClause, ToolsField, TypeAliasDef,
-        TypeAscription, WithClause,
+        AnyDoc, AnyFunctionBody, AnyType, AssocTypeDecl, AssocTypeDef, Attribute, ClassDef,
+        DefaultValue, Directive, DocLine, EnumDef, EnumVariant, Field, FunctionDef,
+        GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink,
+        LetItem, MethodSig, Name, Param, ParamList, RequiresClause, ReturnType, StringLit, TestDef,
+        ThrowsClause, TypeAliasDef, TypeAscription, WithClause,
     },
     token::{Token, TokenIdx, TokenSet},
-    tree::{AnyNodeId, Id, List, Missing, NodeUnion},
+    tree::{AnyNodeId, Id, List, NodeUnion},
 };
 
 use crate::{
@@ -196,7 +195,6 @@ impl FormatNode for FunctionDef {
         };
         let body = match f.tree.present(body) {
             AnyFunctionBody::Expr(block) => f.expanded_block(block),
-            AnyFunctionBody::Llm(llm) => f.node(llm),
             AnyFunctionBody::Bogus(bogus) => f.tree.absent(bogus),
         };
         f.docs.concat([signature.doc(f), Doc::HANG_LINE, body])
@@ -306,89 +304,6 @@ impl FormatNode for DefaultValue {
             f.token(node.eq),
             f.assigned([node.eq.idx], f.tree.present(node.value)),
         ])
-    }
-}
-
-// ---------------------------------------------------------------------------
-// LLM bodies
-// ---------------------------------------------------------------------------
-
-/// `{ client: … tools: … prompt: … }`, the fields in that order however
-/// they were written. Comments on lines of their own before the `}` trail
-/// the field written last; they stay at the end whichever field that is.
-impl FormatNode for LlmBody {
-    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
-        let node = f.tree.get(id);
-        let d = f.docs;
-        let written = f.tree.list(node.fields);
-        let mut fields = written.to_vec();
-        fields.sort_by_key(|field| match field {
-            AnyLlmField::Client(_) => 0,
-            AnyLlmField::Tools(_) => 1,
-            AnyLlmField::Prompt(_) => 2,
-            AnyLlmField::Bogus(bogus) => f.tree.absent(*bogus),
-        });
-        let last_written = written.last().map(NodeUnion::node_id);
-        let mut items: Vec<(AnyNodeId, Doc<'a>)> = fields
-            .iter()
-            .map(|field| {
-                let id = field.node_id();
-                let doc = if Some(id) == last_written {
-                    let (on_line, _) = f.trailing_split(id);
-                    d.concat([f.leading_of(id), f.bare(id), on_line])
-                } else {
-                    f.any(id)
-                };
-                (id, doc)
-            })
-            .collect();
-        if let (Some(last_written), Some(last)) = (last_written, items.last_mut()) {
-            let (_, closing) = f.trailing_split(last_written);
-            last.1 = d.concat([last.1, closing]);
-        }
-        f.braced_items(
-            AnyNodeId::of(id),
-            node.l,
-            &items,
-            f.tree.present(node.r),
-            false,
-        )
-    }
-}
-
-/// `key: value` of an LLM body.
-fn llm_field<'a, K: TokenSet>(
-    f: &Formatter<'a>,
-    kw: Token<K>,
-    colon: Result<Token![":"], Missing>,
-    value: Doc<'a>,
-) -> Doc<'a> {
-    f.docs.concat([
-        f.token(kw),
-        f.token(f.tree.present(colon)),
-        Doc::SPACE,
-        value,
-    ])
-}
-
-impl FormatNode for ClientField {
-    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
-        let node = f.tree.get(id);
-        llm_field(f, node.kw, node.colon, f.alt(f.tree.present(node.value)))
-    }
-}
-
-impl FormatNode for PromptField {
-    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
-        let node = f.tree.get(id);
-        llm_field(f, node.kw, node.colon, f.alt(f.tree.present(node.value)))
-    }
-}
-
-impl FormatNode for ToolsField {
-    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
-        let node = f.tree.get(id);
-        llm_field(f, node.kw, node.colon, f.alt(f.tree.present(node.value)))
     }
 }
 

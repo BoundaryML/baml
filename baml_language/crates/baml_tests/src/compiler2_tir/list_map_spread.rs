@@ -295,34 +295,6 @@ function f() -> int[] {
     );
 }
 
-/// The `tools` list of an LLM function is a list literal: a bare function
-/// reference is still wrapped as a tool, and a spread operand is an ordinary
-/// expression that must already be a list of tools.
-#[test]
-fn a_tools_list_takes_a_spread_of_tools() {
-    let tools = r#"function lookup(city: string) -> string { city }
-function more_tools() -> ai.tools.Tool[] { [] }
-"#;
-    assert_accepted(&format!(
-        "{tools}function Ask(q: string) -> string {{
-    client: \"openai/gpt-4o-mini\"
-    tools: [lookup, ...more_tools()]
-    prompt: `${{q}}`
-}}"
-    ));
-    let diags = diagnostics(&format!(
-        "{tools}function Ask(q: string) -> string {{
-    client: \"openai/gpt-4o-mini\"
-    tools: [lookup, ...lookup]
-    prompt: `${{q}}`
-}}"
-    ));
-    assert!(
-        matches!(diags.as_slice(), [(DiagnosticId::InvalidSpreadOperand, _)]),
-        "{diags:#?}"
-    );
-}
-
 // ─── Maps ────────────────────────────────────────────────────────────────────
 
 #[test]

@@ -164,8 +164,6 @@ impl InlineScopeId {
 /// What kind of model-facing function this is, when it is one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum FunctionMeta {
-    /// A `client` + `prompt` function, whatever form its client takes.
-    Llm,
     /// An `ai.Client.invoke` implementation, or the step that settles a
     /// stream's turn.
     ModelInvoke,
@@ -176,7 +174,6 @@ pub enum FunctionMeta {
 pub enum FunctionOrigin {
     #[default]
     UserDefined,
-    Companion,
     Internal,
     Builtin,
     /// Synthesized by the auto-derive pass (e.g. `to_json` / `from_json`).
@@ -185,7 +182,7 @@ pub enum FunctionOrigin {
 
 impl FunctionOrigin {
     pub const fn is_user_callable(self) -> bool {
-        matches!(self, Self::UserDefined | Self::Companion | Self::AutoDerive)
+        matches!(self, Self::UserDefined | Self::AutoDerive)
     }
 
     pub const fn is_auto_derived(self) -> bool {
@@ -375,7 +372,7 @@ pub struct MirFunction {
     pub signature: Option<RuntimeSignature>,
     /// Provenance of this function in the compiler/runtime pipeline.
     pub origin: FunctionOrigin,
-    /// Model-facing function metadata (`Llm` or `ModelInvoke`), if any.
+    /// Model-facing function metadata (`ModelInvoke`), if any.
     pub body_meta: Option<FunctionMeta>,
     /// Compiler/stdlib forwarding entry: hold controls without an automatic span.
     pub trace_passthrough: bool,

@@ -163,10 +163,3 @@ function Sleeper(ms: int) -> int {
   baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
   ms
 }
-
-function Llm(question: string) -> string {
-  client: "openai/gpt-4o-mini"
-  prompt: `
-    Reply with one word. ${question}
-  `
-}

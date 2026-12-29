@@ -2774,18 +2774,12 @@ mod tests {
         }
     }
 
-    fn arg(
-        n: &str,
-        ty: Ty,
-        default: Option<FunctionArgumentDefault>,
-        injected: bool,
-    ) -> FunctionArgument {
+    fn arg(n: &str, ty: Ty, default: Option<FunctionArgumentDefault>) -> FunctionArgument {
         FunctionArgument {
             name: BaseName::new(n),
             docstring: None,
             ty,
             default,
-            injected,
         }
     }
 
@@ -2838,7 +2832,7 @@ mod tests {
             name("birthday"),
             func(
                 "birthday",
-                vec![arg("p", person_ty(), None, false)],
+                vec![arg("p", person_ty(), None)],
                 person_ty(),
                 10,
             ),
@@ -2848,13 +2842,8 @@ mod tests {
             func(
                 "pick",
                 vec![
-                    arg(
-                        "x",
-                        Ty::Union(vec![Ty::Int, Ty::String].into()),
-                        None,
-                        false,
-                    ),
-                    arg("opt", Ty::Int, Some(FunctionArgumentDefault::Null), false),
+                    arg("x", Ty::Union(vec![Ty::Int, Ty::String].into()), None),
+                    arg("opt", Ty::Int, Some(FunctionArgumentDefault::Null)),
                 ],
                 Ty::Union(vec![Ty::Int, Ty::String].into()),
                 20,
@@ -2864,10 +2853,7 @@ mod tests {
             name("Extract"),
             func(
                 "Extract",
-                vec![
-                    arg("text", Ty::String, None, false),
-                    arg("on_event", Ty::Unknown, None, true),
-                ],
+                vec![arg("text", Ty::String, None), arg("shape", Ty::Type, None)],
                 Ty::String,
                 30,
             ),
@@ -2956,10 +2942,7 @@ mod tests {
             name("pad"),
             func(
                 "pad",
-                vec![
-                    arg("default", Ty::Int, None, false),
-                    arg("width", Ty::Int, None, false),
-                ],
+                vec![arg("default", Ty::Int, None), arg("width", Ty::Int, None)],
                 Ty::Int,
                 40,
             ),
@@ -2973,11 +2956,13 @@ mod tests {
     }
 
     #[test]
-    fn llm_function_keeps_a_throwing_binding_and_is_reported() {
+    fn unsupported_function_keeps_a_throwing_binding_and_is_reported() {
         let sdk = generate(&pool());
         let root = file(&sdk, "index.ts");
         assert!(root.contains("export const Extract_sync = defineFunction(\"user.Extract\""));
-        assert!(root.contains("import { defineFunction } from \"./_baml_native.js\";"));
+        assert!(
+            root.contains("import { defineFunction, type BamlType } from \"./_baml_native.js\";")
+        );
         assert!(
             sdk.skipped
                 .iter()
@@ -3020,11 +3005,7 @@ mod tests {
                 crossing: ClassCrossing::Fields,
                 json_omit_nulls: false,
                 static_methods: vec![method("zero", vec![], counter())],
-                instance_methods: vec![method(
-                    "bump",
-                    vec![arg("by", Ty::Int, None, false)],
-                    counter(),
-                )],
+                instance_methods: vec![method("bump", vec![arg("by", Ty::Int, None)], counter())],
                 origin: origin(40),
             }),
         );
@@ -3056,10 +3037,7 @@ mod tests {
             name("apply"),
             func(
                 "apply",
-                vec![
-                    arg("f", callback.clone(), None, false),
-                    arg("x", Ty::Int, None, false),
-                ],
+                vec![arg("f", callback.clone(), None), arg("x", Ty::Int, None)],
                 Ty::Int,
                 80,
             ),
@@ -3079,7 +3057,6 @@ mod tests {
                         .into(),
                     ),
                     None,
-                    false,
                 )],
                 Ty::Int,
                 100,
@@ -3174,8 +3151,8 @@ mod tests {
             func(
                 "collide",
                 vec![
-                    arg("default", Ty::Int, None, false),
-                    arg("default_", Ty::Int, None, false),
+                    arg("default", Ty::Int, None),
+                    arg("default_", Ty::Int, None),
                 ],
                 Ty::Int,
                 40,
@@ -3215,7 +3192,7 @@ mod tests {
                     name: BaseName::new("static_echo"),
                     generic_params: vec![],
                     docstring: None,
-                    arguments: vec![arg("x", Ty::TypeVar(t_param.clone()), None, false)],
+                    arguments: vec![arg("x", Ty::TypeVar(t_param.clone()), None)],
                     return_type: Ty::TypeVar(t_param.clone()),
                     throws: None,
                     watchers: vec![],
@@ -3225,7 +3202,7 @@ mod tests {
                     name: BaseName::new("inst_pair"),
                     generic_params: vec![BaseName::new("U")],
                     docstring: None,
-                    arguments: vec![arg("other", Ty::TypeVar(u_param.clone()), None, false)],
+                    arguments: vec![arg("other", Ty::TypeVar(u_param.clone()), None)],
                     return_type: Ty::Tuple(vec![Ty::TypeVar(t_param), Ty::TypeVar(u_param)].into()),
                     throws: None,
                     watchers: vec![],
@@ -3309,7 +3286,7 @@ mod tests {
             name("read_item"),
             func(
                 "read_item",
-                vec![arg("src", Ty::TypeVar(t_param.clone()), None, false)],
+                vec![arg("src", Ty::TypeVar(t_param.clone()), None)],
                 Ty::AssociatedTypeProjection {
                     base: Box::new(Ty::TypeVar(t_param)),
                     interface: Box::new(InterfaceBound {

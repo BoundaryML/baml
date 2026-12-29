@@ -242,7 +242,10 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// `IntrinsicOp::Log` / `LogLevel` were retired.
 /// Version 58: BEP-091 effect system removed — `ExportedFunction` dropped
 /// `effects: ExportedEffects` and `ExportedInline` dropped `uses_package`.
-pub const FORMAT_VERSION: u32 = 58;
+/// Version 59: AI functions removed — `FunctionMeta::Llm`,
+/// `FunctionOrigin::Companion` and `ExportedFunction::is_llm` are gone, so
+/// the discriminants after the two variants move down.
+pub const FORMAT_VERSION: u32 = 59;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

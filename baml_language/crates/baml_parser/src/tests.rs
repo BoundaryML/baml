@@ -48,9 +48,9 @@ fn dump() {
 }
 
 #[test]
-fn function_with_llm_body_and_attributes() {
+fn function_with_attributes() {
     insta::assert_snapshot!(tree(
-        "@@trace(\"x\")\nfunction Classify(text: string, n: int = 3) -> Category throws Err {\n  client: \"openai/gpt-4o\"\n  prompt: \"Hello\"\n}\n"
+        "@@trace(\"x\")\nfunction Classify(text: string, n: int = 3) -> Category throws Err {\n  \"Hello\"\n}\n"
     ));
 }
 
@@ -87,6 +87,63 @@ fn removed_items_and_recovery() {
     ));
 }
 
+/// A removed AI-function body without its `}` ends before the next item, a
+/// test included; "test" at the start of a prompt's line is only text.
+#[test]
+fn an_unclosed_removed_body_ends_before_the_next_test() {
+    const BODY: &str = "function F() -> string {\n  client: \"openai/gpt-4o\"\n  prompt: `hello\ntest \"text\" {`\n";
+    for next in [
+        "test \"next\" {}\n",
+        "testset \"next\" {}\n",
+        "test Legacy { functions [F] }\n",
+        "class Next {}\n",
+    ] {
+        let parse = parse(&format!("{BODY}{next}"));
+        let items = parse
+            .tree
+            .list(parse.tree.get(parse.tree.root()).items)
+            .len();
+        assert_eq!(items, 2, "{next}: {:?}", parse.errors);
+    }
+}
+
+/// A test inside a removed body's prompt interpolation is part of that body.
+#[test]
+fn a_test_inside_a_removed_prompt_does_not_end_the_body() {
+    let parse = parse(
+        "function F() -> string {\n  client: \"openai/gpt-4o\"\n  prompt: `${{\n    test \"inner\" {}\n    \"hello\"\n  }}`\n}\n",
+    );
+    let items = parse
+        .tree
+        .list(parse.tree.get(parse.tree.root()).items)
+        .len();
+    assert_eq!((items, parse.errors.len()), (1, 1), "{:?}", parse.errors);
+}
+
+/// A `type_builder` block in a removed body gets its own report, and the
+/// `class` heads inside it do not end the body.
+#[test]
+fn a_type_builder_in_a_removed_body_is_reported_and_skipped() {
+    for colon in ["", ":"] {
+        let parse = parse(&format!(
+            "function F() -> string {{\n  client: \"openai/gpt-4o\"\n  prompt: `hello`\n  type_builder{colon} {{\n    class Inner {{\n      a int\n    }}\n    dynamic class D {{\n      b int\n    }}\n  }}\n}}\nclass Next {{}}\n"
+        ));
+        let items = parse
+            .tree
+            .list(parse.tree.get(parse.tree.root()).items)
+            .len();
+        assert_eq!((items, parse.errors.len()), (2, 2), "{:?}", parse.errors);
+        assert!(
+            parse
+                .errors
+                .iter()
+                .all(|error| matches!(error, crate::ParseError::RemovedFeature { .. })),
+            "{:?}",
+            parse.errors
+        );
+    }
+}
+
 #[test]
 fn missing_pieces_are_reported_once() {
     insta::assert_snapshot!(tree(
@@ -98,7 +155,7 @@ fn missing_pieces_are_reported_once() {
 #[test]
 fn hash_line_comments_parse_as_ordinary_comments() {
     let parsed = parse(
-        "//# before function\nfunction f() -> int {\n  //# inside block\n  1\n}\n//# before class\nclass C {\n  //# inside class\n  a: int\n}\n//# before LLM function\nfunction g() -> int {\n  //# inside LLM function\n  client: \"x\"\n  prompt: \"y\"\n}\n",
+        "//# before function\nfunction f() -> int {\n  //# inside block\n  1\n}\n//# before class\nclass C {\n  //# inside class\n  a: int\n}\n//# before second function\nfunction g() -> int {\n  //# inside second function\n  \"y\"\n}\n",
     );
     assert!(
         parsed.errors.is_empty(),
@@ -738,8 +795,7 @@ fn upcast_is_an_ordinary_word_outside_the_view() {
         // declarations with their own keywords
         "test upcast { }",
         "test \"t\" { let upcast = 1; assert.equal(upcast, 1) }",
-        "function upcast(x: string) -> string { client: \"openai/gpt-4o\" prompt: `hi` }",
-        "function f(upcast: string) -> string { client: upcast prompt: `hi` }",
+        "function upcast(x: string) -> string { x }",
         "class C { x int @alias(upcast) @@upcast }",
         "//baml:upcast\nfunction f() -> int { 1 }",
     ];

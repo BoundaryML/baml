@@ -38,7 +38,7 @@ pub(crate) struct PyClass {
     /// reference to the engine's instance.
     pub(crate) body: PyClassBody,
     /// Static method bindings, fanned out into one entry per emitted
-    /// line (sync, async, companion sync, companion async, …) in the
+    /// line (sync, async) in the
     /// final render order. Pre-sorted by the expander so the renderer
     /// is a straight walk.
     pub(crate) static_methods: Vec<PyMethodBinding>,

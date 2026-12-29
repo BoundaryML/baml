@@ -2,7 +2,7 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === extra_greater.baml ===
-SourceFile@203..959
+SourceFile@203..913
   items: ClassDef@203..509
     kw: Class "class" @203..208
     name: Name@209..223
@@ -95,7 +95,7 @@ SourceFile@203..959
               token: Word "int" @649..652
           r: Greater ">" @652..653
     r: RBrace "}" @654..655
-  items: FunctionDef@692..777
+  items: FunctionDef@692..754
     kw: Function "function" @692..700
     name: Name@701..709
       token: Word "BadParam" @701..709
@@ -125,79 +125,61 @@ SourceFile@203..959
       ty: PathType@735..741
         head: Name@735..741
           token: Word "string" @735..741
-    body: LlmBody@742..777
+    body: Block@742..754
       l: LBrace "{" @742..743
-      fields: ClientField@746..758
-        kw: Client "client" @746..752
-        colon: Colon ":" @752..753
-        value: PathExpr@754..758
-          head: Name@754..758
-            token: Word "GPT4" @754..758
-      fields: PromptField@761..775
-        kw: Prompt "prompt" @761..767
-        colon: Colon ":" @767..768
-        value: BacktickString@769..775
-          open: BacktickStart "`" @769..770
-          parts: TemplateChunk "test" @770..774
-          close: BacktickEnd "`" @774..775
-      r: RBrace "}" @776..777
-  items: FunctionDef@816..897
-    kw: Function "function" @816..824
-    name: Name@825..838
-      token: Word "BadReturnType" @825..838
-    params: ParamList@838..840
-      l: LParen "(" @838..839
-      r: RParen ")" @839..840
-    ret: ReturnType@841..861
-      arrow: Arrow "->" @841..843
-      ty: PathType@844..860
-        head: Name@844..847
-          token: Map "map" @844..847
-        args: TypeArgs@847..860
-          l: Less "<" @847..848
-          args: PathType@848..854
-            head: Name@848..854
-              token: Word "string" @848..854
-          args: Comma "," @854..855
-          args: PathType@856..859
-            head: Name@856..859
-              token: Word "int" @856..859
-          r: Greater ">" @859..860
-    body: LlmBody@862..897
-      l: LBrace "{" @862..863
-      fields: ClientField@866..878
-        kw: Client "client" @866..872
-        colon: Colon ":" @872..873
-        value: PathExpr@874..878
-          head: Name@874..878
-            token: Word "GPT4" @874..878
-      fields: PromptField@881..895
-        kw: Prompt "prompt" @881..887
-        colon: Colon ":" @887..888
-        value: BacktickString@889..895
-          open: BacktickStart "`" @889..890
-          parts: TemplateChunk "test" @890..894
-          close: BacktickEnd "`" @894..895
-      r: RBrace "}" @896..897
-  items: TypeAliasDef@926..959
-    kw: Type "type" @926..930
-    name: Name@931..939
-      token: Word "BadAlias" @931..939
-    eq: Equals "=" @940..941
-    ty: PathType@942..958
-      head: Name@942..945
-        token: Map "map" @942..945
-      args: TypeArgs@945..958
-        l: Less "<" @945..946
-        args: PathType@946..952
-          head: Name@946..952
-            token: Word "string" @946..952
-        args: Comma "," @952..953
-        args: PathType@954..957
-          head: Name@954..957
-            token: Word "int" @954..957
-        r: Greater ">" @957..958
+      tail: BacktickString@746..752
+        open: BacktickStart "`" @746..747
+        parts: TemplateChunk "test" @747..751
+        close: BacktickEnd "`" @751..752
+      r: RBrace "}" @753..754
+  items: FunctionDef@793..851
+    kw: Function "function" @793..801
+    name: Name@802..815
+      token: Word "BadReturnType" @802..815
+    params: ParamList@815..817
+      l: LParen "(" @815..816
+      r: RParen ")" @816..817
+    ret: ReturnType@818..838
+      arrow: Arrow "->" @818..820
+      ty: PathType@821..837
+        head: Name@821..824
+          token: Map "map" @821..824
+        args: TypeArgs@824..837
+          l: Less "<" @824..825
+          args: PathType@825..831
+            head: Name@825..831
+              token: Word "string" @825..831
+          args: Comma "," @831..832
+          args: PathType@833..836
+            head: Name@833..836
+              token: Word "int" @833..836
+          r: Greater ">" @836..837
+    body: Block@839..851
+      l: LBrace "{" @839..840
+      tail: BacktickString@843..849
+        open: BacktickStart "`" @843..844
+        parts: TemplateChunk "test" @844..848
+        close: BacktickEnd "`" @848..849
+      r: RBrace "}" @850..851
+  items: TypeAliasDef@880..913
+    kw: Type "type" @880..884
+    name: Name@885..893
+      token: Word "BadAlias" @885..893
+    eq: Equals "=" @894..895
+    ty: PathType@896..912
+      head: Name@896..899
+        token: Map "map" @896..899
+      args: TypeArgs@899..912
+        l: Less "<" @899..900
+        args: PathType@900..906
+          head: Name@900..906
+            token: Word "string" @900..906
+        args: Comma "," @906..907
+        args: PathType@908..911
+          head: Name@908..911
+            token: Word "int" @908..911
+        r: Greater ">" @911..912
 error @329..330: unmatched `>` in type expression (found 1 extra)
 error @729..730: unmatched `>` in type expression (found 1 extra)
-error @860..861: unmatched `>` in type expression (found 1 extra)
-error @958..959: unmatched `>` in type expression (found 1 extra)
+error @837..838: unmatched `>` in type expression (found 1 extra)
+error @912..913: unmatched `>` in type expression (found 1 extra)

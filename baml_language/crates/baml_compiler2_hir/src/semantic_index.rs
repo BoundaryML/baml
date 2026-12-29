@@ -313,8 +313,7 @@ impl FileSemanticIndex<'_> {
 
     /// Find a `Lambda` scope with `span` inside `owner_scope`.
     ///
-    /// Restricting the search to the owner's DFS subtree disambiguates
-    /// synthesized companion functions that share source ranges.
+    /// The search is restricted to the owner's DFS subtree.
     pub fn lambda_scope_for_within(
         &self,
         owner_scope: FileScopeId,
@@ -344,8 +343,7 @@ impl FileSemanticIndex<'_> {
     ///
     /// When `name` is `Some`, find the named scope first, then return
     /// the deepest **descendant** of that scope at the offset. This
-    /// disambiguates companion functions that share the same span as
-    /// their parent while still resolving bindings in inner scopes
+    /// disambiguates functions that both cover the offset while still resolving bindings in inner scopes
     /// (match arms, blocks, catch clauses, etc.).
     pub fn scope_at_offset(&self, offset: TextSize, name: Option<&Name>) -> FileScopeId {
         if let Some(n) = name {

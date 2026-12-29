@@ -232,7 +232,7 @@ const NETWORK_EVENTS_DOC: &str = "[{event_name, payload, timestamp}] in time ord
 
 pub const SPANS: Relation = Relation {
     name: "spans",
-    doc: "One row per completed span: a retained function call (LLM functions, $trace spans, promoted calls), a future (a spawned future, or a host's root call), or a network span (an HTTP request the runtime made).",
+    doc: "One row per completed span: a retained function call ($trace spans, promoted calls), a future (a spawned future, or a host's root call), or a network span (an HTTP request the runtime made).",
     columns: &[
         col("span_id", "text", "<recording_id>:<n>"),
         col("span_type", "text", "function, future or network_span"),

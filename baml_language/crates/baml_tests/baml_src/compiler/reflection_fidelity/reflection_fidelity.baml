@@ -1,8 +1,7 @@
 function prompt(body: string) -> string {
     `
-        function G() -> string {
-          client: "openai/gpt-4o-mini"
-          prompt: \`${body}\`
+        function G() -> (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError {
+          prompt\`${body}\`
         }\n
     `
 }

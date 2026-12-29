@@ -1,6 +1,6 @@
-// Tests for parse companion functions (@parse).
+// Tests for parsing a saved reply with `sap.parse`.
 //
-// `@parse` is pure parsing, NOT a network call: the LLM client below points at
+// It is pure parsing, NOT a network call: the LLM client below points at
 // a dead localhost port and is never contacted. Each test parses `"{}"`
 // against a class whose only field is optional/nullable and asserts the field
 // materializes as `null` (missing optional field is allowed). Since BAML has
@@ -20,13 +20,27 @@ class ParseCompanionsOptPayload {
     text: string?,
 }
 
-function ParseCompanionsParseOptPayload() -> ParseCompanionsOptPayload {
-    client: ParseCompanionsTestClient
-    prompt: `${ctx.output_format()}`
+function ParseCompanionsParseOptPayload_spec() -> ai.FunctionSpec<ParseCompanionsOptPayload> {
+    ai.FunctionSpec<ParseCompanionsOptPayload> {
+        spec_name: "ParseCompanionsParseOptPayload",
+        target_function: ParseCompanionsParseOptPayload,
+        args: {},
+        default_client: ai.clients.resolve(ParseCompanionsTestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
+    }
+}
+
+function ParseCompanionsParseOptPayload(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> ParseCompanionsOptPayload {
+    ParseCompanionsParseOptPayload_spec().call(client = client, on_event = on_event)
+}
+
+function ParseCompanionsParseOptPayload_parse(json: string) -> ParseCompanionsOptPayload {
+    sap.parse<ParseCompanionsOptPayload>(json)
 }
 
 function parse_companions_missing_optional_fn() -> bool {
-    let parsed = ParseCompanionsParseOptPayload@parse("{}");
+    let parsed = ParseCompanionsParseOptPayload_parse("{}");
     parsed == ParseCompanionsOptPayload { text: null }
 }
 
@@ -46,13 +60,27 @@ class ParseCompanionsAliasPayload {
     text: ParseCompanionsMaybeText,
 }
 
-function ParseCompanionsParseAliasPayload() -> ParseCompanionsAliasPayload {
-    client: ParseCompanionsTestClient
-    prompt: `${ctx.output_format()}`
+function ParseCompanionsParseAliasPayload_spec() -> ai.FunctionSpec<ParseCompanionsAliasPayload> {
+    ai.FunctionSpec<ParseCompanionsAliasPayload> {
+        spec_name: "ParseCompanionsParseAliasPayload",
+        target_function: ParseCompanionsParseAliasPayload,
+        args: {},
+        default_client: ai.clients.resolve(ParseCompanionsTestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
+    }
+}
+
+function ParseCompanionsParseAliasPayload(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> ParseCompanionsAliasPayload {
+    ParseCompanionsParseAliasPayload_spec().call(client = client, on_event = on_event)
+}
+
+function ParseCompanionsParseAliasPayload_parse(json: string) -> ParseCompanionsAliasPayload {
+    sap.parse<ParseCompanionsAliasPayload>(json)
 }
 
 function parse_companions_missing_alias_fn() -> bool {
-    let parsed = ParseCompanionsParseAliasPayload@parse("{}");
+    let parsed = ParseCompanionsParseAliasPayload_parse("{}");
     parsed == ParseCompanionsAliasPayload { text: null }
 }
 
@@ -62,9 +90,23 @@ test "parse_companion_allows_missing_nullable_alias_field" {
 
 // ─── top-level string and catchable shape errors ────────────────────────────
 
-function ParseCompanionsParseString() -> string {
-    client: ParseCompanionsTestClient
-    prompt: `${ctx.output_format()}`
+function ParseCompanionsParseString_spec() -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "ParseCompanionsParseString",
+        target_function: ParseCompanionsParseString,
+        args: {},
+        default_client: ai.clients.resolve(ParseCompanionsTestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
+    }
+}
+
+function ParseCompanionsParseString(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ParseCompanionsParseString_spec().call(client = client, on_event = on_event)
+}
+
+function ParseCompanionsParseString_parse(json: string) -> string {
+    sap.parse<string>(json)
 }
 
 enum ParseCompanionsCurrency {
@@ -77,21 +119,35 @@ class ParseCompanionsInvoice {
     amount: float,
 }
 
-function ParseCompanionsParseInvoice() -> ParseCompanionsInvoice {
-    client: ParseCompanionsTestClient
-    prompt: `${ctx.output_format()}`
+function ParseCompanionsParseInvoice_spec() -> ai.FunctionSpec<ParseCompanionsInvoice> {
+    ai.FunctionSpec<ParseCompanionsInvoice> {
+        spec_name: "ParseCompanionsParseInvoice",
+        target_function: ParseCompanionsParseInvoice,
+        args: {},
+        default_client: ai.clients.resolve(ParseCompanionsTestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
+    }
+}
+
+function ParseCompanionsParseInvoice(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> ParseCompanionsInvoice {
+    ParseCompanionsParseInvoice_spec().call(client = client, on_event = on_event)
+}
+
+function ParseCompanionsParseInvoice_parse(json: string) -> ParseCompanionsInvoice {
+    sap.parse<ParseCompanionsInvoice>(json)
 }
 
 test "sap_parse_decodes_a_complete_top_level_json_string" {
-    assert.equal(ParseCompanionsParseString@parse(`"Fred"`), "Fred")
+    assert.equal(ParseCompanionsParseString_parse(`"Fred"`), "Fred")
 }
 
 test "sap_parse_preserves_plain_llm_text" {
-    assert.equal(ParseCompanionsParseString@parse("Fred says hello"), "Fred says hello")
+    assert.equal(ParseCompanionsParseString_parse("Fred says hello"), "Fred says hello")
 }
 
 test "sap_parse_shape_failures_are_catchable_as_parse_errors" {
-    let result = ParseCompanionsParseInvoice@parse(`{"currency":"GBP","amount":10}`).currency.to_string() catch (_) {
+    let result = ParseCompanionsParseInvoice_parse(`{"currency":"GBP","amount":10}`).currency.to_string() catch (_) {
         baml.errors.ParseError => "parse-error",
         _ => "wrong-error",
     };
@@ -150,9 +206,23 @@ enum ParseCompanionsMeal {
     B @sap.Description(text = "LUNCH"),
 }
 
-function ParseCompanionsParseMeal() -> ParseCompanionsMeal {
-    client: ParseCompanionsTestClient
-    prompt: `${ctx.output_format()}`
+function ParseCompanionsParseMeal_spec() -> ai.FunctionSpec<ParseCompanionsMeal> {
+    ai.FunctionSpec<ParseCompanionsMeal> {
+        spec_name: "ParseCompanionsParseMeal",
+        target_function: ParseCompanionsParseMeal,
+        args: {},
+        default_client: ai.clients.resolve(ParseCompanionsTestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
+    }
+}
+
+function ParseCompanionsParseMeal(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> ParseCompanionsMeal {
+    ParseCompanionsParseMeal_spec().call(client = client, on_event = on_event)
+}
+
+function ParseCompanionsParseMeal_render_prompt() -> ai.Prompt {
+    ParseCompanionsParseMeal_spec().prompt()
 }
 
 test "sap_parse_matches_an_enum_variant_by_its_docstring" {
@@ -168,7 +238,7 @@ test "sap_parse_matches_the_description_and_docstring_as_rendered" {
 }
 
 test "sap_parse_matches_the_enum_lines_the_prompt_renders" {
-    let prompt = ParseCompanionsParseMeal@render_prompt().text();
+    let prompt = ParseCompanionsParseMeal_render_prompt().text();
     assert.is_true(prompt.includes("- A: eaten in the morning"));
     assert.is_true(prompt.includes("- B: LUNCH eaten at noon"))
 }

@@ -10,8 +10,8 @@ use proc_macro2::{Ident, Span};
 
 /// The BAML name rendered as a Rust identifier.
 ///
-/// Panics on names that are not lexically identifiers (e.g. `$`-suffixed
-/// companions): those must be filtered or mangled upstream, so reaching
+/// Panics on names that are not lexically identifiers (e.g. names with a
+/// `$`): those must be filtered or mangled upstream, so reaching
 /// here with one is a generator bug, never an input-dependent condition.
 pub(crate) fn ident(name: &str) -> Ident {
     // A Rust identifier starts with a letter or `_` and continues with

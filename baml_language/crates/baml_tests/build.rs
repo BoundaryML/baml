@@ -127,7 +127,7 @@ struct DiagnosticErrorHirSnapshot {
 /// error recovery. Diagnostics already exercise HIR construction for every
 /// project, so keep textual HIR snapshots only where each entry adds a
 /// distinct recovery contract.
-const DIAGNOSTIC_ERROR_HIR_SNAPSHOTS: [DiagnosticErrorHirSnapshot; 7] = [
+const DIAGNOSTIC_ERROR_HIR_SNAPSHOTS: [DiagnosticErrorHirSnapshot; 6] = [
     DiagnosticErrorHirSnapshot {
         project: "attribute_validation",
         rationale: "HIR recovery representative: malformed attributes remain attached to the recovered declaration.",
@@ -147,10 +147,6 @@ const DIAGNOSTIC_ERROR_HIR_SNAPSHOTS: [DiagnosticErrorHirSnapshot; 7] = [
     DiagnosticErrorHirSnapshot {
         project: "scoped_type_binding_forms",
         rationale: "HIR recovery representative: scoped type bindings preserve their lexical owner and operand forms.",
-    },
-    DiagnosticErrorHirSnapshot {
-        project: "llm_reserved_params",
-        rationale: "HIR recovery representative: invalid reserved LLM parameters still lower into a stable prompt body.",
     },
     DiagnosticErrorHirSnapshot {
         project: "test_with_runner_ambiguity",

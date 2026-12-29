@@ -1,11 +1,6 @@
-// BEP spec mode: LLM functions with and without a `tools` field.
-//
-// PlainChat has NO tools field: an instructions-only backtick prompt with the
-// `${ctx.output_format()}` hole.
-//
-// SpecAgent has a tools field: it gets the SpecAgent@spec companion, its
-// direct call runs the ai Agent loop, and `tools` accepts both a literal
-// list of function references and a named ai.Tool[] expression.
+// Hand-built `ai.FunctionSpec` values with and without tools. `tools` is
+// ordinary data: a literal toolbox of wrapped functions, or a list a function
+// returns.
 
 class Answer {
   text string
@@ -20,33 +15,61 @@ function more_tools() -> ai.tools.Tool[] {
   [ai.tools.tool(double_it, name = "double_named")]
 }
 
-function PlainChat(q: string) -> string {
-  client: "openai/gpt-4o-mini"
-  prompt: `
+function PlainChat_spec(q: string) -> ai.FunctionSpec<string> {
+  ai.FunctionSpec<string> {
+    spec_name: "PlainChat",
+    target_function: PlainChat,
+    args: { "q": q },
+    default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+    toolbox: ai.tools.Toolbox.new([]),
+    prompt_template: root.spec_support.prompt_template`
     Be terse.
     ${q}
     ${ctx.output_format()}
-  `
+  `,
+  }
 }
 
-function SpecAgent(q: string) -> Answer {
-  client: "openai/gpt-4o-mini"
-  tools: [double_it]
-  prompt: `
-    ${q}
-    ${ctx.output_format()}
-  `
+function PlainChat(q: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+  PlainChat_spec(q = q).call(client = client, on_event = on_event)
 }
 
-function NamedTools(q: string) -> Answer {
-  client: "anthropic/claude-haiku-4-5"
-  tools: more_tools()
-  prompt: `
+function SpecAgent_spec(q: string) -> ai.FunctionSpec<Answer> {
+  ai.FunctionSpec<Answer> {
+    spec_name: "SpecAgent",
+    target_function: SpecAgent,
+    args: { "q": q },
+    default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+    toolbox: ai.tools.Toolbox.new([ai.tools.tool(double_it)]),
+    prompt_template: root.spec_support.prompt_template`
     ${q}
     ${ctx.output_format()}
-  `
+  `,
+  }
+}
+
+function SpecAgent(q: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Answer {
+  SpecAgent_spec(q = q).call(client = client, on_event = on_event)
+}
+
+function NamedTools_spec(q: string) -> ai.FunctionSpec<Answer> {
+  ai.FunctionSpec<Answer> {
+    spec_name: "NamedTools",
+    target_function: NamedTools,
+    args: { "q": q },
+    default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
+    toolbox: ai.tools.Toolbox.new(more_tools()),
+    prompt_template: root.spec_support.prompt_template`
+    ${q}
+    ${ctx.output_format()}
+  `,
+  }
+}
+
+function NamedTools(q: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Answer {
+  NamedTools_spec(q = q).call(client = client, on_event = on_event)
 }
 
 function build_spec(q: string) -> ai.FunctionSpec<Answer> {
-  SpecAgent@spec(q = q)
+  SpecAgent_spec(q = q)
 }

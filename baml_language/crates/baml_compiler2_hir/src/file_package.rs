@@ -13,7 +13,7 @@ pub struct PackageInfo {
     /// instead of sniffing path prefixes.
     pub root: SourceRoot,
     /// Namespace path within the package.
-    /// e.g., `["llm"]` for `<builtin>/baml/llm/llm.baml` or `llm/client.baml`.
+    /// e.g., `["http"]` for `<builtin>/baml/http/http.baml`.
     pub namespace_path: Vec<Name>,
 }
 

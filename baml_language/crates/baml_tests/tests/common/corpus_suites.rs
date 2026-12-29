@@ -92,7 +92,10 @@ macro_rules! for_each_corpus_suite {
             e2e_baml_suite_tuples_reflection:
                 root = "baml_src",
                 suite = "tuples_reflection",
-                files = ["tuples/reflection.baml"],
+                files = [
+                    "tuples/reflection.baml",
+                    "spec_support/spec_support.baml",
+                ],
                 // Dynamic `Class.new` / `Interface.implementation` tests are deferred.
                 excludes = [
                     "*tuple_to_baml_spells_nested_runtime_classes*",
@@ -196,6 +199,7 @@ macro_rules! for_each_corpus_suite {
                     "reflect_call_any_phase1/signature_bound_method_drops_receiver/signature_bound_method_drops_receiver.baml",
                     "reflect_call_any_phase1/signature_object_literal_construction/signature_object_literal_construction.baml",
                     "reflect_call_any_phase1/signature_reports_types_and_param_split/signature_reports_types_and_param_split.baml",
+                    "spec_support/spec_support.baml",
                 ],
                 excludes = [],
                 cranelift_excludes = [],
@@ -303,6 +307,7 @@ macro_rules! for_each_corpus_suite {
                     "scoped_type_bindings/unreflect_call/unreflect_call.baml",
                     "scoped_type_bindings/unreflect_word/unreflect_word.baml",
                     "scoped_type_bindings/scoped_type_bindings.baml",
+                    "spec_support/spec_support.baml",
                 ],
                 // Dynamic `reflect.Class._new` test is deferred.
                 excludes = ["*an agent spec takes a scoped runtime type*"],
@@ -786,6 +791,7 @@ macro_rules! for_each_corpus_suite {
                     "runtime_package_compile_phase1/finish_pins.baml",
                     "runtime_package_compile_phase1/mounts_implementing_a_third_packages_interface/mounts_implementing_a_third_packages_interface.baml",
                     "runtime_package_compile_phase1/runtime_package_compile_phase1.baml",
+                    "spec_support/spec_support.baml",
                 ],
                 excludes = [
                     // Uses `Package.with_types` / `Class.new` (deferred dynamic-type reflection).

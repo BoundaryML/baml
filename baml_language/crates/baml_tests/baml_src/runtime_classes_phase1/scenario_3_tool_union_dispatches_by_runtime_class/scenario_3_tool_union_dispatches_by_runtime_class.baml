@@ -4,9 +4,27 @@ const TestClient = openai.ResponsesClient.new(
     base_url = "http://localhost:1234",
 );
 
-function PickAction<T>(context: string) -> T {
-    client: TestClient
-    prompt: `Pick one action for ${context}.\n${ctx.output_format()}`
+function PickAction_spec<T>(context: string) -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "PickAction",
+        target_function: PickAction<T>,
+        args: { "context": context },
+        default_client: ai.clients.resolve(TestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Pick one action for ${context}.\n${ctx.output_format()}`,
+    }
+}
+
+function PickAction<T>(context: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    PickAction_spec<T>(context = context).call(client = client, on_event = on_event)
+}
+
+function PickAction_parse<T>(json: string) -> T {
+    sap.parse<T>(json)
+}
+
+function PickAction_render_prompt<T>(context: string) -> ai.Prompt {
+    PickAction_spec<T>(context = context).prompt()
 }
 
 class ScenarioResult {
@@ -35,8 +53,8 @@ function main() -> ScenarioResult {
     let type Action = action_t;
     let type Read = read_t;
     let type Search = search_t;
-    let prompt = PickAction@render_prompt<Action>("read the file").text();
-    let action = PickAction@parse<Action>(`{"tool": "filesystem/read_file", "args": {"path": "/tmp/a.txt"}`);
+    let prompt = PickAction_render_prompt<Action>("read the file").text();
+    let action = PickAction_parse<Action>(`{"tool": "filesystem/read_file", "args": {"path": "/tmp/a.txt"}`);
 
     let branch = "none";
     if (action is Read) {

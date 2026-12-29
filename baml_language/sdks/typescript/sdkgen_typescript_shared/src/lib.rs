@@ -5,7 +5,7 @@
 //! Every BAML top renders to real TS: `export class` with a typed
 //! constructor, `export enum`, `export type` aliases, and
 //! `defineFunction(...)` / `defineInstanceFunction(...)` bindings (sync +
-//! async + companions). Types come from `translate_ty`; cross-leaf
+//! async). Types come from `translate_ty`; cross-leaf
 //! references resolve through namespace imports. The five runtime-owned
 //! stdlib types (media + `Stream`) re-export from the configured runtime
 //! package rather than getting a generated body.

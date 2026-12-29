@@ -34,19 +34,6 @@ impl<T> TelemetryPolicy<T> {
         capture_error: false,
     };
 }
-/// **Observability semantics.** Default entry input capture for AI invocations.
-/// It is a policy request: a call-site `false` adds no request and does not
-/// veto it.
-pub const AI_CAPTURE_INPUTS: bool = true;
-/// **Observability semantics.** Sticky default output capture for AI invocations.
-/// It is a policy request: a call-site `false` adds no request and does not
-/// veto it.
-pub const AI_CAPTURE_OUTPUT: bool = true;
-/// **Observability semantics.** Sticky default error capture for AI invocations.
-/// It is a policy request: a call-site `false` adds no request and does not
-/// veto it.
-pub const AI_CAPTURE_ERROR: bool = true;
-
 /// **Observability semantics.** The innermost span a thrown error or a panic
 /// escapes records that error, whatever its function's capture settings: a
 /// failed span without its error says that something failed and not what. The
@@ -76,9 +63,6 @@ pub const BYTECODE_DEFAULT_MODE: InvocationMode = InvocationMode::Timing;
 /// **Fixed support boundary.** Native instrumentation is currently unsupported and must
 /// remain Hidden until implemented.
 pub const NATIVE_DEFAULT_MODE: InvocationMode = InvocationMode::Hidden;
-/// **Observability semantics.** AI calls are identified from entry; changing mode affects
-/// announcements and ancestry.
-pub const AI_DEFAULT_MODE: InvocationMode = InvocationMode::Span;
 /// **Measure first.** Entries in each VM thread's direct-mapped call-path cache,
 /// which a call checks before the call-path map. A power of two. Each entry is about 48
 /// bytes, allocated when the thread first repeats a call path; two hot call sites that

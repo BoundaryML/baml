@@ -61,8 +61,7 @@ fn sanitize_module_segment(seg: &str) -> String {
 
 /// Route a pool entry to its leaf `index.ts` directory (under `baml_sdk/`).
 ///
-/// Routing depends only on the symbol's package + namespace path, so a
-/// function companion (`extract@stream`) routes beside its parent.
+/// Routing depends only on the symbol's package + namespace path.
 pub(crate) fn route(name: &Name) -> LeafPath {
     LeafPath {
         segments: baml_sdkgen_types::namespace_segments(name)
@@ -128,20 +127,6 @@ mod tests {
     fn user_deeper_ns() {
         let lp = route(&name("user", &["a", "b"], "Thing"));
         assert_eq!(lp.segments, vec!["a".to_string(), "b".to_string()]);
-    }
-
-    #[test]
-    fn function_stream_companion_routes_alongside_parent() {
-        // `extract@stream` is a function-level companion; it routes to its
-        // parent's leaf, same as every other symbol.
-        let lp = route(&name("user", &["lorem"], "extract@stream"));
-        assert_eq!(lp.segments, vec!["lorem".to_string()]);
-    }
-
-    #[test]
-    fn function_parse_companion_routes_alongside_parent() {
-        let lp = route(&name("user", &["lorem"], "extract@parse"));
-        assert_eq!(lp.segments, vec!["lorem".to_string()]);
     }
 
     #[test]

@@ -1,0 +1,66 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [parse] E0098
+
+  × removed language feature
+   ╭─[main.baml:6:5]
+ 6 │     client: "openai/gpt-4o"
+   ·     ───┬──
+   ·        ╰── `client`/`prompt` functions were removed; build an `ai.FunctionSpec` in an ordinary function body and run it with `ai.Agent`
+   ╰────
+
+  [parse] E0098
+
+  × removed language feature
+    ╭─[main.baml:11:5]
+ 11 │     client: "openai/gpt-4o"
+    ·     ───┬──
+    ·        ╰── `client`/`prompt` functions were removed; build an `ai.FunctionSpec` in an ordinary function body and run it with `ai.Agent`
+    ╰────
+
+  [parse] E0098
+
+  × removed language feature
+    ╭─[main.baml:17:5]
+ 17 │     prompt: #"Hello {{ name }}"#
+    ·     ───┬──
+    ·        ╰── `client`/`prompt` functions were removed; build an `ai.FunctionSpec` in an ordinary function body and run it with `ai.Agent`
+    ╰────
+
+  [parse] E0098
+
+  × removed language feature
+    ╭─[main.baml:27:9]
+ 27 │         client: "openai/gpt-4o"
+    ·         ───┬──
+    ·            ╰── `client`/`prompt` functions were removed; build an `ai.FunctionSpec` in an ordinary function body and run it with `ai.Agent`
+    ╰────
+
+  [parse] E0098
+
+  × removed language feature
+    ╭─[main.baml:38:25]
+ 38 │     let _spec = Declared@spec("Ada");
+    ·                         ┬
+    ·                         ╰── `@spec`, `@stream` and the other function companions were removed; write a function that returns an `ai.FunctionSpec`
+    ╰────
+
+  [parse] E0098
+
+  × removed language feature
+    ╭─[main.baml:39:27]
+ 39 │     let _stream = Declared@stream("Ada");
+    ·                           ┬
+    ·                           ╰── `@spec`, `@stream` and the other function companions were removed; write a function that returns an `ai.FunctionSpec`
+    ╰────
+
+  [parse] E0098
+
+  × removed language feature
+    ╭─[main.baml:40:27]
+ 40 │     let _parsed = Declared@parse("hello");
+    ·                           ┬
+    ·                           ╰── `@spec`, `@stream` and the other function companions were removed; write a function that returns an `ai.FunctionSpec`
+    ╰────

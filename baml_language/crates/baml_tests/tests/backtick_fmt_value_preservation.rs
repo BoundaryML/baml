@@ -57,10 +57,10 @@ enum Expect {
 fn formatting_preserves_backtick_values() {
     use Expect::{Reindented, Verbatim};
     let cases = [
-        // over-indented prompt value
+        // over-indented binding value
         (
             Reindented,
-            "function Demo(name: string) -> string {\n    client: \"openai/gpt-4o\"\n    prompt: `\n            Hello ${name}\n            Goodbye\n    `\n}\n",
+            "function Demo(name: string) -> string {\n    let greeting = `\n            Hello ${name}\n            Goodbye\n    `;\n    greeting\n}\n",
         ),
         // function return value
         (

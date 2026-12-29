@@ -7,11 +7,21 @@ const TestClient = openai.ResponsesClient.new(
     base_url = "http://localhost:1234",
 );
 
-function TestFunc(input: string) -> string {
-    client: TestClient
-    prompt: `hi ${input}`
+function TestFunc_spec(input: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "TestFunc",
+        target_function: TestFunc,
+        args: { "input": input },
+        default_client: ai.clients.resolve(TestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`hi ${input}`,
+    }
+}
+
+function TestFunc(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    TestFunc_spec(input = input).call(client = client, on_event = on_event)
 }
 
 function call_stream_inferred() -> ai.stream.Stream<string> {
-    ai.stream.from_spec(TestFunc@spec("world"))
+    ai.stream.from_spec(TestFunc_spec("world"))
 }

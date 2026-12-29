@@ -1,5 +1,5 @@
 // Regression coverage for non-data types at the LLM output-schema boundary.
-// The client points at a dead port; cases that invoke an LLM function must fail
+// The client points at a dead port; cases that run a spec must fail
 // during schema construction, before any provider I/O.
 //
 // A model's answer is JSON. A union member with no JSON form or no value is
@@ -13,14 +13,42 @@ const OutputFormatTestClient = openai.ResponsesClient.new(
     base_url = "http://localhost:1234",
 );
 
-function GenericList<T>(topic: string) -> T[] {
-    client: OutputFormatTestClient
-    prompt: `List ${topic}.\n${ctx.output_format()}`
+function GenericList_spec<T>(topic: string) -> ai.FunctionSpec<T[]> {
+    ai.FunctionSpec<T[]> {
+        spec_name: "GenericList",
+        target_function: GenericList<T>,
+        args: { "topic": topic },
+        default_client: ai.clients.resolve(OutputFormatTestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`List ${topic}.\n${ctx.output_format()}`,
+    }
 }
 
-function GenericValue<T>(topic: string) -> T {
-    client: OutputFormatTestClient
-    prompt: `Describe ${topic}.\n${ctx.output_format()}`
+function GenericList<T>(topic: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T[] {
+    GenericList_spec<T>(topic = topic).call(client = client, on_event = on_event)
+}
+
+function GenericList_render_prompt<T>(topic: string) -> ai.Prompt {
+    GenericList_spec<T>(topic = topic).prompt()
+}
+
+function GenericValue_spec<T>(topic: string) -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "GenericValue",
+        target_function: GenericValue<T>,
+        args: { "topic": topic },
+        default_client: ai.clients.resolve(OutputFormatTestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Describe ${topic}.\n${ctx.output_format()}`,
+    }
+}
+
+function GenericValue<T>(topic: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    GenericValue_spec<T>(topic = topic).call(client = client, on_event = on_event)
+}
+
+function GenericValue_render_prompt<T>(topic: string) -> ai.Prompt {
+    GenericValue_spec<T>(topic = topic).prompt()
 }
 
 class Item {
@@ -56,7 +84,7 @@ class Wrapper<T> {
 type Callback = (int) -> int throws never;
 
 test "static_never_specialization_throws_compilation_error" {
-    let result = GenericValue@render_prompt<never>("items") catch (e) {
+    let result = GenericValue_render_prompt<never>("items") catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].code + "|" + e.diagnostics[0].message,
         _ => "wrong error",
     };
@@ -66,7 +94,7 @@ test "static_never_specialization_throws_compilation_error" {
 test "runtime_never_specialization_uses_the_same_diagnostic" {
     let runtime_type = reflect.Type.of<never>();
     let type RuntimeNever = runtime_type;
-    let result = GenericValue@render_prompt<RuntimeNever>("items") catch (e) {
+    let result = GenericValue_render_prompt<RuntimeNever>("items") catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].code + "|" + e.diagnostics[0].message,
         _ => "wrong error",
     };
@@ -82,18 +110,18 @@ test "direct_llm_execution_fails_before_network_io" {
 }
 
 test "a list of never renders as the empty list" {
-    let rendered = GenericList@render_prompt<never>("items").text();
+    let rendered = GenericList_render_prompt<never>("items").text();
     assert.contains(rendered, "Answer with a JSON Array using this schema:\n[]")
 }
 
 test "ordinary_data_specialization_still_renders" {
-    let rendered = GenericList@render_prompt<Item>("items").text();
+    let rendered = GenericList_render_prompt<Item>("items").text();
     assert.contains(rendered, "name");
     assert.contains(rendered, "description")
 }
 
 test "unknown_class_field_reports_its_path" {
-    let result = GenericValue@render_prompt<Payload>("payload") catch (e) {
+    let result = GenericValue_render_prompt<Payload>("payload") catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].code + "|" + e.diagnostics[0].message,
         _ => "wrong error",
     };
@@ -104,7 +132,7 @@ test "unknown_class_field_reports_its_path" {
 }
 
 test "nested_non_data_class_field_reports_the_full_path" {
-    let result = GenericValue@render_prompt<Envelope>("envelope") catch (e) {
+    let result = GenericValue_render_prompt<Envelope>("envelope") catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].code + "|" + e.diagnostics[0].message,
         _ => "wrong error",
     };
@@ -118,7 +146,7 @@ test "runtime_minted_nested_non_data_field_is_rejected" {
     let inner = reflect.Class.new("RuntimeInner", { "payload": reflect.Type.of<unknown>() });
     let outer = reflect.Class.new("RuntimeOuter", { "inner": inner });
     let type RuntimeOuterType = outer;
-    let result = GenericValue@render_prompt<RuntimeOuterType>("runtime") catch (e) {
+    let result = GenericValue_render_prompt<RuntimeOuterType>("runtime") catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].code + "|" + e.diagnostics[0].message,
         _ => "wrong error",
     };
@@ -129,7 +157,7 @@ test "runtime_minted_nested_non_data_field_is_rejected" {
 }
 
 test "skipped_non_data_and_open_interface_fields_do_not_block_rendering" {
-    let rendered = GenericValue@render_prompt<SkipControl>("visible data").text();
+    let rendered = GenericValue_render_prompt<SkipControl>("visible data").text();
     assert.contains(rendered, "visible");
     assert.is_true(!rendered.includes("raw_blob"));
     assert.is_true(!rendered.includes("dynamic"));
@@ -137,7 +165,7 @@ test "skipped_non_data_and_open_interface_fields_do_not_block_rendering" {
 }
 
 test "generic_data_class_output_renders" {
-    let rendered = GenericValue@render_prompt<Wrapper<Item>>("wrapped item").text();
+    let rendered = GenericValue_render_prompt<Wrapper<Item>>("wrapped item").text();
     assert.contains(rendered, "name");
     assert.contains(rendered, "value")
 }
@@ -160,7 +188,7 @@ test "a never list in a runtime class field renders as the empty list" {
         _ => throw "reflect.Class.new threw",
     };
     let type RuntimeOuterType = outer;
-    let rendered = GenericValue@render_prompt<RuntimeOuterType>("runtime").text();
+    let rendered = GenericValue_render_prompt<RuntimeOuterType>("runtime").text();
     assert.contains(rendered, "items: [],")
 }
 
@@ -169,7 +197,7 @@ test "never_nested_in_a_runtime_class_field_is_rejected_not_panicked" {
         _ => throw "reflect.Class.new threw",
     };
     let type RuntimeOuterType = outer;
-    let result = GenericValue@render_prompt<RuntimeOuterType>("runtime") catch (e) {
+    let result = GenericValue_render_prompt<RuntimeOuterType>("runtime") catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].code + "|" + e.diagnostics[0].message,
         _ => "wrong error",
     };
@@ -205,7 +233,7 @@ interface OpenOutput {
 
 function render_error<T>() -> string {
     {
-        GenericValue@render_prompt<T>("x");
+        GenericValue_render_prompt<T>("x");
         "rendered"
     } catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].code + "|" + e.diagnostics[0].message,
@@ -215,20 +243,20 @@ function render_error<T>() -> string {
 
 test "a union member with no JSON form is dropped" {
     assert.equal(
-        GenericValue@render_prompt<uint8array | string>("x").text(),
-        GenericValue@render_prompt<string>("x").text(),
+        GenericValue_render_prompt<uint8array | string>("x").text(),
+        GenericValue_render_prompt<string>("x").text(),
     )
 }
 
 test "a union drops a class that requires a uint8array" {
     assert.equal(
-        GenericValue@render_prompt<Blob | string>("x").text(),
-        GenericValue@render_prompt<string>("x").text(),
+        GenericValue_render_prompt<Blob | string>("x").text(),
+        GenericValue_render_prompt<string>("x").text(),
     )
 }
 
 test "an optional field with no JSON form renders as null" {
-    let rendered = GenericValue@render_prompt<MaybeRaw>("x").text();
+    let rendered = GenericValue_render_prompt<MaybeRaw>("x").text();
     assert.contains(rendered, "name: string,");
     assert.contains(rendered, "raw: null,")
 }
@@ -271,14 +299,24 @@ test "unknown and open interfaces are rejected even beside a member that renders
 // unit type is spelled. `null` stays data inside a larger type.
 type NothingAtAll = void
 
-function ReturnsNothing(topic: string) -> void {
-    client: OutputFormatTestClient
-    prompt: `Describe ${topic}.`
+function ReturnsNothing_spec(topic: string) -> ai.FunctionSpec<void> {
+    ai.FunctionSpec<void> {
+        spec_name: "ReturnsNothing",
+        target_function: ReturnsNothing,
+        args: { "topic": topic },
+        default_client: ai.clients.resolve(OutputFormatTestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Describe ${topic}.`,
+    }
+}
+
+function ReturnsNothing(topic: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> void {
+    ReturnsNothing_spec(topic = topic).call(client = client, on_event = on_event)
 }
 
 function unit_output_error<T>() -> string {
     {
-        GenericValue@render_prompt<T>("nothing");
+        GenericValue_render_prompt<T>("nothing");
         "no error"
     } catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].code + "|" + e.diagnostics[0].message,
@@ -305,6 +343,6 @@ test "unit_returning_llm_function_fails_before_network_io" {
 }
 
 test "null_inside_an_output_type_still_renders" {
-    let rendered = GenericValue@render_prompt<string?>("something").text();
+    let rendered = GenericValue_render_prompt<string?>("something").text();
     assert.contains(rendered, "null")
 }

@@ -2,8 +2,7 @@
 //!
 //! These types describe what the emitter will render to TypeScript, as
 //! opposed to `baml_sdkgen_types` which describes BAML-side input
-//! symbols. The fan-out logic (sync + async per callable, companion
-//! suffix rules) is a verbatim port of `sdkgen_python_pydantic2/src/emit/mod.rs`.
+//! symbols. The fan-out logic (sync + async per callable) is a verbatim port of `sdkgen_python_pydantic2/src/emit/mod.rs`.
 
 pub(crate) mod class;
 pub(crate) mod enum_;
@@ -178,9 +177,6 @@ pub(crate) fn build_emitted(
 }
 
 /// Fan out a `Symbol::Function` into its sync and async bindings.
-/// Companions arrive as their own pool entries (keyed on the suffixed
-/// name) and flow through this same path; they share the parent's span
-/// so `group_and_sort` keeps them contiguous within the leaf.
 fn expand_function(
     leaf: &LeafPath,
     key: &Name,
@@ -364,9 +360,9 @@ fn collect_raises_names(throws: Option<&baml_sdkgen_types::Ty>) -> Vec<String> {
     out
 }
 
-/// Fan out source-declared methods (parents and companions) into one
+/// Fan out source-declared methods into one
 /// `TypeScriptMethodBinding` per emitted line. Methods are sorted by `(file,
-/// span, name)` so a parent and its companions cluster together.
+/// span, name)`.
 /// The class `key` through each interface it implements, one view per
 /// implementation, in the order of their export keys. Static methods of an
 /// implementation are left out of the view (an instance's view has no use
@@ -540,54 +536,24 @@ fn allocate_free_callable_names(entries: &[(&Name, &Symbol)]) -> HashMap<String,
 
 /// Allocate one scope's callables in a single pass, keyed by BAML name:
 /// `(async name, blocking name)`. Authored names keep their spelling;
-/// synthesized names (`@spec`/`@stream` companions, then every `_sync`
-/// twin) take trailing underscores when they would collide with an
-/// authored name, another synthesized name, or a `reserved` name. Without
-/// this, sibling `foo` and `foo_sync` would both export `foo_sync`.
+/// each `_sync` twin takes trailing underscores when it would collide with an
+/// authored name, another twin, or a `reserved` name. Without this, sibling `foo` and `foo_sync` would both export `foo_sync`.
 pub(crate) fn allocate_callable_pairs<'a>(
     raw_names: impl IntoIterator<Item = &'a str>,
     reserved: impl IntoIterator<Item = String>,
 ) -> HashMap<String, (String, String)> {
     let mut raw_names: Vec<&str> = raw_names.into_iter().collect();
-    raw_names.sort_by_key(|raw| (raw.contains('@'), *raw));
+    raw_names.sort_unstable();
     raw_names.dedup();
     let mut used: HashSet<String> = reserved.into_iter().collect();
-    for raw in raw_names.iter().filter(|raw| !raw.contains('@')) {
-        used.insert(bare_callable_name(raw));
-    }
-    let plain: Vec<(&str, String)> = raw_names
-        .iter()
-        .map(|raw| {
-            let bare = bare_callable_name(raw);
-            let name = if raw.contains('@') {
-                allocate_one(&bare, &mut used)
-            } else {
-                bare
-            };
-            (*raw, name)
-        })
-        .collect();
-    plain
+    used.extend(raw_names.iter().map(|raw| (*raw).to_string()));
+    raw_names
         .into_iter()
-        .map(|(raw, name)| {
-            let sync = allocate_one(&format!("{name}_sync"), &mut used);
-            (raw.to_string(), (name, sync))
+        .map(|raw| {
+            let sync = allocate_one(&format!("{raw}_sync"), &mut used);
+            (raw.to_string(), (raw.to_string(), sync))
         })
         .collect()
-}
-
-/// The TS-side bare identifier for a callable's BAML name, used as the LHS
-/// of the async binding (the blocking sibling appends `_sync`).
-///
-/// A `@stream` companion becomes `$stream` (`$` is a valid TypeScript
-/// identifier character), and every other `@` becomes `_`. Thus `foo` stays
-/// `foo`, `foo@stream` becomes `foo$stream`, and `foo@spec` becomes `foo_spec`.
-fn bare_callable_name(name: &str) -> String {
-    if let Some(base) = name.strip_suffix("@stream") {
-        format!("{base}$stream")
-    } else {
-        name.replace('@', "_")
-    }
 }
 
 /// Shared fan-out for free functions. Calls `emit` twice: once for the async
@@ -640,16 +606,4 @@ fn expand_callable<F>(
 
 fn origin_key(origin: &baml_sdkgen_types::Origin) -> SortKey {
     (origin.source_file_path.clone(), origin.span_start)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::bare_callable_name;
-
-    #[test]
-    fn bare_callable_name_maps_companion_suffixes() {
-        assert_eq!(bare_callable_name("foo"), "foo");
-        assert_eq!(bare_callable_name("foo@stream"), "foo$stream");
-        assert_eq!(bare_callable_name("foo@spec"), "foo_spec");
-    }
 }

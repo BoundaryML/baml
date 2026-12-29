@@ -684,9 +684,9 @@ mod tests {
         LocalTypeDecl, LocalTypeDef, SymbolTable, TypeDefId, TypeDefRef,
         mir::{
             AggregateKind, AllocHeapOp, BasicBlock, BinOp, BlockId, BuiltinTraceHook, CallHeapOp,
-            CellId, Constant, FunctionMeta, FunctionOrigin, ImplKey, ImplRule, InlineCallee,
-            InlineHeapOp, InlineScope, InlineScopeId, IntrinsicOp, Landing, Local, LocalDecl,
-            MirFunction, MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place, RealizedTy,
+            CellId, Constant, FunctionOrigin, ImplKey, ImplRule, InlineCallee, InlineHeapOp,
+            InlineScope, InlineScopeId, IntrinsicOp, Landing, Local, LocalDecl, MirFunction,
+            MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place, RealizedTy,
             RuntimeInterface, RuntimeInterfaceBound, RuntimeSignature, RuntimeTy, Rvalue,
             Statement, StatementKind, SwitchKey, SyntheticKind, Terminator, TyTemplate,
             TyTemplateInterface, TypeTest, UnaryOp,
@@ -1216,7 +1216,7 @@ mod tests {
                 display_return_type: "int".to_owned(),
             }),
             origin: FunctionOrigin::UserDefined,
-            body_meta: Some(FunctionMeta::Llm),
+            body_meta: None,
             trace_passthrough: false,
             has_trace_hook: false,
             inline_scopes: vec![InlineScope {

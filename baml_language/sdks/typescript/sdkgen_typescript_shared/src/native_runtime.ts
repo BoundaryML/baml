@@ -240,7 +240,7 @@ function unavailableError(fqn: string, fallback?: string): NativeUnavailableErro
  *   `baml_lib_instantiate`;
  * - a function of another package: a `DescribedFn`, bound from the library's
  *   `describe` at its first call;
- * - a function the native library cannot run (an LLM function, a stream, a
+ * - a function the native library cannot run (a stream, a
  *   handle type), or a static method that only its class's type parameters
  *   make generic (no receiver carries them): calling it throws, with the
  *   reason.

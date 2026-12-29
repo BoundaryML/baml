@@ -51,14 +51,6 @@ source: crates/baml_tests/src/generated_tests.rs
    ·                     ─────
    ╰────
 
-  [type] E0003
-
-  × unresolved name: `GPT4`
-    ╭─[nested_quotes.baml:12:11]
- 12 │   client: GPT4
-    ·           ────
-    ╰────
-
   [type] E0015
 
   × unknown tag `description`
@@ -128,14 +120,6 @@ source: crates/baml_tests/src/generated_tests.rs
   9 │ │       and #hashes#
  10 │ ├─▶   "###)
     · ╰──── Hash string literals like `#"..."#` are no longer supported. Use quoted strings or backtick strings instead.
-    ╰────
-
-  [type] E0003
-
-  × unresolved name: `GPT4`
-    ╭─[raw_strings.baml:14:11]
- 14 │   client: GPT4
-    ·           ────
     ╰────
 
   [type] E0015
@@ -295,8 +279,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0010
 
   × unexpected token
-    ╭─[unicode_strings.baml:28:25]
- 28 │     Process the text: ${输入}
+    ╭─[unicode_strings.baml:27:25]
+ 27 │     Process the text: ${输入}
     ·                         ─┬
     ·                          ╰── expected `expression`, found `error`
     ╰────
@@ -304,8 +288,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0010
 
   × unexpected token
-    ╭─[unicode_strings.baml:28:26]
- 28 │     Process the text: ${输入}
+    ╭─[unicode_strings.baml:27:26]
+ 27 │     Process the text: ${输入}
     ·                           ─┬
     ·                            ╰── expected `expression`, found `error`
     ╰────

@@ -1407,7 +1407,6 @@ fn map_function_origin(
         baml_compiler2_ast::FunctionOrigin::UserDefined => {
             baml_bcu::mir::FunctionOrigin::UserDefined
         }
-        baml_compiler2_ast::FunctionOrigin::Companion => baml_bcu::mir::FunctionOrigin::Companion,
         baml_compiler2_ast::FunctionOrigin::Internal
         | baml_compiler2_ast::FunctionOrigin::TestInitializer => {
             baml_bcu::mir::FunctionOrigin::Internal
@@ -1459,7 +1458,6 @@ fn exported_function<'db>(
     let own_generic_params =
         sig.generic_params[enclosing_param_count.min(sig.generic_params.len())..].to_vec();
     let all_bounds = crate::lower::function_generic_bounds(db, func_loc);
-    let is_llm = baml_compiler2_hir::item_data::function_llm_meta(db, func_loc).is_some();
     let inline = if func_data.is_inline
         && crate::inline_analysis::inline_target_violation(db, func_loc).is_none()
     {
@@ -1488,7 +1486,6 @@ fn exported_function<'db>(
         } else {
             ExternalLinkability::Linkable
         },
-        is_llm,
         is_language_internal: func_data.metadata.is_language_internal,
         origin: map_function_origin(func_data.metadata.origin),
         inline,

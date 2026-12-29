@@ -3,8 +3,8 @@
 //! Every package is an anonymous [`SourceRoot`]; names live on dependency
 //! edges. The stdlib's packages are nevertheless known to the compiler itself
 //! — `baml` declares the builtin companions and the panic classes, `reflect`
-//! the sealed reflection views, `ai` what an LLM function lowers to, a
-//! provider package the client a `"provider/model"` shorthand constructs —
+//! the sealed reflection views, `ai` what a prompt template lowers to, a
+//! provider package the client a `"provider/model"` string resolves to —
 //! the way rustc knows `core` and `std`. The compiler refers to them by
 //! [`LangPackage`], and the database records which root each one was
 //! installed at in a [`LangRoots`]. The manifest name is consulted at
@@ -46,8 +46,8 @@ pub enum LangPackage {
     /// Reflection: `reflect.Type`, `reflect.AnyFunction`, `reflect.AnyClass`
     /// and the sealed `reflect.<Kind>` views.
     Reflect,
-    /// LLM functions and clients; the `client:` desugar and prompt lowering
-    /// name its declarations.
+    /// LLM specs, clients and agents; prompt template lowering names its
+    /// declarations.
     Ai,
     /// The `log` package, whose `info`/`debug`/`warn`/`error` are the
     /// compiler intrinsics MIR lowers to log statements.

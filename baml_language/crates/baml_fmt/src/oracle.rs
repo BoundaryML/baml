@@ -11,10 +11,7 @@
 //!
 //! "The same" allows exactly what the rules canonicalise: a member's or
 //! statement's optional separator (`,`, `;`, a field's `:`), a list's
-//! separators, `=>` for `->`, `implement` for `implements`, the order of an
-//! LLM body's fields (whose comments are compared as one set, since the
-//! fields move with theirs and a comment closing the body stays at its end
-//! whichever field was written last), a stray `;`, redundant parentheses
+//! separators, `=>` for `->`, `implement` for `implements`, a stray `;`, redundant parentheses
 //! around an expression — but not around a call's callee or a generic
 //! application's base, nor around a receiver that ends an optional chain
 //! (`(a?.b).c` reads `.c` on `null` where `a?.b.c` skips it), which the
@@ -187,8 +184,7 @@ fn multiset_difference(from: &[String], minus: &[String]) -> Vec<String> {
 /// tokens' texts and the kinds of its children — minus what the rules
 /// canonicalise (see the module doc) — and, on each container's entry, the
 /// comments attached anywhere inside it, in source order. A container holds
-/// a list of items, statements or members: a file, a block, a body, an LLM
-/// body (whose comments are one sorted set, as its fields are reordered).
+/// a list of items, statements or members: a file, a block, a body.
 /// The rules move a comment between the nodes inside one container (a
 /// comment trailing a name tucks after the `(` that follows it, one before
 /// an added `,` dangles after it and so leads the next item on re-reading)
@@ -280,8 +276,7 @@ fn shape(tree: &FileTree) -> Vec<String> {
     /// `;` (a type suffix's) is the statement's own on re-reading, or the
     /// next statement's when it ends up on a line of its own, so neither a
     /// statement nor a top-level item is a container of its own — their
-    /// insides are compared with their siblings'. An LLM body is one too,
-    /// its comments compared as a set, since its fields are reordered.
+    /// insides are compared with their siblings'.
     fn holds_scopes(id: AnyNodeId) -> bool {
         matches!(
             id.typed(),
@@ -292,7 +287,6 @@ fn shape(tree: &FileTree) -> Vec<String> {
                 | AnyId::InterfaceDef(_)
                 | AnyId::ImplementsBlock(_)
                 | AnyId::ImplementsFor(_)
-                | AnyId::LlmBody(_)
         )
     }
     let index = TreeIndex::build(tree);
@@ -349,31 +343,23 @@ fn shape(tree: &FileTree) -> Vec<String> {
         for skipped in parts.skipped {
             note(child_scope(skipped), skipped, &mut scope_comments);
         }
-        let mut children = parts.children;
-        match id.typed() {
-            AnyId::LlmBody(_) => {
-                // The fields print in a fixed order whatever the source's.
-                children.sort_by_key(|&child| tree.arenas().kind_name(child));
-                kind.clone_into(&mut parts.out);
-            }
-            AnyId::BacktickString(template) => {
-                // The text with every non-text part held out, dedented: what
-                // the literal means, whatever its layout.
-                let joined: String = tree
-                    .list(tree.get(template).parts)
-                    .iter()
-                    .map(|part| match *part {
-                        AnyTemplatePart::Chunk(chunk) => tree.token_text(chunk.idx),
-                        AnyTemplatePart::Interp(_)
-                        | AnyTemplatePart::For(_)
-                        | AnyTemplatePart::If(_)
-                        | AnyTemplatePart::Bogus(_) => "\0",
-                    })
-                    .collect();
-                parts.out.push(' ');
-                parts.out.push_str(&dedent_backtick(&joined));
-            }
-            _ => {}
+        let children = parts.children;
+        if let AnyId::BacktickString(template) = id.typed() {
+            // The text with every non-text part held out, dedented: what
+            // the literal means, whatever its layout.
+            let joined: String = tree
+                .list(tree.get(template).parts)
+                .iter()
+                .map(|part| match *part {
+                    AnyTemplatePart::Chunk(chunk) => tree.token_text(chunk.idx),
+                    AnyTemplatePart::Interp(_)
+                    | AnyTemplatePart::For(_)
+                    | AnyTemplatePart::If(_)
+                    | AnyTemplatePart::Bogus(_) => "\0",
+                })
+                .collect();
+            parts.out.push(' ');
+            parts.out.push_str(&dedent_backtick(&joined));
         }
         lines.push(parts.out);
         stack.extend(
@@ -384,12 +370,8 @@ fn shape(tree: &FileTree) -> Vec<String> {
         );
     }
     for (scope, mut texts) in scope_comments {
-        // Source order — except in an LLM body, whose fields move.
-        if matches!(scope.typed(), AnyId::LlmBody(_)) {
-            texts.sort_by(|a, b| a.1.cmp(&b.1));
-        } else {
-            texts.sort_by_key(|&(token, _)| token);
-        }
+        // Source order.
+        texts.sort_by_key(|&(token, _)| token);
         let line = &mut lines[line_of[&scope]];
         for (_, text) in texts {
             line.push_str(" #");
@@ -400,7 +382,7 @@ fn shape(tree: &FileTree) -> Vec<String> {
 }
 
 /// Whether `field` of `parent` is the receiver of a member access, index,
-/// upcast, `@spec` or tagged template: where parentheses that end an
+/// upcast, or tagged template: where parentheses that end an
 /// optional chain stay.
 fn receiver_field(parent: AnyNodeId, field: &str) -> bool {
     match parent.typed() {
@@ -409,8 +391,7 @@ fn receiver_field(parent: AnyNodeId, field: &str) -> bool {
         | AnyId::IndexExpr(_)
         | AnyId::OptionalIndexExpr(_)
         | AnyId::TupleFieldExpr(_)
-        | AnyId::UpcastExpr(_)
-        | AnyId::SpecExpr(_) => field == "base",
+        | AnyId::UpcastExpr(_) => field == "base",
         AnyId::TaggedTemplateExpr(_) => field == "tag",
         _ => false,
     }

@@ -2,7 +2,7 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === nested_quotes.baml ===
-SourceFile@41..547
+SourceFile@41..524
   items: ClassDef@41..345
     kw: Class "class" @41..46
     name: Name@47..59
@@ -91,7 +91,7 @@ SourceFile@41..547
               token: String "\"{\\\"key\\\": \\\"value\\\"}\"" @320..342
           r: RParen ")" @342..343
     r: RBrace "}" @344..345
-  items: FunctionDef@382..547
+  items: FunctionDef@382..524
     kw: Function "function" @382..390
     name: Name@391..404
       token: Word "FormatMessage" @391..404
@@ -111,39 +111,30 @@ SourceFile@41..547
       ty: PathType@422..428
         head: Name@422..428
           token: Word "string" @422..428
-    body: LlmBody@429..547
+    body: Block@429..524
       l: LBrace "{" @429..430
-      fields: ClientField@433..445
-        kw: Client "client" @433..439
-        colon: Colon ":" @439..440
-        value: PathExpr@441..445
-          head: Name@441..445
-            token: Word "GPT4" @441..445
-      fields: PromptField@448..545
-        kw: Prompt "prompt" @448..454
-        colon: Colon ":" @454..455
-        value: BacktickString@456..545
-          open: BacktickStart "`" @456..457
-          parts: TemplateChunk "\n    Generate a message for \"" @457..486
-          parts: TemplateInterp@486..493
-            open: DollarLBrace "${" @486..488
-            tail: PathExpr@488..492
-              head: Name@488..492
-                token: Word "name" @488..492
-            close: RBrace "}" @492..493
-          parts: TemplateChunk "\"\n    Include quotes like: \"Welcome, '" @493..531
-          parts: TemplateInterp@531..538
-            open: DollarLBrace "${" @531..533
-            tail: PathExpr@533..537
-              head: Name@533..537
-                token: Word "name" @533..537
-            close: RBrace "}" @537..538
-          parts: TemplateChunk "'!\"\n  " @538..544
-          close: BacktickEnd "`" @544..545
-      r: RBrace "}" @546..547
+      tail: BacktickString@433..522
+        open: BacktickStart "`" @433..434
+        parts: TemplateChunk "\n    Generate a message for \"" @434..463
+        parts: TemplateInterp@463..470
+          open: DollarLBrace "${" @463..465
+          tail: PathExpr@465..469
+            head: Name@465..469
+              token: Word "name" @465..469
+          close: RBrace "}" @469..470
+        parts: TemplateChunk "\"\n    Include quotes like: \"Welcome, '" @470..508
+        parts: TemplateInterp@508..515
+          open: DollarLBrace "${" @508..510
+          tail: PathExpr@510..514
+            head: Name@510..514
+              token: Word "name" @510..514
+          close: RBrace "}" @514..515
+        parts: TemplateChunk "'!\"\n  " @515..521
+        close: BacktickEnd "`" @521..522
+      r: RBrace "}" @523..524
 error @147..148: expected expression, found error
 === raw_strings.baml ===
-SourceFile@55..529
+SourceFile@55..506
   items: ClassDef@55..364
     kw: Class "class" @55..60
     name: Name@61..71
@@ -218,7 +209,7 @@ SourceFile@55..529
               token: LegacyHashString "###\"\n    This is a multiline\n    raw string with \"quotes\"\n    and #hashes#\n  \"###" @280..361
           r: RParen ")" @361..362
     r: RBrace "}" @363..364
-  items: FunctionDef@366..529
+  items: FunctionDef@366..506
     kw: Function "function" @366..374
     name: Name@375..386
       token: Word "ProcessText" @375..386
@@ -238,29 +229,20 @@ SourceFile@55..529
       ty: PathType@405..411
         head: Name@405..411
           token: Word "string" @405..411
-    body: LlmBody@412..529
+    body: Block@412..506
       l: LBrace "{" @412..413
-      fields: ClientField@416..428
-        kw: Client "client" @416..422
-        colon: Colon ":" @422..423
-        value: PathExpr@424..428
-          head: Name@424..428
-            token: Word "GPT4" @424..428
-      fields: PromptField@431..527
-        kw: Prompt "prompt" @431..437
-        colon: Colon ":" @437..438
-        value: BacktickString@439..527
-          open: BacktickStart "`" @439..440
-          parts: TemplateChunk "\n    Process the following text:\n    " @440..477
-          parts: TemplateInterp@477..485
-            open: DollarLBrace "${" @477..479
-            tail: PathExpr@479..484
-              head: Name@479..484
-                token: Word "input" @479..484
-            close: RBrace "}" @484..485
-          parts: TemplateChunk "\n    \n    Return the processed result.\n  " @485..526
-          close: BacktickEnd "`" @526..527
-      r: RBrace "}" @528..529
+      tail: BacktickString@416..504
+        open: BacktickStart "`" @416..417
+        parts: TemplateChunk "\n    Process the following text:\n    " @417..454
+        parts: TemplateInterp@454..462
+          open: DollarLBrace "${" @454..456
+          tail: PathExpr@456..461
+            head: Name@456..461
+              token: Word "input" @456..461
+          close: RBrace "}" @461..462
+        parts: TemplateChunk "\n    \n    Return the processed result.\n  " @462..503
+        close: BacktickEnd "`" @503..504
+      r: RBrace "}" @505..506
 error @103..117: Hash string literals like `#"..."#` are no longer supported. Use quoted strings or backtick strings instead.
 error @153..181: Hash string literals like `#"..."#` are no longer supported. Use quoted strings or backtick strings instead.
 error @216..246: Hash string literals like `#"..."#` are no longer supported. Use quoted strings or backtick strings instead.
@@ -386,7 +368,7 @@ SourceFile@53..387
         semi: Semicolon ";" @384..385
       r: RBrace "}" @386..387
 === unicode_strings.baml ===
-SourceFile@47..1038
+SourceFile@47..1015
   items: ClassDef@47..834
     kw: Class "class" @47..52
     name: Name@53..67
@@ -597,7 +579,7 @@ SourceFile@47..1038
               token: String "\"\u{200f}Hello World\u{200f}\"" @785..804
           r: RParen ")" @804..805
     r: RBrace "}" @833..834
-  items: FunctionDef@882..1038
+  items: FunctionDef@882..1015
     kw: Function "function" @882..890
     name: <missing @891>
     params: ParamList@903..919
@@ -608,31 +590,22 @@ SourceFile@47..1038
       ty: PathType@923..929
         head: Name@923..929
           token: Word "string" @923..929
-    body: LlmBody@930..1038
+    body: Block@930..1015
       l: LBrace "{" @930..931
-      fields: ClientField@934..946
-        kw: Client "client" @934..940
-        colon: Colon ":" @940..941
-        value: PathExpr@942..946
-          head: Name@942..946
-            token: Word "GPT4" @942..946
-      fields: PromptField@949..1036
-        kw: Prompt "prompt" @949..955
-        colon: Colon ":" @955..956
-        value: BacktickString@957..1036
-          open: BacktickStart "`" @957..958
-          parts: TemplateChunk "\n    Process the text: " @958..981
-          parts: TemplateInterp@981..990
-            open: DollarLBrace "${" @981..983
-            stmts: Bogus@983..986
-              tokens: Error "输" @983..986
-            stmts: Bogus@986..989
-              tokens: Error "入" @986..989
-            close: RBrace "}" @989..990
-          parts: TemplateChunk "\n    Return result with emojis: ✅ or ❌\n  " @990..1035
-          close: BacktickEnd "`" @1035..1036
-      r: RBrace "}" @1037..1038
+      tail: BacktickString@934..1013
+        open: BacktickStart "`" @934..935
+        parts: TemplateChunk "\n    Process the text: " @935..958
+        parts: TemplateInterp@958..967
+          open: DollarLBrace "${" @958..960
+          stmts: Bogus@960..963
+            tokens: Error "输" @960..963
+          stmts: Bogus@963..966
+            tokens: Error "入" @963..966
+          close: RBrace "}" @966..967
+        parts: TemplateChunk "\n    Return result with emojis: ✅ or ❌\n  " @967..1012
+        close: BacktickEnd "`" @1012..1013
+      r: RBrace "}" @1014..1015
 error @891..894: expected function name, found error
 error @904..907: expected parameter name, found error
-error @983..986: expected expression, found error
-error @986..989: expected expression, found error
+error @960..963: expected expression, found error
+error @963..966: expected expression, found error

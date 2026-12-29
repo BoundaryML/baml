@@ -705,7 +705,6 @@ mod tests {
                 function: head(name),
             },
             linkability: ExternalLinkability::Linkable,
-            is_llm: false,
             is_language_internal: false,
             inline: None,
             origin: baml_bcu::mir::FunctionOrigin::UserDefined,

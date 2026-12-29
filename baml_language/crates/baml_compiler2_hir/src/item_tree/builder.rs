@@ -77,7 +77,6 @@ impl ItemTreeBuilder {
                 return_type: f.return_type.clone(),
                 throws: f.throws.clone(),
                 body: f.body.clone(),
-                declarative_meta: f.declarative_meta.clone(),
                 metadata: f.metadata,
                 docstring: f.docstring.clone(),
                 is_inline: f.is_inline,
@@ -255,7 +254,6 @@ impl ItemTreeBuilder {
                 return_type: m.return_type.clone(),
                 throws: m.throws.clone(),
                 body: None,
-                declarative_meta: None,
                 metadata: ast::FunctionMetadata {
                     origin: ast::FunctionOrigin::UserDefined,
                     is_language_internal: false,

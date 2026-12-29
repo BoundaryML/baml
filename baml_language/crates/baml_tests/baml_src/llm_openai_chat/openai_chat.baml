@@ -17,28 +17,58 @@
 
 // ─── fixtures ────────────────────────────────────────────────────────────────
 
-function ChatEcho(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function ChatEcho_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "ChatEcho",
+        target_function: ChatEcho,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("system")}
         You are terse.
         ${role("user")}
         ${question}
-    `
+    `,
+    }
+}
+
+function ChatEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ChatEcho_spec(question = question).call(client = client, on_event = on_event)
 }
 
 // No `${role(...)}` marker anywhere: the whole prompt is role-less content.
-function ChatBare(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `Answer briefly: ${question}`
+function ChatBare_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "ChatBare",
+        target_function: ChatBare,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Answer briefly: ${question}`,
+    }
 }
 
-function ChatVision(photo: image) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function ChatBare(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ChatBare_spec(question = question).call(client = client, on_event = on_event)
+}
+
+function ChatVision_spec(photo: image) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "ChatVision",
+        target_function: ChatVision,
+        args: { "photo": photo },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Describe ${photo}
-    `
+    `,
+    }
+}
+
+function ChatVision(photo: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ChatVision_spec(photo = photo).call(client = client, on_event = on_event)
 }
 
 /// Report the weather in a city.
@@ -55,7 +85,7 @@ function _chat_usage(turn: ai.ModelTurn) -> ai.events.Usage? {
 
 // A turn input below the runner: no SAP, no journal, no toolbox.
 function _chat_input(question: string) -> ai.ModelTurnInput {
-    let spec = ChatEcho@spec(question);
+    let spec = ChatEcho_spec(question);
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },
@@ -66,7 +96,7 @@ function _chat_input(question: string) -> ai.ModelTurnInput {
 
 // The same, with a prior tool round already on the record and a live toolbox.
 function _chat_input_with_history() -> ai.ModelTurnInput {
-    let spec = ChatEcho@spec("and tomorrow?");
+    let spec = ChatEcho_spec("and tomorrow?");
     let args: map<string, unknown> = { "city": "SF" };
     let journal = ai.Journal {
         log: [
@@ -91,7 +121,7 @@ function _chat_input_with_history() -> ai.ModelTurnInput {
 }
 
 function _chat_vision_input(photo: image) -> ai.ModelTurnInput {
-    let spec = ChatVision@spec(photo);
+    let spec = ChatVision_spec(photo);
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },
@@ -213,14 +243,14 @@ test "chat_openai_message_text" {
     assert.equal(chat_openai_message_text(), "You are terse.//Say pong.")
 }
 
-// A prompt with no `${role(...)}` marker is legacy system content. The
-// compiler-generated LLM spec applies this compatibility default while the
+// A prompt with no `${role(...)}` marker is legacy system content.
+// `ai.internal.assemble_llm_prompt` applies this compatibility default while the
 // standalone `prompt` tag remains role-less unless explicitly marked.
 function chat_roleless_defaults_to_system() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let spec = ChatBare@spec("Say pong.");
+            let spec = ChatBare_spec("Say pong.");
             let input = ai.ModelTurnInput {
                 prompt: spec.prompt_template,
                 journal: ai.Journal { log: [] },
@@ -483,9 +513,19 @@ class Issue4589FourCases {
     optional_explicit_null Issue4589Envelope?
 }
 
-function Issue4589Probe(t: string) -> Issue4589FourCases {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("user")}${t}\n${ctx.output_format()}`
+function Issue4589Probe_spec(t: string) -> ai.FunctionSpec<Issue4589FourCases> {
+    ai.FunctionSpec<Issue4589FourCases> {
+        spec_name: "Issue4589Probe",
+        target_function: Issue4589Probe,
+        args: { "t": t },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}${t}\n${ctx.output_format()}`,
+    }
+}
+
+function Issue4589Probe(t: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Issue4589FourCases {
+    Issue4589Probe_spec(t = t).call(client = client, on_event = on_event)
 }
 
 function _issue_4589_answer() -> string {
@@ -520,7 +560,7 @@ function issue_4589_chat_preserves_omitted_nested_optional_class() -> string {
                 model = "m",
                 base_url = mock.base_url() + "/v1",
             );
-            let result = ai.Agent.new(client = cl).run(Issue4589Probe@spec("probe")).value;
+            let result = ai.Agent.new(client = cl).run(Issue4589Probe_spec("probe")).value;
             _issue_4589_result_label(mock.last_request().path(), result)
         },
     )
@@ -542,7 +582,7 @@ function issue_4589_responses_preserves_omitted_nested_optional_class() -> strin
                 api_key = "test-key",
                 base_url = mock.base_url() + "/v1",
             );
-            let result = ai.Agent.new(client = cl).run(Issue4589Probe@spec("probe")).value;
+            let result = ai.Agent.new(client = cl).run(Issue4589Probe_spec("probe")).value;
             _issue_4589_result_label(mock.last_request().path(), result)
         },
     )
@@ -1282,7 +1322,7 @@ function chat_runs_through_the_agent() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let result = ai.Agent.new(client = cl).run(ChatEcho@spec("Say pong."));
+            let result = ai.Agent.new(client = cl).run(ChatEcho_spec("Say pong."));
             result.value
         },
     )
@@ -1298,16 +1338,26 @@ test "chat_runs_through_the_agent" {
 // `_plan/sys_llm_native/stage-d-findings/V1-chat-family.json`. Each asserts the
 // wire or the typed error the finding said was missing.
 
-function ChatDoc(doc: pdf) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function ChatDoc_spec(doc: pdf) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "ChatDoc",
+        target_function: ChatDoc,
+        args: { "doc": doc },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Summarize ${doc}
-    `
+    `,
+    }
+}
+
+function ChatDoc(doc: pdf, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ChatDoc_spec(doc = doc).call(client = client, on_event = on_event)
 }
 
 function _chat_doc_input(doc: pdf) -> ai.ModelTurnInput {
-    let spec = ChatDoc@spec(doc);
+    let spec = ChatDoc_spec(doc);
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },
@@ -1571,7 +1621,7 @@ function chat_tool_schema_keeps_nulls() -> json {
                     "required": [],
                 },
             );
-            let spec = ChatEcho@spec("hi");
+            let spec = ChatEcho_spec("hi");
             let input = ai.ModelTurnInput {
                 prompt: spec.prompt_template,
                 journal: ai.Journal { log: [] },
@@ -1652,18 +1702,28 @@ test "chat_terminated_stream_still_completes" {
     assert.equal(chat_terminated_stream_still_completes(), "ok")
 }
 
-// A `${cache(args)}` in the prompt is a cache breakpoint on this family:
+// A `${cache(args = args)}` in the prompt is a cache breakpoint on this family:
 // `prompt_cache_breakpoint: args` on the content part BEFORE the delimiter.
 // OpenAI and Azure OpenAI send it; a message carrying one never collapses to a
 // bare string, which would drop it. Every other OpenAI-compatible client drops
 // the delimiter and sends the prompt as if it were not there.
-function ChatCached(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("system")}Follow the rules.${cache({ "mode": "explicit" })}${role("user")}Stable. ${cache({ "mode": "explicit" })}${question}`
+function ChatCached_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "ChatCached",
+        target_function: ChatCached,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("system")}Follow the rules.${cache(args = { "mode": "explicit" })}${role("user")}Stable. ${cache(args = { "mode": "explicit" })}${question}`,
+    }
+}
+
+function ChatCached(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ChatCached_spec(question = question).call(client = client, on_event = on_event)
 }
 
 function _chat_cached_input() -> ai.ModelTurnInput {
-    let spec = ChatCached@spec("hi");
+    let spec = ChatCached_spec("hi");
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },
@@ -1735,9 +1795,19 @@ test "chat_cache_delimiter_is_a_breakpoint_on_the_part_before" {
 // message sends no breakpoint. One with null `args` takes the client's default,
 // which this client's model (GPT-5.5 or earlier) does not have: it is as if it
 // were not written.
-function ChatCacheArgs(args: json) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("system")}${cache({ "mode": "explicit" })}Rules.${role("user")}Stable.${cache(args)} Variable.`
+function ChatCacheArgs_spec(args: json) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "ChatCacheArgs",
+        target_function: ChatCacheArgs,
+        args: { "args": args },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("system")}${cache(args = { "mode": "explicit" })}Rules.${role("user")}Stable.${cache(args = args)} Variable.`,
+    }
+}
+
+function ChatCacheArgs(args: json, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ChatCacheArgs_spec(args = args).call(client = client, on_event = on_event)
 }
 
 class ChatCacheArgsRequest {
@@ -1752,7 +1822,7 @@ function _chat_cache_args(args: json) -> ChatCacheArgsRequest {
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
             let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let spec = ChatCacheArgs@spec(args);
+            let spec = ChatCacheArgs_spec(args);
             let _ = cl.invoke(
                 ai.ModelTurnInput {
                     prompt: spec.prompt_template,
@@ -1859,13 +1929,23 @@ test "chat_cache_default_by_model" {
     assert.equal(chat_cache_default_by_model(), expected)
 }
 
-function ChatCacheDefault(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("system")}Follow the rules.${cache()}${role("user")}${question}`
+function ChatCacheDefault_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "ChatCacheDefault",
+        target_function: ChatCacheDefault,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("system")}Follow the rules.${cache()}${role("user")}${question}`,
+    }
+}
+
+function ChatCacheDefault(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ChatCacheDefault_spec(question = question).call(client = client, on_event = on_event)
 }
 
 function _chat_default_system(cl: ai.Client) -> json {
-    let spec = ChatCacheDefault@spec("hi");
+    let spec = ChatCacheDefault_spec("hi");
     let request = cl.render(
         ai.ModelTurnInput {
             prompt: spec.prompt_template,
@@ -1901,9 +1981,19 @@ test "chat_cache_default_args" {
 // Role metadata is not forwarded onto a content part any more: a key there
 // (a `cache_control`, say) no longer reaches the endpoint, where OpenAI
 // rejected it.
-function ChatRoleMetadata(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("system", metadata = { "cache_control": { "type": "ephemeral" } })}Follow the rules.${role("user")}${question}`
+function ChatRoleMetadata_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "ChatRoleMetadata",
+        target_function: ChatRoleMetadata,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("system", metadata = { "cache_control": { "type": "ephemeral" } })}Follow the rules.${role("user")}${question}`,
+    }
+}
+
+function ChatRoleMetadata(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ChatRoleMetadata_spec(question = question).call(client = client, on_event = on_event)
 }
 
 function chat_role_metadata_is_not_forwarded() -> json {
@@ -1911,7 +2001,7 @@ function chat_role_metadata_is_not_forwarded() -> json {
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
             let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let spec = ChatRoleMetadata@spec("hi");
+            let spec = ChatRoleMetadata_spec("hi");
             let journal = ai.Journal {
                 log: [
                     ai.events.UserMessage.of(["more"], metadata = { "cache_control": { "type": "ephemeral" } }),
@@ -2157,14 +2247,14 @@ test "chat_parses_audio_output" {
 
 function live_openai_chat_answers() -> bool {
     let cl = openai.ChatClient.new(model = "gpt-4o-mini", max_tokens = 16);
-    let result = ai.Agent.new(client = cl).run(ChatEcho@spec("Say pong."));
+    let result = ai.Agent.new(client = cl).run(ChatEcho_spec("Say pong."));
     result.value.trim().length() > 0
 }
 
 function live_openai_chat_streams() -> bool {
     let cl = openai.ChatClient.new(model = "gpt-4o-mini", max_tokens = 16);
     let stream = ai.stream.from_spec<string>(
-        ChatEcho@spec("Say pong."),
+        ChatEcho_spec("Say pong."),
         client = cl,
     );
     stream.final().trim().length() > 0
@@ -2172,7 +2262,7 @@ function live_openai_chat_streams() -> bool {
 
 function live_openrouter_answers() -> bool {
     let cl = openai.OpenRouterClient.new(model = "openai/gpt-4o-mini", max_tokens = 16);
-    let result = ai.Agent.new(client = cl).run(ChatEcho@spec("Say pong."));
+    let result = ai.Agent.new(client = cl).run(ChatEcho_spec("Say pong."));
     result.value.trim().length() > 0
 }
 
@@ -2211,7 +2301,7 @@ testset "live" with testing.Sequential() {
 // part at all and is Rejected.
 
 function _chat_media_input(media: image | audio | video | pdf) -> ai.ModelTurnInput {
-    let spec = ChatEcho@spec("and tomorrow?");
+    let spec = ChatEcho_spec("and tomorrow?");
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: root.llm_mock.media_journal("openai-chat/gpt-4o-mini", media),
@@ -2260,7 +2350,7 @@ function chat_journal_parallel_results_stay_contiguous() -> string {
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
             let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let spec = ChatEcho@spec("and tomorrow?");
+            let spec = ChatEcho_spec("and tomorrow?");
             let input = ai.ModelTurnInput {
                 prompt: spec.prompt_template,
                 journal: root.llm_mock.parallel_media_journal("openai-chat/gpt-4o-mini", root.llm_mock.media_mp3()),
