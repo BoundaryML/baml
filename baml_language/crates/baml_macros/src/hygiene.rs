@@ -141,14 +141,17 @@ pub(crate) fn resolve_names(db: &ProjectDatabase, text: &mut FileText) {
         let there = file_package(db, used.quoted.file);
         let same_package = here.root == there.root;
         let captured = is_variable(&first);
+        let is_hidden = |edge: &Name| {
+            is_variable(edge) || namespace_declares(db, here.root, &here.namespace_path, edge)
+        };
         let new = if name == "root" && used.path.len() > 1 {
             if same_package {
                 continue;
             }
-            match edge_to(db, here.root, there.root) {
-                Some(edge) => edge.to_string(),
-                None => {
-                    failures.push((used.range, unreachable_package(name)));
+            match edge_to(db, here.root, there.root, is_hidden) {
+                Ok(edge) => edge.to_string(),
+                Err(message) => {
+                    failures.push((used.range, message));
                     continue;
                 }
             }
@@ -157,13 +160,16 @@ pub(crate) fn resolve_names(db: &ProjectDatabase, text: &mut FileText) {
                 name.to_string()
             } else {
                 let package = if same_package {
-                    Some(Name::new("root"))
+                    Ok(Name::new("root"))
                 } else {
-                    edge_to(db, here.root, there.root)
+                    edge_to(db, here.root, there.root, is_hidden)
                 };
-                let Some(package) = package else {
-                    failures.push((used.range, unreachable_package(name)));
-                    continue;
+                let package = match package {
+                    Ok(package) => package,
+                    Err(message) => {
+                        failures.push((used.range, message));
+                        continue;
+                    }
                 };
                 std::iter::once(&package)
                     .chain(&there.namespace_path)
@@ -175,34 +181,16 @@ pub(crate) fn resolve_names(db: &ProjectDatabase, text: &mut FileText) {
         } else if used.path.len() > 1
             && let Some(package) = path_package(db, there.root, &first)
         {
-            let hidden = |edge: &Name| {
-                is_variable(edge) || namespace_declares(db, here.root, &here.namespace_path, edge)
-            };
-            let edges = here.root.dependencies(db);
-            let edge = std::iter::once(&first)
-                .filter(|edge| path_package(db, here.root, edge) == Some(package))
-                .chain(
-                    edges
-                        .iter()
-                        .filter(|edge| edge.root == package)
-                        .map(|edge| &edge.name),
-                )
-                .find(|edge| !hidden(edge));
-            match edge {
-                Some(edge) => edge.to_string(),
-                None if hidden(&first) => {
-                    failures.push((
-                        used.range,
-                        format!(
-                            "the code this macro makes uses the package `{name}`, but `{name}` is \
-                             something else here"
-                        ),
-                    ));
-                    continue;
-                }
-                None => {
-                    failures.push((used.range, unreachable_package(name)));
-                    continue;
+            // `baml` and the like are in every package without an edge.
+            if path_package(db, here.root, &first) == Some(package) && !is_hidden(&first) {
+                name.to_string()
+            } else {
+                match edge_to(db, here.root, package, is_hidden) {
+                    Ok(edge) => edge.to_string(),
+                    Err(message) => {
+                        failures.push((used.range, message));
+                        continue;
+                    }
                 }
             }
         } else if captured {
@@ -245,19 +233,31 @@ pub(crate) fn resolve_names(db: &ProjectDatabase, text: &mut FileText) {
     apply(text, edits);
 }
 
-fn unreachable_package(name: &str) -> String {
-    format!(
-        "the code this macro makes uses `{name}`, which is in a package that this one does not \
-         depend on: add that package to `[dependencies]`"
-    )
-}
-
-/// The name that `from` has for the package `to`.
-fn edge_to(db: &ProjectDatabase, from: SourceRoot, to: SourceRoot) -> Option<Name> {
-    from.dependencies(db)
-        .iter()
-        .find(|edge| edge.root == to)
-        .map(|edge| edge.name.clone())
+/// The name that `from` has for the package `to`, where only names that are not
+/// `is_hidden` mean a package.
+fn edge_to(
+    db: &ProjectDatabase,
+    from: SourceRoot,
+    to: SourceRoot,
+    is_hidden: impl Fn(&Name) -> bool,
+) -> Result<Name, String> {
+    let edges = from.dependencies(db);
+    let mut hidden = None;
+    for edge in edges.iter().filter(|edge| edge.root == to) {
+        if !is_hidden(&edge.name) {
+            return Ok(edge.name.clone());
+        }
+        hidden = Some(&edge.name);
+    }
+    Err(match hidden {
+        Some(name) => format!(
+            "the code this macro makes uses the package `{name}`, but `{name}` is something else \
+             here"
+        ),
+        None => "the code this macro makes uses a package that this one does not depend on: add \
+                 it to `[dependencies]`"
+            .to_string(),
+    })
 }
 
 fn declares_type(tree: &FileTree, name: &str) -> bool {

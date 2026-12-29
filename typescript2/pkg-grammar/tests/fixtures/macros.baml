@@ -27,3 +27,27 @@ class Order {
         quote
     }
 }
+
+type Id = int
+
+macro function same(f: ast.Function) -> ast.Item[] {
+    [f]
+}
+
+type Other = string
+
+#[same((1), "]", ["a", { "b": 2 }])]
+interface Named {
+    #[same]
+    function name(self) -> string {
+        if quote { "a" } else { "b" }
+    }
+}
+
+implements Named for Order {
+    #[same]
+    function name(self) -> string {
+        let object = quote { a: 1 };
+        match (quote { 1 }) { _ => "c" }
+    }
+}

@@ -594,7 +594,7 @@ contexts:
       push: catch-expression--body
   class--body:
     - meta_scope: meta.class.baml
-    - match: '(?<=\})|(?=^\s*(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b)'
+    - match: '(?<=\})|(?=^\s*(?:(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
       pop: true
     - include: comments
     - include: class-header
@@ -662,7 +662,7 @@ contexts:
       push: class-destructure-pattern--body
   class-header--body:
     - meta_scope: meta.class.header.baml
-    - match: '(?=\{)|(?=^\s*(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b)'
+    - match: '(?=\{)|(?=^\s*(?:(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
       pop: true
     - include: comments
     - include: declaration-type-parameters
@@ -715,7 +715,6 @@ contexts:
     - include: parenthesized-expression
     - include: if-expression
     - include: match-expression
-    - include: quote-expression
     - include: spawn-expression
     - include: map-expression
     - include: braced-expression
@@ -920,7 +919,7 @@ contexts:
         2: variable.other.readwrite.baml
   enum--body:
     - meta_scope: meta.enum.baml
-    - match: '(?<=\})|(?=^\s*(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b)'
+    - match: '(?<=\})|(?=^\s*(?:(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
       pop: true
     - include: comments
     - include: enum-header
@@ -932,7 +931,7 @@ contexts:
       push: enum--body
   enum-body--body:
     - meta_scope: meta.enum.body.baml
-    - match: '\}|(?=^\s*(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b)'
+    - match: '\}|(?=^\s*(?:(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
       scope: punctuation.definition.block.end.baml
       pop: true
     - include: comments
@@ -948,7 +947,7 @@ contexts:
       push: enum-body--body
   enum-header--body:
     - meta_scope: meta.enum.header.baml
-    - match: '(?=\{)|(?=^\s*(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b)'
+    - match: '(?=\{)|(?=^\s*(?:(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
       pop: true
     - include: comments
     - include: enum-name
@@ -1352,6 +1351,7 @@ contexts:
       scope: punctuation.definition.block.end.baml
       pop: true
     - include: comments
+    - include: macro-attribute
     - include: function
     - include: associated-type
     - include: interface-field-link
@@ -1430,6 +1430,7 @@ contexts:
       scope: punctuation.definition.block.end.baml
       pop: true
     - include: comments
+    - include: macro-attribute
     - include: interface-method-signature
     - include: function
     - include: associated-type
@@ -1642,13 +1643,25 @@ contexts:
       scope: punctuation.definition.annotation.baml storage.type.annotation.baml
       pop: true
     - include: comments
-    - include: attribute-arguments
+    - include: macro-attribute-arguments
   macro-attribute:
     - match: '(#\[)\s*(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*(?:\s*\.\s*\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)*)\b'
       captures:
         1: punctuation.definition.annotation.baml storage.type.annotation.baml
         2: storage.type.annotation.baml
       push: macro-attribute--body
+  macro-attribute-arguments--body:
+    - meta_scope: meta.attribute.arguments.baml
+    - match: '\)'
+      scope: punctuation.definition.annotation-arguments.end.bracket.round.baml
+      pop: true
+    - include: comments
+    - include: expression
+    - include: comma
+  macro-attribute-arguments:
+    - match: '\('
+      scope: punctuation.definition.annotation-arguments.begin.bracket.round.baml
+      push: macro-attribute-arguments--body
   map-expression--body:
     - meta_scope: meta.expression.map.baml
     - match: '(?<=\})'
@@ -1726,7 +1739,6 @@ contexts:
     - include: comments
     - include: literal
     - include: array-expression
-    - include: quote-expression
     - include: spawn-expression
     - include: await-expression
     - include: throw-expression
@@ -1955,7 +1967,7 @@ contexts:
     - include: comments
     - include: code-block
   quote-expression:
-    - match: '\b(quote)\b(?=\s*\{)'
+    - match: '\b(quote)\b(?=\s*\{(?!\s*\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\s*:))'
       captures:
         1: keyword.operator.expression.quote.baml
       push: quote-expression--body
@@ -2363,7 +2375,7 @@ contexts:
       push: template-raw-string-body-8--body
   template-string--body:
     - meta_scope: meta.template-string.baml
-    - match: '(?:(?<=#)|(?<="))(?=\s*(?:\r?\n|$))|(?=^\s*(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b)'
+    - match: '(?:(?<=#)|(?<="))(?=\s*(?:\r?\n|$))|(?=^\s*(?:(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
       pop: true
     - include: comments
     - include: template-string-name
@@ -2460,7 +2472,7 @@ contexts:
         2: variable.other.property.baml
   type-alias--body:
     - meta_scope: meta.type-alias.baml
-    - match: '(?<=;)|(?=^\s*(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b)'
+    - match: '(?<=;)|(?=^\s*(?:(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
       pop: true
     - include: comments
     - include: type-expression

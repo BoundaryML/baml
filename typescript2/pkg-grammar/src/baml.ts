@@ -83,7 +83,7 @@ const TOP_LEVEL_ITEMS = [
   'type',
 ];
 
-const TOP_LEVEL_ITEM_START = String.raw`^\s*${oneOf(TOP_LEVEL_ITEMS)}\b`;
+const TOP_LEVEL_ITEM_START = String.raw`^\s*(?:${oneOf(TOP_LEVEL_ITEMS)}\b|macro\s+function\b|#\[)`;
 const STATEMENT_START = String.raw`(?:^\s*|\G\s*|(?<=[{;}])\s*)`;
 
 // `root` / `baml` are reserved root namespaces; when one leads a path it is a
@@ -946,11 +946,12 @@ const spawnExpression: Rule = {
   ],
 };
 
-// `quote { ... }`, the code that a macro makes. `quote` is also a name.
+// `quote { ... }`, the code that a macro makes. `quote` is also a name, as in
+// `quote { a: 1 }`.
 const quoteExpression: Rule = {
   key: 'quote-expression',
   scope: 'meta.expression.quote.baml',
-  begin: String.raw`\b(quote)\b(?=\s*\{)`,
+  begin: String.raw`\b(quote)\b(?=\s*\{(?!\s*${IDENT}\s*:))`,
   beginCaptures: {
     '1': { scope: 'keyword.operator.expression.quote.baml' },
   },
@@ -1216,6 +1217,20 @@ const bareAttribute: Rule = {
   captures: attributeNameCaptures,
 };
 
+const macroAttributeArguments: Rule = {
+  key: 'macro-attribute-arguments',
+  scope: 'meta.attribute.arguments.baml',
+  begin: String.raw`\(`,
+  beginCaptures: caps0(
+    'punctuation.definition.annotation-arguments.begin.bracket.round.baml',
+  ),
+  end: String.raw`\)`,
+  endCaptures: caps0(
+    'punctuation.definition.annotation-arguments.end.bracket.round.baml',
+  ),
+  patterns: [comments, expression, comma],
+};
+
 // `#[tools.logged(level = 2)]`: a macro changes the declaration after it.
 const macroAttribute: Rule = {
   key: 'macro-attribute',
@@ -1226,7 +1241,7 @@ const macroAttribute: Rule = {
   endCaptures: caps0(
     'punctuation.definition.annotation.baml storage.type.annotation.baml',
   ),
-  patterns: [comments, attributeArguments],
+  patterns: [comments, macroAttributeArguments],
 };
 
 const blockAttribute: Rule = {
@@ -1536,7 +1551,6 @@ const matchScrutinee: Rule = {
     comments,
     literal,
     arrayExpression,
-    quoteExpression,
     spawnExpression,
     awaitExpression,
     throwExpression,
@@ -2033,7 +2047,8 @@ guardExpression.patterns = expression.patterns.map((rule) =>
 );
 
 conditionExpression.patterns = expression.patterns
-  .filter((rule) => rule !== constructorExpression)
+  // The `{` after a condition is the body.
+  .filter((rule) => rule !== constructorExpression && rule !== quoteExpression)
   .map((rule) =>
     rule === isPatternExpression ? conditionIsPatternExpression : rule,
   );
@@ -2578,6 +2593,7 @@ const implementsBody: Rule = braceBlock(
   'meta.implements.body.baml',
   [
     comments,
+    macroAttribute,
     functionItem,
     associatedTypeItem,
     interfaceFieldLink,
@@ -2651,6 +2667,7 @@ const interfaceItem: Rule = {
     interfaceRequiresClause,
     braceBlock('interface-body', 'meta.interface.body.baml', [
       comments,
+      macroAttribute,
       interfaceMethodSignature,
       functionItem,
       associatedTypeItem,

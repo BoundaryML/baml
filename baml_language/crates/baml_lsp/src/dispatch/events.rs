@@ -77,6 +77,7 @@ impl GlobalState {
             return;
         }
         root_state.diagnostics_in_flight = true;
+        root_state.diagnostics_revision = root_state.last_mutated;
         let snap = self.snapshot(RequestCx::default());
         let handle = self.handle();
         let runs_macros = self.macro_expander().is_some();
@@ -116,7 +117,7 @@ impl GlobalState {
             return;
         };
         let handle = self.handle();
-        self.diagnostics_executor().spawn_job(Box::new(move || {
+        self.macros_executor().spawn_job(Box::new(move || {
             let outcome = guarded(|| copy.check(&expander));
             handle.post(OwnerEvent::DiagnosticsResult { root, outcome });
         }));
@@ -131,11 +132,16 @@ impl GlobalState {
             return;
         };
         root_state.diagnostics_in_flight = false;
+        // A pass that failed is not repeated on the same text. One that runs
+        // macros has no snapshot, so an edit can land without cancelling it.
+        let is_edited = root_state.last_mutated > root_state.diagnostics_revision;
         match outcome {
             Ok(Ok(candidate)) => diagnostics::publish_candidate(self, &candidate),
             Ok(Err(error)) => {
                 tracing::error!(?root, %error, "diagnostics pass failed; retry on the next edit");
-                return;
+                if !is_edited {
+                    return;
+                }
             }
             // A mutation landed: it re-armed the tail itself.
             //
@@ -164,7 +170,9 @@ impl GlobalState {
             }
             Err(TaskFailure::Panicked(message)) => {
                 tracing::error!(?root, %message, "diagnostics pass panicked; retry on the next edit");
-                return;
+                if !is_edited {
+                    return;
+                }
             }
         }
         // A tail that fired while this pass ran was skipped, and a stale

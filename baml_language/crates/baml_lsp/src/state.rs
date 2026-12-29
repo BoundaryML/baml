@@ -216,6 +216,8 @@ pub struct RootState {
     pub diagnostics_due: Option<Instant>,
     /// A diagnostics job is currently running on the pool.
     pub diagnostics_in_flight: bool,
+    /// The revision that the last diagnostics job started at.
+    pub diagnostics_revision: SourceRevision,
     /// Sessions that have received the fence's `last_published` state. A
     /// session outside this set gets a full publication (every file), one
     /// inside it only the files that changed.
@@ -505,6 +507,11 @@ impl GlobalState {
     /// The lane for diagnostics sweeps.
     pub fn diagnostics_executor(&self) -> &dyn Executor {
         self.executors.diagnostics.as_ref()
+    }
+
+    /// The lane for diagnostics that run macros. Jobs here never hold a snapshot.
+    pub fn macros_executor(&self) -> &dyn Executor {
+        self.executors.macros.as_ref()
     }
 
     /// The lane for filesystem jobs (discovery, reloads). Jobs here never

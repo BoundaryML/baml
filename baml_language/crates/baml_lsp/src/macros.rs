@@ -44,7 +44,8 @@ struct PackageCopy {
 }
 
 impl ProjectCopy {
-    /// A copy of `root`, or `None` when neither it nor a dependency uses a macro.
+    /// A copy of `root`, or `None` when neither it nor a dependency uses or
+    /// declares a macro.
     pub fn of(snap: &Snapshot, root: SourceRoot) -> Option<Self> {
         let db = snap.db();
         let mut copy = Self {
@@ -57,7 +58,7 @@ impl ProjectCopy {
             .packages
             .iter()
             .flat_map(|package| &package.files)
-            .any(|(_, text)| text.contains("#["));
+            .any(|(_, text)| text.contains("#[") || text.contains("macro"));
         uses_macros.then_some(copy)
     }
 

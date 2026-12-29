@@ -1034,7 +1034,14 @@ module.exports = grammar({
       prec.dynamic(
         1,
         seq(
-          field('type', choice($.identifier, $.member_expression)),
+          field(
+            'type',
+            choice(
+              $.identifier,
+              alias($.quote_identifier, $.identifier),
+              $.member_expression,
+            ),
+          ),
           optional(field('type_arguments', $.type_arguments)),
           field('body', $.constructor_body),
         ),
@@ -1281,7 +1288,8 @@ module.exports = grammar({
       ),
 
     // `quote { ... }`: the code that a macro makes. `$name` in it is a splice.
-    quote_expression: ($) => seq('quote', field('body', $.block)),
+    quote_expression: ($) =>
+      prec.dynamic(1, seq('quote', field('body', $.block))),
 
     throw_expression: ($) =>
       prec.right(seq('throw', field('value', $._expression))),
