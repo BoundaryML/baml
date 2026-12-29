@@ -460,6 +460,9 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
 /// run. Code that a macro used twice gives the same diagnostic twice, and one is
 /// kept.
 fn to_written_places(db: &dyn baml_compiler2_hir::Db, diagnostics: &mut Vec<Diagnostic>) {
+    if diagnostics.is_empty() {
+        return;
+    }
     let expanded: HashMap<FileId, SourceFile> = db
         .source_roots()
         .roots(db)
@@ -468,7 +471,7 @@ fn to_written_places(db: &dyn baml_compiler2_hir::Db, diagnostics: &mut Vec<Diag
         .filter(|file| file.expansion(db).is_some())
         .map(|file| (file.file_id(db), *file))
         .collect();
-    if expanded.is_empty() || diagnostics.is_empty() {
+    if expanded.is_empty() {
         return;
     }
     let mut kept: Vec<Diagnostic> = Vec::with_capacity(diagnostics.len());
@@ -501,13 +504,13 @@ fn to_written_places(db: &dyn baml_compiler2_hir::Db, diagnostics: &mut Vec<Diag
             }
         }
         // The styled ranges are of the text with the marks.
-        if diagnostic.message.contains("$m") {
+        if diagnostic.message.contains(baml_base::VARIABLE_MARK) {
             diagnostic.message = baml_base::without_variable_marks(&diagnostic.message);
             diagnostic.message_highlights.clear();
         }
         for annotation in &mut diagnostic.annotations {
             if let Some(message) = &mut annotation.message
-                && message.contains("$m")
+                && message.contains(baml_base::VARIABLE_MARK)
             {
                 *message = baml_base::without_variable_marks(message);
                 annotation.message_highlights.clear();

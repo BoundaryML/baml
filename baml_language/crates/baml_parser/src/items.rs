@@ -135,9 +135,11 @@ fn at_macro_function(cur: Cursor<'_>) -> bool {
     cur.at(TokenKind::Macro) && cur.nth_is(1, TokenKind::Function)
 }
 
-/// At the `#[` of a macro attribute.
+/// At the `#[` of a macro attribute, with nothing between the two.
 fn at_macro_attribute(cur: Cursor<'_>) -> bool {
-    cur.at(TokenKind::Hash) && cur.nth_is(1, TokenKind::LBracket)
+    cur.at(TokenKind::Hash)
+        && cur.nth_is(1, TokenKind::LBracket)
+        && cur.nth(0).map(|idx| idx.0 + 1) == cur.nth(1).map(|idx| idx.0)
 }
 
 /// At `inline function`, `inline rust ["<crate>"] function`, or `inline builtin function`:

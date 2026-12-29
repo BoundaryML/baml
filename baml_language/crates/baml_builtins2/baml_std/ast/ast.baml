@@ -18,7 +18,12 @@ class _Piece {
 
 /// (internal) Text that no file has.
 function _made_up(text: string) -> _Piece throws never {
-    _Piece { text: text, quoted: false, file: "", at: -1 }
+    _Piece {
+        text: text,
+        quoted: false,
+        file: "",
+        at: -1,
+    }
 }
 
 /// (internal) The text of `pieces`.
@@ -62,7 +67,9 @@ class Name {
 
     /// A name with the given text.
     function new(text: string) -> Name throws never {
-        Name { _pieces: [root._made_up(text)] }
+        Name {
+            _pieces: [root._made_up(text)],
+        }
     }
 
     implements baml.ToString {
@@ -89,7 +96,9 @@ class Type {
 
     /// The type written as `text`.
     function new(text: string) -> Type throws never {
-        Type { _pieces: [root._made_up(text)] }
+        Type {
+            _pieces: [root._made_up(text)],
+        }
     }
 
     implements baml.ToString {
@@ -105,7 +114,9 @@ class Expr {
 
     /// The expression written as `text`.
     function new(text: string) -> Expr throws never {
-        Expr { _pieces: [root._made_up(text)] }
+        Expr {
+            _pieces: [root._made_up(text)],
+        }
     }
 
     implements baml.ToString {
@@ -123,7 +134,11 @@ class Block {
     implements baml.ToString {
         function to_string(self) -> string throws never {
             let inner = root._text(self._pieces);
-            if (inner == "") { "{ }" } else { `{ ${inner} }` }
+            if (inner == "") {
+                "{ }"
+            } else {
+                `{ ${inner} }`
+            }
         }
     }
 }
@@ -147,7 +162,8 @@ class Block {
 /// ```
 function optional(t: Type) -> Type throws never {
     let text = t.to_string();
-    if (text.ends_with("?")) {
+    // The `?` of `() -> int?` is not of the function.
+    if (text.ends_with("?") && !text.includes("->")) {
         return t;
     }
     // `?` binds to the last member of a union and to the return type of a
@@ -174,22 +190,35 @@ class Param {
 
     /// A parameter with no default value.
     function new(name: string | Name, type: Type) -> Param throws never {
-        Param { name: root._name(name), type: type, default: null }
+        Param {
+            name: root._name(name),
+            type: type,
+            default: null,
+        }
     }
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Param throws never {
-        Param { ...self, name: root._name(name) }
+        Param {
+            ...self,
+            name: root._name(name),
+        }
     }
 
     /// A copy with another type.
     function with_type(self, type: Type) -> Param throws never {
-        Param { ...self, type: type }
+        Param {
+            ...self,
+            type: type,
+        }
     }
 
     /// A copy with another default value, or with none.
     function with_default(self, value: Expr?) -> Param throws never {
-        Param { ...self, default: value }
+        Param {
+            ...self,
+            default: value,
+        }
     }
 }
 
@@ -215,7 +244,12 @@ class Tag {
     function new(name: string | Name, args: Expr[]) -> Tag throws never {
         Tag {
             name: root._name(name),
-            args: args.map((value) -> { TagArg { name: null, value: value } }),
+            args: args.map((value) -> {
+                TagArg {
+                    name: null,
+                    value: value,
+                }
+            }),
         }
     }
 }
@@ -231,27 +265,45 @@ class Field {
 
     /// A field with no docs and no tags.
     function new(name: string | Name, type: Type) -> Field throws never {
-        Field { name: root._name(name), type: type, docs: null, tags: [], _macros: [] }
+        Field {
+            name: root._name(name),
+            type: type,
+            docs: null,
+            tags: [],
+            _macros: [],
+        }
     }
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Field throws never {
-        Field { ...self, name: root._name(name) }
+        Field {
+            ...self,
+            name: root._name(name),
+        }
     }
 
     /// A copy with another type.
     function with_type(self, type: Type) -> Field throws never {
-        Field { ...self, type: type }
+        Field {
+            ...self,
+            type: type,
+        }
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Field throws never {
-        Field { ...self, docs: docs }
+        Field {
+            ...self,
+            docs: docs,
+        }
     }
 
     /// A copy with other tags.
     function with_tags(self, tags: Tag[]) -> Field throws never {
-        Field { ...self, tags: tags }
+        Field {
+            ...self,
+            tags: tags,
+        }
     }
 }
 
@@ -265,22 +317,36 @@ class Variant {
 
     /// A variant with no docs and no tags.
     function new(name: string | Name) -> Variant throws never {
-        Variant { name: root._name(name), docs: null, tags: [], _macros: [] }
+        Variant {
+            name: root._name(name),
+            docs: null,
+            tags: [],
+            _macros: [],
+        }
     }
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Variant throws never {
-        Variant { ...self, name: root._name(name) }
+        Variant {
+            ...self,
+            name: root._name(name),
+        }
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Variant throws never {
-        Variant { ...self, docs: docs }
+        Variant {
+            ...self,
+            docs: docs,
+        }
     }
 
     /// A copy with other tags.
     function with_tags(self, tags: Tag[]) -> Variant throws never {
-        Variant { ...self, tags: tags }
+        Variant {
+            ...self,
+            tags: tags,
+        }
     }
 }
 
@@ -303,32 +369,50 @@ class Function {
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Function throws never {
-        Function { ...self, name: root._name(name) }
+        Function {
+            ...self,
+            name: root._name(name),
+        }
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Function throws never {
-        Function { ...self, docs: docs }
+        Function {
+            ...self,
+            docs: docs,
+        }
     }
 
     /// A copy with other parameters.
     function with_params(self, params: Param[]) -> Function throws never {
-        Function { ...self, params: params }
+        Function {
+            ...self,
+            params: params,
+        }
     }
 
     /// A copy with another return type.
     function with_returns(self, returns: Type) -> Function throws never {
-        Function { ...self, returns: returns }
+        Function {
+            ...self,
+            returns: returns,
+        }
     }
 
     /// A copy with another `throws` type, or with none.
     function with_throws(self, throws: Type?) -> Function throws never {
-        Function { ...self, throws: throws }
+        Function {
+            ...self,
+            throws: throws,
+        }
     }
 
     /// A copy with another body.
     function with_body(self, body: Block) -> Function throws never {
-        Function { ...self, body: body }
+        Function {
+            ...self,
+            body: body,
+        }
     }
 }
 
@@ -361,37 +445,58 @@ class Class {
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Class throws never {
-        Class { ...self, name: root._name(name) }
+        Class {
+            ...self,
+            name: root._name(name),
+        }
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Class throws never {
-        Class { ...self, docs: docs }
+        Class {
+            ...self,
+            docs: docs,
+        }
     }
 
     /// A copy with other generic parameters.
     function with_generics(self, generics: Generic[]) -> Class throws never {
-        Class { ...self, generics: generics }
+        Class {
+            ...self,
+            generics: generics,
+        }
     }
 
     /// A copy with other fields.
     function with_fields(self, fields: Field[]) -> Class throws never {
-        Class { ...self, fields: fields }
+        Class {
+            ...self,
+            fields: fields,
+        }
     }
 
     /// A copy with other methods.
     function with_methods(self, methods: Function[]) -> Class throws never {
-        Class { ...self, methods: methods }
+        Class {
+            ...self,
+            methods: methods,
+        }
     }
 
     /// A copy with other `implements` blocks.
     function with_implements(self, implements: Implements[]) -> Class throws never {
-        Class { ...self, implements: implements }
+        Class {
+            ...self,
+            implements: implements,
+        }
     }
 
     /// A copy with other tags.
     function with_tags(self, tags: Tag[]) -> Class throws never {
-        Class { ...self, tags: tags }
+        Class {
+            ...self,
+            tags: tags,
+        }
     }
 }
 
@@ -407,27 +512,45 @@ class Enum {
 
     /// An enum with no docs and no tags.
     function new(name: string | Name, variants: Variant[]) -> Enum throws never {
-        Enum { name: root._name(name), docs: null, variants: variants, tags: [], _macros: [] }
+        Enum {
+            name: root._name(name),
+            docs: null,
+            variants: variants,
+            tags: [],
+            _macros: [],
+        }
     }
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Enum throws never {
-        Enum { ...self, name: root._name(name) }
+        Enum {
+            ...self,
+            name: root._name(name),
+        }
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Enum throws never {
-        Enum { ...self, docs: docs }
+        Enum {
+            ...self,
+            docs: docs,
+        }
     }
 
     /// A copy with other variants.
     function with_variants(self, variants: Variant[]) -> Enum throws never {
-        Enum { ...self, variants: variants }
+        Enum {
+            ...self,
+            variants: variants,
+        }
     }
 
     /// A copy with other tags.
     function with_tags(self, tags: Tag[]) -> Enum throws never {
-        Enum { ...self, tags: tags }
+        Enum {
+            ...self,
+            tags: tags,
+        }
     }
 }
 
@@ -442,12 +565,18 @@ class Interface {
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Interface throws never {
-        Interface { ...self, name: root._name(name) }
+        Interface {
+            ...self,
+            name: root._name(name),
+        }
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Interface throws never {
-        Interface { ...self, docs: docs }
+        Interface {
+            ...self,
+            docs: docs,
+        }
     }
 }
 
@@ -466,7 +595,10 @@ class Implements {
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Implements throws never {
-        Implements { ...self, docs: docs }
+        Implements {
+            ...self,
+            docs: docs,
+        }
     }
 }
 
@@ -482,17 +614,26 @@ class TypeAlias {
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> TypeAlias throws never {
-        TypeAlias { ...self, name: root._name(name) }
+        TypeAlias {
+            ...self,
+            name: root._name(name),
+        }
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> TypeAlias throws never {
-        TypeAlias { ...self, docs: docs }
+        TypeAlias {
+            ...self,
+            docs: docs,
+        }
     }
 
     /// A copy that names another type.
     function with_type(self, type: Type) -> TypeAlias throws never {
-        TypeAlias { ...self, type: type }
+        TypeAlias {
+            ...self,
+            type: type,
+        }
     }
 }
 
@@ -508,17 +649,26 @@ class Let {
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Let throws never {
-        Let { ...self, name: root._name(name) }
+        Let {
+            ...self,
+            name: root._name(name),
+        }
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Let throws never {
-        Let { ...self, docs: docs }
+        Let {
+            ...self,
+            docs: docs,
+        }
     }
 
     /// A copy with another value.
     function with_value(self, value: Expr) -> Let throws never {
-        Let { ...self, value: value }
+        Let {
+            ...self,
+            value: value,
+        }
     }
 }
 
@@ -535,12 +685,18 @@ class Test {
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Test throws never {
-        Test { ...self, docs: docs }
+        Test {
+            ...self,
+            docs: docs,
+        }
     }
 
     /// A copy with another body.
     function with_body(self, body: Block) -> Test throws never {
-        Test { ...self, body: body }
+        Test {
+            ...self,
+            body: body,
+        }
     }
 }
 
@@ -555,7 +711,10 @@ class AssocType {
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> AssocType throws never {
-        AssocType { ...self, docs: docs }
+        AssocType {
+            ...self,
+            docs: docs,
+        }
     }
 }
 

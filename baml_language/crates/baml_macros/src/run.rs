@@ -4,6 +4,7 @@
 use std::{
     fmt::Write as _,
     io::{Read as _, Write as _},
+    ops::Range,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
@@ -19,7 +20,6 @@ const TIME_LIMIT: Duration = Duration::from_secs(10);
 /// What the program prints before its answer. A macro can print too.
 const MARKER: &str = "@@baml-macro-answer@@";
 
-pub(crate) const DRIVER_FILE: &str = "__baml_macro_driver.baml";
 const DRIVER_ENTRY: &str = "_baml_macro_main";
 
 pub(crate) fn entry(calls: &[Call]) -> Entry {
@@ -106,16 +106,20 @@ pub(crate) struct Piece {
     pub(crate) at: i64,
 }
 
-/// The source of the entry point. The function for call `i` is all of line `i`.
-pub(crate) fn driver(calls: &[Call]) -> String {
+/// The source of the entry point, and where in it the function for each call is.
+pub(crate) fn driver(calls: &[Call]) -> (String, Vec<Range<usize>>) {
     let mut out = String::new();
+    let mut ranges = Vec::new();
     for (i, call) in calls.iter().enumerate() {
         let Call { path, kind, args } = call;
         let args = if args.is_empty() {
             String::new()
         } else {
-            format!(", {args}")
+            // The arguments are as they were written, so that a string with a
+            // line break keeps it, and they can end with a comment.
+            format!(", {args}\n")
         };
+        let start = out.len();
         writeln!(
             out,
             "function {}(item: string) -> ast._Output[] {{ \
@@ -123,6 +127,7 @@ pub(crate) fn driver(calls: &[Call]) -> String {
             call_name(i)
         )
         .unwrap_or_else(|_| unreachable!("a string takes any text"));
+        ranges.push(start..out.len());
     }
     let arms: Vec<String> = (0..calls.len())
         .map(|i| {
@@ -156,7 +161,7 @@ function {DRIVER_ENTRY}() -> string {{
 "#
     )
     .unwrap_or_else(|_| unreachable!("a string takes any text"));
-    out
+    (out, ranges)
 }
 
 /// Runs the program at `program` on `requests`.

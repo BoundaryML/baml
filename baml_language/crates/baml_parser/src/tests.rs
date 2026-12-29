@@ -998,6 +998,8 @@ fn throws_and_implements_are_names_where_they_open_nothing() {
         "class C {\n  throws int\n  x: int\n}",
         "interface I {\n  throws: int\n  implements: int\n}",
         "enum E { throws implements }",
+        "enum E { implements A }",
+        "function f(implements: int, x: int, y: int) -> bool { implements < x > y }",
         "function f(throws: int, implements: int) -> int { throws + implements }",
         "function f(c: C) -> int { c.throws + c.implements }",
         "function f(c: C?) -> int? { c?.throws }",

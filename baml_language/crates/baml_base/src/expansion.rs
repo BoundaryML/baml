@@ -76,10 +76,14 @@ impl Expansion {
     }
 }
 
+/// What [`marked_variable`] puts after a name. It is long so that it is not in
+/// the strings of a program, which are shown with the marks taken out too.
+pub const VARIABLE_MARK: &str = "$__macro";
+
 /// What a variable that a macro declares is called in the new text: `total$m3`,
 /// where the number is that of the `#[...]`.
 pub fn marked_variable(name: &str, run: usize) -> String {
-    format!("{name}$m{run}")
+    format!("{name}{VARIABLE_MARK}{run}")
 }
 
 /// `text` as a person should see it, with the variables of [`marked_variable`]
@@ -87,16 +91,14 @@ pub fn marked_variable(name: &str, run: usize) -> String {
 pub fn without_variable_marks(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find("$m") {
-        let digits = rest[at + 2..]
-            .bytes()
-            .take_while(u8::is_ascii_digit)
-            .count();
+    while let Some(at) = rest.find(VARIABLE_MARK) {
+        let after = at + VARIABLE_MARK.len();
+        let digits = rest[after..].bytes().take_while(u8::is_ascii_digit).count();
         out.push_str(&rest[..at]);
         if digits == 0 {
-            out.push_str("$m");
+            out.push_str(VARIABLE_MARK);
         }
-        rest = &rest[at + 2 + digits..];
+        rest = &rest[after + digits..];
     }
     out.push_str(rest);
     out
@@ -114,8 +116,8 @@ mod tests {
     fn marks_are_not_shown() {
         let marked = marked_variable("total", 12);
         assert_eq!(
-            without_variable_marks(&format!("`{marked}` is `a$mb`")),
-            "`total` is `a$mb`"
+            without_variable_marks(&format!("`{marked}` is `a$m12`")),
+            "`total` is `a$m12`"
         );
     }
 

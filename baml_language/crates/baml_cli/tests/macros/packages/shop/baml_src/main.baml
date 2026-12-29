@@ -56,6 +56,34 @@ macro function also_as(f: ast.Function, name: string) -> ast.Item[] {
     [f, f.with_name(name)]
 }
 
+const AMOUNT: int = 5;
+
+/// Uses a constant of the package, and a quote of another one.
+macro function borrowed(f: ast.Function, text: string) -> ast.Item[] {
+    let theirs = tools.origin_code();
+    let sum = ast.Expr.new("1 // one");
+    [
+        f.with_body(quote {
+            `${$theirs} ${origin()} ${$AMOUNT + $sum} ${$text}`
+        }),
+    ]
+}
+
+function origin() -> string {
+    "shop"
+}
+
+#[borrowed(
+    // The line break is part of the text.
+    `
+        a
+        b
+    `, // The last one.
+)]
+function borrows() -> string {
+    ""
+}
+
 /// An order.
 #[patch]
 #[tools.listed]
@@ -64,6 +92,7 @@ class Order {
     id: int,
     note: string?,
     price: int | float,
+    total: (() -> int? throws never)?,
 }
 
 /// `start`, `twice` and `helper` are not those of the macro.
@@ -141,6 +170,7 @@ test "a macro adds classes" {
         id: null,
         note: null,
         price: 1.5,
+        total: null,
     };
     let orders = Orders {
         items: [
@@ -148,6 +178,7 @@ test "a macro adds classes" {
                 id: 1,
                 note: null,
                 price: 2,
+                total: null,
             },
         ],
     };
@@ -172,6 +203,10 @@ test "quoted code uses the package of its macro" {
     assert.equal(calls, ["count", "count", "nested"]);
 }
 
+test "a macro uses constants and quotes of others" {
+    assert.equal(borrows(), "tools shop 6 a\nb");
+}
+
 test "every kind of declaration" {
     let pairs: Pairs<int> = [[LIMIT]];
     assert.equal(first(pairs), [10]);
@@ -179,5 +214,5 @@ test "every kind of declaration" {
 }
 
 test "lines are those of the file" {
-    assert.equal(line_after_macros(), 136);
+    assert.equal(line_after_macros(), 165);
 }

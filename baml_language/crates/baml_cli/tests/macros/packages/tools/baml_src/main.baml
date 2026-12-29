@@ -30,3 +30,12 @@ macro function listed(c: ast.Class) -> ast.Item[] {
     let field = ast.Field.new("items", ast.Type.new(`${c.name}[]`));
     [c, ast.Class.new(_plural(c.name.to_string()), [field])]
 }
+
+function origin() -> string {
+    "tools"
+}
+
+/// A quote for macros of other packages: `origin` is the one above.
+function origin_code() -> ast.Block {
+    quote { origin() }
+}

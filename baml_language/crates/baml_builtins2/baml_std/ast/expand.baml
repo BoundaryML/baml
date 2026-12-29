@@ -6,15 +6,17 @@ type _Splice = string | int | float | bool | Name | Type | Expr | Block;
 
 /// (internal) The value of a `quote`. `texts` are the pieces around its splices,
 /// so there is one more of them, and `offsets` is where in `file` each starts.
-function _quote(
-    file: string,
-    texts: string[],
-    offsets: int[],
-    splices: _Splice[],
-) -> Block throws never {
+function _quote(file: string, texts: string[], offsets: int[], splices: _Splice[]) -> Block
+    throws never
+{
     let out: _Piece[] = [];
     for (let i = 0; i < texts.length(); i += 1) {
-        out.push(_Piece { text: texts[i], quoted: true, file: file, at: offsets[i] });
+        out.push(_Piece {
+            text: texts[i],
+            quoted: true,
+            file: file,
+            at: offsets[i],
+        });
         if (i < splices.length()) {
             root._add(out, root._spliced(splices[i]));
         }
@@ -40,7 +42,12 @@ function _spliced(splice: _Splice) -> _Piece[] throws never {
 function _grouped(pieces: _Piece[]) -> _Piece[] throws never {
     let out = [root._made_up("(")];
     root._add(out, pieces);
-    out.push(root._made_up(")"));
+    // On a line of its own when the code can end with a comment.
+    out.push(root._made_up(if (root._text(pieces).includes("//")) {
+        "\n)"
+    } else {
+        ")"
+    }));
     out
 }
 
@@ -49,9 +56,17 @@ function _grouped(pieces: _Piece[]) -> _Piece[] throws never {
 function _as_written(block: Block) -> _Piece[]? throws never {
     match (block._pieces) {
         [let code: _Piece] if !code.quoted && code.at > 0 => [
-            _Piece { ...code, text: "{", at: code.at - 1 },
+            _Piece {
+                ...code,
+                text: "{",
+                at: code.at - 1,
+            },
             code,
-            _Piece { ...code, text: "}", at: code.at + code.text.byte_length() },
+            _Piece {
+                ...code,
+                text: "}",
+                at: code.at + code.text.byte_length(),
+            },
         ],
         _ => null,
     }
@@ -83,7 +98,10 @@ function _print(items: Item[]) -> _Output[] throws never {
     items.map((item) -> {
         let out: _Piece[] = [];
         let kind = root._print_item(out, item);
-        _Output { kind: kind, pieces: out }
+        _Output {
+            kind: kind,
+            pieces: out,
+        }
     })
 }
 
@@ -214,7 +232,11 @@ function _print_generics(out: _Piece[], generics: Generic[]) -> void throws neve
         root._add(pieces, generic.name._pieces);
         if (generic.bounds.length() > 0) {
             pieces.push(root._made_up(" extends "));
-            root._add_separated(pieces, generic.bounds.map((bound) -> { bound._pieces }), " & ");
+            root._add_separated(
+                pieces,
+                generic.bounds.map((bound) -> { bound._pieces }),
+                " & ",
+            );
         }
         pieces
     });

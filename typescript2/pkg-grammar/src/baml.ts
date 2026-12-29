@@ -2345,7 +2345,15 @@ const enumVariant: Rule = {
 const enumBody: Rule = braceBlock(
   'enum-body',
   'meta.enum.body.baml',
-  [comments, macroAttribute, blockAttribute, bareAttribute, attribute, enumVariant, comma],
+  [
+    comments,
+    macroAttribute,
+    blockAttribute,
+    bareAttribute,
+    attribute,
+    enumVariant,
+    comma,
+  ],
   String.raw`\}|(?=${TOP_LEVEL_ITEM_START})`,
 );
 

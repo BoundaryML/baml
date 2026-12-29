@@ -1,8 +1,8 @@
 //! What the names in quoted code mean.
 //!
-//! A variable that a quote declares is only seen by the code of the same quote,
-//! and quoted code sees no variable of the code around it. This is how Rust's
-//! `macro_rules!` treats variables. A function or a type that a quote names is
+//! A variable that a quote declares is only seen by the quotes of the same run of
+//! a macro, and quoted code sees no variable of the code around it. This is how
+//! Rust treats the variables of a macro. A function or a type that a quote names is
 //! looked up where the quote is written, which Rust has `$crate` for.
 //!
 //! The rest of the compiler knows none of this: names are changed until the
@@ -120,7 +120,7 @@ pub(crate) fn resolve_names(db: &ProjectDatabase, text: &mut FileText) {
     let mut failures = Vec::new();
     for used in uses(text, &tree) {
         let spelling = used.path[0].as_str();
-        let mark = format!("$m{}", used.quoted.run);
+        let mark = marked_variable("", used.quoted.run);
         let is_variable = |name: &Name| {
             matches!(
                 resolve_name_at(db, text.file, used.range.start(), name),
@@ -215,6 +215,18 @@ pub(crate) fn resolve_names(db: &ProjectDatabase, text: &mut FileText) {
                 ),
             ));
             continue;
+        } else if (here.root, &here.namespace_path) != (there.root, &there.namespace_path)
+            && namespace_declares(db, here.root, &here.namespace_path, &first)
+        {
+            failures.push((
+                used.range,
+                format!(
+                    "the code this macro makes uses `{name}`, which is declared here but not \
+                     where the macro is. To name something of the code that the macro is used in, \
+                     splice an `ast.Name`"
+                ),
+            ));
+            continue;
         } else {
             name.to_string()
         };
@@ -291,21 +303,23 @@ fn apply(text: &mut FileText, mut edits: Vec<(TextRange, String, Quoted)>) {
     text.edit(edits);
 }
 
-/// The file that a piece of quoted code was written in: `path` as `__FILE__`
-/// has it, in the package of the macro or one that it uses.
-pub(crate) fn quote_file(
+/// The files that a piece of quoted code can be from: `path` as `__FILE__` has
+/// it, in the package of the macro or one that it uses. Two packages can have a
+/// file with the same path.
+pub(crate) fn quote_files(
     db: &ProjectDatabase,
     package: SourceRoot,
     path: &str,
-) -> Option<SourceFile> {
+) -> impl Iterator<Item = SourceFile> {
     std::iter::once(package)
         .chain(
             baml_db::baml_compiler2_hir::package::package_dependency_closure(db, package)
                 .iter()
-                .copied(),
+                .copied()
+                .filter(move |root| *root != package),
         )
         .flat_map(|root| root.files(db).iter().copied())
-        .find(|file| {
+        .filter(move |file| {
             baml_db::baml_compiler2_hir::file_package::artifact_source_path(db, *file) == path
         })
 }

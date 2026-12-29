@@ -218,6 +218,19 @@ function b() -> int { 1 }
 "#,
         &["5: `reads` failed: a macro cannot use files: it can only look at the code it is given"],
     );
+    check_reports(
+        r#"macro function unpacks(f: ast.Function) -> ast.Item[] {
+    baml.archive.extract(baml.Uint8Array.from_hex(""), "zip", "folder");
+    [f]
+}
+
+#[unpacks]
+function a() -> int { 1 }
+"#,
+        &[
+            "6: `unpacks` failed: a macro cannot use files: it can only look at the code it is given",
+        ],
+    );
 }
 
 #[test]
@@ -236,6 +249,75 @@ function f(n: int) -> int { n }
              `ast.Expr`",
         ],
     );
+}
+
+#[test]
+fn a_quote_does_not_see_the_functions_around_it() {
+    let folder = project(
+        r#"function helper() -> int { 1 }
+
+#[inner.calls]
+function f() -> int { 1 }
+"#,
+    );
+    let inner = folder.path().join("baml_src/inner");
+    fs::create_dir(&inner).unwrap();
+    fs::write(
+        inner.join("inner.baml"),
+        "macro function calls(f: ast.Function) -> ast.Item[] {\n    \
+         [f.with_body(quote { helper() })]\n}\n",
+    )
+    .unwrap();
+    // The path of a macro in another namespace starts at the package.
+    let main = folder.path().join("baml_src/main.baml");
+    let source = fs::read_to_string(&main).unwrap();
+    fs::write(&main, source.replace("inner.calls", "root.inner.calls")).unwrap();
+    let printed = text(&run(folder.path(), &["check", "--output-preset", "agent"]));
+    assert!(
+        printed.contains("uses `helper`, which is declared here but not where the macro is"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn an_argument_with_an_error_stops_only_its_macro() {
+    check_reports(
+        r#"macro function on(f: ast.Function, n: int) -> ast.Item[] { [f] }
+
+#[on(1 // one
+)]
+function a() -> int { 1 }
+#[on("a" // A comment that ends the arguments.
+)]
+function b() -> int { 1 }
+"#,
+        &["6: `on` failed: mismatched types: expected `int`, found `\"a\"`"],
+    );
+}
+
+#[test]
+fn a_macro_is_not_a_method() {
+    let message = "a macro";
+    let folder = project(
+        r#"interface I {
+    macro function a(f: ast.Function) -> ast.Item[] { [f] }
+}
+class C {
+    implements I {
+        macro function a(f: ast.Function) -> ast.Item[] { [f] }
+    }
+}
+"#,
+    );
+    let printed = text(&run(folder.path(), &["check", "--output-preset", "agent"]));
+    for line in [2, 6] {
+        assert!(
+            printed
+                .lines()
+                .any(|text| text.contains(&format!(".baml:{line}:")) && text.contains(message)),
+            "{printed}"
+        );
+    }
 }
 
 #[test]

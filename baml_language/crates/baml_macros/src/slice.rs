@@ -14,7 +14,8 @@ use baml_db::{
     },
 };
 use baml_syntax::{
-    nodes::{AnyId, AnyItem, AnyType, FileTree, FunctionDef},
+    nodes::{AnyId, AnyItem, AnyType, FileTree, FunctionDef, QuoteExpr},
+    token::TokenKind,
     tree::{Id, NodeUnion},
 };
 use text_size::TextRange;
@@ -319,7 +320,21 @@ fn uses_under(
     let package = file_package(db, file);
     let items = package_items(db, package.root);
     let mut out = Vec::new();
+    let use_name = |head: &Name, range: TextRange, out: &mut Vec<_>| {
+        if matches!(
+            resolve_name_at(db, file, range.start(), head),
+            ResolvedName::Item(_)
+        ) {
+            out.push(((package.namespace_path.clone(), head.clone()), range));
+        }
+    };
     for node in nodes_where(tree, node, |id| !matches!(id, AnyId::QuoteExpr(_))) {
+        if let AnyId::QuoteExpr(id) = node {
+            for (name, range) in splices(tree, id) {
+                use_name(&name, range, &mut out);
+            }
+            continue;
+        }
         let Some(path) = path_of(tree, node) else {
             continue;
         };
@@ -334,14 +349,26 @@ fn uses_under(
                 }
                 namespace.push(segment.clone());
             }
-        } else if matches!(
-            resolve_name_at(db, file, range.start(), head),
-            ResolvedName::Item(_)
-        ) {
-            out.push(((package.namespace_path.clone(), head.clone()), *range));
+        } else {
+            use_name(head, *range, &mut out);
         }
     }
     out
+}
+
+/// The variables that `quote { $a $b }` puts in the code: they are used by the
+/// macro itself.
+fn splices(tree: &FileTree, id: Id<QuoteExpr>) -> Vec<(Name, TextRange)> {
+    let tokens = tree.tokens();
+    let quote = Reader::new(tree).range(baml_syntax::tree::AnyNodeId::of(id));
+    tokens
+        .iter()
+        .filter(|token| quote.contains_range(tokens.range(*token)))
+        .filter_map(|token| {
+            let name = tree.token_text(token).strip_prefix('$')?;
+            (tokens.kind(token) == TokenKind::Word).then(|| (Name::new(name), tokens.range(token)))
+        })
+        .collect()
 }
 
 /// The names of a dotted path, with their places.

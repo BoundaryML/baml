@@ -39,7 +39,7 @@ use text_size::TextRange;
 pub use crate::run::{BuildError, Builder, Entry};
 use crate::{
     read::{Reader, Target},
-    run::{Answer, Call, DRIVER_FILE, Output, Request},
+    run::{Answer, Call, Output, Request},
     slice::{ItemPath, Macros},
     text::{FileText, Fragment, Quoted},
 };
@@ -280,8 +280,7 @@ impl Expander<'_> {
                 let range = reader.range(AnyNodeId::of(args));
                 let inner = &reader.text(range)[1..];
                 let inner = inner.strip_suffix(')').ok_or_else(syntax_error)?;
-                // The driver has one line for each call.
-                inner.trim().trim_end_matches(',').replace('\n', " ")
+                inner.trim().to_string()
             }
             Some(_) => {
                 let message = format!(
@@ -466,8 +465,7 @@ impl Expander<'_> {
                 fragments.push(match same {
                     Some(range) => Fragment::Same(range),
                     None if piece.quoted => {
-                        let file = hygiene::quote_file(db, one.package, &piece.file)
-                            .ok_or_else(|| format!("there is no file `{}`", piece.file))?;
+                        let file = self.file_of_quote(db, one.package, &piece)?;
                         made(piece.text, Some(Quoted { run, file }))
                     }
                     None => made(piece.text, None),
@@ -476,6 +474,29 @@ impl Expander<'_> {
             fragments.push(made("\n".to_string(), None));
         }
         Ok(fragments)
+    }
+
+    /// The file that has the `quote` that `piece` is of.
+    fn file_of_quote(
+        &self,
+        db: &ProjectDatabase,
+        package: SourceRoot,
+        piece: &run::Piece,
+    ) -> Result<SourceFile, String> {
+        let mut files = hygiene::quote_files(db, package, &piece.file).filter(|file| {
+            self.texts
+                .get(file)
+                .is_some_and(|text| text.has_written(piece.at, &piece.text))
+        });
+        match (files.next(), files.next()) {
+            (Some(file), None) => Ok(file),
+            (None, _) => Err(format!("there is no file `{}`", piece.file)),
+            (Some(_), Some(_)) => Err(format!(
+                "two packages have the same `quote` at the same place in `{}`: rename one of the \
+                 files",
+                piece.file
+            )),
+        }
     }
 
     /// Runs `uses`, whose macros are all in `package`.
@@ -584,7 +605,12 @@ impl Expander<'_> {
                 file.set_expansion(db).to(None);
             }
         }
-        let driver_path = db.root_directory(package).join(DRIVER_FILE);
+        // A name that no file of the user has.
+        let driver_path = (0..=u32::MAX)
+            .map(|number| format!("__baml_macro_driver_{number}.baml"))
+            .map(|name| db.root_directory(package).join(name))
+            .find(|path| db.get_file(path).is_none())
+            .unwrap_or_else(|| unreachable!("there are more numbers than files"));
         let result = self.build_from(db, package, &driver_path, calls);
         db.remove_file(&driver_path);
         for (file, text, expansion) in restore {
@@ -603,7 +629,7 @@ impl Expander<'_> {
         driver_path: &Path,
         calls: &[Call],
     ) -> Result<Program, BuildErrors> {
-        let driver = run::driver(calls);
+        let (driver, call_ranges) = run::driver(calls);
         let driver_file = db
             .add_or_update_file_in(package, driver_path, &driver)
             .map_err(|error| BuildErrors::all(error.to_string()))?;
@@ -635,12 +661,15 @@ impl Expander<'_> {
                 }
                 let message = diagnostic.message_with_primary_label().into_owned();
                 if *file == driver_file {
-                    let line = diagnostic.primary_span().map_or(0, |span| {
-                        driver[..usize::from(span.range.start())]
-                            .matches('\n')
-                            .count()
+                    let call = diagnostic.primary_span().and_then(|span| {
+                        let at = usize::from(span.range.start());
+                        call_ranges.iter().position(|range| range.contains(&at))
                     });
-                    errors.calls.entry(line).or_insert(message);
+                    if let Some(call) = call {
+                        errors.calls.entry(call).or_insert(message);
+                    } else if errors.all.is_empty() {
+                        errors.all = message;
+                    }
                 } else if errors.all.is_empty() {
                     let path = file.path(db);
                     errors.all = format!("its package has an error in `{path}`: {message}");
@@ -826,6 +855,12 @@ fn cache_key(db: &ProjectDatabase, files: &[SourceFile]) -> String {
     for file in files {
         let root = file.source_root(db);
         add(db.root_directory(root).as_os_str().as_encoded_bytes());
+        // `__PACKAGE_NAME__` is this.
+        add(root
+            .self_name(db)
+            .as_ref()
+            .map_or("", |name| name.as_str())
+            .as_bytes());
         for edge in root.dependencies(db) {
             add(edge.name.as_str().as_bytes());
             add(db.root_directory(edge.root).as_os_str().as_encoded_bytes());

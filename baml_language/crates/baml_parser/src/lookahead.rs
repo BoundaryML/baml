@@ -69,8 +69,8 @@ pub(crate) fn binding_intro_at(cur: Cursor<'_>, n: usize) -> bool {
                 || cur.nth_is(n + 1, TokenKind::LParen)))
 }
 
-/// At `implements I` or `implements<T> I`, the head of an implementation:
-/// `implements` is a name anywhere else. An interface on the next line does
+/// At `implements I {` or `implements<T> I<T> for`, the head of an
+/// implementation: `implements` is a name anywhere else. An interface on the next line does
 /// not count, so that a name ending one line and a word starting the next stay
 /// apart.
 pub(crate) fn at_implements_head(cur: Cursor<'_>) -> bool {
@@ -85,13 +85,30 @@ pub(crate) fn at_implements_head(cur: Cursor<'_>) -> bool {
     } else {
         cur.pos() + 1
     };
-    cur.nth_is_ident_at(interface_at)
+    if !cur.nth_is_ident_at(interface_at)
         // `implements as x` links a field, `implements with { … }` updates a value.
-        && !matches!(
+        || matches!(
             cur.kind_at_sig(interface_at),
             Some(TokenKind::As | TokenKind::With)
         )
-        && !cur.newline_between_sig(cur.pos(), interface_at)
+        || cur.newline_between_sig(cur.pos(), interface_at)
+    {
+        return false;
+    }
+    let mut end = interface_at + 1;
+    while cur.kind_at_sig(end) == Some(TokenKind::Dot) && cur.nth_is_ident_at(end + 1) {
+        end += 2;
+    }
+    if cur.kind_at_sig(end) == Some(TokenKind::Less) {
+        match generic_args_close(cur, end) {
+            Some(close) => end = close + 1,
+            None => return false,
+        }
+    }
+    matches!(
+        cur.kind_at_sig(end),
+        Some(TokenKind::LBrace | TokenKind::For)
+    )
 }
 
 /// At the `throws` of a clause. `throws:` is the next member, named `throws`.

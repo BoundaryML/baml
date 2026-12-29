@@ -141,7 +141,7 @@ fn effect_of(linked: &LinkedMirProgram, function: FuncId) -> Option<&'static str
                 return None;
             };
             match rust.crate_name.as_ref().map(baml_db::Name::as_str) {
-                Some("std_fs" | "std_glob") => Some("files"),
+                Some("std_fs" | "std_glob" | "std_archive") => Some("files"),
                 Some("std_http" | "std_net" | "std_ws") => Some("the network"),
                 Some("std_process") => Some("other programs"),
                 Some("std_env") => Some("environment variables"),
