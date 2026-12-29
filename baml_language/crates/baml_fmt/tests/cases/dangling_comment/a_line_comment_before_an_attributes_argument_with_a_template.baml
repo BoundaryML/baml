@@ -1,6 +1,8 @@
 class C {
-    x: string @description // c
+    @description // c
         (`
             some desc
-        `) @alias("x"),
+        `)
+    @alias("x")
+    x: string,
 }

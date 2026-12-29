@@ -109,11 +109,10 @@ pub enum AnyClassMember {
     Field(Id<Field>),
     Method(Id<FunctionDef>),
     Implements(Id<ImplementsBlock>),
-    BlockAttr(Id<BlockAttr>),
     Bogus(Id<Bogus>),
 }
 
-/// `name: T @attr…,` — the colon may be omitted (`name T`), and the member
+/// `name: T,` — the colon may be omitted (`name T`), and the member
 /// owns its separator.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Field {
@@ -121,7 +120,6 @@ pub struct Field {
     pub name: Id<Name>,
     pub colon: Option<Token![":"]>,
     pub ty: Result<AnyType, Missing>,
-    pub attrs: List<Id<Attribute>>,
     pub sep: Option<Token![MemberSep]>,
 }
 
@@ -138,7 +136,6 @@ pub struct EnumDef {
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyEnumMember {
     Variant(Id<EnumVariant>),
-    BlockAttr(Id<BlockAttr>),
     Bogus(Id<Bogus>),
 }
 
@@ -146,7 +143,6 @@ pub enum AnyEnumMember {
 pub struct EnumVariant {
     pub docs: List<AnyDoc>,
     pub name: Id<Name>,
-    pub attrs: List<Id<Attribute>>,
     pub sep: Option<Token![MemberSep]>,
 }
 
@@ -174,7 +170,6 @@ pub enum AnyInterfaceMember {
     Method(Id<FunctionDef>),
     Field(Id<Field>),
     AssocType(Id<AssocTypeDecl>),
-    BlockAttr(Id<BlockAttr>),
     Bogus(Id<Bogus>),
 }
 
@@ -413,7 +408,9 @@ pub struct DefaultValue {
 // Attributes
 // ---------------------------------------------------------------------------
 
-/// `@name(args)` on a field or variant.
+/// `@name(args)`, written before the declaration it annotates: a class, an
+/// enum, an interface, a field or a variant. It is one of the declaration's
+/// [`AnyDoc`]s.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Attribute {
     pub at: Token!["@"],
@@ -421,25 +418,15 @@ pub struct Attribute {
     pub args: Option<Id<ArgList>>,
 }
 
-/// `@@name(args)` on a declaration — before it, or inside its body as a
-/// member (the two spellings are the same attribute).
-/// `@@name(args)`: an attribute of the declaration whose body it is written
-/// in — a class, enum or interface. There is no other position for one.
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct BlockAttr {
-    pub at: Token!["@@"],
-    pub path: Result<Id<DottedName>, Missing>,
-    pub args: Option<Id<ArgList>>,
-}
-
-/// What precedes a declaration that takes `@@attrs`, in source order: its
-/// attributes, its `///` doc lines and its `//baml:` directives. A `///` or
+/// What precedes a declaration, in source order: its
+/// `@name(args)` attributes, its `///` doc lines and its `//baml:` directives. A `///` or
 /// `//baml:` line is syntax the declaration owns, as in Rust, where `///` is
 /// an attribute; one that precedes no declaration is an error.
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyDoc {
     Doc(Id<DocLine>),
     Directive(Id<Directive>),
+    Attribute(Id<Attribute>),
     Bogus(Id<Bogus>),
 }
 

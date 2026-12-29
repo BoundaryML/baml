@@ -50,7 +50,7 @@ fn dump() {
 #[test]
 fn function_with_attributes() {
     insta::assert_snapshot!(tree(
-        "@@trace(\"x\")\nfunction Classify(text: string, n: int = 3) -> Category throws Err {\n  \"Hello\"\n}\n"
+        "@trace(\"x\")\nfunction Classify(text: string, n: int = 3) -> Category throws Err {\n  \"Hello\"\n}\n"
     ));
 }
 
@@ -69,7 +69,7 @@ fn interface_with_signatures_and_implements_for() {
 #[test]
 fn enum_with_attributes() {
     insta::assert_snapshot!(tree(
-        "enum E {\n  @@alias(\"e\")\n  A @alias(\"a\") @proto.Field(number = 1, packed = true),\n  B @baml.json.Flatten(),\n  C @baml.json.Rename(key = \"c\");\n}"
+        "@alias(\"e\")\nenum E {\n  @alias(\"a\") @proto.Field(number = 1, packed = true)\n  A,\n  @baml.json.Flatten()\n  B,\n  @baml.json.Rename(key = \"c\")\n  C;\n}"
     ));
 }
 
@@ -397,7 +397,7 @@ fn nesting_is_bounded() {
 #[test]
 fn recovery_decides_after_parsing() {
     insta::assert_snapshot!(tree(
-        "type V = int | ( < ) -> string throws never\ntype A = (]) -> int\n@@a({{ x }) function f() -> int { x }\n@@foo(1) class A { }\ntype K = ( , T as I).Key\n"
+        "type V = int | ( < ) -> string throws never\ntype A = (]) -> int\n@a({{ x }) function f() -> int { x }\n@foo(1) class A { }\ntype K = ( , T as I).Key\n"
     ));
 }
 
@@ -444,7 +444,7 @@ fn template_tags_out_of_place_are_reported() {
 #[test]
 fn docs_and_directives_are_fields_of_their_declaration() {
     use baml_syntax::nodes::{AnyDoc, Directive, DirectiveKind, FunctionDef};
-    let text = "// file header\n\n/// Adds.\n// a plain comment is transparent\n/// Twice.\n//rust:allow_object_writes\n/// baml:$trace=trace.span\nfunction f(x: int) -> int { x } // tail\n\nclass C {\n  /// The field.\n  x: int\n  @@dynamic\n}\n\n/// alias\ntype A = int;\n/// global\nlet g = 1;\n";
+    let text = "// file header\n\n/// Adds.\n// a plain comment is transparent\n/// Twice.\n//rust:allow_object_writes\n/// baml:$trace=trace.span\nfunction f(x: int) -> int { x } // tail\n\n@dynamic\nclass C {\n  /// The field.\n  @alias(\"y\")\n  x: int\n}\n\n/// alias\ntype A = int;\n/// global\nlet g = 1;\n";
     let parse = parse(text);
     assert!(parse.errors.is_empty(), "{:?}", parse.errors);
     let t = &parse.tree;
@@ -454,7 +454,7 @@ fn docs_and_directives_are_fields_of_their_declaration() {
         .iter()
         .map(|doc| match doc {
             AnyDoc::Directive(id) => Some(t.get(*id).kind),
-            AnyDoc::Doc(_) | AnyDoc::Bogus(_) => None,
+            AnyDoc::Doc(_) | AnyDoc::Attribute(_) | AnyDoc::Bogus(_) => None,
         })
         .collect();
     assert_eq!(
@@ -477,7 +477,7 @@ fn docs_and_directives_are_fields_of_their_declaration() {
 
 #[test]
 fn docs_that_document_nothing_are_errors() {
-    // In a body, before a class-level attribute, and an unknown directive.
+    // In a body, before a removed `@@` attribute, and an unknown directive.
     insta::assert_snapshot!(tree(
         "function f() -> int {\n  /// not here\n  1\n}\nclass C {\n  /// orphan\n  @@dynamic\n  x: int\n}\n//baml:nope\nfunction g() -> int { 1 }\n/// baml:$trace=bad()\nfunction h() -> int { 1 }\n"
     ));
@@ -489,7 +489,7 @@ fn string_escapes_are_reported_where_the_literal_is() {
     // attribute argument do not; byte strings and backtick text have their
     // own rules; a raw literal has no escapes.
     insta::assert_snapshot!(tree(
-        "function f(x: \"a\\d\") -> int {\n  let s = \"\\d\";\n  let b = b\"\\u{41}\u{e9}\";\n  let t = `a\\q${x}b\\z`;\n  let r = r\"\\d\";\n  match (x) { \"\\d\" => 1, _ => 2 }\n}\nclass C { x: string @alias(\"\\d\") }\n"
+        "function f(x: \"a\\d\") -> int {\n  let s = \"\\d\";\n  let b = b\"\\u{41}\u{e9}\";\n  let t = `a\\q${x}b\\z`;\n  let r = r\"\\d\";\n  match (x) { \"\\d\" => 1, _ => 2 }\n}\nclass C { @alias(\"\\d\") x: string }\n"
     ));
     // An unclosed literal has its missing closer as its one diagnostic.
     let parse = parse("function f() -> string { \"\\d }");
@@ -515,11 +515,33 @@ fn directives_belong_to_function_definitions() {
 }
 
 #[test]
-fn block_attributes_are_written_in_the_body() {
-    // A `@@` before a declaration or before a member is not a prefix: at the
-    // top level it is reported, in a body it is the enclosing declaration's.
+fn attributes_precede_the_declaration_they_annotate() {
+    // On lines of their own or on the declaration's, among its docs.
     insta::assert_snapshot!(tree(
-        "@@dynamic\nclass C {\n  @@alias(\"c\")\n  function f(self) -> int { 1 }\n  x: int\n}\n/// doc\n@@alias(\"d\")\nfunction g() -> int { 1 }\n"
+        "/// doc\n@a.b(1)\n/// more\n@c\nclass C { @d x: int, @e @f y: int }\n@g\nenum E {\n  @h\n  A\n  @i B\n}\n@j\ninterface I {\n  @k\n  x: int\n}\n"
+    ));
+}
+
+#[test]
+fn an_attribute_before_what_takes_none_is_an_error() {
+    insta::assert_snapshot!(tree(
+        "@a\nfunction f() -> int { 1 }\n@b\ntype T = int\nclass C {\n  @c\n  function m(self) -> int { 1 }\n  x: int\n  @orphan\n}\n@d\nlet g = 1;\n@end\n"
+    ));
+}
+
+#[test]
+fn an_attribute_after_its_declaration_is_an_error() {
+    // Never the next declaration's: that would move it silently.
+    insta::assert_snapshot!(tree(
+        "class C {\n  x: int @a(\"x\") @b,\n  y: int @c\n  z: int\n}\nenum E {\n  A @d\n  B\n}\ntype T = int @e\ninterface I {\n  function f(self) -> int @g\n  y: int\n}\nlet g = 1 @f\nclass D {}\n"
+    ));
+}
+
+#[test]
+fn block_attributes_are_removed() {
+    // One error each, wherever they stand; the rest parses.
+    insta::assert_snapshot!(tree(
+        "@@dynamic\nclass C {\n  @@alias(\"c\")\n  x: int\n  @@last\n}\nenum E { A @@alias(\"e\") }\n/// doc\n@@alias(\"d\")\nfunction g() -> int { 1 }\n"
     ));
 }
 
@@ -538,13 +560,13 @@ fn four_slashes_are_a_plain_comment() {
 }
 
 #[test]
-fn member_block_attributes_take_arguments() {
-    let member = parse("class C { x: int @@check(a, \"s\", {{ j }}) }\n");
+fn attributes_take_arguments() {
+    let member = parse("class C { @check(a, \"s\", {{ j }}) x: int }\n");
     assert!(member.errors.is_empty(), "{:?}", member.errors);
     let attr = member
         .tree
         .arenas()
-        .ids::<baml_syntax::nodes::BlockAttr>()
+        .ids::<baml_syntax::nodes::Attribute>()
         .next()
         .expect("the attribute");
     let args = member.tree.get(attr).args.expect("arguments");
@@ -796,7 +818,7 @@ fn upcast_is_an_ordinary_word_outside_the_view() {
         "test upcast { }",
         "test \"t\" { let upcast = 1; assert.equal(upcast, 1) }",
         "function upcast(x: string) -> string { x }",
-        "class C { x int @alias(upcast) @@upcast }",
+        "@upcast class C { @alias(upcast) x int }",
         "//baml:upcast\nfunction f() -> int { 1 }",
     ];
     let mut differences = String::new();

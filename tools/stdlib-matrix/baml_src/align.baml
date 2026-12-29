@@ -157,27 +157,35 @@ function report_progress(message: string) -> void {
 
 /// A lookup the model wants run.
 class Lookup {
-    tool: string @description("one of: describe, search, examples, docs"),
+    @description("one of: describe, search, examples, docs")
+    tool: string,
     query: string,
-    why: string? @description("what you expect to learn, under 10 words"),
+    @description("what you expect to learn, under 10 words")
+    why: string?,
 }
 
 /// The model asking to see something before it answers.
 class Investigate {
-    lookups: Lookup[] @description("at most 4 at a time"),
+    @description("at most 4 at a time")
+    lookups: Lookup[],
 }
 
 /// What was concluded about one TypeScript symbol.
 class Finding {
-    ts: string @description("the TypeScript id from inside [ ], exactly as written"),
+    @description("the TypeScript id from inside [ ], exactly as written")
+    ts: string,
     verdict: "match" | "divergent" | "unnecessary" | "none",
-    baml: string[] @description(
+    @description(
         "full dotted BAML paths, e.g. baml.time.Instant.now; empty for none and usually for unnecessary",
-    ),
+    )
+    baml: string[],
     confidence: "high" | "medium" | "low",
-    reason: string @description("under 20 words"),
-    divergence: string? @description("how the two differ; only for divergent, under 25 words"),
-    example: CodeExample? @description("only where seeing both spellings teaches something prose cannot"),
+    @description("under 20 words")
+    reason: string,
+    @description("how the two differ; only for divergent, under 25 words")
+    divergence: string?,
+    @description("only where seeing both spellings teaches something prose cannot")
+    example: CodeExample?,
 }
 
 /// The model's answer for every symbol it was asked about.

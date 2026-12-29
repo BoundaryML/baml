@@ -715,17 +715,17 @@ function outer_caller(rounds: int) -> string throws never {
 }
 
 // ============================================================================
-// 6. Generic `baml.json.decode<T>`, `@@json.omit_nulls`, & custom JSON hooks
+// 6. Generic `baml.json.decode<T>`, `@baml.json.OmitNulls`, & custom JSON hooks
 // ============================================================================
 
 #[test]
 fn e2e_json_decode_generic_omit_nulls_and_structural_hooks() {
     let src = r#"
+@baml.json.OmitNulls
 class Inner {
     n: int,
     note: string?,
 
-    @@baml.json.OmitNulls
 }
 
 class Wrapper {
@@ -735,7 +735,7 @@ class Wrapper {
     implements baml.ToJson {
         function to_json(self) -> baml.json.json throws baml.json.SerializationError {
             // Exercises `baml._to_json_default` without infinite recursion while
-            // still honoring nested fields (and `Inner`'s `@@json.omit_nulls`).
+            // still honoring nested fields (and `Inner`'s `@baml.json.OmitNulls`).
             let base = baml._to_json_default(self);
             base
         }

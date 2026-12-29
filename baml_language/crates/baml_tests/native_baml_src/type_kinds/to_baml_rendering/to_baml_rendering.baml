@@ -8,12 +8,14 @@ class Holder<T> {
 
 class User {
     name: string,
-    secret: string @sap.Skip,
+    @sap.Skip
+    secret: string,
 }
 
 enum Status {
     Active,
-    Hidden @sap.Skip,
+    @sap.Skip
+    Hidden,
 }
 
 test "to_baml substitutes a generic class's type argument" {

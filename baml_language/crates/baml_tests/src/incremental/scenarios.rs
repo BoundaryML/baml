@@ -565,14 +565,14 @@ fn moving_an_attribute_preserves_class_data() {
 
     let file = test_db.db_mut().file(
         "test.baml",
-        "class Person {\n  name string @sap.Description(text = \"who\")\n}\n",
+        "class Person {\n  @sap.Description(text = \"who\")\n  name string\n}\n",
     );
 
     let before = class_fingerprint(test_db.db(), file, "Person");
 
     // Push the class down. The attribute's span moves with it.
     file.set_text(test_db.db_mut()).to(
-        "// a comment\nclass Person {\n  name string @sap.Description(text = \"who\")\n}\n"
+        "// a comment\nclass Person {\n  @sap.Description(text = \"who\")\n  name string\n}\n"
             .to_string(),
     );
 

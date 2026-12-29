@@ -22,7 +22,7 @@ Notable BAML shapes this definition covers:
   - backtick strings `...` (1-3 tick levels) with ${ ... } interpolation
   - byte strings b"..." with \xHH escapes, raw strings r"..."
   - string escapes, matching the compiler
-  - attributes @name(...) and @@name(...) as meta
+  - attributes @name(...) (and the older @@name(...)) as meta
   - env.VAR environment references
   - int / float / bigint (42n) numeric literals
 
@@ -304,8 +304,8 @@ export default function baml(hljs) {
 
   // --- Attributes ----------------------------------------------------------------
 
-  // Field attributes @alias(...) / @assert / @stream.done and block attributes
-  // @@dynamic / @@alias(...). Dotted paths are part of the attribute name.
+  // Attributes @sap.Alias(...) / @trace.Redact. Dotted paths are part of the
+  // attribute name. Older BAML also had @@dynamic / @@alias(...).
   const ATTRIBUTE = {
     scope: 'meta',
     variants: [

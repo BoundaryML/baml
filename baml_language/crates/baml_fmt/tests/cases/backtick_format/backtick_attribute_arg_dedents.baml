@@ -1,6 +1,7 @@
 class Foo {
-    bar string @description(`
+    @description(`
         some desc
         more
     `)
+    bar string
 }

@@ -7,18 +7,18 @@
 use baml_syntax::{
     Token,
     nodes::{
-        AnyDoc, AnyFunctionBody, AnyType, AssocTypeDecl, AssocTypeDef, Attribute, ClassDef,
-        DefaultValue, Directive, DocLine, EnumDef, EnumVariant, Field, FunctionDef,
-        GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink,
-        LetItem, MethodSig, Name, Param, ParamList, RequiresClause, ReturnType, StringLit, TestDef,
-        ThrowsClause, TypeAliasDef, TypeAscription, WithClause,
+        AnyDoc, AnyFunctionBody, AnyType, AssocTypeDecl, AssocTypeDef, ClassDef, DefaultValue,
+        Directive, DocLine, EnumDef, EnumVariant, Field, FunctionDef, GenericParamList,
+        ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink, LetItem, MethodSig, Name,
+        Param, ParamList, RequiresClause, ReturnType, StringLit, TestDef, ThrowsClause,
+        TypeAliasDef, TypeAscription, WithClause,
     },
     token::{Token, TokenIdx, TokenSet},
     tree::{AnyNodeId, Id, List, NodeUnion},
 };
 
 use crate::{
-    format::{FormatNode, Formatter, layout::multi_line_before_last},
+    format::{FormatNode, Formatter},
     ir::{Doc, GroupId},
 };
 
@@ -341,32 +341,7 @@ impl FormatNode for ClassDef {
     }
 }
 
-/// The attributes after a member's name or type: on its line when they fit,
-/// else each on a line of its own, indented. One with a multi-line template
-/// in it is measured by its first line, so a `@description(…)` holding one
-/// stays on the member's line — unless another attribute follows it, which
-/// would land on the template's closing line: then each takes a line of its
-/// own.
-fn attributes<'a>(f: &Formatter<'a>, attrs: List<Id<Attribute>>) -> Doc<'a> {
-    let d = f.docs;
-    let docs: Vec<Doc<'a>> = f
-        .tree
-        .list(attrs)
-        .iter()
-        .map(|&attr| f.node(attr))
-        .collect();
-    d.concat([
-        multi_line_before_last(&docs),
-        d.indent(
-            d.concat(
-                docs.iter()
-                    .map(|&attr| d.concat([Doc::SOFT_LINE_OR_SPACE, attr])),
-            ),
-        ),
-    ])
-}
-
-/// `name: T @attrs,` — the colon and the comma are canonical.
+/// `name: T,` — the colon and the comma are canonical.
 impl FormatNode for Field {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -384,7 +359,6 @@ impl FormatNode for Field {
                             node.colon.map(|colon| colon.idx),
                             f.tree.present(node.ty),
                         ),
-                        attributes(f, node.attrs),
                     ]),
                 ),
             ])),
@@ -412,7 +386,7 @@ impl FormatNode for EnumDef {
     }
 }
 
-/// `Name @attrs,`
+/// `Name,`
 impl FormatNode for EnumVariant {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -420,7 +394,7 @@ impl FormatNode for EnumVariant {
         let name = f.tree.get(node.name).token.idx;
         d.concat([
             f.docs(node.docs, name),
-            d.group(d.concat([f.node(node.name), attributes(f, node.attrs)])),
+            f.node(node.name),
             f.separator(node.sep, ","),
         ])
     }

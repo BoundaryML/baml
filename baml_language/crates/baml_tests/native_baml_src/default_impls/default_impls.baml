@@ -121,7 +121,8 @@ class Money {
 
 class Order {
     id: string,
-    total_cents: int @Min(value = 1),
+    @Min(value = 1)
+    total_cents: int,
     money: Money,
 }
 
@@ -428,7 +429,8 @@ test "dynamic reflect.Package.compile class dispatches through host default impl
         {
             "dyn.baml": `
 class DynItem {
-    qty: int @host.default_impls.Min(value = 5),
+    @host.default_impls.Min(value = 5)
+    qty: int,
 }
 
 function make_bad() -> unknown throws never {

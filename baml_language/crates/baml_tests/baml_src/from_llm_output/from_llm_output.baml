@@ -2,7 +2,7 @@
 //
 // What a model is shown (the output format, `baml.json.schema`) and how its
 // answer is read (`sap.parse`, `sap.coerce`, running a spec) agree:
-// both use the shape. A type's `@@description` is the hint the model sees.
+// both use the shape. A type's `@description` is the hint the model sees.
 // Structured outputs and tool arguments are covered in their own namespaces
 // (`llm_openai_structured`, `llm_tool_arguments`).
 //
@@ -237,6 +237,7 @@ test "baml.json.schema describes an Instant field as a string" {
 // ─── a user type that is also read from code's JSON ──────────────────────────
 
 /// Developer docs: never shown to a model.
+@sap.Description(text = "An amount and an ISO 4217 currency code, for example 12.50 USD")
 class LlmOutputMoney {
     cents: int,
     currency: string,
@@ -264,8 +265,6 @@ class LlmOutputMoney {
             LlmOutputMoney { cents: cents, currency: parts[1] }
         }
     }
-
-    @@sap.Description(text = "An amount and an ISO 4217 currency code, for example 12.50 USD")
 }
 
 class LlmOutputOrder {
@@ -532,6 +531,7 @@ class LlmOutputTreeShape {
     children: LlmOutputTree[],
 }
 
+@sap.Description(text = "A tree of labels")
 class LlmOutputTree {
     label: string,
     kids: LlmOutputTree[],
@@ -543,8 +543,6 @@ class LlmOutputTree {
             LlmOutputTree { label: shape.label.to_upper_case(), kids: shape.children }
         }
     }
-
-    @@sap.Description(text = "A tree of labels")
 }
 
 function LlmOutputExtractTree_spec(text: string) -> ai.FunctionSpec<LlmOutputTree> {
@@ -711,6 +709,7 @@ test "an enum can be written as its shape too" {
 
 // ─── a generic type ──────────────────────────────────────────────────────────
 
+@sap.Description(text = "Two items, written as a list")
 class LlmOutputPair<T> {
     first: T,
     second: T,
@@ -725,8 +724,6 @@ class LlmOutputPair<T> {
             LlmOutputPair { first: shape[0], second: shape[1] }
         }
     }
-
-    @@sap.Description(text = "Two items, written as a list")
 }
 
 // A generic class with a shaped field.

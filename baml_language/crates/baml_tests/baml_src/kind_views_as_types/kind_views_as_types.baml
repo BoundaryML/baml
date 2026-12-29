@@ -4,11 +4,10 @@
 // `TypeView` methods. None of these need `.as_type()`.
 
 /// An item of a tag list.
+@sap.Alias(name = "Entry")
+@sap.Description(text = "One item")
 class Item {
     label: string,
-
-    @@sap.Alias(name = "Entry")
-    @@sap.Description(text = "One item")
 }
 
 class Note {

@@ -14,7 +14,8 @@
 // ─── fixtures ────────────────────────────────────────────────────────────────
 
 enum StructuredMood {
-    Happy @sap.Alias(name = "happy")
+    @sap.Alias(name = "happy")
+    Happy
     Sad
 }
 
@@ -23,7 +24,8 @@ class StructuredPlace {
 }
 
 class StructuredAnswer {
-    title: string @sap.Alias(name = "headline"),
+    @sap.Alias(name = "headline")
+    title: string,
     mood: StructuredMood,
     note: string?,
     /// Where it happened.
@@ -338,7 +340,8 @@ test "media in a union member with no JSON form does not reach the answer" {
 // does not reject the type: the field holds its empty value.
 class StructuredSkipsPhoto {
     caption: string,
-    thumb: image? @sap.Skip,
+    @sap.Skip
+    thumb: image?,
 }
 
 function StructuredSkipsPhotoPick_spec(question: string) -> ai.FunctionSpec<StructuredSkipsPhoto> {
@@ -446,7 +449,8 @@ test "a string the type refuses is a parse failure with the refusal" {
 // ─── a value that does not fit ───────────────────────────────────────────────
 
 class StructuredAgenda {
-    title: string @sap.Alias(name = "headline"),
+    @sap.Alias(name = "headline")
+    title: string,
     meeting: StructuredMeeting,
 }
 

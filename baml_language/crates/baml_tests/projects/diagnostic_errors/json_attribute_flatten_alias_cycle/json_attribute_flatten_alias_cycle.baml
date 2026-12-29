@@ -4,4 +4,4 @@
 // The cycle itself is also reported (E0068 on `A` and `B`), as expected.
 type A = B
 type B = A
-class C { x: A @baml.json.Flatten }
+class C { @baml.json.Flatten x: A }

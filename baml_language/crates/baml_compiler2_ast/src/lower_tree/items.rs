@@ -14,8 +14,8 @@ use baml_syntax::{
     nodes::{
         AnyClassMember, AnyDoc, AnyEnumMember, AnyExpr, AnyFunctionBody, AnyImplMember,
         AnyInterfaceMember, AnyItem, AnyPattern, AnyType, ArgList, AssocTypeDecl, AssocTypeDef,
-        Attribute, Block, BlockAttr, ClassDef, DirectiveKind, EnumDef, EnumVariant, Field,
-        FileTree, FunctionDef, GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef,
+        Attribute, Block, ClassDef, DirectiveKind, EnumDef, EnumVariant, Field, FileTree,
+        FunctionDef, GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef,
         InterfaceFieldLink, LetItem, MethodSig, RemovedItem, TestDef, TypeAliasDef, WithClause,
     },
     token::{TokenIdx, TokenKind},
@@ -196,8 +196,7 @@ fn span_from(start: TextRange, end: TextRange) -> TextRange {
 }
 
 impl<'t> Items<'t> {
-    /// A member's span: from its first own token
-    /// (`start`) to the end of its last part before the separator it owns.
+    /// A member's span: from `start`, its first attribute or own token, to the end of its last part before the separator it owns.
     fn member_span(&self, start: TextRange, node: TextRange, sep: Option<TokenIdx>) -> TextRange {
         let end = match sep.and_then(|sep| self.v.tree.tokens().prev_significant(sep)) {
             Some(last) => self.v.token_range(last).end(),
@@ -238,7 +237,7 @@ impl<'t> Items<'t> {
             .iter()
             .filter_map(|doc| match doc {
                 AnyDoc::Doc(id) => Some(self.v.node(*id).token.idx),
-                AnyDoc::Directive(_) | AnyDoc::Bogus(_) => None,
+                AnyDoc::Directive(_) | AnyDoc::Attribute(_) | AnyDoc::Bogus(_) => None,
             })
             .map(|token| {
                 let text = self.v.text(token);
@@ -323,7 +322,7 @@ impl<'t> Items<'t> {
     fn trace_hook(&self, docs: List<AnyDoc>) -> Option<TraceHookDirective> {
         let mut hooks = self.v.tree.list(docs).iter().filter_map(|doc| match doc {
             AnyDoc::Directive(id) if self.v.node(*id).kind == DirectiveKind::Trace => Some(*id),
-            AnyDoc::Directive(_) | AnyDoc::Doc(_) | AnyDoc::Bogus(_) => None,
+            AnyDoc::Directive(_) | AnyDoc::Doc(_) | AnyDoc::Attribute(_) | AnyDoc::Bogus(_) => None,
         });
         let directive = *self.v.node(hooks.next()?);
         let second = hooks.next();
@@ -340,28 +339,31 @@ impl<'t> Items<'t> {
         })
     }
 
-    /// One `@@` attribute; none when its name is missing (reported by the
-    /// parser).
-    fn block_attribute(&self, id: Id<BlockAttr>, tag_ctx: &mut LoweringContext) -> Option<TagAttr> {
-        let attr = *self.v.node(id);
-        Some(self.tag_attr(attr.path.ok()?, attr.args, self.v.range_of(id), tag_ctx))
+    /// The attributes among a declaration's docs.
+    fn attribute_ids(&self, docs: List<AnyDoc>) -> impl Iterator<Item = Id<Attribute>> + 't {
+        self.v.tree.list(docs).iter().filter_map(|doc| match doc {
+            AnyDoc::Attribute(id) => Some(*id),
+            AnyDoc::Doc(_) | AnyDoc::Directive(_) | AnyDoc::Bogus(_) => None,
+        })
     }
 
-    /// The `@` attributes of a member.
-    fn member_attributes(
-        &self,
-        attrs: List<Id<Attribute>>,
-        tag_ctx: &mut LoweringContext,
-    ) -> Vec<TagAttr> {
-        self.v
-            .tree
-            .list(attrs)
-            .iter()
-            .filter_map(|&id| {
+    /// The `@` attributes of a declaration; one whose name is missing was
+    /// reported by the parser.
+    fn attributes(&self, docs: List<AnyDoc>, tag_ctx: &mut LoweringContext) -> Vec<TagAttr> {
+        self.attribute_ids(docs)
+            .filter_map(|id| {
                 let attr = *self.v.node(id);
                 Some(self.tag_attr(attr.path.ok()?, attr.args, self.v.range_of(id), tag_ctx))
             })
             .collect()
+    }
+
+    /// Where a declaration that takes attributes starts: at the first of
+    /// them, else at `token`, its own first token.
+    fn declaration_start(&self, docs: List<AnyDoc>, token: TextRange) -> TextRange {
+        self.attribute_ids(docs)
+            .next()
+            .map_or(token, |id| self.v.range_of(id))
     }
 
     fn tag_attr(
@@ -681,7 +683,8 @@ impl<'t> Items<'t> {
         let v = self.v;
         let class = *v.node(id);
         let head = class.rust.map_or(class.kw.idx, |rust| rust.idx);
-        let span = span_from(v.token_range(head), v.range_of(id));
+        let start = self.declaration_start(class.docs, v.token_range(head));
+        let span = span_from(start, v.range_of(id));
         let Ok(name_id) = class.name else {
             // The parser reported the missing name.
             return None;
@@ -692,8 +695,8 @@ impl<'t> Items<'t> {
         let mut fields = Vec::new();
         let mut methods = Vec::new();
         let mut implements = Vec::new();
-        let mut attributes = Vec::new();
         let mut tag_ctx = LoweringContext::new();
+        let attributes = self.attributes(class.docs, &mut tag_ctx);
         for &member in v.tree.list(class.members) {
             match member {
                 AnyClassMember::Field(id) => fields.push(self.field(
@@ -707,9 +710,6 @@ impl<'t> Items<'t> {
                 }
                 AnyClassMember::Implements(id) => {
                     implements.extend(self.implements_block(id, &generic_params, &self_type));
-                }
-                AnyClassMember::BlockAttr(id) => {
-                    attributes.extend(self.block_attribute(id, &mut tag_ctx));
                 }
                 // Reported by the parser.
                 AnyClassMember::Bogus(_) => {}
@@ -761,7 +761,7 @@ impl<'t> Items<'t> {
         let field = *v.node(id);
         let name = v.name(field.name);
         let span = self.member_span(
-            v.name_range(field.name),
+            self.declaration_start(field.docs, v.name_range(field.name)),
             v.range_of(id),
             field.sep.map(|sep| sep.idx),
         );
@@ -772,7 +772,7 @@ impl<'t> Items<'t> {
             Err(_) => TypeExprKind::Error.at(span),
         };
         FieldDef {
-            attributes: self.member_attributes(field.attrs, tag_ctx),
+            attributes: self.attributes(field.docs, tag_ctx),
             docstring: self.docstring(field.docs),
             name,
             type_expr,
@@ -784,20 +784,18 @@ impl<'t> Items<'t> {
     fn enum_def(&mut self, id: Id<EnumDef>) -> Option<ast::EnumDef> {
         let v = self.v;
         let enum_def = *v.node(id);
-        let span = span_from(v.token_range(enum_def.kw.idx), v.range_of(id));
+        let start = self.declaration_start(enum_def.docs, v.token_range(enum_def.kw.idx));
+        let span = span_from(start, v.range_of(id));
         let Ok(name_id) = enum_def.name else {
             // The parser reported the missing name.
             return None;
         };
         let mut variants = Vec::new();
-        let mut attributes = Vec::new();
         let mut tag_ctx = LoweringContext::new();
+        let attributes = self.attributes(enum_def.docs, &mut tag_ctx);
         for &member in v.tree.list(enum_def.members) {
             match member {
                 AnyEnumMember::Variant(id) => variants.push(self.variant(id, &mut tag_ctx)),
-                AnyEnumMember::BlockAttr(id) => {
-                    attributes.extend(self.block_attribute(id, &mut tag_ctx));
-                }
                 AnyEnumMember::Bogus(_) => {}
             }
         }
@@ -823,10 +821,10 @@ impl<'t> Items<'t> {
         let variant = *v.node(id);
         VariantDef {
             name: v.name(variant.name),
-            attributes: self.member_attributes(variant.attrs, tag_ctx),
+            attributes: self.attributes(variant.docs, tag_ctx),
             docstring: self.docstring(variant.docs),
             span: self.member_span(
-                v.name_range(variant.name),
+                self.declaration_start(variant.docs, v.name_range(variant.name)),
                 v.range_of(id),
                 variant.sep.map(|sep| sep.idx),
             ),
@@ -837,7 +835,8 @@ impl<'t> Items<'t> {
     fn interface(&mut self, id: Id<InterfaceDef>) -> Option<ast::InterfaceDef> {
         let v = self.v;
         let iface = *v.node(id);
-        let span = span_from(v.token_range(iface.kw.idx), v.range_of(id));
+        let start = self.declaration_start(iface.docs, v.token_range(iface.kw.idx));
+        let span = span_from(start, v.range_of(id));
         let Ok(name_id) = iface.name else {
             // The parser reported the missing name.
             return None;
@@ -871,8 +870,8 @@ impl<'t> Items<'t> {
         let mut required_methods = Vec::new();
         let mut associated_types = Vec::new();
         let mut default_methods = Vec::new();
-        let mut attributes = Vec::new();
         let mut tag_ctx = LoweringContext::new();
+        let attributes = self.attributes(iface.docs, &mut tag_ctx);
         for &member in v.tree.list(iface.members) {
             match member {
                 AnyInterfaceMember::Field(id) => fields.push(self.field(
@@ -888,9 +887,6 @@ impl<'t> Items<'t> {
                 AnyInterfaceMember::Method(id) => {
                     self.reject_bodiless_member(id, "an interface");
                     default_methods.extend(self.function(id));
-                }
-                AnyInterfaceMember::BlockAttr(id) => {
-                    attributes.extend(self.block_attribute(id, &mut tag_ctx));
                 }
                 AnyInterfaceMember::Bogus(_) => {}
             }

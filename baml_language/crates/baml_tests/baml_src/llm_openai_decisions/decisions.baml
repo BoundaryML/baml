@@ -1,30 +1,42 @@
+@sap.Description(text = "Which team should handle this ticket?")
 enum Team {
-    Billing @sap.Description(text = "Payments and refunds"),
-    Technical @sap.Alias(name = "tech") @sap.Description(text = "Bugs and outages"),
+    @sap.Description(text = "Payments and refunds")
+    Billing,
+    @sap.Alias(name = "tech")
+    @sap.Description(text = "Bugs and outages")
+    Technical,
     Account,
-    Hidden @sap.Skip,
-    @@sap.Description(text = "Which team should handle this ticket?")
+    @sap.Skip
+    Hidden,
 }
 
 class Sentiment {
-    angry: bool @sap.Description(text = "Is the customer angry?"),
-    churn: float @sap.Description(text = "How likely is cancellation?"),
+    @sap.Description(text = "Is the customer angry?")
+    angry: bool,
+    @sap.Description(text = "How likely is cancellation?")
+    churn: float,
 }
 
 class Report {
-    route: Team @sap.Alias(name = "department"),
-    customer: Sentiment @sap.Alias(name = "the customer"),
-    agent: Sentiment @sap.Alias(name = "the agent"),
-    mood: "calm" | "angry" @sap.Description(text = "What is the mood?"),
+    @sap.Alias(name = "department")
+    route: Team,
+    @sap.Alias(name = "the customer")
+    customer: Sentiment,
+    @sap.Alias(name = "the agent")
+    agent: Sentiment,
+    @sap.Description(text = "What is the mood?")
+    mood: "calm" | "angry",
 }
 
 class Judged<T> {
     value: T,
-    confident: bool @sap.Description(text = "Is the judgment clear?"),
+    @sap.Description(text = "Is the judgment clear?")
+    confident: bool,
 }
 
 class Override {
-    route: Team @sap.Description(text = "Who owns the escalation?"),
+    @sap.Description(text = "Who owns the escalation?")
+    route: Team,
 }
 
 class Node {
@@ -45,15 +57,20 @@ class Empty {
 
 class WithSkipped {
     route: Team,
-    notes: string? @sap.Skip,
-    internal: unknown @sap.Skip,
-    flag: bool? @sap.Skip,
-    media: image? @sap.Skip,
+    @sap.Skip
+    notes: string?,
+    @sap.Skip
+    internal: unknown,
+    @sap.Skip
+    flag: bool?,
+    @sap.Skip
+    media: image?,
 }
 
 class InvalidSkipped {
     route: Team,
-    notes: string @sap.Skip,
+    @sap.Skip
+    notes: string,
 }
 
 function SkipFields_spec(message: string) -> ai.FunctionSpec<WithSkipped> {
@@ -713,7 +730,8 @@ class ExactChoice {
     // The enum's wire key is "tech"; the literal's is "Technical".
     // JSON serializes both values as "Technical", so assembling the class
     // through JSON would lose which one was chosen.
-    route: Team | "Technical" @sap.Description(text = "Choose a team or the literal label"),
+    @sap.Description(text = "Choose a team or the literal label")
+    route: Team | "Technical",
 }
 
 function ExactChoiceResult_spec(message: string) -> ai.FunctionSpec<ExactChoice> {

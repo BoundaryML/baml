@@ -1,4 +1,4 @@
-//! Typed declaration tags (`@Path(...)` and `@@Path(...)`).
+//! Typed declaration tags (`@Path(...)`).
 //!
 //! Resolves each tag attached to a `class`, class field, `enum`, or enum
 //! variant against normal BAML type scope, verifies that the resolved class
@@ -88,7 +88,7 @@ pub struct ResolvedTag<'db> {
     /// `owner`'s `TagExprs` arena), `None` when omitted (callee evaluates its
     /// default via `Constant::OmittedArg`).
     pub param_args: Vec<Option<ExprId>>,
-    /// Source span of the `@Path(...)` or `@@Path(...)` attachment.
+    /// Source span of the `@Path(...)` attachment.
     pub span: TextRange,
 }
 
@@ -266,7 +266,7 @@ fn extract_static_string_const<'db>(
     }
 }
 
-/// Compiler-recognized stdlib tags extracted from a class's `@@` tags.
+/// Compiler-recognized stdlib tags extracted from a class's `@` tags.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StdlibClassTags {
     pub alias: Option<String>,
@@ -291,7 +291,7 @@ pub struct StdlibFieldTags {
     pub redact: bool,
 }
 
-/// Compiler-recognized stdlib tags extracted from an enum's `@@` tags.
+/// Compiler-recognized stdlib tags extracted from an enum's `@` tags.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StdlibEnumTags {
     pub alias: Option<String>,
@@ -451,7 +451,7 @@ pub struct CheckedEnumTags<'db> {
 #[allow(unsafe_code)]
 unsafe impl salsa::SalsaValue for CheckedEnumTags<'_> {}
 
-/// Validate and resolve all typed `@` / `@@` tags on `class` and its fields.
+/// Validate and resolve all typed `@` tags on `class` and its fields.
 #[salsa::tracked(returns(ref))]
 pub fn checked_class_tags<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -500,7 +500,7 @@ pub fn checked_class_tags<'db>(
     out
 }
 
-/// Validate and resolve all typed `@` / `@@` tags on `enm` and its variants.
+/// Validate and resolve all typed `@` tags on `enm` and its variants.
 #[salsa::tracked(returns(ref))]
 pub fn checked_enum_tags<'db>(
     db: &'db dyn baml_compiler2_hir::Db,

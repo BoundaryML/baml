@@ -100,14 +100,14 @@ test "interface-wrapped recursive generic fails before interface walk" {
     )
 }
 
+@sap.Alias(name = "Container")
 class Box<T> {
     value: T,
-    @@sap.Alias(name = "Container")
 }
 
+@sap.Alias(name = "Container")
 class Crate<T> {
     value: T,
-    @@sap.Alias(name = "Container")
 }
 
 class Both {
@@ -155,10 +155,10 @@ test "open interface in second generic specialization is rejected" {
     )
 }
 
+@sap.Alias(name = "Sleeve")
 class BoxRec<T> {
     value: T,
     next: BoxRec<T>?,
-    @@sap.Alias(name = "Sleeve")
 }
 
 function RenderPair_spec<T, U>() -> ai.FunctionSpec<BoxRec<T> | BoxRec<U>> {

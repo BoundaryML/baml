@@ -1,5 +1,5 @@
 //! Item declarations and typed tags: what opens a declaration where the
-//! cursor stands, and which visible tag classes apply at an `@` / `@@`
+//! cursor stands, and which visible tag classes apply at an `@`
 //! position.
 
 use std::collections::HashSet;
@@ -100,19 +100,28 @@ fn format_qualified(prefix: &str, ns: &[Name], name: &Name) -> String {
 }
 
 /// Complete every visible tag class (both user-defined and stdlib/dependency)
-/// that implements the position's `reflect.<Pos>Tag` interface.
+/// that implements the `reflect.<Pos>Tag` interface of one of `positions`.
 pub(crate) fn complete_attributes(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
-    position: AttributePosition,
+    positions: &[AttributePosition],
     out: &mut Completions<'_>,
 ) {
-    let Some(tag_pos) = tag_position_for(position) else {
-        return;
-    };
-
-    let pkg_info = file_package(db, file);
     let mut seen: HashSet<String> = HashSet::new();
+    for tag_pos in positions.iter().copied().filter_map(tag_position_for) {
+        complete_tags(db, file, tag_pos, &mut seen, out);
+    }
+}
+
+/// Complete the tag classes for `tag_pos` whose names are not `seen` yet.
+fn complete_tags(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    tag_pos: TagPosition,
+    seen: &mut HashSet<String>,
+    out: &mut Completions<'_>,
+) {
+    let pkg_info = file_package(db, file);
 
     // 1. Current package: offer bare names for the file's own namespace and
     //    `root.<ns>.<Name>` for other namespaces in the same package.

@@ -132,7 +132,7 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// publisher's API key in the packed dispatch envelope.
 ///
 /// Version 29: a `Class` and each of its fields carry `redact`, whether
-/// telemetry records a redaction in place of the value (`@@trace.redact`,
+/// telemetry records a redaction in place of the value (`@trace.redact`,
 /// `@trace.redact`).
 ///
 /// Version 30: a class field and an enum variant carry their `@json`

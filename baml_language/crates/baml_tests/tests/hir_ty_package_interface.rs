@@ -50,7 +50,9 @@ interface View<T> requires Parent {
 }
 
 class Box<T extends View<int>> {
-    value T @sap.Description(text = "payload") @sap.Alias(name = "val")
+    @sap.Description(text = "payload")
+    @sap.Alias(name = "val")
+    value T
 
     function get_value(self) -> T throws never {
         self.value
@@ -2261,18 +2263,21 @@ fn bmeta_carries_sdk_codegen_metadata() {
     db.workspace(std::path::Path::new("/bmeta-sdk-metadata"));
     let source = r#"
 /// A documented record.
+@baml.json.OmitNulls
 class Record {
     /// Primary identifier.
-    id: string @baml.json.Rename(key = "recordId"),
-    extra: map<string, json> @baml.json.Flatten,
+    @baml.json.Rename(key = "recordId")
+    id: string,
+    @baml.json.Flatten
+    extra: map<string, json>,
     note: string?,
-    @@baml.json.OmitNulls
 }
 
 /// An explicit status.
 enum Status {
     /// Currently running.
-    Active @baml.json.Rename(key = "active"),
+    @baml.json.Rename(key = "active")
+    Active,
     Done,
 }
 

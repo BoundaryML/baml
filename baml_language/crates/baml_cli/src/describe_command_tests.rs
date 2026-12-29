@@ -1770,7 +1770,6 @@ fn render_schema_attribute_topic() {
     let output = capture_keyword("alias");
     assert!(output.contains("Overrides the prompt and parsed name"));
     assert!(output.contains(r#"@sap.Alias(name = "...")"#));
-    assert!(output.contains(r#"@@sap.Alias(name = "...")"#));
 }
 
 #[test]

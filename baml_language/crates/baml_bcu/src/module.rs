@@ -341,7 +341,7 @@ pub struct LocalClassDecl {
     pub methods: Vec<(Name, FuncId)>,
     /// Optional BEP-042 `cleanup` finalizer method.
     pub cleanup: Option<FuncId>,
-    /// Typed `@@` tags attached to this class, in declaration order.
+    /// Typed `@` tags attached to this class, in declaration order.
     pub tags: Vec<LocalTagEntry>,
 }
 
@@ -377,7 +377,7 @@ pub struct LocalEnumDecl {
     pub description: Option<String>,
     pub alias: Option<String>,
     pub docstring: Option<String>,
-    /// Typed `@@` tags attached to this enum, in declaration order.
+    /// Typed `@` tags attached to this enum, in declaration order.
     pub tags: Vec<LocalTagEntry>,
 }
 

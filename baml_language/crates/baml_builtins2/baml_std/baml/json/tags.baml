@@ -39,7 +39,7 @@ class Fallback {
     }
 }
 
-/// Omit `null`-valued fields when encoding a class to JSON (`@@baml.json.OmitNulls`).
+/// Omit `null`-valued fields when encoding a class to JSON (`@baml.json.OmitNulls`).
 class OmitNulls {
     implements reflect.Tag {}
 

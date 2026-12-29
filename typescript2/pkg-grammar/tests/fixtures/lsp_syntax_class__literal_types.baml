@@ -1,7 +1,8 @@
 class TestLiterals {
   a "SingleLiteral"
   b "Field" | "With" | "Multiple" | "Literals"
-  c "Field" | "With" | "Some" @description("Description")
+  @description("Description")
+  c "Field" | "With" | "Some"
   d 2 | 3
   e "Optional"?
   f 2 | "SomeString"

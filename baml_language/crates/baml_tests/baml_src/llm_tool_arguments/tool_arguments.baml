@@ -12,14 +12,17 @@
 
 enum ToolArgGymType {
     COMMERCIAL
-    GARAGE @sap.Alias(name = "garage-gym")
+    @sap.Alias(name = "garage-gym")
+    GARAGE
 }
 
 class ToolArgGym {
-    name: string @sap.Alias(name = "label"),
+    @sap.Alias(name = "label")
+    name: string,
     gym_type: ToolArgGymType,
     tags: string[],
-    notes: string @sap.Skip,
+    @sap.Skip
+    notes: string,
 }
 
 class ToolArgPlan {
@@ -346,7 +349,8 @@ type ToolArgHandler = (string) -> string throws never;
 
 class ToolArgSkipsImage {
     label: string,
-    picture: image @sap.Skip,
+    @sap.Skip
+    picture: image,
 }
 
 function tool_arg_coerce_unmodelled() -> string {

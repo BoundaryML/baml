@@ -43,7 +43,7 @@ crate::define_tree! {
         WithClause, RemovedItem,
         GenericParamList, GenericParam, GenericParamBounds, GenericArgs, TypeArgs, AssocTypeBinding,
         ParamList, Param, TypeAscription, DefaultValue,
-        Attribute, BlockAttr, DottedName,
+        Attribute, DottedName,
         // types
         PathType, LiteralType, ParenType, TupleType, FunctionType, FunctionTypeParam, OptionalType, ArrayType,
         UnionType, QualifiedPath,
@@ -71,7 +71,7 @@ crate::define_tree! {
         UnionArm, PatternArm, BoundArm,
         AnyItem, AnyClassMember, AnyEnumMember, AnyInterfaceMember, AnyImplMember,
         AnyStmt, AnyObjectMember, AnyMapMember, AnyTemplatePart,
-        AnyDoc, Id<Attribute>, Id<CatchClause>, Id<CatchArm>, Id<MatchArm>,
+        AnyDoc, Id<CatchClause>, Id<CatchArm>, Id<MatchArm>,
         Id<TemplateElif>,
         PathSegment, ArrayElement,
         SepItem<AnyType, punct::Comma>,

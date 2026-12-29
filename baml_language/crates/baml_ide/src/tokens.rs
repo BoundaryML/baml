@@ -28,11 +28,10 @@ use baml_syntax::{
     index::TreeIndex,
     nodes::{
         AnyObjectCtor, Arg, AssocTypeBinding, AssocTypeDecl, AssocTypeDef, Attribute,
-        BindingPattern, BlockAttr, CatchClause, ClassDef, DottedName, EnumDef, EnumVariant, Field,
-        FileTree, FunctionDef, GenericApplyExpr, GenericParam, ImplementsBlock, ImplementsFor,
-        InterfaceDef, InterfaceFieldLink, LetItem, MethodSig, Name as NameNode, ObjectField,
-        ObjectLiteral, Param, PathExpr, PathType, QualifiedPath, RemovedItem, TypeAliasDef,
-        TypeBindingStmt,
+        BindingPattern, CatchClause, ClassDef, DottedName, EnumDef, EnumVariant, Field, FileTree,
+        FunctionDef, GenericApplyExpr, GenericParam, ImplementsBlock, ImplementsFor, InterfaceDef,
+        InterfaceFieldLink, LetItem, MethodSig, Name as NameNode, ObjectField, ObjectLiteral,
+        Param, PathExpr, PathType, QualifiedPath, RemovedItem, TypeAliasDef, TypeBindingStmt,
     },
     ops::{AnyOperator, OpTok, Operator as _},
     token::{TokenIdx, TokenKind, TokenSet as _, sets::CommentToken},
@@ -600,7 +599,7 @@ impl Walk<'_> {
                 emit(range, plain(SemanticTokenType::Number), out);
                 return 0;
             }
-            TokenKind::At | TokenKind::AtAt => {
+            TokenKind::At => {
                 emit(range, plain(SemanticTokenType::Decorator), out);
                 return 0;
             }
@@ -735,9 +734,7 @@ impl Walk<'_> {
             self.interface_field_link(link, name, idx)
         } else if let Some(dotted) = parent.cast::<DottedName>() {
             let grandparent = self.parent(any(dotted))?;
-            if grandparent.cast::<Attribute>().is_some()
-                || grandparent.cast::<BlockAttr>().is_some()
-            {
+            if grandparent.cast::<Attribute>().is_some() {
                 Some(plain(SemanticTokenType::Decorator))
             } else if grandparent.cast::<ObjectField>().is_some() {
                 // A bare-word key (before the `:`) is a `Property`.

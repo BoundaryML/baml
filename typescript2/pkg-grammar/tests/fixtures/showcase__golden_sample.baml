@@ -16,8 +16,10 @@ class LineItem {
 }
 
 class Invoice {
-    vendor: string @alias("seller"),
-    status: "draft" | "final" @description("invoice state"),
+    @alias("seller")
+    vendor: string,
+    @description("invoice state")
+    status: "draft" | "final",
     items: LineItem[],
     note: string?,
 }

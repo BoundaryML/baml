@@ -72,9 +72,12 @@ interface HiddenOpen {}
 
 class SkipControl {
     visible: string,
-    raw_blob: uint8array? @sap.Skip,
-    dynamic: unknown @sap.Skip,
-    open: HiddenOpen? @sap.Skip,
+    @sap.Skip
+    raw_blob: uint8array?,
+    @sap.Skip
+    dynamic: unknown,
+    @sap.Skip
+    open: HiddenOpen?,
 }
 
 class Wrapper<T> {
@@ -224,7 +227,8 @@ class Loop {
 
 class HoldsSkippedType {
     name: string,
-    kind: reflect.Type @sap.Skip,
+    @sap.Skip
+    kind: reflect.Type,
 }
 
 interface OpenOutput {

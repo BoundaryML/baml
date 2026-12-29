@@ -1,1 +1,2 @@
-interface Marker {@@internal}
+@internal
+interface Marker {}

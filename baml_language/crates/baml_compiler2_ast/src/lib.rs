@@ -965,12 +965,11 @@ function Broken(: int, b: string = "x") -> string {
     }
 
     #[test]
-    fn a_block_attribute_in_a_class_body_is_the_class_s() {
-        // A `@@` attribute is written inside the body of the declaration it
-        // describes, wherever among the members it sits; a method takes none.
+    fn an_attribute_before_a_class_is_the_class_s() {
+        // An attribute precedes the declaration it annotates.
         let source = r#"
+@internal.uses(engine_ctx)
 class Response {
-  @@internal.uses(engine_ctx)
   //rust:async
   rust function text(self) -> string throws baml.errors.Io
 }
@@ -1712,7 +1711,8 @@ function main() -> string {
     fn raw_string_hint_only_where_raw_strings_parse() {
         let source = r#"
 class C {
-  a string @description("\d")
+  @description("\d")
+  a string
 }
 
 type T = "\d" | "ok"
@@ -1819,10 +1819,13 @@ function main() -> string {
     fn class_field_attributes_lower_onto_the_field() {
         let source = r#"
 class Foo {
-  a Fizz @alias("bar") @stream.done
-  b A | B @custom("read-back")
+  @alias("bar")
+  @stream.done
+  a Fizz
+  @custom("read-back")
+  b A | B
+  @description("next line")
   c string?
-    @description("next line")
   d string
 }
 "#;
@@ -1858,7 +1861,8 @@ class Foo {
     fn interface_field_attributes_lower_onto_the_field() {
         let source = r#"
 interface Named {
-  name string @alias("label")
+  @alias("label")
+  name string
 }
 "#;
         let items = parse_and_lower(source);

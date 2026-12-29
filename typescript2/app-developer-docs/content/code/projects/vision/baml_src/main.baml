@@ -209,14 +209,16 @@ function compare_labeled_receipts() -> string {
 class ReceiptItem {
     name: string,
     quantity: int?,
-    price: float? @sap.Description(text = "Line total, before tax."),
+    @sap.Description(text = "Line total, before tax.")
+    price: float?,
 }
 
 class Receipt {
     merchant: string?,
     items: ReceiptItem[],
     total: float?,
-    currency: string? @sap.Description(text = "Currency code, if shown on the receipt."),
+    @sap.Description(text = "Currency code, if shown on the receipt.")
+    currency: string?,
 }
 
 // docs:end receipt-type

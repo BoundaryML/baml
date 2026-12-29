@@ -1,6 +1,6 @@
 ---
 source: crates/baml_parser/src/tests.rs
-expression: "tree(\"function f(x: \\\"a\\\\d\\\") -> int {\\n  let s = \\\"\\\\d\\\";\\n  let b = b\\\"\\\\u{41}\\u{e9}\\\";\\n  let t = `a\\\\q${x}b\\\\z`;\\n  let r = r\\\"\\\\d\\\";\\n  match (x) { \\\"\\\\d\\\" => 1, _ => 2 }\\n}\\nclass C { x: string @alias(\\\"\\\\d\\\") }\\n\")"
+expression: "tree(\"function f(x: \\\"a\\\\d\\\") -> int {\\n  let s = \\\"\\\\d\\\";\\n  let b = b\\\"\\\\u{41}\\u{e9}\\\";\\n  let t = `a\\\\q${x}b\\\\z`;\\n  let r = r\\\"\\\\d\\\";\\n  match (x) { \\\"\\\\d\\\" => 1, _ => 2 }\\n}\\nclass C { @alias(\\\"\\\\d\\\") x: string }\\n\")"
 ---
 SourceFile@0..180
   items: FunctionDef@0..145
@@ -100,23 +100,23 @@ SourceFile@0..180
       token: Word "C" @152..153
     l: LBrace "{" @154..155
     members: Field@156..178
-      name: Name@156..157
-        token: Word "x" @156..157
-      colon: Colon ":" @157..158
-      ty: PathType@159..165
-        head: Name@159..165
-          token: Word "string" @159..165
-      attrs: Attribute@166..178
-        at: At "@" @166..167
-        path: DottedName@167..172
-          head: Name@167..172
-            token: Word "alias" @167..172
-        args: ArgList@172..178
-          l: LParen "(" @172..173
-          args: Arg@173..177
-            value: StringLit@173..177
-              token: String "\"\\d\"" @173..177
-          r: RParen ")" @177..178
+      docs: Attribute@156..168
+        at: At "@" @156..157
+        path: DottedName@157..162
+          head: Name@157..162
+            token: Word "alias" @157..162
+        args: ArgList@162..168
+          l: LParen "(" @162..163
+          args: Arg@163..167
+            value: StringLit@163..167
+              token: String "\"\\d\"" @163..167
+          r: RParen ")" @167..168
+      name: Name@169..170
+        token: Word "x" @169..170
+      colon: Colon ":" @170..171
+      ty: PathType@172..178
+        head: Name@172..178
+          token: Word "string" @172..178
     r: RBrace "}" @179..180
 ---
 InvalidStringEscape { issue: EscapeIssue { start: 1, len: 2, text: "\\d", kind: Unknown('d'), literal: Quoted, suggest_raw_string: false }, range: 16..18 }
@@ -126,4 +126,4 @@ InvalidStringEscape { issue: EscapeIssue { start: 6, len: 2, text: "é", kind: N
 InvalidStringEscape { issue: EscapeIssue { start: 1, len: 2, text: "\\q", kind: Unknown('q'), literal: Backtick, suggest_raw_string: false }, range: 81..83 }
 InvalidStringEscape { issue: EscapeIssue { start: 1, len: 2, text: "\\z", kind: Unknown('z'), literal: Backtick, suggest_raw_string: false }, range: 88..90 }
 InvalidStringEscape { issue: EscapeIssue { start: 0, len: 2, text: "\\d", kind: Unknown('d'), literal: Quoted, suggest_raw_string: false }, range: 125..127 }
-InvalidStringEscape { issue: EscapeIssue { start: 0, len: 2, text: "\\d", kind: Unknown('d'), literal: Quoted, suggest_raw_string: true }, range: 174..176 }
+InvalidStringEscape { issue: EscapeIssue { start: 0, len: 2, text: "\\d", kind: Unknown('d'), literal: Quoted, suggest_raw_string: true }, range: 164..166 }
