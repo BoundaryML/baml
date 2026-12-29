@@ -1,17 +1,16 @@
 //! Evaluation-site proofs for dead-code elimination. Facts are intersected at
 //! joins and invalidated by writes/calls; a proof never classifies a whole local
 //! as nontrapping across its other definitions or uses.
-//!
-//! Pure, Salsa-free port of `baml_compiler2_mir::optimize::effects`.
 
 use std::collections::VecDeque;
 
-use baml_bcu::mir::{
+use baml_type::Literal;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::mir::{
     BinOp, Constant, IndexKind, Local, MirFunctionBody, Operand, OperandKind, Place, RuntimeTy,
     Rvalue, StatementKind, Terminator, UnaryOp, memory,
 };
-use baml_type::Literal;
-use rustc_hash::{FxHashMap, FxHashSet};
 
 const MIN: i64 = baml_type::int::MIN;
 const MAX: i64 = baml_type::int::MAX;
@@ -141,12 +140,16 @@ impl Facts {
     fn read_key(&self, place: &Place, body: &MirFunctionBody) -> Option<ReadKey> {
         let key = match place {
             Place::Local(local) => {
+                // A bare captured local is its cell pointer, which no value
+                // read names.
                 debug_assert!(
                     !body.locals[local.0].is_captured,
                     "bare read of captured {local}"
                 );
                 return Some(ReadKey::Local(self.root(*local)));
             }
+            // The value in a cell may change under any call or closure: no key.
+            // A bare capture is a pointer, never a value read.
             Place::Deref(_) | Place::Capture(_) => return None,
             Place::Field { base, field } => {
                 ReadKey::Field(Box::new(self.read_key(base, body)?), *field)
@@ -373,11 +376,14 @@ impl Facts {
             }
             StatementKind::FreshCell { local, .. } => self.forget(*local),
             StatementKind::Intrinsic {
-                op: baml_bcu::mir::IntrinsicOp::KeepAlive,
+                op: crate::mir::IntrinsicOp::KeepAlive,
                 ..
             }
             | StatementKind::Drop(_)
             | StatementKind::Nop => {}
+            // Aliasing writes may invalidate both a container and references
+            // obtained through it. Do not try to infer disjointness here.
+            // Storing a global forgets every fact, as any heap write does.
             StatementKind::Assign { .. }
             | StatementKind::VirtualFieldStore { .. }
             | StatementKind::StoreGlobal { .. }
@@ -424,6 +430,8 @@ impl Facts {
                     (condition.left, left, right),
                     (condition.right, right, left),
                 ] {
+                    // At the edge of the int range there is no neighbour to
+                    // narrow to; leaving the range as it is stays sound.
                     if excluded.lo == excluded.hi {
                         if range.lo == excluded.lo
                             && let Some(lo) = range.lo.checked_add(1)
@@ -438,6 +446,8 @@ impl Facts {
                 }
             }
             BinOp::Lt | BinOp::Le => {
+                // `x < MIN` and `MAX < x` have no bound to state; leaving the
+                // range as it is stays sound.
                 let strict = i64::from(op == BinOp::Lt);
                 if let Some(hi) = right.hi.checked_sub(strict) {
                     self.constrain(condition.left, Range { lo: MIN, hi });
@@ -471,6 +481,8 @@ impl Facts {
         else {
             return false;
         };
+        // A completed read can be repeated without trapping until a dependency
+        // changes, even when we cannot express its successful bounds test.
         if matches!(self.read_key(place, body), Some(ReadKey::Local(_))) {
             return true;
         }
@@ -491,6 +503,7 @@ impl Facts {
             return offset > 0 && offset <= length.lo;
         }
         let index = self.range(index);
+        // BAML accepts negative array indices relative to the end.
         index.lo >= -length.lo && index.hi < length.lo
     }
 
@@ -576,12 +589,7 @@ fn invert(op: BinOp) -> BinOp {
 
 /// Returns `true` iff `Analysis` could possibly prove `value` discardable
 /// beyond context-free `value.can_discard_with(|_| false)`.
-///
-/// Soundness: `Facts::can_discard` only extends context-free discardability via
-/// `in_bounds` (which only accepts `Place::Index { kind: IndexKind::Array, .. }`)
-/// and `integer_value` (which only accepts `Rvalue::BinaryOp` and
-/// `Rvalue::UnaryOp { op: UnaryOp::Neg(_), .. }`).
-pub(super) fn might_prove_discardable(value: &Rvalue) -> bool {
+pub fn might_prove_discardable(value: &Rvalue) -> bool {
     matches!(
         value,
         Rvalue::BinaryOp { .. }
@@ -600,19 +608,18 @@ pub(super) fn might_prove_discardable(value: &Rvalue) -> bool {
     })
 }
 
-pub(super) struct Analysis {
+pub struct Analysis {
     pub discardable: Vec<Vec<bool>>,
 }
 
 impl Analysis {
-    pub(super) fn new(body: &MirFunctionBody) -> Self {
+    pub fn new(body: &MirFunctionBody, clobber_model: memory::ClobberModel) -> Self {
         let handler_list: Vec<_> = body.handlers().map(|(handler, _)| handler).collect();
         let handlers: FxHashSet<_> = handler_list.iter().copied().collect();
-        let clobber_model = super::clobber_model(body);
         let mut entries = vec![None; body.blocks.len()];
         let mut in_work = vec![false; body.blocks.len()];
         let mut work = VecDeque::new();
-        // Seed in deterministic order: entry first, then handlers in block order.
+        // Seed in a deterministic order: entry first, then handlers in block order.
         for entry in std::iter::once(body.entry).chain(handler_list.iter().copied()) {
             if entries[entry.0].is_none() {
                 entries[entry.0] = Some(Facts::default());
@@ -622,7 +629,7 @@ impl Analysis {
         }
         while let Some(id) = work.pop_front() {
             in_work[id.0] = false;
-            let mut facts = entries[id.0].clone().expect("seeded entry");
+            let mut facts = entries[id.0].clone().unwrap();
             let block = &body.blocks[id.0];
             for statement in &block.statements {
                 facts.statement(&statement.kind, body);
@@ -631,6 +638,8 @@ impl Analysis {
                 continue;
             };
             match term {
+                // Anything that may run code this frame cannot see writes every
+                // heap location, and every fact here is about one.
                 term if memory::terminator_clobbers(clobber_model, term).heap => {
                     facts = Facts::default();
                 }
@@ -655,6 +664,9 @@ impl Analysis {
                     let mut outgoing = facts.clone();
                     outgoing.branch(cond, target == then_block);
                     if let Some(previous) = &mut entries[target.0] {
+                        // Every cycle includes a backwards-numbered edge. Widen
+                        // growing ranges there, so loop trip counts do not bound
+                        // analysis time. Acyclic backward edges only lose precision.
                         previous.merge(&outgoing, target.0 <= id.0)
                     } else {
                         entries[target.0] = Some(outgoing);
@@ -701,7 +713,7 @@ impl Analysis {
 /// A local read used only to discard its result has no effect itself. Removing
 /// these sinks lets DCE reconsider their producers; potentially trapping
 /// producers will get an explicit discard again in `eliminate_dead_locals`.
-pub(super) fn remove_trivial_drops(body: &mut MirFunctionBody) {
+pub fn remove_trivial_drops(body: &mut MirFunctionBody, model: memory::ClobberModel) {
     if !body.blocks.iter().any(|block| {
         block
             .statements
@@ -710,7 +722,7 @@ pub(super) fn remove_trivial_drops(body: &mut MirFunctionBody) {
     }) {
         return;
     }
-    let analysis = Analysis::new(body);
+    let analysis = Analysis::new(body, model);
     for block in &mut body.blocks {
         let mut index = 0;
         block.statements.retain(|statement| {
@@ -724,30 +736,80 @@ pub(super) fn remove_trivial_drops(body: &mut MirFunctionBody) {
 
 #[cfg(test)]
 mod tests {
-    use baml_bcu::mir::{BasicBlock, BlockId, LocalDecl, Statement};
-
     use super::*;
 
-    fn int_local() -> LocalDecl {
-        LocalDecl {
+    #[test]
+    fn arithmetic_proofs_cover_extremes_and_interior_values() {
+        let values = [MIN, MIN + 1, -3, -1, 0, 1, 3, MAX - 1, MAX];
+        for &lo in &values {
+            for &hi in values.iter().filter(|&&hi| hi >= lo) {
+                for &rhs_lo in &values {
+                    for &rhs_hi in values.iter().filter(|&&hi| hi >= rhs_lo) {
+                        for op in [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div, BinOp::Mod] {
+                            let Some(proof) = (Range { lo, hi }).arithmetic(
+                                op,
+                                Range {
+                                    lo: rhs_lo,
+                                    hi: rhs_hi,
+                                },
+                            ) else {
+                                continue;
+                            };
+                            for &a in values.iter().filter(|&&n| lo <= n && n <= hi) {
+                                for &b in values.iter().filter(|&&n| rhs_lo <= n && n <= rhs_hi) {
+                                    let (a, b) = (i128::from(a), i128::from(b));
+                                    let result = match op {
+                                        BinOp::Add => Some(a + b),
+                                        BinOp::Sub => Some(a - b),
+                                        BinOp::Mul => Some(a * b),
+                                        BinOp::Div => a.checked_div(b),
+                                        BinOp::Mod => a.checked_rem(b),
+                                        _ => unreachable!(),
+                                    }
+                                    .expect("proven arithmetic must not divide by zero");
+                                    assert!(
+                                        (i128::from(proof.lo)..=i128::from(proof.hi))
+                                            .contains(&result)
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn joins_widen_only_growing_bounds_and_forget_disagreeing_aliases() {
+        let local = Local(1);
+        let mut facts = Facts::default();
+        facts.integers.insert(local, Range::exact(0));
+        facts.aliases.insert(Local(2), local);
+        let mut incoming = Facts::default();
+        incoming.integers.insert(local, Range { lo: 0, hi: 1 });
+        incoming.aliases.insert(Local(2), Local(3));
+        assert!(facts.merge(&incoming, true));
+        assert_eq!(facts.integers[&local], Range { lo: 0, hi: MAX });
+        assert!(facts.aliases.is_empty());
+        assert!(!facts.merge(&incoming, true));
+    }
+
+    #[test]
+    fn diamond_chain_worklist_dedup_converges_in_linear_time() {
+        use crate::mir::{BasicBlock, BlockId, LocalDecl, Statement};
+
+        const DIAMONDS: usize = 26;
+        let int_local = || LocalDecl {
             name: None,
-            ty: RuntimeTy::Int,
+            ty: RuntimeTy::int(),
             span: None,
             scope_span: None,
             is_captured: false,
             maybe_omitted: false,
             checked_unknown: false,
-        }
-    }
-
-    #[test]
-    fn diamond_chain_worklist_dedup_converges_in_linear_time() {
-        // Without worklist deduplication (`in_work`), N chained diamonds whose
-        // two arms assign different constants to distinct locals enqueue the
-        // join block twice per diamond, producing O(2^N) pops. With N = 26,
-        // 2^26 = 67M pops would hang; with deduplication this runs in <10ms.
-        const DIAMONDS: usize = 26;
-        let mut locals = vec![int_local(), int_local()]; // _0 ret, _1 cond/int
+        };
+        let mut locals = vec![int_local(), int_local()];
         let mut blocks = Vec::new();
         for d in 0..DIAMONDS {
             let head = BlockId(d * 3);
@@ -797,7 +859,13 @@ mod tests {
             locals,
             captures: Vec::new(),
         };
-        let analysis = Analysis::new(&body);
-        assert_eq!(analysis.discardable.len(), DIAMONDS * 3 + 1);
+        for traps in [
+            memory::IndexTraps::ValueOperand,
+            memory::IndexTraps::AnyOperand,
+        ] {
+            let model = memory::ClobberModel::for_body(&body).with_index_traps(traps);
+            let analysis = Analysis::new(&body, model);
+            assert_eq!(analysis.discardable.len(), DIAMONDS * 3 + 1);
+        }
     }
 }

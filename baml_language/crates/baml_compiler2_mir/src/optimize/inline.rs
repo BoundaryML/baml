@@ -23,6 +23,7 @@
 use std::borrow::Cow;
 
 use baml_base::SourceRoot;
+use baml_bcu::mir::passes::defines;
 use baml_compiler2_hir::{
     item_data::{function_data, function_trace_hook},
     loc::{DeclRef, FunctionLoc},
@@ -2181,42 +2182,6 @@ fn argument_local(body: &MirFunctionBody, site: BlockId, operand: &Operand) -> O
         local = *source;
     }
     (!body.locals[local.0].is_captured).then_some(local)
-}
-
-/// Whether the statement writes `local` or a place inside it.
-pub(super) fn defines(kind: &StatementKind, local: Local) -> bool {
-    match kind {
-        StatementKind::Assign { destination, .. } => destination.base_local() == Some(local),
-        StatementKind::FreshCell { local: cell, .. } => *cell == local,
-        StatementKind::Drop(_)
-        | StatementKind::Intrinsic { .. }
-        | StatementKind::VirtualFieldStore { .. }
-        | StatementKind::StoreGlobal { .. }
-        | StatementKind::Nop => false,
-    }
-}
-
-/// Whether the terminator writes `local` or a place inside it.
-pub(super) fn terminator_defines(terminator: &Terminator, local: Local) -> bool {
-    match terminator {
-        Terminator::NarrowBind { destination, .. } => *destination == local,
-        Terminator::Call { destination, .. }
-        | Terminator::CallValue { destination, .. }
-        | Terminator::VirtualCall { destination, .. }
-        | Terminator::Await { destination, .. }
-        | Terminator::HeapCall { destination, .. }
-        | Terminator::Spawn {
-            future: destination,
-            ..
-        } => destination.base_local() == Some(local),
-        Terminator::Goto { .. }
-        | Terminator::Branch { .. }
-        | Terminator::Switch { .. }
-        | Terminator::Return
-        | Terminator::Unreachable
-        | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. } => false,
-    }
 }
 
 #[cfg(test)]

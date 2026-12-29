@@ -22,10 +22,7 @@ use std::{
 use baml_compiler2_hir_ty::{facts::Facts, layout};
 use baml_type::{DeclName, Freshness, Literal, ParamTy, Ty, normalize::TypeContext as _, typetag};
 
-use super::{
-    contract::{Site, constant_ty},
-    scalar_replace::terminator_destination,
-};
+use super::contract::{Site, constant_ty};
 use crate::{
     BcuLookup, BinOp, BlockId, Constant, DeclRuntimeTy, IntrinsicOp, Local, MirFunctionBody,
     Operand, Place, Rvalue, StatementKind, SwitchKey, Terminator, TypeTest, UnaryOp,
@@ -1316,7 +1313,9 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                 ..
             } => self.switch(&known, discriminant, arms, *otherwise),
             _ => {
-                if let Some(Place::Local(destination)) = terminator_destination(terminator) {
+                if let Some(Place::Local(destination)) =
+                    baml_bcu::mir::passes::call_destination(terminator)
+                {
                     known.write(&self.numbered, *destination);
                 }
                 terminator

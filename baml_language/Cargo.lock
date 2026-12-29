@@ -302,6 +302,7 @@ dependencies = [
  "borsh",
  "indexmap",
  "num-bigint",
+ "rustc-hash 2.1.2",
  "sha2",
  "thiserror 2.0.18",
 ]
@@ -5167,11 +5168,9 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
  "bex2_runtime",
- "fancy-regex",
  "indexmap",
- "regex",
- "regex-syntax 0.8.10",
  "std_common_bindings",
+ "sys_regex",
 ]
 
 [[package]]

@@ -29,13 +29,11 @@
 //! effect, or heap read moves. The original header still runs the test once,
 //! on entry, which keeps a zero-trip loop a zero-trip loop.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use baml_bcu::mir::cfg::LoopCfg;
-
-use crate::{
+use crate::mir::{
     BasicBlock, BlockId, IndexKind, Local, MirFunctionBody, Operand, Place, Rvalue, StatementKind,
-    Terminator, memory,
+    Terminator, cfg::LoopCfg, memory,
 };
 
 /// Most statements a loop test may hold and still be copied.
@@ -53,7 +51,7 @@ struct Rotation {
 
 /// Rotate every loop whose header is a small test reached by an unconditional
 /// back edge.
-pub(super) fn rotate_loops(body: &mut MirFunctionBody, arity: usize) {
+pub fn rotate_loops(body: &mut MirFunctionBody, arity: usize) {
     // A rotation retires every unconditional back edge of one header and
     // creates none, so the loop count bounds the work; the block count bounds
     // that.
@@ -197,7 +195,7 @@ fn rotate(body: &mut MirFunctionBody, arity: usize, rotation: &Rotation) {
         if let Some(terminator) = &mut copy.terminator {
             super::rewrite_block_ids_in_terminator_with_map(
                 terminator,
-                &HashMap::from([(BlockId(continuation), next)]),
+                &FxHashMap::from_iter([(BlockId(continuation), next)]),
             );
         }
         copies.push(empty_copy(next));
@@ -275,7 +273,7 @@ fn rotate(body: &mut MirFunctionBody, arity: usize, rotation: &Rotation) {
         }
     }
 
-    let redirect = HashMap::from([(BlockId(header), bottom)]);
+    let redirect = FxHashMap::from_iter([(BlockId(header), bottom)]);
     for &latch in &rotation.latches {
         if let Some(terminator) = &mut body.blocks[latch].terminator {
             super::rewrite_block_ids_in_terminator_with_map(terminator, &redirect);
@@ -302,14 +300,15 @@ fn rotate(body: &mut MirFunctionBody, arity: usize, rotation: &Rotation) {
 /// A heap read is hoisted only from an object `thread_local` vouches for.
 /// Another task may write a shared object while this one loops, and a loop
 /// that waits for such a write would never see it through a hoisted read.
-pub(super) fn hoist_invariants(
+pub fn hoist_invariants(
     body: &mut MirFunctionBody,
     arity: usize,
+    model: fn(&MirFunctionBody) -> memory::ClobberModel,
     thread_local: &mut dyn FnMut(&MirFunctionBody, &Place) -> bool,
 ) {
     // Each hoist empties one test of its invariants; a test is never refilled.
     for _ in 0..body.blocks.len() {
-        let Some(hoist) = find_hoist(body, arity, thread_local) else {
+        let Some(hoist) = find_hoist(body, arity, model(body), thread_local) else {
             return;
         };
         hoist_into_preheader(body, &hoist);
@@ -327,7 +326,7 @@ struct Hoist {
 
 /// What a loop writes, gathered over every block of it.
 struct LoopWrites {
-    locals: HashSet<Local>,
+    locals: FxHashSet<Local>,
     /// Field stores by index; `heap` is set by anything that runs code this
     /// frame cannot see.
     heap: memory::Resources,
@@ -340,12 +339,12 @@ struct LoopWrites {
 fn find_hoist(
     body: &MirFunctionBody,
     arity: usize,
+    model: memory::ClobberModel,
     thread_local: &mut dyn FnMut(&MirFunctionBody, &Place) -> bool,
 ) -> Option<Hoist> {
     let cfg = LoopCfg::of(body)?;
     let preds = cfg.predecessors();
     let defs = super::count_local_defs(body);
-    let model = memory::ClobberModel::for_body(body);
 
     for &header in &cfg.rpo {
         let head = &body.blocks[header];
@@ -392,7 +391,7 @@ fn find_hoist(
 
         let writes = loop_writes(body, model, &in_loop);
         let mut hoisted: Vec<(usize, usize)> = Vec::new();
-        let mut defined: HashSet<Local> = HashSet::new();
+        let mut defined: FxHashSet<Local> = FxHashSet::default();
         // Set once the test has run something that stays behind and can be
         // observed. An evaluation that can trap may not move in front of it.
         let mut barrier = false;
@@ -408,7 +407,7 @@ fn find_hoist(
                             && decl.name.is_none()
                             && !decl.is_captured
                             && defs[local.0] == 1
-                            && (!barrier || !memory::rvalue_can_trap(value))
+                            && (!barrier || !model.rvalue_can_trap(value))
                             && rvalue_is_invariant(body, value, &writes, &defined, thread_local)
                     }
                     _ => false,
@@ -428,7 +427,7 @@ fn find_hoist(
                     // be the first error the test raises.
                     let traps = matches!(
                         &statement.kind,
-                        StatementKind::Assign { value, .. } if memory::rvalue_can_trap(value)
+                        StatementKind::Assign { value, .. } if model.rvalue_can_trap(value)
                     );
                     barrier |= traps
                         || written.order
@@ -442,7 +441,7 @@ fn find_hoist(
 
         // A bare copy is a load wherever it runs. It moves only to feed a
         // hoisted computation that reads it.
-        let mut needed: HashSet<Local> = HashSet::new();
+        let mut needed: FxHashSet<Local> = FxHashSet::default();
         let mut kept = Vec::new();
         for &(block, index) in hoisted.iter().rev() {
             let StatementKind::Assign {
@@ -478,7 +477,7 @@ fn loop_writes(
     in_loop: &[bool],
 ) -> LoopWrites {
     let mut writes = LoopWrites {
-        locals: HashSet::new(),
+        locals: FxHashSet::default(),
         heap: memory::Resources::default(),
         resizes: false,
     };
@@ -519,7 +518,7 @@ fn place_is_invariant(
     body: &MirFunctionBody,
     place: &Place,
     writes: &LoopWrites,
-    defined: &HashSet<Local>,
+    defined: &FxHashSet<Local>,
     thread_local: &mut dyn FnMut(&MirFunctionBody, &Place) -> bool,
 ) -> bool {
     match place {
@@ -538,7 +537,7 @@ fn rvalue_is_invariant(
     body: &MirFunctionBody,
     value: &Rvalue,
     writes: &LoopWrites,
-    defined: &HashSet<Local>,
+    defined: &FxHashSet<Local>,
     thread_local: &mut dyn FnMut(&MirFunctionBody, &Place) -> bool,
 ) -> bool {
     let mut operand = |operand: &Operand| match operand {
@@ -587,7 +586,7 @@ fn hoist_into_preheader(body: &mut MirFunctionBody, hoist: &Hoist) {
             .statements
             .retain(|statement| !matches!(statement.kind, StatementKind::Nop));
     }
-    let redirect = HashMap::from([(BlockId(hoist.header), preheader)]);
+    let redirect = FxHashMap::from_iter([(BlockId(hoist.header), preheader)]);
     for &entry in &hoist.entries {
         if let Some(terminator) = &mut body.blocks[entry].terminator {
             super::rewrite_block_ids_in_terminator_with_map(terminator, &redirect);
@@ -599,7 +598,7 @@ fn hoist_into_preheader(body: &mut MirFunctionBody, hoist: &Hoist) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BinOp, Constant, Landing, LocalDecl, Operand, RuntimeTy, Rvalue, Statement};
+    use crate::mir::{BinOp, Constant, Landing, LocalDecl, Operand, RuntimeTy, Rvalue, Statement};
 
     fn body(blocks: Vec<BasicBlock>, locals: usize) -> MirFunctionBody {
         MirFunctionBody {
@@ -640,7 +639,7 @@ mod tests {
     fn binary(op: BinOp, left: usize, right: Operand) -> Rvalue {
         Rvalue::BinaryOp {
             op,
-            kind: crate::OperandKind::Int,
+            kind: crate::mir::OperandKind::Int,
             left: Operand::copy_local(Local(left)),
             right,
         }
@@ -703,25 +702,6 @@ mod tests {
             ],
             4,
         )
-    }
-
-    /// A body the inliner changed goes through the whole cleanup again, and
-    /// a copied callee has been through it once already.
-    #[test]
-    fn cleaning_up_a_cleaned_up_body_changes_nothing() {
-        let mut body = counting_loop();
-        super::super::optimize_body(&mut body, 1, crate::OptLevel::Two, None);
-        let once = format!("{body:?}");
-        assert_eq!(
-            body.blocks
-                .iter()
-                .filter(|block| matches!(block.terminator, Some(Terminator::Branch { .. })))
-                .count(),
-            2,
-            "the loop is rotated: {once}"
-        );
-        super::super::optimize_body(&mut body, 1, crate::OptLevel::Two, None);
-        assert_eq!(once, format!("{body:?}"));
     }
 
     #[test]
@@ -943,7 +923,9 @@ mod tests {
     }
 
     fn hoist(body: &mut MirFunctionBody, thread_local: bool) {
-        hoist_invariants(body, 1, &mut |_, _| thread_local);
+        hoist_invariants(body, 1, memory::ClobberModel::for_body, &mut |_, _| {
+            thread_local
+        });
     }
 
     #[test]
