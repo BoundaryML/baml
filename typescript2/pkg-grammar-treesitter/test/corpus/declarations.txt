@@ -977,7 +977,7 @@ function Extract(raw: string) -> Invoice {
 macros: declaration, use, quote
 ==================
 
-macro function logged(f: ast.Function) -> ast.Item[] {
+macro function logged(f: baml.ast.Function) -> baml.ast.Item[] {
   [f.with_body(quote { $body })]
 }
 
@@ -998,9 +998,11 @@ class A {
           (identifier)
           (type_path
             (identifier)
+            (identifier)
             (identifier))))
       (array_type
         (type_path
+          (identifier)
           (identifier)
           (identifier)))
       (function_body

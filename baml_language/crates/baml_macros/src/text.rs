@@ -63,14 +63,6 @@ impl FileText {
         &self.text
     }
 
-    /// Whether the user wrote `piece` at `at`.
-    pub(crate) fn has_written(&self, at: i64, piece: &str) -> bool {
-        usize::try_from(at)
-            .ok()
-            .and_then(|at| self.written.get(at..))
-            .is_some_and(|rest| rest.starts_with(piece))
-    }
-
     /// Whether anything is different from the written text.
     pub(crate) fn is_changed(&self) -> bool {
         self.text != self.written || !self.failures.is_empty()

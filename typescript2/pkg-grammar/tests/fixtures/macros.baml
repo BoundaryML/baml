@@ -1,5 +1,5 @@
 /// Logs what a function returns.
-macro function logged(f: ast.Function, level: int = 1) -> ast.Item[] {
+macro function logged(f: baml.ast.Function, level: int = 1) -> baml.ast.Item[] {
     let label = f.name.to_string();
     let body = f.body;
     [
@@ -30,7 +30,7 @@ class Order {
 
 type Id = int
 
-macro function same(f: ast.Function) -> ast.Item[] {
+macro function same(f: baml.ast.Function) -> baml.ast.Item[] {
     [f]
 }
 

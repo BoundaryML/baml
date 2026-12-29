@@ -98,10 +98,10 @@ fn macros_of_two_packages() {
 #[test]
 fn errors_are_at_the_code_the_user_wrote() {
     check_reports(
-        r#"macro function same(f: ast.Function) -> ast.Item[] {
+        r#"macro function same(f: baml.ast.Function) -> baml.ast.Item[] {
     [f, f.with_name(`${f.name}_again`)]
 }
-macro function wrong(f: ast.Function) -> ast.Item[] {
+macro function wrong(f: baml.ast.Function) -> baml.ast.Item[] {
     [f.with_body(quote { "text" })]
 }
 
@@ -128,9 +128,9 @@ function after() -> int {
 #[test]
 fn a_macro_can_refuse_what_it_is_given() {
     check_reports(
-        r#"macro function a(f: ast.Function) -> ast.Item[] throws string { throw "no" }
-macro function b(f: ast.Function) -> ast.Item[] { baml.sys.panic("never") }
-macro function c(f: ast.Function) -> ast.Item[] { [f] }
+        r#"macro function a(f: baml.ast.Function) -> baml.ast.Item[] throws string { throw "no" }
+macro function b(f: baml.ast.Function) -> baml.ast.Item[] { baml.sys.panic("never") }
+macro function c(f: baml.ast.Function) -> baml.ast.Item[] { [f] }
 
 #[a]
 function f1() -> int { 1 }
@@ -146,19 +146,19 @@ function f3() -> int { 1 }
 #[test]
 fn a_macro_goes_where_its_parameter_says() {
     check_reports(
-        r#"macro function on_class(c: ast.Class) -> ast.Item[] { [c] }
-macro function on_function(f: ast.Function, text: string) -> ast.Item[] { [f] }
+        r#"macro function on_class(c: baml.ast.Class) -> baml.ast.Item[] { [c] }
+macro function on_function(f: baml.ast.Function, text: string) -> baml.ast.Item[] { [f] }
 function ordinary() -> int { 1 }
-macro function on_nothing(n: int) -> ast.Item[] { [] }
+macro function on_nothing(n: int) -> baml.ast.Item[] { [] }
 "#,
         &[
-            "4: the first parameter of a macro is what the macro goes on: `ast.Function`, \
-             `ast.Class`, another declaration of `ast`, or `ast.Item` for any of them",
+            "4: the first parameter of a macro is what the macro goes on: `baml.ast.Function`, \
+             `baml.ast.Class`, another declaration of `baml.ast`, or `baml.ast.Item` for any of them",
         ],
     );
     check_reports(
-        r#"macro function on_class(c: ast.Class) -> ast.Item[] { [c] }
-macro function on_function(f: ast.Function, text: string) -> ast.Item[] { [f] }
+        r#"macro function on_class(c: baml.ast.Class) -> baml.ast.Item[] { [c] }
+macro function on_function(f: baml.ast.Function, text: string) -> baml.ast.Item[] { [f] }
 function ordinary() -> int { 1 }
 
 #[on_class]
@@ -177,7 +177,7 @@ class C {
 }
 "#,
         &[
-            "5: `on_class` takes `ast.Class`, and this is `ast.Function`",
+            "5: `on_class` takes `baml.ast.Class`, and this is `baml.ast.Function`",
             "7: `ordinary` is not a macro: declare it as `macro function`",
             "9: there is no macro `missing`",
             "11: the arguments of `on_function` must be constants: strings, numbers, booleans, \
@@ -191,7 +191,7 @@ class C {
 #[test]
 fn a_macro_cannot_use_what_a_macro_changes() {
     check_reports(
-        r#"macro function logged(f: ast.Function) -> ast.Item[] {
+        r#"macro function logged(f: baml.ast.Function) -> baml.ast.Item[] {
     let text = prefix();
     let body = f.body;
     [f.with_body(quote { log.info($text); $body })]
@@ -207,9 +207,9 @@ function prefix() -> string { "call" }
 #[test]
 fn a_macro_can_use_files_and_the_environment() {
     let folder = project(
-        r#"macro function reads(f: ast.Function) -> ast.Item[] {
+        r#"macro function reads(f: baml.ast.Function) -> baml.ast.Item[] {
     let read = baml.fs.read("answer.txt") + (baml.env.get("MACRO_ANSWER") ?? "none");
-    let text = ast.Expr.new(baml.json.stringify(read));
+    let text = baml.ast.Expr.new(baml.json.stringify(read));
     [f.with_body(quote { $text })]
 }
 
@@ -239,8 +239,8 @@ function main() -> string { "" }
 fn a_macro_cannot_use_the_rust_of_its_own_package() {
     let folder = project(
         r#"rust function secret() -> int
-macro function calls(f: ast.Function) -> ast.Item[] { secret(); [f] }
-macro function fine(f: ast.Function) -> ast.Item[] { [f] }
+macro function calls(f: baml.ast.Function) -> baml.ast.Item[] { secret(); [f] }
+macro function fine(f: baml.ast.Function) -> baml.ast.Item[] { [f] }
 
 #[calls]
 function a() -> int { 1 }
@@ -260,9 +260,39 @@ function b() -> int { 1 }
 }
 
 #[test]
+fn packages_can_have_the_same_quote_at_the_same_place() {
+    let source = "function local() -> int { 1 }
+macro function calls(f: baml.ast.Function) -> baml.ast.Item[] {
+    let body = f.body;
+    [f.with_body(quote { local() + $body })]
+}
+";
+    // The two files are the same up to here, but for what `local` returns.
+    let folder = project(&format!(
+        "{source}
+#[calls]
+#[lib.calls]
+function main() -> int {{ 10 }}
+"
+    ));
+    fs::write(
+        folder.path().join("baml.toml"),
+        "[package]\nname = \"macros\"\n[dependencies]\nlib = { path = \"lib\" }\n",
+    )
+    .unwrap();
+    let lib = folder.path().join("lib");
+    fs::create_dir_all(lib.join("baml_src")).unwrap();
+    fs::write(lib.join("baml.toml"), "[package]\nname = \"lib\"\n").unwrap();
+    let source = source.replace("{ 1 }", "{ 5 }");
+    fs::write(lib.join("baml_src/main.baml"), source).unwrap();
+    let printed = text(&run(folder.path(), &["run", "main"]));
+    assert!(printed.lines().any(|line| line == "16"), "{printed}");
+}
+
+#[test]
 fn a_quote_does_not_see_the_variables_around_it() {
     check_reports(
-        r#"macro function a(f: ast.Function) -> ast.Item[] {
+        r#"macro function a(f: baml.ast.Function) -> baml.ast.Item[] {
     [f.with_body(quote { n + 1 })]
 }
 
@@ -271,8 +301,8 @@ function f(n: int) -> int { n }
 "#,
         &[
             "5: the code this macro makes uses `n`, which the macro does not declare. A quote \
-             cannot use a variable of the code around it by name: splice an `ast.Name` or an \
-             `ast.Expr`",
+             cannot use a variable of the code around it by name: splice a `baml.ast.Name` or a \
+             `baml.ast.Expr`",
         ],
     );
 }
@@ -290,7 +320,7 @@ function f() -> int { 1 }
     fs::create_dir(&inner).unwrap();
     fs::write(
         inner.join("inner.baml"),
-        "macro function calls(f: ast.Function) -> ast.Item[] {\n    \
+        "macro function calls(f: baml.ast.Function) -> baml.ast.Item[] {\n    \
          [f.with_body(quote { helper() })]\n}\n",
     )
     .unwrap();
@@ -310,7 +340,7 @@ fn a_quote_does_not_see_the_types_around_it() {
     let folder = project(
         r#"type T = int
 
-macro function counts(f: ast.Function) -> ast.Item[] {
+macro function counts(f: baml.ast.Function) -> baml.ast.Item[] {
     let body = f.body;
     [f.with_body(quote {
         if (false) { let type T = string.type(); }
@@ -332,7 +362,7 @@ function main() -> int { f("a") }
 #[test]
 fn an_argument_with_an_error_stops_only_its_macro() {
     check_reports(
-        r#"macro function on(f: ast.Function, n: int) -> ast.Item[] { [f] }
+        r#"macro function on(f: baml.ast.Function, n: int) -> baml.ast.Item[] { [f] }
 
 #[on(1 // one
 )]
@@ -350,11 +380,11 @@ fn a_macro_is_not_a_method() {
     let message = "a macro";
     let folder = project(
         r#"interface I {
-    macro function a(f: ast.Function) -> ast.Item[] { [f] }
+    macro function a(f: baml.ast.Function) -> baml.ast.Item[] { [f] }
 }
 class C {
     implements I {
-        macro function a(f: ast.Function) -> ast.Item[] { [f] }
+        macro function a(f: baml.ast.Function) -> baml.ast.Item[] { [f] }
     }
 }
 "#,
@@ -373,7 +403,7 @@ class C {
 #[test]
 fn a_macro_that_never_ends_is_stopped() {
     check_reports(
-        r#"macro function forever(f: ast.Function) -> ast.Item[] {
+        r#"macro function forever(f: baml.ast.Function) -> baml.ast.Item[] {
     while (true) {}
     [f]
 }
@@ -478,9 +508,9 @@ impl Drop for Editor {
 
 #[test]
 fn the_editor_checks_what_macros_make() {
-    let wrong = r#"macro function patch(c: ast.Class) -> ast.Item[] {
-    let fields = c.fields.map((f) -> { f.with_type(ast.optional(f.type)) });
-    [c, ast.Class.new(`${c.name}Patch`, fields)]
+    let wrong = r#"macro function patch(c: baml.ast.Class) -> baml.ast.Item[] {
+    let fields = c.fields.map((f) -> { f.with_type(baml.ast.optional(f.type)) });
+    [c, baml.ast.Class.new(`${c.name}Patch`, fields)]
 }
 
 #[patch]

@@ -2578,7 +2578,7 @@ fn an_edit_while_macros_run_is_checked_after_them() {
         .set_macro_expander(Arc::new(|_: &mut baml_db::ProjectDatabase| panic!("boom")));
     h.fs.add_project(&h.ws);
     // The declaration of a macro is checked too, not only its uses.
-    let text = "macro function m(n: int) -> ast.Item[] { [] }\n";
+    let text = "macro function m(n: int) -> baml.ast.Item[] { [] }\n";
     h.fs.write(h.ws.join("main.baml"), text);
     let s = SessionKey(1);
     h.init_session(s, &[]);

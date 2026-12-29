@@ -142,7 +142,6 @@ stdlib_packages!(
     "vercel",
     "claude_code",
     "codex",
-    "ast",
 );
 
 /// All builtin `.baml` files, in registration order.
@@ -177,6 +176,8 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("baml", "fs/fs.baml"),
     builtin!("baml", "path/path.baml"),
     builtin!("baml", "archive/archive.baml"),
+    builtin!("baml", "ast/ast.baml"),
+    builtin!("baml", "ast/expand.baml"),
     builtin!("baml", "glob/glob.baml"),
     builtin!("baml", "hash/hash.baml"),
     builtin!("baml", "net/net.baml"),
@@ -313,9 +314,6 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("codex", "cli.baml"),
     builtin!("codex", "internal/cli.baml"),
     builtin!("codex", "internal/content.baml"),
-    // --- ast package (macros) ---
-    builtin!("ast", "ast.baml"),
-    builtin!("ast", "expand.baml"),
     // ai.mcp: MCP servers as ordinary ai tools (part of the ai package).
     builtin!("ai", "mcp/mcp.baml"),
     builtin!("ai", "internal/mcp.baml"),

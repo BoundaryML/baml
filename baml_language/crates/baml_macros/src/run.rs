@@ -106,12 +106,13 @@ pub(crate) struct Output {
     pub(crate) pieces: Vec<Piece>,
 }
 
-/// `_Piece` of the `ast` package.
+/// `_Piece` of the `baml.ast` namespace.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Piece {
     pub(crate) text: String,
     pub(crate) quoted: bool,
     pub(crate) file: String,
+    pub(crate) hash: String,
     pub(crate) at: i64,
 }
 
@@ -131,8 +132,8 @@ pub(crate) fn driver(calls: &[Call]) -> (String, Vec<Range<usize>>) {
         let start = out.len();
         writeln!(
             out,
-            "function {}(item: string) -> ast._Output[] {{ \
-             ast._print([...root.{path}(baml.json.decode<ast.{kind}>(item){args})]) }}",
+            "function {}(item: string) -> baml.ast._Output[] {{ \
+             baml.ast._print([...root.{path}(baml.json.decode<baml.ast.{kind}>(item){args})]) }}",
             call_name(i)
         )
         .unwrap_or_else(|_| unreachable!("a string takes any text"));
@@ -150,7 +151,7 @@ pub(crate) fn driver(calls: &[Call]) -> (String, Vec<Range<usize>>) {
     write!(
         out,
         r#"class _BamlMacroRequest {{ call: int, item: string }}
-class _BamlMacroAnswer {{ output: ast._Output[]?, error: string? }}
+class _BamlMacroAnswer {{ output: baml.ast._Output[]?, error: string? }}
 function {DRIVER_ENTRY}() -> string {{
     let requests = baml.json.decode<_BamlMacroRequest[]>(baml.io.input(null));
     let answers = requests.map((request) -> {{

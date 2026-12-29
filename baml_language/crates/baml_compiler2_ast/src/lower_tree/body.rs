@@ -864,8 +864,9 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
     }
 }
 
-/// `quote { a $b c }` as `ast._quote(__FILE__, ["a ", " c"], offsets, [b])`: the
-/// text around the splices, where each piece of it starts in the file, and the
+/// `quote { a $b c }` as
+/// `baml.ast._quote(__FILE__, hash, ["a ", " c"], offsets, [b])`: the file, the text
+/// around the splices, where each piece of it starts in the file, and the
 /// variables spliced in. The code itself is not lowered; it is compiled where
 /// the macro's result is put.
 fn quote_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<QuoteExpr>) -> ExprId {
@@ -912,17 +913,20 @@ fn quote_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<QuoteExpr>) -> Expr
         )));
     }
     piece(ctx, start, end);
-    let callee = ctx.alloc_expr(Expr::Path(baml_base::compiler_path!(ast._quote)), span);
-    let file = ctx.alloc_expr(Expr::SiteToken(crate::ast::SiteToken::File), span);
+    let callee = ctx.alloc_expr(Expr::Path(baml_base::compiler_path!(baml.ast._quote)), span);
+    let hash = Literal::String(baml_base::expansion::text_hash(v.tree.text()));
+    let place = [
+        Expr::SiteToken(crate::ast::SiteToken::File),
+        Expr::Literal(hash),
+    ]
+    .map(|expr| CallArg::positional(ctx.alloc_expr(expr, span)));
     let args = [texts, offsets, splices]
         .map(|elements| CallArg::positional(ctx.alloc_expr(Expr::Array { elements }, span)));
     ctx.alloc_expr(
         Expr::Call {
             callee,
             type_args: vec![],
-            args: std::iter::once(CallArg::positional(file))
-                .chain(args)
-                .collect(),
+            args: place.into_iter().chain(args).collect(),
         },
         span,
     )

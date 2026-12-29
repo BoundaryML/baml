@@ -139,7 +139,6 @@ const fn convert_package_kind(kind: PackageKind) -> StaticPackageKind {
             baml_base::LangPackage::ClaudeCode => StaticLangPackage::ClaudeCode,
             baml_base::LangPackage::Codex => StaticLangPackage::Codex,
             baml_base::LangPackage::Sap => StaticLangPackage::Sap,
-            baml_base::LangPackage::Ast => StaticLangPackage::Ast,
         }),
     }
 }

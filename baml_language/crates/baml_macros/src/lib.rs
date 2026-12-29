@@ -263,10 +263,10 @@ impl Expander<'_> {
             let takes: Vec<String> = def
                 .takes
                 .iter()
-                .map(|kind| format!("`ast.{kind}`"))
+                .map(|kind| format!("`baml.ast.{kind}`"))
                 .collect();
             let message = format!(
-                "`{name}` takes {}, and this is `ast.{kind}`",
+                "`{name}` takes {}, and this is `baml.ast.{kind}`",
                 takes.join(" or ")
             );
             return Err(Some(message));
@@ -441,11 +441,11 @@ impl Expander<'_> {
             if !allowed {
                 return Err(if one.is_method {
                     format!(
-                        "it returned `ast.{}`. In a class it can only return `ast.{}`",
+                        "it returned `baml.ast.{}`. In a class it can only return `baml.ast.{}`",
                         item.kind, one.call.kind
                     )
                 } else {
-                    format!("it returned `ast.{}` outside an interface", item.kind)
+                    format!("it returned `baml.ast.{}` outside an interface", item.kind)
                 });
             }
             for piece in item.pieces {
@@ -483,17 +483,21 @@ impl Expander<'_> {
         package: SourceRoot,
         piece: &run::Piece,
     ) -> Result<SourceFile, String> {
-        let mut files = hygiene::quote_files(db, package, &piece.file).filter(|file| {
-            self.texts
-                .get(file)
-                .is_some_and(|text| text.has_written(piece.at, &piece.text))
-        });
+        // The program was built with these texts.
+        let built_from = |file: &SourceFile| {
+            self.macros[&package]
+                .texts
+                .iter()
+                .find(|(other, _)| other == file)
+                .map_or_else(|| file.text(db), |(_, text)| text)
+        };
+        let mut files = hygiene::quote_files(db, package, &piece.file)
+            .filter(|file| baml_db::text_hash(built_from(file)) == piece.hash);
         match (files.next(), files.next()) {
             (Some(file), None) => Ok(file),
             (None, _) => Err(format!("there is no file `{}`", piece.file)),
             (Some(_), Some(_)) => Err(format!(
-                "two packages have the same `quote` at the same place in `{}`: rename one of the \
-                 files",
+                "two packages have the same file `{}`: change or rename one of them",
                 piece.file
             )),
         }

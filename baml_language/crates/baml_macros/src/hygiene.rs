@@ -215,8 +215,8 @@ pub(crate) fn resolve_names(db: &ProjectDatabase, text: &mut FileText) {
                 used.range,
                 format!(
                     "the code this macro makes uses `{name}`, which the macro does not declare. A \
-                     quote cannot use a variable of the code around it by name: splice an \
-                     `ast.Name` or an `ast.Expr`"
+                     quote cannot use a variable of the code around it by name: splice a \
+                     `baml.ast.Name` or a `baml.ast.Expr`"
                 ),
             ));
             continue;
@@ -228,7 +228,7 @@ pub(crate) fn resolve_names(db: &ProjectDatabase, text: &mut FileText) {
                 format!(
                     "the code this macro makes uses `{name}`, which is declared here but not \
                      where the macro is. To name something of the code that the macro is used in, \
-                     splice an `ast.Name`"
+                     splice a `baml.ast.Name`"
                 ),
             ));
             continue;

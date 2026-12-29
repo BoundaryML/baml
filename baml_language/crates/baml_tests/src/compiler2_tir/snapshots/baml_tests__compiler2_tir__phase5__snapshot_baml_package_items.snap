@@ -39,6 +39,51 @@ namespace baml.archive:
   function entries
   function extract
   function read_file
+namespace baml.ast:
+  class AssocType { methods: [with_docs] }
+  class Block { methods: [] }
+  class Class { methods: [new, with_name, with_docs, with_generics, with_fields, with_methods, with_implements, with_tags] }
+  class Enum { methods: [new, with_name, with_docs, with_variants, with_tags] }
+  class Expr { methods: [new] }
+  class Field { methods: [new, with_name, with_type, with_docs, with_tags] }
+  class Function { methods: [with_name, with_docs, with_params, with_returns, with_throws, with_body] }
+  class Generic { methods: [] }
+  class Implements { methods: [with_docs] }
+  class Interface { methods: [with_name, with_docs] }
+  type Item
+  class Let { methods: [with_name, with_docs, with_value] }
+  class Name { methods: [new] }
+  class Param { methods: [new, with_name, with_type, with_default] }
+  class Tag { methods: [new] }
+  class TagArg { methods: [] }
+  class Test { methods: [with_docs, with_body] }
+  class Type { methods: [new] }
+  class TypeAlias { methods: [with_name, with_docs, with_type] }
+  class Variant { methods: [new, with_name, with_docs, with_tags] }
+  class _Output { methods: [] }
+  class _Piece { methods: [] }
+  type _Splice
+  function _add
+  function _add_separated
+  function _as_written
+  function _braced
+  function _grouped
+  function _made_up
+  function _name
+  function _print
+  function _print_class
+  function _print_docs
+  function _print_function
+  function _print_generics
+  function _print_implements
+  function _print_item
+  function _print_tags
+  function _print_type
+  function _quote
+  function _spliced
+  function _string_literal
+  function _text
+  function optional
 namespace baml.crypto:
   type Aead
   class Aes128GcmSiv { methods: [new, _encrypt, _decrypt] }

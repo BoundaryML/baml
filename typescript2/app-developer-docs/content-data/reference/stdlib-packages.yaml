@@ -5,7 +5,6 @@ packages:
   - sap
   - testing
   - assert
-  - ast
   - log
   - ai
   - openai

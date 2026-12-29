@@ -25,7 +25,7 @@ use crate::{
     text::blank,
 };
 
-/// The classes of `ast` that a macro can be given.
+/// The classes of `baml.ast` that a macro can be given.
 const KINDS: [&str; 9] = [
     "Function",
     "Class",
@@ -43,7 +43,7 @@ pub(crate) type ItemPath = (Vec<Name>, Name);
 
 #[derive(Debug, Clone)]
 pub(crate) struct MacroDef {
-    /// The classes of `ast` that its first parameter takes.
+    /// The classes of `baml.ast` that its first parameter takes.
     pub(crate) takes: Vec<String>,
 }
 
@@ -253,11 +253,11 @@ fn item_name(tree: &FileTree, item: AnyItem) -> Option<Name> {
     Some(Name::new(tree.token_text(tree.get(name).token.idx)))
 }
 
-/// The classes of `ast` that the first parameter of a macro takes.
+/// The classes of `baml.ast` that the first parameter of a macro takes.
 fn takes(tree: &FileTree, id: Id<FunctionDef>) -> Result<Vec<String>, String> {
     let message = || {
-        "the first parameter of a macro is what the macro goes on: `ast.Function`, `ast.Class`, \
-         another declaration of `ast`, or `ast.Item` for any of them"
+        "the first parameter of a macro is what the macro goes on: `baml.ast.Function`, `baml.ast.Class`, \
+         another declaration of `baml.ast`, or `baml.ast.Item` for any of them"
             .to_string()
     };
     let ty = tree
@@ -283,14 +283,16 @@ fn takes(tree: &FileTree, id: Id<FunctionDef>) -> Result<Vec<String>, String> {
             AnyType::Path(id) => {
                 let path = tree.get(id);
                 let head = tree.token_text(tree.get(path.head).token.idx);
-                let [segment] = tree.list(path.segments) else {
+                let [namespace, name] = tree.list(path.segments) else {
                     return Err(message());
                 };
-                let name = segment.name.map_err(|_| message())?;
-                let name = tree.token_text(tree.get(name).token.idx);
-                match (head, name) {
-                    ("ast", "Item") => takes.extend(KINDS.map(str::to_string)),
-                    ("ast", name) if KINDS.contains(&name) => takes.push(name.to_string()),
+                let text = |segment: &baml_syntax::nodes::PathSegment| {
+                    let name = segment.name.map_err(|_| message())?;
+                    Ok::<_, String>(tree.token_text(tree.get(name).token.idx))
+                };
+                match (head, text(namespace)?, text(name)?) {
+                    ("baml", "ast", "Item") => takes.extend(KINDS.map(str::to_string)),
+                    ("baml", "ast", name) if KINDS.contains(&name) => takes.push(name.to_string()),
                     _ => return Err(message()),
                 }
             }

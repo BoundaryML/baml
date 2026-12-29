@@ -12,6 +12,8 @@ class _Piece {
     quoted: bool,
     /// The file of a quoted piece. Empty for any other.
     file: string,
+    /// The hash of the text of `file`: two packages can have a file with one path.
+    hash: string,
     /// Where the piece starts in its file. `-1` for text no file has.
     at: int,
 }
@@ -22,6 +24,7 @@ function _made_up(text: string) -> _Piece throws never {
         text: text,
         quoted: false,
         file: "",
+        hash: "",
         at: -1,
     }
 }
@@ -42,9 +45,9 @@ function _add(out: _Piece[], pieces: _Piece[]) -> void throws never {
 function _add_separated(out: _Piece[], lists: _Piece[][], separator: string) -> void throws never {
     for (let i = 0; i < lists.length(); i += 1) {
         if (i > 0) {
-            out.push(root._made_up(separator));
+            out.push(root.ast._made_up(separator));
         }
-        root._add(out, lists[i]);
+        root.ast._add(out, lists[i]);
     }
 }
 
@@ -68,13 +71,13 @@ class Name {
     /// A name with the given text.
     function new(text: string) -> Name throws never {
         Name {
-            _pieces: [root._made_up(text)],
+            _pieces: [root.ast._made_up(text)],
         }
     }
 
-    implements baml.ToString {
+    implements root.ToString {
         function to_string(self) -> string throws never {
-            root._text(self._pieces)
+            root.ast._text(self._pieces)
         }
     }
 }
@@ -97,13 +100,13 @@ class Type {
     /// The type written as `text`.
     function new(text: string) -> Type throws never {
         Type {
-            _pieces: [root._made_up(text)],
+            _pieces: [root.ast._made_up(text)],
         }
     }
 
-    implements baml.ToString {
+    implements root.ToString {
         function to_string(self) -> string throws never {
-            root._text(self._pieces)
+            root.ast._text(self._pieces)
         }
     }
 }
@@ -115,13 +118,13 @@ class Expr {
     /// The expression written as `text`.
     function new(text: string) -> Expr throws never {
         Expr {
-            _pieces: [root._made_up(text)],
+            _pieces: [root.ast._made_up(text)],
         }
     }
 
-    implements baml.ToString {
+    implements root.ToString {
         function to_string(self) -> string throws never {
-            root._text(self._pieces)
+            root.ast._text(self._pieces)
         }
     }
 }
@@ -131,9 +134,9 @@ class Block {
     /// (internal) The code without its braces.
     _pieces: _Piece[],
 
-    implements baml.ToString {
+    implements root.ToString {
         function to_string(self) -> string throws never {
-            let inner = root._text(self._pieces);
+            let inner = root.ast._text(self._pieces);
             if (inner == "") {
                 "{ }"
             } else {
@@ -156,8 +159,8 @@ class Block {
 /// # Examples
 ///
 /// ```baml
-/// macro function partial(c: ast.Class) -> ast.Item[] {
-///     [c.with_fields(c.fields.map((f) -> { f.with_type(ast.optional(f.type)) }))]
+/// macro function partial(c: baml.ast.Class) -> baml.ast.Item[] {
+///     [c.with_fields(c.fields.map((f) -> { f.with_type(baml.ast.optional(f.type)) }))]
 /// }
 /// ```
 function optional(t: Type) -> Type throws never {
@@ -171,10 +174,10 @@ function optional(t: Type) -> Type throws never {
     let simple = !text.includes("|") && !text.includes("->");
     let out: _Piece[] = [];
     if (!simple) {
-        out.push(root._made_up("("));
+        out.push(root.ast._made_up("("));
     }
-    root._add(out, t._pieces);
-    out.push(root._made_up(if (simple) { "?" } else { ")?" }));
+    root.ast._add(out, t._pieces);
+    out.push(root.ast._made_up(if (simple) { "?" } else { ")?" }));
     Type { _pieces: out }
 }
 
@@ -191,7 +194,7 @@ class Param {
     /// A parameter with no default value.
     function new(name: string | Name, type: Type) -> Param throws never {
         Param {
-            name: root._name(name),
+            name: root.ast._name(name),
             type: type,
             default: null,
         }
@@ -201,7 +204,7 @@ class Param {
     function with_name(self, name: string | Name) -> Param throws never {
         Param {
             ...self,
-            name: root._name(name),
+            name: root.ast._name(name),
         }
     }
 
@@ -243,7 +246,7 @@ class Tag {
     /// A tag with positional arguments.
     function new(name: string | Name, args: Expr[]) -> Tag throws never {
         Tag {
-            name: root._name(name),
+            name: root.ast._name(name),
             args: args.map((value) -> {
                 TagArg {
                     name: null,
@@ -266,7 +269,7 @@ class Field {
     /// A field with no docs and no tags.
     function new(name: string | Name, type: Type) -> Field throws never {
         Field {
-            name: root._name(name),
+            name: root.ast._name(name),
             type: type,
             docs: null,
             tags: [],
@@ -278,7 +281,7 @@ class Field {
     function with_name(self, name: string | Name) -> Field throws never {
         Field {
             ...self,
-            name: root._name(name),
+            name: root.ast._name(name),
         }
     }
 
@@ -318,7 +321,7 @@ class Variant {
     /// A variant with no docs and no tags.
     function new(name: string | Name) -> Variant throws never {
         Variant {
-            name: root._name(name),
+            name: root.ast._name(name),
             docs: null,
             tags: [],
             _macros: [],
@@ -329,7 +332,7 @@ class Variant {
     function with_name(self, name: string | Name) -> Variant throws never {
         Variant {
             ...self,
-            name: root._name(name),
+            name: root.ast._name(name),
         }
     }
 
@@ -371,7 +374,7 @@ class Function {
     function with_name(self, name: string | Name) -> Function throws never {
         Function {
             ...self,
-            name: root._name(name),
+            name: root.ast._name(name),
         }
     }
 
@@ -432,7 +435,7 @@ class Class {
     /// A class with only fields.
     function new(name: string | Name, fields: Field[]) -> Class throws never {
         Class {
-            name: root._name(name),
+            name: root.ast._name(name),
             docs: null,
             generics: [],
             fields: fields,
@@ -447,7 +450,7 @@ class Class {
     function with_name(self, name: string | Name) -> Class throws never {
         Class {
             ...self,
-            name: root._name(name),
+            name: root.ast._name(name),
         }
     }
 
@@ -513,7 +516,7 @@ class Enum {
     /// An enum with no docs and no tags.
     function new(name: string | Name, variants: Variant[]) -> Enum throws never {
         Enum {
-            name: root._name(name),
+            name: root.ast._name(name),
             docs: null,
             variants: variants,
             tags: [],
@@ -525,7 +528,7 @@ class Enum {
     function with_name(self, name: string | Name) -> Enum throws never {
         Enum {
             ...self,
-            name: root._name(name),
+            name: root.ast._name(name),
         }
     }
 
@@ -567,7 +570,7 @@ class Interface {
     function with_name(self, name: string | Name) -> Interface throws never {
         Interface {
             ...self,
-            name: root._name(name),
+            name: root.ast._name(name),
         }
     }
 
@@ -616,7 +619,7 @@ class TypeAlias {
     function with_name(self, name: string | Name) -> TypeAlias throws never {
         TypeAlias {
             ...self,
-            name: root._name(name),
+            name: root.ast._name(name),
         }
     }
 
@@ -651,7 +654,7 @@ class Let {
     function with_name(self, name: string | Name) -> Let throws never {
         Let {
             ...self,
-            name: root._name(name),
+            name: root.ast._name(name),
         }
     }
 
@@ -720,5 +723,5 @@ class AssocType {
 
 /// Any declaration: what a macro returns a list of.
 ///
-/// A macro whose first parameter is an `ast.Item` goes on every declaration.
+/// A macro whose first parameter is a `baml.ast.Item` goes on every declaration.
 type Item = Function | Class | Enum | Interface | Implements | TypeAlias | Let | Test | AssocType;

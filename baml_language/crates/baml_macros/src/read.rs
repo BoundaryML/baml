@@ -1,4 +1,4 @@
-//! A declaration as the JSON of its class in the `ast` package.
+//! A declaration as the JSON of its class in the `baml.ast` namespace.
 
 use baml_syntax::{
     nodes::{
@@ -57,6 +57,7 @@ impl<'t> Reader<'t> {
             "text": self.text(range),
             "quoted": false,
             "file": "",
+            "hash": "",
             "at": u32::from(range.start()),
         })
     }
@@ -105,7 +106,7 @@ impl<'t> Reader<'t> {
         }
     }
 
-    /// The name of the class of `ast` that `target` is given to a macro as.
+    /// The name of the class of `baml.ast` that `target` is given to a macro as.
     pub(crate) fn kind(target: Target) -> Read<&'static str> {
         Ok(match target {
             Target::Method(_) => "Function",
@@ -521,7 +522,8 @@ impl<'t> Reader<'t> {
                 AnyDoc::Directive(id) => self.range_of(id),
                 _ => continue,
             };
-            let line_break = json!({ "text": "\n", "quoted": false, "file": "", "at": -1 });
+            let line_break =
+                json!({ "text": "\n", "quoted": false, "file": "", "hash": "", "at": -1 });
             out.push(line_break.clone());
             out.push(self.piece(range));
             out.push(line_break);

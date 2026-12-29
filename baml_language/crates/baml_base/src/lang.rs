@@ -78,13 +78,11 @@ pub enum LangPackage {
     Codex,
     /// Schema-aligned parsing (`sap.parse`, `sap.coerce`, `sap.FromLlmOutput`).
     Sap,
-    /// Declarations as code, for macros (`ast.Function`, `ast.optional`).
-    Ast,
 }
 
 impl LangPackage {
     /// Every stdlib package, in declaration order: `ALL[i] as usize == i`.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 16] = [
         Self::Baml,
         Self::Reflect,
         Self::Ai,
@@ -101,7 +99,6 @@ impl LangPackage {
         Self::ClaudeCode,
         Self::Codex,
         Self::Sap,
-        Self::Ast,
     ];
 
     /// The package's `[package].name` in the stdlib manifests — the ONE
@@ -125,7 +122,6 @@ impl LangPackage {
             Self::ClaudeCode => "claude_code",
             Self::Codex => "codex",
             Self::Sap => "sap",
-            Self::Ast => "ast",
         }
     }
 
@@ -171,8 +167,7 @@ impl LangPackage {
             | Self::Aws
             | Self::Vercel
             | Self::ClaudeCode
-            | Self::Codex
-            | Self::Ast => false,
+            | Self::Codex => false,
         }
     }
 
@@ -204,8 +199,7 @@ impl LangPackage {
             | Self::Aws
             | Self::Vercel
             | Self::ClaudeCode
-            | Self::Codex
-            | Self::Ast => None,
+            | Self::Codex => None,
         }
     }
 }
