@@ -42,30 +42,27 @@ name: Pages
 # checkout — and nothing is published.
 
 on:
-  # Off for now: the quiz job builds `sdks/typescript/bridge_typescript_web`,
-  # which no longer exists, so every run failed and nothing was deployed.
-  # Uncomment to turn it back on once the quiz builds without it.
-  # push:
-  #   branches: [main]
-  #   paths:
-  #     # The quiz.
-  #     - "typescript2/app-type-quiz/**"
-  #     - "baml_language/tools/type_quiz/**"
-  #     - "baml_language/crates/baml_fmt_wasm/**"
-  #     # The matrix. The TypeScript its surface is compared against is pinned
-  #     # in the root manifest and resolved by the lockfile beside it.
-  #     - "baml_language/crates/baml_builtins2/baml_std/**"
-  #     - "tools/stdlib-matrix/**"
-  #     - "typescript2/app-stdlib-matrix/**"
-  #     - "package.json"
-  #     - "pnpm-lock.yaml"
-  #     - ".github/workflows/pages.yml"
-  # pull_request:
-  #   paths:
-  #     - "typescript2/app-type-quiz/**"
-  #     - "baml_language/tools/type_quiz/**"
-  #     - "baml_language/crates/baml_fmt_wasm/**"
-  #     - ".github/workflows/pages.yml"
+  push:
+    branches: [main]
+    paths:
+      # The quiz.
+      - "typescript2/app-type-quiz/**"
+      - "baml_language/tools/type_quiz/**"
+      - "baml_language/crates/baml_fmt_wasm/**"
+      # The matrix. The TypeScript its surface is compared against is pinned
+      # in the root manifest and resolved by the lockfile beside it.
+      - "baml_language/crates/baml_builtins2/baml_std/**"
+      - "tools/stdlib-matrix/**"
+      - "typescript2/app-stdlib-matrix/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/pages.yml"
+  pull_request:
+    paths:
+      - "typescript2/app-type-quiz/**"
+      - "baml_language/tools/type_quiz/**"
+      - "baml_language/crates/baml_fmt_wasm/**"
+      - ".github/workflows/pages.yml"
   workflow_dispatch:
     inputs:
       force:
