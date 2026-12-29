@@ -89,7 +89,7 @@ export async function classify(input: string): Promise<Category> {
 
 ## Streaming
 
-The generated SDK can't return an `ai.stream.Stream<T>` to TypeScript yet. `baml bridge build` prints a warning and leaves out any function that returns one. Read the stream inside BAML and return its final value.
+The generated SDK can't return an `ai.stream.Stream<T>` to TypeScript yet. `baml bridge build` prints a warning for any function that returns one, and the generated function throws when called. Read the stream inside BAML and return its final value.
 
 ## Transition rules
 

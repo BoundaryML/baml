@@ -340,7 +340,9 @@ terms and focuses on changed behavior. Semantic section keys connect their headi
 
 Both versions share the canonical `listing-03-*` projects and their behavior tests.
 The `no-listing-03-*` projects check intentional compiler failures. Run the examples
-on Canary; they need no model credentials. The model-call example tests `spec.parse` offline.
+on Canary; they need no model credentials. The test in
+`listing-03-06` parses a fixed reply with `sap.parse`. `docs:book:validate` skips that
+project for now, so only `docs:snippets:validate` checks it.
 The token estimator and prices are teaching examples, not exact usage or billing.
 
 The starting material was the `ch03-*` human drafts and listings in `baml-book`.

@@ -30,7 +30,7 @@ Parameters are named and typed. Separate multiple parameters with commas. In BAM
 
 A function body evaluates ordinary BAML expressions, and its result must satisfy the declared return type.
 
-To produce the result with a model, build an `ai.FunctionSpec` from a client and a prompt, then run it with `.call()`.
+A body can also get its result from a model. An `ai.FunctionSpec<T>` holds the client and prompt, and its `.call()` method returns the model’s reply as a `T`. [Classify support tickets](/examples/classify-support-tickets) shows one in use.
 
 ## Examples
 

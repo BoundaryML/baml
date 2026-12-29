@@ -98,14 +98,15 @@ pub(crate) fn at_item_head(cur: Cursor<'_>) -> bool {
         && cur.kind(2).is_some_and(|kind| opener.contains(kind))
 }
 
-/// [`at_item_head`], or a `test`/`testset`: where a removed AI-function body
-/// that lacks its `}` ends. Such a body holds only fields, so a line-leading
-/// test is always the next item.
-fn at_item_head_or_test(cur: Cursor<'_>) -> bool {
+/// Where a removed AI-function body that lacks its `}` ends: [`at_item_head`],
+/// or a `test`/`testset` with only the body's own brace open. The body itself
+/// holds only fields, but a `${{ … }}` in its prompt can hold a test.
+fn removed_body_ends(cur: Cursor<'_>, open_braces: u32) -> bool {
     at_item_head(cur)
-        || at_removed_legacy_test(cur)
-        || (cur.at_in::<TestKw>()
-            && (cur.nth_in::<StringToken>(1) || cur.nth_is(1, TokenKind::BacktickStart)))
+        || (open_braces == 1
+            && (at_removed_legacy_test(cur)
+                || (cur.at_in::<TestKw>()
+                    && (cur.nth_in::<StringToken>(1) || cur.nth_is(1, TokenKind::BacktickStart)))))
 }
 
 /// Whether an item can begin at the cursor: a token `item` dispatches on.
@@ -1079,7 +1080,7 @@ fn function_body(
             message: AI_FUNCTION_REMOVED.to_string(),
             range: p.cur.error_range(),
         };
-        if !p.cur.skip_open_braces(at_item_head_or_test) {
+        if !p.cur.skip_open_braces(removed_body_ends) {
             p.unexpected("'}'");
         }
         AnyFunctionBody::Bogus(p.bogus_since(Mark::of(l), error))

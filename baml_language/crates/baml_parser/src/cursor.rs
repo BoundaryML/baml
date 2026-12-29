@@ -231,11 +231,12 @@ impl<'t> Cursor<'t> {
             return true;
         }
         self.skip();
-        self.skip_open_braces(resync)
+        self.skip_open_braces(|cur, _| resync(cur))
     }
 
-    /// [`Cursor::skip_balanced_braces`] after its `{` was consumed.
-    pub(crate) fn skip_open_braces(&mut self, resync: impl Fn(Self) -> bool) -> bool {
+    /// [`Cursor::skip_balanced_braces`] after its `{` was consumed. `resync`
+    /// also gets the number of braces open, 1 directly in the body.
+    pub(crate) fn skip_open_braces(&mut self, resync: impl Fn(Self, u32) -> bool) -> bool {
         let mut depth = 1u32;
         while let Some(kind) = self.kind(0) {
             match kind {
@@ -248,7 +249,7 @@ impl<'t> Cursor<'t> {
                     }
                     continue;
                 }
-                _ if self.starts_line(0) && resync(*self) => return false,
+                _ if self.starts_line(0) && resync(*self, depth) => return false,
                 _ => {}
             }
             self.skip();

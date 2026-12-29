@@ -107,6 +107,19 @@ fn an_unclosed_removed_body_ends_before_the_next_test() {
     }
 }
 
+/// A test inside a removed body's prompt interpolation is part of that body.
+#[test]
+fn a_test_inside_a_removed_prompt_does_not_end_the_body() {
+    let parse = parse(
+        "function F() -> string {\n  client: \"openai/gpt-4o\"\n  prompt: `${{\n    test \"inner\" {}\n    \"hello\"\n  }}`\n}\n",
+    );
+    let items = parse
+        .tree
+        .list(parse.tree.get(parse.tree.root()).items)
+        .len();
+    assert_eq!((items, parse.errors.len()), (1, 1), "{:?}", parse.errors);
+}
+
 #[test]
 fn missing_pieces_are_reported_once() {
     insta::assert_snapshot!(tree(
