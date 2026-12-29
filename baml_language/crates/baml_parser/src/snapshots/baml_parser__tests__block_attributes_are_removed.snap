@@ -6,7 +6,7 @@ SourceFile@0..127
   items: Bogus@0..9
     tokens: At "@" @0..1
     tokens: At "@" @1..2
-    tokens: Dynamic "dynamic" @2..9
+    tokens: Word "dynamic" @2..9
   items: ClassDef@10..54
     kw: Class "class" @10..15
     name: Name@16..17

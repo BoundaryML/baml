@@ -2363,7 +2363,7 @@ contexts:
     - include: test-header
     - include: code-block
   test:
-    - match: '^\s*(test)\b(?!(?:[^\S\r\n]+\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*[^\S\r\n]*\{[^\S\r\n]*(?:functions|type_builder)\b))'
+    - match: '^\s*(test)\b(?!(?:[^\S\r\n]+\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*[^\S\r\n]*\{[^\S\r\n]*functions\b))'
       captures:
         1: keyword.declaration.test.baml
       push: test--body

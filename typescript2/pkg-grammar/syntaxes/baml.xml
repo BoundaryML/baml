@@ -49,14 +49,12 @@
       <item>test</item>
       <item>testset</item>
       <item>type</item>
-      <item>type_builder</item>
       <item>let</item>
       <item>const</item>
       <item>extends</item>
       <item>requires</item>
       <item>implements</item>
       <item>implement</item>
-      <item>dynamic</item>
     </list>
 
     <!-- Control-flow keywords (lexer keyword tokens). -->

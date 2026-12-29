@@ -32,7 +32,7 @@ SourceFile@0..174
     members: Bogus@68..77
       tokens: At "@" @68..69
       tokens: At "@" @69..70
-      tokens: Dynamic "dynamic" @70..77
+      tokens: Word "dynamic" @70..77
     members: Field@80..86
       name: Name@80..81
         token: Word "x" @80..81

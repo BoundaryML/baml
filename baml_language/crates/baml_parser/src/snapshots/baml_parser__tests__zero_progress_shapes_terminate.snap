@@ -94,7 +94,7 @@ SourceFile@0..183
       members: Bogus@144..153
         tokens: At "@" @144..145
         tokens: At "@" @145..146
-        tokens: Dynamic "dynamic" @146..153
+        tokens: Word "dynamic" @146..153
       r: RBrace "}" @154..155
     r: RBrace "}" @156..157
   items: ImplementsFor@158..183
