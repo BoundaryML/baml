@@ -42,7 +42,7 @@ SourceFile@16..273
       at: At "@" @166..167
       path: DottedName@167..174
         head: Name@167..174
-          token: Dynamic "dynamic" @167..174
+          token: Word "dynamic" @167..174
     kw: Class "class" @175..180
     name: Name@181..182
       token: Word "C" @181..182

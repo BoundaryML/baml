@@ -2365,7 +2365,7 @@ const testHeader: Rule = {
 const testItem: Rule = {
   key: 'test',
   scope: 'meta.test.baml',
-  begin: String.raw`^\s*(test)\b(?!(?:[^\S\r\n]+${IDENT}[^\S\r\n]*\{[^\S\r\n]*(?:functions|type_builder)\b))`,
+  begin: String.raw`^\s*(test)\b(?!(?:[^\S\r\n]+${IDENT}[^\S\r\n]*\{[^\S\r\n]*functions\b))`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.test.baml' },
   },
