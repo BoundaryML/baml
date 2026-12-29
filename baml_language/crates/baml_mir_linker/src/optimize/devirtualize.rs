@@ -295,6 +295,24 @@ impl<'a> ImplIndex<'a> {
                 continue;
             };
             for bound in bounds {
+                // BEP-104: a non-generic interface with `default implements<T> I for T`
+                // unconditionally satisfies any generic bound (including `unknown` or
+                // existential type arguments), matching `hir_ty` and `bex2_runtime`.
+                let has_default = bound.args.is_empty()
+                    && bound.assoc.is_empty()
+                    && self
+                        .type_defs
+                        .get(bound.interface.as_usize())
+                        .is_some_and(|(_, td)| {
+                            matches!(
+                                &td.decl,
+                                LocalTypeDecl::Interface(decl) if decl.default_impl.is_some()
+                            )
+                        });
+                if has_default {
+                    continue;
+                }
+
                 let Some(req_args): Option<Vec<RealizedTy>> = bound
                     .args
                     .iter()
@@ -343,20 +361,6 @@ impl<'a> ImplIndex<'a> {
                         continue;
                     }
                     RuleMatch::Refuted => {
-                        let has_default = req_args.is_empty()
-                            && req_assoc.is_empty()
-                            && self
-                                .type_defs
-                                .get(bound.interface.as_usize())
-                                .is_some_and(|(_, td)| {
-                                    matches!(
-                                        &td.decl,
-                                        LocalTypeDecl::Interface(decl) if decl.default_impl.is_some()
-                                    )
-                                });
-                        if has_default {
-                            continue;
-                        }
                         if self.bound_could_hold_outside_rules(param_ty, bound.interface) {
                             saw_indeterminate = true;
                             continue;

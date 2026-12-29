@@ -447,18 +447,27 @@ impl<'a> RuntimeTypeContext<'a> {
             let bounds = unsafe { bounds_list.as_slice_unchecked() };
             for bound in bounds {
                 let bound_iface_ref = unsafe { bound.interface.as_ref() };
+                let b_args_tmpls = unsafe { bound.args.as_slice_unchecked() };
+                let b_assoc_tmpls = unsafe { bound.assoc.as_slice_unchecked() };
+                // BEP-104: a non-generic interface with `default implements<T> I for T`
+                // is unconditionally satisfied by every type argument (including
+                // `unknown` and existential interfaces), matching `hir_ty`.
+                if b_args_tmpls.is_empty()
+                    && b_assoc_tmpls.is_empty()
+                    && *bound_iface_ref.has_default_impl() != 0
+                {
+                    continue;
+                }
                 let bound_head = unsafe {
                     TypeHead::new(
                         *bound_iface_ref.type_tag(),
                         bound.interface.cast::<Object>(),
                     )
                 };
-                let b_args_tmpls = unsafe { bound.args.as_slice_unchecked() };
                 let mut b_args = Vec::with_capacity(b_args_tmpls.len());
                 for t in b_args_tmpls {
                     b_args.push(t.substitute(&realized, &self).ok()?);
                 }
-                let b_assoc_tmpls = unsafe { bound.assoc.as_slice_unchecked() };
                 let mut b_assoc = Vec::with_capacity(b_assoc_tmpls.len());
                 for binding in b_assoc_tmpls {
                     let name = self.assoc_name(bound.interface, binding.member.raw())?;

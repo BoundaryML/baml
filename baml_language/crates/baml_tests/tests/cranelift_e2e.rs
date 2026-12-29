@@ -4761,3 +4761,68 @@ function main_test() -> string throws never {
         "validate-default|lint-default|money-explicit:42|validate-default|money-explicit:42|true|validate-default|true|validate-default|validate-default|money-explicit:42|lint-default"
     );
 }
+
+#[test]
+fn e2e_default_impl_generic_bound_on_unknown_and_int() {
+    let source = r#"
+interface Marker {
+    function mark(self) -> string throws never;
+}
+
+default implements<T> Marker for T {
+    function mark(self) -> string throws never {
+        "marked"
+    }
+}
+
+interface Check {
+    function check(self) -> string throws never;
+}
+
+class Box<T> {
+    value: T,
+}
+
+implements<T extends Marker> Check for Box<T> {
+    function check(self) -> string throws never {
+        `box:${self.value.upcast<Marker>().mark()}`
+    }
+}
+
+function run_check(c: Check) -> string throws never {
+    c.check()
+}
+
+function main_test() -> string throws never {
+    let u: unknown = 42;
+    let b_unknown = Box<unknown> { value: u };
+    let b_int = Box<int> { value: 7 };
+    let r1 = run_check(b_unknown);
+    let r2 = run_check(b_int);
+    let impl_u = reflect.Type.of<Box<unknown>>().implements(reflect.Type.of<Check>());
+    let impl_i = reflect.Type.of<Box<int>>().implements(reflect.Type.of<Check>());
+    `${r1}|${r2}|${impl_u}|${impl_i}`
+}
+"#;
+
+    let mut db = ProjectDatabase::new();
+    let root = db.workspace(Path::new("/default-impl-generic-bound"));
+    db.file("main.baml", source);
+    let serialized = serialize_world_and_drop_db(db, root);
+
+    // Run at O0 (forces runtime `RuntimeTypeContext::rule_applies` virtual dispatch)
+    // and O2 (exercises devirtualize + inlining).
+    for (label, opt, cc_opts) in [
+        ("default_impl_bound_o0", OptLevel::Zero, &O0_CHECKED),
+        ("default_impl_bound_o2", OptLevel::Two, &O2),
+    ] {
+        let program = decode_and_link(&serialized, opt);
+        let pack = single(&program, "main_test", label);
+        let exe = Exe::link(label, &compile_root(&program, Some(&pack), cc_opts));
+        assert_eq!(
+            exe.run_ok(&[], &[]),
+            "box:marked|box:marked|true|true",
+            "mismatch at {label}"
+        );
+    }
+}
