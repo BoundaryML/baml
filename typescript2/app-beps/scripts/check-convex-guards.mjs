@@ -55,6 +55,8 @@ const BAML_CLIENT = '"../baml_sdk"';
 /** The packages these files may import from. Another could export builders of its own. */
 const PACKAGES = new Set(["convex/server", "convex/values", "@anthropic-ai/sdk"]);
 
+const EXTENSION = /\.[cm]?[jt]sx?$/;
+
 const directory = process.argv[2] ?? fileURLToPath(new URL("../convex", import.meta.url));
 const problems = [];
 let checked = 0;
@@ -146,7 +148,7 @@ function isPropertyName(node) {
 function checkFile(file) {
   const path = join(directory, file);
   const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
-  const module = file.replace(/\.[cm]?[jt]sx?$/, "");
+  const module = file.replace(EXTENSION, "");
   const report = (node, message) => {
     const { line } = source.getLineAndCharacterOfPosition(node.getStart());
     problems.push(`${file}:${line + 1} ${message}`);
@@ -161,8 +163,9 @@ function checkFile(file) {
 
   /** The module of this directory that `from` names, such as "lib/prompts", or null. */
   function localModule(from) {
-    if (!from.startsWith(".")) return null;
-    const resolved = posix.join(posix.dirname(file), from).replace(/\.[cm]?[jt]sx?$/, "");
+    // An extension could pick a different file of the same name.
+    if (!from.startsWith(".") || EXTENSION.test(from)) return null;
+    const resolved = posix.join(posix.dirname(file), from);
     return resolved.startsWith("..") ? null : resolved;
   }
 
@@ -257,8 +260,13 @@ function checkFile(file) {
 
 const files = readdirSync(directory, { recursive: true })
   .map((file) => String(file).replaceAll("\\", "/"))
-  .filter((file) => /\.[cm]?[jt]sx?$/.test(file) && !file.startsWith("_generated/"));
+  .filter((file) => EXTENSION.test(file) && !file.startsWith("_generated/"));
 for (const file of files) checkFile(file);
+
+const modules = files.map((file) => file.replace(EXTENSION, ""));
+for (const each of new Set(modules.filter((name, index) => modules.indexOf(name) !== index))) {
+  problems.push(`${each} is the name of more than one file`);
+}
 
 if (checked === 0) problems.push(`No public Convex functions found in ${directory}`);
 if (problems.length > 0) {

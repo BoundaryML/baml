@@ -9,10 +9,11 @@ import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(new URL("./check-convex-guards.mjs", import.meta.url));
 
-function passes(source) {
+function passes(source, others = {}) {
   const directory = mkdtempSync(join(tmpdir(), "convex-guards-"));
   try {
     writeFileSync(join(directory, "sample.ts"), source);
+    for (const [name, text] of Object.entries(others)) writeFileSync(join(directory, name), text);
     return spawnSync(process.execPath, [script, directory]).status === 0;
   } finally {
     rmSync(directory, { recursive: true });
@@ -73,6 +74,7 @@ const refused = {
   "a guard that is a named import from elsewhere": `import { requireServerSecret } from "./fake";\n${fn(GUARD)}`,
   "a guard from another module named serverSecret": `import { requireServerSecret } from "../support/serverSecret";\n${fn(GUARD)}`,
   "a guard from a nested module named serverSecret": `import { requireServerSecret } from "./lib/serverSecret";\n${fn(GUARD)}`,
+  "a guard from a file with another extension": `import { requireServerSecret } from "./serverSecret.mjs";\n${fn(GUARD)}`,
   "a file that does not parse": `${fn(GUARD)}const broken = ;`,
   "a guarded handler in a comment": fn("").replace(
     "  handler",
@@ -117,3 +119,8 @@ for (const [name, source] of Object.entries(hidden)) {
   test(`refuses an unguarded function behind ${name}`, () =>
     assert.equal(passes(fn(GUARD, "mutation(", "ok") + source), false));
 }
+test("refuses two files with one module name", () => {
+  const real = { "serverSecret.ts": "export {};" };
+  assert.equal(passes(fn(GUARD), real), true);
+  assert.equal(passes(fn(GUARD), { ...real, "serverSecret.js": "export {};" }), false);
+});
