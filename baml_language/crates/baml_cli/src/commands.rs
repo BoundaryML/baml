@@ -218,6 +218,15 @@ pub(crate) enum Commands {
         hide = true
     )]
     FlushTelemetry(crate::telemetry_command::FlushTelemetryArgs),
+
+    // What builds one package for a cache (see `unit_command`). Run by
+    // build tooling; hidden from help but callable by name.
+    #[command(
+        name = "__compile-unit",
+        about = "(internal) compile one package from an encoded unit input",
+        hide = true
+    )]
+    CompileUnit(crate::unit_command::CompileUnitArgs),
 }
 
 /// Commands with a `baml cloud` twin. Nothing else belongs here.
@@ -355,6 +364,17 @@ impl RuntimeCli {
     }
 
     pub fn run(&self) -> Result<ExitCode> {
+        // A unit's compile reads its input file and nothing else: no
+        // environment, no project, no configuration, and no telemetry of its
+        // own. So it runs before anything that reads one of them.
+        if let Commands::CompileUnit(args) = &self.command {
+            return args.run();
+        }
+        if let Err(error) = warn_if_direct_invocation() {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr(), "error: {error}");
+            return Ok(ExitCode::Failure);
+        }
         crate::reporter::init(self.global.quiet);
 
         // The detached telemetry flush child must run before (and without)
@@ -363,7 +383,6 @@ impl RuntimeCli {
         if let Commands::FlushTelemetry(args) = &self.command {
             return args.run();
         }
-
         // Resolve every output dial once, before any subcommand writes.
         crate::output::init(self.output)?;
         let cx = crate::output::context(self.output.format, self.global.project_dir.clone());
@@ -428,6 +447,7 @@ impl RuntimeCli {
             Commands::Mir(args) => run_command(args, cx),
             // Handled by the early return above, before telemetry wiring.
             Commands::FlushTelemetry(args) => args.run(),
+            Commands::CompileUnit(args) => args.run(),
         }
     }
 }
@@ -476,6 +496,20 @@ fn configure_help_hints(command: &mut clap::Command, path: &[String]) {
         child_path.push(subcommand.get_name().to_string());
         configure_help_hints(subcommand, &child_path);
     }
+}
+
+/// Warn when the toolchain binary is run without the `baml` wrapper, which
+/// sets `BAML_CLI_ALLOW_DIRECT`.
+fn warn_if_direct_invocation() -> Result<(), baml_env::EnvError> {
+    if baml_env::bool_var("BAML_CLI_ALLOW_DIRECT")? == Some(true) {
+        return Ok(());
+    }
+    use std::io::Write as _;
+    let _ = writeln!(
+        std::io::stderr(),
+        "warning: using the internal BAML toolchain binary directly is not recommended. Use `baml` instead."
+    );
+    Ok(())
 }
 
 #[cfg(test)]

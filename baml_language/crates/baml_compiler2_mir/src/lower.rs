@@ -1647,6 +1647,17 @@ pub fn is_io_function<'db>(db: &'db dyn crate::Db, func: FunctionRef<'db>) -> bo
     )
 }
 
+/// What `__PACKAGE_NAME__` gives in `root`: the name the package's manifest
+/// claims, which is part of what the package is compiled from and so the same
+/// wherever it is compiled. A package whose manifest claims none shows its
+/// display label.
+pub fn package_name_token(db: &dyn crate::Db, root: baml_base::SourceRoot) -> String {
+    root.claim(db)
+        .identity
+        .name
+        .unwrap_or_else(|| Viewpoint::canonical(db).display_package(root).into_owned())
+}
+
 /// The name a callable links as, wherever it is declared: a source
 /// declaration by [`definition_display_name`]; a served package's row by its
 /// ADDRESS — its dispatch slot — never the heads the row's own `target`
@@ -10365,12 +10376,9 @@ impl<'db> LoweringContext<'_, 'db> {
                 let name = self.current_site_function_name();
                 Rvalue::Use(Operand::Constant(Constant::String(name)))
             }
-            SiteToken::PackageName => {
-                let pkg_name = Viewpoint::canonical(self.db)
-                    .display_package(self.file.source_root(self.db))
-                    .into_owned();
-                Rvalue::Use(Operand::Constant(Constant::String(pkg_name)))
-            }
+            SiteToken::PackageName => Rvalue::Use(Operand::Constant(Constant::String(
+                package_name_token(self.db, self.file.source_root(self.db)),
+            ))),
             SiteToken::Package => Rvalue::PackageConst(baml_type::wire::DepSlot::SELF),
         }
     }

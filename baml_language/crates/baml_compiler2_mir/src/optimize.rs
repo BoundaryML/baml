@@ -101,7 +101,7 @@ pub fn resolve_dispatches(
 
 /// [`verify`], as every compile runs it on every function it produces. MIR
 /// that breaks a rule can run as a wrong answer or a crash, so the compile
-/// stops there, unless [`baml_env::unsafe_compilation`].
+/// stops there, unless [`crate::CompilerFlags::unsafe_compilation`].
 pub(crate) fn verify_compiled<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     subject: contract::Subject<'_>,
@@ -126,7 +126,7 @@ pub(crate) fn verify_compiled<'db>(
     {
         eprintln!("{}", wrong_mir_report(lookup, subject, broken));
     }
-    if !baml_env::unsafe_compilation() {
+    if !lookup.db().compiler_flags().unsafe_compilation {
         std::panic::resume_unwind(panic);
     }
 }
@@ -168,7 +168,7 @@ fn wrong_mir_report<'db>(
         ),
         (None, _) => String::new(),
     };
-    if baml_env::unsafe_compilation() {
+    if db.compiler_flags().unsafe_compilation {
         return format!(
             "warning: internal compiler error in `{name}`{at}: {broken}\n  \
              It is compiled anyway, and can return a wrong result or crash. Please report it: \

@@ -44,6 +44,7 @@ mod crossing;
 pub mod decl_cycles;
 mod declaration_name;
 mod defs;
+pub mod dynamic_compile;
 mod family;
 mod head;
 pub mod int;
