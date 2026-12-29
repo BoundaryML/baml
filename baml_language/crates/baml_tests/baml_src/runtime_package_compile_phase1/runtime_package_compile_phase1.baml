@@ -448,6 +448,8 @@ function rpc_generic_package() -> reflect.Package {
                     sap.parse<T>(document)
                 }
                 function Describe<T>(document: string) -> ai.Prompt {
+                    // Only the body needs T; the signature does not mention it.
+                    let _ = sap.parse<T>(document);
                     ai.Prompt { _messages: [] }
                 }
             `,
