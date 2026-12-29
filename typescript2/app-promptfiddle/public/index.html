@@ -3,122 +3,45 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#260B3D" />
     <title>PromptFiddle has been disabled</title>
-    <meta name="description" content="PromptFiddle is no longer available. Visit boundaryml.com for BAML." />
     <!-- Absolute paths: every URL on the site serves this page. -->
-    <link rel="icon" href="/favicon.ico" sizes="any" />
-    <link rel="icon" href="/brand/favicon-32.png" type="image/png" sizes="32x32" />
-    <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png" />
+    <link rel="icon" href="/favicon.ico" />
     <style>
-      /* Colors and type styles come from BoundaryML/brand design.md (BAML lane). */
-      @font-face {
-        font-display: swap;
-        font-family: Lexend;
-        font-weight: 100 900;
-        src: url("/fonts/Lexend.woff2") format("woff2");
-      }
       @font-face {
         font-display: swap;
         font-family: Geist;
         font-weight: 100 900;
         src: url("/fonts/Geist.woff2") format("woff2");
       }
-      * {
-        box-sizing: border-box;
-      }
       body {
-        background: #260b3d;
+        align-content: center;
+        background: #0f0f0f;
+        box-sizing: border-box;
         color: #fff;
         display: grid;
         font: 400 20px/1.4 Geist, system-ui, sans-serif;
-        grid-template-rows: 35vh auto;
+        justify-items: center;
         margin: 0;
         min-height: 100vh;
+        padding: 24px;
+        text-align: center;
       }
-      .art {
-        height: 100%;
-        object-fit: cover;
-        object-position: 70% 50%;
-        width: 100%;
-      }
-      main {
-        display: flex;
-        flex-direction: column;
-        gap: 48px;
-        padding: 40px 24px;
-      }
-      .logo {
-        align-self: flex-start;
-        display: block;
-      }
-      .logo img {
-        display: block;
-        height: 48px;
-        width: auto;
-      }
-      /* H3 style on small screens, H1 where it fits. */
       h1 {
-        color: #caaaf2;
-        font: 500 40px/1.2 Lexend, Geist, system-ui, sans-serif;
-        letter-spacing: -0.03em;
-        margin: 0 0 24px;
+        font: inherit;
+        margin: 40px 0 8px;
       }
       p {
-        margin: 0 0 32px;
-        max-width: 28em;
+        margin: 0;
       }
-      .button {
-        background: #caaaf2;
-        border-radius: 8px;
-        color: #0f0f0f;
-        display: inline-block;
-        padding: 12px 24px;
-        text-decoration: none;
-      }
-      .button:hover {
-        background: #e4d1ff;
-      }
-      a:focus-visible {
-        outline: 2px solid #fff;
-        outline-offset: 4px;
-      }
-      @media (min-width: 1200px) {
-        body {
-          grid-template-columns: 1fr 1fr;
-          grid-template-rows: auto;
-        }
-        .art {
-          height: 100vh;
-          order: 1;
-          position: sticky;
-          top: 0;
-        }
-        main {
-          padding: 64px;
-        }
-        .message {
-          margin: auto 0;
-        }
-        h1 {
-          font-size: 80px;
-          font-weight: 600;
-          line-height: 1.1;
-        }
+      a {
+        color: #caaaf2;
+        text-underline-offset: 4px;
       }
     </style>
   </head>
   <body>
-    <img class="art" src="/brand/violet-dusk.jpg" alt="" width="1800" height="1007" />
-    <main>
-      <a class="logo" href="https://boundaryml.com">
-        <img src="/brand/baml-primary-white.svg" alt="BAML" width="125" height="48" />
-      </a>
-      <div class="message">
-        <h1>PromptFiddle has been disabled</h1>
-        <p>This site is no longer available. To learn about BAML and get started, head to boundaryml.com.</p>
-        <a class="button" href="https://boundaryml.com">Go to boundaryml.com</a>
-      </div>
-    </main>
+    <img src="/baml.svg" alt="BAML" width="125" height="48" />
+    <h1>PromptFiddle has been disabled.</h1>
+    <p>Go to <a href="https://boundaryml.com">boundaryml.com</a></p>
   </body>
 </html>
