@@ -1698,19 +1698,6 @@ fn merge_sorted_three<'a>(
     })
 }
 
-/// All resolved impl blocks in `package`, covering both source blocks and
-/// mounted/exported package impl rows.
-pub(crate) fn package_resolved_impls(
-    db: &dyn baml_compiler2_hir::Db,
-    package: baml_base::SourceRoot,
-) -> Vec<ResolvedImplFacts<'_>> {
-    package_impl_index(db, package)
-        .all
-        .iter()
-        .filter_map(|&block| rehydrate_indexed_impl(db, block))
-        .collect()
-}
-
 fn package_impl_candidates_for_head<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     package: baml_base::SourceRoot,

@@ -256,7 +256,7 @@ fn run_wasm_baml_test_suite_from_root(
         r#"
 function __wasm_run_tests() -> string {{
     let excludes: string[] = [{excludes_literal}];
-    let report = testing.registry().run_filtered([], [], [], excludes, 1, 30000, [], [], "off", 1.0);
+    let report = testing.registry().run_filtered([], [], [], excludes, 1, 30000, "off");
     let summary = "passed=" + report.passed.to_string()
         + " failed=" + report.failed.to_string()
         + " total=" + report.total.to_string();

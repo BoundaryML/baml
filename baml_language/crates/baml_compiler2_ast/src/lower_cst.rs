@@ -347,8 +347,7 @@ pub(crate) fn test_owner_from_path(path: Option<&std::path::Path>) -> String {
 
 /// The static site key of the `index`-th top-level `test`/`testset` of the
 /// file whose `$init_test_<key>` registrar is keyed `file_key`: the value the
-/// registrar passes as `register_test_at`'s `site` argument. Stable for a given
-/// source text; incremental test selection names declarations by it.
+/// registrar passes as `register_test_at`'s `site` argument.
 pub fn test_site_key(file_key: Option<&str>, index: usize) -> String {
     format!("{}#{index}", file_key.unwrap_or(""))
 }
@@ -438,8 +437,6 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
         is_tagged_template_tag: false,
         trust_me_bro: None,
         directives: crate::ast::RustDirectives::NONE,
-        effects: None,
-        dispatches: None,
         rust_crate: None,
         rust_crate_span: None,
         trace_hook: None,

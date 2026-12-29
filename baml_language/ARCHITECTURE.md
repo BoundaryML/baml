@@ -431,9 +431,8 @@ used by an LLM function’s `client:` field.
   binding cannot be reassigned (E0179), but what it holds is an ordinary heap
   value shared by every call in the engine — `G.field = v` and `G.push(x)`
   are visible to every later reader.
-- **Evaluated once, at startup.** Initializers run in the package's `$init`,
-  on a path that cannot suspend. io (E0163), `spawn`/`await` (E0182), and
-  `return` (E0180) are refused where the initializer is written; a throw
+- **Evaluated once, at startup.** Initializers run in the package's `$init`.
+  `return` (E0180) is refused where the initializer is written; a throw
   nothing catches is a warning (E0183), since it stops the program from
   starting.
 

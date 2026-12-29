@@ -51,7 +51,6 @@ use text_size::TextRange;
 mod calls;
 mod lines;
 mod npath;
-pub mod shadow;
 mod structure;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

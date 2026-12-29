@@ -10,7 +10,6 @@
 /// # Throws
 ///
 /// - `Io` if the prompt cannot be written or stdin cannot be read.
-//baml:effects Env
 //rust:async
 rust "std_io" function input(prompt: string?) -> string throws root.errors.Io
 
@@ -20,7 +19,6 @@ rust "std_io" function input(prompt: string?) -> string throws root.errors.Io
 /// # Panics
 ///
 /// - `baml.panics.HostUnavailable` if stdout cannot be written
-//baml:effects Console
 //rust:async
 rust "std_io" function print(s: string) -> null throws never
 
@@ -38,7 +36,6 @@ function println(s: string) -> null throws never {
 /// # Panics
 ///
 /// - `baml.panics.HostUnavailable` if stderr cannot be written
-//baml:effects Console
 //rust:async
 rust "std_io" function eprint(s: string) -> null throws never
 

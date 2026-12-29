@@ -195,7 +195,6 @@ enum Ordering {
 /// - It terminates on cyclic data. A pair of objects already being compared
 ///   higher up the walk is taken as equal, so a self-referential value does not
 ///   spin; every other reachable element is still compared.
-//baml:dispatches eq neq
 //baml:trust_me_bro
 function equals_equals(a: unknown, b: unknown) -> bool throws never {
     `

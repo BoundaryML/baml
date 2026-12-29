@@ -1459,10 +1459,6 @@ pub fn write_description_with_options(
     )?;
 
     let mut lines_used = ITEM_HEADER_COST;
-    if let Some(effects) = &desc.effects {
-        writeln!(w, "{} {effects}", painter.dim("effects:"))?;
-        lines_used += 1;
-    }
 
     // ── Body ─────────────────────────────────────────────────────────────────
     // The body slice already includes any leading `///` doc-comments
@@ -2138,7 +2134,7 @@ fn minimum_full_output_budget(
     include_refs: bool,
 ) -> usize {
     let mut required = BudgetRequirement::default();
-    let header = ITEM_HEADER_COST + usize::from(desc.effects.is_some());
+    let header = ITEM_HEADER_COST;
 
     if is_local {
         required.add_soft_overhead(header);
@@ -2642,7 +2638,6 @@ fn description_to_json(
         "body": body,
         "docstring": desc.docstring,
         "resolved_type": desc.resolved_type,
-        "effects": desc.effects,
         "dependencies": desc.dependencies.iter().map(|dep| {
             let dep_path = relative_path(db.file_location(dep.file), project_root);
             serde_json::json!({

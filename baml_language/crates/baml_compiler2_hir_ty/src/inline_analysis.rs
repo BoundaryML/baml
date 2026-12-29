@@ -108,29 +108,6 @@ pub fn function_uses_call_site<'db>(
     }
 }
 
-/// Returns `true` iff `func` is a valid `inline` function that captures the
-/// caller's `reflect.Package` (via `site_package()` in `reflect.Package.current()`
-/// or transitively through another `inline` call).
-pub fn function_uses_package_token<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    func: FunctionRef<'db>,
-) -> bool {
-    match func {
-        DeclRef::Source(loc) => {
-            if !function_data(db, loc).is_inline || inline_target_violation(db, loc).is_some() {
-                return false;
-            }
-            let pkg_root = loc.file(db).source_root(db);
-            package_inline_analysis(db, pkg_root)
-                .uses_package
-                .contains(&loc)
-        }
-        DeclRef::External(ext) => extern_function_row(db, ext)
-            .inline
-            .is_some_and(|i| i.uses_package),
-    }
-}
-
 /// Exported `inline function` source locations for `root` in the exact
 /// deterministic row order used by `.bmeta` (`rows.functions`, then
 /// `rows.types` class `methods`).
@@ -234,9 +211,6 @@ pub struct PackageInlineAnalysis<'db> {
     /// Local `inline` functions that read a site token directly or transitively
     /// through another `inline` call.
     pub uses_call_site: FxHashSet<FunctionLoc<'db>>,
-    /// Local `inline` functions that capture the caller's `reflect.Package`
-    /// directly (`site_package()`) or transitively through another `inline` call.
-    pub uses_package: FxHashSet<FunctionLoc<'db>>,
     /// Recursion cycles detected in the intra-package `inline` call graph:
     /// each entry is the canonical list of functions forming the cycle (without
     /// repeating the first element at the end).
@@ -262,7 +236,6 @@ pub fn package_inline_analysis<'db>(
         return PackageInlineAnalysis {
             topo_order: Vec::new(),
             uses_call_site: FxHashSet::default(),
-            uses_package: FxHashSet::default(),
             cycles: Vec::new(),
         };
     }
@@ -276,7 +249,6 @@ pub fn package_inline_analysis<'db>(
 
     let mut edges: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut uses_site: Vec<bool> = vec![false; n];
-    let mut uses_pkg: Vec<bool> = vec![false; n];
 
     for (idx, &func) in inline_funcs.iter().enumerate() {
         let mut seen_callees: FxHashSet<usize> = FxHashSet::default();
@@ -294,7 +266,6 @@ pub fn package_inline_analysis<'db>(
                 && trust_me_bro_uses_site_package(expr_body)
             {
                 uses_site[idx] = true;
-                uses_pkg[idx] = true;
                 continue;
             }
             // Check for direct `Expr::SiteToken(_)` anywhere in the body or its
@@ -324,21 +295,13 @@ pub fn package_inline_analysis<'db>(
                             if seen_callees.insert(callee_idx) {
                                 edges[idx].push(callee_idx);
                             }
-                        } else {
-                            if function_uses_call_site(db, callee_ref) {
-                                uses_site[idx] = true;
-                            }
-                            if function_uses_package_token(db, callee_ref) {
-                                uses_pkg[idx] = true;
-                            }
+                        } else if function_uses_call_site(db, callee_ref) {
+                            uses_site[idx] = true;
                         }
                     }
                     DeclRef::External(_) => {
                         if function_uses_call_site(db, callee_ref) {
                             uses_site[idx] = true;
-                        }
-                        if function_uses_package_token(db, callee_ref) {
-                            uses_pkg[idx] = true;
                         }
                     }
                 }
@@ -364,17 +327,13 @@ pub fn package_inline_analysis<'db>(
     let topo_indices = dfs_state.topo_indices;
     let cycles = dfs_state.cycles;
 
-    // Propagate `uses_call_site` and `uses_package` to fixpoint.
+    // Propagate `uses_call_site` to fixpoint.
     let mut changed = true;
     while changed {
         changed = false;
         for u in 0..n {
             if !uses_site[u] && edges[u].iter().any(|&v| uses_site[v]) {
                 uses_site[u] = true;
-                changed = true;
-            }
-            if !uses_pkg[u] && edges[u].iter().any(|&v| uses_pkg[v]) {
-                uses_pkg[u] = true;
                 changed = true;
             }
         }
@@ -386,16 +345,10 @@ pub fn package_inline_analysis<'db>(
         .enumerate()
         .filter_map(|(i, yes)| yes.then_some(inline_funcs[i]))
         .collect();
-    let uses_package = uses_pkg
-        .into_iter()
-        .enumerate()
-        .filter_map(|(i, yes)| yes.then_some(inline_funcs[i]))
-        .collect();
 
     PackageInlineAnalysis {
         topo_order,
         uses_call_site,
-        uses_package,
         cycles,
     }
 }

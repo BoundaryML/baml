@@ -160,21 +160,3 @@ pub fn isolate_git(command: &mut Command) -> &mut Command {
     }
     command
 }
-
-/// `git` in `dir`, isolated from the caller's repository and from user and
-/// system config, so a developer's signing, hooks or index cannot affect it.
-pub fn git(dir: &std::path::Path, args: &[&str]) {
-    let status = isolate_git(&mut Command::new("git"))
-        .current_dir(dir)
-        .args(args)
-        .env_remove("GIT_TEMPLATE_DIR")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.com")
-        .env("GIT_COMMITTER_NAME", "test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.com")
-        .status()
-        .expect("git runs");
-    assert!(status.success(), "git {args:?} failed");
-}

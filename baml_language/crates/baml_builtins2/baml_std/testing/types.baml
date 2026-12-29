@@ -70,14 +70,10 @@ class TestSetChild {
     // keeps nesting deadlock-free: a container waiting on its children can
     // never be holding the slot those children need.
     is_container: bool,
-    // (internal) How likely this child is to be affected by the change under
-    // test, in [0, 1]; 0 without `baml test --since`. Built-in schedulers start
-    // higher-priority children first.
-    priority: float,
     // (internal) Whether the child may still start: false once `--fail-fast`
-    // has cut the run off below its priority. Built-in schedulers leave a
-    // refused child out of the report, and the CLI lists it as skipped. A
-    // custom runner that calls `run` anyway gets a `"skip"` report back.
+    // has stopped the run. Built-in schedulers leave a refused child out of
+    // the report, and the CLI lists it as skipped. A custom runner that calls
+    // `run` anyway gets a `"skip"` report back.
     admit: () -> bool throws never,
 }
 
@@ -123,6 +119,4 @@ class FlatTestReport {
     skipped_names: string[],
     /// Whether the available leaf identities account for every execution.
     skipped_names_known: bool,
-    /// Priorities applied to registered leaves, keyed by their runtime IDs.
-    priorities: map<string, float>,
 }

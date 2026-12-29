@@ -431,7 +431,6 @@ implement Remainder<bigint> for int {
 /// `op_tag` identifies the operator:
 /// 0=Add, 1=Subtract, 2=Multiply, 3=Divide, 4=Remainder,
 /// 5=BitAnd, 6=BitOr, 7=BitXor, 8=ShiftLeft, 9=ShiftRight.
-//baml:dispatches add sub mul div rem bit_and bit_or bit_xor shl shr
 //baml:trust_me_bro
 function __dispatch_binary(op_tag: int, a: unknown, b: unknown) -> unknown throws never {
     `

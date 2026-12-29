@@ -3115,7 +3115,7 @@ test "reads host filesystem" {{
 
     // 1. `baml test --wasm` is removed and rejected with usage exit code 2.
     let removed = baml_cli_cmd()
-        .args(["test", "--wasm", "--all"])
+        .args(["test", "--wasm"])
         .current_dir(&project)
         .output()
         .expect("baml test --wasm");
@@ -3127,11 +3127,11 @@ test "reads host filesystem" {{
         String::from_utf8_lossy(&removed.stderr)
     );
 
-    // 2. `baml test --recipe node-wasm --all` runs inside Node+Wasm where both
+    // 2. `baml test --recipe node-wasm` runs inside Node+Wasm where both
     //    pure/env AND `baml.fs.read` tests pass.
     let test_node = baml_cli_cmd()
         .env("RECIPE_TAG", "ok")
-        .args(["test", "--recipe", "node-wasm", "--all"])
+        .args(["test", "--recipe", "node-wasm"])
         .current_dir(&project)
         .output()
         .expect("baml test --recipe node-wasm");
@@ -3150,7 +3150,6 @@ test "reads host filesystem" {{
             "test",
             "--recipe",
             "cloudflare-workers",
-            "--all",
             "-i",
             "pure and env",
         ])
@@ -3174,7 +3173,6 @@ test "reads host filesystem" {{
             "test",
             "--recipe",
             "cloudflare-workers",
-            "--all",
             "-i",
             "reads host filesystem",
         ])
@@ -3356,7 +3354,7 @@ impl impls::root::Namespace for Package {
     //    links it with the BAML object + wasm runtime, and executes the tests in Node.
     let test_node = baml_cli_cmd()
         .env("BAML_TELEMETRY", "off")
-        .args(["test", "--recipe", "node-wasm", "--all"])
+        .args(["test", "--recipe", "node-wasm"])
         .current_dir(&project)
         .output()
         .expect("baml test --recipe node-wasm");
@@ -3371,7 +3369,7 @@ impl impls::root::Namespace for Package {
     //    tests inside the strict Workers V8 isolate.
     let test_cf = baml_cli_cmd()
         .env("BAML_TELEMETRY", "off")
-        .args(["test", "--recipe", "cloudflare-workers", "--all"])
+        .args(["test", "--recipe", "cloudflare-workers"])
         .current_dir(&project)
         .output()
         .expect("baml test --recipe cloudflare-workers");

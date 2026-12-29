@@ -1534,33 +1534,6 @@ pub enum TirTypeError {
     /// parameters have no generic binder to open an effect parameter on, so they must declare it
     /// explicitly.
     FunctionTypeMissingThrows,
-    /// A global initializer reaches an io sysop. Global initializers are evaluated by the
-    /// synthesized `$init` chainer when the engine is created, on a path that
-    /// cannot suspend — so the io does not fail with a catchable BAML error,
-    /// it kills engine construction with an opaque `InitFailed`. Detected by
-    /// [`crate::init_io`] (E0158).
-    InitIoNotAllowed {
-        /// The declaration's name.
-        declaration: Name,
-        /// Fully-qualified name of the io sysop reached (`baml.env.get`).
-        sysop: Name,
-        /// The first call hop from the initializer toward `sysop`. `None` when
-        /// the initializer calls the sysop directly.
-        via: Option<Name>,
-    },
-    /// A top-level declaration's initializer reaches `spawn` or `await`.
-    /// `$init` runs on a path with no scheduler to launch a task onto or
-    /// suspend into, so either kills engine construction the way io does.
-    /// Detected by [`crate::init_io`].
-    InitSuspendNotAllowed {
-        /// The declaration's name.
-        declaration: Name,
-        /// The suspending operation: `"spawn"` or `"await"`.
-        operation: &'static str,
-        /// The first call hop from the initializer toward the operation.
-        /// `None` when the initializer performs it directly.
-        via: Option<Name>,
-    },
     /// A top-level declaration's initializer can throw `thrown`, and nothing
     /// in it catches the throw. An uncaught throw in `$init` stops the engine
     /// from being created, so it must be handled where the value is made.
@@ -1614,10 +1587,6 @@ pub enum TirTypeError {
     DuplicateTag {
         tag: DeclName,
         member: Option<Name>,
-    },
-    /// Tag class's `build_tag` performs IO effects.
-    TagBuildNotPure {
-        tag: DeclName,
     },
     /// Tag argument expression is not a compile-time constant.
     TagArgNotConstant,
@@ -3389,42 +3358,6 @@ impl TirTypeError {
                      if calling it cannot throw"
                     )
                 }
-                TirTypeError::InitIoNotAllowed {
-                    declaration,
-                    sysop,
-                    via,
-                } => {
-                    let reach = match via {
-                        Some(via) => {
-                            format!("reaches `{sysop}`, which performs io, through `{via}`")
-                        }
-                        None => format!("calls `{sysop}`, which performs io"),
-                    };
-                    write!(
-                        f,
-                        "global `{declaration}` {reach} — top-level declarations are evaluated at \
-                     startup (`$init`), where io is unavailable; resolve at request time \
-                     instead — e.g. `env.X`, a late-bound reference read only when the \
-                     request is made"
-                    )
-                }
-                TirTypeError::InitSuspendNotAllowed {
-                    declaration,
-                    operation,
-                    via,
-                } => {
-                    let reach = match via {
-                        Some(via) => format!("reaches `{operation}` through `{via}`"),
-                        None => format!("uses `{operation}`"),
-                    };
-                    write!(
-                        f,
-                        "global `{declaration}` {reach} — top-level declarations are evaluated \
-                     once at startup (`$init`), before anything can be scheduled or waited \
-                     on; compute the value synchronously, or move the concurrent work into \
-                     the function that needs it"
-                    )
-                }
                 TirTypeError::LlmOutputMemberDropped {
                     function,
                     member,
@@ -3493,13 +3426,6 @@ impl TirTypeError {
                     }
                     None => write!(f, "duplicate tag `{}`", tag.spell(vp)),
                 },
-                TirTypeError::TagBuildNotPure { tag } => {
-                    write!(
-                        f,
-                        "`{}.build_tag` must be pure (no IO effects)",
-                        tag.spell(vp)
-                    )
-                }
                 TirTypeError::TagArgNotConstant => {
                     write!(f, "tag arguments must be compile-time constants")
                 }

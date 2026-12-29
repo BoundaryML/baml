@@ -54,24 +54,6 @@ WORKSPACES:
   selected; `-p` picks the packages. A package that doesn't define the profile
   `--profile` names uses its own default.
 
-INCREMENTAL TESTING:
-  In a git repository, `baml test` runs only the tests the changes since
-  `--since` (default `HEAD`) can affect, most likely affected first, and stops
-  soon after a failure. `--all` runs every test. In CI, pass the revision the
-  change is based on, such as a pull request's base: `--since "$BASE_SHA"`.
-  A package that uses code of other packages always runs all its tests.
-
-  Selection is conservative. A project can vouch for facts the analysis
-  cannot prove in baml.toml, whatever profile is active:
-
-    [test.incremental]
-    # Tests never affect each other through globals.
-    assume_isolated_globals = true
-    # Effects selection ignores (FsRead, FsWrite, Lock, Net, Process, Env,
-    # Clock, Random, ...): no test runs on every run, shares external state,
-    # or reads the sources because of them.
-    ignore_effects = ["Clock", "FsRead", "Process", "Random"]
-
 Examples:
   List available tests:
     baml test --list
@@ -119,28 +101,12 @@ pub struct TestArgs {
     list: bool,
 
     #[arg(long, short = 'i', help_heading = "Selection options")]
-    /// Include tests matching a canonical-ID selector. A direct include
-    /// bypasses incremental pruning; a profile include filters its candidates.
-    /// Repeatable.
+    /// Include tests matching a canonical-ID selector. Repeatable.
     pub include: Vec<String>,
 
     #[arg(long, short = 'x', help_heading = "Selection options")]
     /// Exclude tests matching a selector. Exclusions take precedence.
     pub exclude: Vec<String>,
-
-    /// Run every selected test, not only those the changes since `--since`
-    /// can affect, and without `--fail-fast` unless it is given.
-    ///
-    /// `--include` and `--exclude` still apply: `--all -x slow` runs every
-    /// test but the slow ones. Outside a git repository, `baml test` always
-    /// runs this way.
-    #[arg(long, default_value_t = false, help_heading = "Selection options")]
-    all: bool,
-
-    /// Accepted for compatibility: narrowing is the default; `--all` turns
-    /// it off.
-    #[arg(long, hide = true)]
-    incremental: bool,
 
     /// Explicit global output options, injected by the top-level parser so
     /// direct scalar values can override the selected profile's values.
@@ -190,60 +156,21 @@ pub struct TestArgs {
     )]
     max_concurrency: Option<u32>,
 
-    /// Compare with this git revision [default: HEAD].
-    ///
-    /// Compares the commit REV names with the working tree, including staged,
-    /// unstaged and untracked files, and runs only the tests the changes can
-    /// affect: every test whose code, or code it reaches, changed. A test
-    /// that shares mutable global state, files or other outside state with a
-    /// changed test also runs. A test that reads input from outside the source
-    /// (environment variables, the clock, randomness, processes, the network)
-    /// always runs. Runs every test when a non-`.baml` file under the project
-    /// root changed, or with `--all`. A direct `--include` bypasses pruning.
-    /// Profile includes filter the incremental selection. Excludes still apply.
-    ///
-    /// Tests run most likely affected first: tests that are new or edited,
-    /// then tests by how directly they call the edited functions.
-    #[arg(long, value_name = "REV", help_heading = "Execution options")]
-    since: Option<String>,
-
-    /// Run in registry order, ignoring `--since` priorities.
-    // ponytail: temporary, for profiling prioritization; remove with it.
-    #[arg(long, hide = true, requires = "since")]
-    no_prioritization: bool,
-
     /// Stop starting tests after a failure; tests already running finish.
     ///
-    /// On by default (`tiered`), except with `--all` or outside a git
-    /// repository. `tiered` keeps starting tests at least half as likely to
-    /// be affected by the change as the failing one, so related tests still
-    /// report; with nothing to compare with it acts as `immediate`.
-    /// `immediate` starts nothing new. `off` runs every test. A failure inside
-    /// a testset with a runner (such as `PassRate`) counts only once that
-    /// testset's own verdict fails.
+    /// `immediate` starts nothing new after the first failure. `off` runs every
+    /// test. A failure inside a testset with a runner (such as `PassRate`)
+    /// counts only once that testset's own verdict fails.
     #[arg(
         long,
         value_enum,
         value_name = "MODE",
         num_args = 0..=1,
         require_equals = true,
-        default_missing_value = "tiered",
+        default_missing_value = "immediate",
         help_heading = "Execution options"
     )]
     fail_fast: Option<FailFast>,
-
-    /// `tiered`: after a failure at priority p, keep starting tests above
-    /// this fraction of p.
-    // ponytail: uncalibrated; tune with replays of real CI failures.
-    // Unset: the profile's, else 0.5.
-    #[arg(long, hide = true)]
-    fail_fast_ratio: Option<f64>,
-
-    /// Bypass the BEP-91 pure-test result cache and re-execute tests.
-    ///
-    /// Can also be disabled via `BAML_NO_CACHE=1`.
-    #[arg(long, default_value_t = false, help_heading = "Execution options")]
-    no_cache: bool,
 
     /// Optimization level for MIR and native codegen (`0`, `1`, or `2`).
     ///
@@ -269,8 +196,6 @@ pub struct TestArgs {
 /// When `--fail-fast` stops starting tests.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 enum FailFast {
-    // Finish the tests related to the failure, then stop.
-    Tiered,
     // Start nothing new after the first failure.
     Immediate,
     // Run every test.
@@ -281,7 +206,6 @@ impl FailFast {
     fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
-            Self::Tiered => "tiered",
             Self::Immediate => "immediate",
         }
     }
@@ -316,23 +240,8 @@ struct TestInvocation {
     recipe: Option<crate::recipe::Recipe>,
     native_flags: crate::pack_command::NativeBuildFlags,
     opt: Option<TestOptLevel>,
-    no_cache: bool,
     list: bool,
-    /// The revision to compare with: `--since`, else `HEAD` unless `--all`
-    /// or there is none.
-    since: Option<String>,
-    /// Whether `since` was chosen (on the command line or in the profile).
-    since_explicit: bool,
-    /// Whether to run only the tests the changes since `since` can affect.
-    narrow: bool,
     fail_fast: FailFast,
-    /// Whether `--fail-fast` was chosen (on the command line or in the
-    /// profile), not defaulted from `--since`.
-    fail_fast_explicit: bool,
-    fail_fast_ratio: f64,
-    /// What `[test.incremental]` vouches for.
-    assumptions: baml_test_impact::Assumptions,
-    no_prioritization: bool,
     profile_include: Vec<String>,
     profile_exclude: Vec<String>,
     cli_include: Vec<String>,
@@ -446,10 +355,6 @@ pub(crate) struct TestResult {
     pub status: Option<TestStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
-    /// How likely the test is to be affected by the changes `--since` names,
-    /// from 0 to 1; absent without `--since`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub priority: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -630,8 +535,8 @@ impl TestArgs {
         }
 
         // Fast path for multi-package native host test runs: share a single
-        // Salsa database, serve pure cache hits up front, and compile all
-        // remaining uncached packages into ONE unified native test binary.
+        // Salsa database and compile all packages into ONE unified native test
+        // binary.
         let unified_native = several
             && runs.iter().all(|(_, inv)| inv.recipe.is_none())
             && runs.windows(2).all(|w| {
@@ -771,23 +676,6 @@ impl TestArgs {
         report: &mut TestReport,
         errors: &mut Option<String>,
     ) -> Result<ExitCode> {
-        // Narrowing analyzes the change on its own thread while the
-        // priorities are ranked and the engine compiles and starts.
-        let impact = match &invocation.since {
-            Some(rev) if invocation.narrow => Some(crate::since::spawn(
-                &session.resolved,
-                rev,
-                invocation.assumptions.clone(),
-            )),
-            _ => None,
-        };
-        let ranking = match &invocation.since {
-            Some(rev) if !invocation.no_prioritization => {
-                Some(spawn_change_priorities(&session, rev))
-            }
-            _ => None,
-        };
-
         let db = &session.db;
         let package = session.package;
         // ── 2. Diagnostics ─────────────────────────────────────────────
@@ -807,27 +695,9 @@ impl TestArgs {
             }
         };
 
-        let world_file_ids: std::collections::HashSet<_> =
-            baml_db::baml_compiler2_hir::package::world_files(db, package)
-                .iter()
-                .map(|f| f.file_id(db))
-                .collect();
-        let has_throwing_init = diagnostics.iter().any(|d| {
-            d.id == baml_db::baml_compiler_diagnostics::DiagnosticId::InitThrowNotHandled
-                && d.primary_span()
-                    .is_none_or(|span| world_file_ids.contains(&span.file_id))
-        });
         drop(world);
         drop(diagnostics);
-        self.execute_native(
-            session,
-            invocation,
-            has_throwing_init,
-            impact,
-            ranking,
-            reporter,
-            report,
-        )
+        self.execute_native(session, invocation, reporter, report)
     }
 
     fn resolve_invocation(
@@ -887,53 +757,16 @@ impl TestArgs {
             None
         };
 
-        let assumptions = manifest
-            .as_ref()
-            .map(|m| &m.test.incremental)
-            .map_or_else(
-                || Ok(baml_test_impact::Assumptions::default()),
-                |facts| {
-                    baml_test_impact::Assumptions::new(
-                        facts.assume_isolated_globals,
-                        &facts.ignore_effects,
-                    )
-                },
-            )
-            .map_err(|e| {
-                anyhow!(
-                    "{}: invalid [test.incremental].ignore_effects: {e}",
-                    project_root.join("baml.toml").display()
-                )
-            })?;
-
         let mut output = crate::output::OutputArgs::default();
         if let Some(profile) = &profile_args {
             profile.output.apply_to(&mut output);
         }
         self.cli_output.apply_to(&mut output);
 
-        // Without `--all`, run only what the changes since `--since` (else
-        // `HEAD`) can affect, failing fast; without a revision to compare
-        // with, as with `--all`, run everything. Tests named on the command
-        // line run whether or not they are affected.
-        let all = self.all || profile_args.as_ref().is_some_and(|p| p.test.all);
-        let chosen_since = self
-            .since
-            .clone()
-            .or_else(|| profile_args.as_ref().and_then(|p| p.test.since.clone()));
-        let since_explicit = chosen_since.is_some();
-        let since = chosen_since.or_else(|| {
-            (!all && crate::since::head_exists(project_root)).then(|| "HEAD".to_string())
-        });
-        let narrow = !all && since.is_some() && self.include.is_empty();
-        let explicit_fail_fast = self
+        let fail_fast = self
             .fail_fast
-            .or_else(|| profile_args.as_ref().and_then(|p| p.test.fail_fast));
-        let fail_fast = explicit_fail_fast.unwrap_or(if !all && since.is_some() {
-            FailFast::Tiered
-        } else {
-            FailFast::Off
-        });
+            .or_else(|| profile_args.as_ref().and_then(|p| p.test.fail_fast))
+            .unwrap_or(FailFast::Off);
 
         let recipe = self
             .recipe
@@ -956,25 +789,11 @@ impl TestArgs {
             opt: self
                 .opt
                 .or_else(|| profile_args.as_ref().and_then(|p| p.test.opt)),
-            no_cache: self.no_cache || profile_args.as_ref().is_some_and(|p| p.test.no_cache),
             // Boolean flags compose naturally. Future value-taking scalar test
             // options should use clap value-source tracking so an explicit CLI
             // value overrides the profile value.
             list: self.list || profile_args.as_ref().is_some_and(|p| p.test.list),
-            since,
-            since_explicit,
-            narrow,
             fail_fast,
-            fail_fast_explicit: explicit_fail_fast.is_some(),
-            fail_fast_ratio: self
-                .fail_fast_ratio
-                .or_else(|| profile_args.as_ref().and_then(|p| p.test.fail_fast_ratio))
-                .unwrap_or(0.5),
-            assumptions,
-            no_prioritization: self.no_prioritization
-                || profile_args
-                    .as_ref()
-                    .is_some_and(|p| p.test.no_prioritization),
             profile_include: profile_args
                 .as_ref()
                 .map(|p| p.test.include.clone())
@@ -1062,28 +881,10 @@ impl TestArgs {
         &self,
         mut session: ProjectSession,
         invocation: TestInvocation,
-        has_throwing_init: bool,
-        impact: Option<std::thread::JoinHandle<Result<crate::since::Impact>>>,
-        ranking: Option<std::thread::JoinHandle<Result<Vec<(String, f64)>>>>,
         reporter: &Reporter,
         report: &mut TestReport,
     ) -> Result<ExitCode> {
-        // 1. Collect `--since` priorities and impact selection before synthesizing
-        //    the native test driver so both are baked directly into the driver call.
-        let priorities = join_priorities(ranking, reporter);
-        let mut fail_fast = invocation.fail_fast;
-        let Ok(selected_impact) = resolve_impact_selection(
-            impact,
-            &mut fail_fast,
-            invocation.fail_fast_explicit,
-            reporter,
-            true,
-            invocation.package.as_deref(),
-            invocation.since_explicit,
-        ) else {
-            return Ok(ExitCode::Failure);
-        };
-
+        let fail_fast = invocation.fail_fast;
         let max_concurrency = resolved_max_concurrency(self.max_concurrency);
         let test_timeout_ms = resolved_test_timeout_ms(self.test_timeout);
         let opt_level = invocation.opt.map_or(
@@ -1096,121 +897,14 @@ impl TestArgs {
             TestOptLevel::to_mir_opt_level,
         );
 
-        // 1b. Check Tier-1 (whole-package) and Tier-2 (per-test SCC Merkle +
-        //     per-test BEP-91 effects) native test caches BEFORE synthesizing
-        //     the driver or lowering MIR / running Cranelift.
-        let logs_explicit =
-            self.cli_log.is_some() || baml_env::raw_var(crate::run_command::LOG_ENV).is_some();
-        let cache_enabled = !invocation.list
-            && invocation.recipe.is_none()
-            && !invocation.no_cache
-            && !logs_explicit
-            && !crate::test_cache::env_disables_cache();
-        let target_triple = crate::native_link::host_target_triple();
-        let lib_overrides_valid = cache_enabled
-            && crate::test_cache::native_lib_overrides_valid(
-                invocation.native_flags.runtime_lib.as_deref(),
-                invocation.native_flags.std_lib_dir.as_deref(),
-                &target_triple,
-            );
-        let env_fingerprint = std::cell::OnceCell::new();
-        let retain_ref = selected_impact
-            .as_ref()
-            .map(|s| (s.sites.as_slice(), s.known.as_deref()));
-        let cache_inputs = crate::test_cache::CacheKeyInputs {
-            target_triple: &target_triple,
-            opt_level,
-            runtime_lib: invocation.native_flags.runtime_lib.as_deref(),
-            std_lib_dir: invocation.native_flags.std_lib_dir.as_deref(),
-            env_fingerprint: Some(&env_fingerprint),
-            profile_include: &invocation.profile_include,
-            profile_exclude: &invocation.profile_exclude,
-            cli_include: &invocation.cli_include,
-            cli_exclude: &invocation.cli_exclude,
-            retain_sites: retain_ref,
-            priorities: &priorities,
-            max_concurrency,
-            fail_fast: fail_fast.as_str(),
-            fail_fast_ratio: invocation.fail_fast_ratio,
-            test_timeout_ms,
-        };
-        let cache_dir = crate::test_cache::cache_dir(session.root());
-        let cache_slot = if lib_overrides_valid
-            && crate::test_cache::is_package_pure(&session.db, session.package)
-        {
-            if let Some(key) =
-                crate::test_cache::compute_cache_key(&session.db, session.package, &cache_inputs)
-            {
-                if let Some(mut cached) = crate::test_cache::read_cached_report(&cache_dir, &key) {
-                    // Recompute priorities from the current `--since REV`
-                    // ranking and clear cached timings so stale durations
-                    // are not presented as fresh measurements.
-                    cached.priorities.clear();
-                    cached.passed_ms.clear();
-                    cached.failed_ms.clear();
-                    cached.tolerated_ms.clear();
-                    let mut summary = TestSummary::default();
-                    let command_failed = consume_flat_report(cached, report, &mut summary);
-                    return Ok(finalize_test_report(
-                        summary,
-                        command_failed,
-                        &priorities,
-                        report,
-                    ));
-                }
-                Some((cache_dir.clone(), key))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        // Tier-2 per-test SCC Merkle cache (handles edited files in pure
-        // packages as well as pure tests inside mixed/impure packages).
-        let site_plan = if lib_overrides_valid {
-            crate::test_cache::plan_site_cache(
-                &session.db,
-                session.package,
-                cache_dir,
-                &cache_inputs,
-                has_throwing_init,
-                package_needs_isolated_native_runner(&session.resolved),
-            )
-        } else {
-            None
-        };
-        if let Some(cached_flat) = site_plan
-            .as_ref()
-            .and_then(crate::test_cache::SiteCachePlan::all_cached_report)
-        {
-            if let Some((dir, key)) = &cache_slot {
-                crate::test_cache::write_cached_report(dir, key, &cached_flat);
-            }
-            let mut summary = TestSummary::default();
-            let command_failed = consume_flat_report(cached_flat, report, &mut summary);
-            return Ok(finalize_test_report(
-                summary,
-                command_failed,
-                &priorities,
-                report,
-            ));
-        }
-
         // 2. Synthesize pure-delimiter-framed native test driver (never uses
         //    `baml.string.replace`, so pure-BAML tests never pull in `std_regex`).
         let framing = NativeTestFraming::fresh();
         let driver_fn_name = synthetic_test_driver_fn_name(&session.resolved.package.files);
-        let effective_retain_sites = site_plan
-            .as_ref()
-            .and_then(crate::test_cache::SiteCachePlan::narrowed_retain_sites)
-            .or(retain_ref);
         let driver_source = render_native_test_driver(
             &driver_fn_name,
             &framing,
             &invocation,
-            effective_retain_sites,
-            &priorities,
             max_concurrency,
             test_timeout_ms,
             fail_fast,
@@ -1404,36 +1098,21 @@ impl TestArgs {
 
         if invocation.list {
             let tests = parse_native_list_payload(&payload, &framing)?;
-            let status = list_tests(tests, report);
-            attach_priorities(report, &priorities);
-            return Ok(status);
+            return Ok(list_tests(tests, report));
         }
 
-        let (mut flat, site_map) = parse_native_flat_report_payload(&payload, &framing)?;
-        if let Some(plan) = &site_plan {
-            plan.merge_and_persist(&mut flat, &site_map, fail_fast != FailFast::Off);
-        }
-        let cache_copy = (cache_slot.is_some() && flat.failed == 0).then(|| flat.clone());
+        let flat = parse_native_flat_report_payload(&payload, &framing)?;
         let mut summary = TestSummary::default();
         let command_failed = consume_flat_report(flat, report, &mut summary);
-        if !command_failed && let (Some((dir, key)), Some(cached_flat)) = (cache_slot, cache_copy) {
-            crate::test_cache::write_cached_report(&dir, &key, &cached_flat);
-        }
-        Ok(finalize_test_report(
-            summary,
-            command_failed,
-            &priorities,
-            report,
-        ))
+        Ok(finalize_test_report(summary, command_failed, report))
     }
 
     /// Unified single-binary host-native test execution for multi-package
     /// workspace runs (`baml test --native --workspace` / `-p a -p b`).
     ///
-    /// Opens all selected packages in ONE [`baml_db::ProjectDatabase`], serves
-    /// BEP-91 pure-test cache hits before any compilation, and compiles all
-    /// remaining uncached packages into ONE native test binary (falling back to
-    /// isolated per-package drivers only for packages that directly inspect
+    /// Opens all selected packages in ONE [`baml_db::ProjectDatabase`] and
+    /// compiles all eligible packages into ONE native test binary (falling back
+    /// to isolated per-package drivers only for packages that directly inspect
     /// `reflect.Package.root()`/`current()` or `testing.registry()`).
     #[allow(clippy::too_many_lines)]
     fn execute_native_workspace(
@@ -1492,11 +1171,6 @@ impl TestArgs {
             resolved_idx: usize,
             invocation: TestInvocation,
             fail_fast: FailFast,
-            selected_impact: Option<baml_test_impact::SelectedTests>,
-            priorities: Vec<(String, f64)>,
-            is_pure: bool,
-            cache_slot: Option<(PathBuf, String)>,
-            site_plan: Option<crate::test_cache::SiteCachePlan>,
             framing: NativeTestFraming,
             driver_fn_name: String,
             edge_name: String,
@@ -1584,17 +1258,7 @@ impl TestArgs {
             }
         }
 
-        // 3. Check `--since` impact, priorities, and pure-test cache BEFORE
-        //    synthesizing drivers or compiling anything.
-        let target_triple = crate::native_link::host_target_triple();
-        let lib_overrides_valid = crate::test_cache::native_lib_overrides_valid(
-            native_flags.runtime_lib.as_deref(),
-            native_flags.std_lib_dir.as_deref(),
-            &target_triple,
-        );
-        let env_no_cache = crate::test_cache::env_disables_cache();
-        let shared_env_fingerprint = std::cell::OnceCell::new();
-
+        // 3. Classify each selected package as batched vs isolated.
         let mut pkg_results: Vec<PkgResult> = Vec::with_capacity(slots.len());
         let mut batched: Vec<BatchedPkg> = Vec::new();
         let mut stopped_early = false;
@@ -1645,163 +1309,15 @@ impl TestArgs {
                         continue;
                     }
 
-                    let (db, roots) = shared_db
+                    let (_db, roots) = shared_db
                         .as_ref()
                         .expect("shared_db exists when resolved_projects is non-empty");
                     let root = roots[resolved_idx];
                     let resolved = &resolved_projects[resolved_idx];
-
-                    let impact = match &invocation.since {
-                        Some(rev) if invocation.narrow => Some(crate::since::spawn(
-                            resolved,
-                            rev,
-                            invocation.assumptions.clone(),
-                        )),
-                        _ => None,
-                    };
-                    let ranking = match &invocation.since {
-                        Some(rev) if !invocation.no_prioritization => Some(
-                            spawn_change_priorities_for_root(db, root, &resolved.package.root, rev),
-                        ),
-                        _ => None,
-                    };
-                    let priorities = join_priorities(ranking, reporter);
-                    let mut fail_fast = invocation.fail_fast;
-                    let Ok(selected_impact) = resolve_impact_selection(
-                        impact,
-                        &mut fail_fast,
-                        invocation.fail_fast_explicit,
-                        reporter,
-                        true,
-                        invocation.package.as_deref(),
-                        invocation.since_explicit,
-                    ) else {
-                        pkg_results.push(PkgResult::Done {
-                            name,
-                            label,
-                            immediate,
-                            list,
-                            exit: ExitCode::Failure,
-                            part: TestReport::default(),
-                        });
-                        if immediate {
-                            stopped_early = true;
-                        }
-                        continue;
-                    };
-
-                    let is_pure = crate::test_cache::is_package_pure(db, root);
-                    let retain_ref = selected_impact
-                        .as_ref()
-                        .map(|s| (s.sites.as_slice(), s.known.as_deref()));
-                    let logs_explicit = self.cli_log.is_some()
-                        || baml_env::raw_var(crate::run_command::LOG_ENV).is_some();
-                    let cache_enabled = !list
-                        && !invocation.no_cache
-                        && !logs_explicit
-                        && !env_no_cache
-                        && lib_overrides_valid;
-                    let cache_inputs = crate::test_cache::CacheKeyInputs {
-                        target_triple: &target_triple,
-                        opt_level,
-                        runtime_lib: native_flags.runtime_lib.as_deref(),
-                        std_lib_dir: native_flags.std_lib_dir.as_deref(),
-                        env_fingerprint: Some(&shared_env_fingerprint),
-                        profile_include: &invocation.profile_include,
-                        profile_exclude: &invocation.profile_exclude,
-                        cli_include: &invocation.cli_include,
-                        cli_exclude: &invocation.cli_exclude,
-                        retain_sites: retain_ref,
-                        priorities: &priorities,
-                        max_concurrency,
-                        fail_fast: fail_fast.as_str(),
-                        fail_fast_ratio: invocation.fail_fast_ratio,
-                        test_timeout_ms,
-                    };
-                    let dir = crate::test_cache::cache_dir(&resolved.package.root);
-                    let cache_slot = if cache_enabled && is_pure {
-                        if let Some(key) =
-                            crate::test_cache::compute_cache_key(db, root, &cache_inputs)
-                        {
-                            if let Some(mut cached) =
-                                crate::test_cache::read_cached_report(&dir, &key)
-                            {
-                                cached.priorities.clear();
-                                cached.passed_ms.clear();
-                                cached.failed_ms.clear();
-                                cached.tolerated_ms.clear();
-                                let mut part = TestReport::default();
-                                let mut summary = TestSummary::default();
-                                let command_failed =
-                                    consume_flat_report(cached, &mut part, &mut summary);
-                                let exit = finalize_test_report(
-                                    summary,
-                                    command_failed,
-                                    &priorities,
-                                    &mut part,
-                                );
-                                pkg_results.push(PkgResult::Done {
-                                    name,
-                                    label,
-                                    immediate,
-                                    list,
-                                    exit,
-                                    part,
-                                });
-                                if immediate && exit != ExitCode::Success {
-                                    stopped_early = true;
-                                }
-                                continue;
-                            }
-                            Some((dir.clone(), key))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
+                    let fail_fast = invocation.fail_fast;
 
                     let needs_isolated = has_throwing_init[resolved_idx]
                         || package_needs_isolated_native_runner(resolved);
-                    let site_plan = if cache_enabled {
-                        crate::test_cache::plan_site_cache(
-                            db,
-                            root,
-                            dir,
-                            &cache_inputs,
-                            has_throwing_init[resolved_idx],
-                            package_needs_isolated_native_runner(resolved),
-                        )
-                    } else {
-                        None
-                    };
-                    if let Some(cached_flat) = site_plan
-                        .as_ref()
-                        .and_then(crate::test_cache::SiteCachePlan::all_cached_report)
-                    {
-                        if let Some((cdir, ckey)) = &cache_slot {
-                            crate::test_cache::write_cached_report(cdir, ckey, &cached_flat);
-                        }
-                        let mut part = TestReport::default();
-                        let mut summary = TestSummary::default();
-                        let command_failed =
-                            consume_flat_report(cached_flat, &mut part, &mut summary);
-                        let exit =
-                            finalize_test_report(summary, command_failed, &priorities, &mut part);
-                        pkg_results.push(PkgResult::Done {
-                            name,
-                            label,
-                            immediate,
-                            list,
-                            exit,
-                            part,
-                        });
-                        if immediate && exit != ExitCode::Success {
-                            stopped_early = true;
-                        }
-                        continue;
-                    }
-
                     if needs_isolated {
                         pkg_results.push(PkgResult::Isolated {
                             selected,
@@ -1816,11 +1332,6 @@ impl TestArgs {
                             resolved_idx,
                             invocation: *invocation,
                             fail_fast,
-                            selected_impact,
-                            priorities,
-                            is_pure,
-                            cache_slot,
-                            site_plan,
                             framing: NativeTestFraming::fresh(),
                             driver_fn_name,
                             edge_name: format!("__baml_ws_pkg_{batch_idx}"),
@@ -1837,14 +1348,12 @@ impl TestArgs {
         }
 
         // 4. Execute and merge packages in exact selection order. Contiguous
-        //    runs of >= 2 uncached, eligible packages are compiled and run in
-        //    ONE unified native binary at their exact position in selection
-        //    order (never crossing an isolated package). Pre-launch build/link
-        //    errors fall back to clean per-package sessions. Post-launch
-        //    abnormal exits or unexpected missing frames fall back only when
-        //    every package in the batch is compiler-proven pure; impure
-        //    batches record the runner crash without repeating started side
-        //    effects.
+        //    runs of >= 2 eligible packages are compiled and run in ONE unified
+        //    native binary at their exact position in selection order (never
+        //    crossing an isolated package). Pre-launch build/link errors fall
+        //    back to clean per-package sessions. Post-launch abnormal exits or
+        //    unexpected missing frames record the runner crash without
+        //    repeating started side effects.
         let mut status = ExitCode::Success;
         let mut listed = false;
         let mut empty = Vec::new();
@@ -1954,29 +1463,15 @@ impl TestArgs {
                         && !shared_db_poisoned
                         && let Some((db, _)) = shared_db.as_mut()
                     {
-                        let batch_all_pure = run.iter().all(|(_, _, _, bi)| batched[*bi].is_pure);
                         let unified_attempt: Result<Option<Vec<BatchedOutcome>>> = (|| {
                             let mut harness_entries = Vec::with_capacity(run.len());
                             for (_, _, _, bi) in &run {
                                 let item = &batched[*bi];
                                 let resolved = &resolved_projects[item.resolved_idx];
-                                let effective_retain = item
-                                    .site_plan
-                                    .as_ref()
-                                    .and_then(
-                                        crate::test_cache::SiteCachePlan::narrowed_retain_sites,
-                                    )
-                                    .or_else(|| {
-                                        item.selected_impact
-                                            .as_ref()
-                                            .map(|s| (s.sites.as_slice(), s.known.as_deref()))
-                                    });
                                 let driver_source = render_native_test_driver_with_mode(
                                     &item.driver_fn_name,
                                     &item.framing,
                                     &item.invocation,
-                                    effective_retain,
-                                    &item.priorities,
                                     max_concurrency,
                                     test_timeout_ms,
                                     item.fail_fast,
@@ -2123,13 +1618,7 @@ impl TestArgs {
                             })?;
                             drop(exe);
                             if !child_status.success() {
-                                if batch_all_pure {
-                                    // Pure packages have no side effects, so isolated
-                                    // per-package fallback is safe and preserves healthy
-                                    // packages' results.
-                                    return Ok(None);
-                                }
-                                // Impure batch: do not re-run started side-effecting tests;
+                                // Do not re-run started side-effecting tests;
                                 // record the runner crash across the batch.
                                 let reason = format!(
                                     "native test runner crashed or exited abnormally ({child_status}) without emitting a test report"
@@ -2160,11 +1649,6 @@ impl TestArgs {
                                 }
                                 let item = &batched[*bi];
                                 let Some(payload) = maybe_payload else {
-                                    if batch_all_pure {
-                                        // Unexpected missing frame (e.g. early exit(0));
-                                        // pure batch can safely fall back per package.
-                                        return Ok(None);
-                                    }
                                     let mut part = TestReport::default();
                                     let reason =
                                         "native test runner exited without emitting a test report"
@@ -2177,41 +1661,14 @@ impl TestArgs {
                                 let mut part = TestReport::default();
                                 let exit = if item.invocation.list {
                                     let tests = parse_native_list_payload(&payload, &item.framing)?;
-                                    let st = list_tests(tests, &mut part);
-                                    attach_priorities(&mut part, &item.priorities);
-                                    st
+                                    list_tests(tests, &mut part)
                                 } else {
-                                    let (mut flat, site_map) =
+                                    let flat =
                                         parse_native_flat_report_payload(&payload, &item.framing)?;
-                                    if let Some(plan) = &item.site_plan {
-                                        plan.merge_and_persist(
-                                            &mut flat,
-                                            &site_map,
-                                            item.fail_fast != FailFast::Off,
-                                        );
-                                    }
-                                    let cache_copy = (item.cache_slot.is_some()
-                                        && flat.failed == 0)
-                                        .then(|| flat.clone());
                                     let mut summary = TestSummary::default();
                                     let command_failed =
                                         consume_flat_report(flat, &mut part, &mut summary);
-                                    if !command_failed
-                                        && let (Some((dir, key)), Some(cached_flat)) =
-                                            (&item.cache_slot, cache_copy)
-                                    {
-                                        crate::test_cache::write_cached_report(
-                                            dir,
-                                            key,
-                                            &cached_flat,
-                                        );
-                                    }
-                                    finalize_test_report(
-                                        summary,
-                                        command_failed,
-                                        &item.priorities,
-                                        &mut part,
-                                    )
+                                    finalize_test_report(summary, command_failed, &mut part)
                                 };
                                 if item.invocation.fail_fast == FailFast::Immediate
                                     && exit != ExitCode::Success
@@ -2245,23 +1702,10 @@ impl TestArgs {
                             let item = &batched[batch_idx];
                             let resolved = &resolved_projects[item.resolved_idx];
                             let run_single = (|| -> Result<(ExitCode, TestReport)> {
-                                let effective_retain = item
-                                    .site_plan
-                                    .as_ref()
-                                    .and_then(
-                                        crate::test_cache::SiteCachePlan::narrowed_retain_sites,
-                                    )
-                                    .or_else(|| {
-                                        item.selected_impact
-                                            .as_ref()
-                                            .map(|s| (s.sites.as_slice(), s.known.as_deref()))
-                                    });
                                 let driver_source = render_native_test_driver(
                                     &item.driver_fn_name,
                                     &item.framing,
                                     &item.invocation,
-                                    effective_retain,
-                                    &item.priorities,
                                     max_concurrency,
                                     test_timeout_ms,
                                     item.fail_fast,
@@ -2400,45 +1844,17 @@ impl TestArgs {
                                     Some(payload) if item.invocation.list => {
                                         let tests =
                                             parse_native_list_payload(&payload, &item.framing)?;
-                                        let st = list_tests(tests, &mut part);
-                                        attach_priorities(&mut part, &item.priorities);
-                                        st
+                                        list_tests(tests, &mut part)
                                     }
                                     Some(payload) => {
-                                        let (mut flat, site_map) =
-                                            parse_native_flat_report_payload(
-                                                &payload,
-                                                &item.framing,
-                                            )?;
-                                        if let Some(plan) = &item.site_plan {
-                                            plan.merge_and_persist(
-                                                &mut flat,
-                                                &site_map,
-                                                item.fail_fast != FailFast::Off,
-                                            );
-                                        }
-                                        let cache_copy = (item.cache_slot.is_some()
-                                            && flat.failed == 0)
-                                            .then(|| flat.clone());
+                                        let flat = parse_native_flat_report_payload(
+                                            &payload,
+                                            &item.framing,
+                                        )?;
                                         let mut summary = TestSummary::default();
                                         let command_failed =
                                             consume_flat_report(flat, &mut part, &mut summary);
-                                        if !command_failed
-                                            && let (Some((dir, key)), Some(cached_flat)) =
-                                                (&item.cache_slot, cache_copy)
-                                        {
-                                            crate::test_cache::write_cached_report(
-                                                dir,
-                                                key,
-                                                &cached_flat,
-                                            );
-                                        }
-                                        finalize_test_report(
-                                            summary,
-                                            command_failed,
-                                            &item.priorities,
-                                            &mut part,
-                                        )
+                                        finalize_test_report(summary, command_failed, &mut part)
                                     }
                                 };
                                 Ok((exit, part))
@@ -2779,16 +2195,6 @@ fn synthetic_test_driver_path(root: &Path, occupied: &[PathBuf]) -> PathBuf {
     }
 }
 
-fn baml_float_literal(value: f64) -> String {
-    let finite = if value.is_finite() { value } else { 0.0 };
-    let rendered = format!("{finite:?}");
-    if rendered.contains('.') || rendered.contains('e') || rendered.contains('E') {
-        rendered
-    } else {
-        format!("{rendered}.0")
-    }
-}
-
 /// Whether a package's own sources (or its non-stdlib dependencies) directly
 /// inspect `reflect.Package.root()`, `reflect.Package.current()`, or
 /// `testing.registry()` and therefore must run in an isolated single-package
@@ -2956,8 +2362,6 @@ fn render_native_test_driver(
     driver_fn_name: &str,
     framing: &NativeTestFraming,
     invocation: &TestInvocation,
-    retain_sites: Option<(&[String], Option<&[String]>)>,
-    priorities: &[(String, f64)],
     max_concurrency: i64,
     test_timeout_ms: i64,
     fail_fast: FailFast,
@@ -2966,8 +2370,6 @@ fn render_native_test_driver(
         driver_fn_name,
         framing,
         invocation,
-        retain_sites,
-        priorities,
         max_concurrency,
         test_timeout_ms,
         fail_fast,
@@ -2981,8 +2383,6 @@ fn render_native_test_driver_with_mode(
     driver_fn_name: &str,
     framing: &NativeTestFraming,
     invocation: &TestInvocation,
-    retain_sites: Option<(&[String], Option<&[String]>)>,
-    priorities: &[(String, f64)],
     max_concurrency: i64,
     test_timeout_ms: i64,
     fail_fast: FailFast,
@@ -2997,36 +2397,14 @@ fn render_native_test_driver_with_mode(
     fn json_strs(items: &[String]) -> String {
         serde_json::to_string(items).expect("string slice serializes")
     }
-    let prio_names: Vec<String> = priorities.iter().map(|(id, _)| id.clone()).collect();
-    let prio_vals: Vec<String> = priorities
-        .iter()
-        .map(|&(_, p)| baml_float_literal(p))
-        .collect();
-
-    let retain_block = match retain_sites {
-        Some((sites, known)) => {
-            let known_lit = known.map_or_else(|| "null".to_string(), json_strs);
-            format!(
-                "    let __sites: string[] = {};\n    let __known: string[]? = {known_lit};\n    reg.retain_sites(__sites, __known);\n",
-                json_strs(sites),
-            )
-        }
-        None => String::new(),
-    };
 
     let body = if invocation.list {
         "\
-    let __ranked = reg.list_filtered_ranked(__p_inc, __p_exc, __c_inc, __c_exc, __prio_names, __prio_vals);
-    let __names = __ranked.0;
-    let __prios = __ranked.1;
+    let __names = reg.list_filtered(__p_inc, __p_exc, __c_inc, __c_exc);
     for (let __name in __names) {
-        let __p_str = match (__prios.get(__name)) {
-            let __v: float => `${__v}`,
-            null => \"\",
-        };
-        __out.push(`L${__fsep}${__name}${__fsep}${__p_str}`);
+        __out.push(`L${__fsep}${__name}`);
     }\n"
-            .to_string()
+        .to_string()
     } else {
         let mut loops = String::new();
         for (tag, names_field, ms_field) in [
@@ -3048,31 +2426,15 @@ fn render_native_test_driver_with_mode(
         }
         format!(
             "\
-    for (let __t in reg.collector.tests) {{
-        match (__t.site) {{
-            let __s: string => {{ let _ = __out.push(`X${{__fsep}}t${{__fsep}}${{__t.name}}${{__fsep}}${{__s}}`); null }},
-            null => null,
-        }};
-    }}
-    for (let __ts in reg.collector.testsets) {{
-        match (__ts.site) {{
-            let __s: string => {{ let _ = __out.push(`X${{__fsep}}s${{__fsep}}${{__ts.name}}${{__fsep}}${{__s}}`); null }},
-            null => null,
-        }};
-    }}
-    let __flat = reg.run_filtered(__p_inc, __p_exc, __c_inc, __c_exc, {max_concurrency}, {test_timeout_ms}, __prio_names, __prio_vals, {}, {});
+    let __flat = reg.run_filtered(__p_inc, __p_exc, __c_inc, __c_exc, {max_concurrency}, {test_timeout_ms}, {});
     __out.push(`S${{__fsep}}${{__flat.outcome}}${{__fsep}}${{__flat.passed}}${{__fsep}}${{__flat.failed}}${{__fsep}}${{__flat.tolerated}}${{__fsep}}${{__flat.total}}${{__fsep}}${{__flat.skipped_names_known}}`);
 {loops}    for (let __sk in __flat.skipped_names) {{
         __out.push(`K${{__fsep}}${{__sk}}`);
     }}
     for (let __msg in __flat.messages) {{
         __out.push(`M${{__fsep}}${{__msg}}`);
-    }}
-    for (let (let __pk, let __pv) in __flat.priorities.entries()) {{
-        __out.push(`R${{__fsep}}${{__pk}}${{__fsep}}${{__pv}}`);
     }}\n",
             json_str(fail_fast.as_str()),
-            baml_float_literal(invocation.fail_fast_ratio),
         )
     };
 
@@ -3100,12 +2462,10 @@ fn render_native_test_driver_with_mode(
         "\
 function {driver_fn_name}() -> {ret_ty} {{
     let reg = {reg_expr};
-{retain_block}    let __p_inc: string[] = {};
+    let __p_inc: string[] = {};
     let __p_exc: string[] = {};
     let __c_inc: string[] = {};
     let __c_exc: string[] = {};
-    let __prio_names: string[] = {};
-    let __prio_vals: float[] = [{}];
     let __fsep: string = {};
     let __rsep: string = {};
     let __out: string[] = [];
@@ -3118,8 +2478,6 @@ function {driver_fn_name}() -> {ret_ty} {{
         json_strs(&invocation.profile_exclude),
         json_strs(&invocation.cli_include),
         json_strs(&invocation.cli_exclude),
-        json_strs(&prio_names),
-        prio_vals.join(", "),
         json_str(&framing.field_sep),
         json_str(&framing.record_sep),
         json_str(&framing.begin_tag),
@@ -3137,20 +2495,14 @@ fn parse_native_list_payload(
             continue;
         }
         let fields: Vec<&str> = record.split(&framing.field_sep).collect();
-        if fields.first().copied() != Some("L") || fields.len() < 3 {
+        if fields.first().copied() != Some("L") || fields.len() < 2 {
             anyhow::bail!("malformed native test list record");
         }
-        let priority = if fields[2].is_empty() {
-            None
-        } else {
-            fields[2].parse::<f64>().ok()
-        };
         results.push(TestResult {
             package: None,
             id: fields[1].to_string(),
             status: None,
             duration_ms: None,
-            priority,
         });
     }
     Ok(results)
@@ -3159,7 +2511,7 @@ fn parse_native_list_payload(
 fn parse_native_flat_report_payload(
     payload: &str,
     framing: &NativeTestFraming,
-) -> Result<(FlatReport, crate::test_cache::TestSiteMap)> {
+) -> Result<FlatReport> {
     let mut outcome: Option<String> = None;
     let mut passed = 0usize;
     let mut failed = 0usize;
@@ -3174,8 +2526,6 @@ fn parse_native_flat_report_payload(
     let mut failed_ms = Vec::new();
     let mut tolerated_ms = Vec::new();
     let mut messages = Vec::new();
-    let mut priorities = std::collections::HashMap::new();
-    let mut site_map = crate::test_cache::TestSiteMap::default();
 
     for record in payload.split(&framing.record_sep) {
         if record.is_empty() {
@@ -3210,266 +2560,33 @@ fn parse_native_flat_report_payload(
             Some("M") if fields.len() >= 2 => {
                 messages.push(fields[1].to_string());
             }
-            Some("R") if fields.len() >= 3 => {
-                if let Ok(v) = fields[2].parse::<f64>() {
-                    priorities.insert(fields[1].to_string(), v);
-                }
-            }
-            Some("X") if fields.len() >= 4 => match fields[1] {
-                "t" => {
-                    site_map.insert_test(fields[2].to_string(), fields[3].to_string());
-                }
-                "s" => {
-                    site_map.insert_testset(fields[2].to_string(), fields[3].to_string());
-                }
-                _ => anyhow::bail!("malformed native test site mapping kind"),
-            },
             _ => anyhow::bail!("malformed native test report record"),
         }
     }
 
     let outcome = outcome.ok_or_else(|| anyhow!("missing summary record in native test report"))?;
-    Ok((
-        FlatReport {
-            outcome,
-            skipped_names,
-            skipped_unknown,
-            passed,
-            failed,
-            tolerated,
-            total,
-            passed_names,
-            failed_names,
-            tolerated_names,
-            passed_ms,
-            failed_ms,
-            tolerated_ms,
-            messages,
-            priorities,
-        },
-        site_map,
-    ))
-}
-
-/// Record each test's `--since` priority in the report, for tools that replay
-/// or audit the ordering.
-fn attach_priorities(report: &mut TestReport, priorities: &[(String, f64)]) {
-    if priorities.is_empty() {
-        return;
-    }
-    let by_id: std::collections::HashMap<&str, f64> = priorities
-        .iter()
-        .map(|(id, priority)| (id.as_str(), *priority))
-        .collect();
-    // As the runtime's `_Schedule.priority_of` reads them: exactly, then a
-    // repeat's `name#<n>` as `name`, then a computed name through a pattern
-    // with `*` segments (`root::*::inner`).
-    let lookup = |id: &str| -> f64 {
-        by_id
-            .get(id)
-            .or_else(|| id.rsplit_once('#').and_then(|(base, _)| by_id.get(base)))
-            .copied()
-            .or_else(|| {
-                priorities
-                    .iter()
-                    .filter(|(pattern, _)| pattern.contains('*') && pattern_matches(pattern, id))
-                    .map(|&(_, p)| p)
-                    .reduce(f64::max)
-            })
-            .unwrap_or(0.0)
-    };
-    for test in &mut report.tests {
-        if test.priority.is_none() {
-            test.priority = Some(lookup(test.id.as_str()));
-        }
-    }
-}
-
-/// Whether the change analysis's id `pattern` names the runtime id `id`,
-/// segment by segment: `*` stands for any one computed name, and `x` also
-/// matches a repeat `x#<n>`. Mirrors `testing._pattern_matches`.
-fn pattern_matches(pattern: &str, id: &str) -> bool {
-    let want: Vec<&str> = pattern.split("::").collect();
-    let have: Vec<&str> = id.split("::").collect();
-    want.len() == have.len()
-        && want.iter().zip(&have).all(|(w, h)| {
-            *w == "*" || w == h || h.strip_prefix(w).is_some_and(|rest| rest.starts_with('#'))
-        })
+    Ok(FlatReport {
+        outcome,
+        skipped_names,
+        skipped_unknown,
+        passed,
+        failed,
+        tolerated,
+        total,
+        passed_names,
+        failed_names,
+        tolerated_names,
+        passed_ms,
+        failed_ms,
+        tolerated_ms,
+        messages,
+    })
 }
 
 /// Record the selected `--list` IDs.
 fn list_tests(tests: Vec<TestResult>, report: &mut TestReport) -> ExitCode {
     report.tests = tests;
     ExitCode::Success
-}
-
-// ---------------------------------------------------------------------------
-// Testset entry points: a single BAML call does discovery + filtering +
-// concurrent execution + aggregation, returning a flat report.
-//
-// `testing.TestRegistry.run_filtered(registry, profile filters, CLI filters)` and
-// `testing.TestRegistry.list_filtered_ranked(...)` are defined in
-// baml_std/testing/registry.baml. `self` is passed as the first positional
-// argument (the live registry handle).
-// ---------------------------------------------------------------------------
-
-/// A panic in the `--since` analyses is a bug in them, never a reason to
-/// stop `baml test`: it falls back to what the command does without them.
-fn warn_analysis_panicked(reporter: &Reporter, analysis: &str, fallback: &str) {
-    reporter.warning(format_args!("{analysis} panicked; {fallback}"));
-}
-
-/// Start ranking the tests for the changes since `rev` ([`change_priorities`])
-/// on a thread of its own, over its own handle on the session's database.
-fn spawn_change_priorities(
-    session: &crate::project_session::ProjectSession,
-    rev: &str,
-) -> std::thread::JoinHandle<Result<Vec<(String, f64)>>> {
-    spawn_change_priorities_for_root(&session.db, session.package, session.root(), rev)
-}
-
-fn spawn_change_priorities_for_root(
-    db: &baml_db::ProjectDatabase,
-    package: baml_db::SourceRoot,
-    root: &Path,
-    rev: &str,
-) -> std::thread::JoinHandle<Result<Vec<(String, f64)>>> {
-    let db = db.clone();
-    let root = root.to_path_buf();
-    let rev = rev.to_string();
-    std::thread::Builder::new()
-        .name("baml-test-priorities".into())
-        // Analysis recurses over syntax trees as deep as the compiler does.
-        .stack_size(64 * 1024 * 1024)
-        .spawn(move || change_priorities(&db, package, &root, &rev))
-        .expect("spawning a thread")
-}
-
-/// Each test's priority for the changes since `rev`, by leaf id.
-fn change_priorities(
-    db: &baml_db::ProjectDatabase,
-    package: baml_db::SourceRoot,
-    root: &std::path::Path,
-    rev: &str,
-) -> Result<Vec<(String, f64)>> {
-    // The ranking walks every body on this thread; infer them in parallel
-    // first, as `check` does.
-    baml_db::prime_inference_parallel(db);
-    let files = package.files(db).clone();
-    let before = crate::since::files_at(
-        root,
-        rev,
-        files
-            .iter()
-            .map(|file| db.file_location(*file).to_path_buf()),
-    )?;
-    Ok(baml_ide::metrics::shadow::test_priorities(
-        db,
-        &files,
-        &|file| before.get(db.file_location(file)).cloned().flatten(),
-    ))
-}
-
-#[allow(clippy::type_complexity)]
-fn join_priorities(
-    ranking: Option<std::thread::JoinHandle<Result<Vec<(String, f64)>>>>,
-    reporter: &Reporter,
-) -> Vec<(String, f64)> {
-    match ranking.map(std::thread::JoinHandle::join) {
-        None => Vec::new(),
-        Some(Ok(Ok(priorities))) => priorities,
-        // Ranking only orders the run: an error (a revision missing from
-        // the checkout, say) must not stop it.
-        Some(Ok(Err(e))) => {
-            reporter.warning(format_args!(
-                "test prioritization failed: {e:#}; running tests in registration order"
-            ));
-            Vec::new()
-        }
-        Some(Err(_)) => {
-            warn_analysis_panicked(
-                reporter,
-                "test prioritization",
-                "running tests in registration order",
-            );
-            Vec::new()
-        }
-    }
-}
-
-/// Join the background impact-analysis thread, render its selection note or
-/// fallback warnings, adjust `fail_fast` on fallback, and return the narrowed
-/// selection (or `Err(())` when impact analysis itself failed).
-fn resolve_impact_selection(
-    impact: Option<std::thread::JoinHandle<Result<crate::since::Impact>>>,
-    fail_fast: &mut FailFast,
-    fail_fast_explicit: bool,
-    reporter: &Reporter,
-    emit_selection: bool,
-    package: Option<&str>,
-    since_explicit: bool,
-) -> std::result::Result<Option<baml_test_impact::SelectedTests>, ()> {
-    let Some(thread) = impact else {
-        return Ok(None);
-    };
-    let impact = match thread.join() {
-        Ok(Ok(impact)) => impact,
-        Ok(Err(e)) => {
-            crate::reporter::print_anyhow_error(&e);
-            return Err(());
-        }
-        Err(_) => {
-            warn_analysis_panicked(reporter, "test impact analysis", "running every test");
-            // The fallback promises every test, so the default cutoff
-            // must not skip any.
-            if !fail_fast_explicit {
-                *fail_fast = FailFast::Off;
-            }
-            return Ok(None);
-        }
-    };
-    if !emit_selection {
-        return Ok(None);
-    }
-    let in_package = package.map_or_else(String::new, |name| format!(" of `{name}`"));
-    match impact.selection {
-        baml_test_impact::Selection::All { reasons } => {
-            // Nothing to act on, unless the change to select by was chosen.
-            if impact.uses_others && !since_explicit {
-                crate::reporter::print_note(format_args!(
-                    "Selected every test{in_package}, because it uses code of other packages"
-                ));
-            } else {
-                for reason in reasons {
-                    reporter.warning(format_args!(
-                        "running every test{in_package}, since changes since `{}` cannot be narrowed: {reason}",
-                        impact.rev
-                    ));
-                }
-            }
-            if !fail_fast_explicit {
-                *fail_fast = FailFast::Off;
-            }
-            Ok(None)
-        }
-        baml_test_impact::Selection::Some(selected) => {
-            crate::reporter::print_note(format_args!(
-                "Selected {} of {} test declarations{in_package} affected by changes since `{}`{}{}; `baml test --all` runs every test",
-                selected.sites.len(),
-                selected.total,
-                impact.rev,
-                reason_breakdown(&selected.reasons),
-                impact
-                    .assumptions
-                    .describe()
-                    .map_or_else(String::new, |note| format!(", {note}")),
-            ));
-            if let Some(warning) = avoidable_selection(&selected, &impact.assumptions) {
-                reporter.warning(warning);
-            }
-            Ok(Some(selected))
-        }
-    }
 }
 
 fn resolved_max_concurrency(max_concurrency: Option<u32>) -> i64 {
@@ -3500,7 +2617,6 @@ fn resolved_test_timeout_ms(timeout: crate::optional_duration::OptionalDuration)
 fn finalize_test_report(
     mut summary: TestSummary,
     command_failed: bool,
-    priorities: &[(String, f64)],
     report: &mut TestReport,
 ) -> ExitCode {
     // No flat report was read: nothing ran, or the run itself failed.
@@ -3511,7 +2627,6 @@ fn finalize_test_report(
     // Tests that were selected but all skipped still report as skipped.
     let nothing_selected = summary.nothing_selected();
     report.summary = Some(summary);
-    attach_priorities(report, priorities);
     if command_failed && !nothing_selected {
         ExitCode::Failure
     } else {
@@ -3565,131 +2680,6 @@ fn print_summary(summary: &TestSummary, reporter: &Reporter) {
     }
 }
 
-/// How many selected tests each kind of reason accounts for, as
-/// ` (1 new, 2 reach changed code, 3 share mutable state)`, or nothing when
-/// no test was selected.
-fn reason_breakdown(
-    reasons: &std::collections::BTreeMap<String, baml_test_impact::Reason>,
-) -> String {
-    use baml_test_impact::Reason;
-    let (mut added, mut changed, mut effects, mut shared) = (0, 0, 0, 0);
-    for reason in reasons.values() {
-        match reason {
-            Reason::Added => added += 1,
-            Reason::Changed => changed += 1,
-            Reason::HasEffects { .. } => effects += 1,
-            Reason::SharedState { .. } => shared += 1,
-        }
-    }
-    let parts: Vec<String> = [
-        (added, "new"),
-        (changed, "reach changed code"),
-        (effects, "have effects"),
-        (shared, "share mutable state"),
-    ]
-    .into_iter()
-    .filter(|(n, _)| *n > 0)
-    .map(|(n, what)| format!("{n} {what}"))
-    .collect();
-    if parts.is_empty() {
-        String::new()
-    } else {
-        format!(" ({})", parts.join(", "))
-    }
-}
-
-/// The share of all tests, selected only for their effects or for sharing
-/// state, past which [`avoidable_selection`] warns.
-// ponytail: uncalibrated threshold; tune against real projects.
-const AVOIDABLE_SHARE: f64 = 0.10;
-
-/// A warning when many tests were selected only because of effects or shared
-/// globals that `[test.incremental]` in baml.toml could rule out, naming the
-/// settings that would; `None` below [`AVOIDABLE_SHARE`].
-fn avoidable_selection(
-    selected: &baml_test_impact::SelectedTests,
-    assumptions: &baml_test_impact::Assumptions,
-) -> Option<String> {
-    use std::collections::BTreeMap;
-
-    use baml_test_impact::Reason;
-    let mut avoidable = 0usize;
-    let mut globals = 0usize;
-    let mut effects: BTreeMap<&str, usize> = BTreeMap::new();
-    // Effects whose ignoring would deselect a test: not those of a test that
-    // a shared global keeps selected anyway.
-    let mut ignorable = std::collections::BTreeSet::new();
-    for reason in selected.reasons.values() {
-        let (named, through_global) = match reason {
-            Reason::Added | Reason::Changed => continue,
-            Reason::HasEffects { effects } => (effects, false),
-            Reason::SharedState { state, effects, .. } => {
-                let global = state != baml_test_impact::EXTERNAL_STATE;
-                if global {
-                    globals += 1;
-                }
-                (effects, global)
-            }
-        };
-        avoidable += 1;
-        for effect in named {
-            *effects.entry(effect.as_str()).or_default() += 1;
-            if !through_global && effect.as_str() != baml_test_impact::UNKNOWN_EFFECTS {
-                ignorable.insert(effect.as_str());
-            }
-        }
-    }
-    #[allow(clippy::cast_precision_loss)]
-    if selected.total == 0 || (avoidable as f64) < AVOIDABLE_SHARE * selected.total as f64 {
-        return None;
-    }
-    let mut causes = Vec::new();
-    if globals > 0 {
-        causes.push(format!("share mutable globals ({globals})"));
-    }
-    if !effects.is_empty() {
-        let counts: Vec<String> = effects.iter().map(|(e, n)| format!("{e}: {n}")).collect();
-        causes.push(format!(
-            "have effects whose results can differ between runs or that share outside state ({})",
-            counts.join(", ")
-        ));
-    }
-    let ignorable: Vec<&str> = ignorable.into_iter().collect();
-    let mut advice = Vec::new();
-    if globals > 0 && !assumptions.isolated_globals {
-        advice.push(
-            "if tests never affect each other through globals, set `assume_isolated_globals = true`"
-                .to_string(),
-        );
-    }
-    if !ignorable.is_empty() {
-        advice.push(format!(
-            "add {} to `ignore_effects` only if tests do not depend on those effects for per-run inputs, shared external state, or source-file reads",
-            ignorable.join(", ")
-        ));
-    }
-    let mut message = format!(
-        "{avoidable} of {} test declarations ({:.0}%) were selected only because they {}.",
-        selected.total,
-        avoidable as f64 * 100.0 / selected.total as f64,
-        causes.join(" or ")
-    );
-    if !advice.is_empty() {
-        let mut advice = advice.join("; ");
-        advice[..1].make_ascii_uppercase();
-        message.push_str(&format!(
-            "\n  {advice} (under [test.incremental] in baml.toml)."
-        ));
-    }
-    if effects.contains_key(baml_test_impact::UNKNOWN_EFFECTS) {
-        message.push_str(&format!(
-            "\n  `{}` effects come from code the analysis cannot follow and cannot be ignored.",
-            baml_test_impact::UNKNOWN_EFFECTS
-        ));
-    }
-    Some(message)
-}
-
 /// Fold a flat report into the test report and its summary; returns whether
 /// the aggregate failed.
 ///
@@ -3718,7 +2708,6 @@ fn consume_flat_report(
             .tests
             .extend(names.into_iter().enumerate().map(|(i, id)| TestResult {
                 package: None,
-                priority: flat.priorities.get(&id).copied(),
                 id,
                 status: Some(status),
                 duration_ms: ms.get(i).copied().filter(|ms| *ms >= 0),
@@ -3785,42 +2774,11 @@ pub(crate) struct FlatReport {
     pub(crate) failed_ms: Vec<i64>,
     pub(crate) tolerated_ms: Vec<i64>,
     pub(crate) messages: Vec<String>,
-    pub(crate) priorities: std::collections::HashMap<String, f64>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn attaches_priorities_beneath_computed_testset_names() {
-        let mut report = TestReport {
-            tests: [
-                "root::outer 1::inner 2::leaf",
-                "root::outer 1::inner 3::leaf#1",
-                "root::outer 1::inner 2::other",
-            ]
-            .into_iter()
-            .map(|id| TestResult {
-                package: None,
-                id: id.to_string(),
-                status: Some(TestStatus::Pass),
-                duration_ms: None,
-                priority: None,
-            })
-            .collect(),
-            ..TestReport::default()
-        };
-        attach_priorities(
-            &mut report,
-            &[
-                ("root::*::*::leaf".to_string(), 0.8),
-                ("root::outer 1::inner 2::leaf".to_string(), 0.4),
-            ],
-        );
-        let priorities: Vec<_> = report.tests.iter().map(|test| test.priority).collect();
-        assert_eq!(priorities, [Some(0.4), Some(0.8), Some(0.0)]);
-    }
 
     fn flat_report(
         outcome: &str,
@@ -3846,7 +2804,6 @@ mod tests {
             failed_ms: Vec::new(),
             tolerated_ms: Vec::new(),
             messages,
-            priorities: std::collections::HashMap::new(),
         }
     }
 
@@ -3892,49 +2849,6 @@ mod tests {
             Vec::new(),
         );
         assert_eq!(consume(parsed), (1, 1, 1, 3, true));
-    }
-
-    #[test]
-    fn a_computed_name_pattern_matches_at_any_depth() {
-        assert!(pattern_matches("root::*::inner", "root::dyn 1::inner"));
-        assert!(pattern_matches("root::set::*", "root::set::case 3"));
-        assert!(pattern_matches("root::*::inner", "root::dyn::inner#2"));
-        assert!(!pattern_matches("root::*::inner", "root::dyn::other"));
-        assert!(!pattern_matches("root::*", "root::a::b"));
-    }
-
-    #[test]
-    fn profile_supplies_fail_fast_ratio_and_no_prioritization() {
-        let manifest = r#"[package]
-name = "p"
-
-[test]
-default = "ci"
-
-[test.profiles.ci]
-args = ["--since", "HEAD", "--fail-fast-ratio", "0.8", "--no-prioritization"]
-"#;
-        let root = tempfile::tempdir().unwrap();
-        let cli = |args: &[&str]| {
-            let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
-            TestArgs::parse_profile_args("cli", &args)
-                .unwrap()
-                .unwrap()
-                .test
-        };
-        // (Empty profile args parse to nothing, so pass a neutral flag.)
-        let from_profile = cli(&["--log", "info"])
-            .resolve_invocation(Some(manifest), root.path())
-            .unwrap();
-        assert!((from_profile.fail_fast_ratio - 0.8).abs() < 1e-12);
-        assert!(from_profile.no_prioritization);
-        assert!(!from_profile.fail_fast_explicit);
-
-        let overridden = cli(&["--fail-fast-ratio", "0.3", "--fail-fast=immediate"])
-            .resolve_invocation(Some(manifest), root.path())
-            .unwrap();
-        assert!((overridden.fail_fast_ratio - 0.3).abs() < 1e-12);
-        assert!(overridden.fail_fast_explicit);
     }
 
     #[test]
@@ -4033,23 +2947,15 @@ args = ["--color", "never", "--log", "warn"]
     }
 
     #[test]
-    fn native_test_driver_wires_since_impact_and_priorities_without_replace() {
+    fn native_test_driver_wires_filters_without_replace() {
         let framing = NativeTestFraming::fresh();
         let invocation = TestInvocation {
             package: None,
             recipe: None,
             native_flags: crate::pack_command::NativeBuildFlags::default(),
             opt: None,
-            no_cache: false,
             list: false,
-            since: Some("HEAD".to_string()),
-            since_explicit: false,
-            narrow: true,
-            fail_fast: FailFast::Tiered,
-            fail_fast_explicit: false,
-            fail_fast_ratio: 0.5,
-            assumptions: baml_test_impact::Assumptions::default(),
-            no_prioritization: false,
+            fail_fast: FailFast::Immediate,
             profile_include: vec!["root::suite::*".to_string()],
             profile_exclude: vec!["slow".to_string()],
             cli_include: vec!["fast".to_string()],
@@ -4057,24 +2963,17 @@ args = ["--color", "never", "--log", "warn"]
             output: crate::output::OutputArgs::default(),
             logs: LogFilter::Info,
         };
-        let sites = vec!["main.baml:10".to_string()];
-        let known = vec!["main.baml:10".to_string(), "main.baml:20".to_string()];
-        let priorities = vec![("root::suite::fast".to_string(), 0.9)];
 
         let src = render_native_test_driver(
             NATIVE_TEST_DRIVER_FN,
             &framing,
             &invocation,
-            Some((sites.as_slice(), Some(known.as_slice()))),
-            &priorities,
             4,
             30_000,
-            FailFast::Tiered,
+            FailFast::Immediate,
         );
-        assert!(src.contains("reg.retain_sites(__sites, __known)"), "{src}");
-        assert!(src.contains("\"main.baml:10\""), "{src}");
-        assert!(src.contains("\"root::suite::fast\""), "{src}");
-        assert!(src.contains("0.9"), "{src}");
+        assert!(src.contains("\"root::suite::*\""), "{src}");
+        assert!(src.contains("\"immediate\""), "{src}");
         assert!(
             !src.contains("replace"),
             "native test driver must never pull in std_regex via string.replace:\n{src}"
@@ -4088,18 +2987,11 @@ args = ["--color", "never", "--log", "warn"]
         let f = &framing.field_sep;
         let stdout = format!(
             "unstructured print: {{\"hello\": \"world\"}}\n\
-             {}{r}X{f}s{f}root::suite{f}a.baml#0{r}X{f}t{f}root::a{f}a.baml#1{r}X{f}t{f}root.ns::solo{f}b.baml#0{r}S{f}fail{f}1{f}1{f}0{f}2{f}true{r}P{f}root::a{f}5{r}F{f}root::b{f}12{r}M{f}line1\n\"quoted\"\tline2{r}R{f}root::b{f}0.75{r}{}",
+             {}{r}S{f}fail{f}1{f}1{f}0{f}2{f}true{r}P{f}root::a{f}5{r}F{f}root::b{f}12{r}M{f}line1\n\"quoted\"\tline2{r}{}",
             framing.begin_tag, framing.end_tag
         );
         let payload = framing.extract_payload(&stdout).expect("framed payload");
-        let (flat, site_map) = parse_native_flat_report_payload(payload, &framing).unwrap();
-        assert_eq!(site_map.site_for_leaf("root::a"), Some("a.baml#1"));
-        assert_eq!(site_map.site_for_leaf("root.ns::solo"), Some("b.baml#0"));
-        assert_eq!(
-            site_map.site_for_leaf("root::suite::nested::leaf"),
-            Some("a.baml#0")
-        );
-        assert_eq!(site_map.site_for_leaf("missing"), None);
+        let flat = parse_native_flat_report_payload(payload, &framing).unwrap();
         assert_eq!(flat.outcome, "fail");
         assert_eq!(flat.passed, 1);
         assert_eq!(flat.failed, 1);
@@ -4109,7 +3001,6 @@ args = ["--color", "never", "--log", "warn"]
         assert_eq!(flat.failed_names, vec!["root::b"]);
         assert_eq!(flat.failed_ms, vec![12]);
         assert_eq!(flat.messages, vec!["line1\n\"quoted\"\tline2"]);
-        assert_eq!(flat.priorities.get("root::b"), Some(&0.75));
 
         // Streaming reader extracts the exact same framed payload while discarding unrelated lines.
         let mut cursor = std::io::Cursor::new(stdout.as_bytes());

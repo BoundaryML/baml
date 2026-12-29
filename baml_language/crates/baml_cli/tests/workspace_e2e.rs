@@ -3,8 +3,6 @@
 mod common;
 use std::{path::Path, process::Command};
 
-use common::git;
-
 fn write(dir: &Path, path: &str, text: &str) {
     let path = dir.join(path);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -203,32 +201,6 @@ fn a_failure_in_one_package_fails_the_run() {
     assert_ne!(code, 0);
     assert!(stdout.contains("FAIL search root::same"), "{stdout}");
     assert!(stderr.contains("2 passed, 1 failed, 3 total"), "{stderr}");
-}
-
-#[cfg(not(windows))]
-#[test]
-fn since_covers_the_packages_a_package_uses() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
-    create_workspace(dir);
-    git(dir, &["init", "--quiet", "--initial-branch=main"]);
-    git(dir, &["add", "."]);
-    git(dir, &["commit", "--quiet", "-m", "base"]);
-    let since = ["--since", "HEAD", "--incremental"];
-    // The tests of a package that uses others are never narrowed.
-    assert_eq!(listed(dir, "", &since), ["desk root::same"]);
-
-    write(
-        dir,
-        "packages/auth/baml_src/oauth/greet.baml",
-        "function greet(name: string) -> string {\n    \"hello \" + name\n}\n",
-    );
-    assert_eq!(listed(dir, "", &since), ["desk root::same"]);
-    let (_, _, stderr) = run(dir, "", &[&["test", "--list"][..], &since].concat());
-    assert!(
-        stderr.contains("greet.baml` changed, in a package this one uses"),
-        "{stderr}"
-    );
 }
 
 #[test]
@@ -1196,22 +1168,15 @@ fn files_that_are_not_read_are_warned_about_once() {
     }
 }
 
-/// What every test run of a workspace would say is left out, and an error in a
-/// package that others use is printed once.
+/// An error in a package that others use is printed once.
 #[cfg(not(windows))]
 #[test]
 fn test_output_has_no_repetition() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     create_workspace(dir);
-    git(dir, &["init", "-q"]);
-    git(dir, &["add", "."]);
-    git(dir, &["commit", "-qm", "base"]);
     let (code, _, stderr) = run(dir, "", &["test"]);
     assert_eq!(code, 0, "{stderr}");
-    assert!(!stderr.contains("cannot be narrowed"), "{stderr}");
-    let (_, _, stderr) = run(dir, "", &["test", "--since", "HEAD"]);
-    assert_eq!(stderr.matches("cannot be narrowed").count(), 1, "{stderr}");
 
     // `search` has a `greet.baml` too, so both need their folders.
     write(dir, "packages/search/baml_src/oauth/greet.baml", "");

@@ -624,8 +624,6 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                     DocPart::Directive(
                         _,
                         DirectiveKind::TaggedString
-                        | DirectiveKind::Effects(_)
-                        | DirectiveKind::Dispatches(_)
                         | DirectiveKind::TrustMeBro
                         | DirectiveKind::TrustMeBroSuspend
                         | DirectiveKind::Internal,
@@ -654,8 +652,6 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                     DocPart::Directive(
                         _,
                         DirectiveKind::TaggedString
-                        | DirectiveKind::Effects(_)
-                        | DirectiveKind::Dispatches(_)
                         | DirectiveKind::TrustMeBro
                         | DirectiveKind::TrustMeBroSuspend
                         | DirectiveKind::Internal,

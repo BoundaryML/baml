@@ -353,7 +353,6 @@ dependencies = [
  "baml_rust_workspace",
  "baml_sdkgen_types",
  "baml_sdkpool",
- "baml_test_impact",
  "baml_tests",
  "baml_version",
  "baml_wasm",
@@ -444,7 +443,6 @@ dependencies = [
  "baml_artifact",
  "baml_base",
  "baml_bcu",
- "baml_builtins2",
  "baml_compiler2_ast",
  "baml_compiler2_hir",
  "baml_compiler_diagnostics",
@@ -475,11 +473,7 @@ dependencies = [
  "baml_db",
  "baml_parser",
  "baml_syntax",
- "baml_test_impact",
- "baml_type",
  "num-bigint",
- "rayon",
- "similar",
  "text-size",
 ]
 
@@ -877,28 +871,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
-]
-
-[[package]]
-name = "baml_test_impact"
-version = "0.1.0"
-dependencies = [
- "baml_base",
- "baml_compiler2_ast",
- "baml_compiler2_hir",
- "baml_compiler2_hir_ty",
- "baml_db",
- "baml_parser",
- "baml_syntax",
- "baml_type",
- "baml_version",
- "insta",
- "rustc-hash 2.1.2",
- "serde",
- "serde_json",
- "text-size",
- "wasm-bindgen",
- "xxhash-rust",
 ]
 
 [[package]]

@@ -10,7 +10,6 @@ workspace = true
 baml_artifact = { workspace = true }
 baml_base = { workspace = true, features = [ "salsa" ] }
 baml_bcu = { workspace = true }
-baml_builtins2 = { workspace = true }
 baml_compiler2_ast = { workspace = true }
 baml_compiler2_hir = { workspace = true }
 baml_compiler_diagnostics = { workspace = true }

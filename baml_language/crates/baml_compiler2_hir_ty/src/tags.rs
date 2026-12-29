@@ -4,9 +4,9 @@
 //! variant against normal BAML type scope, verifies that the resolved class
 //! implements the position's `//baml:in_class_only` interface (`reflect.ClassTag`,
 //! `reflect.FieldTag`, `reflect.EnumTag`, or `reflect.VariantTag`), rejects
-//! duplicate tag classes on the same item, verifies `build_tag` purity
-//! (`Effect::None`), and matches call arguments against `build_tag`'s
-//! signature. Expression type-checking and compile-time constant validation run
+//! duplicate tag classes on the same item, and matches call arguments against
+//! `build_tag`'s signature. Expression type-checking and compile-time constant
+//! validation run
 //! through the standard `infer_body` pipeline on `BodyOwnerId::ClassTags` /
 //! `BodyOwnerId::EnumTags`, and MIR lowering uses `LoweringContext::lower_expr`.
 
@@ -725,18 +725,6 @@ fn check_tag_list<'db>(
             // Missing required method is already reported by interface impl checking.
             continue;
         };
-
-        // Purity check: delegate to `effects::callable_is_pure` (single
-        // whole-program purity solver for `effects.rs`).
-        let root = file_package(db, file).root;
-        if !crate::effects::callable_is_pure(db, root, build_tag) {
-            diagnostics.push((
-                tag.path_span,
-                TirTypeError::TagBuildNotPure {
-                    tag: tag_class.clone(),
-                },
-            ));
-        }
 
         // Match call arguments against `build_tag`'s signature using the same
         // call-argument matcher as `infer.rs`. Expression type-checking and

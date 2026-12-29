@@ -343,7 +343,10 @@ pub enum DiagnosticId {
     /// Two non-equivalent definitions with the same displayed qualified name
     /// reached one LLM render/parse context.
     ConflictingTypeDefinitionAtRender,
-    /// A top-level declaration ($init) can reach a yielding io sysop.
+    /// Retired (E0163): a top-level declaration (`$init`) could reach a
+    /// yielding io sysop. Nothing produces it since the BEP-091 effect system
+    /// was removed; the variant stays so later variants keep their cached
+    /// discriminants.
     InitIoNotAllowed,
 
     /// A non-data type reached an LLM output schema renderer. These types are
@@ -424,9 +427,10 @@ pub enum DiagnosticId {
     /// Global variables whose initializers depend on each other, directly or
     /// through the functions they call, so no initialization order exists.
     GlobalInitializationCycle,
-    /// A top-level initializer reaches `spawn` or `await`. `$init` runs while
-    /// the engine is being created, where nothing can be scheduled or waited
-    /// on.
+    /// Retired (E0182): a top-level initializer could reach `spawn` or
+    /// `await`. Nothing produces it since the BEP-091 effect system was
+    /// removed; the variant stays so later variants keep their cached
+    /// discriminants.
     InitSuspendNotAllowed,
     /// A global variable's initializer can throw, and nothing catches it
     /// (a warning). An uncaught throw in `$init` stops the engine from being

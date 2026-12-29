@@ -106,7 +106,7 @@ fn body_init_refs<'db>(
         }
     }
     let mut push_function = |expr: ExprId, resolution: &crate::infer::MemberResolution<'db>| {
-        if let Some(function) = crate::init_io::resolved_function(resolution)
+        if let Some(function) = resolved_function(resolution)
             && same_package(function.file(db))
         {
             out.functions.push((expr, function));
@@ -123,6 +123,35 @@ fn body_init_refs<'db>(
                 push_function(expr, resolution);
             }
         }
+    }
+}
+
+/// The statically-known same-database callee behind a member resolution, when
+/// there is one. Virtual calls and interface-served externals have no local
+/// body to walk here.
+fn resolved_function<'db>(
+    resolution: &crate::infer::MemberResolution<'db>,
+) -> Option<FunctionLoc<'db>> {
+    use baml_compiler2_hir::loc::DeclRef;
+
+    use crate::infer::{MemberResolution, MethodCallee};
+    let func = match resolution {
+        MemberResolution::Free { func }
+        | MemberResolution::Method {
+            callee: MethodCallee::Inherent(func) | MethodCallee::Concrete { func, .. },
+            ..
+        } => *func,
+        MemberResolution::Method {
+            callee: MethodCallee::Virtual { .. },
+            ..
+        }
+        | MemberResolution::Field { .. }
+        | MemberResolution::Variant { .. }
+        | MemberResolution::InterfaceVirtualField { .. } => return None,
+    };
+    match func {
+        DeclRef::Source(func) => Some(func),
+        DeclRef::External(_) => None,
     }
 }
 

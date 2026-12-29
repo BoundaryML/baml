@@ -13,8 +13,7 @@
 //! - This crate may depend on `baml_compiler2_ast`, `baml_compiler2_hir` and
 //!   `baml_type`.
 //! - It must NEVER depend on `baml_compiler2_mir` or `baml_compiler2_emit`;
-//!   they, `baml_db`, `bex_project`, the IDE, metrics and test-impact
-//!   analysis consume it.
+//!   they, `baml_db`, `bex_project`, the IDE, and metrics consume it.
 //!
 //! The spec-conformance test harness (rust-analyzer-style `//^ ty` annotation
 //! checks plus `check_infer`-style dump snapshots) lives in
@@ -28,7 +27,6 @@ pub mod callable;
 pub mod coherence;
 pub mod defaults;
 pub mod diagnostics;
-pub mod effects;
 pub mod exhaustiveness;
 pub mod extern_loc;
 pub mod facts;
@@ -36,7 +34,6 @@ pub mod globals;
 pub mod ide;
 pub mod impls;
 pub mod infer;
-pub mod init_io;
 pub mod inline_analysis;
 pub mod interfaces;
 pub mod json_attrs;

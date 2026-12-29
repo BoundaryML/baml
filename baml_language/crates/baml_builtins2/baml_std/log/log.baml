@@ -1,5 +1,4 @@
 //baml:internal
-//baml:dispatches to_string
 //rust:allow_object_writes
 //rust:async
 rust function _emit(

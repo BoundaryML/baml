@@ -3716,7 +3716,7 @@ fn run_baml_test_suite_from_root(
         r#"
 function __cranelift_run_tests() -> string {{
     let excludes: string[] = [{excludes_literal}];
-    let report = testing.registry().run_filtered([], [], [], excludes, 1, 30000, [], [], "off", 1.0);
+    let report = testing.registry().run_filtered([], [], [], excludes, 1, 30000, "off");
     let summary = "passed=" + report.passed.to_string()
         + " failed=" + report.failed.to_string()
         + " total=" + report.total.to_string();
@@ -3825,7 +3825,7 @@ fn e2e_cleanup_keep_alive_o0_and_o2() {
         let driver = r#"
 function __cleanup_o0_o2_driver() -> string {
     let excludes: string[] = [];
-    let report = testing.registry().run_filtered([], [], [], excludes, 8, 30000, [], [], "off", 1.0);
+    let report = testing.registry().run_filtered([], [], [], excludes, 8, 30000, "off");
     let summary = "passed=" + report.passed.to_string()
         + " failed=" + report.failed.to_string()
         + " total=" + report.total.to_string();
