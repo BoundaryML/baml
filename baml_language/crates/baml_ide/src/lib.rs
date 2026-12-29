@@ -24,6 +24,8 @@ pub mod annotations;
 pub mod completion;
 pub mod definition;
 pub mod describe;
+#[cfg(test)]
+mod enum_variant_tests;
 pub mod export;
 #[cfg(test)]
 mod global_variable_tests;
