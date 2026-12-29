@@ -15,6 +15,7 @@ bridge_ctypes = { workspace = true }
 indexmap = { workspace = true }
 num-bigint = { workspace = true }
 num-traits = { workspace = true }
+sys_types = { workspace = true }
 thiserror = { workspace = true }
 
 [lints]

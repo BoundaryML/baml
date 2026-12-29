@@ -1,6 +1,7 @@
 //! Native runtime and C ABI implementation for `bridge_cffi`.
 
 use std::{
+    any::Any,
     collections::HashMap,
     panic::AssertUnwindSafe,
     sync::{Arc, RwLock},
@@ -12,7 +13,7 @@ use once_cell::sync::OnceCell;
 use sys_native::SysOpsExt;
 use tokio::runtime::Runtime;
 
-use crate::{BridgeError, Buffer, baml_to_host, error_to_outbound};
+use crate::{BridgeError, Buffer, baml_to_host, call_allocation::HostMetadata, error_to_outbound};
 
 #[path = "api.rs"]
 pub mod api;
@@ -47,8 +48,14 @@ pub use ffi::{
     unhandled_spawn::register_unhandled_spawn_error_callback,
 };
 
-/// Global Bex runtime. Uses RwLock to allow replacing the runtime.
-static RUNTIME_INSTANCE: RwLock<Option<Arc<dyn Bex>>> = RwLock::new(None);
+/// Source metadata is published and read with the corresponding runtime.
+#[derive(Clone)]
+struct InstalledRuntime {
+    runtime: Arc<dyn Bex>,
+    metadata: Option<HostMetadata>,
+}
+
+static RUNTIME_INSTANCE: RwLock<Option<InstalledRuntime>> = RwLock::new(None);
 
 /// Global Tokio runtime for async execution.
 static TOKIO_RUNTIME: OnceCell<Arc<Runtime>> = OnceCell::new();
@@ -73,11 +80,30 @@ pub fn shared_tokio_runtime() -> Result<&'static Arc<Runtime>, BridgeError> {
 }
 
 pub(crate) fn get_runtime() -> Result<Arc<dyn Bex>, BridgeError> {
+    Ok(installed_runtime()?.runtime)
+}
+
+fn installed_runtime() -> Result<InstalledRuntime, BridgeError> {
     RUNTIME_INSTANCE
         .read()
         .map_err(|_| BridgeError::LockPoisoned)?
         .clone()
         .ok_or(BridgeError::NotInitialized)
+}
+
+/// Allocate a call with the installed runtime's source metadata. A host can
+/// supply its registered generated-program metadata for a bytecode runtime.
+pub fn allocate_function_call_with_metadata<T: Any + Send + Sync>(
+    fallback: Arc<T>,
+) -> Result<u64, BridgeError> {
+    let installed = installed_runtime()?;
+    crate::CALL_ALLOCATIONS
+        .allocate_with_metadata(installed.runtime, installed.metadata.or(Some(fallback)))
+}
+
+/// Read the installed runtime's source metadata, when provided by its host.
+pub fn current_runtime_metadata<T: Any + Send + Sync>() -> Option<Arc<T>> {
+    installed_runtime().ok()?.metadata?.downcast().ok()
 }
 
 /// Initialize the global runtime from BAML source files.
@@ -91,6 +117,31 @@ pub fn initialize_runtime(
     root_path: &str,
     src_files: HashMap<String, String>,
 ) -> Result<Arc<dyn Bex>, BridgeError> {
+    initialize_source(root_path, src_files, |_, _| Ok(None))
+}
+
+/// Initialize a source runtime together with host metadata for that program.
+pub fn initialize_runtime_with_source_metadata<T: Any + Send + Sync>(
+    root_path: &str,
+    src_files: HashMap<String, String>,
+    read_metadata: impl FnOnce(
+        &baml_db::ProjectDatabase,
+        baml_db::SourceRoot,
+    ) -> Result<T, bex_project::RuntimeError>,
+) -> Result<Arc<dyn Bex>, BridgeError> {
+    initialize_source(root_path, src_files, |db, root| {
+        Ok(Some(Arc::new(read_metadata(db, root)?)))
+    })
+}
+
+fn initialize_source(
+    root_path: &str,
+    src_files: HashMap<String, String>,
+    read_metadata: impl FnOnce(
+        &baml_db::ProjectDatabase,
+        baml_db::SourceRoot,
+    ) -> Result<Option<HostMetadata>, bex_project::RuntimeError>,
+) -> Result<Arc<dyn Bex>, BridgeError> {
     let physical_fs = vfs::PhysicalFS::new("/");
     let vfs_root = vfs::VfsPath::new(physical_fs);
     // VFS rejects trailing slashes even though they name the same project directory.
@@ -103,20 +154,46 @@ pub fn initialize_runtime(
         .map(|(k, v)| (bex_project::FsPath::from_str(k), v))
         .collect();
 
-    let rt: Arc<dyn Bex> = bex_project::new(vfs_path, bex_project::SysOps::native(), files)?;
+    let (prepared, metadata) = bex_project::prepare_with_source_metadata(
+        vfs_path,
+        bex_project::SysOps::native(),
+        files,
+        read_metadata,
+    )?;
+    let rt: Arc<dyn Bex> = prepared.build()?;
     crate::install_unhandled_spawn_error_handler(&rt);
-    replace_runtime(rt.clone())?;
+    install_runtime(rt.clone(), metadata)?;
     Ok(rt)
 }
 
 pub(crate) fn replace_runtime(rt: Arc<dyn Bex>) -> Result<(), BridgeError> {
-    let mut guard = RUNTIME_INSTANCE
-        .write()
-        .map_err(|_| BridgeError::LockPoisoned)?;
-    let previous = guard.replace(rt);
+    install_runtime(rt, None)
+}
+
+fn install_runtime(
+    runtime: Arc<dyn Bex>,
+    metadata: Option<HostMetadata>,
+) -> Result<(), BridgeError> {
+    install_runtime_in(
+        &RUNTIME_INSTANCE,
+        InstalledRuntime { runtime, metadata },
+        get_tokio_runtime,
+    )
+}
+
+fn install_runtime_in(
+    slot: &RwLock<Option<InstalledRuntime>>,
+    next: InstalledRuntime,
+    prepare_shutdown: impl FnOnce() -> Result<Arc<Runtime>, BridgeError>,
+) -> Result<(), BridgeError> {
+    let mut guard = slot.write().map_err(|_| BridgeError::LockPoisoned)?;
+    // If replacement fails, the existing runtime and its metadata must
+    // remain installed. Only a replacement needs a shutdown executor.
+    let executor = guard.is_some().then(prepare_shutdown).transpose()?;
+    let previous = guard.replace(next);
     drop(guard);
-    if let Some(previous) = previous {
-        get_tokio_runtime()?.spawn(previous.shutdown(None));
+    if let Some((previous, executor)) = previous.zip(executor) {
+        executor.spawn(previous.runtime.shutdown(None));
     }
     Ok(())
 }
@@ -125,7 +202,51 @@ pub(crate) fn take_runtime() -> Result<Option<Arc<dyn Bex>>, BridgeError> {
     RUNTIME_INSTANCE
         .write()
         .map_err(|_| BridgeError::LockPoisoned)
-        .map(|mut runtime| runtime.take())
+        .map(|mut runtime| runtime.take().map(|installed| installed.runtime))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn installed(value: i32) -> InstalledRuntime {
+        let runtime = bex_project::new(
+            vfs::VfsPath::new(vfs::MemoryFS::new()),
+            bex_project::SysOps::native(),
+            HashMap::from([(
+                bex_project::FsPath::from_str("main.baml".into()),
+                format!("function value() -> int throws never {{ {value} }}"),
+            )]),
+        )
+        .unwrap();
+        InstalledRuntime {
+            runtime,
+            metadata: Some(Arc::new(value)),
+        }
+    }
+
+    #[test]
+    fn shutdown_executor_failure_keeps_the_previously_installed_runtime() {
+        let slot = RwLock::new(None);
+        let original = installed(1);
+        install_runtime_in(&slot, original.clone(), || {
+            panic!("first installation does not need an executor")
+        })
+        .unwrap();
+
+        let result = install_runtime_in(&slot, installed(2), || {
+            Err(BridgeError::Internal("executor unavailable".into()))
+        });
+        assert!(matches!(result, Err(BridgeError::Internal(_))));
+
+        let guard = slot.read().unwrap();
+        let current = guard.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&current.runtime, &original.runtime));
+        assert_eq!(
+            current.metadata.as_deref().unwrap().downcast_ref::<i32>(),
+            Some(&1),
+        );
+    }
 }
 
 pub(crate) fn dispatch_unhandled_spawn_error(content: Vec<u8>, cancelled: bool) {

@@ -84,7 +84,9 @@ pub async fn shutdown_runtime() -> napi::Result<()> {
 
 #[napi(js_name = "newFunctionCall")]
 pub fn new_function_call() -> String {
-    bridge_cffi::new_function_call_id().to_string()
+    bridge_cffi::allocate_function_call_with_metadata(encode::registered_facts())
+        .unwrap_or(0)
+        .to_string()
 }
 
 #[napi(js_name = "cancelFunctionCall")]
