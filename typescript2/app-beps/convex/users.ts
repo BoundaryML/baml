@@ -85,27 +85,18 @@ type GitHubProfile = {
 };
 
 /**
- * Finds the user for a GitHub account, or a passkey user of the same name not yet linked to
- * GitHub, creating one if new.
+ * Finds the user for a GitHub account, creating one if new. Only the GitHub ID counts: anyone can
+ * pick any display name.
  */
 async function upsertGitHubUser(ctx: MutationCtx, profile: GitHubProfile) {
   const isSpecialAccount = !!profile.boundaryEmail;
-  const sameName = await ctx.db
+  const existing = await ctx.db
     .query("users")
-    .withIndex("by_name", (q) => q.eq("name", profile.name))
-    .collect();
-  const existing =
-    (await ctx.db
-      .query("users")
-      .withIndex("by_github_id", (q) => q.eq("githubId", profile.githubId))
-      .unique()) ??
-    // A user from the old passkey login, linked to GitHub on their first GitHub sign-in.
-    sameName.find((user) => !user.githubId) ??
-    null;
+    .withIndex("by_github_id", (q) => q.eq("githubId", profile.githubId))
+    .unique();
 
   if (existing) {
     const updates: Record<string, unknown> = {};
-    if (existing.githubId !== profile.githubId) updates.githubId = profile.githubId;
     if (profile.avatarUrl && existing.avatarUrl !== profile.avatarUrl) {
       updates.avatarUrl = profile.avatarUrl;
     }
