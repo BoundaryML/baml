@@ -64,7 +64,7 @@ pub fn lower_type(cx: View<'_>, diags: &mut Vec<LoweringDiagnostic>, ty: AnyType
         }
         AnyType::Union(id) => lower_union(cx, diags, id),
         AnyType::Qualified(id) => lower_qualified(cx, diags, id),
-        // The parser reported it; a removed `unreflect(…)` is one too.
+        // The parser reported it.
         AnyType::Bogus(id) => TypeExprKind::Error.at(cx.range_of(id)),
     }
 }

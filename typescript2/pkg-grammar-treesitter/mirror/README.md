@@ -1,14 +1,12 @@
 # tree-sitter-baml
 
 Tree-sitter grammar for [BAML](https://boundaryml.com), the AI agent
-programming language — classes, enums, interfaces with generics, LLM
-functions with Jinja prompts, an expression language (lambdas, `match`
+programming language — classes, enums, interfaces with generics, an expression language (lambdas, `match`
 patterns, `let`/`const` bindings, loops, `catch`/`throw`, `spawn`/`await`),
 and more.
 
 - Grammar name: `baml` · file type: `.baml` · scope: `source.baml`
 - Queries shipped: `queries/highlights.scm`, `queries/injections.scm`
-  (prompt bodies are injected as `jinja`)
 - `src/` contains the **generated** parser (`parser.c`) so editors can build
   this repo directly — do not edit it; it is regenerated from `grammar.js`
   on every sync.

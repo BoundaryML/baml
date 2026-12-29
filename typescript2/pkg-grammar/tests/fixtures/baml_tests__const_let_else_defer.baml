@@ -16,7 +16,7 @@ function BindingAndDeferForms(user: User, xs: int[], value: int | string, items:
     cleanup;
   }
 
-  watch let observed = v;
+  let observed = v;
 
   if const narrowed: int = value {
     observed += narrowed;

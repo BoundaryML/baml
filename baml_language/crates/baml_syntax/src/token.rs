@@ -97,24 +97,12 @@ pub enum TokenKind {
     #[group(keyword)]
     #[token("function")]
     Function,
-    #[group(contextual)]
-    #[token("client")]
-    Client,
-    #[group(keyword)]
-    #[token("generator")]
-    Generator,
     #[group(keyword)]
     #[token("test")]
     Test,
     #[group(keyword)]
     #[token("testset")]
     Testset,
-    #[group(keyword)]
-    #[token("retry_policy")]
-    RetryPolicy,
-    #[group(keyword)]
-    #[token("template_string")]
-    TemplateString,
     #[group(keyword)]
     #[token("if")]
     If,
@@ -163,9 +151,6 @@ pub enum TokenKind {
     #[group(keyword)]
     #[token("defer")]
     Defer,
-    #[group(keyword)]
-    #[token("instanceof")]
-    Instanceof,
     #[group(keyword)]
     #[token("is")]
     Is,
@@ -245,9 +230,6 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("catch_all_panics")]
     CatchAllPanics,
-    #[group(contextual)]
-    #[token("unreflect")]
-    Unreflect,
     #[group(contextual)]
     #[token("rust")]
     Rust,
@@ -422,7 +404,8 @@ pub enum TokenKind {
     Backslash,
 
     // ----- literals and other variable-text kinds ---------------------------
-    /// `name`, `$name`, `Foo$bar`; never ends in `$`. A `-` is never part
+    /// `name`, `$name`, `Foo$bar`; never ends in `$`. The parser refuses a
+    /// `$name` other than `$trace`. A `-` is never part
     /// of a name: `a-b` is a subtraction.
     #[group(literal)]
     #[describe = "identifier"]
@@ -468,12 +451,6 @@ pub enum TokenKind {
     #[describe = "byte string literal"]
     #[token("b\"", quoted_body)]
     ByteString,
-    /// `#"…"#`, closed by a `"` followed by exactly as many `#` as opened
-    /// it; blanks and newlines may separate the hashes. Removed syntax, kept
-    /// so it is diagnosed as such. Produced by the `#` rule.
-    #[group(literal)]
-    #[describe = "`#\"…\"#` string literal"]
-    LegacyHashString,
     /// A run of one or more backticks that opens a template (BEP-049 §8: an
     /// N-tick opener is greedy; with no close ahead, the rest of the text is
     /// its content and the parser reports the missing close).
@@ -488,11 +465,8 @@ pub enum TokenKind {
     #[describe = "closing backtick"]
     BacktickEnd,
 
-    /// The `#` of a `#[macro]`: one that opens neither a `#"…"#` string nor a
-    /// `#!` line. It is one token, so the blanks after it stay trivia and a
-    /// newline is still seen. The `#` rule's callback tells the three apart; a regex for the string
-    /// opener left Logos reporting a failed `#…"` as this kind with the
-    /// failed bytes in its span.
+    /// The `#` of a `#[macro]`: one that does not open a `#!` line. It is one
+    /// token, so the blanks after it stay trivia and a newline is still seen.
     #[group(punct)]
     #[token("#", hash)]
     Hash,
@@ -508,9 +482,6 @@ pub enum TokenKind {
     #[group(invalid)]
     #[describe = "unclosed byte string literal"]
     UnclosedByteString,
-    #[group(invalid)]
-    #[describe = "unclosed `#\"…\"#` string literal"]
-    UnclosedHashString,
     /// Text no pattern matched.
     #[default]
     #[group(invalid)]
@@ -660,26 +631,20 @@ pub mod sets {
         FunctionModifier = Rust | Builtin;
         TestKw = Test | Testset;
         CatchKw = Catch | CatchAll | CatchAllPanics;
-        /// The keyword of a removed item form, kept only for its diagnostic.
-        RemovedKw = RetryPolicy | TemplateString | Generator | Test;
         LiteralExprToken = Integer | Float | Bigint | True | False | Null;
         /// Compile-time site tokens (`__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE_NAME__`).
         SiteToken = SiteFile | SiteLine | SiteColumn | SiteFunction | SitePackageName;
         /// A string literal, closed or not: the parser accepts an unclosed one
         /// as the literal it was meant to be and reports the missing closer.
-        StringToken = String | RawString | ByteString | LegacyHashString
-            | UnclosedString | UnclosedRawString | UnclosedByteString | UnclosedHashString;
+        StringToken = String | RawString | ByteString
+            | UnclosedString | UnclosedRawString | UnclosedByteString;
         /// A literal in type position: `"a"`, `1`, `2n`, `true` (floats are
         /// accepted and reported).
         LiteralTypeToken = Integer | Float | Bigint | True | False | String | RawString | ByteString
-            | LegacyHashString | UnclosedString | UnclosedRawString | UnclosedByteString | UnclosedHashString;
-        /// `.` or the `$` member separator; `@` is that of the removed
-        /// `F@spec`, kept only for its diagnostic.
-        MemberDot = Dot | Dollar | At;
+            | UnclosedString | UnclosedRawString | UnclosedByteString;
+        /// `.` or the `$` member separator.
+        MemberDot = Dot | Dollar;
         TupleDot = Dot | QuestionDot;
-        /// The keyword of `value.upcast<Interface>()`; `as` is its removed
-        /// spelling, kept only for its diagnostic.
-        UpcastKw = Upcast | As;
         EndTagKw = Endfor | Endif;
         /// A `///` line or a `//baml:` directive: what a declaration may own
         /// before its attributes and keyword.

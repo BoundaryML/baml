@@ -373,7 +373,6 @@ fn stray_hash() {
         vec![(K::Hash, "#"), (K::Whitespace, " "), (K::Word, "x")]
     );
     assert_eq!(toks("#!x"), vec![(K::LineComment, "#!x")]);
-    assert_eq!(toks("#\"x\"#"), vec![(K::LegacyHashString, "#\"x\"#")]);
 }
 
 #[test]
@@ -422,28 +421,11 @@ fn strings() {
 }
 
 #[test]
-fn hash_strings() {
-    assert_eq!(toks("#\"a\"#"), vec![(K::LegacyHashString, "#\"a\"#")]);
+fn stray_hashes() {
+    assert_eq!(toks("##"), vec![(K::Hash, "#"), (K::Hash, "#")]);
     assert_eq!(
-        toks("##\"x\"#\"##"),
-        vec![(K::LegacyHashString, "##\"x\"#\"##")]
-    );
-    assert_eq!(
-        toks("#\"a\" #b"),
-        vec![(K::LegacyHashString, "#\"a\" #"), (K::Word, "b")]
-    );
-    assert_eq!(toks("# \"a\"#"), vec![(K::LegacyHashString, "# \"a\"#")]);
-    // too many closing hashes: not a close (unlike Rust), so unterminated
-    assert_eq!(toks("#\"a\"##"), vec![(K::UnclosedHashString, "#\"a\"##")]);
-    assert_eq!(
-        toks("##"),
-        vec![(K::Hash, "#"), (K::Hash, "#")],
-        "`#`s that open no string are stray hashes, one token each"
-    );
-    assert_eq!(
-        toks("#\"a\\\"#"),
-        vec![(K::LegacyHashString, "#\"a\\\"#")],
-        "no escapes in hash strings"
+        toks("#\"a\"#"),
+        vec![(K::Hash, "#"), (K::String, "\"a\""), (K::Hash, "#")]
     );
 }
 
@@ -727,11 +709,9 @@ fn text_fits_kind(kind: TokenKind, text: &str) -> bool {
         K::String => text.len() >= 2 && text.starts_with('"') && text.ends_with('"'),
         K::RawString => text.len() >= 3 && text.starts_with("r\"") && text.ends_with('"'),
         K::ByteString => text.len() >= 3 && text.starts_with("b\"") && text.ends_with('"'),
-        K::LegacyHashString => text.starts_with('#') && text.ends_with('#') && text.contains('"'),
         K::UnclosedString => text.starts_with('"'),
         K::UnclosedRawString => text.starts_with("r\""),
         K::UnclosedByteString => text.starts_with("b\""),
-        K::UnclosedHashString => text.starts_with('#') && text.contains('"'),
         K::BacktickStart | K::BacktickEnd => !text.is_empty() && text.bytes().all(|b| b == b'`'),
         K::TemplateChunk | K::Error => !text.is_empty(),
         K::Hash => text == "#",

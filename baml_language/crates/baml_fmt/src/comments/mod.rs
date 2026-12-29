@@ -374,7 +374,7 @@ impl<'t> Sweep<'t> {
         let mut prev = None;
         for token in tokens.iter() {
             // A comment inside a run of tokens a node covers without reading
-            // them (a removed item's body, a jinja argument) is printed with
+            // them is printed with
             // that run: it is owned, so it is no comment here.
             match (comment_kind(tokens.kind(token)), self.owned(token)) {
                 (Some(kind), None) => found.push(Found {

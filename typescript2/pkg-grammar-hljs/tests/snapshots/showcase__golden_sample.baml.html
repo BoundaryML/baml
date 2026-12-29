@@ -1,0 +1,149 @@
+<span class="hljs-comment">// BAML golden sample: the file every highlighter port is checked against, and</span>
+<span class="hljs-comment">// the sample shipped to registries (Shiki, Linguist). It compiles and its test</span>
+<span class="hljs-comment">// passes on the current toolchain; keep it that way, keep it under 100</span>
+<span class="hljs-comment">// columns, and extend it when the language grows a new surface.</span>
+
+<span class="hljs-comment">// The return type of an LLM function is the schema the model must produce.</span>
+<span class="hljs-keyword">enum</span> <span class="hljs-title class_">Priority</span> {
+    High,
+    Low,
+}
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">LineItem</span> {
+    name: <span class="hljs-type">string</span>,
+    amount: <span class="hljs-type">float</span>,
+    priority: Priority,
+}
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Invoice</span> {
+    <span class="hljs-meta">@alias</span>(<span class="hljs-string">&quot;seller&quot;</span>)
+    vendor: <span class="hljs-type">string</span>,
+    <span class="hljs-meta">@description</span>(<span class="hljs-string">&quot;invoice state&quot;</span>)
+    status: <span class="hljs-string">&quot;draft&quot;</span> | <span class="hljs-string">&quot;final&quot;</span>,
+    items: LineItem[],
+    note: <span class="hljs-type">string</span>?,
+}
+
+<span class="hljs-comment">// Clients are ordinary values, wrapped to add retries and fallbacks.</span>
+<span class="hljs-keyword">const</span> Fast = openai.ResponsesClient.new(model = <span class="hljs-string">&quot;gpt-6-luna&quot;</span>, api_key = <span class="hljs-built_in">env</span>.<span class="hljs-variable constant_">OPENAI_API_KEY</span>);
+
+<span class="hljs-keyword">const</span> Reliable = ai.clients.Retry.new(inner = Fast, max_attempts = <span class="hljs-number">3</span>);
+
+<span class="hljs-comment">/// Fills `ai.FunctionSpec.prompt_template` from a `prompt` template.</span>
+<span class="hljs-keyword">function</span> <span class="hljs-title function_">from_prompt</span>(
+    render: (ai.Context) <span class="hljs-operator">-&gt;</span> ai.Prompt <span class="hljs-keyword">throws</span> ai.errors.PromptRenderError,
+) <span class="hljs-operator">-&gt;</span> (ai.OutputFormat) <span class="hljs-operator">-&gt;</span> ai.Prompt <span class="hljs-keyword">throws</span> ai.errors.PromptRenderError {
+    (output_format: ai.OutputFormat) <span class="hljs-operator">-&gt;</span> {
+        render(ai.Context {
+            client: ai.ContextClient {
+                name: <span class="hljs-string">&quot;&quot;</span>,
+                provider: <span class="hljs-string">&quot;&quot;</span>,
+                default_role: <span class="hljs-string">&quot;user&quot;</span>,
+                allowed_roles: [<span class="hljs-string">&quot;system&quot;</span>, <span class="hljs-string">&quot;user&quot;</span>, <span class="hljs-string">&quot;assistant&quot;</span>],
+            },
+            tags: {},
+            _output_format: output_format,
+        })
+    }
+}
+
+<span class="hljs-keyword">function</span> <span class="hljs-title function_">Extract_spec</span>(raw: <span class="hljs-type">string</span>) <span class="hljs-operator">-&gt;</span> ai.FunctionSpec&lt;Invoice&gt; {
+    ai.FunctionSpec&lt;Invoice&gt; {
+        spec_name: <span class="hljs-string">&quot;Extract&quot;</span>,
+        target_function: Extract,
+        args: { <span class="hljs-string">&quot;raw&quot;</span>: raw },
+        default_client: Reliable,
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: from_prompt(prompt<span class="hljs-string">`Extract the invoice. <span class="hljs-subst">${ctx.output_format()}</span><span class="hljs-char escape_">\n</span><span class="hljs-subst">${raw}</span>`</span>),
+    }
+}
+
+<span class="hljs-keyword">function</span> <span class="hljs-title function_">Extract</span>(raw: <span class="hljs-type">string</span>) <span class="hljs-operator">-&gt;</span> Invoice {
+    Extract_spec(raw).call()
+}
+
+<span class="hljs-keyword">const</span> MAX_ATTEMPTS = <span class="hljs-number">3</span>;
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Queued</span> {
+}
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Retrying</span> {
+    attempt: <span class="hljs-type">int</span>,
+}
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Done</span> {
+    invoice: Invoice,
+}
+
+<span class="hljs-keyword">type</span> <span class="hljs-title class_">Job</span> = Queued | Retrying | Done;
+
+<span class="hljs-keyword">interface</span> <span class="hljs-title class_">Labeled</span> {
+    <span class="hljs-keyword">function</span> <span class="hljs-title function_">label</span>(<span class="hljs-variable language_">self</span>) <span class="hljs-operator">-&gt;</span> <span class="hljs-type">string</span> <span class="hljs-keyword">throws</span> <span class="hljs-type">never</span>;
+}
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Report</span> {
+    jobs: Job[],
+    <span class="hljs-keyword">implements</span> Labeled {
+        <span class="hljs-keyword">function</span> <span class="hljs-title function_">label</span>(<span class="hljs-variable language_">self</span>) <span class="hljs-operator">-&gt;</span> <span class="hljs-type">string</span> {
+            <span class="hljs-string">`<span class="hljs-subst">${<span class="hljs-variable language_">self</span>.jobs.length()}</span> jobs, <span class="hljs-subst">${total(<span class="hljs-variable language_">self</span>.jobs)}</span> billed`</span>
+        }
+    }
+}
+
+<span class="hljs-keyword">function</span> <span class="hljs-title function_">status</span>(job: Job) <span class="hljs-operator">-&gt;</span> <span class="hljs-type">string</span> {
+    <span class="hljs-keyword">match</span> (job) {
+        Queued <span class="hljs-operator">=&gt;</span> <span class="hljs-string">&quot;queued&quot;</span>,
+        Retrying { attempt: <span class="hljs-keyword">let</span> n } <span class="hljs-keyword">if</span> n &gt;= MAX_ATTEMPTS <span class="hljs-operator">=&gt;</span> <span class="hljs-string">&quot;giving up&quot;</span>,
+        Retrying { attempt: <span class="hljs-keyword">let</span> n } <span class="hljs-operator">=&gt;</span> <span class="hljs-string">`retry <span class="hljs-subst">${n}</span>`</span>,
+        <span class="hljs-keyword">let</span> d: Done <span class="hljs-operator">=&gt;</span> <span class="hljs-string">`done: <span class="hljs-subst">${d.invoice.vendor}</span>`</span>,
+    }
+}
+
+<span class="hljs-keyword">function</span> <span class="hljs-title function_">total</span>(jobs: Job[]) <span class="hljs-operator">-&gt;</span> <span class="hljs-type">float</span> {
+    jobs
+        .filter_map((j) <span class="hljs-operator">-&gt;</span> {
+            <span class="hljs-keyword">if</span> <span class="hljs-keyword">let</span> d: Done = j {
+                d.invoice
+            } <span class="hljs-keyword">else</span> {
+                <span class="hljs-literal">null</span>
+            }
+        })
+        .flat_map((inv) <span class="hljs-operator">-&gt;</span> {
+            inv.items
+        })
+        .reduce(
+            (sum, item) <span class="hljs-operator">-&gt;</span> {
+                sum + item.amount
+            },
+            <span class="hljs-number">0.0</span>,
+        )
+}
+
+<span class="hljs-keyword">function</span> <span class="hljs-title function_">extract_all</span>(texts: <span class="hljs-type">string</span>[]) <span class="hljs-operator">-&gt;</span> Invoice[] {
+    <span class="hljs-keyword">let</span> limit = <span class="hljs-built_in">baml</span>.<span class="hljs-keyword">spawn</span>.Limit.new(<span class="hljs-number">4</span>);
+    <span class="hljs-keyword">let</span> futures = texts.<span class="hljs-type">map</span>((t) <span class="hljs-operator">-&gt;</span> {
+        <span class="hljs-keyword">spawn</span> <span class="hljs-keyword">with</span> limit { Extract(t) }
+    });
+    <span class="hljs-keyword">await</span> <span class="hljs-built_in">baml</span>.future.all(futures)
+}
+
+<span class="hljs-keyword">function</span> <span class="hljs-title function_">parse_count</span>(text: <span class="hljs-type">string</span>) <span class="hljs-operator">-&gt;</span> <span class="hljs-type">int</span> {
+    <span class="hljs-built_in">baml</span>.Int.parse(text) <span class="hljs-keyword">catch</span> (e) {
+        <span class="hljs-built_in">baml</span>.errors.ParseError <span class="hljs-operator">=&gt;</span> <span class="hljs-number">0</span>
+    }
+}
+
+<span class="hljs-keyword">test</span> <span class="hljs-string">&quot;status and totals without calling the model&quot;</span> {
+    <span class="hljs-keyword">let</span> reply = <span class="hljs-string">`{&quot;seller&quot;: &quot;Acme&quot;, &quot;status&quot;: &quot;final&quot;, &quot;items&quot;: [], &quot;note&quot;: null}`</span>;
+    <span class="hljs-keyword">let</span> inv = Extract_spec(<span class="hljs-string">&quot;raw&quot;</span>).parse(reply);
+    inv.items.push(LineItem { name: <span class="hljs-string">&quot;srv&quot;</span>, amount: <span class="hljs-number">900.0</span>, priority: Priority.High });
+    <span class="hljs-keyword">let</span> jobs: Job[] = [Queued {}, Retrying { attempt: <span class="hljs-number">3</span> }, Done { invoice: inv }];
+    assert.equal(
+        jobs.<span class="hljs-type">map</span>((j) <span class="hljs-operator">-&gt;</span> {
+            status(j)
+        }),
+        [<span class="hljs-string">&quot;queued&quot;</span>, <span class="hljs-string">&quot;giving up&quot;</span>, <span class="hljs-string">&quot;done: Acme&quot;</span>],
+    );
+    assert.equal(Report { jobs: jobs }.label(), <span class="hljs-string">&quot;3 jobs, 900.0 billed&quot;</span>);
+    assert.equal(parse_count(<span class="hljs-string">&quot;x&quot;</span>), <span class="hljs-number">0</span>)
+}

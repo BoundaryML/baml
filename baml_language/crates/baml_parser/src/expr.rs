@@ -28,7 +28,7 @@ use baml_syntax::{
         Ident, KindSet, TokenKind, TokenSet as _, ctx, kw, punct,
         sets::{
             AnyArrow, CatchKw, LetIntroducer, LiteralExprToken, MemberDot, NameToken, SiteToken,
-            StringToken, UpcastKw,
+            StringToken,
         },
     },
     tree::{AnyNodeId, Bogus, Id, Missing, SepItem},
@@ -131,9 +131,6 @@ pub(crate) const ITEM_KEYWORD: KindSet = KindSet::new(&[
     TokenKind::Interface,
     TokenKind::Function,
     TokenKind::Implement,
-    TokenKind::Generator,
-    TokenKind::RetryPolicy,
-    TokenKind::TemplateString,
 ]);
 
 /// Whether an item no block can hold begins at the cursor.
@@ -235,20 +232,19 @@ fn operand(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
     }
 }
 
-/// `.upcast<T>()` after its base, the lookahead having seen `. upcast < … >`
-/// or the removed `. as < … >`. The parentheses belong to the expression and
+/// `.upcast<T>()` after its base, the lookahead having seen `. upcast < … >`. The parentheses belong to the expression and
 /// hold nothing.
 ///
 /// Each rejected spelling is reported once and kept as the same node, so the
-/// base and the target are still checked and nothing cascades: `.as<T>` and
-/// `.as<T>()` are E0098 at the `as`; `.upcast<T>` is told to add `()`;
+/// base and the target are still checked and nothing cascades: `.upcast<T>`
+/// is told to add `()`;
 /// arguments between the parentheses are an error of their own.
 fn upcast_expr(
     p: &mut Parser<'_, '_>,
     mark: Mark,
     base: AnyExpr,
     dot: Token!["."],
-    upcast_kw: Token![UpcastKw],
+    upcast_kw: Token!["upcast"],
 ) -> Id<UpcastExpr> {
     let args_mark = p.cur.mark();
     let args = match p.cur.eat::<punct::Less>() {
@@ -282,12 +278,7 @@ fn upcast_expr(
     } else {
         None
     };
-    if p.cur.tokens().kind(upcast_kw.idx) == TokenKind::As {
-        p.removed(
-            format!("`.as<…>` was renamed to `.upcast<…>()`; write `.upcast{written}()` instead"),
-            p.cur.token_range(upcast_kw.idx),
-        );
-    } else if call.is_none() {
+    if call.is_none() {
         p.error(
             format!(
                 "`.upcast<…>` is written with call parentheses; write `.upcast{written}()` instead"
@@ -411,38 +402,12 @@ fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) 
                     },
                 ))
             };
-        } else if p.cur.at(TokenKind::At)
-            && !p.cur.has_newline_ahead()
-            && matches!(
-                p.cur.text_at(1),
-                Some("spec" | "stream" | "render_prompt" | "build_request" | "parse")
-            )
-            && let Some(dot) = p.cur.eat_in::<MemberDot>()
-        {
-            // The removed `F@spec`: a member access with no name. An attribute
-            // on the next line is never absorbed.
-            let error = ParseError::RemovedFeature {
-                message: "`@spec`, `@stream` and the other function companions were removed; write a function that returns an `ai.FunctionSpec`".to_string(),
-                range: p.cur.token_range(dot.idx),
-            };
-            p.cur.skip();
-            let name = Err(p.out.missing(error));
-            lhs = AnyExpr::FieldAccess(p.alloc(
-                mark,
-                FieldAccessExpr {
-                    base: lhs,
-                    dot,
-                    name,
-                },
-            ));
         } else if looks_like_upcast(p.cur)
             && let Some(dot) = p.cur.eat::<punct::Dot>()
-            && let Some(upcast_kw) = p.cur.eat_in::<UpcastKw>()
+            && let Some(upcast_kw) = p.cur.eat::<ctx::Upcast>()
         {
             lhs = AnyExpr::Upcast(upcast_expr(p, mark, lhs, dot, upcast_kw));
-        } else if !p.cur.at(TokenKind::At)
-            && let Some(dot) = p.cur.eat_in::<MemberDot>()
-        {
+        } else if let Some(dot) = p.cur.eat_in::<MemberDot>() {
             let expected = if p.cur.tokens().kind(dot.idx) == TokenKind::Dollar {
                 "field name after `'$'`"
             } else {

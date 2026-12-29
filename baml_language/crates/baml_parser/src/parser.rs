@@ -185,13 +185,6 @@ impl<'t, 'a> Parser<'t, 'a> {
         self.error(message, range);
     }
 
-    pub(crate) fn removed(&mut self, message: impl Into<String>, range: TextRange) {
-        self.out.report(ParseError::RemovedFeature {
-            message: message.into(),
-            range,
-        });
-    }
-
     // ----- missing ---------------------------------------------------------------------
 
     /// The token, or a reported [`Missing`] named by the token's own spelling.
@@ -503,7 +496,7 @@ pub(crate) fn found_name(kind: TokenKind) -> String {
         K::Float => "float",
         K::Bigint => "bigint",
         K::String | K::UnclosedString => "'\"'",
-        K::LegacyHashString | K::UnclosedHashString | K::Hash => "'#'",
+        K::Hash => "'#'",
         K::BacktickStart | K::BacktickEnd => "'`'",
         K::DollarLBrace => "'$'",
         K::Error => "error",

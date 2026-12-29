@@ -365,7 +365,6 @@ describe('BAML TextMate grammar', () => {
       'Point { x: 1, y: 2 }',
       'if (flag) { 1 } else { 2 }',
       'f("a:b}")',
-      'f(#"a:b}"#)',
       'f(`a:b}`)',
       'f(``a:b}``)',
       'f(/* : } */ key)',
@@ -378,7 +377,6 @@ describe('BAML TextMate grammar', () => {
     for (const body of [
       '{ key + 1 }',
       '{ f("a:b}") }',
-      '{ f(#"a:b}"#) }',
       '{ f(`a:b}`) }',
       '{ f(``a:b}``) }',
       '{ ``a:b}`` }',

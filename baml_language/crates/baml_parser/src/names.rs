@@ -203,9 +203,9 @@ mod tests {
             refused(Position::Package),
             "2v _ ai anthropic assert await aws baml break catch catch_all catch_all_panics \
              class claude_code codex continue defer else enum env extends false for function \
-             generator google if implement in instanceof interface is let log match \
-             my-auth null openai reflect requires retry_policy return root sap self spawn \
-             template_string test testing testset throw throws trace true typesafeai user \
+             google if implement in interface is let log match \
+             my-auth null openai reflect requires return root sap self spawn \
+             test testing testset throw throws trace true typesafeai user \
              vercel while"
         );
         for name in ["std", "core", "alloc", "impls", "native_rt"] {
@@ -255,9 +255,9 @@ mod tests {
         let nested = refused(Position::NestedNamespace);
         assert_eq!(
             nested,
-            "2v break catch catch_all continue defer else extends for generator if \
-             implement in instanceof is let match my-auth requires \
-             retry_policy return root template_string test testset throw while"
+            "2v break catch catch_all continue defer else extends for if \
+             implement in is let match my-auth requires \
+             return root test testset throw while"
         );
         for name in names() {
             assert_eq!(

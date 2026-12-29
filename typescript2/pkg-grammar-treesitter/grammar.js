@@ -8,10 +8,7 @@
  *   - typescript2/pkg-grammar/tests/fixtures/*.baml            (the quality bar)
  *
  * Design notes:
- *   - No external scanner. Raw strings (`#"..."#` .. `####"..."####`) are
- *     handled with per-level delimiter tokens plus a high-lexical-precedence
- *     content token; the closing delimiter always wins by longest-match, which
- *     exactly mirrors the real parser's "N hashes close N hashes" rule.
+ *   - No external scanner.
  *   - Statements inside blocks may omit `;` (the real parser is newline
  *     tolerant), so `;` is modeled as an optional terminator / empty statement.
  *   - Identifiers may contain hyphens (`gpt-4o`) and `$`-joined segments
@@ -32,7 +29,7 @@ const PREC = {
   BIT_XOR: 6, // ^
   BIT_AND: 7, // &
   EQUALITY: 8, //  == !=
-  COMPARE: 9, //   < > <= >= instanceof is
+  COMPARE: 9, //   < > <= >= is
   SHIFT: 10, //    << >>
   ADD: 11, //      + -
   MUL: 12, //      * / %
@@ -59,35 +56,16 @@ function commaSep(rule) {
   return optional(commaSep1(rule));
 }
 
-// Raw string bodies: everything that is not a quote, as one high-precedence
-// token so it beats comments/whitespace extras inside raw string content.
-// A lone `"` inside the body is its own token; the close delimiter (`"#`,
-// `"##`, ...) wins over it by longest-match. See tokens.rs raw string docs.
-const RAW_CHUNK = token(prec(2, /[^"]+/));
-
 // Backtick string bodies: text up to a backtick, backslash, or dollar.
 const BACKTICK_CHUNK = token(prec(2, /[^`\\$]+/));
 
-// Raw-string delimiter depth. Matches the TextMate grammar's
-// MAX_DELIMITER = 8 (pkg-grammar/src/baml.ts): the lexer allows any hash
-// count, but 8 covers every realistic string.
-const MAX_RAW_STRING_HASHES = 8;
-
-function rawString($, hashes) {
-  return seq(
-    '#'.repeat(hashes) + '"',
-    optional($.raw_string_content),
-    '"' + '#'.repeat(hashes),
-  );
-}
-
-function backtickString($, ticks) {
+function backtickString($, ticks, open = (tick) => tick) {
   const tick = '`'.repeat(ticks);
   // Inside an N-tick string, runs of fewer than N backticks are content.
   const innerTicks = [];
   for (let i = 1; i < ticks; i++) innerTicks.push('`'.repeat(i));
   return seq(
-    tick,
+    open(tick),
     repeat(
       choice(
         alias(BACKTICK_CHUNK, $.string_content),
@@ -123,7 +101,6 @@ module.exports = grammar({
     [$.parameter, $._expression],
     [$.function_type_parameters, $.lambda_parameters],
     [$.function_type_parameter, $.parameter],
-    [$.parameter, $.type_path],
     [$.parameter, $.type_path, $._expression],
     // `(int` in type position — function-type params vs parenthesized type.
     [$.function_type_parameter, $.parenthesized_type],
@@ -155,11 +132,6 @@ module.exports = grammar({
     // binding-ish name; `(` may open a paren pattern or a parenthesized type.
     [$.binding_pattern, $.destructure_pattern],
     // `let x` in for-init vs pattern chain; `x : t` chain vs field pattern.
-    // Test bodies: `args { ... }` parses both as a config entry and as two
-    // juxtaposed expression statements; config entry wins by dynamic prec.
-    [$.config_entry, $._expression],
-    [$.config_entry, $._expression, $.constructor_expression],
-    [$.config_block, $.constructor_body],
     // `f(name = value)` named argument vs assignment expression.
     [$._expression, $.named_argument],
     [$._expression, $.named_type_argument],
@@ -169,11 +141,6 @@ module.exports = grammar({
     // `v is int | bool` — the union belongs to the pattern, not to a bitwise
     // `|` on the is-expression result (dynamic prec on union_pattern).
     [$._is_pattern, $.is_union_pattern],
-    [$.config_value_path, $._expression],
-    [$._config_value, $._expression],
-    [$.config_block, $.block],
-    [$.config_block, $._statement],
-    [$.config_array, $.array_expression],
     // `const` at statement start: declaration vs `const`-as-identifier
     // (the real lexer has no `const` keyword; it is contextual).
     [$.let_declaration, $.const_identifier],
@@ -206,10 +173,6 @@ module.exports = grammar({
         $.function_declaration,
         $.macro_declaration,
         $.macro_attribute,
-        $.client_declaration,
-        $.generator_declaration,
-        $.retry_policy_declaration,
-        $.template_string_declaration,
         $.type_alias_declaration,
         $.test_declaration,
         $.testset_declaration,
@@ -419,131 +382,7 @@ module.exports = grammar({
 
     throws_clause: ($) => seq('throws', field('error', $._type)),
 
-    // A function body is either an LLM body (client/prompt fields) or an
-    // expression body (statements). Both can also mix with header comments.
-    function_body: ($) =>
-      seq(
-        '{',
-        repeat(choice($.client_field, $.prompt_field, $._statement)),
-        '}',
-      ),
-
-    // `client GPT4` | `client: Brain,` | `client "openai/gpt-4o"`
-    // | `client openai/gpt-4o-mini`
-    client_field: ($) =>
-      seq(
-        'client',
-        optional(':'),
-        field('value', choice($.string, $.config_value_path)),
-        optional(','),
-      ),
-
-    // `prompt: \`...\`` | legacy `prompt #"..."#` / `prompt: #"..."#,`
-    prompt_field: ($) =>
-      seq(
-        alias('prompt', $.property_identifier),
-        optional(':'),
-        field('value', choice($.backtick_string, $.raw_string)),
-        optional(','),
-      ),
-
-    // ==========================================================================
-    // client / generator / retry_policy (config blocks)
-    // ==========================================================================
-
-    client_declaration: ($) =>
-      seq(
-        'client',
-        optional($.client_type),
-        field('name', $.identifier),
-        field('body', $.config_block),
-      ),
-
-    client_type: ($) => seq('<', field('kind', $.identifier), '>'),
-
-    generator_declaration: ($) =>
-      seq(
-        'generator',
-        field('name', $.identifier),
-        field('body', $.config_block),
-      ),
-
-    retry_policy_declaration: ($) =>
-      seq(
-        'retry_policy',
-        field('name', $.identifier),
-        field('body', $.config_block),
-      ),
-
-    config_block: ($) =>
-      seq('{', repeat(choice($.config_entry, $.empty_statement)), '}'),
-
-    // `provider openai` | `provider: anthropic,` | `"string key" "value"`
-    // Dynamic precedence: inside test bodies a config entry like
-    // `args { ... }` also parses as juxtaposed expression statements; the
-    // config interpretation is the semantically correct one.
-    config_entry: ($) =>
-      prec.dynamic(
-        2,
-        prec.right(
-          seq(
-            field(
-              'key',
-              choice(
-                $.identifier,
-                $.string,
-                alias('retry_policy', $.identifier),
-              ),
-            ),
-            optional(':'),
-            field('value', $._config_value),
-            optional(choice(',', ';')),
-          ),
-        ),
-      ),
-
-    _config_value: ($) =>
-      choice(
-        $.string,
-        $.raw_string,
-        $.number,
-        $.boolean,
-        $.null,
-        $.config_block,
-        $.config_array,
-        $.config_value_path,
-      ),
-
-    config_array: ($) =>
-      seq('[', repeat(seq($._config_value, optional(','))), ']'),
-
-    // Unquoted config values: `openai`, `gpt-4o`, `env.OPENAI_API_KEY`,
-    // `openai/gpt-4o-mini`. Slash segments are lexed immediately so that a
-    // following `//` comment still wins by longest match.
-    config_value_path: ($) =>
-      prec.right(
-        seq(
-          $.identifier,
-          repeat(
-            choice(
-              seq('.', $.identifier),
-              seq('/', alias(token.immediate(/[a-zA-Z0-9_.-]+/), $.identifier)),
-            ),
-          ),
-        ),
-      ),
-
-    // ==========================================================================
-    // template_string
-    // ==========================================================================
-
-    template_string_declaration: ($) =>
-      seq(
-        'template_string',
-        field('name', $.identifier),
-        optional(field('parameters', $.parameter_list)),
-        field('body', $.raw_string),
-      ),
+    function_body: ($) => seq('{', repeat($._statement), '}'),
 
     // ==========================================================================
     // test / testset
@@ -573,8 +412,7 @@ module.exports = grammar({
         field('right', $._expression),
       ),
 
-    test_body: ($) =>
-      seq('{', repeat(choice($.config_entry, $._statement)), '}'),
+    test_body: ($) => seq('{', repeat($._statement), '}'),
 
     testset_declaration: ($) =>
       seq(
@@ -726,14 +564,13 @@ module.exports = grammar({
 
     expression_statement: ($) => prec.right(seq($._expression, optional(';'))),
 
-    // `let x = v;` `const y: int = x;` `watch let z = v;`
+    // `let x = v;` `const y: int = x;`
     // `const User { name } = user;` `let v: int = value else { return 0; };`
     let_declaration: ($) =>
       prec.right(
         prec.dynamic(
           1,
           seq(
-            optional('watch'),
             choice('let', 'const'),
             field('pattern', $._pattern),
             optional(seq('=', field('value', $._expression))),
@@ -829,8 +666,8 @@ module.exports = grammar({
         $.string,
         $.byte_string,
         $.raw_quoted_string,
-        $.raw_string,
         $.backtick_string,
+        $.tagged_template,
         $.member_expression,
         $.tuple_field_expression,
         $.upcast_expression,
@@ -838,7 +675,6 @@ module.exports = grammar({
         $.call_expression,
         $.optional_call_expression,
         $.specialized_expression,
-        $.companion_expression,
         $.constructor_expression,
         $.parenthesized_expression,
         $.tuple_expression,
@@ -916,32 +752,6 @@ module.exports = grammar({
           '>',
           '(',
           ')',
-        ),
-      ),
-
-    // `Extract@spec(raw)`, `Extract @parse(reply)`: a function's companion.
-    // The real parser accepts exactly these names, with spaces but no newline
-    // before `@`, which would begin the next declaration's attribute (so it
-    // outranks a plain `@`); the immediate token skips no extras, so it can't cross one.
-    companion_expression: ($) =>
-      prec(
-        PREC.MEMBER,
-        seq(
-          field('function', $._expression),
-          token.immediate(prec(1, /[ \t]*@/)),
-          field(
-            'companion',
-            alias(
-              choice(
-                'spec',
-                'stream',
-                'render_prompt',
-                'build_request',
-                'parse',
-              ),
-              $.property_identifier,
-            ),
-          ),
         ),
       ),
 
@@ -1177,7 +987,6 @@ module.exports = grammar({
         ['>', PREC.COMPARE],
         ['<=', PREC.COMPARE],
         ['>=', PREC.COMPARE],
-        ['instanceof', PREC.COMPARE],
         ['<<', PREC.SHIFT],
         ['>>', PREC.SHIFT],
         ['+', PREC.ADD],
@@ -1383,22 +1192,26 @@ module.exports = grammar({
     raw_quoted_string: (_) =>
       token(seq('r"', repeat(choice(/[^"\\]/, /\\./)), '"')),
 
-    // Raw strings: hash levels 1..MAX_RAW_STRING_HASHES are enumerated
-    // explicitly (same longest-match close-delimiter approach per level).
-    // The real lexer allows any count; unbounded nesting would need an
-    // external scanner, which this grammar deliberately avoids.
-    raw_string: ($) =>
-      choice(
-        ...Array.from({ length: MAX_RAW_STRING_HASHES }, (_, i) =>
-          rawString($, i + 1),
-        ),
-      ),
-
-    raw_string_content: ($) => repeat1(choice(RAW_CHUNK, alias('"', $.quote))),
-
     // Backtick strings (BEP-049), 1–3 tick ladders with `${}` interpolation.
     backtick_string: ($) =>
       choice(backtickString($, 1), backtickString($, 2), backtickString($, 3)),
+
+    // `prompt\`...\``: the tag touches the opening backtick.
+    tagged_template: ($) =>
+      prec(
+        PREC.CALL,
+        seq(
+          field('tag', choice($.identifier, $.member_expression)),
+          field('template', alias($._tagged_string, $.backtick_string)),
+        ),
+      ),
+
+    _tagged_string: ($) =>
+      choice(
+        backtickString($, 1, token.immediate),
+        backtickString($, 2, token.immediate),
+        backtickString($, 3, token.immediate),
+      ),
 
     escape_sequence: (_) => token(prec(2, /\\./)),
 

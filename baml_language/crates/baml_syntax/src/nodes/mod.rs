@@ -40,7 +40,7 @@ crate::define_tree! {
         ClassDef, Field, EnumDef, EnumVariant, InterfaceDef, RequiresClause, MethodSig, AssocTypeDecl,
         AssocTypeDef,
         ImplementsBlock, ImplementsFor, InterfaceFieldLink, TypeAliasDef, TestDef,
-        WithClause, RemovedItem,
+        WithClause,
         GenericParamList, GenericParam, GenericParamBounds, GenericArgs, TypeArgs, AssocTypeBinding,
         ParamList, Param, TypeAscription, DefaultValue,
         Attribute, MacroAttribute, DottedName,

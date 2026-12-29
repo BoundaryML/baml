@@ -365,8 +365,8 @@ impl FormatNode for EnvAccessExpr {
 /// nothing (`(a + b) - c`). Operators of different rows nest, as rustfmt
 /// nests them: `a || b && c` keeps `b && c` together on its line. The
 /// comparisons do not chain — `a == b == c` is not written to be read as a
-/// run — and neither do `instanceof` and the parentheses that keep an `<`
-/// from reading as a generic.
+/// run — and neither do the parentheses that keep an `<` from reading
+/// as a generic.
 fn chain_row(op: BinaryOp) -> Option<u8> {
     match op {
         BinaryOp::Add | BinaryOp::Sub => Some(0),
@@ -378,13 +378,9 @@ fn chain_row(op: BinaryOp) -> Option<u8> {
         BinaryOp::Or => Some(6),
         BinaryOp::NullCoalesce => Some(7),
         BinaryOp::Shl | BinaryOp::Shr => Some(8),
-        BinaryOp::Eq
-        | BinaryOp::Ne
-        | BinaryOp::Lt
-        | BinaryOp::Gt
-        | BinaryOp::Le
-        | BinaryOp::Ge
-        | BinaryOp::Instanceof => None,
+        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge => {
+            None
+        }
     }
 }
 
@@ -1946,7 +1942,6 @@ mod tests {
                     | BinaryOp::Gt
                     | BinaryOp::Le
                     | BinaryOp::Ge
-                    | BinaryOp::Instanceof
             );
             assert_eq!(chain_row(a).is_none(), comparison, "{a:?}");
         }

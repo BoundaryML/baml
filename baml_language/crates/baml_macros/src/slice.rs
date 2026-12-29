@@ -247,7 +247,6 @@ fn item_name(tree: &FileTree, item: AnyItem) -> Option<Name> {
         AnyItem::ImplementsFor(_)
         | AnyItem::TypeBinding(_)
         | AnyItem::Test(_)
-        | AnyItem::Removed(_)
         | AnyItem::Bogus(_) => return None,
     };
     Some(Name::new(tree.token_text(tree.get(name).token.idx)))

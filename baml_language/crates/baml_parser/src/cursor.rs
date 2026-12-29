@@ -231,12 +231,6 @@ impl<'t> Cursor<'t> {
             return true;
         }
         self.skip();
-        self.skip_open_braces(|cur, _| resync(cur))
-    }
-
-    /// [`Cursor::skip_balanced_braces`] after its `{` was consumed. `resync`
-    /// also gets the number of braces open, 1 directly in the body.
-    pub(crate) fn skip_open_braces(&mut self, resync: impl Fn(Self, u32) -> bool) -> bool {
         let mut depth = 1u32;
         while let Some(kind) = self.kind(0) {
             match kind {
@@ -249,7 +243,7 @@ impl<'t> Cursor<'t> {
                     }
                     continue;
                 }
-                _ if self.starts_line(0) && resync(*self, depth) => return false,
+                _ if self.starts_line(0) && resync(*self) => return false,
                 _ => {}
             }
             self.skip();
@@ -450,14 +444,4 @@ impl<'t> Cursor<'t> {
     }
 
     // ----- lookahead -----------------------------------------------------------------
-
-    /// Whether the body opening at `open` is a removed `client`/`prompt`
-    /// function body: its first member is `client:`, `prompt:` or `tools:`,
-    /// which never start an expression statement.
-    pub(crate) fn looks_like_removed_ai_function_body(&self, open: usize) -> bool {
-        matches!(
-            self.sig(open + 1).map(|idx| self.text_of(idx)),
-            Some("client" | "prompt" | "tools")
-        ) && self.kind_at_sig(open + 2) == Some(TokenKind::Colon)
-    }
 }

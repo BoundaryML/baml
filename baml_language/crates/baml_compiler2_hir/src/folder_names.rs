@@ -190,7 +190,7 @@ mod tests {
              written. Rename it to `tests/`, or call it `_test/` if it shouldn't be a \
              namespace"
         );
-        for name in ["testset", "requires", "retry_policy", "throw"] {
+        for name in ["testset", "requires", "throw"] {
             assert!(message(name, name, false).is_some(), "{name}");
         }
         for name in [

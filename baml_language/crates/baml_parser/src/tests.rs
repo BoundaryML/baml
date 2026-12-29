@@ -81,43 +81,8 @@ fn structural_types() {
 }
 
 #[test]
-fn removed_items_and_recovery() {
-    insta::assert_snapshot!(tree(
-        "retry_policy R { max_retries 3 }\ngenerator g { output_type python }\ntemplate_string Tpl(x: string) #\"hi\"#\ntest Legacy { functions [F] args { a 1 } }\nclasss Oops { a int }\ntyppe Two = int\n"
-    ));
-}
-
-/// A removed AI-function body without its `}` ends before the next item, a
-/// test included; "test" at the start of a prompt's line is only text.
-#[test]
-fn an_unclosed_removed_body_ends_before_the_next_test() {
-    const BODY: &str = "function F() -> string {\n  client: \"openai/gpt-4o\"\n  prompt: `hello\ntest \"text\" {`\n";
-    for next in [
-        "test \"next\" {}\n",
-        "testset \"next\" {}\n",
-        "test Legacy { functions [F] }\n",
-        "class Next {}\n",
-    ] {
-        let parse = parse(&format!("{BODY}{next}"));
-        let items = parse
-            .tree
-            .list(parse.tree.get(parse.tree.root()).items)
-            .len();
-        assert_eq!(items, 2, "{next}: {:?}", parse.errors);
-    }
-}
-
-/// A test inside a removed body's prompt interpolation is part of that body.
-#[test]
-fn a_test_inside_a_removed_prompt_does_not_end_the_body() {
-    let parse = parse(
-        "function F() -> string {\n  client: \"openai/gpt-4o\"\n  prompt: `${{\n    test \"inner\" {}\n    \"hello\"\n  }}`\n}\n",
-    );
-    let items = parse
-        .tree
-        .list(parse.tree.get(parse.tree.root()).items)
-        .len();
-    assert_eq!((items, parse.errors.len()), (1, 1), "{:?}", parse.errors);
+fn invalid_items_and_recovery() {
+    insta::assert_snapshot!(tree("classs Oops { a int }\ntyppe Two = int\n"));
 }
 
 #[test]
@@ -207,12 +172,12 @@ fn a_quoted_object_key_is_an_error_at_the_key() {
 }
 
 /// Shapes whose recovery once consumed nothing and looped forever: a map or
-/// object member at a token that starts no expression, `@@` in an
-/// `implements` body, a catch arm whose pattern fails before its `=>`.
+/// object member at a token that starts no expression, a nameless `@`
+/// in an `implements` body, a catch arm whose pattern fails before its `=>`.
 #[test]
 fn zero_progress_shapes_terminate() {
     insta::assert_snapshot!(tree(
-        "function f() -> int {\n  let m = map { < };\n  let o = Foo { catch_all_panics a: 1 };\n  x catch (e) { - => 1 }\n}\nclass A { x: int, implements I { @@dynamic } }\nimplements I for A { @@ }\n"
+        "function f() -> int {\n  let m = map { < };\n  let o = Foo { catch_all_panics a: 1 };\n  x catch (e) { - => 1 }\n}\nclass A { x: int, implements I { @ } }\nimplements I for A { @ }\n"
     ));
 }
 
@@ -380,7 +345,7 @@ fn recovery_decides_after_parsing() {
 #[test]
 fn unclosed_bodies_resync_at_the_next_item() {
     insta::assert_snapshot!(tree(
-        "function f() -> int {\n\nclass Foo { a int }\nconst X = 1;\n\nretry_policy R {\n\nenum E { A }\n"
+        "function f() -> int {\n\nclass Foo { a int }\nconst X = 1;\n\ninterface R {\n\nenum E { A }\n"
     ));
 }
 
@@ -453,9 +418,9 @@ fn docs_and_directives_are_fields_of_their_declaration() {
 
 #[test]
 fn docs_that_document_nothing_are_errors() {
-    // In a body, before a removed `@@` attribute, and an unknown directive.
+    // In a body, at the end of a class, and an unknown directive.
     insta::assert_snapshot!(tree(
-        "function f() -> int {\n  /// not here\n  1\n}\nclass C {\n  /// orphan\n  @@dynamic\n  x: int\n}\n//baml:nope\nfunction g() -> int { 1 }\n/// baml:$trace=bad()\nfunction h() -> int { 1 }\n"
+        "function f() -> int {\n  /// not here\n  1\n}\nclass C {\n  x: int\n  /// orphan\n}\n//baml:nope\nfunction g() -> int { 1 }\n/// baml:$trace=bad()\nfunction h() -> int { 1 }\n"
     ));
 }
 
@@ -510,14 +475,6 @@ fn an_attribute_after_its_declaration_is_an_error() {
     // Never the next declaration's: that would move it silently.
     insta::assert_snapshot!(tree(
         "class C {\n  x: int @a(\"x\") @b,\n  y: int @c\n  z: int\n}\nenum E {\n  A @d\n  B\n}\ntype T = int @e\ninterface I {\n  function f(self) -> int @g\n  y: int\n}\nlet g = 1 @f\nclass D {}\n"
-    ));
-}
-
-#[test]
-fn block_attributes_are_removed() {
-    // One error each, wherever they stand; the rest parses.
-    insta::assert_snapshot!(tree(
-        "@@dynamic\nclass C {\n  @@alias(\"c\")\n  x: int\n  @@last\n}\nenum E { A @@alias(\"e\") }\n/// doc\n@@alias(\"d\")\nfunction g() -> int { 1 }\n"
     ));
 }
 
@@ -629,9 +586,7 @@ fn upcast_is_written_with_call_parentheses() {
 /// checked and nothing cascades:
 ///
 /// - `value.upcast<T>` without the parentheses is told to add them;
-/// - arguments between the parentheses are an error;
-/// - the removed `value.as<T>`, with or without parentheses, is E0098 at its
-///   `as`, and a base that is a path does not absorb `.as` as a segment.
+/// - arguments between the parentheses are an error.
 ///
 /// Every message spells the replacement with the written type arguments.
 #[test]
@@ -685,36 +640,6 @@ fn rejected_spellings_of_upcast_name_the_accepted_one() {
         assert!(message.contains(said), "`{source}`: {message}");
         assert_eq!(
             rejected.tree.debug_tree().matches("UpcastExpr").count(),
-            1,
-            "`{source}`"
-        );
-    }
-
-    for (source, said) in [
-        ("p.as<Named>.name", "write `.upcast<Named>()` instead"),
-        ("p.as<Named>().name", "write `.upcast<Named>()` instead"),
-        ("self.as<I>.m()", "write `.upcast<I>()` instead"),
-        (
-            "a.b.as<Boxed<int>>",
-            "write `.upcast<Boxed<int>>()` instead",
-        ),
-        (
-            "g().as<Codec<Text, Output = string>>().decode(x)",
-            "write `.upcast<Codec<Text, Output = string>>()` instead",
-        ),
-    ] {
-        let text = format!("function f() -> int {{\n  {source}\n}}\n");
-        let removed = parse(&text);
-        let [ParseError::RemovedFeature { message, range }] = removed.errors.as_slice() else {
-            panic!(
-                "expected one removed-feature error for `{source}`, got {:#?}",
-                removed.errors
-            );
-        };
-        assert_eq!(&text[*range], "as", "`{source}`");
-        assert!(message.contains(said), "`{source}`: {message}");
-        assert_eq!(
-            removed.tree.debug_tree().matches("UpcastExpr").count(),
             1,
             "`{source}`"
         );

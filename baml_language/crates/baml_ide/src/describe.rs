@@ -20,7 +20,7 @@ use baml_syntax::{
     index::TreeIndex,
     nodes::{
         ClassDef, EnumDef, EnumVariant, Field, FileTree, FunctionDef, InterfaceDef, LetItem,
-        RemovedItem, TestDef, TypeAliasDef,
+        TestDef, TypeAliasDef,
     },
     token::{TokenAtOffset, TokenKind},
     tree::AnyNodeId,
@@ -1080,7 +1080,6 @@ fn is_item_node(id: AnyNodeId) -> bool {
         || id.cast::<TestDef>().is_some()
         || id.cast::<TypeAliasDef>().is_some()
         || id.cast::<LetItem>().is_some()
-        || id.cast::<RemovedItem>().is_some()
 }
 
 /// The node owning the token at the start of `name_span`, with the file's

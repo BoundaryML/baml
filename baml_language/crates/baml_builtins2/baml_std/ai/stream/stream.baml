@@ -1,8 +1,7 @@
 //! Streaming: the raw text-delta stream of one model turn (TurnStream), the
 //! typed partial-value stream returned to BAML and host SDKs (Stream), and the
 //! one-turn streaming runner (from_spec). Streaming is a client capability: a
-//! client that can stream implements StreamingClient; the compiler-private
-//! `Fn@stream` entry binds the authored function's spec and calls from_spec.
+//! client that can stream implements StreamingClient.
 //!
 //! Phase 1 scope: one model turn, no tool loop. A spec whose toolbox is not
 //! empty is rejected with baml.errors.InvalidArgument.
@@ -714,8 +713,7 @@ function _token_timeout_error(
     }
 }
 
-/// The typed partial-value stream returned by an LLM function's `@stream`
-/// projection. This is the one canonical host-stream class; tagged handles carry
+/// The typed partial-value stream returned by `from_spec`. This is the one canonical host-stream class; tagged handles carry
 /// its FQN across FFI so host bridges do not need to hardcode a namespace.
 ///
 /// Partial and final values share one type: a partial is the declared type parsed
@@ -898,9 +896,7 @@ function _context_patch(caller: trace.Context) -> trace.Options throws never {
 
 /// One-turn streaming over a spec: render the spec's prompt exactly as the
 /// default runner's first turn would, require a streaming-capable client, and
-/// return the typed partial stream. The compiler-private `Fn@stream` entry
-/// calls this function; host stream helpers reach that companion through the
-/// normal bridge.
+/// return the typed partial stream.
 ///
 /// Streaming does not run the tool loop yet: a spec with a non-empty toolbox
 /// is rejected. The client override is typed as the capability, so passing a

@@ -79,7 +79,7 @@ impl<'t> Reader<'t> {
                 AnyItem::TypeAlias(id) => Some(arenas.get(id).docs),
                 AnyItem::Let(id) => Some(arenas.get(id).docs),
                 AnyItem::Test(id) => Some(arenas.get(id).docs),
-                AnyItem::TypeBinding(_) | AnyItem::Removed(_) | AnyItem::Bogus(_) => None,
+                AnyItem::TypeBinding(_) | AnyItem::Bogus(_) => None,
             },
             Target::Method(id) => Some(arenas.get(id).docs),
             Target::ImplementsBlock(id) => Some(arenas.get(id).docs),
@@ -120,7 +120,7 @@ impl<'t> Reader<'t> {
                 AnyItem::TypeAlias(_) => "TypeAlias",
                 AnyItem::Let(_) => "Let",
                 AnyItem::Test(_) => "Test",
-                AnyItem::TypeBinding(_) | AnyItem::Removed(_) | AnyItem::Bogus(_) => {
+                AnyItem::TypeBinding(_) | AnyItem::Bogus(_) => {
                     return Err("a macro cannot go here".to_string());
                 }
             },
@@ -270,7 +270,7 @@ impl<'t> Reader<'t> {
                         "_with": [self.piece(with)],
                     }))
                 }
-                AnyItem::TypeBinding(_) | AnyItem::Removed(_) | AnyItem::Bogus(_) => {
+                AnyItem::TypeBinding(_) | AnyItem::Bogus(_) => {
                     Err("a macro cannot go here".to_string())
                 }
             },

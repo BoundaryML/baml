@@ -10,12 +10,7 @@ version: 2
 contexts:
   main:
     - include: comments
-    - include: client
-    - include: retry-policy
-    - include: generator
-    - include: template-string
     - include: macro-attribute
-    - include: block-attribute
     - include: bare-attribute
     - include: attribute
     - include: enum
@@ -109,7 +104,7 @@ contexts:
     - include: comments
     - include: attribute-arguments
   attribute:
-    - match: '(@)(?!@)\s*(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*(?:\s*\.\s*\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)*)\b'
+    - match: '(@)\s*(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*(?:\s*\.\s*\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)*)\b'
       captures:
         1: punctuation.definition.annotation.baml storage.type.annotation.baml
         2: storage.type.annotation.baml
@@ -439,7 +434,7 @@ contexts:
     - match: '\\[`$]'
       scope: constant.character.escape.delimiter.baml
   bare-attribute:
-    - match: '(@)(?!@)\s*(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\s*\.\s*\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*(?:\s*\.\s*\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)*|skip)\b(?=\s*(?:@|,|\}|$|//|/\*))'
+    - match: '(@)\s*(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\s*\.\s*\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*(?:\s*\.\s*\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)*|skip)\b(?=\s*(?:@|,|\}|$|//|/\*))'
       scope: meta.attribute.baml
       captures:
         1: punctuation.definition.annotation.baml storage.type.annotation.baml
@@ -453,18 +448,6 @@ contexts:
   bigint-literal:
     - match: '\b[0-9]+n'
       scope: constant.numeric.bigint.baml
-  block-attribute--body:
-    - meta_scope: meta.attribute.block.baml
-    - match: '(?<=\))|(?=\s*@@|\s*@|\s*,|\s*\}|\s+\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b|\r?\n\s*(?:\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b|@|\}))'
-      pop: true
-    - include: comments
-    - include: attribute-arguments
-  block-attribute:
-    - match: '(@@)\s*(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*(?:\s*\.\s*\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)*)\b'
-      captures:
-        1: punctuation.definition.annotation.baml storage.type.annotation.baml
-        2: storage.type.annotation.baml
-      push: block-attribute--body
   block-comment--body:
     - meta_scope: comment.block.baml
     - match: '\*/'
@@ -476,7 +459,6 @@ contexts:
     - include: comments
     - include: testset
     - include: test
-    - include: watch-statement
     - include: let-type-statement
     - include: let-statement
     - include: return-statement
@@ -594,7 +576,7 @@ contexts:
       push: catch-expression--body
   class--body:
     - meta_scope: meta.class.baml
-    - match: '(?<=\})|(?=^\s*(?:(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
+    - match: '(?<=\})|(?=^\s*(?:(?:class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
       pop: true
     - include: comments
     - include: class-header
@@ -611,7 +593,6 @@ contexts:
       pop: true
     - include: comments
     - include: macro-attribute
-    - include: block-attribute
     - include: bare-attribute
     - include: attribute
     - include: implements-block
@@ -662,7 +643,7 @@ contexts:
       push: class-destructure-pattern--body
   class-header--body:
     - meta_scope: meta.class.header.baml
-    - match: '(?=\{)|(?=^\s*(?:(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
+    - match: '(?=\{)|(?=^\s*(?:(?:class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
       pop: true
     - include: comments
     - include: declaration-type-parameters
@@ -673,21 +654,6 @@ contexts:
   class-name:
     - match: '\b\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b'
       scope: entity.name.type.class.baml
-  client--body:
-    - meta_scope: meta.client.baml
-    - match: '(?<=\})'
-      pop: true
-    - include: comments
-    - include: config-block
-  client:
-    - match: '(?:^|(?<=\]))\s*(client)\b(?:\s*(<)\s*(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\s*(>)\s*|\s+)(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b(?=\s*\{)'
-      captures:
-        1: keyword.declaration.client.baml
-        2: punctuation.definition.type-parameters.begin.baml
-        3: support.type.client.baml
-        4: punctuation.definition.type-parameters.end.baml
-        5: entity.name.client.baml
-      push: client--body
   code-block--body:
     - meta_scope: meta.block.code.baml
     - match: '\}'
@@ -753,51 +719,6 @@ contexts:
     - include: bare-binding-pattern
     - include: wildcard-pattern
     - include: type-expression
-  config-array:
-    - include: config-array-body
-  config-array-body--body:
-    - meta_scope: meta.config.array.baml
-    - match: '\]'
-      scope: punctuation.definition.array.end.baml
-      pop: true
-    - include: comments
-    - include: config-block
-    - include: config-array
-    - include: expression
-    - include: comma
-  config-array-body:
-    - match: '\['
-      scope: punctuation.definition.array.begin.baml
-      push: config-array-body--body
-  config-block:
-    - include: config-block-body
-  config-block-body--body:
-    - meta_scope: meta.config.block.baml
-    - match: '\}'
-      scope: punctuation.definition.block.end.baml
-      pop: true
-    - include: comments
-    - include: config-field
-    - include: comma
-  config-block-body:
-    - match: '\{'
-      scope: punctuation.definition.block.begin.baml
-      push: config-block-body--body
-  config-field--body:
-    - meta_scope: meta.field.config.baml
-    - match: '(?=,|\r?\n|\})'
-      pop: true
-    - include: comments
-    - include: config-block
-    - include: config-array
-    - include: expression
-  config-field:
-    - match: '(?:^\s*|(?<=[\{,])\s*)(?:(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b|("(?:\\.|[^"\\])*"))\s*(:)?'
-      captures:
-        1: variable.other.property.baml
-        2: string.quoted.double.baml
-        3: punctuation.separator.colon.baml
-      push: config-field--body
   constructor-body--body:
     - meta_scope: meta.constructor.body.baml
     - match: '\}'
@@ -805,7 +726,6 @@ contexts:
       pop: true
     - include: comments
     - include: constructor-field
-    - include: constructor-field-shorthand
     - include: comma
   constructor-body:
     - match: '\{'
@@ -834,17 +754,6 @@ contexts:
         1: variable.other.property.baml
         2: punctuation.separator.colon.baml
       push: constructor-field--body
-  constructor-field-shorthand--body:
-    - meta_scope: meta.constructor.field.baml
-    - match: '(?=,|\})'
-      pop: true
-    - include: comments
-    - include: expression
-  constructor-field-shorthand:
-    - match: '(?:^|(?<=[{,])|(?<=\*/))[ \t]*(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)[ \t]+(?=#+"|"|b"|\`|\[|[0-9+-]|true\b|false\b|null\b|env\b)'
-      captures:
-        1: variable.other.property.baml
-      push: constructor-field-shorthand--body
   constructor-type:
     - match: '\b\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b'
       scope: entity.name.type.baml
@@ -919,7 +828,7 @@ contexts:
         2: variable.other.readwrite.baml
   enum--body:
     - meta_scope: meta.enum.baml
-    - match: '(?<=\})|(?=^\s*(?:(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
+    - match: '(?<=\})|(?=^\s*(?:(?:class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
       pop: true
     - include: comments
     - include: enum-header
@@ -931,12 +840,11 @@ contexts:
       push: enum--body
   enum-body--body:
     - meta_scope: meta.enum.body.baml
-    - match: '\}|(?=^\s*(?:(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
+    - match: '\}|(?=^\s*(?:(?:class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
       scope: punctuation.definition.block.end.baml
       pop: true
     - include: comments
     - include: macro-attribute
-    - include: block-attribute
     - include: bare-attribute
     - include: attribute
     - include: enum-variant
@@ -947,7 +855,7 @@ contexts:
       push: enum-body--body
   enum-header--body:
     - meta_scope: meta.enum.header.baml
-    - match: '(?=\{)|(?=^\s*(?:(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
+    - match: '(?=\{)|(?=^\s*(?:(?:class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
       pop: true
     - include: comments
     - include: enum-name
@@ -959,7 +867,7 @@ contexts:
       scope: entity.name.type.enum.baml
   enum-variant--body:
     - meta_scope: meta.enum.variant.baml
-    - match: '(?=,|\s+@@|\s*\}|\s+\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b|\r?\n\s*(?:\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b|@|\}))'
+    - match: '(?=,|\s*\}|\s+\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b|\r?\n\s*(?:\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b|@|\}))'
       pop: true
     - include: comments
     - include: bare-attribute
@@ -1179,8 +1087,6 @@ contexts:
     - match: '\}'
       scope: punctuation.definition.block.end.baml
       pop: true
-    - include: llm-client-field
-    - include: llm-prompt-field
     - include: block-contents
   function-block:
     - match: '\{'
@@ -1236,18 +1142,6 @@ contexts:
       captures:
         1: keyword.operator.arrow.baml
       push: function-return-type--body
-  generator--body:
-    - meta_scope: meta.generator.baml
-    - match: '(?<=\})'
-      pop: true
-    - include: comments
-    - include: config-block
-  generator:
-    - match: '^\s*(generator)\b(?:\s+(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*))?\s*(?=\{)'
-      captures:
-        1: keyword.declaration.generator.baml
-        2: entity.name.generator.baml
-      push: generator--body
   guard-expression:
     - include: literal
     - include: array-expression
@@ -1611,32 +1505,6 @@ contexts:
     - include: byte-string-literal
     - include: raw-quoted-string-literal
     - include: type-literal
-  llm-client-field--body:
-    - meta_scope: meta.field.llm.client.baml
-    - match: '$'
-      pop: true
-    - include: comments
-    - include: expression
-  llm-client-field:
-    - match: '^\s*(client)\b\s*(:)?(?!\s*\.)'
-      captures:
-        1: keyword.other.llm.client.baml
-        2: punctuation.separator.colon.baml
-      push: llm-client-field--body
-  llm-prompt-field--body:
-    - meta_scope: meta.field.llm.prompt.baml
-    - match: '$'
-      pop: true
-    - include: comments
-    - include: template-string-body
-    - include: backtick-string
-    - include: expression
-  llm-prompt-field:
-    - match: '^\s*(prompt)\b\s*(:)?'
-      captures:
-        1: keyword.other.llm.prompt.baml
-        2: punctuation.separator.colon.baml
-      push: llm-prompt-field--body
   macro-attribute--body:
     - meta_scope: meta.attribute.macro.baml
     - match: '\]'
@@ -1985,115 +1853,6 @@ contexts:
         1: storage.type.string.baml
         2: punctuation.definition.string.begin.baml
       push: raw-quoted-string-literal--body
-  raw-string:
-    - include: raw-string-8
-    - include: raw-string-7
-    - include: raw-string-6
-    - include: raw-string-5
-    - include: raw-string-4
-    - include: raw-string-3
-    - include: raw-string-2
-    - include: raw-string-1
-  raw-string-1--body:
-    - meta_scope: string.quoted.raw.baml
-    - match: '"(#{1})'
-      captures:
-        1: punctuation.definition.string.end.baml
-      pop: true
-  raw-string-1:
-    - match: '(?<!#)(#{1})"'
-      captures:
-        1: punctuation.definition.string.begin.baml
-      push: raw-string-1--body
-  raw-string-2--body:
-    - meta_scope: string.quoted.raw.baml
-    - match: '"(#{2})'
-      captures:
-        1: punctuation.definition.string.end.baml
-      pop: true
-  raw-string-2:
-    - match: '(?<!#)(#{2})"'
-      captures:
-        1: punctuation.definition.string.begin.baml
-      push: raw-string-2--body
-  raw-string-3--body:
-    - meta_scope: string.quoted.raw.baml
-    - match: '"(#{3})'
-      captures:
-        1: punctuation.definition.string.end.baml
-      pop: true
-  raw-string-3:
-    - match: '(?<!#)(#{3})"'
-      captures:
-        1: punctuation.definition.string.begin.baml
-      push: raw-string-3--body
-  raw-string-4--body:
-    - meta_scope: string.quoted.raw.baml
-    - match: '"(#{4})'
-      captures:
-        1: punctuation.definition.string.end.baml
-      pop: true
-  raw-string-4:
-    - match: '(?<!#)(#{4})"'
-      captures:
-        1: punctuation.definition.string.begin.baml
-      push: raw-string-4--body
-  raw-string-5--body:
-    - meta_scope: string.quoted.raw.baml
-    - match: '"(#{5})'
-      captures:
-        1: punctuation.definition.string.end.baml
-      pop: true
-  raw-string-5:
-    - match: '(?<!#)(#{5})"'
-      captures:
-        1: punctuation.definition.string.begin.baml
-      push: raw-string-5--body
-  raw-string-6--body:
-    - meta_scope: string.quoted.raw.baml
-    - match: '"(#{6})'
-      captures:
-        1: punctuation.definition.string.end.baml
-      pop: true
-  raw-string-6:
-    - match: '(?<!#)(#{6})"'
-      captures:
-        1: punctuation.definition.string.begin.baml
-      push: raw-string-6--body
-  raw-string-7--body:
-    - meta_scope: string.quoted.raw.baml
-    - match: '"(#{7})'
-      captures:
-        1: punctuation.definition.string.end.baml
-      pop: true
-  raw-string-7:
-    - match: '(?<!#)(#{7})"'
-      captures:
-        1: punctuation.definition.string.begin.baml
-      push: raw-string-7--body
-  raw-string-8--body:
-    - meta_scope: string.quoted.raw.baml
-    - match: '"(#{8})'
-      captures:
-        1: punctuation.definition.string.end.baml
-      pop: true
-  raw-string-8:
-    - match: '(?<!#)(#{8})"'
-      captures:
-        1: punctuation.definition.string.begin.baml
-      push: raw-string-8--body
-  retry-policy--body:
-    - meta_scope: meta.retry-policy.baml
-    - match: '(?<=\})'
-      pop: true
-    - include: comments
-    - include: config-block
-  retry-policy:
-    - match: '^\s*(retry_policy)\s+(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b(?=\s*\{)'
-      captures:
-        1: keyword.declaration.retry-policy.baml
-        2: entity.name.retry-policy.baml
-      push: retry-policy--body
   return-statement--body:
     - meta_scope: meta.statement.return.baml
     - match: '(?=[;}]|$)'
@@ -2196,209 +1955,6 @@ contexts:
     - match: '"'
       scope: punctuation.definition.string.begin.baml
       push: string-literal--body
-  template-comment--body:
-    - meta_scope: comment.block.template.baml
-    - match: '#\}'
-      scope: punctuation.definition.comment.end.baml
-      pop: true
-  template-comment:
-    - match: '\{#'
-      scope: punctuation.definition.comment.begin.baml
-      push: template-comment--body
-  template-control--body:
-    - meta_scope: meta.template.control.baml
-    - match: '%\}'
-      scope: punctuation.section.template.end.baml
-      pop: true
-    - include: comments
-    - include: template-keyword
-    - include: expression
-  template-control:
-    - match: '\{%'
-      scope: punctuation.section.template.begin.baml
-      push: template-control--body
-  template-interpolation--body:
-    - meta_scope: meta.template.interpolation.baml
-    - match: '\}\}'
-      scope: punctuation.section.interpolation.end.baml
-      pop: true
-    - include: comments
-    - include: template-keyword
-    - include: expression
-  template-interpolation:
-    - match: '\{\{'
-      scope: punctuation.section.interpolation.begin.baml
-      push: template-interpolation--body
-  template-keyword:
-    - match: '\b(?:for|endfor|if|elif|else|endif|in|set|filter|endfilter|macro|endmacro|raw|endraw)\b'
-      scope: keyword.control.template.baml
-  template-quoted-string-body--body:
-    - meta_scope: string.quoted.double.template.baml
-    - match: '"'
-      scope: punctuation.definition.string.end.baml
-      pop: true
-    - include: template-comment
-    - include: template-control
-    - include: template-interpolation
-    - include: string-escape
-  template-quoted-string-body:
-    - match: '"'
-      scope: punctuation.definition.string.begin.baml
-      push: template-quoted-string-body--body
-  template-raw-string-body-1--body:
-    - meta_scope: string.quoted.raw.template.baml
-    - match: '(")(#{1})'
-      captures:
-        1: punctuation.definition.string.end.baml
-        2: punctuation.definition.string.end.baml
-      pop: true
-    - include: template-comment
-    - include: template-control
-    - include: template-interpolation
-  template-raw-string-body-1:
-    - match: '(?<!#)(#{1})(")'
-      captures:
-        1: punctuation.definition.string.begin.baml
-        2: punctuation.definition.string.begin.baml
-      push: template-raw-string-body-1--body
-  template-raw-string-body-2--body:
-    - meta_scope: string.quoted.raw.template.baml
-    - match: '(")(#{2})'
-      captures:
-        1: punctuation.definition.string.end.baml
-        2: punctuation.definition.string.end.baml
-      pop: true
-    - include: template-comment
-    - include: template-control
-    - include: template-interpolation
-  template-raw-string-body-2:
-    - match: '(?<!#)(#{2})(")'
-      captures:
-        1: punctuation.definition.string.begin.baml
-        2: punctuation.definition.string.begin.baml
-      push: template-raw-string-body-2--body
-  template-raw-string-body-3--body:
-    - meta_scope: string.quoted.raw.template.baml
-    - match: '(")(#{3})'
-      captures:
-        1: punctuation.definition.string.end.baml
-        2: punctuation.definition.string.end.baml
-      pop: true
-    - include: template-comment
-    - include: template-control
-    - include: template-interpolation
-  template-raw-string-body-3:
-    - match: '(?<!#)(#{3})(")'
-      captures:
-        1: punctuation.definition.string.begin.baml
-        2: punctuation.definition.string.begin.baml
-      push: template-raw-string-body-3--body
-  template-raw-string-body-4--body:
-    - meta_scope: string.quoted.raw.template.baml
-    - match: '(")(#{4})'
-      captures:
-        1: punctuation.definition.string.end.baml
-        2: punctuation.definition.string.end.baml
-      pop: true
-    - include: template-comment
-    - include: template-control
-    - include: template-interpolation
-  template-raw-string-body-4:
-    - match: '(?<!#)(#{4})(")'
-      captures:
-        1: punctuation.definition.string.begin.baml
-        2: punctuation.definition.string.begin.baml
-      push: template-raw-string-body-4--body
-  template-raw-string-body-5--body:
-    - meta_scope: string.quoted.raw.template.baml
-    - match: '(")(#{5})'
-      captures:
-        1: punctuation.definition.string.end.baml
-        2: punctuation.definition.string.end.baml
-      pop: true
-    - include: template-comment
-    - include: template-control
-    - include: template-interpolation
-  template-raw-string-body-5:
-    - match: '(?<!#)(#{5})(")'
-      captures:
-        1: punctuation.definition.string.begin.baml
-        2: punctuation.definition.string.begin.baml
-      push: template-raw-string-body-5--body
-  template-raw-string-body-6--body:
-    - meta_scope: string.quoted.raw.template.baml
-    - match: '(")(#{6})'
-      captures:
-        1: punctuation.definition.string.end.baml
-        2: punctuation.definition.string.end.baml
-      pop: true
-    - include: template-comment
-    - include: template-control
-    - include: template-interpolation
-  template-raw-string-body-6:
-    - match: '(?<!#)(#{6})(")'
-      captures:
-        1: punctuation.definition.string.begin.baml
-        2: punctuation.definition.string.begin.baml
-      push: template-raw-string-body-6--body
-  template-raw-string-body-7--body:
-    - meta_scope: string.quoted.raw.template.baml
-    - match: '(")(#{7})'
-      captures:
-        1: punctuation.definition.string.end.baml
-        2: punctuation.definition.string.end.baml
-      pop: true
-    - include: template-comment
-    - include: template-control
-    - include: template-interpolation
-  template-raw-string-body-7:
-    - match: '(?<!#)(#{7})(")'
-      captures:
-        1: punctuation.definition.string.begin.baml
-        2: punctuation.definition.string.begin.baml
-      push: template-raw-string-body-7--body
-  template-raw-string-body-8--body:
-    - meta_scope: string.quoted.raw.template.baml
-    - match: '(")(#{8})'
-      captures:
-        1: punctuation.definition.string.end.baml
-        2: punctuation.definition.string.end.baml
-      pop: true
-    - include: template-comment
-    - include: template-control
-    - include: template-interpolation
-  template-raw-string-body-8:
-    - match: '(?<!#)(#{8})(")'
-      captures:
-        1: punctuation.definition.string.begin.baml
-        2: punctuation.definition.string.begin.baml
-      push: template-raw-string-body-8--body
-  template-string--body:
-    - meta_scope: meta.template-string.baml
-    - match: '(?:(?<=#)|(?<="))(?=\s*(?:\r?\n|$))|(?=^\s*(?:(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
-      pop: true
-    - include: comments
-    - include: template-string-name
-    - include: function-parameters
-    - include: template-string-body
-  template-string:
-    - match: '^\s*(template_string)\b'
-      captures:
-        1: keyword.declaration.template-string.baml
-      push: template-string--body
-  template-string-body:
-    - include: template-raw-string-body-8
-    - include: template-raw-string-body-7
-    - include: template-raw-string-body-6
-    - include: template-raw-string-body-5
-    - include: template-raw-string-body-4
-    - include: template-raw-string-body-3
-    - include: template-raw-string-body-2
-    - include: template-raw-string-body-1
-    - include: template-quoted-string-body
-  template-string-name:
-    - match: '\b\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b'
-      scope: entity.name.function.template-string.baml
   test--body:
     - meta_scope: meta.test.baml
     - match: '(?<=\})'
@@ -2407,7 +1963,7 @@ contexts:
     - include: test-header
     - include: code-block
   test:
-    - match: '^\s*(test)\b(?!(?:[^\S\r\n]+\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*[^\S\r\n]*\{[^\S\r\n]*functions\b))'
+    - match: '^\s*(test)\b'
       captures:
         1: keyword.declaration.test.baml
       push: test--body
@@ -2472,7 +2028,7 @@ contexts:
         2: variable.other.property.baml
   type-alias--body:
     - meta_scope: meta.type-alias.baml
-    - match: '(?<=;)|(?=^\s*(?:(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
+    - match: '(?<=;)|(?=^\s*(?:(?:class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
       pop: true
     - include: comments
     - include: type-expression
@@ -2532,7 +2088,6 @@ contexts:
     - include: null-literal
     - include: numeric-literal
     - include: string-literal
-    - include: raw-string
     - include: backtick-string
   type-punctuation:
     - match: '[\[\]<>,()]'
@@ -2582,28 +2137,6 @@ contexts:
     - match: '<'
       scope: punctuation.definition.type-arguments.begin.baml
       push: upcast-type-arguments--body
-  watch-statement--body:
-    - meta_scope: meta.statement.watch.baml
-    - match: '(?=[;}]|$)'
-      pop: true
-    - include: comments
-    - include: watch-statement-pattern
-    - include: assignment-operator
-    - include: expression
-  watch-statement:
-    - match: '(?:^\s*|\G\s*|(?<=[{;}])\s*)(watch)\b'
-      captures:
-        1: keyword.control.watch.baml
-      push: watch-statement--body
-  watch-statement-pattern--body:
-    - meta_scope: meta.pattern.watch.baml
-    - match: '(?=\s*=)'
-      pop: true
-    - include: comments
-    - include: pattern
-  watch-statement-pattern:
-    - match: '\G\s*(?=(?:let|const)\b)'
-      push: watch-statement-pattern--body
   while-condition--body:
     - meta_scope: meta.while.condition.baml
     - match: '(?=\{)'
