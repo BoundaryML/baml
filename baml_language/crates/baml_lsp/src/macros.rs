@@ -1,4 +1,5 @@
-//! Diagnostics of packages that use macros.
+//! Diagnostics of packages that use macros or `comptime` code, which run in the
+//! same way.
 //!
 //! The database of the owner has the texts of the editor, so the macros in it
 //! are not run. A diagnostics pass over a root that uses macros copies what the
@@ -45,7 +46,7 @@ struct PackageCopy {
 
 impl ProjectCopy {
     /// A copy of `root`, or `None` when neither it nor a dependency uses or
-    /// declares a macro.
+    /// declares a macro or has `comptime` code.
     pub fn of(snap: &Snapshot, root: SourceRoot) -> Option<Self> {
         let db = snap.db();
         let mut copy = Self {
@@ -54,11 +55,15 @@ impl ProjectCopy {
             packages: Vec::new(),
         };
         copy.add(db, root, &mut HashMap::new());
-        let uses_macros = copy
-            .packages
-            .iter()
-            .flat_map(|package| &package.files)
-            .any(|(_, text)| text.contains("#[") || text.contains("macro"));
+        let uses_macros =
+            copy.packages
+                .iter()
+                .flat_map(|package| &package.files)
+                .any(|(_, text)| {
+                    ["#[", "macro", "comptime", "reflect.field", "reflect.build"]
+                        .iter()
+                        .any(|word| text.contains(word))
+                });
         uses_macros.then_some(copy)
     }
 

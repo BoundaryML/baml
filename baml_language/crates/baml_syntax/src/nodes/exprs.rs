@@ -49,6 +49,7 @@ pub enum AnyExpr {
     Match(Id<MatchExpr>),
     Lambda(Id<LambdaExpr>),
     Quote(Id<QuoteExpr>),
+    Comptime(Id<ComptimeExpr>),
     Array(Id<ArrayLiteral>),
     Map(Id<MapLiteral>),
     Object(Id<ObjectLiteral>),
@@ -413,6 +414,23 @@ pub struct LambdaExpr {
 pub struct QuoteExpr {
     pub kw: Token!["quote"],
     pub body: Id<Block>,
+}
+
+/// `comptime { … }` or `comptime if … { … } else { … }`: a value that is
+/// computed, or a branch that is chosen, while the program is compiled. No
+/// compiled program has one: they are replaced before its types are checked.
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ComptimeExpr {
+    pub kw: Token!["comptime"],
+    pub body: AnyComptimeBody,
+}
+
+#[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AnyComptimeBody {
+    Block(Id<Block>),
+    If(Id<IfExpr>),
+    IfLet(Id<IfLetExpr>),
+    Bogus(Id<Bogus>),
 }
 
 /// `[a, b, ...rest]` — commas between elements are optional.

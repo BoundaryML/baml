@@ -4,9 +4,10 @@
 use baml_syntax::{
     Token,
     nodes::{
-        AnyExpr, AnyForHeader, AnyForInit, AnyForStep, AnyStmt, AssignStmt, Block, CForHeader,
-        DeferStmt, EmptyStmt, ExprStmt, ForInHeader, ForStmt, GenericParamBounds, LetElse, LetStmt,
-        ParenForInHeader, TypeBindingStmt, WhileLetStmt, WhileStmt,
+        AnyComptimeStmt, AnyExpr, AnyForHeader, AnyForInit, AnyForStep, AnyStmt, AssignStmt, Block,
+        CForHeader, ComptimeStmt, DeferStmt, EmptyStmt, ExprStmt, ForInHeader, ForStmt,
+        GenericParamBounds, LetElse, LetStmt, ParenForInHeader, TypeBindingStmt, WhileLetStmt,
+        WhileStmt,
     },
     ops::AssignOp,
     token::{
@@ -98,6 +99,10 @@ fn stmt(p: &mut Parser<'_, '_>) -> Line {
         && let Some(introducer) = p.cur.eat_in::<LetIntroducer>()
     {
         AnyStmt::Let(let_stmt(p, introducer, Semi::Own))
+    } else if at_comptime_stmt(p.cur)
+        && let Some(kw) = p.cur.eat::<ctx::Comptime>()
+    {
+        AnyStmt::Comptime(comptime_stmt(p, kw))
     } else if let Some(kw) = p.cur.eat::<kw::While>() {
         while_stmt(p, kw)
     } else if let Some(kw) = p.cur.eat::<kw::For>() {
@@ -127,6 +132,25 @@ fn stmt(p: &mut Parser<'_, '_>) -> Line {
         AnyStmt::Bogus(p.bogus_one("expression"))
     };
     Line::Stmt(stmt)
+}
+
+/// At `comptime for`, `comptime let` or `comptime const`.
+fn at_comptime_stmt(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Comptime)
+        && cur
+            .kind(1)
+            .is_some_and(|kind| kind == TokenKind::For || LetIntroducer::KINDS.contains(kind))
+}
+
+fn comptime_stmt(p: &mut Parser<'_, '_>, kw: Token!["comptime"]) -> Id<ComptimeStmt> {
+    let stmt = if let Some(introducer) = p.cur.eat_in::<LetIntroducer>() {
+        AnyComptimeStmt::Let(let_stmt(p, introducer, Semi::Own))
+    } else if let Some(for_kw) = p.cur.eat::<kw::For>() {
+        AnyComptimeStmt::For(ForStmt::parse(p, for_kw))
+    } else {
+        AnyComptimeStmt::Bogus(p.bogus_one("`for` or `let`"))
+    };
+    p.alloc(Mark::of(kw), ComptimeStmt { kw, stmt })
 }
 
 /// The line an expression makes: an assignment when an assignment operator

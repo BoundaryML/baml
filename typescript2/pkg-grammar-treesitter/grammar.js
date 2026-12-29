@@ -155,6 +155,8 @@ module.exports = grammar({
     [$._expression, $.spawn_expression],
     // `quote` alone is a name.
     [$.quote_identifier, $.quote_expression],
+    [$.comptime_identifier, $.comptime_expression],
+    [$.comptime_identifier, $.comptime_statement],
   ],
 
   rules: {
@@ -553,6 +555,7 @@ module.exports = grammar({
         $.expression_statement,
         $.while_statement,
         $.for_statement,
+        $.comptime_statement,
         $.defer_statement,
         $.test_declaration,
         $.testset_declaration,
@@ -631,6 +634,15 @@ module.exports = grammar({
         ),
       ),
 
+    // `comptime for ...` and `comptime let ...`
+    comptime_statement: ($) =>
+      prec.right(
+        prec.dynamic(
+          1,
+          seq('comptime', choice($.for_statement, $.let_declaration)),
+        ),
+      ),
+
     _for_header: ($) => choice($._for_in_header, $._for_c_header),
 
     _for_in_header: ($) =>
@@ -693,16 +705,21 @@ module.exports = grammar({
         $.await_expression,
         $.spawn_expression,
         $.quote_expression,
+        $.comptime_expression,
         $.throw_expression,
         $.return_expression,
         $.break_expression,
         $.continue_expression,
         alias($.const_identifier, $.identifier),
         alias($.quote_identifier, $.identifier),
+        alias($.comptime_identifier, $.identifier),
       ),
 
     // `quote` is only a keyword before a block.
     quote_identifier: (_) => prec.dynamic(-1, 'quote'),
+
+    // `comptime` is only a keyword before `for`, `if`, `let` or a block.
+    comptime_identifier: (_) => prec.dynamic(-1, 'comptime'),
 
     // The real lexer has no `const` keyword; `let const = x; const` is legal.
     const_identifier: (_) => prec.dynamic(-1, 'const'),
@@ -822,6 +839,7 @@ module.exports = grammar({
             choice(
               $.identifier,
               alias($.quote_identifier, $.identifier),
+              alias($.comptime_identifier, $.identifier),
               $.member_expression,
             ),
           ),
@@ -1072,6 +1090,13 @@ module.exports = grammar({
     // `quote { ... }`: the code that a macro makes. `$name` in it is a splice.
     quote_expression: ($) =>
       prec.dynamic(1, seq('quote', field('body', $.block))),
+
+    // `comptime { ... }` and `comptime if ... { ... }`
+    comptime_expression: ($) =>
+      prec.dynamic(
+        1,
+        seq('comptime', field('body', choice($.block, $.if_expression))),
+      ),
 
     throw_expression: ($) =>
       prec.right(seq('throw', field('value', $._expression))),

@@ -1040,6 +1040,26 @@ fn quoted_code_has_splices() {
     assert!(errors("function f() -> int { quote { quote { 1 } } }").contains("inside another"));
 }
 
+#[test]
+fn comptime_goes_before_code() {
+    let text = "function f<T>(x: T) -> int {\n\
+                comptime for (let f in reflect.fields<T>()) { g(f) }\n\
+                comptime let a = 1;\n\
+                comptime if (a == 1) { g(2) } else if let b: int = a { g(b) }\n\
+                let c = comptime { 3 };\n\
+                h(comptime { 4 }, comptime if (a == 1) { 5 } else { 6 })\n\
+                }\nlet d = comptime { 7 };\n";
+    assert_eq!(errors(text), "");
+    assert_eq!(tree(text).matches("ComptimeStmt").count(), 2);
+    assert_eq!(tree(text).matches("ComptimeExpr").count(), 5);
+    // `comptime` is a name everywhere else.
+    let text = "function comptime(comptime: int) -> int { let comptime = comptime; \
+                comptime + comptime(comptime = 1) }";
+    assert_eq!(errors(text), "");
+    let object = "function f() -> int { comptime { a: 1 } }";
+    assert!(!tree(object).contains("ComptimeExpr"));
+}
+
 /// The names that macros give to their variables are only for macros.
 #[test]
 fn a_marked_name_is_an_error_where_no_macro_made_it() {

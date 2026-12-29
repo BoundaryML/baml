@@ -920,6 +920,9 @@
           "include": "#let-statement"
         },
         {
+          "include": "#comptime-keyword"
+        },
+        {
           "include": "#return-statement"
         },
         {
@@ -1353,6 +1356,10 @@
           "include": "#block-comment"
         }
       ]
+    },
+    "comptime-keyword": {
+      "name": "keyword.control.comptime.baml",
+      "match": "\\bcomptime\\b(?=\\s*(?:(?:for|if|let|const)\\b|\\{(?!\\s*\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*\\s*:)))"
     },
     "condition-expression": {
       "patterns": [
@@ -1821,6 +1828,9 @@
         },
         {
           "include": "#quote-expression"
+        },
+        {
+          "include": "#comptime-keyword"
         },
         {
           "include": "#spawn-expression"
@@ -2370,6 +2380,9 @@
         },
         {
           "include": "#quote-expression"
+        },
+        {
+          "include": "#comptime-keyword"
         },
         {
           "include": "#spawn-expression"

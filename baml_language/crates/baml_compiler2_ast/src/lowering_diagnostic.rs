@@ -87,6 +87,9 @@ pub enum LoweringDiagnostic {
     /// A `#[macro]` that was not run before the file was compiled.
     UnexpandedMacro { span: TextRange },
 
+    /// `comptime` code that was not run before the file was compiled.
+    UnexpandedComptime { span: TextRange },
+
     /// `macro function` in a class.
     MacroMethod { span: TextRange },
 
@@ -257,6 +260,13 @@ impl LoweringDiagnostic {
                 "`#[...]` macros do not run here yet: use the `baml` command".to_string(),
                 *span,
                 "this macro was not run",
+            ),
+            LoweringDiagnostic::UnexpandedComptime { span } => (
+                DiagnosticId::ComptimeError,
+                Severity::Error,
+                "`comptime` code does not run here yet: use the `baml` command".to_string(),
+                *span,
+                "this code was not run",
             ),
             LoweringDiagnostic::MacroMethod { span } => (
                 DiagnosticId::MacroError,

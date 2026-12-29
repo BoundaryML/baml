@@ -29,12 +29,13 @@
 use baml_syntax::{
     Token,
     nodes::{
-        AnyExpr, AnyId, AnyMapMember, AnyObjectKey, AnyObjectMember, Arg, ArgList, ArrayLiteral,
-        AwaitExpr, BinaryExpr, BreakExpr, CallExpr, ContinueExpr, EnvAccessExpr, FieldAccessExpr,
-        FileTree, GenericApplyExpr, IndexExpr, IsExpr, LiteralExpr, MapEntry, MapLiteral,
-        ObjectField, ObjectLiteral, OptionalCallExpr, OptionalFieldAccessExpr, OptionalIndexExpr,
-        ParenExpr, PathExpr, QuoteExpr, ReturnExpr, SiteTokenExpr, SpreadElement, StringLit,
-        TaggedTemplateExpr, ThrowExpr, TupleExpr, TupleFieldExpr, UnaryExpr, UpcastExpr,
+        AnyComptimeBody, AnyExpr, AnyId, AnyMapMember, AnyObjectKey, AnyObjectMember, Arg, ArgList,
+        ArrayLiteral, AwaitExpr, BinaryExpr, BreakExpr, CallExpr, ComptimeExpr, ContinueExpr,
+        EnvAccessExpr, FieldAccessExpr, FileTree, GenericApplyExpr, IndexExpr, IsExpr, LiteralExpr,
+        MapEntry, MapLiteral, ObjectField, ObjectLiteral, OptionalCallExpr,
+        OptionalFieldAccessExpr, OptionalIndexExpr, ParenExpr, PathExpr, QuoteExpr, ReturnExpr,
+        SiteTokenExpr, SpreadElement, StringLit, TaggedTemplateExpr, ThrowExpr, TupleExpr,
+        TupleFieldExpr, UnaryExpr, UpcastExpr,
     },
     ops::{BinaryOp, BinaryOpTok},
     token::{Token, TokenIdx, TokenKind, punct},
@@ -751,6 +752,18 @@ impl FormatNode for ContinueExpr {
 // Literals
 // ---------------------------------------------------------------------------
 
+/// `comptime { … }`, `comptime if …`
+impl FormatNode for ComptimeExpr {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        let body = match node.body {
+            AnyComptimeBody::Bogus(bogus) => f.tree.absent(bogus),
+            body => f.alt(body),
+        };
+        f.docs.concat([f.keyword(node.kw), Doc::SPACE, body])
+    }
+}
+
 /// `quote { … }`
 impl FormatNode for QuoteExpr {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
@@ -1050,6 +1063,14 @@ fn arg_forms<'a>(f: &Formatter<'a>, arg: Id<Arg>, sole: bool) -> ArgForms<'a> {
         AnyExpr::Block(id) => {
             let (flat, broken) = f.block_forms(id);
             (flat, Some(broken))
+        }
+        AnyExpr::Comptime(id) if let AnyComptimeBody::Block(block) = f.tree.get(id).body => {
+            let kw = d.concat([f.keyword(f.tree.get(id).kw), Doc::SPACE]);
+            let (flat, broken) = f.block_forms(block);
+            (
+                f.with_comments(id, d.concat([kw, flat])),
+                Some(f.with_comments(id, d.concat([kw, broken]))),
+            )
         }
         AnyExpr::Quote(id) => {
             let node = f.tree.get(id);

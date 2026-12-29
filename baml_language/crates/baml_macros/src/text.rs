@@ -1,7 +1,7 @@
 //! The text of a file while its macros are run, and where each part of it
 //! comes from.
 
-use baml_db::{Expansion, ExpansionPart, MacroFailure, PartOrigin, SourceFile};
+use baml_db::{Expansion, ExpansionPart, MacroFailure, PartOrigin, SourceFile, Stage};
 use text_size::{TextRange, TextSize};
 
 /// Which `quote` some text was written in.
@@ -33,6 +33,10 @@ pub(crate) enum Fragment {
         by: TextRange,
         quoted: Option<Quoted>,
     },
+    /// Text that stands for the `comptime` code at a range of the old text.
+    Computed(String, TextRange),
+    /// The same, at a range of the written text.
+    ComputedAt(String, TextRange),
 }
 
 #[derive(Debug, Clone)]
@@ -95,7 +99,12 @@ impl FileText {
 
     /// Records that the macro at `range` of the text has no result.
     pub(crate) fn fail(&mut self, range: TextRange, message: impl Into<String>) {
+        self.fail_in(Stage::Macros, range, message);
+    }
+
+    pub(crate) fn fail_in(&mut self, stage: Stage, range: TextRange, message: impl Into<String>) {
         let failure = MacroFailure {
+            stage,
             range: self.written_range(range),
             message: message.into(),
         };
@@ -158,6 +167,22 @@ impl FileText {
                         });
                         text.push_str(&made);
                     }
+                    Fragment::Computed(made, range) => {
+                        parts.push(Part {
+                            length: TextSize::of(made.as_str()),
+                            origin: self.computed_origin(range),
+                            quoted: None,
+                        });
+                        text.push_str(&made);
+                    }
+                    Fragment::ComputedAt(made, by) => {
+                        parts.push(Part {
+                            length: TextSize::of(made.as_str()),
+                            origin: PartOrigin::Comptime(by),
+                            quoted: None,
+                        });
+                        text.push_str(&made);
+                    }
                 }
             }
             done = range.end();
@@ -176,6 +201,18 @@ impl FileText {
         self.parts = parts;
     }
 
+    /// The origin of what stands for the code at `range`. What a macro made
+    /// stays the macro's.
+    fn computed_origin(&self, range: TextRange) -> PartOrigin {
+        let expansion = self.expansion();
+        let by = expansion.written_range(range);
+        if expansion.is_of_macro(range.start()) {
+            PartOrigin::Macro(by)
+        } else {
+            PartOrigin::Comptime(by)
+        }
+    }
+
     fn copy(&self, range: TextRange, text: &mut String, parts: &mut Vec<Part>) {
         text.push_str(&self.text[range]);
         let mut start = TextSize::from(0);
@@ -190,7 +227,7 @@ impl FileText {
             }
             let origin = match part.origin {
                 PartOrigin::Written(at) => PartOrigin::Written(at + (shared.start() - all.start())),
-                made @ PartOrigin::Macro(_) => made,
+                made => made,
             };
             parts.push(Part {
                 length: shared.len(),

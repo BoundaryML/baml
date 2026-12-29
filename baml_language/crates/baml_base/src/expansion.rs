@@ -10,7 +10,7 @@ pub struct Expansion {
     /// Where each part of the new text comes from, in order. The parts cover
     /// the whole text, and the first starts at 0.
     pub parts: Vec<ExpansionPart>,
-    /// The macros that could not be run, or whose result cannot be used.
+    /// What could not be run, or has a result that cannot be used.
     pub failures: Vec<MacroFailure>,
 }
 
@@ -27,13 +27,26 @@ pub enum PartOrigin {
     Written(TextSize),
     /// Code that the `#[...]` at this range of the written text made.
     Macro(TextRange),
+    /// What was left of the `comptime` code at this range of the written text.
+    Comptime(TextRange),
+    /// The same text, in a file that is only there while `comptime` code runs.
+    /// The names of copies are allowed in it.
+    Internal(TextSize),
 }
 
-/// Why a macro has no result, at a range of the written text.
+/// Why a macro or `comptime` code has no result, at a range of the written text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MacroFailure {
+    pub stage: Stage,
     pub range: TextRange,
     pub message: String,
+}
+
+/// What runs before a program is compiled, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Macros,
+    Comptime,
 }
 
 impl Expansion {
@@ -43,16 +56,20 @@ impl Expansion {
     pub fn written_range(&self, range: TextRange) -> TextRange {
         let start = self.part_at(range.start());
         let from = match self.parts[start].origin {
-            PartOrigin::Macro(attribute) => return attribute,
-            PartOrigin::Written(at) => at + (range.start() - self.parts[start].start),
+            PartOrigin::Macro(by) | PartOrigin::Comptime(by) => return by,
+            PartOrigin::Written(at) | PartOrigin::Internal(at) => {
+                at + (range.start() - self.parts[start].start)
+            }
         };
         // The end belongs to the part of the last byte, which the next part
         // starts after.
         let last = range.end().max(range.start() + TextSize::from(1)) - TextSize::from(1);
         let end = self.part_at(last);
         let to = match self.parts[end].origin {
-            PartOrigin::Written(at) => at + (range.end() - self.parts[end].start),
-            PartOrigin::Macro(_) => from,
+            PartOrigin::Written(at) | PartOrigin::Internal(at) => {
+                at + (range.end() - self.parts[end].start)
+            }
+            PartOrigin::Macro(_) | PartOrigin::Comptime(_) => from,
         };
         if to >= from && (start == end || to > from) {
             return TextRange::new(from, to);
@@ -61,12 +78,61 @@ impl Expansion {
         TextRange::at(from, length)
     }
 
-    /// Whether a macro made the code at `offset` of the new text.
+    /// The expansion of `text`, which the compiler wrote.
+    pub fn internal(text: &str) -> Self {
+        Self {
+            written: text.to_string(),
+            parts: vec![ExpansionPart {
+                start: TextSize::from(0),
+                origin: PartOrigin::Internal(TextSize::from(0)),
+            }],
+            failures: Vec::new(),
+        }
+    }
+
+    /// Whether the user did not write the code at `offset` of the new text.
     pub fn is_made(&self, offset: TextSize) -> bool {
+        !matches!(
+            self.parts[self.part_at(offset)].origin,
+            PartOrigin::Written(_)
+        )
+    }
+
+    /// Whether a macro made the code at `offset` of the new text.
+    pub fn is_of_macro(&self, offset: TextSize) -> bool {
         matches!(
             self.parts[self.part_at(offset)].origin,
             PartOrigin::Macro(_)
         )
+    }
+
+    /// Where the user wrote the code at `range` of the new text, if only its
+    /// `comptime` code is different there. A person should see that text.
+    pub fn with_comptime(&self, range: TextRange) -> Option<TextRange> {
+        if range.is_empty() {
+            return None;
+        }
+        let first = self.part_at(range.start());
+        let last = self.part_at(range.end() - TextSize::from(1));
+        let parts = &self.parts[first..=last];
+        let has_comptime = |part: &ExpansionPart| matches!(part.origin, PartOrigin::Comptime(_));
+        if parts
+            .iter()
+            .any(|part| !has_comptime(part) && !matches!(part.origin, PartOrigin::Written(_)))
+            || !parts.iter().any(has_comptime)
+        {
+            return None;
+        }
+        let from = match self.parts[first].origin {
+            PartOrigin::Written(at) => at + (range.start() - self.parts[first].start),
+            _ => return None,
+        };
+        let to = match self.parts[last].origin {
+            PartOrigin::Written(at) => at + (range.end() - self.parts[last].start),
+            PartOrigin::Comptime(by) => by.end(),
+            _ => return None,
+        };
+        (from < to).then(|| TextRange::new(from, to))
     }
 
     fn part_at(&self, offset: TextSize) -> usize {
@@ -77,7 +143,8 @@ impl Expansion {
 }
 
 /// What [`marked_variable`] puts after a name. It is long so that it is not in
-/// the strings of a program, which are shown with the marks taken out too.
+/// the strings of a program, which are shown with the marks taken out too. A copy of a
+/// function with `comptime` code is named the same way.
 pub const VARIABLE_MARK: &str = "$__macro";
 
 /// What a variable that a macro declares is called in the new text: `total$__macro3`,
@@ -157,5 +224,27 @@ mod tests {
         assert_eq!(expansion.written_range(range(3, 6)), range(5, 7));
         assert_eq!(expansion.written_range(range(5, 6)), attribute);
         assert_eq!(expansion.written_range(range(9, 9)), range(10, 10));
+    }
+    #[test]
+    fn comptime_code_is_shown_as_written() {
+        // `f { ab } g` became `f { XXX } g`, and a macro made the `g`.
+        let part = |start: u32, origin| ExpansionPart {
+            start: start.into(),
+            origin,
+        };
+        let expansion = Expansion {
+            written: "f { ab } g".to_string(),
+            parts: vec![
+                part(0, PartOrigin::Written(0.into())),
+                part(4, PartOrigin::Comptime(range(4, 6))),
+                part(7, PartOrigin::Written(6.into())),
+                part(10, PartOrigin::Macro(range(9, 10))),
+            ],
+            failures: vec![],
+        };
+        assert_eq!(expansion.with_comptime(range(0, 9)), Some(range(0, 8)));
+        assert_eq!(expansion.with_comptime(range(2, 7)), Some(range(2, 6)));
+        assert_eq!(expansion.with_comptime(range(0, 4)), None);
+        assert_eq!(expansion.with_comptime(range(0, 11)), None);
     }
 }

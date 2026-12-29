@@ -461,6 +461,7 @@ contexts:
     - include: test
     - include: let-type-statement
     - include: let-statement
+    - include: comptime-keyword
     - include: return-statement
     - include: break-statement
     - include: continue-statement
@@ -674,6 +675,9 @@ contexts:
   comments:
     - include: line-comment
     - include: block-comment
+  comptime-keyword:
+    - match: '\bcomptime\b(?=\s*(?:(?:for|if|let|const)\b|\{(?!\s*\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\s*:)))'
+      scope: keyword.control.comptime.baml
   condition-expression:
     - include: literal
     - include: array-expression
@@ -888,6 +892,7 @@ contexts:
     - include: if-expression
     - include: match-expression
     - include: quote-expression
+    - include: comptime-keyword
     - include: spawn-expression
     - include: map-expression
     - include: constructor-expression
@@ -1150,6 +1155,7 @@ contexts:
     - include: if-expression
     - include: match-expression
     - include: quote-expression
+    - include: comptime-keyword
     - include: spawn-expression
     - include: map-expression
     - include: constructor-expression

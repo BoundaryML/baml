@@ -1,6 +1,7 @@
 //! Shared compile-time builder for source-location and inline-scope debug tables
 //! consumed by `bex2_abi::OSWorker::build_error_context` on both Cranelift and WASM.
 
+use baml_base::without_variable_marks;
 use baml_bcu::{
     BcuSpan,
     mir::{InlineCallee, InlineScope, InlineScopeId, SyntheticKind},
@@ -172,7 +173,7 @@ impl DebugTableBuilder {
             };
             let callee_name = format_inline_callee_name(program, &scope.callee);
             let file_idx = self.intern_string(callee_file);
-            let name_idx = self.intern_string(&callee_name);
+            let name_idx = self.intern_string(&without_variable_marks(&callee_name));
             stack.push(DebugFrameEntry {
                 file: file_idx,
                 line: cur_line,
@@ -183,7 +184,9 @@ impl DebugTableBuilder {
         }
 
         let fn_file_idx = self.intern_string(fn_file);
-        let fn_name_idx = self.intern_string(&fn_name);
+        // A copy of a function with `comptime` code is shown as the function that
+        // the user wrote.
+        let fn_name_idx = self.intern_string(&without_variable_marks(&fn_name));
         stack.push(DebugFrameEntry {
             file: fn_file_idx,
             line: cur_line,

@@ -84,6 +84,17 @@ namespace baml.ast:
   function _string_literal
   function _text
   function optional
+namespace baml.comptime:
+  class _Failure { methods: [] }
+  class _Output { methods: [new, same, code, value_code, value, name, fail, stopped] }
+  class _Piece { methods: [] }
+  function _code
+  function _error_mark
+  function _object_code
+  function _parts_code
+  function _pending
+  function _pending_mark
+  function error
 namespace baml.crypto:
   type Aead
   class Aes128GcmSiv { methods: [new, _encrypt, _decrypt] }

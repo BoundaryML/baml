@@ -76,6 +76,7 @@ export default function baml(hljs) {
       'throws',
       'spawn|2',
       'macro',
+      'comptime|3',
       'await',
       'defer|2',
       // other keywords

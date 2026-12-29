@@ -37,9 +37,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use baml_base::{FileId, Name, SourceFile, Span};
+use baml_base::{FileId, Name, SourceFile, Span, Stage};
 use baml_compiler_diagnostics::{
-    Diagnostic, DiagnosticId, DiagnosticIdentifierKind, DiagnosticPhase, DiagnosticText,
+    Diagnostic, DiagnosticId, DiagnosticIdentifierKind, DiagnosticPhase, DiagnosticText, Severity,
     runtime_type, typed_parse_error_diagnostic,
 };
 use baml_compiler2_hir::{file_semantic_index, scope::ScopeKind};
@@ -443,22 +443,57 @@ impl ProjectDatabase {
 /// ([`SourceFile::written_text`]).
 pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diagnostic> {
     let mut diagnostics = check_file_text(db, file);
+    without_warnings_of_copies(db, file, &mut diagnostics);
     to_written_places(db, &mut diagnostics);
     if let Some(expansion) = file.expansion(db) {
         for failure in &expansion.failures {
             let span = Span::new(file.file_id(db), failure.range);
-            diagnostics.push(
-                Diagnostic::error(DiagnosticId::MacroError, failure.message.clone())
-                    .with_primary_span(span),
-            );
+            let id = match failure.stage {
+                Stage::Macros => DiagnosticId::MacroError,
+                Stage::Comptime => DiagnosticId::ComptimeError,
+            };
+            diagnostics
+                .push(Diagnostic::error(id, failure.message.clone()).with_primary_span(span));
         }
     }
     diagnostics
 }
 
-/// Moves every span to where its code was written, for files whose macros were
-/// run. Code that a macro used twice gives the same diagnostic twice, and one is
-/// kept.
+/// A copy of a function with `comptime` code has only the code that one type
+/// needs, so what looks odd in it, such as code after a `return`, can be needed
+/// in the next.
+fn without_warnings_of_copies(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if diagnostics.is_empty() || !file.text(db).contains(baml_base::VARIABLE_MARK) {
+        return;
+    }
+    let copies: Vec<TextRange> = file_semantic_index(db, file)
+        .scopes
+        .iter()
+        .filter(|scope| {
+            matches!(scope.kind, ScopeKind::Function)
+                && scope
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| name.contains(baml_base::VARIABLE_MARK))
+        })
+        .map(|scope| scope.range)
+        .collect();
+    diagnostics.retain(|diagnostic| {
+        diagnostic.severity == Severity::Error
+            || !diagnostic.primary_span().is_some_and(|span| {
+                span.file_id == file.file_id(db)
+                    && copies.iter().any(|copy| copy.contains_range(span.range))
+            })
+    });
+}
+
+/// Moves every span to where its code was written, for files whose macros or
+/// `comptime` code were run. Code that is used twice, such as by two copies of a
+/// function, gives the same diagnostic twice, and one is kept.
 fn to_written_places(db: &dyn baml_compiler2_hir::Db, diagnostics: &mut Vec<Diagnostic>) {
     if diagnostics.is_empty() {
         return;
@@ -480,7 +515,7 @@ fn to_written_places(db: &dyn baml_compiler2_hir::Db, diagnostics: &mut Vec<Diag
             expanded
                 .get(&span.file_id)
                 .and_then(|file| file.expansion(db).as_ref())
-                .is_some_and(|expansion| expansion.is_made(span.range.start()))
+                .is_some_and(|expansion| expansion.is_of_macro(span.range.start()))
         });
         if is_made {
             // The place shown is only the `#[...]`.

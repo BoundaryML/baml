@@ -1,4 +1,4 @@
-//! Builds the programs that run macros ([`baml_macros`]).
+//! Builds the programs that run macros and `comptime` code ([`baml_macros`]).
 
 use std::path::{Path, PathBuf};
 
@@ -15,7 +15,7 @@ use crate::{
     reporter::Reporter,
 };
 
-/// Runs the macros of every package in `db`. A macro that fails is reported with
+/// Runs the macros and the `comptime` code of every package in `db`. What fails is reported with
 /// the other errors of its file.
 pub(crate) fn expand(db: &mut ProjectDatabase) {
     baml_macros::expand(db, &NativeBuilder);
@@ -73,8 +73,9 @@ fn build(
         // files for the user from what a package has, so they would lack the rest.
         let function = find(call)?.func_id;
         if rust_of(function).contains(&linked.func(function).0) {
-            let message = "a macro cannot use a `rust` function of its own package yet";
-            refused.push((index, message.to_string()));
+            let what = entry.what;
+            let message = format!("{what} cannot use a `rust` function of its own package yet");
+            refused.push((index, message));
         }
     }
     if !refused.is_empty() {

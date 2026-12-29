@@ -13,7 +13,7 @@ use baml_db::{ProjectDatabase, SourceRoot};
 use serde::{Deserialize, Serialize};
 
 /// What the program prints before its answer. A macro can print too.
-const MARKER: &str = "@@baml-macro-answer@@";
+pub(crate) const MARKER: &str = "@@baml-macro-answer@@";
 
 const DRIVER_ENTRY: &str = "_baml_macro_main";
 
@@ -21,6 +21,7 @@ pub(crate) fn entry(calls: &[Call]) -> Entry {
     Entry {
         main: DRIVER_ENTRY.to_string(),
         calls: (0..calls.len()).map(call_name).collect(),
+        what: "a macro",
     }
 }
 
@@ -57,12 +58,15 @@ pub enum Built {
     WithRust,
 }
 
-/// The functions of a program that runs macros.
+/// The functions of a program that runs before the program of the user is
+/// compiled.
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub main: String,
     /// The functions that `main` calls, one for each way a macro is called.
     pub calls: Vec<String>,
+    /// What each call is, for messages: "a macro".
+    pub what: &'static str,
 }
 
 #[derive(Debug, Clone)]
@@ -170,10 +174,10 @@ function {DRIVER_ENTRY}() -> string {{
 }
 
 /// Runs the program at `program` on `requests`, in `folder`.
-pub(crate) fn run(
+pub(crate) fn run<Answer: serde::de::DeserializeOwned>(
     program: &Path,
     folder: &Path,
-    requests: &[Request],
+    requests: &[impl Serialize],
 ) -> Result<Vec<Answer>, String> {
     let mut input = serde_json::to_string(requests).map_err(|error| error.to_string())?;
     input.push('\n');

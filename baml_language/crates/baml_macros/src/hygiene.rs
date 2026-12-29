@@ -252,7 +252,7 @@ pub(crate) fn resolve_names(db: &ProjectDatabase, text: &mut FileText) {
 
 /// The name that `from` has for the package `to`, where only names that are not
 /// `is_hidden` mean a package.
-fn edge_to(
+pub(crate) fn edge_to(
     db: &ProjectDatabase,
     from: SourceRoot,
     to: SourceRoot,
