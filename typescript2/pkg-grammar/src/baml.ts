@@ -1912,7 +1912,12 @@ guardExpression.patterns = expression.patterns.map((rule) =>
 
 conditionExpression.patterns = expression.patterns
   // The `{` after a condition is the body.
-  .filter((rule) => rule !== constructorExpression && rule !== quoteExpression && rule !== comptimeKeyword)
+  .filter(
+    (rule) =>
+      rule !== constructorExpression &&
+      rule !== quoteExpression &&
+      rule !== comptimeKeyword,
+  )
   .map((rule) =>
     rule === isPatternExpression ? conditionIsPatternExpression : rule,
   );

@@ -185,7 +185,9 @@ function _parts_code(value: unknown) -> string throws never {
             };
             let items: string[] = [];
             for (let key in entries.keys()) {
-                items.push(`${root.comptime._code(key)}: ${root.comptime._code(entries[key])}`);
+                items.push(
+                    `${root.comptime._code(key)}: ${root.comptime._code(entries[key])}`,
+                );
             }
             `map { ${items.join(", ")} }`
         },
@@ -203,7 +205,9 @@ function _object_code(value: unknown) -> string throws never {
         return `${type}.${name}`;
     }
     let class_type: reflect.Class = type.as_class() else {
-        root.comptime.error(`a value of type \`${type}\` cannot be used when the program runs`);
+        root.comptime.error(
+            `a value of type \`${type}\` cannot be used when the program runs`,
+        );
     };
     let fields: string[] = [];
     for (let field in class_type.fields()) {

@@ -30,9 +30,11 @@ pub mod workspace;
 // Re-export all public APIs
 pub use baml_base::*;
 pub use baml_compiler_diagnostics;
+pub use baml_compiler2_ast;
 pub use baml_compiler2_hir;
 pub use baml_compiler2_hir_ty;
 pub use baml_compiler2_mir;
+pub use baml_type;
 pub use check::{
     CheckResult, NarrowedDiagnostics, ProjectDiagnostics, check_file, check_files_parallel,
     collect_compiler2_diagnostics, collect_compiler2_diagnostics_narrowed, collect_diagnostics,

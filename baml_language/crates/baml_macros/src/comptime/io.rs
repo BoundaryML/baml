@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 
-use baml_compiler2_ast::ExprId;
 use baml_db::{
     Name, ProjectDatabase, SourceFile, SourceRootKind,
+    baml_compiler2_ast::ExprId,
     baml_compiler2_hir::{
         body::{BodyOwnerId, FunctionBody, body_source_map, function_body},
         file_package::file_package,

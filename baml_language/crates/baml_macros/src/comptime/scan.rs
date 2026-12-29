@@ -5,9 +5,9 @@ use std::{
     sync::Arc,
 };
 
-use baml_compiler2_ast::Expr;
 use baml_db::{
     Name, ProjectDatabase, SourceFile,
+    baml_compiler2_ast::Expr,
     baml_compiler2_hir::{
         body::{BodyOwnerId, body, body_source_map, file_body_owners},
         contributions::Definition,
@@ -17,6 +17,7 @@ use baml_db::{
         resolve::{ResolvedName, resolve_name_at, resolve_path_at},
     },
     baml_compiler2_hir_ty::infer::infer_body,
+    baml_type::{Ty, contains_error, contains_ty_where},
 };
 use baml_syntax::{
     index::TreeIndex,
@@ -26,7 +27,6 @@ use baml_syntax::{
     },
     tree::{AnyNodeId, Id, List, NodeUnion},
 };
-use baml_type::{Ty, contains_error, contains_ty_where};
 use text_size::{TextRange, TextSize};
 
 use crate::{
