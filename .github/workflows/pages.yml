@@ -40,15 +40,18 @@ name: Pages
 # pull request touching it, this is its real check — the workspace-wide
 # typecheck skips it, since the generated inputs do not exist in a bare
 # checkout — and nothing is published.
+#
+# CURRENTLY OFF: the quiz build, and with it the deploy. The site keeps serving
+# what was last published; only the matrix job runs.
 
 on:
   push:
     branches: [main]
     paths:
-      # The quiz.
-      - "typescript2/app-type-quiz/**"
-      - "baml_language/tools/type_quiz/**"
-      - "baml_language/crates/baml_fmt_wasm/**"
+      # The quiz (build turned off, see `jobs`).
+      # - "typescript2/app-type-quiz/**"
+      # - "baml_language/tools/type_quiz/**"
+      # - "baml_language/crates/baml_fmt_wasm/**"
       # The matrix. The TypeScript its surface is compared against is pinned
       # in the root manifest and resolved by the lockfile beside it.
       - "baml_language/crates/baml_builtins2/baml_std/**"
@@ -57,12 +60,12 @@ on:
       - "package.json"
       - "pnpm-lock.yaml"
       - ".github/workflows/pages.yml"
-  pull_request:
-    paths:
-      - "typescript2/app-type-quiz/**"
-      - "baml_language/tools/type_quiz/**"
-      - "baml_language/crates/baml_fmt_wasm/**"
-      - ".github/workflows/pages.yml"
+  # pull_request:
+  #   paths:
+  #     - "typescript2/app-type-quiz/**"
+  #     - "baml_language/tools/type_quiz/**"
+  #     - "baml_language/crates/baml_fmt_wasm/**"
+  #     - ".github/workflows/pages.yml"
   workflow_dispatch:
     inputs:
       force:
@@ -107,100 +110,102 @@ env:
   RUSTUP_MAX_RETRIES: 10
 
 jobs:
-  quiz:
-    name: "Build the quiz"
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js, pnpm, wasm-pack, sccache, and direnv
-        uses: ./.github/actions/setup-mise
-        with:
-          install_args: "node npm:pnpm github:rustwasm/wasm-pack sccache direnv"
-
-      - name: Setup Rust WASM target
-        working-directory: baml_language
-        run: |
-          set -euo pipefail
-          rustup show
-          rustup target add wasm32-unknown-unknown
-
-      - name: "Verify sccache"
-        run: sccache --version
-
-      - name: "Load .envrc with direnv"
-        run: |
-          set -euo pipefail
-
-          direnv allow .envrc
-          direnv export gha >> "$GITHUB_ENV"
-
-      # The release bridge: 15 MB of WebAssembly, against 100 for the debug
-      # build the local `pnpm prepare:deps` makes.
-      - name: Build the web bridge
-        working-directory: baml_language/sdks/typescript/bridge_typescript_web
-        run: |
-          set -euo pipefail
-          pnpm install --frozen-lockfile --ignore-workspace --ignore-scripts
-          pnpm build
-          test -s dist/wasm/bridge_web_core_bg.wasm
-
-      - name: Build the compiler
-        working-directory: baml_language
-        run: cargo build -p baml_cli
-
-      - name: Install workspace dependencies
-        working-directory: typescript2
-        run: pnpm install --frozen-lockfile
-
-      # The SDK and the formatter are generated from this checkout, beside the
-      # bridge built from it: the same commit throughout.
-      - name: Generate the SDK and build the formatter
-        working-directory: typescript2/app-type-quiz
-        run: |
-          set -euo pipefail
-          pnpm generate
-          pnpm build:wasm
-          test -s src/baml_sdk/index.ts
-          test -s wasm/baml_fmt_wasm_bg.wasm
-
-      - name: Typecheck and lint
-        working-directory: typescript2/app-type-quiz
-        run: |
-          set -euo pipefail
-          pnpm typecheck:strict
-          pnpm exec biome check src scripts
-
-      - name: Build the site
-        working-directory: typescript2/app-type-quiz
-        env:
-          TYPE_QUIZ_COMMIT: ${{ github.sha }}
-        run: pnpm build
-
-      - name: Drive it in a browser
-        working-directory: typescript2/app-type-quiz
-        run: |
-          set -euo pipefail
-          pnpm exec playwright install --with-deps chromium
-          pnpm test:smoke
-
-      # What the cache did, in the job that used it: a hit rate that falls
-      # says the compile is being paid for again, which is the whole cost of
-      # this job.
-      - name: "Show sccache stats"
-        if: always()
-        run: sccache --show-stats
-
-      - name: "Upload the quiz site"
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7
-        with:
-          name: quiz-site
-          path: typescript2/app-type-quiz/dist
-          if-no-files-found: error
+  # The quiz build is turned off. To restore it, uncomment this job, `deploy`
+  # below, and the quiz paths and `pull_request` trigger above.
+  # quiz:
+  #   name: "Build the quiz"
+  #   runs-on: ubuntu-latest
+  #   timeout-minutes: 45
+  #   steps:
+  #     - uses: actions/checkout@v7
+  #       with:
+  #         persist-credentials: false
+  #
+  #     - name: Setup Node.js, pnpm, wasm-pack, sccache, and direnv
+  #       uses: ./.github/actions/setup-mise
+  #       with:
+  #         install_args: "node npm:pnpm github:rustwasm/wasm-pack sccache direnv"
+  #
+  #     - name: Setup Rust WASM target
+  #       working-directory: baml_language
+  #       run: |
+  #         set -euo pipefail
+  #         rustup show
+  #         rustup target add wasm32-unknown-unknown
+  #
+  #     - name: "Verify sccache"
+  #       run: sccache --version
+  #
+  #     - name: "Load .envrc with direnv"
+  #       run: |
+  #         set -euo pipefail
+  #
+  #         direnv allow .envrc
+  #         direnv export gha >> "$GITHUB_ENV"
+  #
+  #     # The release bridge: 15 MB of WebAssembly, against 100 for the debug
+  #     # build the local `pnpm prepare:deps` makes.
+  #     - name: Build the web bridge
+  #       working-directory: baml_language/sdks/typescript/bridge_typescript_web
+  #       run: |
+  #         set -euo pipefail
+  #         pnpm install --frozen-lockfile --ignore-workspace --ignore-scripts
+  #         pnpm build
+  #         test -s dist/wasm/bridge_web_core_bg.wasm
+  #
+  #     - name: Build the compiler
+  #       working-directory: baml_language
+  #       run: cargo build -p baml_cli
+  #
+  #     - name: Install workspace dependencies
+  #       working-directory: typescript2
+  #       run: pnpm install --frozen-lockfile
+  #
+  #     # The SDK and the formatter are generated from this checkout, beside the
+  #     # bridge built from it: the same commit throughout.
+  #     - name: Generate the SDK and build the formatter
+  #       working-directory: typescript2/app-type-quiz
+  #       run: |
+  #         set -euo pipefail
+  #         pnpm generate
+  #         pnpm build:wasm
+  #         test -s src/baml_sdk/index.ts
+  #         test -s wasm/baml_fmt_wasm_bg.wasm
+  #
+  #     - name: Typecheck and lint
+  #       working-directory: typescript2/app-type-quiz
+  #       run: |
+  #         set -euo pipefail
+  #         pnpm typecheck:strict
+  #         pnpm exec biome check src scripts
+  #
+  #     - name: Build the site
+  #       working-directory: typescript2/app-type-quiz
+  #       env:
+  #         TYPE_QUIZ_COMMIT: ${{ github.sha }}
+  #       run: pnpm build
+  #
+  #     - name: Drive it in a browser
+  #       working-directory: typescript2/app-type-quiz
+  #       run: |
+  #         set -euo pipefail
+  #         pnpm exec playwright install --with-deps chromium
+  #         pnpm test:smoke
+  #
+  #     # What the cache did, in the job that used it: a hit rate that falls
+  #     # says the compile is being paid for again, which is the whole cost of
+  #     # this job.
+  #     - name: "Show sccache stats"
+  #       if: always()
+  #       run: sccache --show-stats
+  #
+  #     - name: "Upload the quiz site"
+  #       if: github.event_name != 'pull_request'
+  #       uses: actions/upload-artifact@v7
+  #       with:
+  #         name: quiz-site
+  #         path: typescript2/app-type-quiz/dist
+  #         if-no-files-found: error
 
   matrix:
     name: "Build the stdlib matrix"
@@ -479,68 +484,70 @@ jobs:
           path: typescript2/app-stdlib-matrix/dist
           if-no-files-found: error
 
-  deploy:
-    name: "Deploy the site"
-    needs: [quiz, matrix]
-    # The quiz has to have built; the matrix only has to have handed something
-    # over. The asymmetry is what each half is made of: the matrix page is
-    # rebuilt from a report the site already serves, so a failed judging run
-    # still yields the matrix as published, while the quiz is a bundle of
-    # hash-named assets that nothing can reconstruct from the site. So a matrix
-    # that spent an hour on model calls and fell over no longer keeps a fixed
-    # quiz off the air — which is what happened the first time it went stale.
-    if: >-
-      !cancelled()
-      && github.event_name != 'pull_request'
-      && github.repository == 'BoundaryML/baml'
-      && github.ref_name == 'main'
-      && needs.quiz.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    steps:
-      - name: "Say the matrix is being carried forward"
-        if: needs.matrix.result != 'success'
-        run: |
-          echo "::warning::the matrix job ended ${{ needs.matrix.result }}; the site keeps the report it already serves, and the quiz is published from this run"
-
-      # Tolerated: the matrix job hands its site over even when it fails, but
-      # a job that fell over before it got that far uploads nothing. The
-      # wholeness check below is what decides, so that a missing half is one
-      # error about the site rather than a download failure to interpret.
-      - name: "The matrix, at the root"
-        uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          name: matrix-site
-          path: site
-
-      - name: "The quiz, under its own path"
-        uses: actions/download-artifact@v8
-        with:
-          name: quiz-site
-          path: site/type-quiz
-
-      # Both halves or nothing: a deploy replaces the whole site, so one that
-      # is missing a tool takes that tool off the air.
-      - name: "Check the site is whole"
-        run: |
-          set -euo pipefail
-          if [[ ! -s site/index.html || ! -s site/matrix.json ]]; then
-            echo "::error::the matrix half is missing — the matrix job failed before it could hand over even the published report, and a deploy replaces the whole site, so this one would take the matrix off the air" >&2
-            exit 1
-          fi
-          test -s site/type-quiz/index.html
-
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: site
-
-      - name: "Deploy"
-        id: deploy
-        uses: actions/deploy-pages@v5
+  # Off with the quiz: a deploy replaces the whole site, so one without the quiz
+  # would take the published quiz down. Restore together with the `quiz` job.
+  # deploy:
+  #   name: "Deploy the site"
+  #   needs: [quiz, matrix]
+  #   # The quiz has to have built; the matrix only has to have handed something
+  #   # over. The asymmetry is what each half is made of: the matrix page is
+  #   # rebuilt from a report the site already serves, so a failed judging run
+  #   # still yields the matrix as published, while the quiz is a bundle of
+  #   # hash-named assets that nothing can reconstruct from the site. So a matrix
+  #   # that spent an hour on model calls and fell over no longer keeps a fixed
+  #   # quiz off the air — which is what happened the first time it went stale.
+  #   if: >-
+  #     !cancelled()
+  #     && github.event_name != 'pull_request'
+  #     && github.repository == 'BoundaryML/baml'
+  #     && github.ref_name == 'main'
+  #     && needs.quiz.result == 'success'
+  #   runs-on: ubuntu-latest
+  #   timeout-minutes: 10
+  #   permissions:
+  #     pages: write
+  #     id-token: write
+  #   environment:
+  #     name: github-pages
+  #     url: ${{ steps.deploy.outputs.page_url }}
+  #   steps:
+  #     - name: "Say the matrix is being carried forward"
+  #       if: needs.matrix.result != 'success'
+  #       run: |
+  #         echo "::warning::the matrix job ended ${{ needs.matrix.result }}; the site keeps the report it already serves, and the quiz is published from this run"
+  #
+  #     # Tolerated: the matrix job hands its site over even when it fails, but
+  #     # a job that fell over before it got that far uploads nothing. The
+  #     # wholeness check below is what decides, so that a missing half is one
+  #     # error about the site rather than a download failure to interpret.
+  #     - name: "The matrix, at the root"
+  #       uses: actions/download-artifact@v8
+  #       continue-on-error: true
+  #       with:
+  #         name: matrix-site
+  #         path: site
+  #
+  #     - name: "The quiz, under its own path"
+  #       uses: actions/download-artifact@v8
+  #       with:
+  #         name: quiz-site
+  #         path: site/type-quiz
+  #
+  #     # Both halves or nothing: a deploy replaces the whole site, so one that
+  #     # is missing a tool takes that tool off the air.
+  #     - name: "Check the site is whole"
+  #       run: |
+  #         set -euo pipefail
+  #         if [[ ! -s site/index.html || ! -s site/matrix.json ]]; then
+  #           echo "::error::the matrix half is missing — the matrix job failed before it could hand over even the published report, and a deploy replaces the whole site, so this one would take the matrix off the air" >&2
+  #           exit 1
+  #         fi
+  #         test -s site/type-quiz/index.html
+  #
+  #     - uses: actions/upload-pages-artifact@v5
+  #       with:
+  #         path: site
+  #
+  #     - name: "Deploy"
+  #       id: deploy
+  #       uses: actions/deploy-pages@v5
