@@ -1,0 +1,26 @@
+[package]
+name = "baml_macros"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Runs the macros of a BAML program before the program is compiled"
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+baml_base = { workspace = true, features = [ "salsa" ] }
+baml_compiler2_hir = { workspace = true }
+baml_compiler_diagnostics = { workspace = true }
+baml_db = { workspace = true }
+baml_parser = { workspace = true }
+baml_syntax = { workspace = true }
+hex = { workspace = true }
+salsa = { workspace = true }
+serde = { workspace = true, features = [ "derive" ] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+text-size = { workspace = true }

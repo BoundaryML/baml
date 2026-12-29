@@ -1,0 +1,202 @@
+//! The program that runs macros: an executable made of the macros of a package,
+//! what they use, and an entry point for each way they are called.
+
+use std::{
+    fmt::Write as _,
+    io::{Read as _, Write as _},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+use baml_base::SourceRoot;
+use baml_db::ProjectDatabase;
+use serde::{Deserialize, Serialize};
+
+/// How long the macros of one package may run.
+const TIME_LIMIT: Duration = Duration::from_secs(10);
+
+/// What the program prints before its answer. A macro can print too.
+const MARKER: &str = "@@baml-macro-answer@@";
+
+pub(crate) const DRIVER_FILE: &str = "__baml_macro_driver.baml";
+pub(crate) const DRIVER_ENTRY: &str = "_baml_macro_main";
+
+/// Makes executables: the part of running a macro that needs a native toolchain.
+pub trait Builder {
+    /// Compiles the function `entry` of `root`, which takes nothing and returns a
+    /// string, to an executable at `output` that prints the string.
+    ///
+    /// # Errors
+    ///
+    /// Why there is no executable, as a message for the user.
+    fn build(
+        &self,
+        db: &ProjectDatabase,
+        root: SourceRoot,
+        entry: &str,
+        output: &Path,
+    ) -> Result<(), String>;
+
+    /// The folder that executables are kept in, or `None` to keep none.
+    fn cache(&self) -> Option<PathBuf>;
+}
+
+/// One way a macro is called: its path from the root of its package, the class
+/// of what it is given, and the text of its other arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Call {
+    pub(crate) path: String,
+    pub(crate) kind: &'static str,
+    pub(crate) args: String,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Request {
+    pub(crate) call: usize,
+    pub(crate) item: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Answer {
+    pub(crate) output: Option<Vec<Output>>,
+    pub(crate) error: Option<String>,
+}
+
+/// One declaration that a macro returned.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Output {
+    pub(crate) kind: String,
+    pub(crate) pieces: Vec<Piece>,
+}
+
+/// `_Piece` of the `ast` package.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Piece {
+    pub(crate) text: String,
+    pub(crate) quoted: bool,
+    pub(crate) file: String,
+    pub(crate) at: i64,
+}
+
+/// The source of the entry point. The function for call `i` is all of line `i`.
+pub(crate) fn driver(calls: &[Call]) -> String {
+    let mut out = String::new();
+    for (i, call) in calls.iter().enumerate() {
+        let Call { path, kind, args } = call;
+        let args = if args.is_empty() {
+            String::new()
+        } else {
+            format!(", {args}")
+        };
+        writeln!(
+            out,
+            "function _baml_macro_call_{i}(item: string) -> ast._Output[] {{ \
+             ast._print([...root.{path}(baml.json.decode<ast.{kind}>(item){args})]) }}"
+        )
+        .unwrap_or_else(|_| unreachable!("a string takes any text"));
+    }
+    let arms: String = (0..calls.len())
+        .map(|i| format!("                {i} => root._baml_macro_call_{i}(request.item),\n"))
+        .collect();
+    write!(
+        out,
+        r#"class _BamlMacroRequest {{ call: int, item: string }}
+class _BamlMacroAnswer {{ output: ast._Output[]?, error: string? }}
+function {DRIVER_ENTRY}() -> string {{
+    let requests = baml.json.decode<_BamlMacroRequest[]>(baml.io.input(null));
+    let answers = requests.map((request) -> {{
+        {{
+            let output = match (request.call) {{
+{arms}                _ => [],
+            }};
+            _BamlMacroAnswer {{ output: output, error: null }}
+        }} catch_all (e) {{
+            _ => _BamlMacroAnswer {{ output: null, error: `${{e}}` }},
+        }}
+    }});
+    `{MARKER}${{baml.json.stringify(answers)}}`
+}}
+"#
+    )
+    .unwrap_or_else(|_| unreachable!("a string takes any text"));
+    out
+}
+
+/// Runs the program at `program` on `requests`.
+pub(crate) fn run(program: &Path, requests: &[Request]) -> Result<Vec<Answer>, String> {
+    let mut input = serde_json::to_string(requests).map_err(|error| error.to_string())?;
+    input.push('\n');
+    // No variable of the environment is for the macro to read.
+    let mut child = Command::new(program)
+        .env_clear()
+        .env("BAML_LOG_STREAM", "stderr")
+        .env("BAML_TELEMETRY", "off")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("cannot start it: {error}"))?;
+    let (Some(mut stdin), Some(mut stdout), Some(mut stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        unreachable!("all three are piped");
+    };
+    let (sender, output) = mpsc::channel();
+    // A pipe holds little, so each has a thread. The threads end with the child.
+    std::thread::spawn(move || {
+        // A child that ends early closes the pipe, and its exit says why.
+        let _ = stdin.write_all(input.as_bytes());
+    });
+    let errors = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = stderr.read_to_end(&mut text);
+        String::from_utf8_lossy(&text).into_owned()
+    });
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = stdout.read_to_end(&mut text);
+        let _ = sender.send(String::from_utf8_lossy(&text).into_owned());
+    });
+    let started = Instant::now();
+    let Ok(output) = output.recv_timeout(TIME_LIMIT) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!(
+            "it did not finish in {} seconds",
+            TIME_LIMIT.as_secs()
+        ));
+    };
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < TIME_LIMIT => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("it did not exit".to_string());
+            }
+        }
+    };
+    let errors = errors.join().unwrap_or_default();
+    let Some((printed, answer)) = output.rsplit_once(MARKER) else {
+        let errors = errors.trim();
+        return Err(if errors.is_empty() {
+            format!("it stopped ({status})")
+        } else {
+            errors.to_string()
+        });
+    };
+    for text in [printed, &errors] {
+        if !text.trim().is_empty() {
+            #[allow(clippy::print_stderr)]
+            {
+                eprintln!("{}", text.trim_end());
+            }
+        }
+    }
+    serde_json::from_str(answer.trim()).map_err(|error| format!("its answer is broken: {error}"))
+}

@@ -36,6 +36,9 @@ pub(crate) struct Parser<'t, 'a> {
     /// How many expressions, types, patterns and blocks are open: the
     /// grammar recurses once per level, and [`MAX_NESTING`] bounds it.
     pub depth: u32,
+    /// Whether this is the inside of a `quote { … }`, where a name that starts
+    /// with `$` is a splice.
+    pub in_quote: bool,
 }
 
 /// The deepest nesting of expressions (a prefix operator's or an `await`'s
@@ -62,7 +65,12 @@ where
 
 impl<'t, 'a> Parser<'t, 'a> {
     pub(crate) fn new(cur: Cursor<'t>, out: Sink<'a>) -> Self {
-        Self { cur, out, depth: 0 }
+        Self {
+            cur,
+            out,
+            depth: 0,
+            in_quote: false,
+        }
     }
 
     /// Allocate `node` spanning `mark` to the last consumed token.
@@ -96,7 +104,7 @@ impl<'t, 'a> Parser<'t, 'a> {
     /// belong to the compiler.
     pub(crate) fn name(&mut self, token: Token![NameToken]) -> Id<Name> {
         let text = self.cur.text_of(token.idx);
-        if text.starts_with('$') {
+        if text.starts_with('$') && !self.in_quote {
             let range = self.cur.token_range(token.idx);
             self.error(
                 format!("`{text}` is not a valid name: a name cannot start with `$`"),
@@ -305,9 +313,15 @@ impl<'t, 'a> Parser<'t, 'a> {
     ) -> Result<T, E> {
         let cur = self.cur;
         let depth = self.depth;
+        let in_quote = self.in_quote;
         let (cur, result) = self.out.speculate(
             |out| {
-                let mut child = Parser { cur, out, depth };
+                let mut child = Parser {
+                    cur,
+                    out,
+                    depth,
+                    in_quote,
+                };
                 let result = f(&mut child);
                 (child.cur, result)
             },
@@ -334,8 +348,14 @@ impl<'t, 'a> Parser<'t, 'a> {
     pub(crate) fn probe<R>(&mut self, f: impl FnOnce(&mut Parser<'t, '_>) -> R) -> R {
         let cur = self.cur;
         let depth = self.depth;
+        let in_quote = self.in_quote;
         let (cur, result) = self.out.probe(|out| {
-            let mut child = Parser { cur, out, depth };
+            let mut child = Parser {
+                cur,
+                out,
+                depth,
+                in_quote,
+            };
             let result = f(&mut child);
             (child.cur, result)
         });

@@ -478,7 +478,7 @@ impl BridgeBuildArgs {
                 let mut file_paths = HashMap::new();
                 for sf in &source_files {
                     let file_id = sf.file_id(&db);
-                    sources.insert(file_id, sf.text(&db).to_string());
+                    sources.insert(file_id, sf.written_text(&db).to_string());
                     file_paths.insert(file_id, db.file_location(*sf).to_path_buf());
                 }
                 let toml_path = from.join("baml.toml");

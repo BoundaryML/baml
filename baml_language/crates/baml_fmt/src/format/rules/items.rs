@@ -57,6 +57,7 @@ impl FormatNode for Directive {
 /// The signature a function definition and a method signature share.
 struct Signature {
     docs: List<AnyDoc>,
+    macro_kw: Option<Token!["macro"]>,
     inline_kw: Option<Token!["inline"]>,
     modifier: Option<Token![FunctionModifier]>,
     rust_crate: Option<Id<StringLit>>,
@@ -85,12 +86,15 @@ impl Signature {
             self.throws,
         );
         let head = self
-            .inline_kw
+            .macro_kw
             .map(|kw| kw.idx)
+            .or_else(|| self.inline_kw.map(|kw| kw.idx))
             .or_else(|| self.modifier.map(|modifier| modifier.idx))
             .unwrap_or(self.kw.idx);
         d.concat([
             f.docs(self.docs, head),
+            self.macro_kw
+                .map_or(Doc::NIL, |kw| d.concat([f.token(kw), Doc::SPACE])),
             self.inline_kw
                 .map_or(Doc::NIL, |kw| d.concat([f.token(kw), Doc::SPACE])),
             self.modifier.map_or(Doc::NIL, |modifier| {
@@ -180,6 +184,7 @@ impl FormatNode for FunctionDef {
         let node = f.tree.get(id);
         let signature = Signature {
             docs: node.docs,
+            macro_kw: node.macro_kw,
             inline_kw: node.inline_kw,
             modifier: node.modifier,
             rust_crate: node.rust_crate,
@@ -206,6 +211,7 @@ impl FormatNode for MethodSig {
         let node = f.tree.get(id);
         let signature = Signature {
             docs: node.docs,
+            macro_kw: None,
             inline_kw: node.inline_kw,
             modifier: None,
             rust_crate: None,

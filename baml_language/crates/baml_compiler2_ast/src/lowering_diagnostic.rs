@@ -94,6 +94,12 @@ pub enum LoweringDiagnostic {
     /// rest of a block, and a file has no block for it to bind in.
     TopLevelLetType { span: TextRange },
 
+    /// A `#[macro]` that was not run before the file was compiled.
+    UnexpandedMacro { span: TextRange },
+
+    /// `macro function` in a class.
+    MacroMethod { span: TextRange },
+
     /// A `test`/`testset` block in a body that is no testset's.
     TestOutsideTestset {
         kind: TestBlockKind,
@@ -291,6 +297,20 @@ impl LoweringDiagnostic {
                 format!("invalid top-level `const`: {reason}"),
                 *span,
                 "a global variable binds one name: `const NAME = value;` or `const NAME: Type = value;`",
+            ),
+            LoweringDiagnostic::UnexpandedMacro { span } => (
+                DiagnosticId::MacroError,
+                Severity::Error,
+                "`#[...]` macros do not run here yet: use the `baml` command".to_string(),
+                *span,
+                "this macro was not run",
+            ),
+            LoweringDiagnostic::MacroMethod { span } => (
+                DiagnosticId::MacroError,
+                Severity::Error,
+                "a macro cannot be a method".to_string(),
+                *span,
+                "write the macro outside the class",
             ),
             LoweringDiagnostic::TestOutsideTestset { kind, span } => (
                 DiagnosticId::InvalidSyntax,

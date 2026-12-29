@@ -19,9 +19,9 @@ use baml_syntax::{
         GenericArgs, GenericParamList, IfExpr, IfLetExpr, IndexExpr, IsExpr, LambdaExpr,
         LiteralExpr, MapEntry, MapLiteral, MatchArm, MatchExpr, MatchGuard, MatchParen,
         ObjectField, ObjectLiteral, OptionalCallExpr, OptionalFieldAccessExpr, OptionalIndexExpr,
-        ParenExpr, PathExpr, PathSegment, ReturnExpr, SiteTokenExpr, SpawnExpr, SpreadElement,
-        TaggedTemplateExpr, ThrowExpr, ThrowsClause, TraceBinding, TupleExpr, TupleFieldExpr,
-        TypeAscription, UnaryExpr, UpcastExpr, WithClause,
+        ParenExpr, PathExpr, PathSegment, QuoteExpr, ReturnExpr, SiteTokenExpr, SpawnExpr,
+        SpreadElement, TaggedTemplateExpr, ThrowExpr, ThrowsClause, TraceBinding, TupleExpr,
+        TupleFieldExpr, TypeAscription, UnaryExpr, UpcastExpr, WithClause,
     },
     ops::{AssignOp, BinaryOp, IS_BINDING_POWER, PREFIX_BINDING_POWER, UnaryOpToken},
     token::{
@@ -709,10 +709,40 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
             None => AnyExpr::Bogus(rejected),
         });
     }
+    if at_quote(p.cur, r)
+        && let Some(kw) = p.cur.eat::<ctx::Quote>()
+        && let Some(l) = p.cur.eat::<punct::LBrace>()
+    {
+        return Ok(AnyExpr::Quote(quote_expr(p, kw, l)));
+    }
     if let Some(head) = p.cur.eat_set::<NameToken>(EXPR_NAME) {
         return Ok(AnyExpr::Path(PathExpr::parse(p, head)));
     }
     Err(p.missing("expression"))
+}
+
+/// At `quote {`, unless the braces are the body of the construct around it
+/// (`if quote { … }`) or hold the fields of an object (`quote { a: 1 }`).
+fn at_quote(cur: Cursor<'_>, r: Restrictions) -> bool {
+    cur.at(TokenKind::Quote)
+        && cur.nth_is(1, TokenKind::LBrace)
+        && !(cur.kind(2).is_some_and(|kind| Ident::KINDS.contains(kind))
+            && cur.nth_is(3, TokenKind::Colon))
+        && r.brace_literal_allowed(cur, cur.pos() + 1)
+}
+
+/// `quote { … }` after its `{`.
+fn quote_expr(p: &mut Parser<'_, '_>, kw: Token!["quote"], l: Token!["{"]) -> Id<QuoteExpr> {
+    if p.in_quote {
+        p.error(
+            "a `quote` cannot be inside another `quote`",
+            p.cur.token_range(kw.idx),
+        );
+    }
+    let outer = std::mem::replace(&mut p.in_quote, true);
+    let body = block(p, l);
+    p.in_quote = outer;
+    p.alloc(Mark::of(kw), QuoteExpr { kw, body })
 }
 
 /// `x`, `a.b.c`: a name and the `.segment`s that follow it. The first segment

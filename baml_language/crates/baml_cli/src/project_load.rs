@@ -888,6 +888,7 @@ pub(crate) fn build_db_from_packages(
             }
         }
     }
+    crate::macros::expand(&mut db);
     Ok((db, workspaces))
 }
 

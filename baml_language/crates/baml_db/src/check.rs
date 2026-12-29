@@ -350,6 +350,7 @@ pub(crate) fn package_level_diagnostics(
             diagnostics.push(shadow.to_diagnostic(db));
         }
     }
+    to_written_places(db, &mut diagnostics);
     diagnostics
 }
 
@@ -407,7 +408,7 @@ impl ProjectDatabase {
         let mut file_paths: HashMap<FileId, std::path::PathBuf> = HashMap::new();
         for file in baml_compiler2_hir::compiler2_all_files(self) {
             let file_id = file.file_id(self);
-            sources.insert(file_id, file.text(self).clone());
+            sources.insert(file_id, file.written_text(self).to_string());
             file_paths.insert(file_id, self.file_location(file).to_path_buf());
         }
 
@@ -437,7 +438,77 @@ impl ProjectDatabase {
 ///
 /// This is a regular function, not a Salsa query. Caching happens at the
 /// underlying query layers (parsing, HIR indexing, type inference).
+///
+/// The spans are places in the files as the user wrote them
+/// ([`SourceFile::written_text`]).
 pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diagnostic> {
+    let mut diagnostics = check_file_text(db, file);
+    to_written_places(db, &mut diagnostics);
+    if let Some(expansion) = file.expansion(db) {
+        for failure in &expansion.failures {
+            let span = Span::new(file.file_id(db), failure.range);
+            diagnostics.push(
+                Diagnostic::error(DiagnosticId::MacroError, failure.message.clone())
+                    .with_primary_span(span),
+            );
+        }
+    }
+    diagnostics
+}
+
+/// Moves every span to where its code was written, for files whose macros were
+/// run. Code that a macro used twice gives the same diagnostic twice, and one is
+/// kept.
+fn to_written_places(db: &dyn baml_compiler2_hir::Db, diagnostics: &mut Vec<Diagnostic>) {
+    let expanded: HashMap<FileId, SourceFile> = db
+        .source_roots()
+        .roots(db)
+        .iter()
+        .flat_map(|root| root.files(db))
+        .filter(|file| file.expansion(db).is_some())
+        .map(|file| (file.file_id(db), *file))
+        .collect();
+    if expanded.is_empty() || diagnostics.is_empty() {
+        return;
+    }
+    let mut kept: Vec<Diagnostic> = Vec::with_capacity(diagnostics.len());
+    for mut diagnostic in diagnostics.drain(..) {
+        let spans = diagnostic
+            .annotations
+            .iter_mut()
+            .map(|annotation| &mut annotation.span)
+            .chain(
+                diagnostic
+                    .related_info
+                    .iter_mut()
+                    .map(|info| &mut info.span),
+            );
+        for span in spans {
+            if let Some(file) = expanded.get(&span.file_id) {
+                span.range = file.written_range(db, span.range);
+            }
+        }
+        // The styled ranges are of the text with the marks.
+        if diagnostic.message.contains("$m") {
+            diagnostic.message = baml_base::without_variable_marks(&diagnostic.message);
+            diagnostic.message_highlights.clear();
+        }
+        for annotation in &mut diagnostic.annotations {
+            if let Some(message) = &mut annotation.message
+                && message.contains("$m")
+            {
+                *message = baml_base::without_variable_marks(message);
+                annotation.message_highlights.clear();
+            }
+        }
+        if !kept.contains(&diagnostic) {
+            kept.push(diagnostic);
+        }
+    }
+    *diagnostics = kept;
+}
+
+fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diagnostic> {
     let file_id = file.file_id(db);
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     let vp = baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file);

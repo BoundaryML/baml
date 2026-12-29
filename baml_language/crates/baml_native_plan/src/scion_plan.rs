@@ -1930,6 +1930,7 @@ fn to_heap_lang(lang: LangPackage) -> HeapLangPackage {
         LangPackage::ClaudeCode => HeapLangPackage::ClaudeCode,
         LangPackage::Codex => HeapLangPackage::Codex,
         LangPackage::Sap => HeapLangPackage::Sap,
+        LangPackage::Ast => HeapLangPackage::Ast,
     }
 }
 

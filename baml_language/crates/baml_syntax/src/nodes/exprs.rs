@@ -48,6 +48,7 @@ pub enum AnyExpr {
     IfLet(Id<IfLetExpr>),
     Match(Id<MatchExpr>),
     Lambda(Id<LambdaExpr>),
+    Quote(Id<QuoteExpr>),
     Array(Id<ArrayLiteral>),
     Map(Id<MapLiteral>),
     Object(Id<ObjectLiteral>),
@@ -406,6 +407,14 @@ pub struct LambdaExpr {
     pub ret: Option<AnyType>,
     pub throws: Option<Id<ThrowsClause>>,
     pub body: Result<Id<Block>, Missing>,
+}
+
+/// `quote { … }`: the code in the braces as a value. A name in it that starts
+/// with `$` is a splice: the variable of that name, put into the code.
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct QuoteExpr {
+    pub kw: Token!["quote"],
+    pub body: Id<Block>,
 }
 
 /// `[a, b, ...rest]` — commas between elements are optional.

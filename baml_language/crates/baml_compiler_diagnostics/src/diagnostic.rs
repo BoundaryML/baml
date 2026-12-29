@@ -497,6 +497,8 @@ pub enum DiagnosticId {
     /// Bare value capture of a call-site-sensitive `inline function`
     /// (`uses_call_site == true`) (E0202, BEP-105).
     CallSiteInlineFunctionValue,
+    /// A macro that could not run, or whose result cannot be used (E0203).
+    MacroError,
 }
 
 impl DiagnosticId {
@@ -717,6 +719,7 @@ impl DiagnosticId {
             DiagnosticId::InvalidInlineTarget => "E0200",
             DiagnosticId::RecursiveInlineFunction => "E0201",
             DiagnosticId::CallSiteInlineFunctionValue => "E0202",
+            DiagnosticId::MacroError => "E0203",
         }
     }
 }

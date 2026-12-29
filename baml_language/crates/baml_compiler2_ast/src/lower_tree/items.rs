@@ -118,6 +118,7 @@ pub fn lower_file_with_stdlib(
             AnyItem::Bogus(_) => {}
         }
     }
+    items.reject_unexpanded_macros();
     if !registrations.is_empty() {
         let init_fn = synthesize_init_test_function(
             &registrations,
@@ -223,6 +224,22 @@ impl<'t> Items<'t> {
         expr.with_span(span)
     }
 
+    /// Every `#[macro]` in the file, reported: the macros of a program are run
+    /// before it is compiled, so one that is still there was not run.
+    fn reject_unexpanded_macros(&mut self) {
+        let tokens = self.v.tree.tokens();
+        if !self.v.tree.text().contains("#[") {
+            return;
+        }
+        for token in tokens.iter() {
+            if tokens.kind(token) == TokenKind::Hash {
+                self.diags.push(LoweringDiagnostic::UnexpandedMacro {
+                    span: self.v.token_range(token),
+                });
+            }
+        }
+    }
+
     // ── Docs, directives, attributes ─────────────────────────────────────────
 
     /// A declaration's docstring: its `///` lines joined with `\n`, each
@@ -237,7 +254,10 @@ impl<'t> Items<'t> {
             .iter()
             .filter_map(|doc| match doc {
                 AnyDoc::Doc(id) => Some(self.v.node(*id).token.idx),
-                AnyDoc::Directive(_) | AnyDoc::Attribute(_) | AnyDoc::Bogus(_) => None,
+                AnyDoc::Directive(_)
+                | AnyDoc::Attribute(_)
+                | AnyDoc::Macro(_)
+                | AnyDoc::Bogus(_) => None,
             })
             .map(|token| {
                 let text = self.v.text(token);
@@ -322,7 +342,11 @@ impl<'t> Items<'t> {
     fn trace_hook(&self, docs: List<AnyDoc>) -> Option<TraceHookDirective> {
         let mut hooks = self.v.tree.list(docs).iter().filter_map(|doc| match doc {
             AnyDoc::Directive(id) if self.v.node(*id).kind == DirectiveKind::Trace => Some(*id),
-            AnyDoc::Directive(_) | AnyDoc::Doc(_) | AnyDoc::Attribute(_) | AnyDoc::Bogus(_) => None,
+            AnyDoc::Directive(_)
+            | AnyDoc::Doc(_)
+            | AnyDoc::Attribute(_)
+            | AnyDoc::Macro(_)
+            | AnyDoc::Bogus(_) => None,
         });
         let directive = *self.v.node(hooks.next()?);
         let second = hooks.next();
@@ -343,7 +367,7 @@ impl<'t> Items<'t> {
     fn attribute_ids(&self, docs: List<AnyDoc>) -> impl Iterator<Item = Id<Attribute>> + 't {
         self.v.tree.list(docs).iter().filter_map(|doc| match doc {
             AnyDoc::Attribute(id) => Some(*id),
-            AnyDoc::Doc(_) | AnyDoc::Directive(_) | AnyDoc::Bogus(_) => None,
+            AnyDoc::Doc(_) | AnyDoc::Directive(_) | AnyDoc::Macro(_) | AnyDoc::Bogus(_) => None,
         })
     }
 
@@ -706,6 +730,11 @@ impl<'t> Items<'t> {
                     &mut tag_ctx,
                 )),
                 AnyClassMember::Method(id) => {
+                    if let Some(macro_kw) = v.node(id).macro_kw {
+                        self.diags.push(LoweringDiagnostic::MacroMethod {
+                            span: v.token_range(macro_kw.idx),
+                        });
+                    }
                     methods.extend(self.function(id));
                 }
                 AnyClassMember::Implements(id) => {

@@ -485,14 +485,26 @@ impl<'db> Highlighter<'db> {
         rc
     }
 
+    /// The styles of [`SourceFile::written_text`].
     pub fn spans(&self, file: SourceFile) -> Vec<HighlightSpan> {
-        self.tokens(file)
+        let expansion = file.expansion(self.db).as_ref();
+        let mut spans: Vec<HighlightSpan> = self
+            .tokens(file)
             .iter()
+            .filter(|token| {
+                expansion.is_none_or(|expansion| !expansion.is_made(token.range.start()))
+            })
             .map(|token| HighlightSpan {
-                range: token.range,
+                range: file.written_range(self.db, token.range),
                 style: semantic_highlight_style(token.token_type, token.modifiers),
             })
-            .collect()
+            .collect();
+        if expansion.is_some() {
+            // A macro can move code, and use it twice.
+            spans.sort_by_key(|span| span.range.start());
+            spans.dedup_by(|next, previous| next.range.start() < previous.range.end());
+        }
+        spans
     }
 
     /// Highlight the verbatim source slice `file.text()[range]`.

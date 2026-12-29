@@ -10,9 +10,9 @@ use baml_syntax::{
         BacktickString, BoundArm, ClassDef, DefaultValue, Directive, DirectiveKind, DocLine,
         DottedName, EnumDef, EnumVariant, Field, FunctionDef, GenericParam, GenericParamBounds,
         GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink,
-        LetItem, MethodSig, Name, Param, ParamList, PathSegment, RemovedItem, RequiresClause,
-        ReturnType, SourceFile, StringLit, TestDef, ThrowsClause, TypeAliasDef, TypeAscription,
-        TypeBindingStmt,
+        LetItem, MacroAttribute, MethodSig, Name, Param, ParamList, PathSegment, RemovedItem,
+        RequiresClause, ReturnType, SourceFile, StringLit, TestDef, ThrowsClause, TypeAliasDef,
+        TypeAscription, TypeBindingStmt,
     },
     token::{
         Ident, KindSet, TokenIdx, TokenKind, TokenSet, ctx, doc, kw, lit, punct,
@@ -120,12 +120,24 @@ fn at_item_start(cur: Cursor<'_>) -> bool {
         TokenKind::DirectiveComment,
     ]));
     cur.at_set(ITEM_START)
+        || at_macro_attribute(cur)
+        || at_macro_function(cur)
         || (cur.at(TokenKind::At) && cur.has_newline_ahead())
         || cur.at_in::<LetIntroducer>()
         || at_inline_function(cur)
         || at_function_modifier(cur)
         || at_rust_class(cur)
         || at_default_implements(cur)
+}
+
+/// At `macro function`: `macro` is an ordinary identifier everywhere else.
+fn at_macro_function(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Macro) && cur.nth_is(1, TokenKind::Function)
+}
+
+/// At the `#[` of a macro attribute.
+fn at_macro_attribute(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Hash) && cur.nth_is(1, TokenKind::LBracket)
 }
 
 /// At `inline function`, `inline rust ["<crate>"] function`, or `inline builtin function`:
@@ -169,6 +181,7 @@ fn at_rust_class(cur: Cursor<'_>) -> bool {
 /// prefixes before `function`.
 #[derive(Default)]
 struct FunctionPrefixes {
+    macro_kw: Option<Token!["macro"]>,
     inline_kw: Option<Token!["inline"]>,
     modifier: Option<Token![FunctionModifier]>,
     rust_crate: Option<Id<StringLit>>,
@@ -177,6 +190,12 @@ struct FunctionPrefixes {
 /// The optional `inline` and `rust` (with optional `"<crate>"`) or `builtin`
 /// prefixes before `function`, if the cursor is at one.
 fn eat_function_prefixes(p: &mut Parser<'_, '_>) -> FunctionPrefixes {
+    if at_macro_function(p.cur) {
+        return FunctionPrefixes {
+            macro_kw: p.cur.eat::<ctx::Macro>(),
+            ..FunctionPrefixes::default()
+        };
+    }
     let inline_kw = if at_inline_function(p.cur) {
         p.cur.eat::<ctx::Inline>()
     } else {
@@ -184,6 +203,7 @@ fn eat_function_prefixes(p: &mut Parser<'_, '_>) -> FunctionPrefixes {
     };
     let (modifier, rust_crate) = eat_function_modifier(p);
     FunctionPrefixes {
+        macro_kw: None,
         inline_kw,
         modifier,
         rust_crate,
@@ -428,6 +448,44 @@ impl Parse for Attribute {
     }
 }
 
+/// `[name.segment(args)]` after the `#` of a macro attribute.
+impl Parse for MacroAttribute {
+    type Head = (Token!["#"], Token!["["]);
+    fn parse(p: &mut Parser<'_, '_>, (hash, l): Self::Head) -> Id<Self> {
+        let path = match p.cur.eat_set::<NameToken>(Ident::KINDS) {
+            Some(head) => Ok(dotted_name(
+                p,
+                head,
+                Ident::KINDS,
+                "macro name segment after dot",
+            )),
+            None => Err(p.missing("macro name")),
+        };
+        let args = attr_args(p, path.is_ok());
+        let r = p.expect::<punct::RBracket>();
+        p.alloc(
+            Mark::of(hash),
+            MacroAttribute {
+                hash,
+                l,
+                path,
+                args,
+                r,
+            },
+        )
+    }
+}
+
+/// Eat the `#[` of a macro attribute.
+fn eat_macro_attribute_head(p: &mut Parser<'_, '_>) -> Option<(Token!["#"], Token!["["])> {
+    if !at_macro_attribute(p.cur) {
+        return None;
+    }
+    p.cur
+        .eat::<punct::Hash>()
+        .zip(p.cur.eat::<punct::LBracket>())
+}
+
 /// The `(args)` of an attribute whose name is there, parsed with normal call arguments.
 fn attr_args(p: &mut Parser<'_, '_>, named: bool) -> Option<Id<ArgList>> {
     if !named {
@@ -507,6 +565,8 @@ pub(crate) enum DocPart {
     Invalid(Token![DocToken], DocProblem),
     /// `@name(args)`, read for its extent; parsed again for its node.
     Attribute(TokenRange),
+    /// `#[name(args)]`, likewise.
+    Macro(TokenRange),
 }
 
 /// Why a doc line is no directive.
@@ -544,7 +604,7 @@ impl DocPart {
         let token = match self {
             DocPart::Doc(token) => token.idx,
             DocPart::Directive(token, _) | DocPart::Invalid(token, _) => token.idx,
-            DocPart::Attribute(tokens) => return *tokens,
+            DocPart::Attribute(tokens) | DocPart::Macro(tokens) => return *tokens,
         };
         TokenRange::new(token, TokenIdx(token.0 + 1))
     }
@@ -565,6 +625,14 @@ fn leading_docs(p: &mut Parser<'_, '_>) -> Vec<DocPart> {
             let mark = p.cur.mark();
             skip_attribute(p);
             parts.push(DocPart::Attribute(p.cur.range_from(mark)));
+        } else if at_macro_attribute(p.cur) {
+            let mark = p.cur.mark();
+            p.probe(|p| {
+                if let Some(head) = eat_macro_attribute_head(p) {
+                    MacroAttribute::parse(p, head);
+                }
+            });
+            parts.push(DocPart::Macro(p.cur.range_from(mark)));
         } else {
             return parts;
         }
@@ -613,13 +681,16 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
             if let DocPart::Attribute(tokens) = part {
                 return AnyDoc::Attribute(alloc_attribute(p, tokens, owner));
             }
+            if let DocPart::Macro(tokens) = part {
+                return AnyDoc::Macro(alloc_macro_attribute(p, tokens));
+            }
             // The declaration's keyword has been read by now: each node
             // spans exactly its own line.
             let (token, end) = (part.tokens().start(), part.tokens().end());
             let text = p.cur.text_of(token).trim_end();
             let message = match owner {
                 DocOwner::Function { name } => match part {
-                    DocPart::Attribute(_) => unreachable!("returned above"),
+                    DocPart::Attribute(_) | DocPart::Macro(_) => unreachable!("returned above"),
                     DocPart::Doc(token) => {
                         return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
                     }
@@ -649,7 +720,7 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                     },
                 },
                 DocOwner::Interface => match part {
-                    DocPart::Attribute(_) => unreachable!("returned above"),
+                    DocPart::Attribute(_) | DocPart::Macro(_) => unreachable!("returned above"),
                     DocPart::Doc(token) => {
                         return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
                     }
@@ -682,7 +753,7 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                     }
                 },
                 DocOwner::Data | DocOwner::Other => match part {
-                    DocPart::Attribute(_) => unreachable!("returned above"),
+                    DocPart::Attribute(_) | DocPart::Macro(_) => unreachable!("returned above"),
                     DocPart::Doc(token) => {
                         return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
                     }
@@ -746,12 +817,29 @@ fn alloc_attribute(
     attribute
 }
 
+/// The node of the macro attribute read at `tokens`. Which declarations a
+/// macro goes on is for the macro to say.
+fn alloc_macro_attribute(p: &mut Parser<'_, '_>, tokens: TokenRange) -> Id<MacroAttribute> {
+    let after = p.cur;
+    p.cur.set_pos(after.sig_index(tokens.start()));
+    let head = eat_macro_attribute_head(p)
+        .unwrap_or_else(|| unreachable!("a macro attribute was read at its `#[`"));
+    let attribute = MacroAttribute::parse(p, head);
+    p.cur = after;
+    attribute
+}
+
 /// Docs that precede nothing they can document: one `Bogus` over their lines,
 /// with the error; `None` when there are none.
 fn reject_docs(p: &mut Parser<'_, '_>, docs: &[DocPart]) -> Option<Id<Bogus>> {
     let tokens = TokenRange::new(docs.first()?.tokens().start(), docs.last()?.tokens().end());
     let range = p.cur.text_range(tokens);
-    let error = if docs.iter().any(|doc| matches!(doc, DocPart::Attribute(_))) {
+    let error = if docs.iter().any(|doc| matches!(doc, DocPart::Macro(_))) {
+        ParseError::InvalidSyntax {
+            message: "a `#[macro]` must directly precede the declaration it changes".to_string(),
+            range,
+        }
+    } else if docs.iter().any(|doc| matches!(doc, DocPart::Attribute(_))) {
         ParseError::InvalidSyntax {
             message:
                 "attributes must directly precede the class, enum, field or variant they annotate"
@@ -1057,9 +1145,12 @@ fn function_def(
     p: &mut Parser<'_, '_>,
     mark: Mark,
     docs: Vec<DocPart>,
-    inline_kw: Option<Token!["inline"]>,
-    modifier: Option<Token![FunctionModifier]>,
-    rust_crate: Option<Id<StringLit>>,
+    FunctionPrefixes {
+        macro_kw,
+        inline_kw,
+        modifier,
+        rust_crate,
+    }: FunctionPrefixes,
     kw: Token!["function"],
 ) -> Id<FunctionDef> {
     let sig = signature(p, kw);
@@ -1076,6 +1167,7 @@ fn function_def(
         mark,
         FunctionDef {
             docs,
+            macro_kw,
             inline_kw,
             modifier,
             rust_crate,
@@ -1098,16 +1190,13 @@ fn interface_method(
     p: &mut Parser<'_, '_>,
     mark: Mark,
     docs: Vec<DocPart>,
-    inline_kw: Option<Token!["inline"]>,
-    modifier: Option<Token![FunctionModifier]>,
-    rust_crate: Option<Id<StringLit>>,
+    prefixes: FunctionPrefixes,
     kw: Token!["function"],
 ) -> AnyInterfaceMember {
-    if modifier.is_some() {
-        return AnyInterfaceMember::Method(function_def(
-            p, mark, docs, inline_kw, modifier, rust_crate, kw,
-        ));
+    if prefixes.modifier.is_some() || prefixes.macro_kw.is_some() {
+        return AnyInterfaceMember::Method(function_def(p, mark, docs, prefixes, kw));
     }
+    let inline_kw = prefixes.inline_kw;
     let sig = signature(p, kw);
     if let Some(l) = p.cur.eat::<punct::LBrace>() {
         let docs = sig.function_docs(p, docs);
@@ -1116,6 +1205,7 @@ fn interface_method(
             mark,
             FunctionDef {
                 docs,
+                macro_kw: None,
                 inline_kw,
                 modifier: None,
                 rust_crate: None,
@@ -1362,19 +1452,13 @@ fn class_def(
                 members.extend(reject_docs(p, &docs).map(AnyClassMember::Bogus));
                 continue;
             }
-            let FunctionPrefixes {
-                inline_kw,
-                modifier,
-                rust_crate: method_rust_crate,
-            } = eat_function_prefixes(p);
+            let prefixes = eat_function_prefixes(p);
             if let Some(kw) = p.cur.eat::<kw::Function>() {
                 members.push(AnyClassMember::Method(function_def(
                     p,
                     member_mark,
                     docs,
-                    inline_kw,
-                    modifier,
-                    method_rust_crate,
+                    prefixes,
                     kw,
                 )));
                 continue;
@@ -1518,21 +1602,9 @@ fn interface_def(
                 members.extend(reject_docs(p, &docs).map(AnyInterfaceMember::Bogus));
                 continue;
             }
-            let FunctionPrefixes {
-                inline_kw,
-                modifier,
-                rust_crate,
-            } = eat_function_prefixes(p);
+            let prefixes = eat_function_prefixes(p);
             if let Some(kw) = p.cur.eat::<kw::Function>() {
-                members.push(interface_method(
-                    p,
-                    member_mark,
-                    docs,
-                    inline_kw,
-                    modifier,
-                    rust_crate,
-                    kw,
-                ));
+                members.push(interface_method(p, member_mark, docs, prefixes, kw));
                 continue;
             }
             if let Some(kw) = p.cur.eat::<ctx::Type>() {
@@ -1734,19 +1806,13 @@ fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
                 }
                 return Ok(AnyImplMember::Bogus(removed_block_attribute(p)));
             }
-            let FunctionPrefixes {
-                inline_kw,
-                modifier,
-                rust_crate,
-            } = eat_function_prefixes(p);
+            let prefixes = eat_function_prefixes(p);
             if let Some(kw) = p.cur.eat::<kw::Function>() {
                 return Ok(AnyImplMember::Method(function_def(
                     p,
                     member_mark,
                     docs,
-                    inline_kw,
-                    modifier,
-                    rust_crate,
+                    prefixes,
                     kw,
                 )));
             }
@@ -2298,11 +2364,7 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
             return Ok(AnyItem::Bogus(removed_block_attribute(p)));
         }
         let (rust, class_rust_crate) = eat_rust_class(p);
-        let FunctionPrefixes {
-            inline_kw,
-            modifier,
-            rust_crate: fn_rust_crate,
-        } = if rust.is_none() {
+        let prefixes = if rust.is_none() {
             eat_function_prefixes(p)
         } else {
             FunctionPrefixes::default()
@@ -2324,15 +2386,7 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
             let docs = alloc_docs(p, docs, DocOwner::Interface);
             Ok(AnyItem::Interface(interface_def(p, mark, docs, kw)))
         } else if let Some(kw) = p.cur.eat::<kw::Function>() {
-            Ok(AnyItem::Function(function_def(
-                p,
-                mark,
-                docs,
-                inline_kw,
-                modifier,
-                fn_rust_crate,
-                kw,
-            )))
+            Ok(AnyItem::Function(function_def(p, mark, docs, prefixes, kw)))
         } else {
             Ok(unattributed_item(p, docs))
         }

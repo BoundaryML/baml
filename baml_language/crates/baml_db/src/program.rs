@@ -63,8 +63,9 @@ fn package_lowering_error(
                 .copied()
                 .find(|f| f.file_id(db) == span.file_id)?;
             let path = baml_compiler2_hir::file_package::artifact_source_path(db, file);
-            let line_starts = build_line_starts(file.text(db));
-            let line = line_starts.partition_point(|&start| start <= u32::from(span.range.start()));
+            let line_starts = build_line_starts(file.written_text(db));
+            let at = file.written_range(db, span.range).start();
+            let line = line_starts.partition_point(|&start| start <= u32::from(at));
             Some(format!("{path}:{line}"))
         })
         .unwrap_or_else(|| baml_compiler2_hir::package::package_label(db, root));
@@ -225,7 +226,7 @@ impl WorldHasErrors {
             && let Some(path) = db.file_id_to_path(span.file_id)
         {
             if let Some(file) = db.get_file(path) {
-                sources.insert(span.file_id, file.text(db).clone());
+                sources.insert(span.file_id, file.written_text(db).to_string());
             }
             file_paths.insert(span.file_id, path.clone());
         }

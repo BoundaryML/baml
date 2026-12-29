@@ -33,7 +33,7 @@ use baml_syntax::{
         AwaitExpr, BinaryExpr, BreakExpr, CallExpr, ContinueExpr, EnvAccessExpr, FieldAccessExpr,
         FileTree, GenericApplyExpr, IndexExpr, IsExpr, LiteralExpr, MapEntry, MapLiteral,
         ObjectField, ObjectLiteral, OptionalCallExpr, OptionalFieldAccessExpr, OptionalIndexExpr,
-        ParenExpr, PathExpr, ReturnExpr, SiteTokenExpr, SpreadElement, StringLit,
+        ParenExpr, PathExpr, QuoteExpr, ReturnExpr, SiteTokenExpr, SpreadElement, StringLit,
         TaggedTemplateExpr, ThrowExpr, TupleExpr, TupleFieldExpr, UnaryExpr, UpcastExpr,
     },
     ops::{BinaryOp, BinaryOpTok},
@@ -754,6 +754,15 @@ impl FormatNode for ContinueExpr {
 // ---------------------------------------------------------------------------
 // Literals
 // ---------------------------------------------------------------------------
+
+/// `quote { … }`
+impl FormatNode for QuoteExpr {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        f.docs
+            .concat([f.keyword(node.kw), Doc::SPACE, f.node(node.body)])
+    }
+}
 
 /// `[a, b]`: all on one line, or one element per line with a trailing
 /// comma; the commas are canonical whether or not the source wrote them.

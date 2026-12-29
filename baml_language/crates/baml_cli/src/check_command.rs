@@ -265,7 +265,7 @@ pub(crate) fn render_project_diagnostics(
     let mut source_files = HashMap::new();
     for source_file in baml_db::baml_compiler2_hir::compiler2_all_files(db) {
         let file_id = source_file.file_id(db);
-        sources.insert(file_id, source_file.text(db).to_string());
+        sources.insert(file_id, source_file.written_text(db).to_string());
         file_paths.insert(file_id, db.file_location(source_file).to_path_buf());
         source_files.insert(file_id, source_file);
     }

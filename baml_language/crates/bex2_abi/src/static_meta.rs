@@ -48,7 +48,7 @@ macro_rules! static_lang_package {
 
 static_lang_package!(
     Baml, Reflect, Ai, Log, Trace, Testing, Assert, Openai, Anthropic, Typesafeai, Google, Aws,
-    Vercel, ClaudeCode, Codex, Sap,
+    Vercel, ClaudeCode, Codex, Sap, Ast,
 );
 
 impl From<PackageKind> for StaticPackageKind {

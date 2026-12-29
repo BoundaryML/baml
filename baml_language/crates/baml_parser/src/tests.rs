@@ -454,7 +454,7 @@ fn docs_and_directives_are_fields_of_their_declaration() {
         .iter()
         .map(|doc| match doc {
             AnyDoc::Directive(id) => Some(t.get(*id).kind),
-            AnyDoc::Doc(_) | AnyDoc::Attribute(_) | AnyDoc::Bogus(_) => None,
+            AnyDoc::Doc(_) | AnyDoc::Attribute(_) | AnyDoc::Macro(_) | AnyDoc::Bogus(_) => None,
         })
         .collect();
     assert_eq!(
@@ -1098,4 +1098,37 @@ fn dollar_names_are_errors() {
             && !parameter.contains("not a valid name"),
         "{parameter}"
     );
+}
+
+#[test]
+fn macro_functions_and_attributes() {
+    let text = "macro function logged(f: ast.Function) -> ast.Item[] { [f] }\n\
+                #[logged]\nfunction a() -> int { 1 }\n\
+                /// Docs.\n#[tools.deprecated(\"use b\", level = 2)]\n@Alias(\"x\")\nclass C {\n  x: int\n  #[logged]\n  function m(self) -> int { 1 }\n}\n\
+                #[m] enum E { A }\n#[m] type T = int\n#[m] interface I { }\n#[m] implements I for C { }\n#[m] const x = 1\n#[m] test \"t\" { 1 }\n";
+    assert_eq!(errors(text), "");
+    assert_eq!(tree(text).matches("MacroAttribute").count(), 9);
+    // `macro` and `quote` are names everywhere else.
+    assert_eq!(
+        errors("function macro(quote: int) -> int { let macro = quote; f(quote = macro) }"),
+        ""
+    );
+    assert!(errors("#[logged]\n").contains("must directly precede the declaration it changes"));
+    assert!(errors("#[]\nfunction a() -> int { 1 }").contains("macro name"));
+    assert!(errors("#[m\nfunction a() -> int { 1 }").contains("']'"));
+}
+
+#[test]
+fn quoted_code_has_splices() {
+    let text =
+        "function f() -> int { let c = quote { let $x = g($y, $z.w); $body }; h(quote { }, c) }";
+    assert_eq!(errors(text), "");
+    assert_eq!(tree(text).matches("QuoteExpr").count(), 2);
+    assert_eq!(errors("function f() -> int { quote { a } }"), "");
+    // Braces with fields construct an object, and a body stays a body.
+    assert!(!tree("function f() -> int { quote { a: 1 } }").contains("QuoteExpr"));
+    assert!(!tree("function f() -> int { if quote { 1 } else { 2 } }").contains("QuoteExpr"));
+    // A splice ends with the quote.
+    assert!(errors("function f() -> int { g(quote { $x }, $y) }").contains("`$y` is not a valid"));
+    assert!(errors("function f() -> int { quote { quote { 1 } } }").contains("inside another"));
 }

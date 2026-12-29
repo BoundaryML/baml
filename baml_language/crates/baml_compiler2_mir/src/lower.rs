@@ -10345,10 +10345,12 @@ impl<'db> LoweringContext<'_, 'db> {
                 Rvalue::Use(Operand::Constant(Constant::String(path)))
             }
             SiteToken::Line | SiteToken::Column => {
-                let text = self.file.text(self.db);
+                let text = self.file.written_text(self.db);
                 let byte_offset = self
                     .span_for_expr(expr_id)
-                    .map_or(0usize, |s| usize::from(s.range.start()))
+                    .map_or(0usize, |s| {
+                        usize::from(self.file.written_range(self.db, s.range).start())
+                    })
                     .min(text.len());
                 let (line, col) = byte_offset_to_line_col(text, byte_offset);
                 let value = if matches!(token, SiteToken::Line) {

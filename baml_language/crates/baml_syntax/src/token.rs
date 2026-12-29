@@ -266,6 +266,14 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("inline")]
     Inline,
+    /// `macro function`: a function that runs while compiling.
+    #[group(contextual)]
+    #[token("macro")]
+    Macro,
+    /// `quote { … }`: code as a value. A name before anything but a `{`.
+    #[group(contextual)]
+    #[token("quote")]
+    Quote,
 
     // ----- punctuation. `>>`, `>>=` and `??` are deliberately absent (see
     // ----- `crate::ops`); `${` is only produced inside template text.
@@ -486,16 +494,16 @@ pub enum TokenKind {
     #[describe = "closing backtick"]
     BacktickEnd,
 
-    // ----- invalid: lexed, but not as anything the grammar has -----------------
-    /// A `#` that opens neither a `#"…"#` string nor a `#!` line: one token,
-    /// so the blanks after it stay trivia and a newline is still seen. The
-    /// `#` rule's callback tells the three apart; a regex for the string
+    /// The `#` of a `#[macro]`: one that opens neither a `#"…"#` string nor a
+    /// `#!` line. It is one token, so the blanks after it stay trivia and a
+    /// newline is still seen. The `#` rule's callback tells the three apart; a regex for the string
     /// opener left Logos reporting a failed `#…"` as this kind with the
     /// failed bytes in its span.
-    #[group(invalid)]
-    #[describe = "`#`"]
+    #[group(punct)]
     #[token("#", hash)]
     Hash,
+
+    // ----- invalid: lexed, but not as anything the grammar has -----------------
     /// A `"…` with no closing quote before the end of the text.
     #[group(invalid)]
     #[describe = "unclosed string literal"]
