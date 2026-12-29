@@ -38,7 +38,9 @@ jobs:
         uses: ./.github/actions/setup-node2
 
       - name: Check that public Convex functions need the server secret
-        run: node scripts/check-convex-guards.mjs
+        run: |
+          node --test scripts/check-convex-guards.test.mjs
+          node scripts/check-convex-guards.mjs
         working-directory: typescript2/app-beps
 
   biome:

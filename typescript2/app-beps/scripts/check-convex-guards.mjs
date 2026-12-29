@@ -41,9 +41,9 @@ const PUBLIC_QUERIES = new Set([
 ]);
 
 const GUARD = String.raw`(?:requireServerSecret|guard)\(args\.secret\);`;
-const GUARDED = new RegExp(String.raw`\bhandler: async \(ctx, args\) => \{\s*(?://[^\n]*\s*)*${GUARD}`);
+const GUARDED = new RegExp(String.raw`\bhandler: async \(ctx, args\) => \{\s*(?://[^\n]*\n\s*)*${GUARD}`);
 const HTTP_GUARDED =
-  /^httpAction\(async \(ctx, request\) => \{\s*try \{\s*requireServerSecret\(request\.headers/;
+  /^httpAction\s*\(async \(ctx, request\) => \{\s*try \{\s*requireServerSecret\(request\.headers/;
 
 const directory = process.argv[2] ?? fileURLToPath(new URL("../convex", import.meta.url));
 const problems = [];
@@ -59,10 +59,10 @@ for (const file of files) {
   const module = file.replace(/\.[jt]sx?$/, "");
 
   // Another name for a builder would hide its functions from the search below.
-  const alias = source.match(/\b(?:query|mutation|action|httpAction) as \w+|\b(?:query|mutation|action)Generic\b/);
+  const alias = source.match(/\b(?:query|mutation|action|httpAction) as \w+|\b(?:query|mutation|action|httpAction)Generic\b|= (?:query|mutation|action|httpAction);|import \* as \w+ from "[^"]*_generated\/server"/);
   if (alias) problems.push(`${file}:${lineAt(alias.index)} uses "${alias[0]}"; use the plain builder`);
 
-  const calls = [...source.matchAll(/(?<![\w.])(query|mutation|action|httpAction)\(/g)];
+  const calls = [...source.matchAll(/(?<![\w.])(query|mutation|action|httpAction)\s*(?:<[^()]*>\s*)?\(/g)];
   for (const [index, call] of calls.entries()) {
     checked++;
     const [, kind] = call;
