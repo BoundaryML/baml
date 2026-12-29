@@ -1,17 +1,16 @@
 //! Blocks and statements. A block's statements are separated by lines; its
-//! value is the final expression with no `;`. A `//#` line in a block is a
-//! statement of its own.
+//! value is the final expression with no `;`.
 
 use baml_syntax::{
     Token,
     nodes::{
         AnyExpr, AnyForHeader, AnyForInit, AnyForStep, AnyStmt, AssignStmt, Block, CForHeader,
-        DeferStmt, EmptyStmt, ExprStmt, ForInHeader, ForStmt, GenericParamBounds, HeaderStmt,
-        LetElse, LetStmt, ParenForInHeader, TypeBindingStmt, WhileLetStmt, WhileStmt,
+        DeferStmt, EmptyStmt, ExprStmt, ForInHeader, ForStmt, GenericParamBounds, LetElse, LetStmt,
+        ParenForInHeader, TypeBindingStmt, WhileLetStmt, WhileStmt,
     },
     ops::AssignOp,
     token::{
-        Ident, KindSet, TokenKind, TokenSet as _, ctx, doc, kw, punct,
+        Ident, KindSet, TokenKind, TokenSet as _, ctx, kw, punct,
         sets::{DocToken, LetIntroducer, TestKw},
     },
     tree::{Id, Missing},
@@ -70,7 +69,6 @@ pub(crate) fn body_lines(
         }
     }
     loop {
-        header_stmts(p, &mut stmts);
         if p.cur.at(TokenKind::RBrace) || p.cur.at_end() || p.cur.at_set(ITEM_KEYWORD) {
             break;
         }
@@ -80,15 +78,6 @@ pub(crate) fn body_lines(
         }
     }
     (stmts, None)
-}
-
-/// The `//#` lines at the cursor, each a statement.
-fn header_stmts(p: &mut Parser<'_, '_>, stmts: &mut Vec<AnyStmt>) {
-    while let Some(token) = p.cur.eat::<doc::HeaderComment>() {
-        stmts.push(AnyStmt::Header(
-            p.alloc(Mark::of(token), HeaderStmt { token }),
-        ));
-    }
 }
 
 /// What one line of a block parsed to.

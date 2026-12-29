@@ -250,15 +250,9 @@ fn shape(tree: &FileTree) -> Vec<String> {
                 {
                     return;
                 }
-                // The rules drop a doc, directive or header line's trailing
-                // blanks.
+                // The rules drop a doc or directive line's trailing blanks.
                 (_, text)
-                    if matches!(
-                        kind,
-                        TokenKind::HeaderComment
-                            | TokenKind::DocComment
-                            | TokenKind::DirectiveComment
-                    ) =>
+                    if matches!(kind, TokenKind::DocComment | TokenKind::DirectiveComment) =>
                 {
                     text.trim_end()
                 }

@@ -778,7 +778,7 @@ pub(crate) mod support {
             Stmt::Continue => {
                 writeln!(output, "{pad}continue").ok();
             }
-            Stmt::Missing | Stmt::HeaderComment { .. } => {}
+            Stmt::Missing => {}
         }
     }
 
@@ -959,9 +959,6 @@ pub(crate) mod support {
             }
             Stmt::Continue => {
                 writeln!(output, "{pad}continue").ok();
-            }
-            Stmt::HeaderComment { name, level } => {
-                writeln!(output, "{pad}// [{level}] {name}").ok();
             }
             Stmt::Missing => {
                 writeln!(output, "{pad}<missing stmt>").ok();
@@ -2126,7 +2123,6 @@ pub(crate) mod support {
                 ),
                 Stmt::Break => "break".into(),
                 Stmt::Continue => "continue".into(),
-                Stmt::HeaderComment { name, level } => format!("// [{level}] {name}"),
                 Stmt::Missing => "<missing stmt>".into(),
             }
         }

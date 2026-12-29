@@ -264,7 +264,7 @@ fn comments() {
     );
     assert_eq!(
         toks("//# section\n"),
-        vec![(K::HeaderComment, "//# section"), (K::Newline, "\n")]
+        vec![(K::LineComment, "//# section"), (K::Newline, "\n")]
     );
     assert_eq!(toks("/// doc"), vec![(K::DocComment, "/// doc")]);
     // A fourth slash makes a plain comment: `////` banners document nothing.
@@ -351,7 +351,7 @@ fn line_comments_sharing_the_directive_prefix() {
         ]
     );
     assert_eq!(toks("//baml:x"), vec![(K::DirectiveComment, "//baml:x")]);
-    assert_eq!(toks("//#x"), vec![(K::HeaderComment, "//#x")]);
+    assert_eq!(toks("//#x"), vec![(K::LineComment, "//#x")]);
     assert_eq!(toks("///x"), vec![(K::DocComment, "///x")]);
 }
 
@@ -701,13 +701,11 @@ fn text_fits_kind(kind: TokenKind, text: &str) -> bool {
         K::LineComment => {
             (line_comment("//")
                 && (!text.starts_with("///") || text.starts_with("////"))
-                && !text.starts_with("//#")
                 && !text.starts_with("//baml:")
                 && !text.starts_with("//rust:"))
                 || line_comment("#!")
         }
         K::DocComment => line_comment("///") && !text.starts_with("////"),
-        K::HeaderComment => line_comment("//#"),
         K::DirectiveComment => line_comment("//baml:") || line_comment("//rust:"),
         K::BlockComment => text.len() >= 4 && text.starts_with("/*") && text.ends_with("*/"),
         K::UnclosedBlockComment => {
