@@ -1062,11 +1062,7 @@ mod tests {
                             .unwrap(),
                     }
                 }));
-                // BUG: `baml build` leaves the project's own package unnamed, so
-                // `__PACKAGE_NAME__` there is `user` where the same package
-                // compiled as a dependency, or as a unit, gives its claimed
-                // name. Named here so that both sides compile one package.
-                SourceRootSpec::new(&place, SourceRootKind::Workspace).named(Name::new(*name))
+                SourceRootSpec::new(&place, SourceRootKind::Workspace)
             } else {
                 SourceRootSpec::new(&place, SourceRootKind::Dependency).named(Name::new(*name))
             };
