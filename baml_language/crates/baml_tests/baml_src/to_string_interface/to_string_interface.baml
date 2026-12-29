@@ -228,12 +228,22 @@ class MedPair {
     marker: MedMarker,
 }
 
-function MedDescribe(pair: MedPair) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function MedDescribe_spec(pair: MedPair) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "MedDescribe",
+        target_function: MedDescribe,
+        args: { "pair": pair },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Describe ${pair}
-    `
+    `,
+    }
+}
+
+function MedDescribe(pair: MedPair, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    MedDescribe_spec(pair = pair).call(client = client, on_event = on_event)
 }
 
 test "an_override_after_a_media_value_is_still_used" {
@@ -257,7 +267,7 @@ test "an_override_after_a_media_part_of_a_prompt_is_still_used" {
         },
         marker: MedMarker { n: 1 },
     };
-    let spec = MedDescribe@spec(pair);
+    let spec = MedDescribe_spec(pair);
     let request = openai.ChatClient.new(api_key = "k").render(ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },

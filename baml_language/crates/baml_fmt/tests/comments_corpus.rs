@@ -16,11 +16,10 @@ use baml_syntax::{
     tree::TreeWalk as _,
 };
 
-const ROOTS: [&str; 5] = [
+const ROOTS: [&str; 4] = [
     "../baml_tests/baml_src",
     "../baml_tests/projects",
     "../baml_builtins2/baml_std",
-    "../../tools/type_quiz",
     "tests/cases",
 ];
 

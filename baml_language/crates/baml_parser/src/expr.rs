@@ -19,16 +19,16 @@ use baml_syntax::{
         GenericArgs, GenericParamList, IfExpr, IfLetExpr, IndexExpr, IsExpr, LambdaExpr,
         LiteralExpr, MapEntry, MapLiteral, MatchArm, MatchExpr, MatchGuard, MatchParen,
         ObjectField, ObjectLiteral, OptionalCallExpr, OptionalFieldAccessExpr, OptionalIndexExpr,
-        ParenExpr, PathExpr, PathSegment, ReturnExpr, SiteTokenExpr, SpawnExpr, SpecExpr,
-        SpreadElement, TaggedTemplateExpr, ThrowExpr, ThrowsClause, TraceBinding, TupleExpr,
-        TupleFieldExpr, TypeAscription, UnaryExpr, UpcastExpr, WithClause,
+        ParenExpr, PathExpr, PathSegment, ReturnExpr, SiteTokenExpr, SpawnExpr, SpreadElement,
+        TaggedTemplateExpr, ThrowExpr, ThrowsClause, TraceBinding, TupleExpr, TupleFieldExpr,
+        TypeAscription, UnaryExpr, UpcastExpr, WithClause,
     },
     ops::{AssignOp, BinaryOp, IS_BINDING_POWER, PREFIX_BINDING_POWER, UnaryOpToken},
     token::{
         Ident, KindSet, TokenKind, TokenSet as _, ctx, kw, punct,
         sets::{
             AnyArrow, CatchKw, LetIntroducer, LiteralExprToken, MemberDot, NameToken, SiteToken,
-            SpecSelector, StringToken, UpcastKw,
+            StringToken, UpcastKw,
         },
     },
     tree::{AnyNodeId, Bogus, Id, Missing, SepItem},
@@ -413,17 +413,26 @@ fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) 
             };
         } else if p.cur.at(TokenKind::At)
             && !p.cur.has_newline_ahead()
-            && p.cur.nth_in::<SpecSelector>(1)
-            && let Some(at) = p.cur.eat::<punct::At>()
+            && matches!(
+                p.cur.text_at(1),
+                Some("spec" | "stream" | "render_prompt" | "build_request" | "parse")
+            )
+            && let Some(dot) = p.cur.eat_in::<MemberDot>()
         {
-            // `F@spec`: an attribute on the next line is never absorbed.
-            let selector = p.expect_in::<SpecSelector>("companion selector");
-            lhs = AnyExpr::Spec(p.alloc(
+            // The removed `F@spec`: a member access with no name. An attribute
+            // on the next line is never absorbed.
+            let error = ParseError::RemovedFeature {
+                message: "`@spec`, `@stream` and the other function companions were removed; write a function that returns an `ai.FunctionSpec`".to_string(),
+                range: p.cur.token_range(dot.idx),
+            };
+            p.cur.skip();
+            let name = Err(p.out.missing(error));
+            lhs = AnyExpr::FieldAccess(p.alloc(
                 mark,
-                SpecExpr {
+                FieldAccessExpr {
                     base: lhs,
-                    at,
-                    selector,
+                    dot,
+                    name,
                 },
             ));
         } else if looks_like_upcast(p.cur)
@@ -431,7 +440,9 @@ fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) 
             && let Some(upcast_kw) = p.cur.eat_in::<UpcastKw>()
         {
             lhs = AnyExpr::Upcast(upcast_expr(p, mark, lhs, dot, upcast_kw));
-        } else if let Some(dot) = p.cur.eat_in::<MemberDot>() {
+        } else if !p.cur.at(TokenKind::At)
+            && let Some(dot) = p.cur.eat_in::<MemberDot>()
+        {
             let expected = if p.cur.tokens().kind(dot.idx) == TokenKind::Dollar {
                 "field name after `'$'`"
             } else {

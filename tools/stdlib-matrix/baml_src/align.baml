@@ -157,27 +157,35 @@ function report_progress(message: string) -> void {
 
 /// A lookup the model wants run.
 class Lookup {
-    tool: string @description("one of: describe, search, examples, docs"),
+    @description("one of: describe, search, examples, docs")
+    tool: string,
     query: string,
-    why: string? @description("what you expect to learn, under 10 words"),
+    @description("what you expect to learn, under 10 words")
+    why: string?,
 }
 
 /// The model asking to see something before it answers.
 class Investigate {
-    lookups: Lookup[] @description("at most 4 at a time"),
+    @description("at most 4 at a time")
+    lookups: Lookup[],
 }
 
 /// What was concluded about one TypeScript symbol.
 class Finding {
-    ts: string @description("the TypeScript id from inside [ ], exactly as written"),
+    @description("the TypeScript id from inside [ ], exactly as written")
+    ts: string,
     verdict: "match" | "divergent" | "unnecessary" | "none",
-    baml: string[] @description(
+    @description(
         "full dotted BAML paths, e.g. baml.time.Instant.now; empty for none and usually for unnecessary",
-    ),
+    )
+    baml: string[],
     confidence: "high" | "medium" | "low",
-    reason: string @description("under 20 words"),
-    divergence: string? @description("how the two differ; only for divergent, under 25 words"),
-    example: CodeExample? @description("only where seeing both spellings teaches something prose cannot"),
+    @description("under 20 words")
+    reason: string,
+    @description("how the two differ; only for divergent, under 25 words")
+    divergence: string?,
+    @description("only where seeing both spellings teaches something prose cannot")
+    example: CodeExample?,
 }
 
 /// The model's answer for every symbol it was asked about.
@@ -309,14 +317,42 @@ ${request.ts_lines.join("\n")}${prior}
 Look up what you need, then answer for every symbol above.`
 }
 
+/// Fills `ai.FunctionSpec.prompt_template` from a `prompt` template.
+function from_prompt(
+    render: (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError,
+) -> (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError {
+    (output_format: ai.OutputFormat) -> {
+        render(ai.Context {
+            client: ai.ContextClient {
+                name: "",
+                provider: "",
+                default_role: "user",
+                allowed_roles: ["system", "user", "assistant"],
+            },
+            tags: {},
+            _output_format: output_format,
+        })
+    }
+}
+
 /// One turn of the conversation with the model.
 function session_step(transcript: string) -> Step {
-    client: Aligner
-    prompt: `
-        ${transcript}
+    session_step_spec(transcript).call()
+}
 
-        ${ctx.output_format()}
-    `
+function session_step_spec(transcript: string) -> ai.FunctionSpec<Step> {
+    ai.FunctionSpec<Step> {
+        spec_name: "session_step",
+        target_function: session_step,
+        args: { "transcript": transcript },
+        default_client: Aligner,
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: from_prompt(prompt`
+            ${transcript}
+
+            ${ctx.output_format()}
+        `),
+    }
 }
 
 /// The last turn, which cannot ask for anything.
@@ -327,12 +363,22 @@ function session_step(transcript: string) -> Step {
 /// Answering is the only shape this call has, so a session cannot spend its
 /// last round asking a seventh time.
 function session_final(transcript: string) -> Answer {
-    client: Aligner
-    prompt: `
-        ${transcript}
+    session_final_spec(transcript).call()
+}
 
-        ${ctx.output_format()}
-    `
+function session_final_spec(transcript: string) -> ai.FunctionSpec<Answer> {
+    ai.FunctionSpec<Answer> {
+        spec_name: "session_final",
+        target_function: session_final,
+        args: { "transcript": transcript },
+        default_client: Aligner,
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: from_prompt(prompt`
+            ${transcript}
+
+            ${ctx.output_format()}
+        `),
+    }
 }
 
 /// One trivial call, before any of the expensive ones.
@@ -347,8 +393,18 @@ function session_final(transcript: string) -> Answer {
 /// This asks the smallest question there is, first, so a misconfigured client
 /// says so while it is still free to fix.
 function preflight(question: string) -> string {
-    client: Aligner
-    prompt: `${question}`
+    preflight_spec(question).call()
+}
+
+function preflight_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "preflight",
+        target_function: preflight,
+        args: { "question": question },
+        default_client: Aligner,
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: from_prompt(prompt`${question}`),
+    }
 }
 
 /// Fails the run if the model client cannot be reached at all.

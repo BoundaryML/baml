@@ -10,8 +10,8 @@ const K // c
 class C {
     x // c
         : int,
-    y: int // c
-        @alias("y"),
+    @alias("y")
+    y: int, // c
 }
 
 implement I for C {

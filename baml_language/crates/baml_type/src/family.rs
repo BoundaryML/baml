@@ -306,11 +306,6 @@ ty_family! {
         /// Similar to TypeScript's `unknown` - any value can be passed where
         /// `Unknown` is expected, but `Unknown` cannot be used
         /// where a specific type is required.
-        ///
-        /// Used in llm.baml for functions like:
-        /// ```baml
-        /// function render_prompt(function_name: string, args: map<string, unknown>) -> PromptAst
-        /// ```
         #[axis(abstract)]
         Unknown = 27,
         /// The bottom type — an expression that never produces a value (`return`,

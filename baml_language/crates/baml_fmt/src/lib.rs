@@ -281,7 +281,7 @@ mod rejection_tests {
     /// A `//#` comment directly above a function formats as a normal line comment.
     #[test]
     fn hash_comment_above_function_is_kept() {
-        let source = "//# generated text\nfunction generate() -> string {\n    client: \"openai/gpt-4o\"\n    prompt: `hello`\n}\n";
+        let source = "//# generated text\nfunction generate() -> string {\n    `hello`\n}\n";
         let formatted = format(source, &FormatOptions::default())
             .expect("a function with a leading `//#` comment formats");
         assert_eq!(formatted, source);

@@ -229,9 +229,23 @@ const TrClient = openai.ResponsesClient.new(
     base_url = "http://localhost:1234",
 );
 
-function TrRender<T>() -> T {
-    client: TrClient
-    prompt: `${ctx.output_format()}`
+function TrRender_spec<T>() -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "TrRender",
+        target_function: TrRender<T>,
+        args: {},
+        default_client: ai.clients.resolve(TrClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
+    }
+}
+
+function TrRender<T>(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    TrRender_spec<T>().call(client = client, on_event = on_event)
+}
+
+function TrRender_render_prompt<T>() -> ai.Prompt {
+    TrRender_spec<T>().prompt()
 }
 
 test "non_equivalent_same_name_classes_in_tuple_slots_fail_before_render" {
@@ -239,7 +253,7 @@ test "non_equivalent_same_name_classes_in_tuple_slots_fail_before_render" {
     let right = reflect.Class.new("TrCollision", { "right": string.type() });
     let type Combined = reflect.Tuple.new([left, reflect.Tuple.new([right])]);
     assert.equal(
-        TrRender@render_prompt<Combined>().text() catch (e) {
+        TrRender_render_prompt<Combined>().text() catch (e) {
             reflect.errors.CompilationError => {
                 `${e.diagnostics[0].code}|${e.diagnostics[0].message}`
             },
@@ -255,7 +269,7 @@ test "equivalent_same_name_classes_behind_tuple_fields_still_render" {
     let left = reflect.Class.new("TrOuter", { "pair": reflect.Tuple.new([left_inner, int.type()]) });
     let right = reflect.Class.new("TrOuter", { "pair": reflect.Tuple.new([right_inner, int.type()]) });
     let type Both = reflect.Union.new([left, right]);
-    let rendered = TrRender@render_prompt<Both>().text() catch (e) {
+    let rendered = TrRender_render_prompt<Both>().text() catch (e) {
         reflect.errors.CompilationError => {
             `${e.diagnostics[0].code}|${e.diagnostics[0].message}`
         },
@@ -275,7 +289,7 @@ test "open_interface_in_a_tuple_slot_is_rejected" {
         { "pair": reflect.Tuple.new([int.type(), reflect.Tuple.new([reflect.Type.of<TrOpen>()])]) },
     );
     let type Holder = holder;
-    let rendered = TrRender@render_prompt<Holder>().text() catch (e) {
+    let rendered = TrRender_render_prompt<Holder>().text() catch (e) {
         reflect.errors.CompilationError => {
             `${e.diagnostics[0].code}|${e.diagnostics[0].message}`
         },

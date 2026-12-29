@@ -5,47 +5,63 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0015
 
   × unknown tag `stream.not_null`
-    ╭─[classes.baml:11:22]
- 11 │     details string? @stream.not_null
-    ·                      ───────────────
+    ╭─[classes.baml:15:6]
+ 15 │     @stream.not_null
+    ·      ───────────────
     ╰────
 
   [type] E0015
 
   × unknown tag `stream.with_state`
-    ╭─[classes.baml:13:19]
- 13 │     state string @stream.with_state
-    ·                   ─────────────────
+    ╭─[classes.baml:18:6]
+ 18 │     @stream.with_state
+    ·      ─────────────────
     ╰────
 
   [type] E0015
 
   × unknown tag `stream.not_null`
-    ╭─[classes.baml:16:123]
- 16 │     multiple string? @sap.Description(text = "Multiple attributes") @sap.Alias(name = "multiple_alias") @sap.stream.Done @stream.not_null
-    ·                                                                                                                           ───────────────
+    ╭─[classes.baml:25:6]
+ 25 │     @stream.not_null
+    ·      ───────────────
     ╰────
 
-  [type] E0003
+  [type] E0001
 
-  × unresolved name: `GPT4`
-   ╭─[functions.baml:7:13]
- 7 │     client: GPT4
-   ·             ────
+  × mismatched types
+   ╭─[functions.baml:1:35]
+ 1 │ ╭─▶ function GetUser(id: int) -> User {
+ 2 │ │       `Get user ${id}`
+ 3 │ ├─▶ }
+   · ╰──── expected `User`, found `string`
    ╰────
 
-  [type] E0003
+  [type] E0001
 
-  × unresolved name: `GPT4`
-    ╭─[functions.baml:13:13]
- 13 │     client: GPT4
-    ·             ────
+  × mismatched types
+   ╭─[functions.baml:5:32]
+ 5 │ ╭─▶ function GetStatus() -> Status {
+ 6 │ │       `Get status`
+ 7 │ ├─▶ }
+   · ╰──── expected `Status`, found `"Get status"`
+   ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[functions.baml:10:45]
+ 10 │ ╭─▶ function GetMixedList() -> (int | string)[] {
+ 11 │ │       `Get mixed list`
+ 12 │ ├─▶ }
+    · ╰──── expected `(int | string)[]`, found `"Get mixed list"`
     ╰────
 
-  [type] E0003
+  [type] E0001
 
-  × unresolved name: `GPT4`
-    ╭─[functions.baml:18:13]
- 18 │     client: GPT4
-    ·             ────
+  × mismatched types
+    ╭─[functions.baml:14:53]
+ 14 │ ╭─▶ function GetMixedMap() -> map<string, int | string> {
+ 15 │ │       `Get mixed map`
+ 16 │ ├─▶ }
+    · ╰──── expected `map<string, int | string>`, found `"Get mixed map"`
     ╰────

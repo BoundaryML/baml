@@ -219,6 +219,7 @@ module.exports = grammar({
 
     class_declaration: ($) =>
       seq(
+        repeat($.attribute),
         'class',
         field('name', $.identifier),
         optional(field('type_parameters', $.generic_parameters)),
@@ -232,28 +233,26 @@ module.exports = grammar({
         $.field_declaration,
         $.function_declaration,
         $.implements_block,
-        $.block_attribute,
         $.empty_statement,
       ),
 
-    // `name string`, `name: string`, trailing `,`/`;`, attributes possibly on
-    // following lines (the parser is newline-blind here; so are we).
+    // `name string`, `name: string`, trailing `,`/`;`, attributes before it.
     field_declaration: ($) =>
       prec.right(
         choice(
           seq(
+            repeat($.attribute),
             field('name', $.identifier),
             optional(':'),
             field('type', $._type),
-            repeat($.attribute),
             optional(choice(',', ';')),
           ),
           // Contextual keywords: names when the colon follows.
           seq(
+            repeat($.attribute),
             field('name', alias(choice('throws', 'implements'), $.identifier)),
             ':',
             field('type', $._type),
-            repeat($.attribute),
             optional(choice(',', ';')),
           ),
         ),
@@ -264,20 +263,21 @@ module.exports = grammar({
     // ==========================================================================
 
     enum_declaration: ($) =>
-      seq('enum', field('name', $.identifier), field('body', $.enum_body)),
+      seq(
+        repeat($.attribute),
+        'enum',
+        field('name', $.identifier),
+        field('body', $.enum_body),
+      ),
 
     enum_body: ($) =>
-      seq(
-        '{',
-        repeat(choice($.enum_variant, $.block_attribute, $.empty_statement)),
-        '}',
-      ),
+      seq('{', repeat(choice($.enum_variant, $.empty_statement)), '}'),
 
     enum_variant: ($) =>
       prec.right(
         seq(
-          field('name', $.identifier),
           repeat($.attribute),
+          field('name', $.identifier),
           optional(choice(',', ';')),
         ),
       ),
@@ -288,6 +288,7 @@ module.exports = grammar({
 
     interface_declaration: ($) =>
       seq(
+        repeat($.attribute),
         'interface',
         field('name', $.identifier),
         optional(field('type_parameters', $.generic_parameters)),
@@ -305,7 +306,6 @@ module.exports = grammar({
             $.field_declaration,
             $.function_declaration,
             $.associated_type_declaration,
-            $.block_attribute,
             $.empty_statement,
           ),
         ),
@@ -631,13 +631,6 @@ module.exports = grammar({
         optional(field('arguments', $.attribute_arguments)),
       ),
 
-    block_attribute: ($) =>
-      seq(
-        '@@',
-        field('name', $.attribute_name),
-        optional(field('arguments', $.attribute_arguments)),
-      ),
-
     // `description`, `stream.done`, `dynamic` (keyword reused as a name).
     attribute_name: ($) =>
       seq(
@@ -931,13 +924,14 @@ module.exports = grammar({
 
     // `Extract@spec(raw)`, `Extract @parse(reply)`: a function's companion.
     // The real parser accepts exactly these names, with spaces but no newline
-    // before `@`; the immediate token skips no extras, so it can't cross one.
+    // before `@`, which would begin the next declaration's attribute (so it
+    // outranks a plain `@`); the immediate token skips no extras, so it can't cross one.
     companion_expression: ($) =>
       prec(
         PREC.MEMBER,
         seq(
           field('function', $._expression),
-          token.immediate(/[ \t]*@/),
+          token.immediate(prec(1, /[ \t]*@/)),
           field(
             'companion',
             alias(

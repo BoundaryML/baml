@@ -264,7 +264,6 @@ unicode-width = { version = "0.2" }
 url = "2.5"
 uuid = { version = "1", features = [ "serde", "v4" ] }
 walkdir = { version = "2.4" }
-wasm-bindgen = "0.2"
 wasm-encoder = { version = "0.244", default-features = false, features = [ "std" ] }
 wasmparser = { version = "0.244", default-features = false, features = [ "std", "validate", "features" ] }
 webbrowser = "1.0.5"
@@ -407,9 +406,9 @@ overflow-checks = true
 
 # Tests run the compiler thousands of times, in process and through spawned
 # debug `baml-cli`s, so test time dwarfs build time. At opt-level 0 the
-# compiler test suite takes about four times as long as at opt-level 1, and
-# its two slowest type-quiz tests exceed their timeout. Raising dependencies
-# alone to opt-level 3 does not help: the time is spent in our own crates.
+# compiler test suite takes about four times as long as at opt-level 1.
+# Raising dependencies alone to opt-level 3 does not help: the time is spent
+# in our own crates.
 # The `test` profile inherits this, and debug assertions and overflow checks
 # stay on.
 [profile.dev]

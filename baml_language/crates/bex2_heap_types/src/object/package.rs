@@ -154,8 +154,8 @@ pub enum LangPackage {
     /// Reflection: `reflect.Type`, `reflect.AnyFunction`, `reflect.AnyClass`
     /// and the sealed `reflect.<Kind>` views.
     Reflect,
-    /// LLM functions and clients; the `client:` desugar and prompt lowering
-    /// name its declarations.
+    /// LLM specs, clients and agents; prompt template lowering names its
+    /// declarations.
     Ai,
     /// The `log` package, whose `info`/`debug`/`warn`/`error` are the
     /// compiler intrinsics MIR lowers to log statements.

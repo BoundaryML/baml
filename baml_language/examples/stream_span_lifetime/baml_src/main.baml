@@ -1,11 +1,39 @@
-// Offline and unchanged between nightly and the local build.
+// Offline: the client is scripted.
 class Answer {
     value: int,
 }
 
+/// Fills `ai.FunctionSpec.prompt_template` from a `prompt` template.
+function from_prompt(
+    render: (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError,
+) -> (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError {
+    (output_format: ai.OutputFormat) -> {
+        render(ai.Context {
+            client: ai.ContextClient {
+                name: "",
+                provider: "",
+                default_role: "user",
+                allowed_roles: ["system", "user", "assistant"],
+            },
+            tags: {},
+            _output_format: output_format,
+        })
+    }
+}
+
+function Extract_spec(input: string) -> ai.FunctionSpec<Answer> {
+    ai.FunctionSpec<Answer> {
+        spec_name: "Extract",
+        target_function: Extract,
+        args: { "input": input },
+        default_client: ai.clients.resolve("openai/gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: from_prompt(prompt`Extract ${input}. ${ctx.output_format()}`),
+    }
+}
+
 function Extract(input: string) -> Answer {
-    client: "openai/gpt-4o-mini"
-    prompt: `Extract ${input}. ${ctx.output_format()}`
+    Extract_spec(input).call()
 }
 
 class Scripted {
@@ -40,7 +68,7 @@ class Scripted {
 }
 
 function consume(input: string, chunks: string[]) -> void {
-    let stream = Extract@stream(input, client = Scripted { chunks: chunks });
+    let stream = ai.stream.from_spec<Answer>(Extract_spec(input), client = Scripted { chunks: chunks });
     while (true) {
         match (stream.next()) {
             ai.stream.Done => {
@@ -53,7 +81,7 @@ function consume(input: string, chunks: string[]) -> void {
 }
 
 function abandon() -> void {
-    let stream = Extract@stream("abandoned", client = Scripted { chunks: ["{\"value\":", "42}"] });
+    let stream = ai.stream.from_spec<Answer>(Extract_spec("abandoned"), client = Scripted { chunks: ["{\"value\":", "42}"] });
     let _ = stream.next();
     // Drop without EOF. This is neither success nor evidence of cancellation.
 }

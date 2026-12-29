@@ -4,8 +4,10 @@ class KeyClass {
 
 enum KeyEnum {
     Alpha,
-    Beta @sap.Alias(name = "beta_key"),
-    Hidden @sap.Skip,
+    @sap.Alias(name = "beta_key")
+    Beta,
+    @sap.Skip
+    Hidden,
 }
 
 test "primitive_maps_preserve_round_trip" {

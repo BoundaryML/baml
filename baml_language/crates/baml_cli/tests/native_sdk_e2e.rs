@@ -739,7 +739,6 @@ const FILE_NAMES: &[&str] = &[
     "init_native_",
     "__init__",
     "_baml_sources",
-    "_function_registry",
     "_invocation_types",
     "_inlinedbaml",
     "_typemap",

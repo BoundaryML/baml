@@ -13,7 +13,7 @@ use baml_bcu::{
 };
 use baml_compiler2_hir::{
     contributions::Definition,
-    item_data::{function_data, function_llm_meta, let_source_map},
+    item_data::{function_data, let_source_map},
     loc::{FunctionLoc, LetLoc},
     package::{is_served_from_interface, lang_roots, package_functions, visible_packages},
 };
@@ -539,9 +539,7 @@ fn lower_one_local_func<'db>(
                 func_data.metadata.is_language_internal,
                 func_data.metadata.origin,
             );
-            mir.body_meta = if function_llm_meta(db, func_loc).is_some() {
-                Some(bcu_mir::FunctionMeta::Llm)
-            } else if is_model_invoke(db, func_loc) {
+            mir.body_meta = if is_model_invoke(db, func_loc) {
                 Some(bcu_mir::FunctionMeta::ModelInvoke)
             } else {
                 None

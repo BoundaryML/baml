@@ -94,29 +94,32 @@ enum:
 alias:
   summary: "Overrides the prompt and parsed name of a class, enum, field, or enum variant via the `sap.Alias` typed tag."
   syntax: |
+    @sap.Alias(name = "user")
     class User {
-      user_id: string @sap.Alias(name = "id"),
-      @@sap.Alias(name = "user")
+      @sap.Alias(name = "id")
+      user_id: string,
     }
   details: |
-    `@sap.Alias(name = "...")` applies to fields and enum variants. `@@sap.Alias(name = "...")` applies to classes and enums. Each declaration accepts at most one `sap.Alias` tag, and `name` must be passed by name as a compile-time string constant.
+    Write `@sap.Alias(name = "...")` before the class, enum, field or enum variant it renames. Each declaration accepts at most one `sap.Alias` tag, and `name` must be passed by name as a compile-time string constant.
 
 description:
   summary: "Attaches a human-readable prompt description to a class, enum, field, or enum variant via the `sap.Description` typed tag."
   syntax: |
+    @sap.Description(text = "A user returned by the API")
     class User {
-      name: string @sap.Description(text = "The user's display name"),
-      @@sap.Description(text = "A user returned by the API")
+      @sap.Description(text = "The user's display name")
+      name: string,
     }
   details: |
-    `@sap.Description(text = "...")` applies to fields and enum variants. `@@sap.Description(text = "...")` applies to classes and enums. Each declaration accepts at most one `sap.Description` tag, and `text` must be passed by name as a compile-time string constant.
+    Write `@sap.Description(text = "...")` before the class, enum, field or enum variant it describes. Each declaration accepts at most one `sap.Description` tag, and `text` must be passed by name as a compile-time string constant.
 
 skip:
   summary: "Excludes a field or enum variant from LLM prompts and SAP schemas via the `sap.Skip` typed tag."
   syntax: |
     class InternalRecord {
       public_value: string,
-      internal_value: string @sap.Skip,
+      @sap.Skip
+      internal_value: string,
     }
   details: |
     `@sap.Skip` takes no arguments and may appear at most once on a class field or enum variant.
@@ -125,11 +128,12 @@ stream.done:
   summary: "Holds a field at its default, or a whole class back, until the streamed value is complete via the `sap.stream.Done` typed tag."
   syntax: |
     class Article {
-      slug: string @sap.stream.Done,
+      @sap.stream.Done
+      slug: string,
       body: string,
     }
   details: |
-    `@sap.stream.Done` applies to a class field: while the value is incomplete the partial parse uses the field's default, `""` for a string, rather than the text received so far. `@@sap.stream.Done` applies to a class: the object has no partial parse until every field is complete. Without either, a field streams its partial value whenever its type has one, which strings, arrays, maps, classes, and unions do. Takes no arguments, at most once per declaration.
+    On a class field, `@sap.stream.Done` works per value: while the value is incomplete the partial parse uses the field's default, `""` for a string, rather than the text received so far. On a class, the object has no partial parse until every field is complete. Without either, a field streams its partial value whenever its type has one, which strings, arrays, maps, classes, and unions do. Takes no arguments, at most once per declaration.
 
 rust_type:
   summary: "Standard library only: the class's state lives in the runtime, not in fields."
@@ -145,7 +149,8 @@ stream.must_exist:
   syntax: |
     class Invoice {
       customer: string,
-      currency: string @sap.stream.MustExist,
+      @sap.stream.MustExist
+      currency: string,
     }
   details: |
     A class field normally has a default the partial parse uses before the field arrives, `""` for a string. `@sap.stream.MustExist` makes that default `never`, and a class with any `never` field has no partial parse, so nothing is produced for `Invoice` until `currency` is present. Reach for it when a partial object missing that field would mislead. Applies to class fields only. Takes no arguments, at most once per declaration.
@@ -153,20 +158,22 @@ stream.must_exist:
 json:
   summary: "An untyped JSON value, and the `baml.json.*` typed tags that set a class's JSON shape."
   syntax: |
+    @baml.json.OmitNulls
     class Network {
-      vpcId: string @baml.json.Rename(key = "vpc_id"),
-      extra: map<string, json> @baml.json.Flatten,
-
-      @@baml.json.OmitNulls
+      @baml.json.Rename(key = "vpc_id")
+      vpcId: string,
+      @baml.json.Flatten
+      extra: map<string, json>,
     }
   details: |
-    `json` is `baml.json.json`: `null`, a bool, a number, a string, a list or a map. Reach an arm with `match`, or decode it with `baml.json.to<T>`. To shape a class's JSON, use `@baml.json.Rename(key = "...")`, `@baml.json.Flatten`, `@baml.json.Fallback` and `@@baml.json.OmitNulls`. Prefer them to a `baml.ToJson` or `baml.FromJson` override: they need no code, and generated `serde` impls follow them. A class can't have both.
+    `json` is `baml.json.json`: `null`, a bool, a number, a string, a list or a map. Reach an arm with `match`, or decode it with `baml.json.to<T>`. To shape a class's JSON, use `@baml.json.Rename(key = "...")`, `@baml.json.Flatten`, `@baml.json.Fallback` and `@baml.json.OmitNulls`. Prefer them to a `baml.ToJson` or `baml.FromJson` override: they need no code, and generated `serde` impls follow them. A class can't have both.
 
 json.rename:
   summary: "Sets a field's JSON key, or an enum variant's JSON string via the `baml.json.Rename` typed tag."
   syntax: |
     class Network {
-      vpcId: string @baml.json.Rename(key = "vpc_id"),
+      @baml.json.Rename(key = "vpc_id")
+      vpcId: string,
     }
   details: |
     The field reads from and writes to this key under every naming, in `baml.json` and in the Rust SDK's `serde` impls. `@sap.Alias` stays the name a model is shown. A field with both uses `@baml.json.Rename` as its JSON key, and a model's answer may use either. A class with a `baml.ToJson` or `baml.FromJson` override can't use `@baml.json.*` tags.
@@ -176,7 +183,8 @@ json.flatten:
   syntax: |
     class Config {
       id: string,
-      extra: map<string, json> @baml.json.Flatten,
+      @baml.json.Flatten
+      extra: map<string, json>,
     }
   details: |
     The field writes its keys next to the class's other fields. If the map holds a key a declared field also writes, the declared field wins and the map entry is skipped. A class has one `@baml.json.Flatten` or `@baml.json.Fallback` field.
@@ -186,7 +194,8 @@ json.fallback:
   syntax: |
     class NetworkOther {
       type: "UNKNOWN",
-      raw: map<string, json> @baml.json.Fallback,
+      @baml.json.Fallback
+      raw: map<string, json>,
     }
   details: |
     The field holds the whole object, and writes it back and nothing else. The class's other fields must be literals: they name the union's tag, which every other member has too. An object with no tag is an error. Only the tag decides: once it picks a member, anything else wrong is an error rather than a fall through to the fallback. Members sharing a tag value are told apart by the next literal field. The compiler rejects a union with a member that has no tag, such as a map, or with two members no literal field tells apart.
@@ -194,11 +203,10 @@ json.fallback:
 json.omit_nulls:
   summary: "Leaves a class's optional fields out of its JSON while they hold `null` via the `baml.json.OmitNulls` typed tag."
   syntax: |
+    @baml.json.OmitNulls
     class Request {
       name: string,
       note: string?,
-
-      @@baml.json.OmitNulls
     }
   details: |
     Reading doesn't change: a missing optional field reads as `null`. It applies to the class's own fields, not to nested classes. A field is optional when its declared type has a `null` arm. A `json` field keeps its `null`, because there `null` is a value.
@@ -208,15 +216,16 @@ trace.redact:
   syntax: |
     class Account {
         name: string,
-        api_key: string @trace.Redact,
+        @trace.Redact
+        api_key: string,
     }
 
+    @trace.Redact
     class Credentials {
         token: string,
-        @@trace.Redact
     }
   details: |
-    A recording keeps a marker saying the value was redacted in its place, wherever the value is captured: a function's inputs or output, a thrown error, or `log.*` data. `@trace.redact` applies to a class field, and `@@trace.redact` to a class, whose every instance is withheld whole, fields and all. Only recordings change: the program reads, prints and serializes the value as before. A value copied out of a redacted field into a plain string or another field is recorded as that copy. Takes no arguments, at most once per declaration.
+    A recording keeps a marker saying the value was redacted in its place, wherever the value is captured: a function's inputs or output, a thrown error, or `log.*` data. `@trace.Redact` goes before a class field, or before a class, whose every instance is then withheld whole, fields and all. Only recordings change: the program reads, prints and serializes the value as before. A value copied out of a redacted field into a plain string or another field is recorded as that copy. Takes no arguments, at most once per declaration.
 
 $trace:
   summary: "The tracing options of one call: a hidden parameter every function takes, and a directive on a function declaration."
@@ -234,9 +243,9 @@ $trace:
         cents
     }
   details: |
-    A recording keeps a call as a span or as timing. A span is one row of `baml query`'s `spans` table, with its parent, times, status and captured values. A timing call adds to its function's totals in `profiler` and keeps no row and no values. At the default level (`BAML_TELEMETRY=medium`), AI functions are spans and other functions are timing. A root call and every `spawn` are spans of type `future`.
+    A recording keeps a call as a span or as timing. A span is one row of `baml query`'s `spans` table, with its parent, times, status and captured values. A timing call adds to its function's totals in `profiler` and keeps no row and no values. At the default level (`BAML_TELEMETRY=medium`), functions are timing. A root call and every `spawn` are spans of type `future`.
 
-    `trace.span()` records the call as a span and captures its inputs and its output. `inputs = false` or `output = false` leaves one out, and `trace.empty_span()` leaves out both. AI functions are the exception: they capture their inputs, output and error by default, and a call-site `false` or `trace.empty_span()` does not turn that off. To keep an AI function's values out of a recording, use `@trace.redact`, or call it with `trace.timing()` or `trace.hidden()`. When a call throws or panics, the innermost span the error escapes records it, an AI function's or one made by `BAML_TELEMETRY=high` included. An outer span records it again only with `error = true`, and `error = false` passes it to the next span out. An AI function's span is the exception: it records every error that escapes it, whatever its `error` option. A failed future carries the error that escaped it. `http_bodies = false` in `baml.toml` keeps every error value out. `trace.timing()` keeps timing only and `trace.hidden()` leaves the call out. `trace.context(distinct_id = ..., metadata = {...})` sets the distinct id and metadata of the call and of everything it runs; `baml query` serves them as `context_distinct_id` and `context_metadata`. Builders chain: `trace.context(...).span()`. The mode and the capture requests apply to that one call, not to the calls it makes.
+    `trace.span()` records the call as a span and captures its inputs and its output. `inputs = false` or `output = false` leaves one out, and `trace.empty_span()` leaves out both. When a call throws or panics, the innermost span the error escapes records it, one made by `BAML_TELEMETRY=high` included. An outer span records it again only with `error = true`, and `error = false` passes it to the next span out. A failed future carries the error that escaped it. `http_bodies = false` in `baml.toml` keeps every error value out. `trace.timing()` keeps timing only and `trace.hidden()` leaves the call out. `trace.context(distinct_id = ..., metadata = {...})` sets the distinct id and metadata of the call and of everything it runs; `baml query` serves them as `context_distinct_id` and `context_metadata`. Builders chain: `trace.context(...).span()`. The mode and the capture requests apply to that one call, not to the calls it makes.
 
     The directive `/// baml:$trace=<name>` takes `trace.span`, `trace.empty_span`, `trace.timing` or `trace.hidden`, or the name of a `throws never` function that returns the `trace.Options` to use. A value that must not be recorded is withheld with `@trace.redact`. See `baml describe trace` and `baml describe trace.redact`.
 
@@ -287,20 +296,6 @@ methods:
     }
   details: |
     See `baml describe method` for class methods, interface methods, default methods, and `self`.
-
-client:
-  summary: "Selects the default client for an LLM function."
-  syntax: |
-    const Chat = openai.ResponsesClient.new(model = "gpt-4o");
-
-    function Answer(question: string) -> string {
-      client: Chat
-      prompt: `${question}`
-    }
-  details: |
-    The field accepts a value implementing `ai.Client` or a "provider/model"
-    shorthand such as `"openai/gpt-4o"`. Pass `client = ...` at a call site to
-    override the default for that call.
 
 google-ai:
   summary: "Uses Gemini models through the Google AI Studio API."
@@ -393,7 +388,7 @@ retry_policy:
     const Chat = openai.ResponsesClient.new(model = "gpt-4o-mini");
     const Reliable = ai.clients.Retry.new(inner = Chat, max_attempts = 3);
   details: |
-    Use `client: Reliable` in an LLM function to use the wrapped client.
+    Pass it as the `default_client` of an `ai.FunctionSpec`, or as `client = Reliable` to `spec.call`.
 
 env:
   summary: "Names an environment variable to read later, without reading it now."

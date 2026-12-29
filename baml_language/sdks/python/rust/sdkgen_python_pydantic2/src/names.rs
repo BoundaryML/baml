@@ -47,13 +47,6 @@ impl BindingRole {
         matches!(self, Self::Direct)
     }
 
-    pub(crate) const fn registry_key(self) -> &'static str {
-        match self {
-            Self::Direct => "direct",
-            Self::DirectSync => "direct_sync",
-        }
-    }
-
     fn candidate(self, direct_name: &str) -> String {
         match self {
             Self::Direct => direct_name.to_string(),

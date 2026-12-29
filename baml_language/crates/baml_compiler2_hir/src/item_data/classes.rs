@@ -10,7 +10,7 @@ use crate::{
     type_ref::{TypeRefBuilder, TypeRefSourceMap, TypeRefStore},
 };
 
-/// Raw `@` / `@@` tags written on a class and its fields, plus their lowered
+/// Raw `@` tags written on a class and its fields, plus their lowered
 /// argument expressions. Kept separate from [`ClassData`] so tag spans and
 /// argument expressions stay out of the span-free class signature firewall.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,7 +21,7 @@ pub struct ClassTags {
     pub exprs: ast::TagExprs,
 }
 
-/// Raw `@` / `@@` tags and argument expressions for one class.
+/// Raw `@` tags and argument expressions for one class.
 #[salsa::tracked(returns(clone))]
 pub fn class_tags<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> Arc<ClassTags> {
     let file = class.file(db);

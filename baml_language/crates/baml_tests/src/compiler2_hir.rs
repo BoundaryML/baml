@@ -85,10 +85,7 @@ mod tests {
         let mut db = make_db();
 
         let _file_a = db.file("a.baml", "class Foo { name string }");
-        let _file_b = db.file(
-            "b.baml",
-            "function bar(x: string) -> string { client: \"openai/gpt-4o-mini\"\nprompt: `hi` }",
-        );
+        let _file_b = db.file("b.baml", "function bar(x: string) -> string { `hi` }");
 
         let user_pkg_id = db.workspace_root().unwrap();
         let items = package_items(&db, user_pkg_id);
@@ -140,7 +137,7 @@ mod tests {
         let mut db = make_db();
         let _f = db.file(
             "methods.baml",
-            "class MyClass {\n  name string\n  function helper(x: string) -> string { client: \"openai/gpt-4o-mini\"\nprompt: `hi` }\n}",
+            "class MyClass {\n  name string\n  function helper(x: string) -> string { `hi` }\n}",
         );
 
         let pkg_id = db.workspace_root().unwrap();
@@ -239,10 +236,7 @@ mod tests {
     #[test]
     fn item_tree_stores_function_data() {
         let mut db = make_db();
-        let file = db.file(
-            "fn.baml",
-            "function greet(name: string) -> string { client: \"openai/gpt-4o-mini\"\nprompt: `hi` }",
-        );
+        let file = db.file("fn.baml", "function greet(name: string) -> string { `hi` }");
 
         // Find the function via the firewall.
         let greet = *baml_compiler2_hir::item_data::file_functions(&db, file)
@@ -253,25 +247,11 @@ mod tests {
             .expect("function 'greet' should be in item tree");
         let func = baml_compiler2_hir::item_data::function_data(&db, greet);
 
-        assert_eq!(
-            func.params.len(),
-            3,
-            "LLM function should have user params plus injected client and on_event params"
-        );
+        assert_eq!(func.params.len(), 1);
         assert_eq!(
             func.params[0].name,
             Name::new("name"),
             "param name should be 'name'"
-        );
-        assert_eq!(
-            func.params[1].name,
-            Name::new("client"),
-            "LLM function should append default client param"
-        );
-        assert_eq!(
-            func.params[2].name,
-            Name::new("on_event"),
-            "LLM function should append default on_event param"
         );
         assert!(
             func.return_type.is_some(),
@@ -478,7 +458,7 @@ mod tests {
         let mut db = make_db();
         let file = db.file(
             "bindings.baml",
-            "function add(a: int, b: int) -> int { client: \"openai/gpt-4o-mini\"\nprompt: `hi` }",
+            "function add(a: int, b: int) -> int { `hi` }",
         );
 
         let index = file_semantic_index(&db, file);
@@ -493,12 +473,8 @@ mod tests {
         if let Some((i, _)) = func_scope_idx {
             // scope_bindings is directly accessible from the index (parallel vec)
             let bindings = &index.scope_bindings[i];
-            assert_eq!(
-                bindings.params.len(),
-                4,
-                "LLM function 'add' should have 2 user params plus injected client and on_event params"
-            );
-            // params are in order: a=0, b=1, client=2, on_event=3
+            assert_eq!(bindings.params.len(), 2);
+            // params are in order: a=0, b=1
             assert!(
                 bindings
                     .params
@@ -511,23 +487,11 @@ mod tests {
                     .iter()
                     .any(|(n, idx)| n == &Name::new("b") && *idx == 1)
             );
-            assert!(
-                bindings
-                    .params
-                    .iter()
-                    .any(|(n, idx)| n == &Name::new("client") && *idx == 2)
-            );
-            assert!(
-                bindings
-                    .params
-                    .iter()
-                    .any(|(n, idx)| n == &Name::new("on_event") && *idx == 3)
-            );
 
             // scope_bindings_query also works using the pre-interned ScopeId
             let scope_id = index.scope_ids[i];
             let bindings2 = baml_compiler2_hir::scope_bindings_query(&db, scope_id);
-            assert_eq!(bindings2.params.len(), 4);
+            assert_eq!(bindings2.params.len(), 2);
         } else {
             panic!("No Function scope found in index");
         }
@@ -564,18 +528,9 @@ mod tests {
     #[test]
     fn duplicate_value_name_three_files() {
         let mut db = make_db();
-        let _file_a = db.file(
-            "a.baml",
-            "function greet(x: string) -> string { client: \"openai/gpt-4o-mini\"\nprompt: `hi` }",
-        );
-        let _file_b = db.file(
-            "b.baml",
-            "function greet(y: int) -> int { client: \"openai/gpt-4o-mini\"\nprompt: `hey` }",
-        );
-        let _file_c = db.file(
-            "c.baml",
-            "function greet(z: bool) -> bool { client: \"openai/gpt-4o-mini\"\nprompt: `yo` }",
-        );
+        let _file_a = db.file("a.baml", "function greet(x: string) -> string { `hi` }");
+        let _file_b = db.file("b.baml", "function greet(y: int) -> int { `hey` }");
+        let _file_c = db.file("c.baml", "function greet(z: bool) -> bool { `yo` }");
 
         let ns_id = NamespaceId::new(&db, db.workspace_root().unwrap(), vec![]);
         let ns = baml_compiler2_hir::namespace::namespace_items(&db, ns_id);
@@ -583,11 +538,7 @@ mod tests {
         // First wins
         assert!(ns.values.contains_key(&Name::new("greet")));
 
-        // Six conflicts: greet, greet@spec, greet@render_prompt,
-        // greet@build_request, greet@parse, and greet@stream. Each LLM
-        // function expands to AST-level companions, all duplicated across 3
-        // files.
-        assert_eq!(ns.conflicts().len(), 6);
+        assert_eq!(ns.conflicts().len(), 1);
         for conflict in ns.conflicts() {
             assert_eq!(conflict.entries.len(), 3);
         }
@@ -774,7 +725,7 @@ mod tests {
         let mut db = make_db();
         let file = db.file(
             "dup_method.baml",
-            "class Foo {\n  name string\n  function Bar(self) -> string { client: \"openai/gpt-4o-mini\"\nprompt: `hi` }\n  function Bar(self) -> string { client: \"openai/gpt-4o-mini\"\nprompt: `bye` }\n}",
+            "class Foo {\n  name string\n  function Bar(self) -> string { `hi` }\n  function Bar(self) -> string { `bye` }\n}",
         );
 
         let index = file_semantic_index(&db, file);
@@ -1217,7 +1168,7 @@ function foo(user: User) -> string {
         let mut db = make_db();
         let file = db.file(
             "cross_kind.baml",
-            "class Foo {\n  bar string\n  function bar(self) -> string { client: \"openai/gpt-4o-mini\"\nprompt: `hi` }\n}",
+            "class Foo {\n  bar string\n  function bar(self) -> string { `hi` }\n}",
         );
 
         let index = file_semantic_index(&db, file);
@@ -1341,16 +1292,15 @@ builtin function intrinsic_fn() -> int
     }
 
     #[test]
-    fn a_block_attribute_before_a_function_is_a_parse_error() {
+    fn an_attribute_before_a_function_is_a_parse_error() {
         use baml_compiler2_hir::diagnostic::Hir2Diagnostic;
 
-        // A `@@` attribute is written inside the body of the declaration it
-        // describes; before a function it describes nothing, so the parser
-        // reports it and HIR never sees an attribute to reject.
+        // A function takes no attributes, so the parser reports it and HIR
+        // never sees an attribute to reject.
         let mut db = make_db();
         let file = db.file(
             "user_function_attr.baml",
-            "@@internal.uses(vm)\nfunction helper(value: string) -> string {\n  value\n}",
+            "@internal.uses(vm)\nfunction helper(value: string) -> string {\n  value\n}",
         );
 
         let errors = baml_parser::typed_parse_errors(&db, file);
@@ -1358,7 +1308,7 @@ builtin function intrinsic_fn() -> int
             errors.iter().any(|error| matches!(
                 error,
                 baml_parser::ParseError::InvalidSyntax { message, .. }
-                    if message.contains("`@@` attribute is written inside the body")
+                    if message.contains("attributes can only be attached to")
             )),
             "{errors:?}"
         );

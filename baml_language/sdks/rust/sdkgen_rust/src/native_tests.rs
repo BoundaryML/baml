@@ -48,7 +48,6 @@ fn function(n: &Name, args: Vec<(&str, Ty)>, ret: Ty) -> Function {
         arguments: args
             .into_iter()
             .map(|(arg, ty)| FunctionArgument {
-                injected: false,
                 name: baml_base::Name::new(arg),
                 docstring: None,
                 ty,
@@ -343,16 +342,11 @@ fn union_parameters_name_their_member_and_are_read_by_index() {
 #[test]
 fn what_the_library_cannot_run_is_skipped_with_a_reason_and_generics_are_not() {
     let mut pool = SymbolPool::new();
-    let llm = name("user", &[], "extract");
-    let mut llm_fn = function(&llm, vec![("text", Ty::String)], Ty::String);
-    llm_fn.arguments.push(FunctionArgument {
-        injected: true,
-        name: baml_base::Name::new("on_event"),
-        docstring: None,
-        ty: Ty::Null,
-        default: None,
-    });
-    pool.insert(llm, Symbol::Function(llm_fn));
+    let reflected = name("user", &[], "extract");
+    pool.insert(
+        reflected.clone(),
+        Symbol::Function(function(&reflected, vec![("shape", Ty::Type)], Ty::String)),
+    );
     let generic = name("user", &[], "ident");
     let mut generic_fn = function(
         &generic,
@@ -370,11 +364,6 @@ fn what_the_library_cannot_run_is_skipped_with_a_reason_and_generics_are_not() {
     );
     generic_fn.generic_params = vec![baml_base::Name::new("T")];
     pool.insert(generic, Symbol::Function(generic_fn));
-    let stream = name("user", &[], "extract@stream");
-    pool.insert(
-        stream.clone(),
-        Symbol::Function(function(&stream, vec![], Ty::String)),
-    );
     let stdlib = name("baml", &["time"], "now_ms");
     pool.insert(
         stdlib.clone(),
@@ -389,8 +378,11 @@ fn what_the_library_cannot_run_is_skipped_with_a_reason_and_generics_are_not() {
             .map(|w| w.reason.clone())
             .unwrap_or_else(|| panic!("no skip for {fqn}"))
     };
-    assert!(reason("extract").contains("LLM functions do not compile natively yet"));
-    assert!(reason("extract@stream").contains("streaming"));
+    assert!(
+        reason("extract").contains("needs a handle"),
+        "{}",
+        reason("extract")
+    );
     // A function of another package is generated: callable when the library
     // exports it, "not available natively" otherwise.
     assert!(

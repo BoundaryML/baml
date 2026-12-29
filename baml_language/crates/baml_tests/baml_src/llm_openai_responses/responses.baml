@@ -17,53 +17,113 @@
 
 // ─── specs under test ────────────────────────────────────────────────────────
 
-function OaiEcho(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function OaiEcho_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "OaiEcho",
+        target_function: OaiEcho,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Reply with exactly one word.
         ${question}
-    `
+    `,
+    }
 }
 
-function OaiPicture(subject: string) -> image {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function OaiEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    OaiEcho_spec(question = question).call(client = client, on_event = on_event)
+}
+
+function OaiPicture_spec(subject: string) -> ai.FunctionSpec<image> {
+    ai.FunctionSpec<image> {
+        spec_name: "OaiPicture",
+        target_function: OaiPicture,
+        args: { "subject": subject },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Draw ${subject}.
-    `
+    `,
+    }
 }
 
-function OaiLook(pic: image, clip: audio, doc: pdf) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function OaiPicture(subject: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> image {
+    OaiPicture_spec(subject = subject).call(client = client, on_event = on_event)
+}
+
+function OaiLook_spec(pic: image, clip: audio, doc: pdf) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "OaiLook",
+        target_function: OaiLook,
+        args: { "pic": pic, "clip": clip, "doc": doc },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Look: ${pic} ${clip} ${doc}
-    `
+    `,
+    }
 }
 
-function OaiSystemLook(pic: image) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function OaiLook(pic: image, clip: audio, doc: pdf, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    OaiLook_spec(pic = pic, clip = clip, doc = doc).call(client = client, on_event = on_event)
+}
+
+function OaiSystemLook_spec(pic: image) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "OaiSystemLook",
+        target_function: OaiSystemLook,
+        args: { "pic": pic },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("system")}
         Look: ${pic}
-    `
+    `,
+    }
+}
+
+function OaiSystemLook(pic: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    OaiSystemLook_spec(pic = pic).call(client = client, on_event = on_event)
 }
 
 class OaiPickedTool {
     tool: string,
 }
 
-function OaiPickTool() -> OaiPickedTool {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function OaiPickTool_spec() -> ai.FunctionSpec<OaiPickedTool> {
+    ai.FunctionSpec<OaiPickedTool> {
+        spec_name: "OaiPickTool",
+        target_function: OaiPickTool,
+        args: {},
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Pick the tool to run.
         ${ctx.output_format()}
-    `
+    `,
+    }
+}
+
+function OaiPickTool(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> OaiPickedTool {
+    OaiPickTool_spec().call(client = client, on_event = on_event)
 }
 
 // A per-message directive, authored on the role marker.
-function OaiMetaEcho(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("system", metadata = { "cache_hint": "ephemeral" })}Follow the rules.${role("user")}${question}`
+function OaiMetaEcho_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "OaiMetaEcho",
+        target_function: OaiMetaEcho,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("system", metadata = { "cache_hint": "ephemeral" })}Follow the rules.${role("user")}${question}`,
+    }
+}
+
+function OaiMetaEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    OaiMetaEcho_spec(question = question).call(client = client, on_event = on_event)
 }
 
 // ─── canned provider bodies ──────────────────────────────────────────────────
@@ -212,7 +272,7 @@ function oai_request_shape() -> OaiSent {
                 verbosity = "low",
                 parallel_tool_calls = true,
             );
-            let result = ai.Agent.new(client = cl).run(OaiEcho@spec("Say pong."));
+            let result = ai.Agent.new(client = cl).run(OaiEcho_spec("Say pong."));
             let sent = mock.last_request();
             OaiSent {
                 head: [
@@ -262,7 +322,7 @@ function oai_request_timeout() -> string {
                 base_url = mock.base_url(),
                 timeout = baml.time.Duration.from_milliseconds(20),
             );
-            let outcome = `turn:${cl.invoke(_oai_input(OaiEcho@spec("Say pong."), ai.Journal { log: [] }, ai.tools.Toolbox.new([]))).terminal_text() ?? ""}` catch_all (e) {
+            let outcome = `turn:${cl.invoke(_oai_input(OaiEcho_spec("Say pong."), ai.Journal { log: [] }, ai.tools.Toolbox.new([]))).terminal_text() ?? ""}` catch_all (e) {
                 let timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}`,
                 _ => `other:${e.to_string()}`,
             };
@@ -300,7 +360,7 @@ function oai_passthrough() -> OaiSent {
                 headers = { "X-Trace": "abc", "authorization": "Bearer overridden" },
                 query_params = { "api-version": "2024 05" },
             );
-            let result = ai.Agent.new(client = cl).run(OaiEcho@spec("Say pong."));
+            let result = ai.Agent.new(client = cl).run(OaiEcho_spec("Say pong."));
             let sent = mock.last_request();
             OaiSent {
                 head: [
@@ -336,7 +396,7 @@ test "oai_passthrough" {
 // journal replays as function_call items, and ai.wire.sanitize_for_client
 // closes the tool call that never got a result.
 function oai_tools_and_journal() -> json {
-    let spec = OaiEcho@spec("Say pong.");
+    let spec = OaiEcho_spec("Say pong.");
     let properties: map<string, unknown> = { };
     let required: string[] = [];
     let schema: map<string, unknown> = {
@@ -414,7 +474,7 @@ test "oai_tools_and_journal" {
 // flat `data`/`format` sys_llm sent was wrong), and a PDF URL as `file_url`
 // with the basename as filename.
 function oai_media_input() -> json {
-    let spec = OaiLook@spec(
+    let spec = OaiLook_spec(
         baml.media.Image.from_base64("aW1n", "image/png"),
         baml.media.Audio.from_base64("YXVk", "audio/wav"),
         baml.media.Pdf.from_url("https://example.test/files/report.pdf?token=1", "application/pdf"),
@@ -453,7 +513,7 @@ test "oai_media_input" {
 // important for role-less prompts, which the compiler lowers to system for
 // legacy parity, and for explicitly authored system prompts alike.
 function oai_system_image_input() -> json {
-    let spec = OaiSystemLook@spec(baml.media.Image.from_base64("aW1n", "image/png"));
+    let spec = OaiSystemLook_spec(baml.media.Image.from_base64("aW1n", "image/png"));
     let cl = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "test-key");
     let empty = ai.tools.Toolbox.new([]);
     baml.json.parse(_oai_render_body(cl, _oai_input(spec, ai.Journal.new(spec), empty)))
@@ -489,7 +549,7 @@ function oai_image_generation() -> OaiSent {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let result = ai.Agent.new(client = cl).run(OaiPicture@spec("a red apple"));
+            let result = ai.Agent.new(client = cl).run(OaiPicture_spec("a red apple"));
             let sent = mock.last_request();
             OaiSent {
                 head: [result.value.base64(), result.value.mime_type() ?? ""].join("~~"),
@@ -511,7 +571,7 @@ test "oai_image_generation" {
 // typed request classes' unset optionals used to run over them too, so the
 // schema on the wire was not the schema the caller declared.
 function oai_tool_schema_keeps_nulls() -> json {
-    let spec = OaiEcho@spec("Say pong.");
+    let spec = OaiEcho_spec("Say pong.");
     let city: map<string, unknown> = { "type": "string", "default": null };
     let properties: map<string, unknown> = { "city": city };
     let required: string[] = [];
@@ -555,12 +615,22 @@ test "oai_tool_schema_keeps_nulls" {
     assert.equal(baml.json.path<json>(got, ".tool_choice"), "auto")
 }
 
-// A `${cache(args)}` in the prompt is `prompt_cache_breakpoint: args` on the
+// A `${cache(args = args)}` in the prompt is `prompt_cache_breakpoint: args` on the
 // content part BEFORE the delimiter, wherever in the message that is; a part
 // with no delimiter after it stays clean.
-function OaiCached(picture: image, question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("system")}Follow the rules.${cache({ "mode": "explicit" })}${role("user")}Look at ${picture} closely.${cache({ "mode": "explicit", "ttl": null })} ${question}`
+function OaiCached_spec(picture: image, question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "OaiCached",
+        target_function: OaiCached,
+        args: { "picture": picture, "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("system")}Follow the rules.${cache(args = { "mode": "explicit" })}${role("user")}Look at ${picture} closely.${cache(args = { "mode": "explicit", "ttl": null })} ${question}`,
+    }
+}
+
+function OaiCached(picture: image, question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    OaiCached_spec(picture = picture, question = question).call(client = client, on_event = on_event)
 }
 
 function _oai_render_input(cl: openai.ResponsesClient, spec: ai.FunctionSpec<string>) -> json {
@@ -597,15 +667,25 @@ test "oai_cache_delimiter_is_a_breakpoint_on_the_part_before" {
             ],
         },
     ];
-    assert.equal(_oai_render_input(cl, OaiCached@spec(picture, "Describe it.")), expected)
+    assert.equal(_oai_render_input(cl, OaiCached_spec(picture, "Describe it.")), expected)
 }
 
 // A delimiter with nothing before it in its message sends no breakpoint, and
 // neither does one with null `args` on a model that has no default (this one
 // is GPT-5.5 or earlier); two in a row leave one, the later one's `args`.
-function OaiCacheEdges(args: json) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("system")}${cache({ "mode": "explicit" })}Rules.${role("user")}Stable.${cache({ "mode": "explicit" })}${cache(args)} Variable.`
+function OaiCacheEdges_spec(args: json) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "OaiCacheEdges",
+        target_function: OaiCacheEdges,
+        args: { "args": args },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("system")}${cache(args = { "mode": "explicit" })}Rules.${role("user")}Stable.${cache(args = { "mode": "explicit" })}${cache(args = args)} Variable.`,
+    }
+}
+
+function OaiCacheEdges(args: json, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    OaiCacheEdges_spec(args = args).call(client = client, on_event = on_event)
 }
 
 test "oai_cache_delimiter_edges" {
@@ -628,7 +708,7 @@ test "oai_cache_delimiter_edges" {
             ],
         },
     ];
-    assert.equal(_oai_render_input(cl, OaiCacheEdges@spec(later_args)), later);
+    assert.equal(_oai_render_input(cl, OaiCacheEdges_spec(later_args)), later);
 
     // null args with no default: the first delimiter's breakpoint stands
     let first: json = [
@@ -641,16 +721,26 @@ test "oai_cache_delimiter_edges" {
             ],
         },
     ];
-    assert.equal(_oai_render_input(cl, OaiCacheEdges@spec(null)), first)
+    assert.equal(_oai_render_input(cl, OaiCacheEdges_spec(null)), first)
 }
 
 // `${cache()}` takes the client's default: `{"mode": "explicit"}` on GPT-5.6 and
 // later, and nothing on an earlier model, which answers 400 to the field. (The
 // model list itself is asserted in `chat_cache_default_by_model`; both clients
 // read it.)
-function OaiCacheDefault(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("system")}Follow the rules.${cache()}${role("user")}Stable.${cache()} ${question}`
+function OaiCacheDefault_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "OaiCacheDefault",
+        target_function: OaiCacheDefault,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("system")}Follow the rules.${cache()}${role("user")}Stable.${cache()} ${question}`,
+    }
+}
+
+function OaiCacheDefault(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    OaiCacheDefault_spec(question = question).call(client = client, on_event = on_event)
 }
 
 test "oai_cache_default_args" {
@@ -675,12 +765,12 @@ test "oai_cache_default_args" {
             ],
         },
     ];
-    assert.equal(_oai_render_input(current, OaiCacheDefault@spec("Variable.")), marked);
+    assert.equal(_oai_render_input(current, OaiCacheDefault_spec("Variable.")), marked);
     let unmarked: json = [
         { "role": "system", "content": [{ "type": "input_text", "text": "Follow the rules." }] },
         { "role": "user", "content": [{ "type": "input_text", "text": "Stable. Variable." }] },
     ];
-    assert.equal(_oai_render_input(earlier, OaiCacheDefault@spec("Variable.")), unmarked);
+    assert.equal(_oai_render_input(earlier, OaiCacheDefault_spec("Variable.")), unmarked);
     // null `args` is the default
     let nulled: json = [
         { "role": "system", "content": [{ "type": "input_text", "text": "Rules." }] },
@@ -692,7 +782,7 @@ test "oai_cache_default_args" {
             ],
         },
     ];
-    assert.equal(_oai_render_input(current, OaiCacheEdges@spec(null)), nulled)
+    assert.equal(_oai_render_input(current, OaiCacheEdges_spec(null)), nulled)
 }
 
 // Role metadata is not forwarded onto a content part any more: a key there no
@@ -703,7 +793,7 @@ test "oai_role_metadata_is_not_forwarded" {
         { "role": "system", "content": [{ "type": "input_text", "text": "Follow the rules." }] },
         { "role": "user", "content": [{ "type": "input_text", "text": "Say pong." }] },
     ];
-    assert.equal(_oai_render_input(cl, OaiMetaEcho@spec("Say pong.")), expected)
+    assert.equal(_oai_render_input(cl, OaiMetaEcho_spec("Say pong.")), expected)
 }
 
 // ─── response parsing ────────────────────────────────────────────────────────
@@ -723,7 +813,7 @@ function oai_usage_details() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let result = ai.Agent.new(client = cl).run(OaiEcho@spec("Say pong."));
+            let result = ai.Agent.new(client = cl).run(OaiEcho_spec("Say pong."));
             let usage = _oai_usage(result.usage);
             [
                 (usage?.input_tokens ?? -1).to_string(),
@@ -750,7 +840,7 @@ function oai_sparse_usage() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let result = ai.Agent.new(client = cl).run(OaiEcho@spec("Say pong."));
+            let result = ai.Agent.new(client = cl).run(OaiEcho_spec("Say pong."));
             let usage = _oai_usage(result.usage);
             `${result.value}|${usage?.input_tokens ?? -1}|${usage?.output_tokens ?? -1}`
         },
@@ -772,7 +862,7 @@ function oai_commentary_answer(commentaries: string[], final_answer: string) -> 
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            ai.Agent.new(client = cl).run(OaiPickTool@spec()).value.tool
+            ai.Agent.new(client = cl).run(OaiPickTool_spec()).value.tool
         },
     )
 }
@@ -810,7 +900,7 @@ function oai_commentary_string_output() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let spec = OaiEcho@spec("Say pong.");
+            let spec = OaiEcho_spec("Say pong.");
             let turn = cl.invoke(_oai_input(spec, ai.Journal.new(spec), ai.tools.Toolbox.new([])));
             let texts: string[] = [];
             for (let block in turn.content) {
@@ -823,7 +913,7 @@ function oai_commentary_string_output() -> string {
             } else {
                 "decoded"
             };
-            let value = ai.Agent.new(client = cl).run(OaiEcho@spec("Say pong.")).value;
+            let value = ai.Agent.new(client = cl).run(OaiEcho_spec("Say pong.")).value;
             [texts.join("|"), decoded, value].join("~")
         },
     )
@@ -854,7 +944,7 @@ function oai_commentary_with_tool_call() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let spec = OaiPickTool@spec();
+            let spec = OaiPickTool_spec();
             let turn = cl.invoke(
                 ai.ModelTurnInput {
                     prompt: spec.prompt_template,
@@ -894,7 +984,7 @@ function oai_bad_tool_arguments() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let spec = OaiEcho@spec("Say pong.");
+            let spec = OaiEcho_spec("Say pong.");
             let empty = ai.tools.Toolbox.new([]);
             _oai_invoke_text(cl, _oai_input(spec, ai.Journal.new(spec), empty)) catch_all (e) {
                 _ => _oai_error_name(e),
@@ -909,7 +999,7 @@ test "oai_bad_tool_arguments" {
 
 // A provider error status is classified, never reported as a transport failure.
 function _oai_run(cl: openai.ResponsesClient) -> string {
-    let result = ai.Agent.new(client = cl).run(OaiEcho@spec("Say pong."));
+    let result = ai.Agent.new(client = cl).run(OaiEcho_spec("Say pong."));
     result.value
 }
 
@@ -969,7 +1059,7 @@ function oai_stream_text() -> OaiSent {
                 base_url = mock.base_url(),
             );
             let stream = ai.stream.from_spec<string>(
-                OaiEcho@spec("Say pong."),
+                OaiEcho_spec("Say pong."),
                 client = cl,
             );
             let value = stream.final();
@@ -1003,7 +1093,7 @@ function oai_stream_usage_splits_the_cache() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let spec = OaiEcho@spec("Say pong.");
+            let spec = OaiEcho_spec("Say pong.");
             let turn = cl
                 .invoke_stream(
                 ai.ModelTurnInput {
@@ -1029,7 +1119,7 @@ test "oai_stream_usage_splits_the_cache" {
 // site is unambiguous.
 function _oai_stream_final(cl: openai.ResponsesClient) -> string {
     let stream = ai.stream.from_spec<string>(
-        OaiEcho@spec("Say pong."),
+        OaiEcho_spec("Say pong."),
         client = cl,
     );
     stream.final()
@@ -1181,7 +1271,7 @@ test "oai_stream_truncated" {
 // completed turn through ai.stream.TurnMeta — a streamed refusal and a
 // max-tokens truncation are NOT StopReason.Complete.
 function _oai_stream_turn(cl: openai.ResponsesClient) -> string {
-    let spec = OaiEcho@spec("Say pong.");
+    let spec = OaiEcho_spec("Say pong.");
     let empty = ai.tools.Toolbox.new([]);
     let stream = cl.invoke_stream(_oai_input(spec, ai.Journal.new(spec), empty));
     let turn = stream.final_turn();
@@ -1278,7 +1368,7 @@ function oai_stream_status_error() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let spec = OaiEcho@spec("Say pong.");
+            let spec = OaiEcho_spec("Say pong.");
             let empty = ai.tools.Toolbox.new([]);
             let input = _oai_input(spec, ai.Journal.new(spec), empty);
             _oai_open_stream(cl, input) catch_all (e) {
@@ -1424,7 +1514,7 @@ test "oai_missing_key_resolve" {
 // classified, which is what wrapper-client composition needs.
 function oai_missing_key_invoke() -> string {
     let cl = _oai_missing_key_client();
-    let input = _oai_input(OaiEcho@spec("Say pong."), ai.Journal { log: [] }, ai.tools.Toolbox.new([]));
+    let input = _oai_input(OaiEcho_spec("Say pong."), ai.Journal { log: [] }, ai.tools.Toolbox.new([]));
     // The concrete classes, not the `ai.errors.Failure` interface: a
     // configuration error and a transport error are both typed, and matching
     // them by class is what proves the failure was CLASSIFIED rather than
@@ -1474,13 +1564,13 @@ function _oai_live_client() -> openai.ResponsesClient {
 // The whole wire path against the real endpoint: typed body, auth, parse.
 function oai_live_answers() -> bool {
     let result = ai.Agent.new(client = _oai_live_client())
-        .run(OaiEcho@spec("Say pong."));
+        .run(OaiEcho_spec("Say pong."));
     result.value.trim().length() > 0 && (_oai_usage(result.usage)?.output_tokens ?? 0) > 0
 }
 
 function oai_live_streams() -> bool {
     let stream = ai.stream.from_spec<string>(
-        OaiEcho@spec("Say pong."),
+        OaiEcho_spec("Say pong."),
         client = _oai_live_client(),
     );
     stream.final().trim().length() > 0
@@ -1490,7 +1580,7 @@ function oai_live_streams() -> bool {
 // gate: OPENAI_LIVE_IMAGE=1.
 function oai_live_generates_image() -> bool {
     let cl = openai.ResponsesClient.new(model = "gpt-4o-mini");
-    let picture = ai.Agent.new(client = cl).run(OaiPicture@spec("a single red apple"));
+    let picture = ai.Agent.new(client = cl).run(OaiPicture_spec("a single red apple"));
     picture.value.base64().length() > 0
 }
 
@@ -1531,7 +1621,7 @@ testset "live" with testing.Sequential() {
 function _oai_media_body(media: image | audio | video | pdf) -> json {
     let cl = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "test-key");
     let input = _oai_input(
-        OaiEcho@spec("Say pong."),
+        OaiEcho_spec("Say pong."),
         root.llm_mock.media_journal("openai/gpt-4o-mini", media),
         ai.tools.Toolbox.new([]),
     );

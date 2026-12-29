@@ -52,9 +52,6 @@
 //! - The argument count != param count (variadic / error cases)
 //! - Arguments already named like the parameter, and `assert.equal` /
 //!   `assert.is_true` calls
-//!
-//! LLM declarative functions are skipped entirely (and never recursed into), so
-//! their synthetic `client` / `function_name` / `args` calls produce no hints.
 
 use baml_base::{LangPackage, SourceFile};
 use baml_compiler2_ast::{
@@ -136,19 +133,13 @@ pub fn file_annotations(
         // test-registration functions: `Internal` is the origin the lowering
         // stamps on the synthesized `$init_test*` functions, whose lambda
         // arguments carry the user-authored `test` / `testset` bodies — recurse
-        // so those get hints. Synthesized companions and auto-derived methods
-        // have no user-authored bodies. Skip LLM declarative functions: we must
-        // never surface their synthetic `client` / `function_name` / `args`
-        // calls, and since we don't recurse into skipped functions, their
-        // internals stay hidden.
+        // so those get hints. Auto-derived methods have no
+        // user-authored bodies.
         match func_data.metadata.origin {
             FunctionOrigin::UserDefined
             | FunctionOrigin::Internal
             | FunctionOrigin::TestInitializer => {}
-            FunctionOrigin::Companion | FunctionOrigin::AutoDerive => continue,
-        }
-        if baml_compiler2_hir::item_data::function_llm_meta(db, func_loc).is_some() {
-            continue;
+            FunctionOrigin::AutoDerive => continue,
         }
 
         let body = baml_compiler2_hir::body::function_body(db, func_loc);
@@ -770,43 +761,6 @@ function main() -> int {
 
         assert_eq!(type_hints_after("anything"), vec![": unknown"]);
         assert!(type_hints_after("broken").is_empty());
-    }
-
-    #[test]
-    fn annotations_skip_declarative_llm_synthetic_call_hints() {
-        let mut builder = ProjectTest::builder();
-        builder.source(
-            "main.baml",
-            r##"
-function summarize(input: string) -> string {
-    client: GPT4
-    prompt: `summarize ${input}`
-}
-
-function echo(x: string) -> string {
-    x
-}
-
-function use_echo() -> string {
-    echo("hi")
-}
-"##,
-        );
-        let project = builder.build();
-
-        let hints = file_annotations(&project.db, project.files[0]);
-        let labels: Vec<_> = hints.iter().map(|hint| hint.label.as_str()).collect();
-
-        assert!(
-            labels.contains(&"x: "),
-            "expected regular function call parameter hints to remain, got {labels:?}"
-        );
-        assert!(
-            labels
-                .iter()
-                .all(|label| !matches!(*label, "client: " | "function_name: " | "args: ")),
-            "LLM synthetic call hints should be suppressed, got {labels:?}"
-        );
     }
 
     #[test]

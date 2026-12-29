@@ -16,84 +16,154 @@
 
 // ─── functions under test ────────────────────────────────────────────────────
 
-function AnthMockAsk(question: string) -> string {
-    client: "anthropic/claude-haiku-4-5"
-    prompt: `
+function AnthMockAsk_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "AnthMockAsk",
+        target_function: AnthMockAsk,
+        args: { "question": question },
+        default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
       ${role("system")}
       Follow the rules.
       ${role("user")}
       ${question}
-    `
+    `,
+    }
+}
+
+function AnthMockAsk(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthMockAsk_spec(question = question).call(client = client, on_event = on_event)
 }
 
 // The SYSTEM message ends in a cache delimiter, which puts `cache_control` on
 // its last block (what `anthropic_cache_control_placement` asserts:
 // `system_cc=ephemeral`, `user_cc=-`).
-function AnthMockCached(question: string) -> string {
-    client: "anthropic/claude-haiku-4-5"
-    prompt: `
+function AnthMockCached_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "AnthMockCached",
+        target_function: AnthMockCached,
+        args: { "question": question },
+        default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
       ${role("system")}
       Follow the rules.
-      ${cache({ "type": "ephemeral" })}
+      ${cache(args = { "type": "ephemeral" })}
       ${role("user")}
       ${question}
-    `
+    `,
+    }
+}
+
+function AnthMockCached(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthMockCached_spec(question = question).call(client = client, on_event = on_event)
 }
 
 // A stable prefix and a variable suffix inside one user turn, after a picture,
 // with a TTL.
-function AnthCachedMidTurn(picture: image, question: string) -> string {
-    client: "anthropic/claude-haiku-4-5"
-    prompt: `
+function AnthCachedMidTurn_spec(picture: image, question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "AnthCachedMidTurn",
+        target_function: AnthCachedMidTurn,
+        args: { "picture": picture, "question": question },
+        default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
       ${role("user")}
       Before. ${picture} After.
-      ${cache({ "type": "ephemeral", "ttl": "1h" })}
+      ${cache(args = { "type": "ephemeral", "ttl": "1h" })}
       ${question}
-    `
+    `,
+    }
+}
+
+function AnthCachedMidTurn(picture: image, question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthCachedMidTurn_spec(picture = picture, question = question).call(client = client, on_event = on_event)
 }
 
 // `args` as written, and the positions that send no breakpoint.
-function AnthCacheArgs(args: json) -> string {
-    client: "anthropic/claude-haiku-4-5"
-    prompt: `
+function AnthCacheArgs_spec(args: json) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "AnthCacheArgs",
+        target_function: AnthCacheArgs,
+        args: { "args": args },
+        default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
       ${role("system")}
-      ${cache({ "type": "ephemeral" })}
+      ${cache(args = { "type": "ephemeral" })}
       Rules.
       ${role("user")}
       Stable.
-      ${cache(args)}
+      ${cache(args = args)}
       Variable.
-    `
+    `,
+    }
+}
+
+function AnthCacheArgs(args: json, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthCacheArgs_spec(args = args).call(client = client, on_event = on_event)
 }
 
 // Role metadata is not a cache channel: a `cache_control` key there is not sent.
-function AnthRoleMetadata(question: string) -> string {
-    client: "anthropic/claude-haiku-4-5"
-    prompt: `
+function AnthRoleMetadata_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "AnthRoleMetadata",
+        target_function: AnthRoleMetadata,
+        args: { "question": question },
+        default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
       ${role("system", metadata = { "cache_control": { "type": "ephemeral" } })}
       Follow the rules.
       ${role("user")}
       ${question}
-    `
+    `,
+    }
+}
+
+function AnthRoleMetadata(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthRoleMetadata_spec(question = question).call(client = client, on_event = on_event)
 }
 
 // An assistant-first prompt with NO system content: the shape that used to
 // produce an API-rejected request whose first message was not `user`.
-function AnthAssistantFirst() -> string {
-    client: "anthropic/claude-haiku-4-5"
-    prompt: `
+function AnthAssistantFirst_spec() -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "AnthAssistantFirst",
+        target_function: AnthAssistantFirst,
+        args: {},
+        default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
       ${role("assistant")}
       I already said hello.
-    `
+    `,
+    }
+}
+
+function AnthAssistantFirst(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthAssistantFirst_spec().call(client = client, on_event = on_event)
 }
 
 // An ordinary single-user-message prompt, for journal-only assertions.
-function AnthMockPlain() -> string {
-    client: "anthropic/claude-haiku-4-5"
-    prompt: `
+function AnthMockPlain_spec() -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "AnthMockPlain",
+        target_function: AnthMockPlain,
+        args: {},
+        default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
       ${role("user")}
       Hello.
-    `
+    `,
+    }
+}
+
+function AnthMockPlain(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthMockPlain_spec().call(client = client, on_event = on_event)
 }
 
 function anth_weather(city: string) -> string {
@@ -101,31 +171,60 @@ function anth_weather(city: string) -> string {
     "sunny in " + where
 }
 
-function AnthMockTools(question: string) -> string {
-    client: "anthropic/claude-haiku-4-5"
-    tools: [anth_weather]
-    prompt: `
+function AnthMockTools_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "AnthMockTools",
+        target_function: AnthMockTools,
+        args: { "question": question },
+        default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
+        toolbox: ai.tools.Toolbox.new([ai.tools.tool(anth_weather)]),
+        prompt_template: root.spec_support.prompt_template`
       ${role("user")}
       ${question}
-    `
+    `,
+    }
+}
+
+function AnthMockTools(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthMockTools_spec(question = question).call(client = client, on_event = on_event)
 }
 
 // A leading literal keeps the media part at a known index: the rendered parts
 // are ["Look at", <media>].
-function AnthMockVision(picture: image) -> string {
-    client: "anthropic/claude-haiku-4-5"
-    prompt: `
+function AnthMockVision_spec(picture: image) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "AnthMockVision",
+        target_function: AnthMockVision,
+        args: { "picture": picture },
+        default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
       ${role("user")}
       Look at ${picture}
-    `
+    `,
+    }
 }
 
-function AnthMockListen(clip: audio) -> string {
-    client: "anthropic/claude-haiku-4-5"
-    prompt: `
+function AnthMockVision(picture: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthMockVision_spec(picture = picture).call(client = client, on_event = on_event)
+}
+
+function AnthMockListen_spec(clip: audio) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "AnthMockListen",
+        target_function: AnthMockListen,
+        args: { "clip": clip },
+        default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
       ${role("user")}
       Listen to ${clip}
-    `
+    `,
+    }
+}
+
+function AnthMockListen(clip: audio, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthMockListen_spec(clip = clip).call(client = client, on_event = on_event)
 }
 
 // ─── shared helpers ──────────────────────────────────────────────────────────
@@ -224,7 +323,7 @@ function anth_invoke_label(cl: anthropic.Client, input: ai.ModelTurnInput) -> st
 
 function anth_stream_value(cl: anthropic.Client) -> string {
     let stream = ai.stream.from_spec<string>(
-        AnthMockAsk@spec("Say pong."),
+        AnthMockAsk_spec("Say pong."),
         client = cl,
     );
     stream.final()
@@ -246,7 +345,7 @@ function anthropic_request_shape() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let result = ai.Agent.new(client = cl).run(AnthMockAsk@spec("Say pong."));
+            let result = ai.Agent.new(client = cl).run(AnthMockAsk_spec("Say pong."));
             let sent = mock.last_request();
             let body = sent.json();
             [
@@ -311,7 +410,7 @@ function anthropic_request_timeout() -> string {
                 base_url = mock.base_url(),
                 timeout = baml.time.Duration.from_milliseconds(20),
             );
-            let outcome = anth_invoke_label(cl, anth_turn_input(AnthMockPlain@spec())) catch_all (e) {
+            let outcome = anth_invoke_label(cl, anth_turn_input(AnthMockPlain_spec())) catch_all (e) {
                 let timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}`,
                 _ => `other:${e.to_string()}`,
             };
@@ -357,7 +456,7 @@ function anthropic_params_and_passthrough() -> string {
                 },
                 query_params = { "beta": "true" },
             );
-            let result = ai.Agent.new(client = cl).run(AnthMockAsk@spec("hi"));
+            let result = ai.Agent.new(client = cl).run(AnthMockAsk_spec("hi"));
             let sent = mock.last_request();
             let body = sent.json();
             [
@@ -398,7 +497,7 @@ test "anthropic_params_and_passthrough" {
     assert.contains(got, "has_max_tokens=false")
 }
 
-// A `${cache(args)}` puts `cache_control: args` on the block before it, and a
+// A `${cache(args = args)}` puts `cache_control: args` on the block before it, and a
 // message without one stays clean.
 function anthropic_cache_control_placement() -> json {
     let canned = anth_canned_text("ok", "end_turn");
@@ -410,7 +509,7 @@ function anthropic_cache_control_placement() -> json {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let _ = ai.Agent.new(client = cl).run(AnthMockCached@spec("hi"));
+            let _ = ai.Agent.new(client = cl).run(AnthMockCached_spec("hi"));
             mock.last_request().json()
         },
     )
@@ -430,7 +529,7 @@ test "anthropic_cache_control_placement" {
 test "anthropic_cache_delimiter_mid_turn" {
     let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
     let picture = baml.media.Image.from_base64("SGVsbG8=", "image/png");
-    let body = anth_render_body(cl, AnthCachedMidTurn@spec(picture, "Describe it."), ai.Journal { log: [] });
+    let body = anth_render_body(cl, AnthCachedMidTurn_spec(picture, "Describe it."), ai.Journal { log: [] });
     let content = baml.json.path<json[]>(body, ".messages[0].content");
     assert.equal(content.length(), 4);
     let before: json = { "type": "text", "text": "Before." };
@@ -450,7 +549,7 @@ test "anthropic_cache_delimiter_mid_turn" {
 
 function _anth_cache_args(args: json) -> json {
     let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
-    anth_render_body(cl, AnthCacheArgs@spec(args), ai.Journal { log: [] })
+    anth_render_body(cl, AnthCacheArgs_spec(args), ai.Journal { log: [] })
 }
 
 // A non-null `args` is the value of `cache_control`, as written: not checked,
@@ -476,11 +575,16 @@ test "anthropic_cache_delimiter_args_as_written" {
 }
 
 // `${cache()}` takes the client's default, `{"type": "ephemeral"}`: one
-// breakpoint on the block before it. `${cache(null)}` is the same thing, and
-// `${cache(args = ...)}` is `${cache(...)}` spelled by name.
-function AnthCacheDefault(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+// breakpoint on the block before it. `${cache(args = null)}` is the same thing, and
+// `${cache(args = ...)}` is `${cache(args = ...)}` spelled by name.
+function AnthCacheDefault_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "AnthCacheDefault",
+        target_function: AnthCacheDefault,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
       ${role("system")}
       Follow the rules.
       ${cache()}
@@ -488,18 +592,33 @@ function AnthCacheDefault(question: string) -> string {
       Stable.
       ${cache()}
       ${question}
-    `
+    `,
+    }
 }
 
-function AnthCacheNamed(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function AnthCacheDefault(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthCacheDefault_spec(question = question).call(client = client, on_event = on_event)
+}
+
+function AnthCacheNamed_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "AnthCacheNamed",
+        target_function: AnthCacheNamed,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
       ${role("system")}
       Follow the rules.
       ${cache(args = { "type": "ephemeral", "ttl": "1h" })}
       ${role("user")}
       ${question}
-    `
+    `,
+    }
+}
+
+function AnthCacheNamed(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthCacheNamed_spec(question = question).call(client = client, on_event = on_event)
 }
 
 test "anthropic_cache_default_args" {
@@ -507,7 +626,7 @@ test "anthropic_cache_default_args" {
     let ephemeral: json = { "type": "ephemeral" };
     assert.equal(cl.default_cache_args(), ephemeral);
 
-    let body = anth_render_body(cl, AnthCacheDefault@spec("Variable."), ai.Journal { log: [] });
+    let body = anth_render_body(cl, AnthCacheDefault_spec("Variable."), ai.Journal { log: [] });
     let system: json = [{ "type": "text", "text": "Follow the rules.", "cache_control": { "type": "ephemeral" } }];
     assert.equal(baml.json.path<json>(body, ".system"), system);
     let user: json = [
@@ -521,14 +640,14 @@ test "anthropic_cache_default_args" {
     let stable: json = { "type": "text", "text": "Stable.", "cache_control": { "type": "ephemeral" } };
     assert.equal(baml.json.path<json>(nulled, ".messages[0].content[0]"), stable);
 
-    let named = anth_render_body(cl, AnthCacheNamed@spec("hi"), ai.Journal { log: [] });
+    let named = anth_render_body(cl, AnthCacheNamed_spec("hi"), ai.Journal { log: [] });
     let with_ttl: json = { "type": "ephemeral", "ttl": "1h" };
     assert.equal(baml.json.path<json>(named, ".system[0].cache_control"), with_ttl)
 }
 
 function anthropic_role_metadata_is_not_a_cache_channel() -> bool {
     let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
-    let spec = AnthRoleMetadata@spec("hi");
+    let spec = AnthRoleMetadata_spec("hi");
     let journal = ai.Journal {
         log: [
             ai.events.UserMessage.of(["more"], metadata = { "cache_control": { "type": "ephemeral" } }),
@@ -546,7 +665,7 @@ test "anthropic_role_metadata_is_not_a_cache_channel" {
 // `messages[0].role == "assistant"`, which the API rejects outright.
 function anthropic_assistant_first_gets_leading_user() -> string {
     let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
-    let body = anth_render_body(cl, AnthAssistantFirst@spec(), ai.Journal { log: [] });
+    let body = anth_render_body(cl, AnthAssistantFirst_spec(), ai.Journal { log: [] });
     [
         `role0=${baml.json.path_or<string>(body, ".messages[0].role", "-")}`,
         `text0=${baml.json.path_or<string>(body, ".messages[0].content[0].text", "-")}`,
@@ -577,7 +696,7 @@ function anthropic_reasoning_only_turn_is_dropped() -> json {
             },
         ],
     };
-    anth_render_body(cl, AnthMockPlain@spec(), journal)
+    anth_render_body(cl, AnthMockPlain_spec(), journal)
 }
 
 test "anthropic_reasoning_only_turn_is_dropped" {
@@ -611,7 +730,7 @@ function anthropic_reasoning_only_turn_mid_conversation() -> string {
             ai.events.UserMessage.new("And 4+4?"),
         ],
     };
-    let body = anth_render_body(cl, AnthMockPlain@spec(), journal);
+    let body = anth_render_body(cl, AnthMockPlain_spec(), journal);
     [
         `count=${baml.json.path_or<int>(body, ".messages.length", -1)}`,
         `role0=${baml.json.path_or<string>(body, ".messages[0].role", "-")}`,
@@ -651,7 +770,7 @@ function anthropic_orphaned_tool_call_is_closed() -> string {
             ai.events.UserMessage.new("never mind"),
         ],
     };
-    let body = anth_render_body(cl, AnthMockPlain@spec(), journal);
+    let body = anth_render_body(cl, AnthMockPlain_spec(), journal);
     [
         `type=${baml.json.path_or<string>(body, ".messages[2].content[0].type", "-")}`,
         `id=${baml.json.path_or<string>(body, ".messages[2].content[0].tool_use_id", "-")}`,
@@ -682,7 +801,7 @@ function anthropic_tool_round_trip() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let result = ai.Agent.new(client = cl).run(AnthMockTools@spec("weather?"));
+            let result = ai.Agent.new(client = cl).run(AnthMockTools_spec("weather?"));
             let body = mock.last_request().json();
             [
                 `value=${result.value}`,
@@ -735,7 +854,7 @@ function anthropic_stop_reason_outcome(stop_reason: string) -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let outcome = ai.Agent.new(client = cl).run(AnthMockAsk@spec("hi")).value catch_all (e) {
+            let outcome = ai.Agent.new(client = cl).run(AnthMockAsk_spec("hi")).value catch_all (e) {
                 _ => anth_failure_label(e),
             };
             outcome
@@ -782,7 +901,7 @@ function anthropic_http_error(status: int) -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let outcome = ai.Agent.new(client = cl).run(AnthMockAsk@spec("hi")).value catch_all (e) {
+            let outcome = ai.Agent.new(client = cl).run(AnthMockAsk_spec("hi")).value catch_all (e) {
                 _ => anth_failure_label(e),
             };
             outcome
@@ -886,7 +1005,7 @@ function anthropic_stream_usage_splits_the_cache() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let spec = AnthMockAsk@spec("Say pong.");
+            let spec = AnthMockAsk_spec("Say pong.");
             let turn = cl
                 .invoke_stream(
                 ai.ModelTurnInput {
@@ -1180,7 +1299,7 @@ function anthropic_audio_input_rejected() -> string {
     let clip = baml.media.Audio.from_base64("QUJD", "audio/mp3");
     let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
     let label = baml.json.stringify(
-        anth_render_body(cl, AnthMockListen@spec(clip), ai.Journal { log: [] }),
+        anth_render_body(cl, AnthMockListen_spec(clip), ai.Journal { log: [] }),
     ) catch_all (e) {
         _ => e.to_string(),
     };
@@ -1201,7 +1320,7 @@ function anthropic_svg_image_rejected() -> string {
     let picture = baml.media.Image.from_base64("PHN2Zy8+", "image/svg+xml");
     let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
     let label = baml.json.stringify(
-        anth_render_body(cl, AnthMockVision@spec(picture), ai.Journal { log: [] }),
+        anth_render_body(cl, AnthMockVision_spec(picture), ai.Journal { log: [] }),
     ) catch_all (e) {
         _ => e.to_string(),
     };
@@ -1218,7 +1337,7 @@ test "anthropic_svg_image_rejected" {
 function anthropic_png_image_block() -> string {
     let picture = baml.media.Image.from_base64("SGVsbG8=", "image/png");
     let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
-    let body = anth_render_body(cl, AnthMockVision@spec(picture), ai.Journal { log: [] });
+    let body = anth_render_body(cl, AnthMockVision_spec(picture), ai.Journal { log: [] });
     [
         `type=${baml.json.path_or<string>(body, ".messages[0].content[1].type", "-")}`,
         `src=${baml.json.path_or<string>(body, ".messages[0].content[1].source.type", "-")}`,
@@ -1278,7 +1397,7 @@ test "anthropic_missing_key_resolve" {
 // which is what ai.clients.Fallback/Retry composition needs.
 function anthropic_missing_key_invoke() -> string {
     let cl = anth_missing_key_client();
-    let outcome = anth_invoke_label(cl, anth_turn_input(AnthMockPlain@spec())) catch_all (e) {
+    let outcome = anth_invoke_label(cl, anth_turn_input(AnthMockPlain_spec())) catch_all (e) {
         _ => `caught:${e.to_string()}`,
     };
     if (baml.env.get("ANTHROPIC_API_KEY") != null) {
@@ -1318,7 +1437,7 @@ function anthropic_replayed_tool_args_keep_nulls() -> json {
             ai.events.ToolCompleted.new("t1", "sunny in SF"),
         ],
     };
-    anth_render_body(cl, AnthMockTools@spec("weather?"), journal)
+    anth_render_body(cl, AnthMockTools_spec("weather?"), journal)
 }
 
 test "anthropic_replayed_tool_args_keep_nulls" {
@@ -1345,7 +1464,7 @@ function anthropic_reasoning_tokens() -> string {
                 base_url = mock.base_url(),
                 thinking = anthropic.ThinkingConfig.enabled(1024),
             );
-            let result = ai.Agent.new(client = cl).run(AnthMockAsk@spec("hi"));
+            let result = ai.Agent.new(client = cl).run(AnthMockAsk_spec("hi"));
             [
                 `value=${result.value}`,
                 `output=${_anth_usage(result.usage)?.output_tokens ?? -1}`,
@@ -1367,12 +1486,22 @@ test "anthropic_reasoning_tokens" {
 // Excluded by the default `offline` profile; selected by `--profile live`, and
 // registered only when the key is present. Model id live-verified 2026-08-13.
 
-function AnthLiveAsk(question: string) -> string {
-    client: "anthropic/claude-haiku-4-5"
-    prompt: `
+function AnthLiveAsk_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "AnthLiveAsk",
+        target_function: AnthLiveAsk,
+        args: { "question": question },
+        default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
       ${role("user")}
       Reply with exactly one word. ${question}
-    `
+    `,
+    }
+}
+
+function AnthLiveAsk(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthLiveAsk_spec(question = question).call(client = client, on_event = on_event)
 }
 
 function anth_live_temperature(city: string) -> string {
@@ -1380,13 +1509,22 @@ function anth_live_temperature(city: string) -> string {
     "The temperature in " + where + " is 21 degrees celsius."
 }
 
-function AnthLiveTools(question: string) -> string {
-    client: "anthropic/claude-haiku-4-5"
-    tools: [anth_live_temperature]
-    prompt: `
+function AnthLiveTools_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "AnthLiveTools",
+        target_function: AnthLiveTools,
+        args: { "question": question },
+        default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
+        toolbox: ai.tools.Toolbox.new([ai.tools.tool(anth_live_temperature)]),
+        prompt_template: root.spec_support.prompt_template`
       ${role("user")}
       ${question} Call the tool, then answer with the number.
-    `
+    `,
+    }
+}
+
+function AnthLiveTools(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthLiveTools_spec(question = question).call(client = client, on_event = on_event)
 }
 
 function anth_live_answers() -> bool {
@@ -1394,7 +1532,7 @@ function anth_live_answers() -> bool {
 }
 
 function anth_live_streams() -> bool {
-    let stream = ai.stream.from_spec<string>(AnthLiveAsk@spec("Say pong."));
+    let stream = ai.stream.from_spec<string>(AnthLiveAsk_spec("Say pong."));
     stream.final().trim().length() > 0
 }
 
@@ -1435,7 +1573,7 @@ function _anth_media_body(media: image | audio | video | pdf) -> json {
     let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
     anth_render_body(
         cl,
-        AnthMockTools@spec("weather?"),
+        AnthMockTools_spec("weather?"),
         root.llm_mock.media_journal("anthropic/claude-haiku-4-5", media),
     )
 }
@@ -1494,7 +1632,7 @@ function anthropic_orphaned_tool_call_closed_before_user_turn() -> string {
             ai.events.UserMessage.of(["never mind, look at this instead", root.llm_mock.media_png()]),
         ],
     };
-    let body = anth_render_body(cl, AnthMockPlain@spec(), journal);
+    let body = anth_render_body(cl, AnthMockPlain_spec(), journal);
     [
         baml.json.path<string>(body, ".messages[2].content[0].type"),
         baml.json.path<string>(body, ".messages[2].content[0].tool_use_id"),

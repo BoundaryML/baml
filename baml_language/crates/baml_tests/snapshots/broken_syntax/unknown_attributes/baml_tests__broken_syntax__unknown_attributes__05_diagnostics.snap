@@ -4,83 +4,83 @@ source: crates/baml_tests/src/generated_tests.rs
 === COMPILER2 DIAGNOSTICS ===
   [type] E0015
 
-  × unknown tag `custom`
-   ╭─[unknown_attributes.baml:5:16]
- 5 │   name string @custom("field-extra")
-   ·                ──────
-   ╰────
-
-  [type] E0015
-
   × unknown tag `vendor.tag`
-   ╭─[unknown_attributes.baml:6:5]
- 6 │   @@vendor.tag
-   ·     ──────────
+   ╭─[unknown_attributes.baml:4:2]
+ 4 │ @vendor.tag
+   ·  ──────────
    ╰────
 
   [type] E0015
 
   × unknown tag `custom`
-    ╭─[unknown_attributes.baml:10:8]
- 10 │   Red @custom("variant-extra")
-    ·        ──────
+   ╭─[unknown_attributes.baml:6:4]
+ 6 │   @custom("field-extra")
+   ·    ──────
+   ╰────
+
+  [type] E0015
+
+  × unknown tag `custom`
+    ╭─[unknown_attributes.baml:10:2]
+ 10 │ @custom("enum-extra")
+    ·  ──────
     ╰────
 
   [type] E0015
 
   × unknown tag `custom`
-    ╭─[unknown_attributes.baml:11:5]
- 11 │   @@custom("enum-extra")
-    ·     ──────
+    ╭─[unknown_attributes.baml:12:4]
+ 12 │   @custom("variant-extra")
+    ·    ──────
+    ╰────
+
+  [hir] E0016
+
+  × tags are not allowed on an interface; `@custom` cannot be attached here
+    ╭─[unknown_attributes.baml:17:1]
+ 17 │ @custom
+    · ───┬───
+    ·    ╰── tags are not allowed here
     ╰────
 
   [hir] E0016
 
   × tags are not allowed on an interface field; `@custom` cannot be attached here
-    ╭─[unknown_attributes.baml:16:17]
- 16 │   label: string @custom
-    ·                 ───┬───
-    ·                    ╰── tags are not allowed here
-    ╰────
-
-  [hir] E0016
-
-  × tags are not allowed on an interface; `@@custom` cannot be attached here
-    ╭─[unknown_attributes.baml:17:3]
- 17 │   @@custom
-    ·   ────┬───
-    ·       ╰── tags are not allowed here
+    ╭─[unknown_attributes.baml:19:3]
+ 19 │   @custom
+    ·   ───┬───
+    ·      ╰── tags are not allowed here
     ╰────
 
   [parse] E0010
 
   × invalid syntax
-    ╭─[unknown_attributes.baml:20:1]
- 20 │ @@internal.uses(vm)
-    · ─────────┬─────────
-    ·          ╰── a `@@` attribute is written inside the body of the class, enum or interface it describes
+    ╭─[unknown_attributes.baml:23:1]
+ 23 │ @internal.uses(vm)
+    · ─────────┬────────
+    ·          ╰── attributes can only be attached to classes, enums, class fields and enum variants
     ╰────
 
   [type] E0015
 
   × unknown tag `description`
-    ╭─[unknown_attributes.baml:27:13]
- 27 │   a string @description
-    ·             ───────────
+    ╭─[unknown_attributes.baml:30:4]
+ 30 │   @description
+    ·    ───────────
     ╰────
 
   [type] E0015
 
   × unknown tag `description`
-    ╭─[unknown_attributes.baml:28:13]
- 28 │   b string @description(unquoted)
-    ·             ───────────
+    ╭─[unknown_attributes.baml:32:4]
+ 32 │   @description(unquoted)
+    ·    ───────────
     ╰────
 
   [type] E0015
 
   × unknown tag `skip`
-    ╭─[unknown_attributes.baml:29:13]
- 29 │   c string @skip("why")
-    ·             ────
+    ╭─[unknown_attributes.baml:34:4]
+ 34 │   @skip("why")
+    ·    ────
     ╰────

@@ -171,12 +171,6 @@ pub struct FunctionArgument {
     pub docstring: Option<String>,
     pub ty: super::Ty,
     pub default: Option<FunctionArgumentDefault>,
-    /// True for compiler-injected parameters (`on_event` on LLM functions and
-    /// their `@stream` companions; the injected `client` never reaches the
-    /// pool). Generators that cannot represent an injected parameter's type
-    /// may omit it — its default fills in at the VM boundary — but must never
-    /// drop a user-declared parameter, whatever its name or shape.
-    pub injected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -207,7 +201,7 @@ pub struct Class {
     /// reference (a capability) or carried as its own wire value (media, a
     /// prompt), and never built by a host.
     pub crossing: baml_type::ClassCrossing,
-    /// `@@json.omit_nulls`: optional fields holding `null` are not written. A
+    /// `@baml.json.OmitNulls`: optional fields holding `null` are not written. A
     /// `json` field keeps its `null`.
     pub json_omit_nulls: bool,
     /// Static methods on this class. Source-declaration order is

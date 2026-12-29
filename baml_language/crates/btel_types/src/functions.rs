@@ -55,7 +55,6 @@ pub enum RuntimeFunctionKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuntimeFunctionOrigin {
     UserDefined,
-    Companion,
     Internal,
     Builtin,
     AutoDerive,

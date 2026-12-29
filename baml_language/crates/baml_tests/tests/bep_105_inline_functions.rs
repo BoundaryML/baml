@@ -125,19 +125,6 @@ inline builtin function b() -> int throws never
 }
 
 #[test]
-fn e0200_forbids_inline_on_llm_function() {
-    let errs = single_pkg_errors(
-        r#"
-inline function ask(q: string) -> string {
-    client: "openai/gpt-4o",
-    prompt: `Answer ${q}`,
-}
-"#,
-    );
-    assert_has_code(&errs, DiagnosticId::InvalidInlineTarget);
-}
-
-#[test]
 fn e0200_forbids_inline_on_trace_hooked_function() {
     let errs = single_pkg_errors(
         r#"

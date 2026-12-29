@@ -1,6 +1,5 @@
 // Syntax that lowers to calls into the standard library — `spawn { .. }`,
-// `env.X`, a `prompt` template, an LLM function's whole body — names the
-// library's packages by IDENTITY. A binding in scope that happens to be called
+// `env.X`, a `prompt` template — names the library's packages by IDENTITY. A binding in scope that happens to be called
 // `baml`, `ai` or `openai`, or a namespace of this package called `ai` (see
 // `ai/` and `baml/` beside this file), is ordinary: it does not capture
 // the lowered code, and the lowered code does not stop it from being used.
@@ -9,60 +8,10 @@
 // name a standard-library declaration is marked compiler-written
 // (`PathOrigin::Compiler`), and HIR reads its first segment as the language
 // package by identity (`PathHead::Lang`), never as a name of the scope it
-// lands in. A desugar that names an item of the writer's own namespace — a
-// static method's companion call `Owner.Method@spec` — is marked the same way
-// and read as that item, in no scope. (The prompt-local `role` and `cache`
-// are still read in scope; see the `// BUG:` note in `lower_expr_body.rs`.)
+// lands in.
 //
 // Corpus convention: every case body is a top-level `function`, `test` blocks
 // only assert.
-
-// ─── an LLM function's parameters ────────────────────────────────────────────
-
-// The parameters are in scope of everything the declaration lowers to: the
-// client constructor (`openai.…`), the agent and its toolbox (`ai.…`), the
-// output parser (`baml.…`).
-function HygieneLiteralClient(ai: string, openai: string, baml: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `Summarize: ${ai} ${openai} ${baml}`
-}
-
-function hygiene_selector() -> string {
-    "anthropic/claude-sonnet-4-5"
-}
-
-// A dynamic selector lowers to `ai.clients.resolve` with a table that names
-// every provider package.
-function HygieneDynamicClient(ai: string, anthropic: string, google: string) -> string {
-    client: hygiene_selector()
-    prompt: `Summarize: ${ai} ${anthropic} ${google}`
-}
-
-// Building the bound spec runs the lowering — the client is constructed, the
-// arguments recorded — without calling a model.
-function hygiene_literal_spec_name() -> string {
-    HygieneLiteralClient@spec("a", "b", "c").spec_name
-}
-
-function hygiene_dynamic_spec_name() -> string {
-    HygieneDynamicClient@spec("a", "b", "c").spec_name
-}
-
-// ─── a desugar into the writer's own namespace ───────────────────────────────
-
-// A static LLM method's body calls its companion through its class
-// (`HygieneStat.Describe@spec`). The class is named as an item of this
-// namespace, so a parameter spelled like the class does not capture it.
-class HygieneStat {
-    function Describe(HygieneStat: string) -> string {
-        client: "openai/gpt-4o-mini"
-        prompt: `Describe: ${HygieneStat}`
-    }
-}
-
-function hygiene_static_method_parameter_named_like_its_class() -> string {
-    HygieneStat.Describe@spec("x").spec_name
-}
 
 // ─── every way a body binds a name ───────────────────────────────────────────
 
@@ -177,8 +126,7 @@ function registry() -> int {
 // This package's own namespaces named `ai` and `baml` (`ai/shadow.baml`,
 // `baml/shadow.baml`, nested under this one) are reached as every
 // namespace is, by their full `root.` path; a written `ai.Client` is the
-// standard library's, and so is the lowered `ai.Client` of the LLM functions
-// above. Neither reading disturbs the other.
+// standard library's. Neither reading disturbs the other.
 function hygiene_own_namespace() -> int {
     root.desugar_hygiene.ai.Client { marker: 7 }.marker
         + root.desugar_hygiene.baml.TaggedString { marker: 1 }.marker
@@ -189,15 +137,6 @@ function hygiene_own_namespace() -> int {
 // and captures nothing either.
 function hygiene_root_namespace() -> int {
     root.openai.Client { marker: 9 }.marker
-}
-
-test "an LLM function's parameters may be named like the packages its lowering uses" {
-    assert.equal(hygiene_literal_spec_name(), "HygieneLiteralClient");
-    assert.equal(hygiene_dynamic_spec_name(), "HygieneDynamicClient")
-}
-
-test "a static LLM method's parameter may be named like its class" {
-    assert.equal(hygiene_static_method_parameter_named_like_its_class(), "Describe")
 }
 
 test "a binding named like a package does not capture lowered syntax" {

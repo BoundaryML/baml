@@ -4,9 +4,27 @@ const TestClient = openai.ResponsesClient.new(
     base_url = "http://localhost:1234",
 );
 
-function RoundTrip<T>() -> T {
-    client: TestClient
-    prompt: `${ctx.output_format()}`
+function RoundTrip_spec<T>() -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "RoundTrip",
+        target_function: RoundTrip<T>,
+        args: {},
+        default_client: ai.clients.resolve(TestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
+    }
+}
+
+function RoundTrip<T>(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    RoundTrip_spec<T>().call(client = client, on_event = on_event)
+}
+
+function RoundTrip_parse<T>(json: string) -> T {
+    sap.parse<T>(json)
+}
+
+function RoundTrip_render_prompt<T>() -> ai.Prompt {
+    RoundTrip_spec<T>().prompt()
 }
 
 function main() -> bool {
@@ -31,12 +49,12 @@ function main() -> bool {
     `;
     let type Original = original;
     let type Compiled = compiled;
-    let original_value = RoundTrip@parse<Original>(document);
-    let compiled_value = RoundTrip@parse<Compiled>(document);
+    let original_value = RoundTrip_parse<Original>(document);
+    let compiled_value = RoundTrip_parse<Compiled>(document);
 
     return original.as_type() != compiled.as_type()
         && source == compiled.to_baml()
-        && RoundTrip@render_prompt<Original>().text() == RoundTrip@render_prompt<Compiled>().text()
+        && RoundTrip_render_prompt<Original>().text() == RoundTrip_render_prompt<Compiled>().text()
         && baml.json.stringify(original_value) == baml.json.stringify(compiled_value)
         && reflect.Type.of_value(original_value) == original.as_type()
         && reflect.Type.of_value(compiled_value) == compiled.as_type();

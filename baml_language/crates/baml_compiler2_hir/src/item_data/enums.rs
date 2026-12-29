@@ -6,7 +6,7 @@ use text_size::TextRange;
 
 use crate::loc::EnumLoc;
 
-/// Raw `@` / `@@` tags written on an enum and its variants, plus their lowered
+/// Raw `@` tags written on an enum and its variants, plus their lowered
 /// argument expressions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumTags {
@@ -16,7 +16,7 @@ pub struct EnumTags {
     pub exprs: ast::TagExprs,
 }
 
-/// Raw `@` / `@@` tags and argument expressions for one enum.
+/// Raw `@` tags and argument expressions for one enum.
 #[salsa::tracked(returns(clone))]
 pub fn enum_tags<'db>(db: &'db dyn crate::Db, item: EnumLoc<'db>) -> Arc<EnumTags> {
     let file = item.file(db);

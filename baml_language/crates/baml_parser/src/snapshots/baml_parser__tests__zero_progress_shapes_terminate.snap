@@ -91,12 +91,10 @@ SourceFile@0..183
         head: Name@140..141
           token: Word "I" @140..141
       l: LBrace "{" @142..143
-      members: Bogus@144..146
-        tokens: AtAt "@@" @144..146
-      members: Field@146..153
-        name: Name@146..153
-          token: Dynamic "dynamic" @146..153
-        ty: <missing @146>
+      members: Bogus@144..153
+        tokens: At "@" @144..145
+        tokens: At "@" @145..146
+        tokens: Dynamic "dynamic" @146..153
       r: RBrace "}" @154..155
     r: RBrace "}" @156..157
   items: ImplementsFor@158..183
@@ -110,7 +108,8 @@ SourceFile@0..183
         token: Word "A" @175..176
     l: LBrace "{" @177..178
     members: Bogus@179..181
-      tokens: AtAt "@@" @179..181
+      tokens: At "@" @179..180
+      tokens: At "@" @180..181
     r: RBrace "}" @182..183
 ---
 UnexpectedToken { expected: "map key or '}'", found: "'<'", range: 38..39 }
@@ -119,6 +118,5 @@ UnexpectedToken { expected: "type", found: "'-'", range: 100..101 }
 UnexpectedToken { expected: "'=>' after catch pattern", found: "'-'", range: 100..101 }
 UnexpectedToken { expected: "pattern", found: "'=>'", range: 102..104 }
 UnexpectedToken { expected: "'=>' after catch pattern", found: "'}'", range: 107..108 }
-UnexpectedToken { expected: "field or method definition expected in `implements` block", found: "'@@'", range: 144..146 }
-InvalidSyntax { message: "field 'dynamic' is missing a type annotation", range: 146..153 }
-UnexpectedToken { expected: "field or method definition expected in `implements` block", found: "'@@'", range: 179..181 }
+RemovedFeature { message: "`@@` attributes have been removed: write `@name` on the line before the class or enum it describes, not inside the body", range: 144..153 }
+RemovedFeature { message: "`@@` attributes have been removed: write `@name` on the line before the class or enum it describes, not inside the body", range: 179..181 }

@@ -4,13 +4,15 @@
 // string would not parse there. Byte strings and backtick text have escape
 // rules of their own, and a raw string has no escapes at all.
 
+@alias("con\gig")
 class Config {
-  mode "fa\st" | "slow" @alias("mo\de")
-  @@alias("con\gig")
+  @alias("mo\de")
+  mode "fa\st" | "slow"
 }
 
 enum Level {
-  Low @alias("lo\w")
+  @alias("lo\w")
+  Low
 }
 
 type Mode = "fa\st";
@@ -31,11 +33,6 @@ function expressions(x: string) -> string {
   let r = r"\d";
   let o = { "ke\y": 1 };
   s
-}
-
-function Prompt(x: string) -> string {
-  client: "openai/gpt-4o"
-  prompt: "hel\lo"
 }
 
 test "na\me" {

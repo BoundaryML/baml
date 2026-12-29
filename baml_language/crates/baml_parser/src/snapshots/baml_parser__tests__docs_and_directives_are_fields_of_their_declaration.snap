@@ -2,7 +2,7 @@
 source: crates/baml_parser/src/tests.rs
 expression: tree(text)
 ---
-SourceFile@16..262
+SourceFile@16..273
   items: FunctionDef@16..156
     docs: DocLine@16..25
       token: DocComment "/// Adds." @16..25
@@ -37,46 +37,57 @@ SourceFile@16..262
         head: Name@153..154
           token: Word "x" @153..154
       r: RBrace "}" @155..156
-  items: ClassDef@166..215
-    kw: Class "class" @166..171
-    name: Name@172..173
-      token: Word "C" @172..173
-    l: LBrace "{" @174..175
-    members: Field@178..201
-      docs: DocLine@178..192
-        token: DocComment "/// The field." @178..192
-      name: Name@195..196
-        token: Word "x" @195..196
-      colon: Colon ":" @196..197
-      ty: PathType@198..201
-        head: Name@198..201
-          token: Word "int" @198..201
-    members: BlockAttr@204..213
-      at: AtAt "@@" @204..206
-      path: DottedName@206..213
-        head: Name@206..213
-          token: Dynamic "dynamic" @206..213
-    r: RBrace "}" @214..215
-  items: TypeAliasDef@217..240
-    docs: DocLine@217..226
-      token: DocComment "/// alias" @217..226
-    kw: Type "type" @227..231
-    name: Name@232..233
-      token: Word "A" @232..233
-    eq: Equals "=" @234..235
-    ty: PathType@236..239
-      head: Name@236..239
-        token: Word "int" @236..239
-    semi: Semicolon ";" @239..240
-  items: LetItem@241..262
-    docs: DocLine@241..251
-      token: DocComment "/// global" @241..251
-    stmt: LetStmt@252..262
-      introducer: Let "let" @252..255
-      pattern: BindingPattern@256..257
-        name: Name@256..257
-          token: Word "g" @256..257
-      eq: Equals "=" @258..259
-      init: LiteralExpr@260..261
-        token: Integer "1" @260..261
-      semi: Semicolon ";" @261..262
+  items: ClassDef@166..226
+    docs: Attribute@166..174
+      at: At "@" @166..167
+      path: DottedName@167..174
+        head: Name@167..174
+          token: Dynamic "dynamic" @167..174
+    kw: Class "class" @175..180
+    name: Name@181..182
+      token: Word "C" @181..182
+    l: LBrace "{" @183..184
+    members: Field@187..224
+      docs: DocLine@187..201
+        token: DocComment "/// The field." @187..201
+      docs: Attribute@204..215
+        at: At "@" @204..205
+        path: DottedName@205..210
+          head: Name@205..210
+            token: Word "alias" @205..210
+        args: ArgList@210..215
+          l: LParen "(" @210..211
+          args: Arg@211..214
+            value: StringLit@211..214
+              token: String "\"y\"" @211..214
+          r: RParen ")" @214..215
+      name: Name@218..219
+        token: Word "x" @218..219
+      colon: Colon ":" @219..220
+      ty: PathType@221..224
+        head: Name@221..224
+          token: Word "int" @221..224
+    r: RBrace "}" @225..226
+  items: TypeAliasDef@228..251
+    docs: DocLine@228..237
+      token: DocComment "/// alias" @228..237
+    kw: Type "type" @238..242
+    name: Name@243..244
+      token: Word "A" @243..244
+    eq: Equals "=" @245..246
+    ty: PathType@247..250
+      head: Name@247..250
+        token: Word "int" @247..250
+    semi: Semicolon ";" @250..251
+  items: LetItem@252..273
+    docs: DocLine@252..262
+      token: DocComment "/// global" @252..262
+    stmt: LetStmt@263..273
+      introducer: Let "let" @263..266
+      pattern: BindingPattern@267..268
+        name: Name@267..268
+          token: Word "g" @267..268
+      eq: Equals "=" @269..270
+      init: LiteralExpr@271..272
+        token: Integer "1" @271..272
+      semi: Semicolon ";" @272..273

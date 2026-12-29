@@ -17,8 +17,7 @@
 //!   generic functions compose them at run time. Every name comes from the
 //!   BAML names (see `Names`).
 //! - a body for each function the library can run, in place of today's
-//!   `_define_function(...)` line. Functions it cannot run (LLM functions,
-//!   streams, methods, handle types) keep that line, which the native
+//!   `_define_function(...)` line. Functions it cannot run (streams, methods, handle types) keep that line, which the native
 //!   runtime turns into a function raising `NativeUnavailableError`.
 //!
 //! Decoded objects are built without validation (BAML checked them): a
@@ -2532,18 +2531,12 @@ mod tests {
         }
     }
 
-    fn arg(
-        n: &str,
-        ty: Ty,
-        default: Option<FunctionArgumentDefault>,
-        injected: bool,
-    ) -> FunctionArgument {
+    fn arg(n: &str, ty: Ty, default: Option<FunctionArgumentDefault>) -> FunctionArgument {
         FunctionArgument {
             name: BaseName::new(n),
             docstring: None,
             ty,
             default,
-            injected,
         }
     }
 
@@ -2597,7 +2590,7 @@ mod tests {
             name(&[], "birthday"),
             func(
                 "birthday",
-                vec![arg("p", person_ty(), None, false)],
+                vec![arg("p", person_ty(), None)],
                 person_ty(),
                 10,
             ),
@@ -2607,13 +2600,8 @@ mod tests {
             func(
                 "pick",
                 vec![
-                    arg(
-                        "x",
-                        Ty::Union(vec![Ty::Int, Ty::String].into()),
-                        None,
-                        false,
-                    ),
-                    arg("opt", Ty::Int, Some(FunctionArgumentDefault::Null), false),
+                    arg("x", Ty::Union(vec![Ty::Int, Ty::String].into()), None),
+                    arg("opt", Ty::Int, Some(FunctionArgumentDefault::Null)),
                 ],
                 Ty::Union(vec![Ty::Int, Ty::String].into()),
                 20,
@@ -2623,10 +2611,7 @@ mod tests {
             name(&[], "Extract"),
             func(
                 "Extract",
-                vec![
-                    arg("text", Ty::String, None, false),
-                    arg("on_event", Ty::Unknown, None, true),
-                ],
+                vec![arg("text", Ty::String, None), arg("shape", Ty::Type, None)],
                 Ty::String,
                 30,
             ),
@@ -2753,9 +2738,9 @@ mod tests {
             func(
                 "both",
                 vec![
-                    arg("x", ty(&items[0]), None, false),
-                    arg("y", ty(&items[1]), None, false),
-                    arg("f", ty(&name(&[], "FUNCS")), None, false),
+                    arg("x", ty(&items[0]), None),
+                    arg("y", ty(&items[1]), None),
+                    arg("f", ty(&name(&[], "FUNCS")), None),
                 ],
                 Ty::Map {
                     key: Box::new(Ty::String),
@@ -2797,10 +2782,7 @@ mod tests {
             name(&[], "init_native"),
             func(
                 "init_native",
-                vec![
-                    arg("_baml_c", Ty::Int, None, false),
-                    arg("_c", Ty::Int, None, false),
-                ],
+                vec![arg("_baml_c", Ty::Int, None), arg("_c", Ty::Int, None)],
                 Ty::Int,
                 40,
             ),
@@ -2816,7 +2798,7 @@ mod tests {
     }
 
     #[test]
-    fn llm_function_keeps_a_raising_binding_and_is_reported() {
+    fn unsupported_function_keeps_a_raising_binding_and_is_reported() {
         let sdk = generate(&pool());
         let root = file(&sdk, "__init__.py");
         assert!(root.contains("Extract_sync = _define_function(\"user.Extract\""));
@@ -2824,14 +2806,14 @@ mod tests {
         assert!(
             sdk.skipped
                 .iter()
-                .any(|s| s.fqn == "user.Extract" && s.local && s.reason.contains("LLM")),
+                .any(|s| s.fqn == "user.Extract" && s.local && s.reason.contains("`type` values")),
             "{:?}",
             sdk.skipped
         );
         let codecs = file(&sdk, "_baml_codecs.py");
-        assert!(
-            codecs
-                .contains("    \"user.Extract\": \"LLM functions do not compile natively yet\",\n")
+        assert!(codecs.contains(
+            "    \"user.Extract\": \"parameter `shape`: `type` values need handles, not supported natively yet\",\n"
+        )
         );
     }
 
@@ -2870,7 +2852,7 @@ mod tests {
             name(&[], "foo"),
             func(
                 "foo",
-                vec![arg("_baml_f_foo_sync", Ty::Int, None, false)],
+                vec![arg("_baml_f_foo_sync", Ty::Int, None)],
                 Ty::Int,
                 40,
             ),
@@ -2924,7 +2906,7 @@ mod tests {
             let iface_name = name(&[ns], "Animal");
             let impl_methods = vec![
                 ImplementationMethod {
-                    function: make_method("f", vec![arg("_baml", Ty::Int, None, false)]),
+                    function: make_method("f", vec![arg("_baml", Ty::Int, None)]),
                     is_instance: true,
                     default: false,
                     access: MethodAccess::ViewAmbiguous,

@@ -15,11 +15,9 @@
 //!   larger), or a comma-separated list of qualified-name prefixes
 //!   (`baml.spawn,baml.time`).
 //!
-//! Left out, with the reason recorded (`not_exported` in `describe`): LLM
-//! functions and their synthetic helpers (`F@build_request`, `F@parse`,
-//! `F@render_prompt`, `F@spec`, `F@stream`), which the native runtime does
-//! not run yet; `rust function` declarations, for which the
-//! compiler makes no call entry (trampoline).
+//! Left out, with the reason recorded (`not_exported` in `describe`):
+//! `rust function` declarations, for which the compiler makes no call entry
+//! (trampoline).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -147,9 +145,6 @@ type Candidate = (
 );
 
 /// The reasons a function is left out.
-const WHY_LLM: &str = "an LLM function: the native runtime does not run LLM calls yet";
-const WHY_LLM_HELPER: &str =
-    "a synthetic helper of an LLM function: the native runtime does not run LLM calls yet";
 const WHY_RUST: &str =
     "a `rust function`: the native compiler makes no call entry (trampoline) for it";
 
@@ -351,15 +346,6 @@ pub(crate) fn plan_exports_for_targets(
         selected_root_funcs.map(|fs| fs.iter().copied().collect());
     let select = OtherPackages::from_opt_or_env(export_packages);
     let export_others = !matches!(select, OtherPackages::None);
-    // LLM functions: those with a `<name>@spec` companion.
-    let mut llm: HashSet<(u32, String)> = HashSet::new();
-    for (pkg, lf) in &linked.funcs {
-        if let FuncKey::Free(wire) = &lf.key
-            && let Some(base) = wire.name().as_str().strip_suffix("@spec")
-        {
-            llm.insert((pkg.as_usize() as u32, local_path(wire.namespace(), base)));
-        }
-    }
     let root = linked.root_package;
     let mut packages: Vec<PackageIdx> = vec![root];
     if export_others {
@@ -407,7 +393,7 @@ pub(crate) fn plan_exports_for_targets(
             let (_, lf) = linked.func(fid);
             // The standard library's own functions carry `Builtin`.
             let callable = match lf.body.origin {
-                FunctionOrigin::UserDefined | FunctionOrigin::Companion => true,
+                FunctionOrigin::UserDefined => true,
                 FunctionOrigin::Builtin => !is_root,
                 _ => false,
             };
@@ -456,19 +442,6 @@ pub(crate) fn plan_exports_for_targets(
                 }
             };
             if !is_root && (is_private(&selected_as) || !select.takes(&selected_as)) {
-                continue;
-            }
-            if qualified.contains('@') {
-                left_out(&mut plan, WHY_LLM_HELPER);
-                continue;
-            }
-            if let FuncKey::Free(wire) = &lf.key
-                && llm.contains(&(
-                    pkg_idx.as_usize() as u32,
-                    local_path(wire.namespace(), wire.name().as_str()),
-                ))
-            {
-                left_out(&mut plan, WHY_LLM);
                 continue;
             }
             match &lf.body.kind {

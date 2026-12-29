@@ -35,7 +35,7 @@ pub(crate) fn emit(
     if name.name().as_str().contains('$') {
         return Err(SkipWarning::new(
             name,
-            "legacy `$` companion functions are not emitted; callable companions use `@`",
+            "`$` functions are compiler-generated and not emitted",
         ));
     }
     // Generic free functions ARE emitted: their `<...>` params become Rust
@@ -78,7 +78,7 @@ pub(crate) fn emit_method(
         return Err(SkipWarning::member(
             class_name,
             method_name,
-            "legacy `$` companion methods are not emitted; callable companions use `@`",
+            "`$` methods are compiler-generated and not emitted",
         ));
     }
     emit_binding(
@@ -129,7 +129,6 @@ fn emit_binding_in(
     let native_backend = ctx.analysis.backend == crate::Backend::Native;
     if native_backend
         && let Some(reason) = crate::native::function_skip(
-            fqn,
             function,
             local,
             matches!(callable, CallableId::Method { .. }),
@@ -181,17 +180,9 @@ fn emit_binding_in(
         generic_params: translation_scope.as_slice(),
         ..*ctx
     };
-    // Compiler-injected controls have defaults at the VM boundary. Rust does
-    // not yet expose optional host-callable controls, so omit them instead of
-    // dropping the entire authored function. User-declared arguments are never
-    // marked injected and remain fail-closed.
-    let host_arguments: Vec<_> = function
-        .arguments
-        .iter()
-        .filter(|argument| !argument.injected)
-        .collect();
     let names = &ctx.analysis.names;
-    let param_names: Vec<&str> = host_arguments
+    let param_names: Vec<&str> = function
+        .arguments
         .iter()
         .map(|argument| names.param(callable, &argument.name))
         .collect();
@@ -246,7 +237,7 @@ fn emit_binding_in(
         // the python and node SDKs send the same entry).
         argument_stmts.push(quote! { #arguments.receiver(self)?; });
     }
-    for (arg, param_name) in host_arguments.iter().zip(&param_names) {
+    for (arg, param_name) in function.arguments.iter().zip(&param_names) {
         let arg_name = arg.name.as_str();
         let param = idents::ident(param_name);
         // A direct callable parameter (`(…) -> R`) is registered as a host
@@ -429,7 +420,7 @@ fn emit_binding_in(
         Receiver::RefSelf => {
             append_by_value_note(&mut doc_attrs, ByValueSubject::ReceiverAndArguments);
         }
-        Receiver::None if !host_arguments.is_empty() => {
+        Receiver::None if !function.arguments.is_empty() => {
             append_by_value_note(&mut doc_attrs, ByValueSubject::Arguments);
         }
         Receiver::None => {}
@@ -455,9 +446,7 @@ fn emit_binding_in(
     let result_ty = quote! { ::std::result::Result<#ret, ::baml_bridge::Error<#throws>> };
     // The receiver counts toward clippy's tally (`self` is one of the
     // `fn_decl` inputs), so it counts here too.
-    let arg_count = host_arguments.len()
-        + usize::from(matches!(receiver, Receiver::RefSelf))
-        + usize::from(fqn.ends_with("@stream"));
+    let arg_count = function.arguments.len() + usize::from(matches!(receiver, Receiver::RefSelf));
     let too_many_arguments_attr = if arg_count > 7 {
         quote! { #[allow(clippy::too_many_arguments)] }
     } else {
@@ -532,49 +521,6 @@ fn emit_binding_in(
             }
         });
         quote! { ::baml_bridge::encode::type_args(::std::vec![#(#entries),*]) }
-    };
-
-    let stream_with_bindings = if fqn.ends_with("@stream") {
-        let with_name = binding(Binding::StreamWith);
-        let with_async_name = binding(Binding::StreamWithAsync);
-        quote! {
-            #(#doc_attrs)*
-            #too_many_arguments_attr
-            #schema_method_name_attr
-            pub fn #with_name #generics_decl (
-                #self_param
-                #(#params,)*
-                options: ::baml_bridge::CallOptions,
-            ) -> #result_ty {
-                crate::_runtime::ensure_init().map_err(::baml_bridge::Error::Sdk)?;
-                ::baml_bridge::runtime::invoke_sync(#fqn, |#arguments| {
-                    #(#converts)*
-                    #(#argument_stmts)*
-                    options.append_to(#arguments)?;
-                    ::std::result::Result::Ok(#type_args_expr)
-                })
-            }
-
-            #(#doc_attrs)*
-            #too_many_arguments_attr
-            #schema_method_name_attr
-            pub async fn #with_async_name #generics_decl (
-                #self_param
-                #(#params,)*
-                options: ::baml_bridge::CallOptions,
-            ) -> #result_ty {
-                crate::_runtime::ensure_init().map_err(::baml_bridge::Error::Sdk)?;
-                ::baml_bridge::runtime::invoke(#fqn, |#arguments| {
-                    #(#converts)*
-                    #(#argument_stmts)*
-                    options.append_to(#arguments)?;
-                    ::std::result::Result::Ok(#type_args_expr)
-                })
-                .await
-            }
-        }
-    } else {
-        TokenStream::new()
     };
 
     if native_backend {
@@ -723,7 +669,6 @@ fn emit_binding_in(
             #async_body
         }
 
-        #stream_with_bindings
         #controlled_bindings
     })
 }
@@ -759,8 +704,7 @@ fn collect_effect_params(
 ) -> Vec<String> {
     let mut effect_params: Vec<String> = Vec::new();
     for arg in &function.arguments {
-        if !arg.injected
-            && arg.default.is_none()
+        if arg.default.is_none()
             && let Some(baml_sdkgen_types::Ty::Function { throws, .. }) =
                 crate::effect_rename::callback_root(&arg.ty)
             && let baml_sdkgen_types::Ty::TypeVar(name) = throws.as_ref()

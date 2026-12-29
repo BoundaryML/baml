@@ -2,28 +2,58 @@
 // stdin: text as text blocks, media as content blocks. The process-level
 // transport (argv and stdin) is covered in tests/claude_code_media.rs.
 
-function CcLook(picture: image) -> string {
-    client: "claude-code/haiku"
-    prompt: `
+function CcLook_spec(picture: image) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "CcLook",
+        target_function: CcLook,
+        args: { "picture": picture },
+        default_client: claude_code.ClaudeCodeClient.new(model = "haiku"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Look at ${picture}
-    `
+    `,
+    }
 }
 
-function CcRead(doc: pdf) -> string {
-    client: "claude-code/haiku"
-    prompt: `
+function CcLook(picture: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    CcLook_spec(picture = picture).call(client = client, on_event = on_event)
+}
+
+function CcRead_spec(doc: pdf) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "CcRead",
+        target_function: CcRead,
+        args: { "doc": doc },
+        default_client: claude_code.ClaudeCodeClient.new(model = "haiku"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Read ${doc}
-    `
+    `,
+    }
 }
 
-function CcListen(clip: audio) -> string {
-    client: "claude-code/haiku"
-    prompt: `
+function CcRead(doc: pdf, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    CcRead_spec(doc = doc).call(client = client, on_event = on_event)
+}
+
+function CcListen_spec(clip: audio) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "CcListen",
+        target_function: CcListen,
+        args: { "clip": clip },
+        default_client: claude_code.ClaudeCodeClient.new(model = "haiku"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Listen to ${clip}
-    `
+    `,
+    }
+}
+
+function CcListen(clip: audio, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    CcListen_spec(clip = clip).call(client = client, on_event = on_event)
 }
 
 function cc_render(spec: ai.FunctionSpec<string>) -> ai.Prompt {
@@ -49,21 +79,31 @@ function cc_error(spec: ai.FunctionSpec<string>) -> string {
     "accepted"
 }
 
-function CcGreet(name: string) -> string {
-    client: "claude-code/haiku"
-    prompt: `
+function CcGreet_spec(name: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "CcGreet",
+        target_function: CcGreet,
+        args: { "name": name },
+        default_client: claude_code.ClaudeCodeClient.new(model = "haiku"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("system")}
         Be brief.
         ${role("user")}
         Greet ${name}
-    `
+    `,
+    }
+}
+
+function CcGreet(name: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    CcGreet_spec(name = name).call(client = client, on_event = on_event)
 }
 
 // A text-only prompt is one text block that reads exactly as `text()`
 // renders it, suffix included.
 function cc_text_blocks() -> string {
     let suffix = "\n\nConversation so far: none";
-    let spec = CcGreet@spec("Ada");
+    let spec = CcGreet_spec("Ada");
     let line = cc_stdin(spec, suffix);
     let content = baml.json.path_or<json[]>(line, ".message.content", []);
     let same = baml.json.path_or<string>(line, ".message.content[0].text", "-")
@@ -80,7 +120,7 @@ test "claude_code_text_prompt_is_one_text_block" {
 // suffix follows as its own text block.
 function cc_image_blocks() -> string {
     let line = cc_stdin(
-        CcLook@spec(baml.media.Image.from_base64("SGVsbG8=", "image/png")),
+        CcLook_spec(baml.media.Image.from_base64("SGVsbG8=", "image/png")),
         "\n\nConversation so far: none",
     );
     [
@@ -104,7 +144,7 @@ test "claude_code_image_becomes_a_content_block" {
 }
 
 function cc_url_image_source() -> string {
-    let line = cc_stdin(CcLook@spec(baml.media.Image.from_url("https://example.com/a.png", null)), "");
+    let line = cc_stdin(CcLook_spec(baml.media.Image.from_url("https://example.com/a.png", null)), "");
     `${baml.json.path_or<string>(line, ".message.content[1].source.type", "-")}|${baml.json.path_or<string>(line, ".message.content[1].source.url", "-")}`
 }
 
@@ -113,7 +153,7 @@ test "claude_code_url_image_passes_through" {
 }
 
 function cc_pdf_block() -> string {
-    let line = cc_stdin(CcRead@spec(baml.media.Pdf.from_base64("JVBERg==", "application/pdf")), "");
+    let line = cc_stdin(CcRead_spec(baml.media.Pdf.from_base64("JVBERg==", "application/pdf")), "");
     `${baml.json.path_or<string>(line, ".message.content[1].type", "-")}|${baml.json.path_or<string>(line, ".message.content[1].source.media_type", "-")}`
 }
 
@@ -122,7 +162,7 @@ test "claude_code_pdf_becomes_a_document_block" {
 }
 
 function cc_image_media_type(mime: string) -> string {
-    let line = cc_stdin(CcLook@spec(baml.media.Image.from_base64("SGVsbG8=", mime)), "");
+    let line = cc_stdin(CcLook_spec(baml.media.Image.from_base64("SGVsbG8=", mime)), "");
     baml.json.path_or<string>(line, ".message.content[1].source.media_type", "-")
 }
 
@@ -131,14 +171,14 @@ test "claude_code_lowercases_image_mime" {
 }
 
 test "claude_code_rejects_unsupported_image_mime" {
-    let got = cc_error(CcLook@spec(baml.media.Image.from_base64("PHN2Zy8+", "image/svg+xml")));
+    let got = cc_error(CcLook_spec(baml.media.Image.from_base64("PHN2Zy8+", "image/svg+xml")));
     assert.contains(got, "InvalidRequest: ");
     assert.contains(got, "image/svg+xml")
 }
 
 test "claude_code_rejects_audio" {
     assert.equal(
-        cc_error(CcListen@spec(baml.media.Audio.from_base64("QUJD", "audio/mp3"))),
+        cc_error(CcListen_spec(baml.media.Audio.from_base64("QUJD", "audio/mp3"))),
         "InvalidRequest: claude-code does not support audio prompt input",
     )
 }
@@ -148,7 +188,7 @@ test "claude_code_rejects_audio" {
 function cc_journal_media_types() -> string {
     let picture = baml.media.Image.from_base64("SGVsbG8=", "image/png");
     let parts = ai.internal.harness_parts(
-        cc_render(CcLook@spec(picture)),
+        cc_render(CcLook_spec(picture)),
         ai.internal.transcript(root.llm_mock.media_journal("claude-code/haiku", picture)),
     );
     let message = baml.json.parse(claude_code.internal.stdin_message(parts).trim());

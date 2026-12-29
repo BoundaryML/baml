@@ -16,6 +16,9 @@
 /// identifier the host does not know, throws `baml.errors.InvalidArgument` if
 /// the local reading is outside the ±9999 year range, and panics with
 /// `baml.panics.HostUnavailable` if the host has no timezone database at all.
+@sap.Description(
+    text = "An RFC 3339 timestamp with its UTC offset, optionally followed by an IANA timezone in brackets, for example 2026-03-18T13:04:27-07:00[America/Los_Angeles]",
+)
 class ZonedDateTime {
     /// (internal) Nanoseconds since the Unix epoch — an inlined `Instant`, and
     /// the absolute time this value denotes.
@@ -435,10 +438,6 @@ class ZonedDateTime {
             }
         }
     }
-
-    @@sap.Description(
-        text = "An RFC 3339 timestamp with its UTC offset, optionally followed by an IANA timezone in brackets, for example 2026-03-18T13:04:27-07:00[America/Los_Angeles]",
-    )
 }
 
 /// (internal) Formats an absolute time as RFC 3339 at the given offset,

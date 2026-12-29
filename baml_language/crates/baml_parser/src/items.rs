@@ -6,13 +6,12 @@ use baml_syntax::{
     Token,
     nodes::{
         AnyClassMember, AnyDoc, AnyEnumMember, AnyFunctionBody, AnyImplMember, AnyInterfaceMember,
-        AnyItem, AnyLlmField, AnyStringLike, ArgList, AssocBound, AssocDefault, AssocTypeDecl,
-        AssocTypeDef, Attribute, BacktickString, BlockAttr, BoundArm, ClassDef, ClientField,
-        DefaultValue, Directive, DirectiveKind, DocLine, DottedName, EnumDef, EnumVariant, Field,
-        FunctionDef, GenericParam, GenericParamBounds, GenericParamList, ImplementsBlock,
-        ImplementsFor, InterfaceDef, InterfaceFieldLink, LetItem, LlmBody, MethodSig, Name, Param,
-        ParamList, PathSegment, PromptField, RemovedItem, RequiresClause, ReturnType, SourceFile,
-        StringLit, TestDef, ThrowsClause, ToolsField, TypeAliasDef, TypeAscription,
+        AnyItem, ArgList, AssocBound, AssocDefault, AssocTypeDecl, AssocTypeDef, Attribute,
+        BacktickString, BoundArm, ClassDef, DefaultValue, Directive, DirectiveKind, DocLine,
+        DottedName, EnumDef, EnumVariant, Field, FunctionDef, GenericParam, GenericParamBounds,
+        GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink,
+        LetItem, MethodSig, Name, Param, ParamList, PathSegment, RemovedItem, RequiresClause,
+        ReturnType, SourceFile, StringLit, TestDef, ThrowsClause, TypeAliasDef, TypeAscription,
         TypeBindingStmt,
     },
     token::{
@@ -36,6 +35,8 @@ use crate::{
 };
 
 const HASH_STRING_REMOVED: &str = "Hash string literals like `#\"...\"#` are no longer supported. Use quoted strings or backtick strings instead.";
+const AI_FUNCTION_REMOVED: &str = "`client`/`prompt` functions were removed; build an `ai.FunctionSpec` in an ordinary function body and run it with `ai.Agent`";
+
 const TYPE_BUILDER_REMOVED: &str =
     "`type_builder` blocks were removed; runtime type construction is `reflect` (BEP-066)";
 
@@ -97,6 +98,17 @@ pub(crate) fn at_item_head(cur: Cursor<'_>) -> bool {
         && cur.kind(2).is_some_and(|kind| opener.contains(kind))
 }
 
+/// Where a removed AI-function body that lacks its `}` ends: [`at_item_head`],
+/// or a `test`/`testset` with only the body's own brace open. The body itself
+/// holds only fields, but a `${{ … }}` in its prompt can hold a test.
+fn removed_body_ends(cur: Cursor<'_>, open_braces: u32) -> bool {
+    at_item_head(cur)
+        || (open_braces == 1
+            && (at_removed_legacy_test(cur)
+                || (cur.at_in::<TestKw>()
+                    && (cur.nth_in::<StringToken>(1) || cur.nth_is(1, TokenKind::BacktickStart)))))
+}
+
 /// Whether an item can begin at the cursor: a token `item` dispatches on.
 /// Where a stray run of text ends.
 fn at_item_start(cur: Cursor<'_>) -> bool {
@@ -104,11 +116,11 @@ fn at_item_start(cur: Cursor<'_>) -> bool {
         TokenKind::Type,
         TokenKind::TypeBuilder,
         TokenKind::Dynamic,
-        TokenKind::AtAt,
         TokenKind::DocComment,
         TokenKind::DirectiveComment,
     ]));
     cur.at_set(ITEM_START)
+        || (cur.at(TokenKind::At) && cur.has_newline_ahead())
         || cur.at_in::<LetIntroducer>()
         || at_inline_function(cur)
         || at_function_modifier(cur)
@@ -258,10 +270,6 @@ pub(crate) enum StringSite {
     /// A type, a pattern or an attribute argument, where a raw string does
     /// not parse: everything is reported, with no raw-string fix.
     Literal,
-    /// An LLM prompt: a raw string is a fix, but a removed `#"…"#` here keeps
-    /// the prompt-specific migration diagnostic lowering emits instead of
-    /// also getting the general one.
-    Prompt,
     /// The body of a removed construct: only an unclosed literal is reported;
     /// the removal diagnostic covers the rest.
     Removed,
@@ -272,7 +280,7 @@ impl StringSite {
     fn reports_removed_hash(self) -> bool {
         match self {
             StringSite::Expr | StringSite::Literal => true,
-            StringSite::Prompt | StringSite::Removed => false,
+            StringSite::Removed => false,
         }
     }
 
@@ -280,7 +288,7 @@ impl StringSite {
     /// unknown escape's message offers `r"…"` as the fix.
     fn escape_check(self) -> Option<RawStringFix> {
         match self {
-            StringSite::Expr | StringSite::Prompt => Some(RawStringFix::Offered),
+            StringSite::Expr => Some(RawStringFix::Offered),
             StringSite::Literal => Some(RawStringFix::Unavailable),
             StringSite::Removed => None,
         }
@@ -386,19 +394,9 @@ pub(crate) fn string_lit(p: &mut Parser<'_, '_>, site: StringSite) -> Option<Id<
     Some(p.alloc(Mark::of(token), StringLit { token }))
 }
 
-/// A string literal or a backtick template.
-fn any_string_like(p: &mut Parser<'_, '_>, site: StringSite) -> Option<AnyStringLike> {
-    if let Some(lit) = string_lit(p, site) {
-        return Some(AnyStringLike::String(lit));
-    }
-    p.cur
-        .eat::<lit::BacktickStart>()
-        .map(|open| AnyStringLike::Backtick(BacktickString::parse(p, open)))
-}
-
 // ----- attributes --------------------------------------------------------------------
 
-/// `name.segment(args)` after the `@` of a field or variant attribute.
+/// `name.segment(args)` after the `@` of an attribute.
 impl Parse for Attribute {
     type Head = Token!["@"];
     fn parse(p: &mut Parser<'_, '_>, at: Self::Head) -> Id<Self> {
@@ -438,37 +436,68 @@ fn attr_args(p: &mut Parser<'_, '_>, named: bool) -> Option<Id<ArgList>> {
     p.cur.eat::<punct::LParen>().map(|l| ArgList::parse(p, l))
 }
 
-/// The `@attr`s trailing a field or enum variant. Attributes attach to
-/// declarations, never to types: a type parse stops at `@` and leaves them to
-/// the declaration that owns them.
-fn trailing_attributes(p: &mut Parser<'_, '_>) -> List<Id<Attribute>> {
-    let mut attrs = Vec::new();
-    while let Some(at) = p.cur.eat::<punct::At>() {
-        attrs.push(Attribute::parse(p, at));
-    }
-    p.out.alloc_list(attrs)
+/// At the removed `@@`: two adjacent `@`s. `@@name` once annotated the
+/// declaration whose body it was written in.
+fn at_block_attribute(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::At)
+        && cur.nth_is(1, TokenKind::At)
+        && cur
+            .nth(0)
+            .zip(cur.nth(1))
+            .is_some_and(|(first, second)| second.0 == first.0 + 1)
 }
 
-/// `name.segment(args)` after the `@@` of a declaration attribute.
-impl Parse for BlockAttr {
-    type Head = Token!["@@"];
-    fn parse(p: &mut Parser<'_, '_>, at: Self::Head) -> Id<Self> {
-        let path = match p.cur.eat_set::<NameToken>(Ident::KINDS) {
-            Some(head) => Ok(dotted_name(
-                p,
-                head,
-                Ident::KINDS,
-                "attribute name segment after dot",
-            )),
-            None => Err(p.missing("attribute name")),
-        };
-        let args = attr_args(p, path.is_ok());
-        p.alloc(Mark::of(at), BlockAttr { at, path, args })
+/// A removed `@@name(args)`, at its `@@`: read for its extent and reported as
+/// one `Bogus`.
+fn removed_block_attribute(p: &mut Parser<'_, '_>) -> Id<Bogus> {
+    let mark = p.cur.mark();
+    p.cur.skip();
+    skip_attribute(p);
+    let range = p.cur.text_range(p.cur.range_from(mark));
+    p.bogus_since(
+        mark,
+        ParseError::RemovedFeature {
+            message: "`@@` attributes have been removed: write `@name` on the line before the class or enum it describes, not inside the body".to_string(),
+            range,
+        },
+    )
+}
+
+/// Skip the attribute at the cursor's `@`, its diagnostics included: one that
+/// covers all of it is the caller's to report.
+fn skip_attribute(p: &mut Parser<'_, '_>) {
+    p.probe(|p| {
+        if let Some(at) = p.cur.eat::<punct::At>() {
+            Attribute::parse(p, at);
+        }
+    });
+}
+
+/// Report the attributes on the line of the declaration that was just parsed,
+/// up to where its separator would be. An attribute precedes what it
+/// annotates; read as the next declaration's, one written after its own would
+/// silently move there. The tokens stay unowned.
+fn reject_trailing_attributes(p: &mut Parser<'_, '_>) {
+    let last = TokenIdx(p.cur.end().0 - 1);
+    if p.cur.tokens().kind(last) == TokenKind::Semicolon {
+        return;
+    }
+    let mark = p.cur.mark();
+    while p.cur.at(TokenKind::At) && !at_block_attribute(p.cur) && !p.cur.has_newline_ahead() {
+        skip_attribute(p);
+    }
+    let tokens = p.cur.range_from(mark);
+    if !tokens.is_empty() {
+        let range = p.cur.text_range(tokens);
+        p.error(
+            "attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line",
+            range,
+        );
     }
 }
 
-/// A `///` or `//baml:` line read before a declaration, not yet a node: it
-/// becomes one once the declaration that owns it is known, or one `Bogus`
+/// A `///` or `//baml:` line or an attribute read before a declaration, not yet
+/// a node: it becomes one once the declaration that owns it is known, or one `Bogus`
 /// with its neighbours when no declaration follows — so no node is ever
 /// allocated and then left unreferenced.
 pub(crate) enum DocPart {
@@ -476,6 +505,8 @@ pub(crate) enum DocPart {
     Directive(Token![DocToken], DirectiveKind),
     /// A `//baml:` line naming no directive, or a malformed trace hook.
     Invalid(Token![DocToken], DocProblem),
+    /// `@name(args)`, read for its extent; parsed again for its node.
+    Attribute(TokenRange),
 }
 
 /// Why a doc line is no directive.
@@ -494,9 +525,12 @@ pub(crate) enum DocOwner<'a> {
     /// its attributes, with one trace hook at most.
     Function { name: Option<&'a str> },
     /// An interface definition: accepts `//baml:in_class_only`; function
-    /// directives are rejected.
+    /// directives are rejected. Its attributes are rejected by name later.
     Interface,
-    /// Any other declaration or member: no directives are accepted.
+    /// A class, an enum, a field or a variant: attributes and no directives.
+    Data,
+    /// Any other declaration or member: no attributes or directives are
+    /// accepted.
     Other,
 }
 
@@ -506,19 +540,20 @@ const TRACE_PASSTHROUGH_MISPLACED: &str =
 const TRACE_HOOK_MALFORMED: &str = "Expected `/// baml:$trace=hook_name` with a function reference.\nhelp: Use a function name without call parentheses, for example `/// baml:$trace=trace.empty_span`.";
 
 impl DocPart {
-    fn token(&self) -> TokenIdx {
-        match self {
+    fn tokens(&self) -> TokenRange {
+        let token = match self {
             DocPart::Doc(token) => token.idx,
             DocPart::Directive(token, _) | DocPart::Invalid(token, _) => token.idx,
-        }
+            DocPart::Attribute(tokens) => return *tokens,
+        };
+        TokenRange::new(token, TokenIdx(token.0 + 1))
     }
 }
 
-/// What precedes a declaration — `///` doc lines and `//baml:` directives —
-/// in source order, parsed before anything decides what
-/// they belong to: the caller dispatches on the token after them. A `@@`
-/// attribute is never one of these: it is written inside the body of the
-/// declaration it is for.
+/// What precedes a declaration — `///` doc lines, `//baml:` directives and
+/// `@name(args)` attributes — in source order, read before anything decides
+/// what they belong to: the caller dispatches on the token after them. They
+/// stop at a removed `@@`.
 fn leading_docs(p: &mut Parser<'_, '_>) -> Vec<DocPart> {
     let mut parts = Vec::new();
     loop {
@@ -526,6 +561,10 @@ fn leading_docs(p: &mut Parser<'_, '_>) -> Vec<DocPart> {
             parts.push(doc_line(p, token));
         } else if let Some(token) = p.cur.eat::<doc::DirectiveComment>() {
             parts.push(directive(p, token));
+        } else if p.cur.at(TokenKind::At) && !at_block_attribute(p.cur) {
+            let mark = p.cur.mark();
+            skip_attribute(p);
+            parts.push(DocPart::Attribute(p.cur.range_from(mark)));
         } else {
             return parts;
         }
@@ -571,13 +610,16 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
     let mut hook_seen = false;
     docs.into_iter()
         .map(|part| {
+            if let DocPart::Attribute(tokens) = part {
+                return AnyDoc::Attribute(alloc_attribute(p, tokens, owner));
+            }
             // The declaration's keyword has been read by now: each node
             // spans exactly its own line.
-            let token = part.token();
-            let end = TokenIdx(token.0 + 1);
+            let (token, end) = (part.tokens().start(), part.tokens().end());
             let text = p.cur.text_of(token).trim_end();
             let message = match owner {
                 DocOwner::Function { name } => match part {
+                    DocPart::Attribute(_) => unreachable!("returned above"),
                     DocPart::Doc(token) => {
                         return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
                     }
@@ -607,6 +649,7 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                     },
                 },
                 DocOwner::Interface => match part {
+                    DocPart::Attribute(_) => unreachable!("returned above"),
                     DocPart::Doc(token) => {
                         return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
                     }
@@ -638,7 +681,8 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                         format!("unknown directive `{text}`")
                     }
                 },
-                DocOwner::Other => match part {
+                DocOwner::Data | DocOwner::Other => match part {
+                    DocPart::Attribute(_) => unreachable!("returned above"),
                     DocPart::Doc(token) => {
                         return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
                     }
@@ -674,15 +718,51 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
         .collect()
 }
 
+/// The node of the attribute read at `tokens`, now that it has an owner;
+/// reported when the owner takes none.
+fn alloc_attribute(
+    p: &mut Parser<'_, '_>,
+    tokens: TokenRange,
+    owner: DocOwner<'_>,
+) -> Id<Attribute> {
+    match owner {
+        DocOwner::Interface | DocOwner::Data => {}
+        DocOwner::Function { .. } | DocOwner::Other => {
+            let range = p.cur.text_range(tokens);
+            p.error(
+                "attributes can only be attached to classes, enums, class fields and enum variants",
+                range,
+            );
+        }
+    }
+    let after = p.cur;
+    p.cur.set_pos(after.sig_index(tokens.start()));
+    let at = p
+        .cur
+        .eat::<punct::At>()
+        .unwrap_or_else(|| unreachable!("an attribute was read at its `@`"));
+    let attribute = Attribute::parse(p, at);
+    p.cur = after;
+    attribute
+}
+
 /// Docs that precede nothing they can document: one `Bogus` over their lines,
 /// with the error; `None` when there are none.
 fn reject_docs(p: &mut Parser<'_, '_>, docs: &[DocPart]) -> Option<Id<Bogus>> {
-    let (first, last) = (docs.first()?.token(), docs.last()?.token());
-    let tokens = TokenRange::new(first, TokenIdx(last.0 + 1));
+    let tokens = TokenRange::new(docs.first()?.tokens().start(), docs.last()?.tokens().end());
     let range = p.cur.text_range(tokens);
-    let error = ParseError::InvalidDirective {
-        message: "`///` doc comments and `//baml:` directives must directly precede the declaration they belong to; use `//` for a plain comment".to_string(),
-        range,
+    let error = if docs.iter().any(|doc| matches!(doc, DocPart::Attribute(_))) {
+        ParseError::InvalidSyntax {
+            message:
+                "attributes must directly precede the class, enum, field or variant they annotate"
+                    .to_string(),
+            range,
+        }
+    } else {
+        ParseError::InvalidDirective {
+            message: "`///` doc comments and `//baml:` directives must directly precede the declaration they belong to; use `//` for a plain comment".to_string(),
+            range,
+        }
     };
     Some(p.bogus_tokens(tokens, error))
 }
@@ -691,7 +771,7 @@ fn reject_docs(p: &mut Parser<'_, '_>, docs: &[DocPart]) -> Option<Id<Bogus>> {
 /// `token`.
 fn prefixed_mark<S: TokenSet>(docs: &[DocPart], token: baml_syntax::token::Token<S>) -> Mark {
     docs.first()
-        .map_or(Mark::of(token), |doc| Mark::at(doc.token()))
+        .map_or(Mark::of(token), |doc| Mark::at(doc.tokens().start()))
 }
 
 /// `b.c` after the first name `head` of `a.b.c`, each later segment one of
@@ -884,10 +964,9 @@ struct Signature {
     params: Result<Id<ParamList>, Missing>,
     ret: Result<Id<ReturnType>, Missing>,
     throws: Option<Id<ThrowsClause>>,
-    /// Whether a `{` body may be an LLM body: not after `-> {` (the brace
-    /// is the body, and `client` text inside must not masquerade as an LLM
-    /// field) nor after a missing return type.
-    allow_llm_body: bool,
+    /// Whether a `{` body may be a removed `client`/`prompt` body: not after
+    /// `-> {` nor after a missing return type, whose own report covers it.
+    allow_removed_body: bool,
 }
 
 impl Signature {
@@ -934,7 +1013,7 @@ fn signature(p: &mut Parser<'_, '_>, kw: Token!["function"]) -> Signature {
             params: Err(missing),
             ret: Err(missing),
             throws: None,
-            allow_llm_body: false,
+            allow_removed_body: false,
         };
     }
 
@@ -944,16 +1023,16 @@ fn signature(p: &mut Parser<'_, '_>, kw: Token!["function"]) -> Signature {
     };
 
     // `=>` is accepted in place of `->`; the formatter canonicalizes.
-    let mut allow_llm_body = true;
+    let mut allow_removed_body = true;
     let ret = if let Some(arrow) = p.cur.eat_in::<baml_syntax::token::sets::AnyArrow>() {
         if p.cur.at(TokenKind::LBrace) {
-            allow_llm_body = false;
+            allow_removed_body = false;
         }
         let ty = any_type(p);
         reject_unmatched_greater(p);
         Ok(p.alloc(Mark::of(arrow), ReturnType { arrow, ty }))
     } else {
-        allow_llm_body = false;
+        allow_removed_body = false;
         Err(p.missing("return type (->)"))
     };
 
@@ -966,7 +1045,7 @@ fn signature(p: &mut Parser<'_, '_>, kw: Token!["function"]) -> Signature {
         params,
         ret,
         throws,
-        allow_llm_body,
+        allow_removed_body,
     }
 }
 
@@ -986,8 +1065,11 @@ fn function_def(
     let sig = signature(p, kw);
     let docs = sig.function_docs(p, docs);
     let body = match (p.cur.eat::<punct::LBrace>(), modifier) {
-        (Some(l), _) => Some(Ok(function_body(p, l, sig.allow_llm_body))),
-        (None, Some(_)) => None,
+        (Some(l), _) => Some(Ok(function_body(p, l, sig.allow_removed_body))),
+        (None, Some(_)) => {
+            reject_trailing_attributes(p);
+            None
+        }
         (None, None) => Some(Err(p.missing("function body"))),
     };
     p.alloc(
@@ -1029,7 +1111,7 @@ fn interface_method(
     let sig = signature(p, kw);
     if let Some(l) = p.cur.eat::<punct::LBrace>() {
         let docs = sig.function_docs(p, docs);
-        let body = Some(Ok(function_body(p, l, sig.allow_llm_body)));
+        let body = Some(Ok(function_body(p, l, sig.allow_removed_body)));
         return AnyInterfaceMember::Method(p.alloc(
             mark,
             FunctionDef {
@@ -1050,6 +1132,7 @@ fn interface_method(
     // A required method is no definition: nothing reads a directive on it.
     let docs = alloc_docs(p, docs, DocOwner::Other);
     let docs = p.out.alloc_list(docs);
+    reject_trailing_attributes(p);
     let semi = p.cur.eat::<punct::Semicolon>();
     AnyInterfaceMember::MethodSig(p.alloc(
         mark,
@@ -1067,136 +1150,41 @@ fn interface_method(
     ))
 }
 
-/// After the body's `{`: an LLM body when allowed and its first member says
-/// so, otherwise an expression body.
-fn function_body(p: &mut Parser<'_, '_>, l: Token!["{"], allow_llm_body: bool) -> AnyFunctionBody {
-    if allow_llm_body
+/// After the body's `{`: an expression body, or a removed `client`/`prompt`
+/// body, skipped with one report, and one for each `type_builder` block in it.
+fn function_body(
+    p: &mut Parser<'_, '_>,
+    l: Token!["{"],
+    allow_removed_body: bool,
+) -> AnyFunctionBody {
+    if allow_removed_body
         && p.cur
-            .looks_like_llm_function_body_from(p.cur.sig_index(l.idx))
+            .looks_like_removed_ai_function_body(p.cur.sig_index(l.idx))
     {
-        AnyFunctionBody::Llm(LlmBody::parse(p, l))
-    } else {
-        AnyFunctionBody::Expr(block(p, l))
-    }
-}
-
-impl Parse for LlmBody {
-    type Head = Token!["{"];
-    fn parse(p: &mut Parser<'_, '_>, l: Self::Head) -> Id<Self> {
-        let mark = Mark::of(l);
-        let mut fields = Vec::new();
-        let (mut has_client, mut has_prompt, mut has_tools) = (false, false, false);
-        while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() {
-            // A top-level keyword means a `}` is missing.
-            if at_top_level_keyword(p.cur) {
-                break;
-            }
-            if p.cur.at(TokenKind::Client) && has_client {
-                p.unexpected("Duplicate 'client' field");
-            } else if p.cur.at(TokenKind::Prompt) && has_prompt {
-                p.unexpected("Duplicate 'prompt' field");
-            } else if p.cur.at(TokenKind::Tools) && has_tools {
-                p.unexpected("Duplicate 'tools' field");
-            }
-            if let Some(kw) = p.cur.eat::<ctx::Client>() {
-                has_client = true;
-                fields.push(AnyLlmField::Client(ClientField::parse(p, kw)));
-            } else if let Some(kw) = p.cur.eat::<ctx::Prompt>() {
-                has_prompt = true;
-                fields.push(AnyLlmField::Prompt(PromptField::parse(p, kw)));
-            } else if let Some(kw) = p.cur.eat::<ctx::Tools>() {
-                has_tools = true;
-                fields.push(AnyLlmField::Tools(ToolsField::parse(p, kw)));
-            } else if at_removed_type_builder(p.cur)
+        let error = ParseError::RemovedFeature {
+            message: AI_FUNCTION_REMOVED.to_string(),
+            range: p.cur.error_range(),
+        };
+        // A `type_builder` block nests item heads, so it is skipped apart.
+        while !p.cur.skip_open_braces(|cur, open_braces| {
+            removed_body_ends(cur, open_braces)
+                || (open_braces == 1 && at_removed_type_builder(cur))
+        }) {
+            if at_removed_type_builder(p.cur)
                 && let Some(kw) = p.cur.eat::<ctx::TypeBuilder>()
             {
-                fields.push(AnyLlmField::Bogus(skip_removed_type_builder(p, kw)));
-            } else if p.cur.at(TokenKind::Comma) || p.cur.at(TokenKind::Semicolon) {
-                // Fields are separated by a newline; name the real requirement
-                // instead of letting the value scanner swallow the separator
-                // and misreport `prompt` as missing.
-                let sep = p.cur.text_at(0).unwrap_or_default();
-                let error = ParseError::InvalidSyntax {
-                    message: format!(
-                        "unexpected `{sep}` between LLM function fields; separate `client` and `prompt` with a newline"
-                    ),
-                    range: p.cur.error_range(),
-                };
-                let sep_mark = p.cur.mark();
-                p.cur.skip();
-                fields.push(AnyLlmField::Bogus(p.bogus_since(sep_mark, error)));
+                let error = type_builder_removed_error(p, kw.idx);
+                p.out.report(error);
+                p.cur.eat::<punct::Colon>();
+                skip_removed_body(p, |_| false);
             } else {
-                // A name is quoted as written; anything else by its kind, so
-                // the message never embeds a whole string literal.
-                let found = match p.cur.kind(0) {
-                    Some(kind) if Ident::KINDS.contains(kind) => {
-                        p.cur.text_at(0).unwrap_or_default().to_string()
-                    }
-                    Some(kind) => crate::parser::found_name(kind),
-                    None => "EOF".to_string(),
-                };
-                let expected = format!(
-                    "Only 'client', 'tools' and 'prompt' allowed in LLM function, found '{found}'"
-                );
-                fields.push(AnyLlmField::Bogus(p.bogus_one(expected)));
+                p.unexpected("'}'");
+                break;
             }
         }
-        if !has_client {
-            p.unexpected("LLM function missing 'client' field");
-        }
-        if !has_prompt {
-            p.unexpected("LLM function missing 'prompt' field");
-        }
-        let fields = p.out.alloc_list(fields);
-        let r = p.expect::<punct::RBrace>();
-        p.alloc(mark, LlmBody { l, fields, r })
-    }
-}
-
-/// `client: "provider/model"` or `client: <expr>`. The legacy unquoted
-/// `openai/gpt-4o` is an expression here (a division) that lowering rejects
-/// with a migration error.
-impl Parse for ClientField {
-    type Head = Token!["client"];
-    fn parse(p: &mut Parser<'_, '_>, kw: Self::Head) -> Id<Self> {
-        let mark = Mark::of(kw);
-        let colon = p.expect::<punct::Colon>();
-        let value = if p.cur.at(TokenKind::RBrace) || p.cur.has_newline_ahead() || p.cur.at_end() {
-            Err(p.missing("client value"))
-        } else if at_expression_start(p.cur) {
-            expr(p, Restrictions::STATEMENT)
-        } else {
-            Err(p.missing("expression"))
-        };
-        p.alloc(mark, ClientField { kw, colon, value })
-    }
-}
-
-impl Parse for ToolsField {
-    type Head = Token!["tools"];
-    fn parse(p: &mut Parser<'_, '_>, kw: Self::Head) -> Id<Self> {
-        let mark = Mark::of(kw);
-        let colon = p.expect::<punct::Colon>();
-        let value = if at_expression_start(p.cur) {
-            expr(p, Restrictions::STATEMENT)
-        } else {
-            Err(p.missing("expression"))
-        };
-        p.alloc(mark, ToolsField { kw, colon, value })
-    }
-}
-
-/// `prompt: "…"` or a backtick template. A removed hash string here keeps the
-/// prompt-specific migration diagnostic lowering emits instead of also
-/// reporting the general one.
-impl Parse for PromptField {
-    type Head = Token!["prompt"];
-    fn parse(p: &mut Parser<'_, '_>, kw: Self::Head) -> Id<Self> {
-        let mark = Mark::of(kw);
-        let colon = p.expect::<punct::Colon>();
-        let value =
-            any_string_like(p, StringSite::Prompt).ok_or_else(|| p.missing("prompt string"));
-        p.alloc(mark, PromptField { kw, colon, value })
+        AnyFunctionBody::Bogus(p.bogus_since(Mark::of(l), error))
+    } else {
+        AnyFunctionBody::Expr(block(p, l))
     }
 }
 
@@ -1235,13 +1223,13 @@ fn enum_def(
             if at_top_level_keyword(p.cur) {
                 break;
             }
-            if let Some(at) = p.cur.eat::<punct::AtAt>() {
-                members.push(AnyEnumMember::BlockAttr(BlockAttr::parse(p, at)));
+            if at_block_attribute(p.cur) {
+                members.push(AnyEnumMember::Bogus(removed_block_attribute(p)));
                 continue;
             }
             let docs = leading_docs(p);
-            if p.cur.at(TokenKind::AtAt) {
-                // The docs documented nothing; the attribute is the next member.
+            if at_block_attribute(p.cur) {
+                // The docs documented nothing; the `@@` is the next member.
                 members.extend(reject_docs(p, &docs).map(AnyEnumMember::Bogus));
                 continue;
             }
@@ -1281,7 +1269,7 @@ impl Parse for EnumVariant {
     type Head = (Vec<DocPart>, Token![NameToken]);
     fn parse(p: &mut Parser<'_, '_>, (docs, name): Self::Head) -> Id<Self> {
         let mark = prefixed_mark(&docs, name);
-        let docs = alloc_docs(p, docs, DocOwner::Other);
+        let docs = alloc_docs(p, docs, DocOwner::Data);
         let docs = p.out.alloc_list(docs);
         let name = p.name(name);
         // `A int | string` is a type annotation (an error), `A\n    B` is the
@@ -1313,18 +1301,10 @@ impl Parse for EnumVariant {
             let range = p.cur.text_range(p.cur.range_from(ty_mark));
             p.error("enum variants cannot have type annotations", range);
         }
-        let attrs = trailing_attributes(p);
+        reject_trailing_attributes(p);
         // Commas are canonical; a semicolon is a slip the formatter repairs.
         let sep = p.cur.eat_in::<MemberSep>();
-        p.alloc(
-            mark,
-            EnumVariant {
-                docs,
-                name,
-                attrs,
-                sep,
-            },
-        )
+        p.alloc(mark, EnumVariant { docs, name, sep })
     }
 }
 
@@ -1371,15 +1351,14 @@ fn class_def(
             if class_body_ends(p.cur) {
                 break;
             }
-            // A `@@` attribute is the class's, wherever in the body it stands.
-            if let Some(at) = p.cur.eat::<punct::AtAt>() {
-                members.push(AnyClassMember::BlockAttr(BlockAttr::parse(p, at)));
+            if at_block_attribute(p.cur) {
+                members.push(AnyClassMember::Bogus(removed_block_attribute(p)));
                 continue;
             }
             let member_mark = p.cur.mark();
             let docs = leading_docs(p);
-            if p.cur.at(TokenKind::AtAt) {
-                // The docs documented nothing; the attribute is the next member.
+            if at_block_attribute(p.cur) {
+                // The docs documented nothing; the `@@` is the next member.
                 members.extend(reject_docs(p, &docs).map(AnyClassMember::Bogus));
                 continue;
             }
@@ -1444,14 +1423,14 @@ fn class_def(
     }
 }
 
-/// `name: T @attr,` — the colon is optional, but without it the type must
+/// `name: T,` — the colon is optional, but without it the type must
 /// share the name's line.
 /// A field after its name.
 impl Parse for Field {
     type Head = (Vec<DocPart>, Token![NameToken]);
     fn parse(p: &mut Parser<'_, '_>, (docs, name): Self::Head) -> Id<Self> {
         let mark = prefixed_mark(&docs, name);
-        let docs = alloc_docs(p, docs, DocOwner::Other);
+        let docs = alloc_docs(p, docs, DocOwner::Data);
         let docs = p.out.alloc_list(docs);
         let name_idx = name.idx;
         let name = p.name(name);
@@ -1466,7 +1445,7 @@ impl Parse for Field {
             Err(p.missing_because(message, range))
         };
         reject_unmatched_greater(p);
-        let attrs = trailing_attributes(p);
+        reject_trailing_attributes(p);
         let sep = p.cur.eat_in::<MemberSep>();
         p.alloc(
             mark,
@@ -1475,7 +1454,6 @@ impl Parse for Field {
                 name,
                 colon,
                 ty,
-                attrs,
                 sep,
             },
         )
@@ -1529,14 +1507,14 @@ fn interface_def(
             if at_top_level_keyword(p.cur) && !p.cur.at(TokenKind::Function) {
                 break;
             }
-            if let Some(at) = p.cur.eat::<punct::AtAt>() {
-                members.push(AnyInterfaceMember::BlockAttr(BlockAttr::parse(p, at)));
+            if at_block_attribute(p.cur) {
+                members.push(AnyInterfaceMember::Bogus(removed_block_attribute(p)));
                 continue;
             }
             let member_mark = p.cur.mark();
             let docs = leading_docs(p);
-            if p.cur.at(TokenKind::AtAt) {
-                // The docs documented nothing; the attribute is the next member.
+            if at_block_attribute(p.cur) {
+                // The docs documented nothing; the `@@` is the next member.
                 members.extend(reject_docs(p, &docs).map(AnyInterfaceMember::Bogus));
                 continue;
             }
@@ -1749,16 +1727,12 @@ fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
         let before = p.cur.pos();
         let member = p.attempt(|p| {
             let docs = leading_docs(p);
-            // An `implements` body has no attributes of its own: the docs
-            // before a `@@` documented nothing, and the `@@` is skipped so
-            // the loop moves on.
-            if p.cur.at(TokenKind::AtAt) {
+            // The docs before a `@@` documented nothing.
+            if at_block_attribute(p.cur) {
                 if let Some(bogus) = reject_docs(p, &docs) {
                     return Ok(AnyImplMember::Bogus(bogus));
                 }
-                return Ok(AnyImplMember::Bogus(p.bogus_one(
-                    "field or method definition expected in `implements` block",
-                )));
+                return Ok(AnyImplMember::Bogus(removed_block_attribute(p)));
             }
             let FunctionPrefixes {
                 inline_kw,
@@ -1820,6 +1794,7 @@ impl Parse for InterfaceFieldLink {
         let iface_field = p.name(iface_field);
         let as_kw = Ok(as_kw);
         let class_field = p.expect_name(MEMBER_NAME, "class field name");
+        reject_trailing_attributes(p);
         let sep = p.cur.eat_in::<MemberSep>();
         p.alloc(
             mark,
@@ -1859,6 +1834,7 @@ impl Parse for AssocTypeDecl {
             };
             AssocDefault { eq, ty }
         });
+        reject_trailing_attributes(p);
         let sep = p.cur.eat_in::<MemberSep>();
         p.alloc(
             mark,
@@ -1910,6 +1886,7 @@ impl Parse for AssocTypeDef {
                 (Err(missing), Err(missing))
             }
         };
+        reject_trailing_attributes(p);
         let sep = p.cur.eat_in::<MemberSep>();
         p.alloc(
             mark,
@@ -1944,6 +1921,7 @@ impl Parse for TypeAliasDef {
         // reports that they have no lexical scope.
         let ty = any_type(p);
         reject_unmatched_greater(p);
+        reject_trailing_attributes(p);
         let semi = p.cur.eat::<punct::Semicolon>();
         p.alloc(
             mark,
@@ -2079,15 +2057,6 @@ fn type_builder_removed_error(p: &Parser<'_, '_>, kw: TokenIdx) -> ParseError {
         message: TYPE_BUILDER_REMOVED.to_string(),
         range: p.cur.token_range(kw),
     }
-}
-
-/// E0098 for the legacy `type_builder` block inside a body, after its
-/// keyword, and the block consumed.
-fn skip_removed_type_builder(p: &mut Parser<'_, '_>, kw: Token!["type_builder"]) -> Id<Bogus> {
-    let error = type_builder_removed_error(p, kw.idx);
-    p.cur.eat::<punct::Colon>();
-    skip_removed_body(p, |_| false);
-    p.bogus_since(Mark::of(kw), error)
 }
 
 fn removed_type_builder(p: &mut Parser<'_, '_>, kw: Token![RemovedKw]) -> Id<RemovedItem> {
@@ -2320,15 +2289,13 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
     // with nothing to document become one `Bogus`.
     let item = p.attempt(|p| {
         let docs = leading_docs(p);
-        if p.cur.at(TokenKind::AtAt) {
-            // A `@@` attribute has no position at the top level: it is written
-            // inside the body of the declaration it is for. The docs before it
-            // documented nothing and are their own `Bogus`; the attribute is
-            // the next item.
+        if at_block_attribute(p.cur) {
+            // The docs before a `@@` documented nothing and are their own
+            // `Bogus`; the attribute is the next item.
             if let Some(bogus) = reject_docs(p, &docs) {
                 return Ok(AnyItem::Bogus(bogus));
             }
-            return Ok(AnyItem::Bogus(misplaced_block_attr(p)));
+            return Ok(AnyItem::Bogus(removed_block_attribute(p)));
         }
         let (rust, class_rust_crate) = eat_rust_class(p);
         let FunctionPrefixes {
@@ -2341,10 +2308,10 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
             FunctionPrefixes::default()
         };
         if let Some(kw) = p.cur.eat::<kw::Enum>() {
-            let docs = alloc_docs(p, docs, DocOwner::Other);
+            let docs = alloc_docs(p, docs, DocOwner::Data);
             Ok(AnyItem::Enum(enum_def(p, mark, docs, kw)))
         } else if let Some(kw) = p.cur.eat::<kw::Class>() {
-            let docs = alloc_docs(p, docs, DocOwner::Other);
+            let docs = alloc_docs(p, docs, DocOwner::Data);
             Ok(AnyItem::Class(class_def(
                 p,
                 mark,
@@ -2374,26 +2341,6 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
         Ok(item) => item,
         Err(error) => AnyItem::Bogus(p.bogus_since(mark, error)),
     }
-}
-
-/// A `@@` attribute outside every body, at its `@@`: read for its extent and
-/// reported as one `Bogus`.
-fn misplaced_block_attr(p: &mut Parser<'_, '_>) -> Id<Bogus> {
-    let mark = p.cur.mark();
-    let Some(at) = p.cur.eat::<punct::AtAt>() else {
-        unreachable!("called at `@@`");
-    };
-    p.probe(|p| {
-        BlockAttr::parse(p, at);
-    });
-    let range = p.cur.text_range(p.cur.range_from(mark));
-    p.bogus_since(
-        mark,
-        ParseError::InvalidSyntax {
-            message: "a `@@` attribute is written inside the body of the class, enum or interface it describes".to_string(),
-            range,
-        },
-    )
 }
 
 /// An item at its first token, with the docs read before it. Docs before a form that cannot be documented (a removed
@@ -2489,6 +2436,7 @@ fn let_item(
     let docs = alloc_docs(p, docs, DocOwner::Other);
     let docs = p.out.alloc_list(docs);
     let stmt = let_stmt(p, introducer, Semi::Own);
+    reject_trailing_attributes(p);
     p.alloc(mark, LetItem { docs, stmt })
 }
 

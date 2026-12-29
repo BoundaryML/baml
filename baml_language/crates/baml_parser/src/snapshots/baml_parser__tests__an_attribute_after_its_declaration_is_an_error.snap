@@ -1,0 +1,103 @@
+---
+source: crates/baml_parser/src/tests.rs
+expression: "tree(\"class C {\\n  x: int @a(\\\"x\\\") @b,\\n  y: int @c\\n  z: int\\n}\\nenum E {\\n  A @d\\n  B\\n}\\ntype T = int @e\\ninterface I {\\n  function f(self) -> int @g\\n  y: int\\n}\\nlet g = 1 @f\\nclass D {}\\n\")"
+---
+SourceFile@0..169
+  items: ClassDef@0..53
+    kw: Class "class" @0..5
+    name: Name@6..7
+      token: Word "C" @6..7
+    l: LBrace "{" @8..9
+    members: Field@12..30
+      name: Name@12..13
+        token: Word "x" @12..13
+      colon: Colon ":" @13..14
+      ty: PathType@15..18
+        head: Name@15..18
+          token: Word "int" @15..18
+      sep: Comma "," @29..30
+    members: Field@33..42
+      name: Name@33..34
+        token: Word "y" @33..34
+      colon: Colon ":" @34..35
+      ty: PathType@36..39
+        head: Name@36..39
+          token: Word "int" @36..39
+    members: Field@45..51
+      name: Name@45..46
+        token: Word "z" @45..46
+      colon: Colon ":" @46..47
+      ty: PathType@48..51
+        head: Name@48..51
+          token: Word "int" @48..51
+    r: RBrace "}" @52..53
+  items: EnumDef@54..75
+    kw: Enum "enum" @54..58
+    name: Name@59..60
+      token: Word "E" @59..60
+    l: LBrace "{" @61..62
+    members: EnumVariant@65..69
+      name: Name@65..66
+        token: Word "A" @65..66
+    members: EnumVariant@72..73
+      name: Name@72..73
+        token: Word "B" @72..73
+    r: RBrace "}" @74..75
+  items: TypeAliasDef@76..91
+    kw: Type "type" @76..80
+    name: Name@81..82
+      token: Word "T" @81..82
+    eq: Equals "=" @83..84
+    ty: PathType@85..88
+      head: Name@85..88
+        token: Word "int" @85..88
+  items: InterfaceDef@92..145
+    kw: Interface "interface" @92..101
+    name: Name@102..103
+      token: Word "I" @102..103
+    l: LBrace "{" @104..105
+    members: MethodSig@108..134
+      kw: Function "function" @108..116
+      name: Name@117..118
+        token: Word "f" @117..118
+      params: ParamList@118..124
+        l: LParen "(" @118..119
+        params: Param@119..123
+          name: Name@119..123
+            token: SelfValue "self" @119..123
+        r: RParen ")" @123..124
+      ret: ReturnType@125..131
+        arrow: Arrow "->" @125..127
+        ty: PathType@128..131
+          head: Name@128..131
+            token: Word "int" @128..131
+    members: Field@137..143
+      name: Name@137..138
+        token: Word "y" @137..138
+      colon: Colon ":" @138..139
+      ty: PathType@140..143
+        head: Name@140..143
+          token: Word "int" @140..143
+    r: RBrace "}" @144..145
+  items: LetItem@146..158
+    stmt: LetStmt@146..155
+      introducer: Let "let" @146..149
+      pattern: BindingPattern@150..151
+        name: Name@150..151
+          token: Word "g" @150..151
+      eq: Equals "=" @152..153
+      init: LiteralExpr@154..155
+        token: Integer "1" @154..155
+  items: ClassDef@159..169
+    kw: Class "class" @159..164
+    name: Name@165..166
+      token: Word "D" @165..166
+    l: LBrace "{" @167..168
+    r: RBrace "}" @168..169
+---
+InvalidSyntax { message: "attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line", range: 19..29 }
+InvalidSyntax { message: "attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line", range: 40..42 }
+InvalidSyntax { message: "attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line", range: 67..69 }
+InvalidSyntax { message: "attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line", range: 89..91 }
+InvalidSyntax { message: "attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line", range: 132..134 }
+InvalidSyntax { message: "attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line", range: 156..158 }

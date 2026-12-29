@@ -1,30 +1,42 @@
+@sap.Description(text = "Which team should handle this ticket?")
 enum Team {
-    Billing @sap.Description(text = "Payments and refunds"),
-    Technical @sap.Alias(name = "tech") @sap.Description(text = "Bugs and outages"),
+    @sap.Description(text = "Payments and refunds")
+    Billing,
+    @sap.Alias(name = "tech")
+    @sap.Description(text = "Bugs and outages")
+    Technical,
     Account,
-    Hidden @sap.Skip,
-    @@sap.Description(text = "Which team should handle this ticket?")
+    @sap.Skip
+    Hidden,
 }
 
 class Sentiment {
-    angry: bool @sap.Description(text = "Is the customer angry?"),
-    churn: float @sap.Description(text = "How likely is cancellation?"),
+    @sap.Description(text = "Is the customer angry?")
+    angry: bool,
+    @sap.Description(text = "How likely is cancellation?")
+    churn: float,
 }
 
 class Report {
-    route: Team @sap.Alias(name = "department"),
-    customer: Sentiment @sap.Alias(name = "the customer"),
-    agent: Sentiment @sap.Alias(name = "the agent"),
-    mood: "calm" | "angry" @sap.Description(text = "What is the mood?"),
+    @sap.Alias(name = "department")
+    route: Team,
+    @sap.Alias(name = "the customer")
+    customer: Sentiment,
+    @sap.Alias(name = "the agent")
+    agent: Sentiment,
+    @sap.Description(text = "What is the mood?")
+    mood: "calm" | "angry",
 }
 
 class Judged<T> {
     value: T,
-    confident: bool @sap.Description(text = "Is the judgment clear?"),
+    @sap.Description(text = "Is the judgment clear?")
+    confident: bool,
 }
 
 class Override {
-    route: Team @sap.Description(text = "Who owns the escalation?"),
+    @sap.Description(text = "Who owns the escalation?")
+    route: Team,
 }
 
 class Node {
@@ -45,29 +57,49 @@ class Empty {
 
 class WithSkipped {
     route: Team,
-    notes: string? @sap.Skip,
-    internal: unknown @sap.Skip,
-    flag: bool? @sap.Skip,
-    media: image? @sap.Skip,
+    @sap.Skip
+    notes: string?,
+    @sap.Skip
+    internal: unknown,
+    @sap.Skip
+    flag: bool?,
+    @sap.Skip
+    media: image?,
 }
 
 class InvalidSkipped {
     route: Team,
-    notes: string @sap.Skip,
+    @sap.Skip
+    notes: string,
 }
 
-function SkipFields(message: string) -> WithSkipped {
-    client: "openai-decisions/gpt-6-luna"
-    prompt: `
+function SkipFields_spec(message: string) -> ai.FunctionSpec<WithSkipped> {
+    ai.FunctionSpec<WithSkipped> {
+        spec_name: "SkipFields",
+        target_function: SkipFields,
+        args: { "message": message },
+        default_client: openai.DecisionsClient.new(model = "gpt-6-luna"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${message}
-    `
+    `,
+    }
+}
+
+function SkipFields(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> WithSkipped {
+    SkipFields_spec(message = message).call(client = client, on_event = on_event)
 }
 
 type Tree = Tree[] | Team;
 
-function Urgent(message: string) -> bool {
-    client: "openai-decisions/gpt-6-luna"
-    prompt: `
+function Urgent_spec(message: string) -> ai.FunctionSpec<bool> {
+    ai.FunctionSpec<bool> {
+        spec_name: "Urgent",
+        target_function: Urgent,
+        args: { "message": message },
+        default_client: openai.DecisionsClient.new(model = "gpt-6-luna"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
 
         Does this ticket require immediate attention?
@@ -75,12 +107,22 @@ function Urgent(message: string) -> bool {
         ${role("user")}
 
         ${message}
-    `
+    `,
+    }
 }
 
-function Probability(message: string) -> float {
-    client: openai.DecisionsClient.new()
-    prompt: `
+function Urgent(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> bool {
+    Urgent_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function Probability_spec(message: string) -> ai.FunctionSpec<float> {
+    ai.FunctionSpec<float> {
+        spec_name: "Probability",
+        target_function: Probability,
+        args: { "message": message },
+        default_client: ai.clients.resolve(openai.DecisionsClient.new()),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
 
         How likely is urgency?
@@ -88,19 +130,39 @@ function Probability(message: string) -> float {
         ${role("user")}
 
         ${message}
-    `
+    `,
+    }
 }
 
-function Route(message: string) -> Team {
-    client: "openai-decisions/gpt-6-luna"
-    prompt: `
+function Probability(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> float {
+    Probability_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function Route_spec(message: string) -> ai.FunctionSpec<Team> {
+    ai.FunctionSpec<Team> {
+        spec_name: "Route",
+        target_function: Route,
+        args: { "message": message },
+        default_client: openai.DecisionsClient.new(model = "gpt-6-luna"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${message}
-    `
+    `,
+    }
 }
 
-function Assess(message: string) -> Report {
-    client: "openai-decisions/gpt-6-luna"
-    prompt: `
+function Route(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Team {
+    Route_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function Assess_spec(message: string) -> ai.FunctionSpec<Report> {
+    ai.FunctionSpec<Report> {
+        spec_name: "Assess",
+        target_function: Assess,
+        args: { "message": message },
+        default_client: openai.DecisionsClient.new(model = "gpt-6-luna"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
 
         You are triaging support tickets.
@@ -108,19 +170,39 @@ function Assess(message: string) -> Report {
         ${role("user")}
 
         ${message}
-    `
+    `,
+    }
 }
 
-function Generic(message: string) -> Judged<Team> {
-    client: "openai-decisions/gpt-6-luna"
-    prompt: `
+function Assess(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Report {
+    Assess_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function Generic_spec(message: string) -> ai.FunctionSpec<Judged<Team>> {
+    ai.FunctionSpec<Judged<Team>> {
+        spec_name: "Generic",
+        target_function: Generic,
+        args: { "message": message },
+        default_client: openai.DecisionsClient.new(model = "gpt-6-luna"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${message}
-    `
+    `,
+    }
 }
 
-function Optional(message: string) -> Team? {
-    client: "openai-decisions/gpt-6-luna"
-    prompt: `
+function Generic(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Judged<Team> {
+    Generic_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function Optional_spec(message: string) -> ai.FunctionSpec<Team?> {
+    ai.FunctionSpec<Team?> {
+        spec_name: "Optional",
+        target_function: Optional,
+        args: { "message": message },
+        default_client: openai.DecisionsClient.new(model = "gpt-6-luna"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
 
         Pick a team, if any.
@@ -128,12 +210,22 @@ function Optional(message: string) -> Team? {
         ${role("user")}
 
         ${message}
-    `
+    `,
+    }
 }
 
-function Collide(message: string) -> Team | "tech" {
-    client: "openai-decisions/gpt-6-luna"
-    prompt: `
+function Optional(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Team? {
+    Optional_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function Collide_spec(message: string) -> ai.FunctionSpec<Team | "tech"> {
+    ai.FunctionSpec<Team | "tech"> {
+        spec_name: "Collide",
+        target_function: Collide,
+        args: { "message": message },
+        default_client: openai.DecisionsClient.new(model = "gpt-6-luna"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
 
         Pick an option.
@@ -141,12 +233,26 @@ function Collide(message: string) -> Team | "tech" {
         ${role("user")}
 
         ${message}
-    `
+    `,
+    }
 }
 
-function CollideReversed(message: string) -> "tech" | Team {
-    client: "openai-decisions/gpt-6-luna"
-    prompt: `
+function Collide(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Team | "tech" {
+    Collide_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function Collide_build_request(message: string, client: ai.Client? = null) -> baml.http.Request {
+    Collide_spec(message = message).build_request(client = client)
+}
+
+function CollideReversed_spec(message: string) -> ai.FunctionSpec<"tech" | Team> {
+    ai.FunctionSpec<"tech" | Team> {
+        spec_name: "CollideReversed",
+        target_function: CollideReversed,
+        args: { "message": message },
+        default_client: openai.DecisionsClient.new(model = "gpt-6-luna"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
 
         Pick an option.
@@ -154,15 +260,24 @@ function CollideReversed(message: string) -> "tech" | Team {
         ${role("user")}
 
         ${message}
-    `
+    `,
+    }
+}
+
+function CollideReversed(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> "tech" | Team {
+    CollideReversed_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function CollideReversed_build_request(message: string, client: ai.Client? = null) -> baml.http.Request {
+    CollideReversed_spec(message = message).build_request(client = client)
 }
 
 function input(ty: reflect.Type, instructions: bool = true) -> ai.ModelTurnInput {
     let spec = if (instructions) {
-        Urgent@spec("Production is down.")
+        Urgent_spec("Production is down.")
     } else {
         // Use the same closure type with a prompt lacking instructions.
-        Bare@spec("Production is down.")
+        Bare_spec("Production is down.")
     };
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
@@ -172,11 +287,21 @@ function input(ty: reflect.Type, instructions: bool = true) -> ai.ModelTurnInput
     }
 }
 
-function Bare(message: string) -> bool {
-    client: "openai-decisions/gpt-6-luna"
-    prompt: `
+function Bare_spec(message: string) -> ai.FunctionSpec<bool> {
+    ai.FunctionSpec<bool> {
+        spec_name: "Bare",
+        target_function: Bare,
+        args: { "message": message },
+        default_client: openai.DecisionsClient.new(model = "gpt-6-luna"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${message}
-    `
+    `,
+    }
+}
+
+function Bare(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> bool {
+    Bare_spec(message = message).call(client = client, on_event = on_event)
 }
 
 function rejects(ty: reflect.Type, instructions: bool = true) -> bool {
@@ -398,7 +523,7 @@ test "defaults, lazy credentials, preview and both shorthand paths" {
         },
     );
     assert.equal(cl.requested_model(), "gpt-6-luna");
-    assert.equal(Urgent@spec("x").requested_model(), cl.requested_model());
+    assert.equal(Urgent_spec("x").requested_model(), cl.requested_model());
     let provider = "openai-decisions";
     assert.equal(ai.clients.resolve(`${provider}/gpt-6-luna`).requested_model(), cl.requested_model());
     let req = cl.render(input(Override.type(), instructions = false));
@@ -501,7 +626,7 @@ function nested_result() -> bool {
         mock: root.llm_mock.MockJsonServer,
     ) -> {
         let cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
-        let result = ai.Agent.new(client = cl).run(Assess@spec("outage")).value;
+        let result = ai.Agent.new(client = cl).run(Assess_spec("outage")).value;
         assert.equal(
             result.to_json(),
             {
@@ -569,7 +694,7 @@ function skipped_result() -> bool {
         mock: root.llm_mock.MockJsonServer,
     ) -> {
         let cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
-        let value = ai.Agent.new(client = cl).run(SkipFields@spec("outage")).value;
+        let value = ai.Agent.new(client = cl).run(SkipFields_spec("outage")).value;
         assert.equal(
             value.to_json(),
             { "route": "Technical", "notes": null, "internal": null, "flag": null, "media": null },
@@ -605,14 +730,25 @@ class ExactChoice {
     // The enum's wire key is "tech"; the literal's is "Technical".
     // JSON serializes both values as "Technical", so assembling the class
     // through JSON would lose which one was chosen.
-    route: Team | "Technical" @sap.Description(text = "Choose a team or the literal label"),
+    @sap.Description(text = "Choose a team or the literal label")
+    route: Team | "Technical",
 }
 
-function ExactChoiceResult(message: string) -> ExactChoice {
-    client: "openai-decisions/gpt-6-luna"
-    prompt: `
+function ExactChoiceResult_spec(message: string) -> ai.FunctionSpec<ExactChoice> {
+    ai.FunctionSpec<ExactChoice> {
+        spec_name: "ExactChoiceResult",
+        target_function: ExactChoiceResult,
+        args: { "message": message },
+        default_client: openai.DecisionsClient.new(model = "gpt-6-luna"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${message}
-    `
+    `,
+    }
+}
+
+function ExactChoiceResult(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> ExactChoice {
+    ExactChoiceResult_spec(message = message).call(client = client, on_event = on_event)
 }
 
 function exact_class_choice(key: string) -> Team | "Technical" {
@@ -621,7 +757,7 @@ function exact_class_choice(key: string) -> Team | "Technical" {
         mock: root.llm_mock.MockJsonServer,
     ) -> {
         let cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
-        ai.Agent.new(client = cl).run(ExactChoiceResult@spec("outage")).value.route
+        ai.Agent.new(client = cl).run(ExactChoiceResult_spec("outage")).value.route
     })
 }
 
@@ -699,18 +835,28 @@ test "model refusals are typed" {
     assert.is_true(refuses())
 }
 
-function MediaInput(media: image | audio | video | pdf) -> bool {
-    client: "openai-decisions/gpt-6-luna"
-    prompt: `
+function MediaInput_spec(media: image | audio | video | pdf) -> ai.FunctionSpec<bool> {
+    ai.FunctionSpec<bool> {
+        spec_name: "MediaInput",
+        target_function: MediaInput,
+        args: { "media": media },
+        default_client: openai.DecisionsClient.new(model = "gpt-6-luna"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
         Is there visible damage?
         ${role("user")}
         Inspect this product: ${media}
-    `
+    `,
+    }
+}
+
+function MediaInput(media: image | audio | video | pdf, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> bool {
+    MediaInput_spec(media = media).call(client = client, on_event = on_event)
 }
 
 function media_input(media: image | audio | video | pdf) -> ai.ModelTurnInput {
-    let spec = MediaInput@spec(media);
+    let spec = MediaInput_spec(media);
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         output_type: bool.type(),

@@ -36,14 +36,14 @@ crate::define_tree! {
     root: SourceFile,
     nodes {
         // items
-        SourceFile, FunctionDef, ReturnType, ThrowsClause, LlmBody, ClientField, PromptField, ToolsField,
+        SourceFile, FunctionDef, ReturnType, ThrowsClause,
         ClassDef, Field, EnumDef, EnumVariant, InterfaceDef, RequiresClause, MethodSig, AssocTypeDecl,
         AssocTypeDef,
         ImplementsBlock, ImplementsFor, InterfaceFieldLink, TypeAliasDef, TestDef,
         WithClause, RemovedItem,
         GenericParamList, GenericParam, GenericParamBounds, GenericArgs, TypeArgs, AssocTypeBinding,
         ParamList, Param, TypeAscription, DefaultValue,
-        Attribute, BlockAttr, DottedName,
+        Attribute, DottedName,
         // types
         PathType, LiteralType, ParenType, TupleType, FunctionType, FunctionTypeParam, OptionalType, ArrayType,
         UnionType, QualifiedPath,
@@ -52,7 +52,7 @@ crate::define_tree! {
         TypePattern, ParenPattern, TuplePattern, UnionPattern,
         // expressions
         TupleExpr, TupleFieldExpr, Name, PathExpr, GenericApplyExpr, LiteralExpr, SiteTokenExpr, StringLit, FieldAccessExpr, OptionalFieldAccessExpr,
-        UpcastExpr, SpecExpr, EnvAccessExpr, CallExpr, ArgList, Arg, OptionalCallExpr, IndexExpr,
+        UpcastExpr, EnvAccessExpr, CallExpr, ArgList, Arg, OptionalCallExpr, IndexExpr,
         OptionalIndexExpr, TaggedTemplateExpr, BinaryExpr, IsExpr, UnaryExpr, AwaitExpr, SpawnExpr,
         CatchExpr, CatchClause, CatchArm, ThrowExpr, ReturnExpr, BreakExpr, ContinueExpr, ParenExpr,
         Block, IfExpr, IfLetExpr, MatchExpr, MatchParen, MatchArm, LambdaExpr, ArrayLiteral, MapLiteral,
@@ -69,9 +69,9 @@ crate::define_tree! {
     pools {
         // separator-led arms and segments
         UnionArm, PatternArm, BoundArm,
-        AnyItem, AnyLlmField, AnyClassMember, AnyEnumMember, AnyInterfaceMember, AnyImplMember,
+        AnyItem, AnyClassMember, AnyEnumMember, AnyInterfaceMember, AnyImplMember,
         AnyStmt, AnyObjectMember, AnyMapMember, AnyTemplatePart,
-        AnyDoc, Id<Attribute>, Id<CatchClause>, Id<CatchArm>, Id<MatchArm>,
+        AnyDoc, Id<CatchClause>, Id<CatchArm>, Id<MatchArm>,
         Id<TemplateElif>,
         PathSegment, ArrayElement,
         SepItem<AnyType, punct::Comma>,

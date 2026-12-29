@@ -1991,6 +1991,7 @@ mod tests {
     extern crate bex2_runtime;
 
     use std::{
+        collections::HashSet,
         future::Future,
         net::Shutdown,
         ptr,
@@ -2733,26 +2734,28 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         );
     }
 
-    /// Requests with the same connect limit share one keep-alive connection
+    /// Requests with the same connect limit share keep-alive connections
     /// whatever their total limits; a different connect limit gets its own;
     /// a response body dropped unread does not wedge the pool.
+    ///
+    /// Not that sequential requests use ONE connection: the pool takes a
+    /// connection back in a task of its own, and a request that starts before
+    /// that task runs opens another.
     #[test]
     fn pooled_connections_are_shared_per_connect_limit() {
-        let (accepted_same, accepted_other, accepted_after_drop) = run_on_bex_scheduler(2, async {
+        let (first_limit, other_limit, after_drop) = run_on_bex_scheduler(2, async {
             let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let accepted = Arc::new(AtomicUsize::new(0));
-            let accepted_bg = Arc::clone(&accepted);
+            // Answers every request with the number of the connection it came on.
             let server = spawn_native(async move {
-                loop {
+                for connection in 0usize.. {
                     let Ok((stream, _)) = listener.accept().await else {
                         return;
                     };
-                    accepted_bg.fetch_add(1, Ordering::AcqRel);
                     let conn = spawn_native(async move {
-                        let service = hyper::service::service_fn(|_req| async {
+                        let service = hyper::service::service_fn(|_req| async move {
                             Ok::<_, std::convert::Infallible>(HttpResponse::new(Full::new(
-                                HyperBytes::from_static(b"ok"),
+                                HyperBytes::from(connection.to_string()),
                             )))
                         });
                         let _ = hyper::server::conn::http1::Builder::new()
@@ -2776,38 +2779,45 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                     &transport,
                 )
             };
-            let text = |resp: Result<CompletedHttpResponse, HttpRequestError>| async move {
-                let resp = resp.unwrap_or_else(|_| panic!("pooled request failed"));
-                resp.body.text().await.unwrap()
+            // The connections that served requests with this connect limit, each
+            // with a total limit of its own, up to the first one used again.
+            let until_reused = |connect: u64| {
+                let send = &send;
+                async move {
+                    let mut used = HashSet::new();
+                    for total in 5..105 {
+                        let resp = send(total, connect)
+                            .await
+                            .unwrap_or_else(|_| panic!("pooled request failed"));
+                        if !used.insert(resp.body.text().await.unwrap()) {
+                            return Some(used);
+                        }
+                    }
+                    None
+                }
             };
 
-            for total in [5, 7, 9] {
-                assert_eq!(text(send(total, 2).await).await, "ok");
-            }
-            let accepted_same = accepted.load(Ordering::Acquire);
-            for total in [5, 7] {
-                assert_eq!(text(send(total, 3).await).await, "ok");
-            }
-            let accepted_other = accepted.load(Ordering::Acquire);
+            let first_limit = until_reused(2).await;
+            let other_limit = until_reused(3).await;
 
-            // Drop a live body unread, then the pool still serves requests.
+            // Drop a live body unread, then the pool still reuses connections.
             drop(
                 send(5, 2)
                     .await
                     .unwrap_or_else(|_| panic!("request failed")),
             );
-            assert_eq!(text(send(5, 2).await).await, "ok");
-            let accepted_after_drop = accepted.load(Ordering::Acquire);
+            let after_drop = until_reused(2).await;
 
             server.cancel();
-            (accepted_same, accepted_other, accepted_after_drop)
+            (first_limit, other_limit, after_drop)
         });
-        assert_eq!(accepted_same, 1, "one connect limit, one connection");
-        assert_eq!(
-            accepted_other, 2,
-            "a new connect limit, one more connection"
+        let first_limit = first_limit.expect("one connect limit shares connections");
+        let other_limit = other_limit.expect("another connect limit shares connections");
+        assert!(
+            first_limit.is_disjoint(&other_limit),
+            "a connect limit has connections of its own: {first_limit:?}, {other_limit:?}"
         );
-        assert!(accepted_after_drop <= 3, "{accepted_after_drop}");
+        assert!(after_drop.is_some(), "an unread body wedged the pool");
     }
 
     #[test]

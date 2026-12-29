@@ -24,10 +24,6 @@ pub(crate) fn npath_expr(body: &ExprBody, root: ExprId) -> BigUint {
     NPath { body }.expr(root)
 }
 
-pub(crate) fn npath_template(body: &ExprBody, segments: &[TemplateSegment]) -> BigUint {
-    NPath { body }.segments(segments)
-}
-
 struct NPath<'a> {
     body: &'a ExprBody,
 }

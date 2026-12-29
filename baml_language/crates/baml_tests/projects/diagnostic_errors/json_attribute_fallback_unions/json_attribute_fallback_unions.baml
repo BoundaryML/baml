@@ -3,7 +3,7 @@
 // `Other` are the valid tagged member and fallback they share.
 
 class Known { type: "known", name: string }
-class Other { type: "UNKNOWN", raw: map<string, json> @baml.json.Fallback }
+class Other { type: "UNKNOWN", @baml.json.Fallback raw: map<string, json> }
 
 // A class with no literal field for the tag, in a type alias.
 class PlainInAlias { name: string }
@@ -36,15 +36,15 @@ type UnionInMapValue = map<string, (Other | PlainSpelled)[]> | null
 // Two members whose only literal field holds the same value cannot be told apart.
 class SameTagA { type: "x", a: int }
 class SameTagB { type: "x", b: int }
-class SameTagFallback { type: "UNKNOWN", raw: map<string, json> @baml.json.Fallback }
+class SameTagFallback { type: "UNKNOWN", @baml.json.Fallback raw: map<string, json> }
 type SameTag = SameTagA | SameTagB | SameTagFallback
 
 // `@alias` renames the tag only under aliased names, so in JSON the member has
 // no field that matches the fallback's tag key.
-class AliasedTag { type: "a" @sap.Alias(name = "kind") }
-class AliasedTagFallback { type: "UNKNOWN", raw: map<string, json> @baml.json.Fallback }
+class AliasedTag { @sap.Alias(name = "kind") type: "a" }
+class AliasedTagFallback { type: "UNKNOWN", @baml.json.Fallback raw: map<string, json> }
 type AliasedTagUnion = AliasedTag | AliasedTagFallback
 
 // A second fallback class is a member with no matching tag.
-class AnotherFallback { kind: "x", raw: map<string, json> @baml.json.Fallback }
+class AnotherFallback { kind: "x", @baml.json.Fallback raw: map<string, json> }
 type TwoFallbacks = Other | AnotherFallback

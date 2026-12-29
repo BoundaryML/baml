@@ -1,5 +1,5 @@
 // `env.NAME` as a LATE-BOUND reference, in the two positions that used to
-// force an eager read: a client's credential options, and a `client:` selector.
+// force an eager read: a client's credential options, and a client selector.
 //
 // The motivation, in one sentence: `const Foo = ...` is evaluated during
 // `$init`, which cannot run io sysops, so an eager env read there died with an
@@ -21,33 +21,63 @@
 //     absent from the developer's shell, so they use a client option with NO
 //     env fallback (`openai.GenericClient.base_url`) rather than an api_key.
 
-function EnvRefEcho(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function EnvRefEcho_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "EnvRefEcho",
+        target_function: EnvRefEcho,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Reply with exactly one word.
         ${question}
-    `
+    `,
+    }
 }
 
-// A dynamic `client:`: the variable is unset, so the `??` fallback selects the
+function EnvRefEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    EnvRefEcho_spec(question = question).call(client = client, on_event = on_event)
+}
+
+// A dynamic default client: the variable is unset, so the `??` fallback selects the
 // client — at CALL time, not during `$init`. This is the shape a deployment
 // uses to override its model from the environment.
-function EnvRefDynamicEcho(question: string) -> string {
-    client: env.BAML_TEST_ENV_REF_UNSET_CLIENT.get() ?? "openai/gpt-4o-mini"
-    prompt: `
+function EnvRefDynamicEcho_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "EnvRefDynamicEcho",
+        target_function: EnvRefDynamicEcho,
+        args: { "question": question },
+        default_client: ai.clients.resolve(env.BAML_TEST_ENV_REF_UNSET_CLIENT.get() ?? "openai/gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Reply with exactly one word.
         ${question}
-    `
+    `,
+    }
+}
+
+function EnvRefDynamicEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    EnvRefDynamicEcho_spec(question = question).call(client = client, on_event = on_event)
 }
 
 // The same thing written explicitly, for the case where the selector is built
-// by ordinary code rather than by the `client:` sugar.
-function EnvRefResolvedEcho(question: string) -> string {
-    client: ai.clients.resolve("openai/gpt-4o-mini")
-    prompt: `
+// by ordinary code rather than by a literal.
+function EnvRefResolvedEcho_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "EnvRefResolvedEcho",
+        target_function: EnvRefResolvedEcho,
+        args: { "question": question },
+        default_client: ai.clients.resolve(ai.clients.resolve("openai/gpt-4o-mini")),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Reply with exactly one word.
         ${question}
-    `
+    `,
+    }
+}
+
+function EnvRefResolvedEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    EnvRefResolvedEcho_spec(question = question).call(client = client, on_event = on_event)
 }
 
 // ---------------------------------------------------------------------------
@@ -101,7 +131,7 @@ function env_ref_api_key_reaches_the_wire() -> string {
                 api_key = env.HOME,
                 base_url = mock.base_url(),
             );
-            let result = ai.Agent.new(client = cl).run(EnvRefEcho@spec("Say pong."));
+            let result = ai.Agent.new(client = cl).run(EnvRefEcho_spec("Say pong."));
             `${result.value}|${mock.last_request().header("authorization") ?? "<absent>"}`
         },
     )
@@ -126,7 +156,7 @@ function plain_string_api_key_still_works() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let result = ai.Agent.new(client = cl).run(EnvRefEcho@spec("Say pong."));
+            let result = ai.Agent.new(client = cl).run(EnvRefEcho_spec("Say pong."));
             `${result.value}|${mock.last_request().header("authorization") ?? "<absent>"}`
         },
     )
@@ -164,7 +194,7 @@ function env_ref_base_url_resolves_at_request_time() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let result = ai.Agent.new(client = cl).run(EnvRefEcho@spec("Say pong."));
+            let result = ai.Agent.new(client = cl).run(EnvRefEcho_spec("Say pong."));
             `${fell_through}|${result.value}|${mock.last_request().path()}`
         },
     )
@@ -449,7 +479,7 @@ test "resolve_of_a_ref_reads_at_call_time" {
 }
 
 // ---------------------------------------------------------------------------
-// 6. A dynamic `client:` selector actually runs. Both LLM functions below pick
+// 6. A dynamic client selector actually runs. Both functions below pick
 //    their client at call time; the mock proves the selection is a real client
 //    and not a string that merely type-checked.
 
@@ -458,7 +488,7 @@ function dynamic_client_selector_runs_against_the_mock() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            // The spec's `client:` selected openai/gpt-4o-mini through the
+            // The spec's default client selected openai/gpt-4o-mini through the
             // `??` fallback; the run is pointed at the mock explicitly, since
             // the ephemeral port cannot appear in a declaration.
             let cl = openai.ResponsesClient.new(
@@ -466,7 +496,7 @@ function dynamic_client_selector_runs_against_the_mock() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let spec = EnvRefDynamicEcho@spec("Say pong.");
+            let spec = EnvRefDynamicEcho_spec("Say pong.");
             let result = ai.Agent.new(client = cl).run(spec);
             `${spec.default_client.requested_model()}|${result.value}`
         },
@@ -487,7 +517,7 @@ function explicit_resolve_selector_runs_against_the_mock() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let spec = EnvRefResolvedEcho@spec("Say pong.");
+            let spec = EnvRefResolvedEcho_spec("Say pong.");
             let result = ai.Agent.new(client = cl).run(spec);
             `${spec.default_client.requested_model()}|${result.value}`
         },
@@ -516,22 +546,42 @@ const LiveEnvRefOpenAi = openai.ResponsesClient.new(
     api_key = env.OPENAI_API_KEY,
 );
 
-function LiveEnvRefEcho(question: string) -> string {
-    client: LiveEnvRefOpenAi
-    prompt: `
+function LiveEnvRefEcho_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "LiveEnvRefEcho",
+        target_function: LiveEnvRefEcho,
+        args: { "question": question },
+        default_client: ai.clients.resolve(LiveEnvRefOpenAi),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Reply with exactly one word.
         ${question}
-    `
+    `,
+    }
+}
+
+function LiveEnvRefEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    LiveEnvRefEcho_spec(question = question).call(client = client, on_event = on_event)
 }
 
 // Call-time client selection: the variable is unset, so `??` picks the default,
 // and the pick happens on the call rather than at $init.
-function LiveEnvRefFallbackEcho(question: string) -> string {
-    client: env.BAML_TEST_CLIENT_UNSET.get() ?? "openai/gpt-4o-mini"
-    prompt: `
+function LiveEnvRefFallbackEcho_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "LiveEnvRefFallbackEcho",
+        target_function: LiveEnvRefFallbackEcho,
+        args: { "question": question },
+        default_client: ai.clients.resolve(env.BAML_TEST_CLIENT_UNSET.get() ?? "openai/gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Reply with exactly one word.
         ${question}
-    `
+    `,
+    }
+}
+
+function LiveEnvRefFallbackEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    LiveEnvRefFallbackEcho_spec(question = question).call(client = client, on_event = on_event)
 }
 
 // Deliberately weak: these prove the credential/selection path reaches a real

@@ -1,0 +1,61 @@
+---
+source: crates/baml_parser/src/tests.rs
+expression: "tree(\"@trace(\\\"x\\\")\\nfunction Classify(text: string, n: int = 3) -> Category throws Err {\\n  \\\"Hello\\\"\\n}\\n\")"
+---
+SourceFile@0..92
+  items: FunctionDef@0..92
+    docs: Attribute@0..11
+      at: At "@" @0..1
+      path: DottedName@1..6
+        head: Name@1..6
+          token: Word "trace" @1..6
+      args: ArgList@6..11
+        l: LParen "(" @6..7
+        args: Arg@7..10
+          value: StringLit@7..10
+            token: String "\"x\"" @7..10
+        r: RParen ")" @10..11
+    kw: Function "function" @12..20
+    name: Name@21..29
+      token: Word "Classify" @21..29
+    params: ParamList@29..55
+      l: LParen "(" @29..30
+      params: Param@30..42
+        name: Name@30..34
+          token: Word "text" @30..34
+        ascription: TypeAscription@34..42
+          colon: Colon ":" @34..35
+          ty: PathType@36..42
+            head: Name@36..42
+              token: Word "string" @36..42
+      params: Comma "," @42..43
+      params: Param@44..54
+        name: Name@44..45
+          token: Word "n" @44..45
+        ascription: TypeAscription@45..50
+          colon: Colon ":" @45..46
+          ty: PathType@47..50
+            head: Name@47..50
+              token: Word "int" @47..50
+        default: DefaultValue@51..54
+          eq: Equals "=" @51..52
+          value: LiteralExpr@53..54
+            token: Integer "3" @53..54
+      r: RParen ")" @54..55
+    ret: ReturnType@56..67
+      arrow: Arrow "->" @56..58
+      ty: PathType@59..67
+        head: Name@59..67
+          token: Word "Category" @59..67
+    throws: ThrowsClause@68..78
+      kw: Throws "throws" @68..74
+      ty: PathType@75..78
+        head: Name@75..78
+          token: Word "Err" @75..78
+    body: Block@79..92
+      l: LBrace "{" @79..80
+      tail: StringLit@83..90
+        token: String "\"Hello\"" @83..90
+      r: RBrace "}" @91..92
+---
+InvalidSyntax { message: "attributes can only be attached to classes, enums, class fields and enum variants", range: 0..11 }

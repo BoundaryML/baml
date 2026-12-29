@@ -263,6 +263,12 @@ fn fmt_exported_type(
             is_panic,
             ..
         } => {
+            if let ExportedClassBody::RustType(kind) = body {
+                match kind.spelling() {
+                    Some(spelling) => writeln!(f, "  @rust_type(\"{spelling}\")")?,
+                    None => writeln!(f, "  @rust_type")?,
+                }
+            }
             write!(f, "  class {item_path}")?;
             fmt_generics(generic_params, generic_param_bounds, renderer, f)?;
             if *is_panic {
@@ -281,10 +287,8 @@ fn fmt_exported_type(
                         writeln!(f, "    {}: {}", name.as_str(), renderer.render_ty(ty))?;
                     }
                 }
-                ExportedClassBody::RustType(kind) => match kind.spelling() {
-                    Some(spelling) => writeln!(f, "    @@rust_type(\"{spelling}\")")?,
-                    None => writeln!(f, "    @@rust_type")?,
-                },
+                // Written before the class.
+                ExportedClassBody::RustType(_) => {}
             }
             for method in methods {
                 write!(f, "    ")?;
@@ -569,7 +573,6 @@ mod tests {
                         method: Name::new("show"),
                     },
                     linkability: ExternalLinkability::Linkable,
-                    is_llm: false,
                     is_language_internal: false,
                     origin: crate::mir::FunctionOrigin::UserDefined,
                     inline: None,
@@ -620,7 +623,6 @@ mod tests {
                         name: Name::new("id"),
                     },
                     linkability: ExternalLinkability::Linkable,
-                    is_llm: false,
                     is_language_internal: false,
                     origin: crate::mir::FunctionOrigin::UserDefined,
                     inline: None,
@@ -691,7 +693,6 @@ mod tests {
                 builtin_kind: Some(BuiltinKind::Vm),
                 target: ExternalCallTarget::Free { function: parse_fn },
                 linkability: ExternalLinkability::ReservedBuiltin,
-                is_llm: false,
                 is_language_internal: false,
                 origin: crate::mir::FunctionOrigin::UserDefined,
                 inline: None,
@@ -731,7 +732,6 @@ mod tests {
                     method: Name::new("show"),
                 },
                 linkability: ExternalLinkability::Linkable,
-                is_llm: false,
                 is_language_internal: false,
                 origin: crate::mir::FunctionOrigin::UserDefined,
                 inline: None,

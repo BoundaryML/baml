@@ -911,7 +911,7 @@ fn group_and_sort_inner(
     }
 
     // Stable sort preserves intra-parent function fan-out order (base
-    // sync, base async, companions each sync/async).
+    // sync, base async).
     //
     // Recursive aliases are hoisted to the front of the leaf. Pyright
     // recognizes a
@@ -1254,7 +1254,7 @@ fn is_function_spec_reexport(s: &EmittedSymbol) -> bool {
     matches!(s, EmittedSymbol::Class(c) if c.source.to_string() == AI_FUNCTION_SPEC)
 }
 
-// Within a method block, sync/async/companion fan-out of one source
+// Within a method block, sync/async fan-out of one source
 // method renders contiguously (`tight_to_prev`); distinct source
 // methods get a blank line between them.
 #[derive(askama::Template)]

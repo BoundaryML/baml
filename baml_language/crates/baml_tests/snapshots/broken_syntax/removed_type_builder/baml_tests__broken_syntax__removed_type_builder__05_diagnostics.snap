@@ -5,6 +5,15 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0098
 
   × removed language feature
+   ╭─[removed_type_builder.baml:8:3]
+ 8 │   client: "openai/gpt-4o-mini"
+   ·   ───┬──
+   ·      ╰── `client`/`prompt` functions were removed; build an `ai.FunctionSpec` in an ordinary function body and run it with `ai.Agent`
+   ╰────
+
+  [parse] E0098
+
+  × removed language feature
     ╭─[removed_type_builder.baml:10:3]
  10 │   type_builder {
     ·   ──────┬─────

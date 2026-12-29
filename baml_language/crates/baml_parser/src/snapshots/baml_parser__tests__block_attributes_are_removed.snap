@@ -1,0 +1,82 @@
+---
+source: crates/baml_parser/src/tests.rs
+expression: "tree(\"@@dynamic\\nclass C {\\n  @@alias(\\\"c\\\")\\n  x: int\\n  @@last\\n}\\nenum E { A @@alias(\\\"e\\\") }\\n/// doc\\n@@alias(\\\"d\\\")\\nfunction g() -> int { 1 }\\n\")"
+---
+SourceFile@0..127
+  items: Bogus@0..9
+    tokens: At "@" @0..1
+    tokens: At "@" @1..2
+    tokens: Dynamic "dynamic" @2..9
+  items: ClassDef@10..54
+    kw: Class "class" @10..15
+    name: Name@16..17
+      token: Word "C" @16..17
+    l: LBrace "{" @18..19
+    members: Bogus@22..34
+      tokens: At "@" @22..23
+      tokens: At "@" @23..24
+      tokens: Word "alias" @24..29
+      tokens: LParen "(" @29..30
+      tokens: String "\"c\"" @30..33
+      tokens: RParen ")" @33..34
+    members: Field@37..43
+      name: Name@37..38
+        token: Word "x" @37..38
+      colon: Colon ":" @38..39
+      ty: PathType@40..43
+        head: Name@40..43
+          token: Word "int" @40..43
+    members: Bogus@46..52
+      tokens: At "@" @46..47
+      tokens: At "@" @47..48
+      tokens: Word "last" @48..52
+    r: RBrace "}" @53..54
+  items: EnumDef@55..80
+    kw: Enum "enum" @55..59
+    name: Name@60..61
+      token: Word "E" @60..61
+    l: LBrace "{" @62..63
+    members: EnumVariant@64..65
+      name: Name@64..65
+        token: Word "A" @64..65
+    members: Bogus@66..78
+      tokens: At "@" @66..67
+      tokens: At "@" @67..68
+      tokens: Word "alias" @68..73
+      tokens: LParen "(" @73..74
+      tokens: String "\"e\"" @74..77
+      tokens: RParen ")" @77..78
+    r: RBrace "}" @79..80
+  items: Bogus@81..88
+    tokens: DocComment "/// doc" @81..88
+  items: Bogus@89..101
+    tokens: At "@" @89..90
+    tokens: At "@" @90..91
+    tokens: Word "alias" @91..96
+    tokens: LParen "(" @96..97
+    tokens: String "\"d\"" @97..100
+    tokens: RParen ")" @100..101
+  items: FunctionDef@102..127
+    kw: Function "function" @102..110
+    name: Name@111..112
+      token: Word "g" @111..112
+    params: ParamList@112..114
+      l: LParen "(" @112..113
+      r: RParen ")" @113..114
+    ret: ReturnType@115..121
+      arrow: Arrow "->" @115..117
+      ty: PathType@118..121
+        head: Name@118..121
+          token: Word "int" @118..121
+    body: Block@122..127
+      l: LBrace "{" @122..123
+      tail: LiteralExpr@124..125
+        token: Integer "1" @124..125
+      r: RBrace "}" @126..127
+---
+RemovedFeature { message: "`@@` attributes have been removed: write `@name` on the line before the class or enum it describes, not inside the body", range: 0..9 }
+RemovedFeature { message: "`@@` attributes have been removed: write `@name` on the line before the class or enum it describes, not inside the body", range: 22..34 }
+RemovedFeature { message: "`@@` attributes have been removed: write `@name` on the line before the class or enum it describes, not inside the body", range: 46..52 }
+RemovedFeature { message: "`@@` attributes have been removed: write `@name` on the line before the class or enum it describes, not inside the body", range: 66..78 }
+InvalidDirective { message: "`///` doc comments and `//baml:` directives must directly precede the declaration they belong to; use `//` for a plain comment", range: 81..88 }
+RemovedFeature { message: "`@@` attributes have been removed: write `@name` on the line before the class or enum it describes, not inside the body", range: 89..101 }

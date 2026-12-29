@@ -1340,7 +1340,7 @@ def define_function(fqn, mode="sync", *args, **kwargs):
       a `_GenericCall`, run through `baml_lib_instantiate`;
     - a function of another package: a `_DescribedCall`, bound from the
       library's `describe` at its first call;
-    - a function the native library cannot run (an LLM function, a stream,
+    - a function the native library cannot run (a stream,
       a handle type): calling it raises, with the generator's reason.
 
     An async binding is a coroutine function, so a failure surfaces where

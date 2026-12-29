@@ -337,8 +337,10 @@ class ProjectShape {
     package: PackageShape?,
     dependencies: map<string, DependencyShape>?,
     scripts: map<string, string | string[]>?,
-    bridges: map<string, BridgeShape>? @sap.Alias(name = "bridge"),
-    test_settings: TestShape? @sap.Alias(name = "test"),
+    @sap.Alias(name = "bridge")
+    bridges: map<string, BridgeShape>?,
+    @sap.Alias(name = "test")
+    test_settings: TestShape?,
     build: BuildShape?,
     telemetry: TelemetryShape?,
     boundary: BoundaryShape?,

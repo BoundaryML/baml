@@ -100,7 +100,7 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    /// A declaration's `///` lines, directives and title, each on a line of
+    /// A declaration's `///` lines, directives and attributes, each on a line of
     /// its own before it, with the blank lines between them kept (one at
     /// most) and the one after the last kept likewise; `first` is the
     /// declaration's first token after them. Nothing for a declaration with

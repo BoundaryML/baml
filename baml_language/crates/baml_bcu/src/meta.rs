@@ -828,7 +828,7 @@ map_heads_by_fields!(ExportedImpl {
 map_heads_by_fields!(ExportedValue { ty; name });
 map_heads_by_fields!(ExportedFunction {
     params, return_type, callable_throws, generic_param_bounds, target;
-    name, docstring, generic_params, builtin_kind, linkability, is_llm, is_language_internal, origin, inline
+    name, docstring, generic_params, builtin_kind, linkability, is_language_internal, origin, inline
 });
 map_heads_by_fields!(FunctionThrowSets { direct, transitive; });
 
@@ -941,7 +941,7 @@ pub enum ExportedType<N: Head = DefaultCompilerHead> {
         is_panic: bool,
         /// How instances of this class cross the host/runtime boundary.
         crossing: ClassCrossing,
-        /// True when the class carries `@@baml.json.OmitNulls`.
+        /// True when the class carries `@baml.json.OmitNulls`.
         json_omit_nulls: bool,
     },
     Enum {
@@ -1203,8 +1203,6 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub builtin_kind: Option<BuiltinKind>,
     pub target: ExternalCallTarget<N>,
     pub linkability: ExternalLinkability,
-    /// True for an LLM function (whose `client` parameter is compiler-injected).
-    pub is_llm: bool,
     /// True for compiler/runtime-internal plumbing omitted from host SDKs.
     pub is_language_internal: bool,
     /// Syntactic / compiler origin of this function.

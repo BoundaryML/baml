@@ -4,9 +4,31 @@ const TestClient = openai.ResponsesClient.new(
     base_url = "http://localhost:1234",
 );
 
-function Classify<T>(input: string) -> T {
-    client: TestClient
-    prompt: `Choose a category for ${input}.\n${ctx.output_format()}`
+function Classify_spec<T>(input: string) -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "Classify",
+        target_function: Classify<T>,
+        args: { "input": input },
+        default_client: ai.clients.resolve(TestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Choose a category for ${input}.\n${ctx.output_format()}`,
+    }
+}
+
+function Classify<T>(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    Classify_spec<T>(input = input).call(client = client, on_event = on_event)
+}
+
+function Classify_stream<T>(input: string, client: ai.stream.StreamingClient? = null, on_event: ((ai.events.Event) -> void)? = null) -> ai.stream.Stream<T> {
+    ai.stream.from_spec<T>(Classify_spec<T>(input = input), client = client, on_event = on_event)
+}
+
+function Classify_parse<T>(json: string) -> T {
+    sap.parse<T>(json)
+}
+
+function Classify_render_prompt<T>(input: string) -> ai.Prompt {
+    Classify_spec<T>(input = input).prompt()
 }
 
 function main() -> string {
@@ -14,8 +36,8 @@ function main() -> string {
     let right: reflect.Type = reflect.Enum.new("Category", ["RED", "BLUE"]).as_type();
     let type Left = left;
     let type Right = right;
-    let left_prompt = Classify@render_prompt<Left>("sample").text();
-    let right_prompt = Classify@render_prompt<Right>("sample").text();
+    let left_prompt = Classify_render_prompt<Left>("sample").text();
+    let right_prompt = Classify_render_prompt<Right>("sample").text();
     return (left != right).to_string()
         + "|"
         + (left_prompt == right_prompt).to_string();

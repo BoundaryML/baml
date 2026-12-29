@@ -230,14 +230,14 @@ export const annotationSpecs = {
       label: 'System: everything until the next role',
       mark: 'left-bar',
       // biome-ignore lint/suspicious/noTemplateCurlyInString: Match literal BAML source.
-      text: '${role("system")}\n        Answer the user\'s question about the image.',
+      text: '${role("system")}\n            Answer the user\'s question about the image.',
     },
     {
       kind: 'success',
       label: 'User: text and image until the prompt ends',
       mark: 'left-bar',
       // biome-ignore lint/suspicious/noTemplateCurlyInString: Match literal BAML source.
-      text: '${role("user")}\n        ${question}\n        ${photo}',
+      text: '${role("user")}\n            ${question}\n            ${photo}',
     },
     {
       kind: 'syntax',
@@ -252,7 +252,8 @@ export const annotationSpecs = {
       kind: 'recovery',
       label: 'Defines the output schema',
       mark: 'underbrace',
-      text: 'Receipt',
+      occurrence: 1,
+      text: 'ai.FunctionSpec<Receipt>',
     },
     {
       kind: 'recovery',

@@ -191,7 +191,7 @@ const ITEM_BODY_END = String.raw`(?<=\})|(?=${TOP_LEVEL_ITEM_START})`;
 const HEADER_END = String.raw`(?=\{)|(?=${TOP_LEVEL_ITEM_START})`;
 
 // Trailing alternation that ends an attribute / enum-variant at the next item.
-const ITEM_END_TAIL = String.raw`\s*\}|\s+${IDENT}\b|\r?\n\s*(?:${IDENT}\b|@@|\})`;
+const ITEM_END_TAIL = String.raw`\s*\}|\s+${IDENT}\b|\r?\n\s*(?:${IDENT}\b|@|\})`;
 
 // --- Literals --------------------------------------------------------------
 //
@@ -1178,7 +1178,8 @@ const attributeArguments: Rule = {
   ],
 };
 
-// `@name` / `@@name` annotation heads tokenize their dotted path identically.
+// `@name` precedes the declaration it annotates. Older BAML also wrote it after a
+// member, and `@@name` in a body; both still tokenize, for code written then.
 const attributeNameCaptures = {
   '1': {
     scope:
@@ -2317,7 +2318,7 @@ const enumVariant: Rule = {
 const enumBody: Rule = braceBlock(
   'enum-body',
   'meta.enum.body.baml',
-  [comments, blockAttribute, enumVariant, comma],
+  [comments, blockAttribute, bareAttribute, attribute, enumVariant, comma],
   String.raw`\}|(?=${TOP_LEVEL_ITEM_START})`,
 );
 
@@ -2617,6 +2618,8 @@ const interfaceItem: Rule = {
       interfaceMethodSignature,
       functionItem,
       associatedTypeItem,
+      bareAttribute,
+      attribute,
       field,
       semicolon,
       comma,
@@ -2712,6 +2715,8 @@ export const baml: Grammar = {
     generatorItem,
     templateStringItem,
     blockAttribute,
+    bareAttribute,
+    attribute,
     enumItem,
     typeAliasItem,
     implementsForItem,

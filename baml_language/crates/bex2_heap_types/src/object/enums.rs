@@ -18,7 +18,7 @@ pub struct EnumObject {
     /// For `pkg.path1.path2.MyEnum` this is `"path1.path2"`
     pub namespace_path: Option<SharedStr>,
     pub docstring: Option<SharedStr>,
-    /// Baked typed `@@` tags attached to this enum, in declaration order.
+    /// Baked typed `@` tags attached to this enum, in declaration order.
     pub tags: ArenaList<TagEntry>,
     /// Of length [`EnumObject::count`]
     pub variants: [ThinPtr<EnumVariantObject>],

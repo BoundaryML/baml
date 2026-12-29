@@ -299,21 +299,27 @@ test "two classes with one name get distinct definitions" {
 // ─── Naming ───────────────────────────────────────────────────────────────────
 
 enum SchemaTone {
-    Calm @sap.Alias(name = "calm"),
+    @sap.Alias(name = "calm")
+    Calm,
     Loud,
-    Hidden @sap.Skip,
+    @sap.Skip
+    Hidden,
 }
 
 class SchemaNamed {
-    title: string @sap.Alias(name = "headline"),
+    @sap.Alias(name = "headline")
+    title: string,
     tone: SchemaTone,
-    note: string @sap.Skip,
-    extra: string? @sap.Skip,
+    @sap.Skip
+    note: string,
+    @sap.Skip
+    extra: string?,
 }
 
 class SchemaSkipsImage {
     label: string,
-    picture: image @sap.Skip,
+    @sap.Skip
+    picture: image,
 }
 
 test "declared names ignore alias and skip" {

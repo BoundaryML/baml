@@ -11,9 +11,23 @@ const IdentityClient = openai.ResponsesClient.new(
     base_url = "http://localhost:1234",
 );
 
-function Render<T>() -> T {
-    client: IdentityClient
-    prompt: `${ctx.output_format()}`
+function Render_spec<T>() -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "Render",
+        target_function: Render<T>,
+        args: {},
+        default_client: ai.clients.resolve(IdentityClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
+    }
+}
+
+function Render<T>(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    Render_spec<T>().call(client = client, on_event = on_event)
+}
+
+function Render_render_prompt<T>() -> ai.Prompt {
+    Render_spec<T>().prompt()
 }
 
 test "non-equivalent same-name runtime classes fail before render" {
@@ -22,7 +36,7 @@ test "non-equivalent same-name runtime classes fail before render" {
     let combined = reflect.Union.new([left, right]);
     let type Combined = combined;
     assert.equal(
-        Render@render_prompt<Combined>().text() catch (e) {
+        Render_render_prompt<Combined>().text() catch (e) {
             reflect.errors.CompilationError => {
                 `${e.diagnostics[0].code}|${e.diagnostics[0].message}`
             },
@@ -38,14 +52,14 @@ test "recursive and equivalent same-name runtime classes still render" {
     node.field("next", node.type().optional());
     let node_t = node.build();
     let type Node = node_t;
-    let recursive_prompt = Render@render_prompt<Node>().text();
+    let recursive_prompt = Render_render_prompt<Node>().text();
     assert.is_true(recursive_prompt.includes("Node"));
 
     let left = reflect.Class.new("Collision", { "value": int.type() });
     let right = reflect.Class.new("Collision", { "value": int.type() });
     let equivalent = reflect.Union.new([left, right]);
     let type Equivalent = equivalent;
-    let equivalent_prompt = Render@render_prompt<Equivalent>().text();
+    let equivalent_prompt = Render_render_prompt<Equivalent>().text();
     assert.is_true(equivalent_prompt.includes("value"))
 }
 
@@ -55,7 +69,7 @@ class Chain<T> {
 
 test "non-regular recursive generic fails before render" {
     assert.equal(
-        Render@render_prompt<Chain<int>>().text() catch (e) {
+        Render_render_prompt<Chain<int>>().text() catch (e) {
             reflect.errors.CompilationError => {
                 `${e.diagnostics[0].code}|${e.diagnostics[0].message}`
             },
@@ -77,7 +91,7 @@ class ChainWrapped<T> {
 // interface walk, which keys every realization and would diverge here.
 test "interface-wrapped recursive generic fails before interface walk" {
     assert.equal(
-        Render@render_prompt<ChainWrapped<int>>().text() catch (e) {
+        Render_render_prompt<ChainWrapped<int>>().text() catch (e) {
             reflect.errors.CompilationError => {
                 `${e.diagnostics[0].code}|${e.diagnostics[0].message}`
             },
@@ -86,14 +100,14 @@ test "interface-wrapped recursive generic fails before interface walk" {
     )
 }
 
+@sap.Alias(name = "Container")
 class Box<T> {
     value: T,
-    @@sap.Alias(name = "Container")
 }
 
+@sap.Alias(name = "Container")
 class Crate<T> {
     value: T,
-    @@sap.Alias(name = "Container")
 }
 
 class Both {
@@ -102,7 +116,7 @@ class Both {
 }
 
 test "colliding non-hoisted generic aliases render inline" {
-    let rendered = Render@render_prompt<Both>().text();
+    let rendered = Render_render_prompt<Both>().text();
     assert.is_true(rendered.includes("boxed:"));
     assert.is_true(rendered.includes("crated:"));
     assert.is_true(!rendered.includes("Container<int>"))
@@ -113,7 +127,7 @@ class Step<A, B> {
 }
 
 test "finite transformed recursion reaches an exact cycle" {
-    let rendered = Render@render_prompt<Step<string, bool>>().text();
+    let rendered = Render_render_prompt<Step<string, bool>>().text();
     assert.is_true(rendered.includes("Step<int[], int>"))
 }
 
@@ -132,7 +146,7 @@ class Envelope {
 
 test "open interface in second generic specialization is rejected" {
     assert.equal(
-        Render@render_prompt<Envelope>().text() catch (e) {
+        Render_render_prompt<Envelope>().text() catch (e) {
             reflect.errors.CompilationError => {
                 `${e.diagnostics[0].code}|${e.diagnostics[0].message}`
             },
@@ -141,15 +155,29 @@ test "open interface in second generic specialization is rejected" {
     )
 }
 
+@sap.Alias(name = "Sleeve")
 class BoxRec<T> {
     value: T,
     next: BoxRec<T>?,
-    @@sap.Alias(name = "Sleeve")
 }
 
-function RenderPair<T, U>() -> BoxRec<T> | BoxRec<U> {
-    client: IdentityClient
-    prompt: `${ctx.output_format()}`
+function RenderPair_spec<T, U>() -> ai.FunctionSpec<BoxRec<T> | BoxRec<U>> {
+    ai.FunctionSpec<BoxRec<T> | BoxRec<U>> {
+        spec_name: "RenderPair",
+        target_function: RenderPair<T, U>,
+        args: {},
+        default_client: ai.clients.resolve(IdentityClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
+    }
+}
+
+function RenderPair<T, U>(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> BoxRec<T> | BoxRec<U> {
+    RenderPair_spec<T, U>().call(client = client, on_event = on_event)
+}
+
+function RenderPair_render_prompt<T, U>() -> ai.Prompt {
+    RenderPair_spec<T, U>().prompt()
 }
 
 test "runtime type arguments with the same display name remain distinct" {
@@ -158,7 +186,7 @@ test "runtime type arguments with the same display name remain distinct" {
     let type Left = left;
     let type Right = right;
     assert.equal(
-        RenderPair@render_prompt<Left, Right>().text() catch (e) {
+        RenderPair_render_prompt<Left, Right>().text() catch (e) {
             reflect.errors.CompilationError => {
                 `${e.diagnostics[0].code}|${e.diagnostics[0].message}`
             },

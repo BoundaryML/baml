@@ -11,167 +11,68 @@ use super::support::{make_db, render_tir};
 use crate::engine::TestDbExt;
 
 #[test]
-fn backtick_llm_function_compiles_to_agent_loop() {
-    // Single-path world: a backtick prompt in an LLM function desugars to the
-    // ai Agent loop — the direct-call body runs
-    // `ai.Agent<Out>.new(client = client).run(Greet@spec(...))` and the
-    // `Greet@spec` companion builds the bound `ai.FunctionSpec`. The `${name}`
-    // interp captures the function param inside the spec's prompt closure.
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        r#"
-const MyClient = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "k");
-
-function Greet(name: string) -> string {
-  client: MyClient
-  prompt: `Hello ${name}!`
-}
-"#,
-    );
-    let tir = render_tir(&db, file);
-    assert!(
-        !tir.contains("!!"),
-        "backtick LLM function should compile clean, got:\n{tir}"
-    );
-    assert!(
-        tir.contains("Greet@spec") && tir.contains("FunctionSpec"),
-        "the spec companion should build an ai.FunctionSpec, got:\n{tir}"
-    );
-}
-
-#[test]
-fn llm_companions_name_defaulted_spec_arguments() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        r#"
-const MyClient = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "k");
-
-function Greet(name: string, suffix: string = "!") -> string {
-  client: MyClient
-  prompt: `Hello ${name}${suffix}`
-}
-
-function main() -> string {
-  Greet@render_prompt("Ada").text()
-}
-"#,
-    );
-
-    let tir = render_tir(&db, file);
-    assert!(
-        !tir.contains("!!"),
-        "defaulted LLM companions should compile without diagnostics:\n{tir}"
-    );
-    assert!(
-        tir.contains("Greet@render_prompt(name: string, suffix: string = \"!\")")
-            && tir.contains("Greet@build_request(name: string, suffix: string = \"!\", client:")
-            && tir.contains("suffix = suffix"),
-        "render-prompt/build-request companions must preserve the defaulted argument as named:\n{tir}"
-    );
-    assert!(
-        tir.contains(
-            "ai.Agent.new(client = client, on_event = on_event).run(Greet@spec(name, suffix = suffix), $trace = trace._passthrough()).value"
-        ),
-        "the direct-call companion must name the defaulted spec argument and thread on_event:\n{tir}"
-    );
-    // Bind the argument tuple to the from_spec call itself: the tuple must
-    // appear right after this marker's generic args, not just anywhere in the
-    // rendered TIR.
-    let stream_call = tir
-        .split("ai.stream.from_spec<")
-        .nth(1)
-        .unwrap_or_else(|| panic!("stream companion must call ai.stream.from_spec:\n{tir}"));
-    let window = &stream_call[..stream_call.len().min(200)];
-    assert!(
-        window
-            .contains("(Greet@spec(name, suffix = suffix), client = client, on_event = on_event, $trace = trace._passthrough())"),
-        "the stream companion must pass spec, client, and on_event to from_spec:\n{tir}"
-    );
-}
-
-#[test]
-fn new_mode_failures_have_good_diagnostics() {
-    // BEP-049 M5: every way a new-mode (backtick) `prompt` can go wrong must
-    // surface a diagnostic that points at the user's `${…}` source with a
-    // user-facing message — never a `0..0` span and never a leaked internal
-    // desugaring type. The prompt body is lowered into a synthesized
-    // `(ctx: ai.Context) -> PromptAst` closure, so the risk is that
-    // errors land on compiler-generated nodes. These cases pin that they don't.
+fn prompt_template_failures_have_good_diagnostics() {
+    // BEP-049 M5: every way a `prompt` template can go wrong must surface a
+    // diagnostic that points at the user's `${…}` source with a user-facing
+    // message — never a `0..0` span and never a leaked internal desugaring
+    // type. The template is lowered into a synthesized closure over `role` and
+    // `ctx`, so the risk is that errors land on compiler-generated nodes.
+    // These cases pin that they don't.
     //
     // `expect_substr` is asserted; the span column is checked to be non-`0..0`
     // for every emitted diagnostic.
     let cases = [
-        // (label, client clause, prompt body, a phrase the diagnostic must contain)
+        // (label, prompt, a phrase the diagnostic must contain)
         (
             "undef_var",
-            "client: C",
-            "prompt: `Hi ${nobody}!`",
+            "prompt`Hi ${nobody}!`",
             "unresolved name: nobody",
         ),
         (
             "ctx_bad_field",
-            "client: C",
-            "prompt: `${ctx.nope}`",
+            "prompt`${ctx.nope}`",
             "has no member `nope`",
         ),
-        (
-            "arith_type_err",
-            "client: C",
-            r#"prompt: `${1 + "a"}`"#,
-            "operator `+`",
-        ),
+        ("arith_type_err", r#"prompt`${1 + "a"}`"#, "operator `+`"),
         // `ctx.output_format_with` is removed surface: only `output_format`
         // exists on the spec ctx, so this is a member error now.
         (
             "removed_ctx_method",
-            "client: C",
-            "prompt: `${ctx.output_format_with(5)}`",
+            "prompt`${ctx.output_format_with(5)}`",
             "has no member `output_format_with`",
         ),
         (
             "bare_output_format",
-            "client: C",
-            "prompt: `${ctx.output_format}`",
+            "prompt`${ctx.output_format}`",
             "`output_format` must be called; use `output_format()`",
-        ),
-        (
-            "bad_client",
-            "client: Nope",
-            "prompt: `Hi ${name}!`",
-            "unresolved name: Nope",
         ),
         // Block-tag interps (`${for}`) must also report at the user's
         // source. (A non-bool `${if}` condition is intentionally NOT an error —
         // it matches plain `if`/`while`, which BAML does not bool-check.)
         (
             "for_non_iterable",
-            "client: C",
-            "prompt: `${for (let x in 5)}${x}${endfor}`",
+            "prompt`${for (let x in 5)}${x}${endfor}`",
             "cannot iterate over type `5`",
         ),
         (
             "for_body_type_err",
-            "client: C",
-            r#"prompt: `${for (let x in [1, 2])}${x + "a"}${endfor}`"#,
+            r#"prompt`${for (let x in [1, 2])}${x + "a"}${endfor}`"#,
             "operator `+`",
         ),
         (
             "role_marker_requires_name",
-            "client: C",
-            "prompt: `${role()}hi`",
+            "prompt`${role()}hi`",
             "expected 1 argument(s), got 0",
         ),
     ];
     let mut db = make_db();
-    for (label, client, body, expect_substr) in cases {
+    for (label, body, expect_substr) in cases {
         let src = format!(
-            "const C = openai.ResponsesClient.new(model = \"m\", api_key = \"k\");\n\nfunction Greet(name: string) -> string {{\n  {client}\n  {body}\n}}\n"
+            "function greeting(name: string) -> (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError {{\n  {body}\n}}\n"
         );
         // Keep every case in its own namespace so one database can share the
-        // stdlib setup without duplicate C/Greet declarations.
-        let file = db.file(format!("new_mode_{label}/test.baml"), &src);
+        // stdlib setup without duplicate `greeting` declarations.
+        let file = db.file(format!("prompt_{label}/test.baml"), &src);
         let tir = render_tir(&db, file);
         let diags: Vec<&str> = tir
             .lines()
@@ -689,43 +590,6 @@ function f() -> string {
     assert!(tir.contains("let a = search(\"cats\") : string"), "{tir}");
     assert!(
         tir.contains("return search(\"dogs\", max = 5) : string"),
-        "{tir}"
-    );
-    assert!(!tir.contains("!!"), "unexpected diagnostics:\n{tir}");
-}
-
-#[test]
-fn llm_client_override_argument_is_callable_on_function() {
-    // The compiler injects a `client: ai.Client? = null` override parameter on
-    // every LLM function; a call site can pass any ai.Client value for it.
-    // The generated `@build_request` companion shares the client override with
-    // the parent LLM function.
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        r##"
-const DefaultClient = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "default-key");
-const OverrideClient = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "override-key");
-
-function Ask(input: string) -> string {
-  client: DefaultClient
-  prompt: `${input}`
-}
-
-function call_overrides() -> string {
-  let answer = Ask("hello", client = OverrideClient)
-  answer
-}
-"##,
-    );
-    let tir = render_tir(&db, file);
-
-    assert!(
-        tir.contains("function user.Ask(input: string, client: ai.Client | null = null, on_event:"),
-        "{tir}"
-    );
-    assert!(
-        tir.contains(r#"Ask("hello", client = OverrideClient) : string"#),
         "{tir}"
     );
     assert!(!tir.contains("!!"), "unexpected diagnostics:\n{tir}");

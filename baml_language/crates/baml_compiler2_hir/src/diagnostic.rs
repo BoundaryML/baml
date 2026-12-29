@@ -37,7 +37,7 @@ pub enum Hir2Diagnostic {
         scope: Option<Name>,
         sites: Vec<MemberSite>,
     },
-    /// A `@` / `@@` tag written on a declaration position that admits no tags
+    /// A `@` tag written on a declaration position that admits no tags
     /// (interface, interface field, or function).
     UnknownAttribute {
         attr_name: Name,
@@ -341,11 +341,10 @@ impl Hir2Diagnostic {
                 position,
                 span,
             } => {
-                let sigil = position.sigil();
                 Diagnostic::error(
                     DiagnosticId::InvalidAttributeContext,
                     format!(
-                        "tags are not allowed on {}; `{sigil}{attr_name}` cannot be attached here",
+                        "tags are not allowed on {}; `@{attr_name}` cannot be attached here",
                         position.describe(),
                     ),
                 )

@@ -7,18 +7,24 @@
 /// Primary color enum.
 enum Color {
     /// Crimson shade.
-    Red @sap.Alias(name = "r") @sap.Description(text = "red color"),
-    Green @sap.Skip,
+    @sap.Alias(name = "r")
+    @sap.Description(text = "red color")
+    Red,
+    @sap.Skip
+    Green,
     Blue,
 }
 
 /// A person record.
 class Person {
     /// Full legal name.
-    name: string @sap.Alias(name = "full_name") @sap.Description(text = "person name"),
+    @sap.Alias(name = "full_name")
+    @sap.Description(text = "person name")
+    name: string,
     note: string?,
     tags: string[],
-    secret: int @sap.Skip,
+    @sap.Skip
+    secret: int,
 }
 
 class Box<T> {

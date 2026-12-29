@@ -1,9 +1,8 @@
 ---
 source: crates/baml_fmt/tests/cases.rs
 ---
-function Demo(name: string) -> string {
-    client: "openai/gpt-4o"
-    prompt: `
+function Demo(name: string) -> (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError {
+    prompt`
         Hello ${name}
         Goodbye
     `

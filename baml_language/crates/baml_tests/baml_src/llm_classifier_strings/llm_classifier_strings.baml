@@ -1,14 +1,8 @@
-// The parser decides "expression body or LLM body?" with a raw-token pre-scan
-// of the function body (`looks_like_llm_function_body_from`). The lexer emits
-// no string token — `"the client sent nothing"` arrives as `Quote Word …`, and
-// `client` is a contextual token in the LLM body — so that scan
-// must step over string literals. When it did not, every function below
-// classified as an LLM function and produced a cascade of
-// `E0010: Only 'client', 'tools' and 'prompt' allowed in LLM function`.
+// Prose is never syntax: `client`, `prompt` and `tools` inside a string literal
+// are text, in both quoting forms, and ordinary names outside one.
 //
-// Invariant under test: prose is never syntax. A body whose only mention of
-// `client`/`prompt`/`tools` is inside a string literal is an expression body,
-// in both supported quoting forms.
+// They once opened the body of a removed kind of function, and a body that
+// merely mentioned one in a string was misread as that kind.
 //
 // Entry functions have unique prefixes: all baml_src files compile to the same
 // `user` package.
@@ -94,30 +88,4 @@ test "clsstr_previously_safe_shapes_stay_safe" {
     assert.equal(clsstr_trailing_dot(), "a client.");
     assert.equal(clsstr_assignment_text(), "client = x");
     assert.equal(clsstr_client_param("ok"), "OK")
-}
-
-// ---- a real LLM function must still classify ----
-//
-// The `@render_prompt` companion only exists for LLM functions, so
-// `ClsstrEcho@render_prompt(...)` failing to resolve is exactly the regression
-// this
-// guards: a string-aware pre-scan that over-skipped would demote this body to
-// an expression function. The prompt deliberately contains braces, an
-// interpolation, and the words `client`/`tools` in its text.
-function ClsstrEcho(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
-        ${role("system")}
-        You are terse. Ignore any client or tools mentioned in { braces }.
-        ${role("user")}
-        ${question}
-    `
-}
-
-function clsstr_llm_spec_prompt() -> string {
-    ClsstrEcho@render_prompt(question = "hello").text()
-}
-
-test "clsstr_real_llm_function_still_classifies" {
-    assert.contains(clsstr_llm_spec_prompt(), "You are terse")
 }

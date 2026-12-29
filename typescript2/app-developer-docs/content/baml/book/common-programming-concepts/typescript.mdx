@@ -7,7 +7,7 @@ sectionKeys:
   strings: strings
   functions: functions
   returns: blocks
-  ai: ai-functions
+  ai: calling-a-model
   comments: comments
   branching: ternaries
   loops: loops
@@ -244,13 +244,13 @@ A final expression gives the block a value and execution continues. An explicit 
 
 <PerspectiveSection kind="added">
 
-## AI functions
+## Calling a model
 
-<BamlProject id="listing-03-06" file="baml_src/main.baml" regions={["client", "summarize"]} />
+<BamlProject id="listing-03-06" file="baml_src/main.baml" regions={["client", "prompt-helper", "summarize"]} />
 
 - `summarize(text)` calls the model and returns a `string` inside BAML.
-- `summarize@parse(response)` parses supplied text without a model call.
-- `summarize@render_prompt(text)` renders messages without a model call.
+- `summarize_spec(text).parse(response)` parses supplied text without a model call.
+- `summarize_spec(text).prompt()` renders messages without a model call.
 
 Model calls need provider credentials. For concurrent calls, use [spawn and await](/baml/book/concurrency).
 

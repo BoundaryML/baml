@@ -211,7 +211,7 @@ pub(crate) fn inline_funcs(
 }
 
 /// Whether `func` participates in tracing (`trace_passthrough`, `body_meta`
-/// LLM/ModelInvoke, or a `@trace(...)` declaration hook intrinsic/settings).
+/// `ModelInvoke`, or a `@trace(...)` declaration hook intrinsic/settings).
 fn is_traced(func: &MirFunction) -> bool {
     if func.trace_passthrough || func.has_trace_hook || func.body_meta.is_some() {
         return true;

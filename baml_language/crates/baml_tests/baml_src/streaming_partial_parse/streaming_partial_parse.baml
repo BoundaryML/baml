@@ -7,9 +7,31 @@ class Note {
     body: string,
 }
 
-function ExtractNote(input: string) -> Note {
-    client: "openai/gpt-4o-mini"
-    prompt: `Summarize ${input}. ${ctx.output_format()}`
+function ExtractNote_spec(input: string) -> ai.FunctionSpec<Note> {
+    ai.FunctionSpec<Note> {
+        spec_name: "ExtractNote",
+        target_function: ExtractNote,
+        args: { "input": input },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Summarize ${input}. ${ctx.output_format()}`,
+    }
+}
+
+function ExtractNote(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Note {
+    ExtractNote_spec(input = input).call(client = client, on_event = on_event)
+}
+
+function ExtractNote_stream(input: string, client: ai.stream.StreamingClient? = null, on_event: ((ai.events.Event) -> void)? = null) -> ai.stream.Stream<Note> {
+    ai.stream.from_spec<Note>(ExtractNote_spec(input = input), client = client, on_event = on_event)
+}
+
+function ExtractNote_parse(json: string) -> Note {
+    sap.parse<Note>(json)
+}
+
+function ExtractNote_render_prompt(input: string) -> ai.Prompt {
+    ExtractNote_spec(input = input).prompt()
 }
 
 class ChunkedStreamClient {
@@ -52,10 +74,10 @@ class ChunkedStreamClient {
     }
 }
 
-// Drains `chunks` through `ExtractNote@stream`: "<any partials>|<final title>/<final body>".
+// Drains `chunks` through `ExtractNote_stream`: "<any partials>|<final title>/<final body>".
 function stream_note(chunks: string[]) -> string {
     let stream = ai.stream.from_spec<Note>(
-        ExtractNote@spec("x"),
+        ExtractNote_spec("x"),
         client = ChunkedStreamClient { chunks: chunks },
     );
     let titles: string[] = [];
@@ -82,7 +104,7 @@ test "stream_skips_partials_for_prose_before_the_json" {
 
 function stream_unparseable_reply() -> string {
     let stream = ai.stream.from_spec<Note>(
-        ExtractNote@spec("x"),
+        ExtractNote_spec("x"),
         client = ChunkedStreamClient { chunks: ["no", " json", " here"] },
     );
     let partials = 0;
@@ -101,7 +123,7 @@ test "stream_still_reports_an_unparseable_final_reply" {
 }
 
 test "stream EOF settles and repeated final returns cached value" {
-    let stream = ExtractNote@stream("x", client = ChunkedStreamClient { chunks: ["{\"title\": \"Hi\", \"body\": \"there\"}"] });
+    let stream = ExtractNote_stream("x", client = ChunkedStreamClient { chunks: ["{\"title\": \"Hi\", \"body\": \"there\"}"] });
     while let partial: Note = stream.next() {
         let _ = partial;
     }
@@ -112,12 +134,12 @@ test "stream EOF settles and repeated final returns cached value" {
 }
 
 function abandon_partial_stream() -> trace.Span {
-    let abandoned = ExtractNote@stream("x", client = ChunkedStreamClient { chunks: ["{"] });
+    let abandoned = ExtractNote_stream("x", client = ChunkedStreamClient { chunks: ["{"] });
     abandoned._span
 }
 
 test "stream EOF caches parse failure and cleanup closes abandonment" {
-    let bad = ExtractNote@stream("x", client = ChunkedStreamClient { chunks: ["invalid"] });
+    let bad = ExtractNote_stream("x", client = ChunkedStreamClient { chunks: ["invalid"] });
     while let partial: Note = bad.next() {
         let _ = partial;
     }
@@ -140,7 +162,7 @@ test "stream EOF caches parse failure and cleanup closes abandonment" {
 }
 
 function make_handoff_stream() -> ai.stream.Stream<Note> {
-    ExtractNote@stream("x", client = ChunkedStreamClient { chunks: ["{\"title\": \"Hi\",", "\"body\": \"there\"}"] })
+    ExtractNote_stream("x", client = ChunkedStreamClient { chunks: ["{\"title\": \"Hi\",", "\"body\": \"there\"}"] })
 }
 
 class StreamHolder {
@@ -166,18 +188,32 @@ class HookCounter {
     calls: int,
 }
 
-function record_entry(input: string, counter: HookCounter, settings: trace.Settings) -> trace.Options throws never {
+function record_entry(input: string, counter: HookCounter, client: ai.Client?, on_event: ((ai.events.Event) -> void)?, settings: trace.Settings) -> trace.Options throws never {
     counter.calls += 1;
     trace.span(inputs = true, output = true).context(metadata = { "entry": "direct" })
 }
 
-/// baml:$trace=record_entry
-function HookedNote(input: string, counter: HookCounter) -> Note {
-    client: "openai/gpt-4o-mini"
-    prompt: `Summarize ${input}. ${ctx.output_format()}`
+function HookedNote_spec(input: string, counter: HookCounter) -> ai.FunctionSpec<Note> {
+    ai.FunctionSpec<Note> {
+        spec_name: "HookedNote",
+        target_function: HookedNote,
+        args: { "input": input, "counter": counter },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Summarize ${input}. ${ctx.output_format()}`,
+    }
 }
 
-test "AI declaration hooks run only on direct and pointer calls" {
+/// baml:$trace=record_entry
+function HookedNote(input: string, counter: HookCounter, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Note {
+    HookedNote_spec(input = input, counter = counter).call(client = client, on_event = on_event)
+}
+
+function HookedNote_stream(input: string, counter: HookCounter, client: ai.stream.StreamingClient? = null, on_event: ((ai.events.Event) -> void)? = null) -> ai.stream.Stream<Note> {
+    ai.stream.from_spec<Note>(HookedNote_spec(input = input, counter = counter), client = client, on_event = on_event)
+}
+
+test "hooks run only on direct and pointer calls to their target" {
     let counter = HookCounter { calls: 0 };
     let provider = ChunkedStreamClient { chunks: ["{\"title\":\"Hi\",\"body\":\"there\"}"] };
     // With telemetry disabled hooks are suppressed; compare paths to the first call.
@@ -186,18 +222,18 @@ test "AI declaration hooks run only on direct and pointer calls" {
     let callable = HookedNote;
     assert.equal(callable("x", counter, client = provider).title, "Hi");
     assert.equal(counter.calls, per_call * 2);
-    let spec = HookedNote@spec("x", counter);
+    let spec = HookedNote_spec("x", counter);
     assert.equal(spec.call(client = provider).title, "Hi");
     assert.equal(ai.Agent.new(client = provider).run(spec).value.title, "Hi");
-    assert.equal(HookedNote@stream("x", counter, client = provider).final().title, "Hi");
+    assert.equal(HookedNote_stream("x", counter, client = provider).final().title, "Hi");
     assert.equal(counter.calls, per_call * 2);
     assert.equal(spec.arguments().has("client"), false);
     assert.equal(spec.arguments().has("on_event"), false);
 }
 
-test "stream forwards entry reservation and raw alias cannot reclaim" {
+test "stream claims its reservation and a second stream cannot reclaim it" {
     let reserved = trace.span(inputs = true, output = true).reserve();
-    let stream = ExtractNote@stream("x", client = ChunkedStreamClient {
+    let stream = ai.stream.from_spec<Note>(ExtractNote_spec("x"), client = ChunkedStreamClient {
         chunks: ["{\"title\":\"Hi\",\"body\":\"there\"}"],
     }, $trace = reserved);
     if (stream._span.id() != null) {
@@ -205,7 +241,7 @@ test "stream forwards entry reservation and raw alias cannot reclaim" {
     }
     assert.equal(stream.final().title, "Hi");
     let rejected = false;
-    ExtractNote@stream("x", client = ChunkedStreamClient { chunks: [] }, $trace = reserved) catch_all_panics (e) {
+    ai.stream.from_spec<Note>(ExtractNote_spec("x"), client = ChunkedStreamClient { chunks: [] }, $trace = reserved) catch_all_panics (e) {
         _ => { rejected = true; },
     };
     assert.equal(rejected, true);
@@ -213,7 +249,7 @@ test "stream forwards entry reservation and raw alias cannot reclaim" {
 
 test "independent spec executions preserve their argument map and reservations" {
     let provider = ChunkedStreamClient { chunks: ["{\"title\":\"Hi\",\"body\":\"there\"}"] };
-    let spec = ExtractNote@spec("x");
+    let spec = ExtractNote_spec("x");
     let first = trace.span().reserve();
     assert.equal(spec.call(client = provider, $trace = first).title, "Hi");
     assert.equal(spec.call(client = provider, $trace = trace.span().reserve()).title, "Hi");
@@ -223,7 +259,7 @@ test "independent spec executions preserve their argument map and reservations" 
 
 
 test "stream panic closes its operation and rethrows the cached panic" {
-    let stream = ExtractNote@stream("panic during read", client = ChunkedStreamClient {
+    let stream = ExtractNote_stream("panic during read", client = ChunkedStreamClient {
         chunks: ["{\"title\":\"Hi\",\"body\":\"there\"}"],
     });
     stream._next_text = () -> { baml.sys.panic("stream read failed") };
@@ -262,15 +298,25 @@ class NonStreamingClient {
     }
 }
 
-function InvalidClientNote(input: string) -> Note {
-    client: NonStreamingClient {}
-    prompt: `Summarize ${input}. ${ctx.output_format()}`
+function InvalidClientNote_spec(input: string) -> ai.FunctionSpec<Note> {
+    ai.FunctionSpec<Note> {
+        spec_name: "InvalidClientNote",
+        target_function: InvalidClientNote,
+        args: { "input": input },
+        default_client: ai.clients.resolve(NonStreamingClient {}),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Summarize ${input}. ${ctx.output_format()}`,
+    }
+}
+
+function InvalidClientNote(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Note {
+    InvalidClientNote_spec(input = input).call(client = client, on_event = on_event)
 }
 
 test "client resolution failure consumes its eager reservation claim" {
     let reserved = trace.span().reserve();
     let failed = false;
-    InvalidClientNote@stream("bad client", $trace = reserved) catch_all (error) {
+    ai.stream.from_spec<Note>(InvalidClientNote_spec("bad client"), $trace = reserved) catch_all (error) {
         _ => { failed = true; },
     };
     assert.equal(failed, true);

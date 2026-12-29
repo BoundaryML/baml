@@ -56,7 +56,7 @@ implement Marker for Subject {}
 /// Test that editing a function body doesn't invalidate the item tree.
 ///
 /// The ItemTree only contains function names, not bodies. So changing a
-/// function's prompt should NOT cause file_lowering to re-execute.
+/// function's body should NOT cause file_lowering to re-execute.
 #[test]
 fn editing_function_body_preserves_item_tree() {
     let mut test_db = IncrementalTestDb::new();
@@ -65,8 +65,7 @@ fn editing_function_body_preserves_item_tree() {
         "test.baml",
         r##"
 function Greet(name: string) -> string {
-    client: GPT4
-    prompt: `Hello ${name}`
+    `Hello ${name}`
 }
 "##,
     );
@@ -79,11 +78,10 @@ function Greet(name: string) -> string {
         &[("parse_typed", 1)],
     );
 
-    // Modify only the prompt (body change)
+    // Modify only the body
     file.set_text(test_db.db_mut()).to(r##"
 function Greet(name: string) -> string {
-    client: GPT4
-    prompt: `Hi there ${name}!`
+    `Hi there ${name}!`
 }
 "##
     .to_string());
@@ -108,8 +106,7 @@ fn renaming_function_invalidates_item_tree() {
         "test.baml",
         r##"
 function OldName(x: string) -> string {
-    client: GPT4
-    prompt: `test`
+    `test`
 }
 "##,
     );
@@ -125,8 +122,7 @@ function OldName(x: string) -> string {
     // Rename the function
     file.set_text(test_db.db_mut()).to(r##"
 function NewName(x: string) -> string {
-    client: GPT4
-    prompt: `test`
+    `test`
 }
 "##
     .to_string());
@@ -301,8 +297,7 @@ fn type_inference_cached_on_no_change() {
         "test.baml",
         r##"
 function Greet(name: string) -> string {
-    client: GPT4
-    prompt: `Hello ${name}`
+    `Hello ${name}`
 }
 "##,
     );
@@ -322,8 +317,7 @@ fn type_inference_cached_on_whitespace_change() {
     let file = test_db.db_mut().file(
         "test.baml",
         r##"function Greet(name: string) -> string {
-    client: GPT4
-    prompt: `Hello ${name}`
+    `Hello ${name}`
 }"##,
     );
 
@@ -333,8 +327,7 @@ fn type_inference_cached_on_whitespace_change() {
     // Add whitespace (blank lines at end)
     file.set_text(test_db.db_mut())
         .to(r##"function Greet(name: string) -> string {
-    client: GPT4
-    prompt: `Hello ${name}`
+    `Hello ${name}`
 }
 
 
@@ -359,8 +352,7 @@ fn type_inference_invalidated_on_signature_change() {
         "test.baml",
         r##"
 function Greet(name: string) -> string {
-    client: GPT4
-    prompt: `Hello ${name}`
+    `Hello ${name}`
 }
 "##,
     );
@@ -371,8 +363,7 @@ function Greet(name: string) -> string {
     // Change the return type
     file.set_text(test_db.db_mut()).to(r##"
 function Greet(name: string) -> int {
-    client: GPT4
-    prompt: `Hello ${name}`
+    `Hello ${name}`
 }
 "##
     .to_string());
@@ -574,14 +565,14 @@ fn moving_an_attribute_preserves_class_data() {
 
     let file = test_db.db_mut().file(
         "test.baml",
-        "class Person {\n  name string @sap.Description(text = \"who\")\n}\n",
+        "class Person {\n  @sap.Description(text = \"who\")\n  name string\n}\n",
     );
 
     let before = class_fingerprint(test_db.db(), file, "Person");
 
     // Push the class down. The attribute's span moves with it.
     file.set_text(test_db.db_mut()).to(
-        "// a comment\nclass Person {\n  name string @sap.Description(text = \"who\")\n}\n"
+        "// a comment\nclass Person {\n  @sap.Description(text = \"who\")\n  name string\n}\n"
             .to_string(),
     );
 
@@ -687,41 +678,16 @@ fn moving_a_function_refreshes_its_signature_type_spans() {
 fn function_scope_index_agrees_with_the_span_join_it_replaces() {
     let mut test_db = IncrementalTestDb::new();
 
-    // Includes a declarative LLM function: those synthesize companion functions,
-    // and `scope_at_offset`'s own docs note companions "share the same span as
-    // their parent" — so the span-join was ambiguous exactly there. If the index
-    // and the scan disagree for any of these, migrating the call sites is a
-    // behavior change and needs to be handled deliberately.
     let file = test_db.db_mut().file(
         "test.baml",
         "function Add(x: int, y: int) -> int {\n  x + y\n}\n\n\
          function Sub(x: int, y: int) -> int {\n  x - y\n}\n\n\
-         class Holder {\n  n int\n\n  function get(self) -> int {\n    self.n\n  }\n}\n\n\
-         function Greet(name: string) -> string {\n  \
-         client: \"openai/gpt-4o-mini\"\n  prompt: `Hello ${name}`\n}\n",
+         class Holder {\n  n int\n\n  function get(self) -> int {\n    self.n\n  }\n}\n",
     );
 
     let db = test_db.db();
     let index = baml_compiler2_hir::file_semantic_index(db, file);
-    // Guard against a vacuous test: the declarative `Greet` must actually have
-    // synthesized companions, or the ambiguous case is not being exercised.
     let functions = baml_compiler2_hir::item_data::file_functions(db, file);
-    let companions = functions
-        .iter()
-        .filter(|&&loc| {
-            !matches!(
-                baml_compiler2_hir::item_data::function_data(db, loc)
-                    .metadata
-                    .origin,
-                baml_compiler2_ast::FunctionOrigin::UserDefined
-            )
-        })
-        .count();
-    assert!(
-        companions > 0,
-        "fixture should synthesize companions; got {} functions, none synthetic",
-        functions.len()
-    );
 
     for &loc in functions {
         let func = baml_compiler2_hir::item_data::function_data(db, loc);
@@ -998,46 +964,6 @@ fn elaborated_function_data_cuts_off_and_still_elaborates() {
     assert_eq!(
         before, after,
         "whitespace/body edits must not change the elaborated signature"
-    );
-}
-
-/// `function_llm_meta` is a *projection*: it exposes only whether a function is an
-/// LLM function and its client, deliberately excluding the prompt template (which
-/// carries spans and changes constantly). Editing the prompt must therefore leave
-/// the projection equal, so consumers that only care about `is_llm`/client cut off
-/// even though the underlying `declarative_meta` changed.
-#[test]
-fn editing_a_function_prompt_preserves_its_llm_meta() {
-    let mut test_db = IncrementalTestDb::new();
-
-    let file = test_db.db_mut().file(
-        "test.baml",
-        "function Greet(name: string) -> string {\n  client: GPT4\n  prompt: `Hi ${name}`\n}\n",
-    );
-
-    let before = {
-        let db = test_db.db();
-        baml_compiler2_hir::item_data::function_llm_meta(db, function_loc(db, file, "Greet"))
-            .clone()
-    };
-
-    // Rewrite only the prompt — the client (the one fact the projection keeps) is
-    // untouched.
-    file.set_text(test_db.db_mut()).to(
-        "function Greet(name: string) -> string {\n  client: GPT4\n  prompt: `Hello there ${name}!`\n}\n"
-            .to_string(),
-    );
-
-    let after = {
-        let db = test_db.db();
-        baml_compiler2_hir::item_data::function_llm_meta(db, function_loc(db, file, "Greet"))
-            .clone()
-    };
-
-    assert!(before.is_some(), "`Greet` is an LLM function");
-    assert_eq!(
-        before, after,
-        "a prompt-only edit must not change is_llm/client — the projection exists to exclude the prompt"
     );
 }
 

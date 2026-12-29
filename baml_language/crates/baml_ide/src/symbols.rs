@@ -26,11 +26,8 @@ pub(crate) enum Surface {
     /// source position can name one, and `is_language_internal` documents
     /// that no language-surface view lists them.
     LanguageInternal,
-    /// Genuinely compiler-generated: the `@` companions (`summarize@spec`),
-    /// which carry `FunctionOrigin::Companion`, so this one IS provenance.
-    /// Real source references them — the test corpus writes `OaiEcho@spec`
-    /// and friends by the dozen.
-    Companion,
+    /// Compiler-generated: auto-derived methods and lowering internals.
+    Generated,
     /// A companion carrier an ALIAS already reaches: `baml.Int` is written
     /// `int`, so its own path teaches a spelling nobody uses. Carriers with
     /// no alias (`baml.Array`, `baml.Map`, `reflect.Type`) are
@@ -76,14 +73,10 @@ pub(crate) fn surface_of(
         use baml_compiler2_ast::ast::FunctionOrigin;
         match metadata.origin {
             FunctionOrigin::UserDefined => {}
-            // Companions and auto-derives carry the docstring of the
-            // declaration they shadow, so listing them turns every original
-            // into several near-duplicate rows.
-            FunctionOrigin::Companion
-            | FunctionOrigin::Internal
+            FunctionOrigin::Internal
             | FunctionOrigin::AutoDerive
             | FunctionOrigin::TestInitializer => {
-                return Surface::Companion;
+                return Surface::Generated;
             }
         }
     }
@@ -132,7 +125,7 @@ pub(crate) fn offered_in_completion(
     def: Definition<'_>,
 ) -> bool {
     match surface_of(db, name, def) {
-        Surface::LanguageInternal | Surface::Companion | Surface::AliasedCarrier => false,
+        Surface::LanguageInternal | Surface::Generated | Surface::AliasedCarrier => false,
         Surface::StdlibInternal | Surface::Public => true,
     }
 }

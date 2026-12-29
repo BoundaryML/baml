@@ -14,7 +14,7 @@ use text_size::TextRange;
 
 // ── Attributes / Typed Tags ─────────────────────────────────────
 
-/// Lowered argument expressions for all `@` / `@@` tags on a declaration
+/// Lowered argument expressions for all `@` tags on a declaration
 /// (a class and its fields, or an enum and its variants).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagExprs {
@@ -35,7 +35,7 @@ impl TagExprs {
     }
 }
 
-/// A `@Path(...)` or `@@Path(...)` tag attachment lowered from the CST.
+/// A `@Path(...)` tag attachment lowered from the CST.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagAttr {
     /// Dotted path segments as written (`baml.json.Rename`).
@@ -47,7 +47,7 @@ pub struct TagAttr {
     pub args: Vec<CallArg>,
     /// Label spans for named arguments (`(arg_expr_id, label_span)`).
     pub label_spans: Vec<(ExprId, TextRange)>,
-    /// Full span of `@Path(...)` or `@@Path(...)`.
+    /// Full span of `@Path(...)`.
     pub span: TextRange,
 }
 
@@ -523,9 +523,7 @@ pub struct ExprBody {
     pub type_annotations: Arena<TypeExpr>,
     /// Every `${expr}` a tagged template hands its tag as a value, in source
     /// order. A tag takes its values as they are, so what holds of them is
-    /// checked here rather than at a parameter; and an LLM function's
-    /// `prompt:` is flattened in place with no [`Expr::Template`] of its own
-    /// to find them through.
+    /// checked here rather than at a parameter.
     pub tag_values: Vec<ExprId>,
     /// Root expression of the function body.
     pub root_expr: Option<ExprId>,
@@ -1715,7 +1713,6 @@ pub enum LetOrigin {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FunctionOrigin {
     UserDefined,
-    Companion,
     Internal,
     /// Synthesized by the auto-derive pass (e.g. `to_json` / `from_json`
     /// methods generated on every user class).
@@ -1873,16 +1870,6 @@ pub enum Item {
     ImplementsFor(ImplementsForDef),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DeclarativeMeta {
-    /// LLM function metadata (client name, prompt template).
-    /// Present only for functions declared with `{ client ...; prompt ... }` syntax.
-    /// The body is desugared to a synthetic `Expr` that constructs an
-    /// `ai.FunctionSpec` and runs it through `ai.Agent`, while this field
-    /// preserves the original declaration metadata.
-    Llm(LlmBodyDef),
-}
-
 /// A trace hook attached with `/// baml:$trace=path.to.hook`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceHookDirective {
@@ -1900,7 +1887,6 @@ pub struct FunctionDef {
     pub return_type: Option<TypeExpr>,
     pub throws: Option<TypeExpr>,
     pub body: Option<FunctionBodyDef>,
-    pub declarative_meta: Option<DeclarativeMeta>,
     pub metadata: FunctionMetadata,
     /// Joined `///` doc-comment lines preceding this declaration.
     pub docstring: Option<std::string::String>,
@@ -2013,48 +1999,6 @@ pub enum FunctionBodyDef {
 }
 
 pub use baml_type::BuiltinKind;
-
-/// Source geometry of an LLM function's prompt literal.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LlmPromptSpans {
-    /// The whole literal (backtick or quoted), delimiters included.
-    pub literal: TextRange,
-    /// Every `${…}` construct inside it — interpolations and
-    /// `${for}`/`${if}`/`${end…}` block tags. Offsets outside these (and
-    /// inside `literal`) are prompt prose.
-    pub code: Vec<TextRange>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LlmBodyDef {
-    pub client: Option<Name>,
-    /// Pre-lowered companion bodies keyed by target name. The single-path
-    /// world stashes exactly one: `"spec"` — the `<Fn>@spec` body, built in
-    /// `lower_cst` while the CST backtick is still in hand (the AST must stay
-    /// CST-free for Salsa: a rowan node is `!Send`), and read back by
-    /// `companions::llm_spec`. Absent when the prompt or client is unusable
-    /// (a migration diagnostic was emitted instead).
-    pub companion_bodies: Vec<(std::string::String, (ExprBody, AstSourceMap))>,
-    /// The prompt literal's source geometry, recorded while the CST is in
-    /// hand: hover/navigation classify prompt PROSE (addressed to the
-    /// `ai.prompt` driver) versus `${…}` code without re-deriving the
-    /// desugared spec body's aliased spans. `None` when the prompt was
-    /// unusable.
-    pub prompt_spans: Option<LlmPromptSpans>,
-    /// The prompt template as written, before it is flattened into the
-    /// `"spec"` companion body. Its `ExprId`s index that body. Empty when the
-    /// spec body was not synthesized.
-    pub prompt_segments: Vec<TemplateSegment>,
-    /// True when the function's `tools` field can hold tools at runtime:
-    /// any value other than an absent field or a literal empty list (`tools
-    /// []`). A non-literal expression (`tools: shared()`) counts as `true`
-    /// even if it evaluates empty — the compile-time signal is conservative.
-    /// No `@stream` companion is synthesized when set (streaming does not run
-    /// the tool loop); `ai.stream.from_spec`'s runtime empty-toolbox check covers
-    /// the dynamic cases.
-    pub has_tools: bool,
-    pub span: TextRange,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Param {

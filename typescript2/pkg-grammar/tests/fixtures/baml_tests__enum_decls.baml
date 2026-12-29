@@ -29,37 +29,53 @@ enum WithCommas {
 
 // ===== Variant with attribute =====
 enum WithAttr {
-    Active @description("Currently active")
-    Inactive @description("Not active")
+    @description("Currently active")
+    Active
+    @description("Not active")
+    Inactive
 }
 
 // ===== Variant with multiple attributes =====
 enum MultiAttr {
-    Success @description("Operation succeeded") @alias("ok")
-    Failure @description("Operation failed") @alias("err")
+    @description("Operation succeeded")
+    @alias("ok")
+    Success
+    @description("Operation failed")
+    @alias("err")
+    Failure
 }
 
 // ===== Variant with long attribute exceeding limit =====
 enum LongAttr {
-    VeryImportantStatus @description("This is an extremely detailed description of the variant that pushes the line well past the default formatter line width of one hundred columns")
+    @description("This is an extremely detailed description of the variant that pushes the line well past the default formatter line width of one hundred columns")
+    VeryImportantStatus
 }
 
 // ===== Variant with many attributes exceeding limit =====
 enum ManyAttrsExceedingLimit {
-    ConfiguredVariant @description("A configured variant with many attributes") @alias("configured") @stream.done @stream.not_null @stream.with_state
+    @description("A configured variant with many attributes")
+    @alias("configured")
+    @stream.done
+    @stream.not_null
+    @stream.with_state
+    ConfiguredVariant
 }
 
 // ===== Long variant name + attributes exceeding limit =====
 enum LongVariantPlusAttrs {
-    ThisIsAnExtremelyLongVariantNameByItself @description("and it also has a description") @alias("long_variant")
-    AnotherVeryLongVariantNameThatNeedsWrapping @description("another long one") @alias("another")
+    @description("and it also has a description")
+    @alias("long_variant")
+    ThisIsAnExtremelyLongVariantNameByItself
+    @description("another long one")
+    @alias("another")
+    AnotherVeryLongVariantNameThatNeedsWrapping
 }
 
 // ===== Block attribute on enum =====
+@dynamic
 enum DynamicEnum {
     X
     Y
-    @@dynamic
 }
 
 // ===== Trivia on enum declaration (line comments) =====
@@ -97,81 +113,86 @@ TriviaEnumBlock /* 4 name trailing */
 // ===== Trivia on variant with attributes (line comments) =====
 enum TriviaVariantAttr {
     // 1 variant leading
-    Active // 2 variant name trailing
-    // 3 attr leading
     @description // 4 attr name trailing
     // 5 open paren leading
     ( // 6 open paren trailing
     // 7 arg leading
     "active" // 8 arg trailing
     // 9 close paren leading
-    ) // 10 close paren trailing
+    )
+    Active // 2 variant name trailing
+    // 3 attr leading
+     // 10 close paren trailing
 }
 
 // ===== Trivia on variant with attributes (block comments) =====
 enum TriviaVariantAttrBlock {
     /* 1 variant leading */
-    Active /* 2 variant name trailing */
-    /* 3 attr leading */
     @description /* 4 attr name trailing */
     /* 5 open paren leading */
     ( /* 6 open paren trailing */
     /* 7 arg leading */
     "active" /* 8 arg trailing */
     /* 9 close paren leading */
-    ) /* 10 close paren trailing */
+    )
+    Active /* 2 variant name trailing */
+    /* 3 attr leading */ /* 10 close paren trailing */
 }
 
 // ===== Trivia on wrapping variant with multiple attrs (line comments) =====
 enum TriviaWrapVariantAttrs {
     // 1 variant leading
-    ConfiguredVariant // 2 variant name trailing
-    // 3 first attr leading
     @description // 4 first attr name trailing
     // 5 open paren leading
     ( // 6 open paren trailing
     // 7 arg leading
     "a configured variant with many attributes" // 8 arg trailing
     // 9 close paren leading
-    ) // 10 close paren trailing
-    // 11 second attr leading
+    )
     @alias // 12 second attr name trailing
     // 13 open paren leading
     ( // 14 open paren trailing
     // 15 arg leading
     "configured" // 16 arg trailing
     // 17 close paren leading
-    ) // 18 close paren trailing
+    )
+    @stream.done
+    @stream.not_null
+    ConfiguredVariant // 2 variant name trailing
+    // 3 first attr leading
+     // 10 close paren trailing
+    // 11 second attr leading
+     // 18 close paren trailing
     // 19 third attr leading
-    @stream.done // 20 third attr trailing
+     // 20 third attr trailing
     // 21 fourth attr leading
-    @stream.not_null // 22 fourth attr trailing
+     // 22 fourth attr trailing
 }
 
 // ===== Trivia on wrapping variant with multiple attrs (block comments) =====
 enum TriviaWrapVariantAttrsBlock {
     /* 1 variant leading */
-    ConfiguredVariant /* 2 variant name trailing */
-    /* 3 first attr leading */
     @description /* 4 first attr name trailing */
     /* 5 open paren leading */
     ( /* 6 open paren trailing */
     /* 7 arg leading */
     "a configured variant with many attributes" /* 8 arg trailing */
     /* 9 close paren leading */
-    ) /* 10 close paren trailing */
-    /* 11 second attr leading */
+    )
     @alias /* 12 second attr name trailing */
     /* 13 open paren leading */
     ( /* 14 open paren trailing */
     /* 15 arg leading */
     "configured" /* 16 arg trailing */
     /* 17 close paren leading */
-    ) /* 18 close paren trailing */
-    /* 19 third attr leading */
-    @stream.done /* 20 third attr trailing */
-    /* 21 fourth attr leading */
-    @stream.not_null /* 22 fourth attr trailing */
+    )
+    @stream.done
+    @stream.not_null
+    ConfiguredVariant /* 2 variant name trailing */
+    /* 3 first attr leading */ /* 10 close paren trailing */
+    /* 11 second attr leading */ /* 18 close paren trailing */
+    /* 19 third attr leading */ /* 20 third attr trailing */
+    /* 21 fourth attr leading */ /* 22 fourth attr trailing */
 }
 
 // ===== Short enum name =====
@@ -210,11 +231,15 @@ enum ManyVariants {
 // ===== Extraneous whitespace =====
 enum    ExtraWhitespace    {
     A
-    B     @description(  "b"  )     @alias(  "bee"  )
+    @description(  "b"  )
+    @alias(  "bee"  )
+    B
 }
 
 // ===== Variant with dotted attribute =====
 enum DottedAttrEnum {
-    X @stream.done
-    Y @stream.not_null
+    @stream.done
+    X
+    @stream.not_null
+    Y
 }

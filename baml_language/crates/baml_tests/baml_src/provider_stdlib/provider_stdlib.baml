@@ -32,15 +32,19 @@ test "provider stdlib exposes typed JSON paths and schemas" {
 
 /// The kind of place the user trains in.
 enum ProviderSchemaGymType {
-  COMMERCIAL @sap.Description(text = "Commercial gym")
-  GARAGE @sap.Description(text = "Garage gym")
+  @sap.Description(text = "Commercial gym")
+  COMMERCIAL
+  @sap.Description(text = "Garage gym")
+  GARAGE
   CUSTOM
 }
 
+@sap.Description(text = "A gym to save for the user.")
 class ProviderSchemaGym {
-  @@sap.Description(text = "A gym to save for the user.")
-  name string @sap.Description(text = "Short gym name.")
-  gym_type ProviderSchemaGymType @sap.Description(text = "Where the user trains.")
+  @sap.Description(text = "Short gym name.")
+  name string
+  @sap.Description(text = "Where the user trains.")
+  gym_type ProviderSchemaGymType
   notes string?
 }
 
@@ -129,7 +133,8 @@ test "a reflected tool keeps same-name parameter definitions distinct" {
 }
 
 class ProviderSchemaNode {
-  value string @sap.Description(text = "Keep #/$defs/Node as documentation.")
+  @sap.Description(text = "Keep #/$defs/Node as documentation.")
+  value string
   next ProviderSchemaNode?
 }
 

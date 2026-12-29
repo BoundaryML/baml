@@ -43,7 +43,7 @@ pub struct ClassObject {
     pub methods: ArenaMap<SharedStr, ThinPtr<RawFunctionObject>>,
     /// Which method is its cleanup
     pub cleanup: ArenaOption<u32>,
-    /// Baked typed `@@` tags attached to this class, in declaration order.
+    /// Baked typed `@` tags attached to this class, in declaration order.
     pub tags: ArenaList<TagEntry>,
     pub rust_payload: RustPayloadKind,
     /// Empty for rust type classes
@@ -79,7 +79,7 @@ pub struct ClassFieldAttributes {
     /// `@baml.json.Fallback`: the field holds the whole object, and is all its
     /// class writes.
     pub json_fallback: bool,
-    /// `@@baml.json.OmitNulls` on the class, and the field is optional: it is
+    /// `@baml.json.OmitNulls` on the class, and the field is optional: it is
     /// not written while it holds `null`.
     pub json_omit_null: bool,
 }
