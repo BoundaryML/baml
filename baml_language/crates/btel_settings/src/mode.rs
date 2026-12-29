@@ -9,7 +9,7 @@ pub const ENV_VAR: &str = "BAML_TELEMETRY";
 pub enum AutoTelemetryLevel {
     /// Do not observe the function.
     Low,
-    /// Timing for every function that asks for nothing else.
+    /// Timing for every bytecode function that asks for nothing else.
     #[default]
     Medium,
     /// Spans for supported functions, without enabling additional input or

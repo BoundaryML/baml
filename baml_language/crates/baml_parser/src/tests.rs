@@ -87,6 +87,26 @@ fn removed_items_and_recovery() {
     ));
 }
 
+/// A removed AI-function body without its `}` ends before the next item, a
+/// test included; "test" at the start of a prompt's line is only text.
+#[test]
+fn an_unclosed_removed_body_ends_before_the_next_test() {
+    const BODY: &str = "function F() -> string {\n  client: \"openai/gpt-4o\"\n  prompt: `hello\ntest \"text\" {`\n";
+    for next in [
+        "test \"next\" {}\n",
+        "testset \"next\" {}\n",
+        "test Legacy { functions [F] }\n",
+        "class Next {}\n",
+    ] {
+        let parse = parse(&format!("{BODY}{next}"));
+        let items = parse
+            .tree
+            .list(parse.tree.get(parse.tree.root()).items)
+            .len();
+        assert_eq!(items, 2, "{next}: {:?}", parse.errors);
+    }
+}
+
 #[test]
 fn missing_pieces_are_reported_once() {
     insta::assert_snapshot!(tree(

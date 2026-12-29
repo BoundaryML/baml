@@ -2,29 +2,20 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
-  [type] E0029
+  [parse] E0098
 
-  × missing value
-   ╭─[removed_type_builder.baml:7:58]
- 7 │ ╭─▶ function LlmWithTypeBuilder(from_text: string) -> string {
- 8 │ │     `Hello`
- 9 │ ├─▶   type_builder {
-   · ╰──── expected `string`, but this block ends without a value
-   ╰────
-
-  [type] E0003
-
-  × unresolved name: `type_builder`
-   ╭─[removed_type_builder.baml:9:3]
- 9 │   type_builder {
-   ·   ────────────
+  × removed language feature
+   ╭─[removed_type_builder.baml:8:3]
+ 8 │   client: "openai/gpt-4o-mini"
+   ·   ───┬──
+   ·      ╰── `client`/`prompt` functions were removed; build an `ai.FunctionSpec` in an ordinary function body and run it with `ai.Agent`
    ╰────
 
   [parse] E0010
 
   × unexpected token
-    ╭─[removed_type_builder.baml:10:5]
- 10 │     class LlmInner {
+    ╭─[removed_type_builder.baml:11:5]
+ 11 │     class LlmInner {
     ·     ──┬──
     ·       ╰── expected `'}'`, found `class`
     ╰────
@@ -32,8 +23,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0098
 
   × removed language feature
-    ╭─[removed_type_builder.baml:13:5]
- 13 │     dynamic class LlmDynamic {
+    ╭─[removed_type_builder.baml:14:5]
+ 14 │     dynamic class LlmDynamic {
     ·     ───┬───
     ·        ╰── `dynamic class` definitions were removed; runtime type construction is `reflect` (BEP-066)
     ╰────
@@ -41,8 +32,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0010
 
   × unexpected token
-    ╭─[removed_type_builder.baml:16:3]
- 16 │   }
+    ╭─[removed_type_builder.baml:17:3]
+ 17 │   }
     ·   ┬
     ·   ╰── expected `top-level declaration`, found `'}'`
     ╰────
@@ -50,8 +41,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0098
 
   × removed language feature
-    ╭─[removed_type_builder.baml:20:1]
- 20 │ type_builder {
+    ╭─[removed_type_builder.baml:21:1]
+ 21 │ type_builder {
     · ──────┬─────
     ·       ╰── `type_builder` blocks were removed; runtime type construction is `reflect` (BEP-066)
     ╰────
@@ -59,8 +50,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0098
 
   × removed language feature
-    ╭─[removed_type_builder.baml:27:1]
- 27 │ dynamic class TopLevelDynamic {
+    ╭─[removed_type_builder.baml:28:1]
+ 28 │ dynamic class TopLevelDynamic {
     · ───┬───
     ·    ╰── `dynamic class` definitions were removed; runtime type construction is `reflect` (BEP-066)
     ╰────

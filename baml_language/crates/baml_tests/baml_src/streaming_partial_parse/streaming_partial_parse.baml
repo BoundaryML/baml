@@ -231,9 +231,9 @@ test "hooks run only on direct and pointer calls to their target" {
     assert.equal(spec.arguments().has("on_event"), false);
 }
 
-test "stream forwards entry reservation and raw alias cannot reclaim" {
+test "stream claims its reservation and a second stream cannot reclaim it" {
     let reserved = trace.span(inputs = true, output = true).reserve();
-    let stream = ExtractNote_stream("x", client = ChunkedStreamClient {
+    let stream = ai.stream.from_spec<Note>(ExtractNote_spec("x"), client = ChunkedStreamClient {
         chunks: ["{\"title\":\"Hi\",\"body\":\"there\"}"],
     }, $trace = reserved);
     if (stream._span.id() != null) {
@@ -241,7 +241,7 @@ test "stream forwards entry reservation and raw alias cannot reclaim" {
     }
     assert.equal(stream.final().title, "Hi");
     let rejected = false;
-    ExtractNote_stream("x", client = ChunkedStreamClient { chunks: [] }, $trace = reserved) catch_all_panics (e) {
+    ai.stream.from_spec<Note>(ExtractNote_spec("x"), client = ChunkedStreamClient { chunks: [] }, $trace = reserved) catch_all_panics (e) {
         _ => { rejected = true; },
     };
     assert.equal(rejected, true);
@@ -313,14 +313,10 @@ function InvalidClientNote(input: string, client: ai.Client? = null, on_event: (
     InvalidClientNote_spec(input = input).call(client = client, on_event = on_event)
 }
 
-function InvalidClientNote_stream(input: string, client: ai.stream.StreamingClient? = null, on_event: ((ai.events.Event) -> void)? = null) -> ai.stream.Stream<Note> {
-    ai.stream.from_spec<Note>(InvalidClientNote_spec(input = input), client = client, on_event = on_event)
-}
-
 test "client resolution failure consumes its eager reservation claim" {
     let reserved = trace.span().reserve();
     let failed = false;
-    InvalidClientNote_stream("bad client", $trace = reserved) catch_all (error) {
+    ai.stream.from_spec<Note>(InvalidClientNote_spec("bad client"), $trace = reserved) catch_all (error) {
         _ => { failed = true; },
     };
     assert.equal(failed, true);

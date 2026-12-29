@@ -98,6 +98,16 @@ pub(crate) fn at_item_head(cur: Cursor<'_>) -> bool {
         && cur.kind(2).is_some_and(|kind| opener.contains(kind))
 }
 
+/// [`at_item_head`], or a `test`/`testset`: where a removed AI-function body
+/// that lacks its `}` ends. Such a body holds only fields, so a line-leading
+/// test is always the next item.
+fn at_item_head_or_test(cur: Cursor<'_>) -> bool {
+    at_item_head(cur)
+        || at_removed_legacy_test(cur)
+        || (cur.at_in::<TestKw>()
+            && (cur.nth_in::<StringToken>(1) || cur.nth_is(1, TokenKind::BacktickStart)))
+}
+
 /// Whether an item can begin at the cursor: a token `item` dispatches on.
 /// Where a stray run of text ends.
 fn at_item_start(cur: Cursor<'_>) -> bool {
@@ -1069,7 +1079,7 @@ fn function_body(
             message: AI_FUNCTION_REMOVED.to_string(),
             range: p.cur.error_range(),
         };
-        if !p.cur.skip_open_braces(at_item_head) {
+        if !p.cur.skip_open_braces(at_item_head_or_test) {
             p.unexpected("'}'");
         }
         AnyFunctionBody::Bogus(p.bogus_since(Mark::of(l), error))
