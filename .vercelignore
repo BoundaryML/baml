@@ -27,12 +27,6 @@
 # Entire trees the website build never reads (other products).
 /docs
 /examples
-# NOTE: typescript2/pkg-playground/wasm is intentionally NOT ignored here. It is
-# gitignored (so it never reaches GitHub), but we DO want the locally-prebuilt
-# bridge_wasm uploaded with `vercel deploy` so the build skips the ~15 min
-# rustup/cargo recompile (vercel-build.sh detects it and skips). This only
-# affects CLI deploys; GitHub-triggered builds don't use .vercelignore and still
-# compile the wasm from source.
 
 # Local/editor state and secrets.
 **/.env

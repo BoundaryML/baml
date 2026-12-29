@@ -16,11 +16,10 @@ use serde::Deserialize;
 
 /// The reports from enabled CI platforms. Keep this in sync with the jobs in
 /// `.github/workflows/size-gate.reusable.yaml`; macOS and Windows are paused.
-const REQUIRED_ARTIFACTS: [&str; 2] = [
+const REQUIRED_ARTIFACTS: [&str; 1] = [
     "size-gate-linux",
     // "size-gate-macos",
     // "size-gate-windows",
-    "size-gate-wasm",
 ];
 
 /// The CI workflow whose runs carry the size-gate report artifacts.

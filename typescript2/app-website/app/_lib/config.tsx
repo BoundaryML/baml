@@ -506,8 +506,8 @@ export const siteConfig = {
       'https://developer.boundaryml.com/baml/get-started?utm_source=marketing-site&utm_medium=hero-cta',
     cta: {
       primary: {
-        href: '/playground',
-        text: 'Playground',
+        href: '/quickstart',
+        text: 'Quickstart',
       },
       secondary: {
         href: '/docs',

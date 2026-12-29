@@ -61,8 +61,8 @@ the JSON and `language-configuration.json` into the app-vscode-ext mirror.
 
 ## Consumers
 
-- **app-promptfiddle** / **pkg-editor** import the JSON directly
-  (`import('@b/pkg-grammar/baml.tmLanguage.json')`) — no local copy.
+- **app-website** / **app-developer-docs** import `@b/pkg-grammar` directly
+  (`@b/pkg-grammar/baml.tmLanguage.json` or `@b/pkg-grammar`) — no local copy.
 - **app-vscode-ext** keeps committed mirrors (`syntaxes/baml.tmLanguage.json`,
   `language-configuration.json`) because VS Code loads them from the physical
   files named in `contributes` and the extension ships bundled (no

@@ -7,7 +7,6 @@
 // tsup (no node_modules shipped in the .vsix), so the extension can't point at
 // @b/pkg-grammar at runtime — it needs the JSON committed under syntaxes/.
 // Same story for language-configuration.json (`contributes.languages[].configuration`).
-// app-promptfiddle has no such mirror; it imports the package directly.
 //
 // Usage:
 //   node scripts/sync.mjs           Copy canonical files into the mirror.
@@ -44,7 +43,9 @@ for (const [name, mirrorRel] of MIRRORED) {
     }
     if (mirror !== canonical) {
       drifted = true;
-      console.error(`✗ ${name}: app-vscode-ext/${mirrorRel} is out of sync with @b/pkg-grammar`);
+      console.error(
+        `✗ ${name}: app-vscode-ext/${mirrorRel} is out of sync with @b/pkg-grammar`,
+      );
     }
   } else {
     writeFileSync(mirrorPath, canonical);
@@ -53,6 +54,8 @@ for (const [name, mirrorRel] of MIRRORED) {
 }
 
 if (check && drifted) {
-  console.error('\nThese files live in typescript2/pkg-grammar. Run:\n  pnpm --filter @b/pkg-grammar sync\nthen commit the regenerated copies in app-vscode-ext.');
+  console.error(
+    '\nThese files live in typescript2/pkg-grammar. Run:\n  pnpm --filter @b/pkg-grammar sync\nthen commit the regenerated copies in app-vscode-ext.',
+  );
   process.exit(1);
 }

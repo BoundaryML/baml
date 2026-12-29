@@ -93,7 +93,13 @@ const STEPS: Step[] = [
     title: 'Run something',
   },
   {
-    body: 'This step is optional. Agents work through the CLI, and the playground runs in a browser.',
+    body: (
+      <>
+        This step is optional. Agents work through the CLI, and you can run
+        functions and tests from the terminal with <Cmd>baml run</Cmd> and{' '}
+        <Cmd>baml test</Cmd>.
+      </>
+    ),
     commands: [
       { cmd: 'baml ide install --code', note: 'VS Code' },
       { cmd: 'baml ide install --cursor', note: 'Cursor' },
@@ -102,7 +108,7 @@ const STEPS: Step[] = [
         note: 'another VS Code-based editor: writes a .vsix here to install',
       },
       { cmd: 'baml lsp', note: 'Zed, JetBrains, Neovim, or any LSP client' },
-      { cmd: 'baml playground', note: 'no editor at all' },
+      { cmd: 'baml test', note: 'no editor at all — run tests from the CLI' },
     ],
     title: 'Set up your editor',
   },

@@ -230,11 +230,9 @@ impl ProjectFs for NoFs {
 }
 
 /// The real filesystem, for native hosts.
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NativeFs;
 
-#[cfg(not(target_arch = "wasm32"))]
 impl ProjectFs for NativeFs {
     fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
         std::fs::read_to_string(path)
@@ -330,7 +328,7 @@ impl GlobalState {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
