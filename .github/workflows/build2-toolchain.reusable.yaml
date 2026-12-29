@@ -109,8 +109,12 @@ jobs:
             echo 'CARGO=cross'
             echo "CROSS_CONFIG=$cross_config"
           } >> "$GITHUB_ENV"
-      - name: Build CLI and pack host
-        run: ${CARGO} build --manifest-path baml_language/Cargo.toml --release --bin baml-cli --bin baml-pack-host --target "${{ matrix.target }}"
+      # The CLI ships from the size-tiered `release-cli` profile; the pack host
+      # is the runtime of every packed program and stays on `release`.
+      - name: Build CLI
+        run: ${CARGO} build --manifest-path baml_language/Cargo.toml --profile release-cli --bin baml-cli --target "${{ matrix.target }}"
+      - name: Build pack host
+        run: ${CARGO} build --manifest-path baml_language/Cargo.toml --release --bin baml-pack-host --target "${{ matrix.target }}"
       # `--native` builds link against the prebuilt runtime and stdlib archives
       # (`lib/<target>/`) and build user `rust` crates against the standalone
       # Rust SDK (`rust/`). The CLI finds both beside `bin/baml-cli`.
@@ -137,7 +141,7 @@ jobs:
           mkdir -p staging/bin staging/assets
           suffix=""
           if [[ "$TARGET" == *windows-msvc ]]; then suffix=".exe"; fi
-          cp "baml_language/target/$TARGET/release/baml-cli$suffix" "staging/bin/baml-cli$suffix"
+          cp "baml_language/target/$TARGET/release-cli/baml-cli$suffix" "staging/bin/baml-cli$suffix"
           cp "baml_language/target/$TARGET/release/baml-pack-host$suffix" "staging/bin/baml-pack-host$suffix"
           vsix="$(find vsix -maxdepth 1 -name '*.vsix' -print -quit)"
           test -n "$vsix"

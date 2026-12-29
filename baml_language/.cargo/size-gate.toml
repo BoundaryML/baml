@@ -34,6 +34,9 @@ baseline_dir = ".ci/size-gate"
 kind = "bin"
 package = "baml_cli"
 bin = "baml-cli"
+# The shipped CLI is built with the size-tiered `release-cli` profile (see
+# Cargo.toml). The pack host below stays on `release`.
+profile = "release-cli"
 policy.max_delta_pct = 3.0
 
 # baml-cli is larger than the python/node CLIs because `sdkgen_rust`

@@ -43,13 +43,16 @@ pub(crate) fn build_artifact(
     locate_artifact(workspace_root, name, config)
 }
 
-/// Run `cargo build --release -p <package>` with the artifact's
+/// Run `cargo build --profile <profile> -p <package>` with the artifact's
 /// target/feature flags, plus any `extra` arguments.
 fn run_cargo_build(workspace_root: &Path, config: &ArtifactConfig, extra: &[&str]) -> Result<()> {
     let package = config.require_package()?;
 
     let mut cmd = Command::new("cargo");
-    cmd.arg("build").arg("--release").arg("-p").arg(package);
+    cmd.arg("build")
+        .args(["--profile", config.profile()])
+        .arg("-p")
+        .arg(package);
 
     if let Some(target) = &config.target {
         cmd.arg("--target").arg(target);
@@ -181,22 +184,27 @@ fn locate_artifact(workspace_root: &Path, name: &str, config: &ArtifactConfig) -
             return Ok(path);
         }
         ArtifactKind::Bin => {
-            let dir = workspace_root.join("target/release");
+            let dir = workspace_root.join("target").join(config.profile_dir());
             (dir, exe_filename(&bin_name(config)?))
         }
         ArtifactKind::Cdylib => {
             let package = config.require_package()?;
             let lib_name = resolve_lib_name(workspace_root, package)?;
             if config.is_wasm() {
-                let dir = workspace_root.join("target/wasm32-unknown-unknown/release");
+                let dir = workspace_root
+                    .join("target/wasm32-unknown-unknown")
+                    .join(config.profile_dir());
                 // WASM cdylib output is `<lib_name>.wasm` (the resolved lib
                 // target name, which may differ from the package name).
                 (dir, format!("{lib_name}.wasm"))
             } else if let Some(target) = &config.target {
-                let dir = workspace_root.join(format!("target/{target}/release"));
+                let dir = workspace_root
+                    .join("target")
+                    .join(target)
+                    .join(config.profile_dir());
                 (dir, native_lib_filename(&lib_name))
             } else {
-                let dir = workspace_root.join("target/release");
+                let dir = workspace_root.join("target").join(config.profile_dir());
                 (dir, native_lib_filename(&lib_name))
             }
         }
