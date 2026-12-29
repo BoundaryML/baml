@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "",
+  "framework": null,
+  "git": {
+    "deploymentEnabled": {
+      "**": false,
+      "main": true
+    }
+  },
+  "installCommand": "",
+  "outputDirectory": "public",
+  "rewrites": [{ "destination": "/index.html", "source": "/(.*)" }]
+}
