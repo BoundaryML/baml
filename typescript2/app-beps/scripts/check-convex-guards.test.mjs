@@ -13,6 +13,7 @@ function passes(source, others = {}) {
   const directory = mkdtempSync(join(tmpdir(), "convex-guards-"));
   try {
     writeFileSync(join(directory, "sample.ts"), source);
+    writeFileSync(join(directory, "serverSecret.ts"), "export function requireServerSecret() {}");
     for (const [name, text] of Object.entries(others)) writeFileSync(join(directory, name), text);
     return spawnSync(process.execPath, [script, directory]).status === 0;
   } finally {
@@ -99,6 +100,8 @@ const hidden = {
   "a dynamic import": 'const server = await import("./_generated/server");',
   "a roundabout path": 'import { mutation as write } from "./_generated/./server.js";',
   "a builder from outside the directory": 'import { mutation as write } from "../support/builders";',
+  "a builder from an unknown generated module": 'import { build } from "./_generated/helper";',
+  "a builder from a module that is not there": 'import { build } from "./missing";',
   "a builder from an unknown package": 'import { write } from "builders";',
   "an import-equals": 'import server = require("./_generated/server");',
   "a dynamic import of a computed path": "const server = await import(path);",
@@ -120,7 +123,6 @@ for (const [name, source] of Object.entries(hidden)) {
     assert.equal(passes(fn(GUARD, "mutation(", "ok") + source), false));
 }
 test("refuses two files with one module name", () => {
-  const real = { "serverSecret.ts": "export {};" };
-  assert.equal(passes(fn(GUARD), real), true);
-  assert.equal(passes(fn(GUARD), { ...real, "serverSecret.js": "export {};" }), false);
+  assert.equal(passes(fn(GUARD), { "other.js": "export {};" }), true);
+  assert.equal(passes(fn(GUARD), { "serverSecret.js": "export {};" }), false);
 });

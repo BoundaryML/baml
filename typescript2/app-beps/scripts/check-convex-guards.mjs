@@ -55,6 +55,9 @@ const BAML_CLIENT = '"../baml_sdk"';
 /** The packages these files may import from. Another could export builders of its own. */
 const PACKAGES = new Set(["convex/server", "convex/values", "@anthropic-ai/sdk"]);
 
+/** What Convex generates. Nothing else in `_generated` is read here, so nothing else may be used. */
+const GENERATED = ["_generated/api", "_generated/dataModel", "_generated/server"];
+
 const EXTENSION = /\.[cm]?[jt]sx?$/;
 
 const directory = process.argv[2] ?? fileURLToPath(new URL("../convex", import.meta.url));
@@ -161,19 +164,19 @@ function checkFile(file) {
     problems.push(`${file}:${line + 1} does not parse: ${message}`);
   }
 
-  /** The module of this directory that `from` names, such as "lib/prompts", or null. */
+  /** The module that `from` names, such as "lib/prompts", or null when this scan does not read it. */
   function localModule(from) {
     // An extension could pick a different file of the same name.
     if (!from.startsWith(".") || EXTENSION.test(from)) return null;
     const resolved = posix.join(posix.dirname(file), from);
-    return resolved.startsWith("..") ? null : resolved;
+    return modules.includes(resolved) || GENERATED.includes(resolved) ? resolved : null;
   }
 
   function checkImport(node) {
     const from = node.moduleSpecifier.text;
     const clause = node.importClause;
     if (!clause || clause.isTypeOnly) return;
-    // Only what this scan reads: a module outside the directory could export an unguarded builder.
+    // A module this scan does not read could export a builder under another name.
     const module = localModule(from);
     if (module === null && !PACKAGES.has(from)) {
       return report(node, `imports "${from}", which this check does not read`);
@@ -261,9 +264,9 @@ function checkFile(file) {
 const files = readdirSync(directory, { recursive: true })
   .map((file) => String(file).replaceAll("\\", "/"))
   .filter((file) => EXTENSION.test(file) && !file.startsWith("_generated/"));
+const modules = files.map((file) => file.replace(EXTENSION, ""));
 for (const file of files) checkFile(file);
 
-const modules = files.map((file) => file.replace(EXTENSION, ""));
 for (const each of new Set(modules.filter((name, index) => modules.indexOf(name) !== index))) {
   problems.push(`${each} is the name of more than one file`);
 }
