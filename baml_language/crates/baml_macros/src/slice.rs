@@ -59,7 +59,7 @@ pub(crate) struct Macros {
 struct Item {
     file: usize,
     path: Option<ItemPath>,
-    item: AnyItem,
+    declaration: AnyItem,
     has_macro: Option<String>,
 }
 
@@ -101,7 +101,7 @@ pub(crate) fn macros_of(db: &ProjectDatabase, root: SourceRoot) -> Macros {
             items.push(Item {
                 file: index,
                 path,
-                item,
+                declaration: item,
                 has_macro,
             });
         }
@@ -110,7 +110,7 @@ pub(crate) fn macros_of(db: &ProjectDatabase, root: SourceRoot) -> Macros {
     let mut kept: HashSet<usize> = HashSet::new();
     let mut pending: Vec<usize> = Vec::new();
     for (index, item) in items.iter().enumerate() {
-        let AnyItem::Function(id) = item.item else {
+        let AnyItem::Function(id) = item.declaration else {
             continue;
         };
         let tree = &trees[item.file];
@@ -131,7 +131,7 @@ pub(crate) fn macros_of(db: &ProjectDatabase, root: SourceRoot) -> Macros {
                 let range = match (node.params, node.name) {
                     (Ok(params), _) => reader.range(baml_syntax::tree::AnyNodeId::of(params)),
                     (_, Ok(name)) => reader.range(baml_syntax::tree::AnyNodeId::of(name)),
-                    _ => reader.range(item.item.node_id()),
+                    _ => reader.range(item.declaration.node_id()),
                 };
                 macros.errors.push((files[item.file], range, message));
             }
@@ -143,7 +143,7 @@ pub(crate) fn macros_of(db: &ProjectDatabase, root: SourceRoot) -> Macros {
             let item = &items[index];
             let file = files[item.file];
             let tree = &trees[item.file];
-            for (path, range) in uses(db, file, tree, item.item) {
+            for (path, range) in uses(db, file, tree, item.declaration) {
                 for &used in by_path.get(&path).into_iter().flatten() {
                     if let Some(attribute) = &items[used].has_macro {
                         let user = item
@@ -166,7 +166,7 @@ pub(crate) fn macros_of(db: &ProjectDatabase, root: SourceRoot) -> Macros {
         }
         // `implements Check for Order` is needed when both of them are.
         for (index, item) in items.iter().enumerate() {
-            let AnyItem::ImplementsFor(id) = item.item else {
+            let AnyItem::ImplementsFor(id) = item.declaration else {
                 continue;
             };
             if kept.contains(&index) || item.has_macro.is_some() {
@@ -208,9 +208,10 @@ pub(crate) fn macros_of(db: &ProjectDatabase, root: SourceRoot) -> Macros {
                 .map(|item| &items[*item])
                 .filter(|item| item.file == index)
             {
-                let range = std::ops::Range::<usize>::from(reader.range(item.item.node_id()));
+                let range =
+                    std::ops::Range::<usize>::from(reader.range(item.declaration.node_id()));
                 text.replace_range(range.clone(), &source[range]);
-                if let AnyItem::Function(id) = item.item
+                if let AnyItem::Function(id) = item.declaration
                     && let Some(kw) = tree.get(id).macro_kw
                 {
                     let range = std::ops::Range::<usize>::from(tree.tokens().range(kw.idx));

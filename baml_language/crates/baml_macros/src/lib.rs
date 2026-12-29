@@ -21,6 +21,7 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use baml_base::{Name, SourceFile, SourceRoot, SourceRootKind};
@@ -327,7 +328,7 @@ impl Expander<'_> {
                 .join(".")
         };
         let (package, path) = match segments {
-            [name] => (here.root, (here.namespace_path.clone(), name.clone())),
+            [name] => (here.root, (here.namespace_path, name.clone())),
             [first, namespace @ .., name] => {
                 let package = baml_compiler2_hir::package::path_package(db, here.root, first)
                     .ok_or_else(|| {
@@ -616,6 +617,11 @@ impl Expander<'_> {
         if let Some(path) = &cache
             && path.is_file()
         {
+            // Programs that nothing has used for long are removed. That this one
+            // is used matters only for that, so a failure does not. The file is
+            // not opened to write, since Linux does not run a file that is.
+            let _ = std::fs::File::open(path)
+                .and_then(|file| file.set_modified(std::time::SystemTime::now()));
             return Ok(Program::Kept(path.clone()));
         }
 
@@ -665,6 +671,9 @@ impl Expander<'_> {
         if let Some(path) = cache
             && std::fs::rename(&output, &path).is_ok()
         {
+            if let Some(folder) = path.parent() {
+                remove_unused(folder);
+            }
             return Ok(Program::Kept(path));
         }
         Ok(Program::Scratch {
@@ -765,6 +774,29 @@ impl ScratchFolder {
 impl Drop for ScratchFolder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Removes what no command has used for two weeks from the cache at `folder`.
+/// A file that cannot be removed stays.
+fn remove_unused(folder: &Path) {
+    const KEPT: Duration = Duration::from_hours(14 * 24);
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let is_old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|time| time.elapsed().is_ok_and(|age| age > KEPT));
+        if is_old {
+            let path = entry.path();
+            let _ = if path.is_dir() {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            };
+        }
     }
 }
 

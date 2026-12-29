@@ -9,7 +9,7 @@ use baml_compiler2_hir::{
     package::{PackageItems, lang_roots, package_items},
 };
 use baml_type::BuiltinTypeName;
-use text_size::TextSize;
+use text_size::{TextRange, TextSize};
 
 use crate::symbols::{Internals, Surface};
 
@@ -418,11 +418,12 @@ fn entry_line<'db>(
     file: SourceFile,
     offset: TextSize,
 ) -> usize {
+    let written = file.written_range(db, TextRange::empty(offset));
     let index = line_indexes
         .entry(file)
-        .or_insert_with(|| LineIndex::new(file.text(db)));
+        .or_insert_with(|| LineIndex::new(file.written_text(db)));
     let (line, _column) = index
-        .offset_to_position(offset.into())
+        .offset_to_position(written.start().into())
         .unwrap_or_else(|| unreachable!("contribution name spans lie inside their file's text"));
     usize::try_from(line).unwrap_or_else(|_| unreachable!("a u32 line number fits in usize")) + 1
 }

@@ -6,10 +6,11 @@ use std::{
 };
 
 use anyhow::Result;
-use baml_db::{ProjectDatabase, SourceRoot, baml_compiler2_hir};
+use baml_db::{ProjectDatabase, SourceFile, SourceRoot, baml_compiler2_hir};
 use baml_ide::{ResolvedTarget, SymbolDescription, describe};
 use clap::Args;
 use serde::Serialize;
+use text_size::{TextRange, TextSize};
 
 use crate::{
     ExitCode,
@@ -1410,13 +1411,27 @@ pub fn write_description_with_options(
     project_root: &std::path::Path,
     options: DescribeOptions,
 ) -> std::io::Result<()> {
+    if desc.file.expansion(db).is_none() {
+        return write_text_description(w, painter, db, desc, budget, project_root, options);
+    }
+    let mut text = Vec::new();
+    write_text_description(&mut text, painter, db, desc, budget, project_root, options)?;
+    // The marks are only for the compiler.
+    let text = String::from_utf8_lossy(&text);
+    w.write_all(baml_db::without_variable_marks(&text).as_bytes())
+}
+
+fn write_text_description(
+    w: &mut impl std::io::Write,
+    painter: &crate::paint::Painter,
+    db: &ProjectDatabase,
+    desc: &SymbolDescription,
+    budget: usize,
+    project_root: &std::path::Path,
+    options: DescribeOptions,
+) -> std::io::Result<()> {
     let file_path = db.file_location(desc.file);
-    let file_text = desc.file.text(db);
-    let (start_line, end_line) = definition_line_range(
-        file_text,
-        desc.item_range.start().into(),
-        desc.item_range.end().into(),
-    );
+    let (start_line, end_line) = written_lines(db, desc.file, desc.item_range);
 
     // ── Header: kind name  (canonical-fqn)  file:start-end ──────────────────
     // The canonical FQN appears in parentheses only when it differs from the
@@ -1641,7 +1656,7 @@ pub fn write_description_with_options(
         writeln!(w, "container:")?;
         let c_abs = db.file_location(c.file);
         let c_path = relative_path(c_abs, project_root);
-        let c_line = line_number_at_offset(c.file.text(db), c.name_span.start().into());
+        let c_line = written_line(db, c.file, c.name_span.start());
         write_kind_row(
             w,
             painter,
@@ -1667,7 +1682,7 @@ pub fn write_description_with_options(
             }
             let dep_abs = db.file_location(dep.file);
             let dep_path = relative_path(dep_abs, project_root);
-            let dep_line = line_number_at_offset(dep.file.text(db), dep.name_span.start().into());
+            let dep_line = written_line(db, dep.file, dep.name_span.start());
             write_kind_row(
                 w,
                 painter,
@@ -1706,8 +1721,7 @@ pub fn write_description_with_options(
                 Some(location) => {
                     let imp_abs = db.file_location(location.file);
                     let imp_path = relative_path(imp_abs, project_root);
-                    let imp_line =
-                        line_number_at_offset(location.file.text(db), location.span.start().into());
+                    let imp_line = written_line(db, location.file, location.span.start());
                     let loc = painter.location(
                         imp_abs,
                         &imp_path.display().to_string(),
@@ -2257,6 +2271,26 @@ fn write_elision_marker(
     Ok(())
 }
 
+/// The line of the file on which the code at `offset` was written, or the
+/// `#[...]` that made it.
+fn written_line(db: &ProjectDatabase, file: SourceFile, offset: TextSize) -> usize {
+    let written = file.written_range(db, TextRange::empty(offset));
+    line_number_at_offset(file.written_text(db), written.start().into())
+}
+
+/// The lines of the file on which the declaration at `range` was written.
+fn written_lines(db: &ProjectDatabase, file: SourceFile, range: TextRange) -> (usize, usize) {
+    if file.expansion(db).is_none() {
+        return definition_line_range(file.text(db), range.start().into(), range.end().into());
+    }
+    let written = file.written_range(db, range);
+    definition_line_range(
+        file.written_text(db),
+        written.start().into(),
+        written.end().into(),
+    )
+}
+
 /// The 1-based inclusive line range of a definition, given the trivia-inclusive
 /// byte range of its CST/HIR node.
 ///
@@ -2361,12 +2395,7 @@ fn write_method_row(
     let sig = styled_declaration(painter, &m.signature);
     match &m.location {
         Some(location) => {
-            let text = location.file.text(db);
-            let (start, end) = definition_line_range(
-                text,
-                location.item_range.start().into(),
-                location.item_range.end().into(),
-            );
+            let (start, end) = written_lines(db, location.file, location.item_range);
             let m_abs = db.file_location(location.file);
             let m_path = relative_path(m_abs, project_root);
             let loc = painter.location(
@@ -2585,11 +2614,10 @@ fn method_json(
             // has no source in this database.
             let site = method.location.as_ref().map(|location| {
                 let path = relative_path(db.file_location(location.file), project_root);
-                let text = location.file.text(db);
                 (
                     path.to_string_lossy().into_owned(),
-                    line_number_at_offset(text, location.item_range.start().into()),
-                    line_number_at_offset(text, location.item_range.end().into()),
+                    written_line(db, location.file, location.item_range.start()),
+                    written_line(db, location.file, location.item_range.end()),
                 )
             });
             serde_json::json!({
@@ -2633,7 +2661,7 @@ fn description_to_json(
         "name": desc.name,
         "kind": desc.kind.definition_kind().as_str(),
         "file": file_path.to_string_lossy(),
-        "line": line_number_at_offset(desc.file.text(db), desc.name_span.start().into()),
+        "line": written_line(db, desc.file, desc.name_span.start()),
         "shape": desc.shape,
         "body": body,
         "docstring": desc.docstring,
@@ -2644,7 +2672,7 @@ fn description_to_json(
                 "name": dep.name,
                 "kind": dep.kind.as_str(),
                 "file": dep_path.to_string_lossy(),
-                "line": line_number_at_offset(dep.file.text(db), dep.name_span.start().into()),
+                "line": written_line(db, dep.file, dep.name_span.start()),
             })
         }).collect::<Vec<_>>(),
         "references": if include_refs {
@@ -2663,7 +2691,6 @@ fn description_to_json(
         "static_methods": method_json(db, project_root, static_methods),
         "interface_members": interface_members.iter().map(|member| {
             let path = relative_path(db.file_location(member.file), project_root);
-            let text = member.file.text(db);
             serde_json::json!({
                 "category": member.category,
                 "name": member.name,
@@ -2671,8 +2698,8 @@ fn description_to_json(
                 "docstring": member.docstring,
                 "body": member.body,
                 "file": path.to_string_lossy(),
-                "line_start": line_number_at_offset(text, member.item_range.start().into()),
-                "line_end": line_number_at_offset(text, member.item_range.end().into()),
+                "line_start": written_line(db, member.file, member.item_range.start()),
+                "line_end": written_line(db, member.file, member.item_range.end()),
             })
         }).collect::<Vec<_>>(),
         "implementations": implementations.iter().map(|imp| {
@@ -2681,7 +2708,7 @@ fn description_to_json(
                 let path = relative_path(db.file_location(location.file), project_root);
                 (
                     path.to_string_lossy().into_owned(),
-                    line_number_at_offset(location.file.text(db), location.span.start().into()),
+                    written_line(db, location.file, location.span.start()),
                 )
             });
             serde_json::json!({
@@ -2704,7 +2731,7 @@ fn description_to_json(
                 "name": container.name,
                 "kind": container.kind.as_str(),
                 "file": path.to_string_lossy(),
-                "line": line_number_at_offset(container.file.text(db), container.name_span.start().into()),
+                "line": written_line(db, container.file, container.name_span.start()),
             })
         }),
     })

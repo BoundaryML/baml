@@ -125,14 +125,15 @@ pub(crate) fn driver(calls: &[Call]) -> String {
         )
         .unwrap_or_else(|_| unreachable!("a string takes any text"));
     }
-    let arms: String = (0..calls.len())
+    let arms: Vec<String> = (0..calls.len())
         .map(|i| {
             format!(
-                "                {i} => root.{}(request.item),\n",
+                "                {i} => root.{}(request.item),",
                 call_name(i)
             )
         })
         .collect();
+    let arms = arms.join("\n");
     write!(
         out,
         r#"class _BamlMacroRequest {{ call: int, item: string }}
@@ -142,7 +143,8 @@ function {DRIVER_ENTRY}() -> string {{
     let answers = requests.map((request) -> {{
         {{
             let output = match (request.call) {{
-{arms}                _ => [],
+{arms}
+                _ => [],
             }};
             _BamlMacroAnswer {{ output: output, error: null }}
         }} catch_all_panics (e) {{

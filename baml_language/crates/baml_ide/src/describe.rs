@@ -857,8 +857,7 @@ fn describe_locals(
                     .into_iter()
                     .filter(|loc| !(loc.file == file && loc.range == param_span))
                     .map(|loc| {
-                        let text = loc.file.text(db);
-                        let (line_number, line_text) = line_at_offset(text, loc.range.start());
+                        let (line_number, line_text) = line_at(db, loc.file, loc.range.start());
                         RefSite {
                             file_path: file_path_string(db, loc.file),
                             file: loc.file,
@@ -968,8 +967,7 @@ fn describe_locals(
                         .into_iter()
                         .filter(|loc| !(loc.file == file && loc.range == binding_span))
                         .map(|loc| {
-                            let text = loc.file.text(db);
-                            let (line_number, line_text) = line_at_offset(text, loc.range.start());
+                            let (line_number, line_text) = line_at(db, loc.file, loc.range.start());
                             RefSite {
                                 file_path: file_path_string(db, loc.file),
                                 file: loc.file,
@@ -2355,8 +2353,7 @@ fn find_references(
         // method signatures/bodies). `references` lists *external* usages.
         .filter(|loc| !(loc.file == file && item_range.contains(loc.range.start())))
         .map(|loc| {
-            let text = loc.file.text(db);
-            let (line_number, line_text) = line_at_offset(text, loc.range.start());
+            let (line_number, line_text) = line_at(db, loc.file, loc.range.start());
             RefSite {
                 file_path: file_path_string(db, loc.file),
                 file: loc.file,
@@ -2513,6 +2510,17 @@ fn clean_body_source(
 }
 
 /// Find the 1-based line number and full line text at a byte offset.
+/// The line on which the user wrote the code at `offset`, or the macro that made
+/// it, and its number.
+fn line_at(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    offset: text_size::TextSize,
+) -> (usize, String) {
+    let written = file.written_range(db, text_size::TextRange::empty(offset));
+    line_at_offset(file.written_text(db), written.start())
+}
+
 fn line_at_offset(text: &str, offset: text_size::TextSize) -> (usize, String) {
     let offset: usize = offset.into();
     let offset = offset.min(text.len());
