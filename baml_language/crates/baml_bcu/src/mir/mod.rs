@@ -8,6 +8,7 @@
 pub mod cfg;
 pub mod heap_op;
 pub mod memory;
+pub mod passes;
 pub mod text;
 pub mod visit;
 

@@ -28,6 +28,7 @@
 
 use std::collections::VecDeque;
 
+use baml_bcu::mir::passes::call_destination;
 use baml_compiler2_hir_ty::{extern_loc::ClassRef, layout};
 use baml_type::Literal;
 
@@ -141,7 +142,7 @@ impl<'db> Groups<'db> {
             match &block.terminator {
                 Some(Terminator::NarrowBind { destination, .. }) => defs[destination.0] += 1,
                 Some(terminator) => {
-                    if let Some(Place::Local(local)) = terminator_destination(terminator) {
+                    if let Some(Place::Local(local)) = call_destination(terminator) {
                         defs[local.0] += 1;
                     }
                 }
@@ -735,26 +736,6 @@ fn operand_ty(locals: &[LocalDecl], operand: &Operand) -> Option<RuntimeTy> {
 enum Access {
     Read,
     Write,
-}
-
-/// The place a terminator stores its result in, on its normal edge.
-pub(super) fn terminator_destination(terminator: &Terminator) -> Option<&Place> {
-    match terminator {
-        Terminator::Call { destination, .. }
-        | Terminator::CallValue { destination, .. }
-        | Terminator::VirtualCall { destination, .. }
-        | Terminator::Await { destination, .. }
-        | Terminator::HeapCall { destination, .. } => Some(destination),
-        Terminator::Spawn { future, .. } => Some(future),
-        Terminator::Goto { .. }
-        | Terminator::Branch { .. }
-        | Terminator::NarrowBind { .. }
-        | Terminator::Switch { .. }
-        | Terminator::Return
-        | Terminator::Unreachable
-        | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. } => None,
-    }
 }
 
 fn visit_operand(operand: &mut Operand, f: &mut impl FnMut(&mut Place, Access)) {

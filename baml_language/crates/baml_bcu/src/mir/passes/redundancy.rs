@@ -11,15 +11,18 @@
 //! at that point, so the order of the traps and effects that remain is the
 //! order the program had.
 
-use std::collections::HashMap;
+use indexmap::IndexMap;
+use rustc_hash::FxHashMap;
 
-use baml_bcu::mir::cfg;
-
-use crate::{
+use crate::mir::{
     BinOp, BlockId, Constant, Local, MirFunctionBody, Operand, OperandKind, Place, RuntimeTy,
-    Rvalue, StatementKind, Terminator, UnaryOp,
+    Rvalue, StatementKind, Terminator, UnaryOp, cfg,
     memory::{self, Resources},
 };
+
+// ============================================================================
+// Available values
+// ============================================================================
 
 /// The redundancy passes, then the loop passes over what they left.
 ///
@@ -29,41 +32,24 @@ use crate::{
 /// the test sits at the bottom. Hoisting comes just before it, while the
 /// test is still the one block every trip runs.
 ///
-/// `lookup` is how the body's objects are known to be out of other tasks'
-/// reach; without one, no heap read is hoisted.
-pub(super) fn optimize<'db>(
+/// `sweep` removes the temporaries reuse orphaned and the return blocks
+/// nothing jumps to any more, so a loop test is copied clean. `thread_local`
+/// is how an object is known to be out of other tasks' reach: only then is a
+/// read of it hoisted.
+pub fn optimize(
     body: &mut MirFunctionBody,
     arity: usize,
-    lookup: Option<&(impl crate::BcuLookup<'db> + ?Sized)>,
+    model: fn(&MirFunctionBody) -> memory::ClobberModel,
+    sweep: impl FnOnce(&mut MirFunctionBody),
+    thread_local: &mut dyn FnMut(&MirFunctionBody, &Place) -> bool,
 ) {
-    reuse_available_values(body);
-    fold_negated_branches(body);
+    reuse_available_values(body, model(body));
+    fold_negated_branches(body, arity);
     thread_returns(body);
-    // Sweep the temporaries reuse orphaned and the return blocks nothing
-    // jumps to any more, so a loop test is copied clean.
-    super::eliminate_dead_blocks(body);
-    super::eliminate_dead_locals(body, arity);
-
-    // Callee summaries are off limits here: they read lowered MIR, and this
-    // body is still being lowered. A call is opaque, so whatever it is handed
-    // counts as shared. The facts are per local, and hoisting adds none.
-    let mut facts: Option<crate::escape::EscapeFacts> = None;
-    super::loops::hoist_invariants(body, arity, &mut |body, place| {
-        let Some(lookup) = lookup else {
-            return false;
-        };
-        facts
-            .get_or_insert_with(|| {
-                crate::escape::analyze_local(lookup, body, arity, crate::OptLevel::Two)
-            })
-            .object_is_thread_local(place)
-    });
+    sweep(body);
+    super::loops::hoist_invariants(body, arity, model, thread_local);
     super::loops::rotate_loops(body, arity);
 }
-
-// ============================================================================
-// Available values
-// ============================================================================
 
 /// An operand of a reusable computation.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -157,7 +143,7 @@ impl Expression {
 /// The expressions of a body, numbered, with what each reads.
 #[derive(Default)]
 struct Expressions {
-    ids: HashMap<Expression, usize>,
+    ids: FxHashMap<Expression, usize>,
     reads: Vec<Resources>,
     costs: Vec<usize>,
 }
@@ -181,12 +167,12 @@ struct Available {
     /// Expressions whose value a local holds: the local was assigned the
     /// expression on every path here, and nothing the expression reads, nor
     /// the local, has been written since.
-    values: HashMap<usize, Local>,
+    values: FxHashMap<usize, Local>,
     /// Locals holding the same value as an earlier one: a copy of it, or a
     /// recomputation of what it holds. Lowering reads a named local through a
     /// fresh temporary at every use, so two evaluations of one source
     /// expression only look alike once those are seen through.
-    same_as: HashMap<Local, Local>,
+    same_as: FxHashMap<Local, Local>,
 }
 
 impl Available {
@@ -463,7 +449,7 @@ fn available_on_entry(
 /// Whether the value `holder` takes at `statement` is consumed straight off
 /// the stack: it is the first operand of the next evaluation the block emits.
 /// The emitter then keeps it in a slot with one store-and-keep instruction.
-fn feeds_next_evaluation(block: &crate::BasicBlock, statement: usize, holder: Local) -> bool {
+fn feeds_next_evaluation(block: &crate::mir::BasicBlock, statement: usize, holder: Local) -> bool {
     let reads_holder = |operand: &Operand| {
         matches!(
             operand,
@@ -530,7 +516,7 @@ const HOLDER_IN_SLOT_COST: usize = 6;
 /// that kind in between, no step of this task lets another task's write
 /// become visible, so seeing the first value again is an outcome the program
 /// already allowed.
-fn reuse_available_values(body: &mut MirFunctionBody) {
+fn reuse_available_values(body: &mut MirFunctionBody, model: memory::ClobberModel) {
     /// The reuse sites of one (expression, holder) pair.
     struct Group {
         /// `(block, statement, weight)` of each reuse.
@@ -540,13 +526,13 @@ fn reuse_available_values(body: &mut MirFunctionBody) {
         holder_on_stack: bool,
     }
 
-    let model = memory::ClobberModel::for_body(body);
     let mut expressions = Expressions::default();
     let Some(entries) = available_on_entry(body, model, &mut expressions) else {
         return;
     };
 
-    let mut groups: HashMap<(usize, Local), Group> = HashMap::new();
+    // Insertion order keeps the rewrite deterministic.
+    let mut groups: IndexMap<(usize, Local), Group> = IndexMap::new();
     let mut holds: Vec<(usize, usize, usize, Local)> = Vec::new();
     for (block, entry) in entries.into_iter().enumerate() {
         let Some(entry) = entry else {
@@ -661,7 +647,7 @@ fn reuse_available_values(body: &mut MirFunctionBody) {
 
 /// `_t = !c; branch _t -> [a, b]` becomes `branch c -> [b, a]` when the
 /// negation is the block's last statement and feeds nothing else.
-fn fold_negated_branches(body: &mut MirFunctionBody) {
+fn fold_negated_branches(body: &mut MirFunctionBody, arity: usize) {
     let defs = super::count_local_defs(body);
     let uses = super::count_local_uses(body);
     for block in &mut body.blocks {
@@ -686,7 +672,8 @@ fn fold_negated_branches(body: &mut MirFunctionBody) {
         };
         // `!` of a bool is the only negation a branch on the operand itself
         // decides the same way.
-        if destination != negated
+        if negated.0 <= arity
+            || destination != negated
             || defs[negated.0] != 1
             || uses[negated.0] != 1
             || body.locals[negated.0].name.is_some()
@@ -739,7 +726,12 @@ fn thread_returns(body: &mut MirFunctionBody) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BasicBlock, BinOp, Landing, LocalDecl, Statement};
+    use crate::mir::{BasicBlock, BinOp, Landing, LocalDecl, Statement};
+
+    fn reuse(body: &mut MirFunctionBody) {
+        let model = memory::ClobberModel::for_body(body);
+        reuse_available_values(body, model);
+    }
 
     fn local(ty: RuntimeTy) -> LocalDecl {
         LocalDecl {
@@ -866,7 +858,7 @@ mod tests {
             )],
             6,
         );
-        reuse_available_values(&mut body);
+        reuse(&mut body);
         assert!(computes(&body, 0, 0));
         assert!(copies(&body, 0, 1, 3));
         assert!(copies(&body, 0, 2, 3));
@@ -882,7 +874,7 @@ mod tests {
             )],
             5,
         );
-        reuse_available_values(&mut body);
+        reuse(&mut body);
         assert!(computes(&body, 0, 1));
     }
 
@@ -905,7 +897,7 @@ mod tests {
             )],
             10,
         );
-        reuse_available_values(&mut body);
+        reuse(&mut body);
         assert!(copies(&body, 0, 4, 4));
         assert!(copies(&body, 0, 5, 4));
         // A division kept only to be discarded would still have to run.
@@ -928,7 +920,7 @@ mod tests {
             )],
             7,
         );
-        reuse_available_values(&mut body);
+        reuse(&mut body);
         // `_2` changed, so the division after the write is a new value, and
         // may trap where the first did not.
         assert!(computes(&body, 0, 2));
@@ -953,7 +945,7 @@ mod tests {
             )],
             9,
         );
-        reuse_available_values(&mut body);
+        reuse(&mut body);
         assert!(copies(&body, 0, 3, 4));
         assert!(copies(&body, 0, 5, 4));
     }
@@ -979,7 +971,7 @@ mod tests {
             ],
             12,
         );
-        reuse_available_values(&mut body);
+        reuse(&mut body);
         // The callee, or a task that ran while it did, may have stored to the
         // field: the first read after the call is a real read.
         assert!(computes(&body, 1, 0));
@@ -1002,7 +994,7 @@ mod tests {
             )],
             6,
         );
-        reuse_available_values(&mut body);
+        reuse(&mut body);
         assert!(copies(&body, 0, 2, 3));
     }
 
@@ -1029,7 +1021,7 @@ mod tests {
             ],
             7,
         );
-        reuse_available_values(&mut body);
+        reuse(&mut body);
         // The second trip divides by the new `_2`: the header's first
         // division is not the one bb0 ran.
         assert!(computes(&body, 1, 0));
@@ -1058,7 +1050,7 @@ mod tests {
             ],
             10,
         );
-        reuse_available_values(&mut body);
+        reuse(&mut body);
         // A later trip has to see a write another task made meanwhile, so the
         // header reads once per trip and reuses that.
         assert!(computes(&body, 1, 0));
@@ -1089,7 +1081,7 @@ mod tests {
                 )],
                 7,
             );
-            reuse_available_values(&mut body);
+            reuse(&mut body);
             // `_2` may be the object `_1.0` names.
             assert_eq!(computes(&body, 0, 2), blocked, "store to .{stored_field}");
             let holder = if blocked { 4 } else { 3 };
@@ -1125,7 +1117,7 @@ mod tests {
             ],
             7,
         );
-        reuse_available_values(&mut body);
+        reuse(&mut body);
         // Through bb2 the division has not run yet: its trap belongs here.
         assert!(computes(&body, 3, 0));
         assert!(copies(&body, 3, 1, 4));
@@ -1153,7 +1145,7 @@ mod tests {
             vec![protected, handler, block(2, Vec::new(), Terminator::Return)],
             9,
         );
-        reuse_available_values(&mut body);
+        reuse(&mut body);
         // The handler is entered when the protected division traps, before
         // `_3` is written.
         assert!(computes(&body, 1, 0));
@@ -1192,7 +1184,7 @@ mod tests {
     #[test]
     fn a_branch_on_a_negation_branches_on_its_operand() {
         let mut body = negated_branch(false, RuntimeTy::Bool);
-        fold_negated_branches(&mut body);
+        fold_negated_branches(&mut body, 0);
         assert!(body.blocks[0].statements.is_empty());
         assert!(matches!(
             &body.blocks[0].terminator,
@@ -1210,7 +1202,7 @@ mod tests {
             negated_branch(true, RuntimeTy::Bool),
             negated_branch(false, RuntimeTy::int()),
         ] {
-            fold_negated_branches(&mut body);
+            fold_negated_branches(&mut body, 0);
             assert_eq!(body.blocks[0].statements.len(), 1);
             assert!(matches!(
                 &body.blocks[0].terminator,
