@@ -151,11 +151,11 @@ fn reflect_class_union_type_obj(
 }
 
 // ============================================================================
-// C-ABI: `Rvalue::CurrentPackage`
+// C-ABI: `Rvalue::PackageConst`
 // ============================================================================
 
-/// Allocates a `reflect.Package` wrapper for static package `pkg_idx`
-/// (powers `reflect.Package.current()` / `Rvalue::CurrentPackage`).
+/// Allocates a `reflect.Package` wrapper for static or grafted package `pkg_idx`
+/// (powers `reflect.Package.current()` via `Rvalue::PackageConst`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_current_package(
     worker: *mut OSWorker,

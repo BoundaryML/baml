@@ -908,15 +908,32 @@ impl FnCx<'_, '_> {
                     ],
                 )?)
             }
-            Rvalue::CurrentPackage => {
+            Rvalue::Site(token) => {
+                return Err(self.unsupported(
+                    "Rvalue::Site",
+                    format!("unresolved Rvalue::Site({token:?}) reached WASM lowering"),
+                ));
+            }
+            Rvalue::PackageConst(slot) => {
+                let pkg = baml_mir_linker::PackageIdx::new(slot.0);
                 let pkg_arg = if let Some(sc_cell) = &self.m.scion {
-                    let id = sc_cell.borrow().baked.own_package_id_slot;
+                    let id = if pkg == self.m.program.root_package {
+                        sc_cell.borrow().baked.own_package_id_slot
+                    } else if let Some(&dep_slot) =
+                        sc_cell.borrow().baked.dep_package_id_slots.get(&pkg)
+                    {
+                        dep_slot
+                    } else {
+                        return Err(self.unsupported(
+                            "Rvalue::PackageConst",
+                            format!("missing scion dependency package id slot for {pkg:?}"),
+                        ));
+                    };
                     self.inst(Inst::ArenaDataAddr { id, addend: 0 });
                     self.i(I::I32Load(mem(0, 2)));
                     Operand::Local(self.pop_i32())
                 } else {
-                    let (pkg, _) = self.m.program.func(self.spec.key.root());
-                    let idx = self.m.reloc.package(*pkg);
+                    let idx = self.m.reloc.package(pkg);
                     Operand::I32(idx.cast_signed())
                 };
                 Val::Boxed(self.rt_out_check(RtImport::CurrentPackage, &[A::W, A::P(pkg_arg)])?)

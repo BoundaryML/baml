@@ -15,7 +15,11 @@ use baml_type::{
 };
 use indexmap::IndexMap;
 
-use crate::mir::FunctionOrigin;
+use crate::{
+    ids::{BcuFileId, GlobalRef, TypeDefRef},
+    mir::{FunctionOrigin, MirFunction},
+    module::FuncKey,
+};
 
 /// The version every interface this compiler exports is stamped with.
 pub const COMPILER_VERSION: &str = baml_version::CANONICAL_VERSION;
@@ -60,6 +64,10 @@ pub struct BcuMeta {
     pub dependencies: Dependencies,
     /// All exported declarations, with every head addressed as [`WireName`].
     pub rows: PackageInterface<WireName>,
+    /// Exported `inline function` pre-flattened BMIR bodies and the minimal
+    /// symbol tables they index into (empty for packages with no exported
+    /// `inline` functions).
+    pub inline_mir: InlineMirSection,
 }
 
 impl borsh::BorshDeserialize for BcuMeta {
@@ -69,14 +77,556 @@ impl borsh::BorshDeserialize for BcuMeta {
             compiler_version: borsh::BorshDeserialize::deserialize_reader(reader)?,
             dependencies: borsh::BorshDeserialize::deserialize_reader(reader)?,
             rows: borsh::BorshDeserialize::deserialize_reader(reader)?,
+            inline_mir: borsh::BorshDeserialize::deserialize_reader(reader)?,
         };
         match meta.dependencies.arrangement_fault() {
-            None => Ok(meta),
-            Some(fault) => Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("the interface is not in deterministic form: {fault}"),
-            )),
+            None => {}
+            Some(fault) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("the interface is not in deterministic form: {fault}"),
+                ));
+            }
         }
+        if let Err(err) = meta.validate_inline_mir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("invalid inline MIR section in .bmeta: {err}"),
+            ));
+        }
+        Ok(meta)
+    }
+}
+
+impl BcuMeta {
+    /// Validate that every inline-body ID, table reference, dependency slot,
+    /// and span in `self.inline_mir` is in bounds (while permitting deferred
+    /// `Rvalue::Site(_)` values).
+    pub fn validate_inline_mir(&self) -> Result<(), String> {
+        let sec = &self.inline_mir;
+        let dep_slots = self.dependencies.len() + 1;
+        let check_slot = |slot: baml_type::wire::DepSlot, what: &str| -> Result<(), String> {
+            if (slot.0 as usize) >= dep_slots {
+                Err(format!(
+                    "{what}: DepSlot({}) out of bounds (dependencies.len() == {})",
+                    slot.0,
+                    self.dependencies.len()
+                ))
+            } else {
+                Ok(())
+            }
+        };
+
+        if sec.file_line_starts.len() != sec.files.len() {
+            return Err(format!(
+                "file_line_starts.len() ({}) != files.len() ({})",
+                sec.file_line_starts.len(),
+                sec.files.len()
+            ));
+        }
+        for (i, line_starts) in sec.file_line_starts.iter().enumerate() {
+            if line_starts.first().copied() != Some(0)
+                || line_starts.windows(2).any(|w| w[0] >= w[1])
+            {
+                return Err(format!(
+                    "inline_mir.file_line_starts[{i}] must start with 0 and be strictly increasing"
+                ));
+            }
+        }
+        for &(fid, slot) in &sec.foreign_file_owners {
+            if fid.as_usize() >= sec.files.len() {
+                return Err(format!(
+                    "foreign_file_owners BcuFileId({}) out of bounds (files.len() == {})",
+                    fid.raw(),
+                    sec.files.len()
+                ));
+            }
+            check_slot(slot, "foreign_file_owners")?;
+        }
+        for (i, td) in sec.type_defs.iter().enumerate() {
+            check_slot(td.wire_name().slot(), &format!("inline_mir.type_defs[{i}]"))?;
+        }
+        for (i, g) in sec.globals.iter().enumerate() {
+            check_slot(g.wire_name().slot(), &format!("inline_mir.globals[{i}]"))?;
+        }
+
+        // Check every ExportedFunction::inline body index in `rows`.
+        for funcs in self.rows.functions.values() {
+            for exp_fn in funcs.values() {
+                if let Some(inl) = exp_fn.inline
+                    && inl.body.as_usize() >= sec.bodies.len()
+                {
+                    return Err(format!(
+                        "exported function `{}` InlineBodyId({}) out of bounds (bodies.len() == {})",
+                        exp_fn.name,
+                        inl.body.raw(),
+                        sec.bodies.len()
+                    ));
+                }
+            }
+        }
+        for types in self.rows.types.values() {
+            for exp_ty in types.values() {
+                if let ExportedType::Class { methods, .. } = exp_ty {
+                    for m in methods {
+                        if let Some(inl) = m.inline
+                            && inl.body.as_usize() >= sec.bodies.len()
+                        {
+                            return Err(format!(
+                                "exported method `{}` InlineBodyId({}) out of bounds (bodies.len() == {})",
+                                m.name,
+                                inl.body.raw(),
+                                sec.bodies.len()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        let self_inline_funcs: Vec<bool> = sec
+            .funcs
+            .iter()
+            .map(|key| match key {
+                crate::FuncKey::Free(wn) if wn.slot().is_self() => self
+                    .rows
+                    .functions
+                    .get(wn.namespace())
+                    .and_then(|ns| ns.get(wn.name()))
+                    .is_some_and(|f| f.inline.is_some()),
+                crate::FuncKey::Method { class, name } => sec
+                    .type_defs
+                    .get(class.as_usize())
+                    .filter(|td| td.wire_name().slot().is_self())
+                    .and_then(|td| {
+                        self.rows
+                            .types
+                            .get(td.wire_name().namespace())
+                            .and_then(|ns| ns.get(td.wire_name().name()))
+                    })
+                    .is_some_and(|ty| match ty {
+                        ExportedType::Class { methods, .. } => methods
+                            .iter()
+                            .any(|m| &m.name == name && m.inline.is_some()),
+                        _ => false,
+                    }),
+                _ => false,
+            })
+            .collect();
+
+        let mut v = InlineMirBoundsValidator {
+            dep_slots,
+            files: sec.files.len(),
+            type_defs: sec.type_defs.len(),
+            globals: sec.globals.len(),
+            funcs: sec.funcs.len(),
+            self_inline_funcs,
+            lambdas: 0,
+            inline_scopes: 0,
+            blocks: 0,
+            locals: 0,
+            captures: 0,
+        };
+        for key in &sec.funcs {
+            if let std::ops::ControlFlow::Break(err) =
+                crate::mir::visit::MirVisitor::visit_func_key(&mut v, key)
+            {
+                return Err(err);
+            }
+        }
+        for body in &sec.bodies {
+            if let std::ops::ControlFlow::Break(err) =
+                crate::mir::visit::MirVisitor::visit_function(&mut v, body)
+            {
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+}
+
+struct InlineMirBoundsValidator {
+    dep_slots: usize,
+    files: usize,
+    type_defs: usize,
+    globals: usize,
+    funcs: usize,
+    self_inline_funcs: Vec<bool>,
+    lambdas: usize,
+    inline_scopes: usize,
+    blocks: usize,
+    locals: usize,
+    captures: usize,
+}
+
+impl InlineMirBoundsValidator {
+    fn check_inline_scopes_acyclic(
+        func: &crate::mir::MirFunction,
+    ) -> std::ops::ControlFlow<String> {
+        let len = func.inline_scopes.len();
+        for (idx, scope) in func.inline_scopes.iter().enumerate() {
+            let mut cursor = scope.parent;
+            let mut steps = 0;
+            while let Some(id) = cursor {
+                if id.as_usize() == idx || steps >= len {
+                    return std::ops::ControlFlow::Break(format!(
+                        "inline scope cycle at InlineScopeId({idx})"
+                    ));
+                }
+                steps += 1;
+                cursor = func.inline_scopes.get(id.as_usize()).and_then(|s| s.parent);
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl<'m> crate::mir::visit::MirVisitor<'m, String> for InlineMirBoundsValidator {
+    fn visit_file(&mut self, id: &crate::BcuFileId) -> std::ops::ControlFlow<String> {
+        if id.as_usize() >= self.files {
+            return std::ops::ControlFlow::Break(format!(
+                "BcuFileId({}) out of bounds (files.len() == {})",
+                id.raw(),
+                self.files
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_span(&mut self, span: &'m Option<crate::BcuSpan>) -> std::ops::ControlFlow<String> {
+        let Some(span) = span else {
+            return std::ops::ControlFlow::Continue(());
+        };
+        self.visit_file(&span.file)?;
+        if span.start > span.end {
+            return std::ops::ControlFlow::Break(format!(
+                "invalid span range {}..{}",
+                span.start, span.end
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_type_def(&mut self, id: &crate::TypeDefId) -> std::ops::ControlFlow<String> {
+        if id.as_usize() >= self.type_defs {
+            return std::ops::ControlFlow::Break(format!(
+                "TypeDefId({}) out of bounds (type_defs.len() == {})",
+                id.raw(),
+                self.type_defs
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_global(
+        &mut self,
+        id: &crate::GlobalId,
+        _use: crate::mir::visit::GlobalUse,
+    ) -> std::ops::ControlFlow<String> {
+        if id.as_usize() >= self.globals {
+            return std::ops::ControlFlow::Break(format!(
+                "GlobalId({}) out of bounds (globals.len() == {})",
+                id.raw(),
+                self.globals
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_func(
+        &mut self,
+        id: &crate::FuncId,
+        _use: crate::mir::visit::FuncUse,
+    ) -> std::ops::ControlFlow<String> {
+        if id.as_usize() >= self.funcs {
+            return std::ops::ControlFlow::Break(format!(
+                "FuncId({}) out of bounds (funcs.len() == {})",
+                id.raw(),
+                self.funcs
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_local(
+        &mut self,
+        local: &crate::mir::Local,
+        _use: crate::mir::visit::LocalUse,
+    ) -> std::ops::ControlFlow<String> {
+        if local.0 >= self.locals {
+            return std::ops::ControlFlow::Break(format!(
+                "Local({}) out of bounds (locals.len() == {})",
+                local.0, self.locals
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_capture(&mut self, index: &usize) -> std::ops::ControlFlow<String> {
+        if *index >= self.captures {
+            return std::ops::ControlFlow::Break(format!(
+                "capture index {index} out of bounds (captures.len() == {})",
+                self.captures
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_block_ref(
+        &mut self,
+        block: &crate::mir::BlockId,
+        _use: crate::mir::visit::BlockUse,
+    ) -> std::ops::ControlFlow<String> {
+        if block.0 >= self.blocks {
+            return std::ops::ControlFlow::Break(format!(
+                "BlockId({}) out of bounds (blocks.len() == {})",
+                block.0, self.blocks
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_lambda_ref(&mut self, index: &usize) -> std::ops::ControlFlow<String> {
+        if *index >= self.lambdas {
+            return std::ops::ControlFlow::Break(format!(
+                "lambda index {index} out of bounds (lambdas.len() == {})",
+                self.lambdas
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_inline_scope_ref(
+        &mut self,
+        scope: &crate::mir::InlineScopeId,
+    ) -> std::ops::ControlFlow<String> {
+        if scope.as_usize() >= self.inline_scopes {
+            return std::ops::ControlFlow::Break(format!(
+                "InlineScopeId({}) out of bounds (inline_scopes.len() == {})",
+                scope.0, self.inline_scopes
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_function(
+        &mut self,
+        func: &'m crate::mir::MirFunction,
+    ) -> std::ops::ControlFlow<String> {
+        Self::check_inline_scopes_acyclic(func)?;
+        let crate::mir::MirFunctionKind::Bytecode(body) = &func.kind else {
+            return std::ops::ControlFlow::Break(
+                "exported inline body must be MirFunctionKind::Bytecode".to_string(),
+            );
+        };
+        let min_locals = func
+            .arity
+            .checked_add(1)
+            .ok_or_else(|| format!("inline function arity overflow ({})", func.arity));
+        let min_locals = match min_locals {
+            Ok(v) => v,
+            Err(e) => return std::ops::ControlFlow::Break(e),
+        };
+        if body.locals.len() < min_locals {
+            return std::ops::ControlFlow::Break(format!(
+                "inline function has {} locals but requires at least {} (return slot + arity {})",
+                body.locals.len(),
+                min_locals,
+                func.arity
+            ));
+        }
+        let outer_lambdas = std::mem::replace(&mut self.lambdas, func.lambdas.len());
+        let outer_scopes = std::mem::replace(&mut self.inline_scopes, func.inline_scopes.len());
+        let res = self.super_function(func);
+        self.lambdas = outer_lambdas;
+        self.inline_scopes = outer_scopes;
+        res
+    }
+
+    fn visit_body(
+        &mut self,
+        body: &'m crate::mir::MirFunctionBody,
+    ) -> std::ops::ControlFlow<String> {
+        let outer_blocks = std::mem::replace(&mut self.blocks, body.blocks.len());
+        let outer_locals = std::mem::replace(&mut self.locals, body.locals.len());
+        let outer_captures = std::mem::replace(&mut self.captures, body.captures.len());
+        let res = (|| {
+            if body.blocks.is_empty() {
+                return std::ops::ControlFlow::Break(
+                    "exported inline bytecode body has no blocks".to_string(),
+                );
+            }
+            self.visit_block_ref(&body.entry, crate::mir::visit::BlockUse::Successor)?;
+            for (index, block) in body.blocks.iter().enumerate() {
+                if block.id.0 != index {
+                    return std::ops::ControlFlow::Break(format!(
+                        "block at index {index} has mismatched id BlockId({})",
+                        block.id.0
+                    ));
+                }
+            }
+            self.super_body(body)
+        })();
+        self.blocks = outer_blocks;
+        self.locals = outer_locals;
+        self.captures = outer_captures;
+        res
+    }
+
+    fn visit_terminator(
+        &mut self,
+        terminator: &'m crate::mir::Terminator,
+    ) -> std::ops::ControlFlow<String> {
+        if let crate::mir::Terminator::Call {
+            callee,
+            args,
+            ntypeargs,
+            has_trace,
+            ..
+        } = terminator
+        {
+            let reserved = ntypeargs
+                .checked_add(usize::from(*has_trace))
+                .ok_or_else(|| {
+                    format!(
+                        "call terminator ntypeargs ({ntypeargs}) + has_trace ({has_trace}) overflow"
+                    )
+                });
+            let reserved = match reserved {
+                Ok(n) => n,
+                Err(e) => return std::ops::ControlFlow::Break(e),
+            };
+            if reserved > args.len() {
+                return std::ops::ControlFlow::Break(format!(
+                    "call terminator ntypeargs ({ntypeargs}) + has_trace ({}) exceeds args.len() ({})",
+                    usize::from(*has_trace),
+                    args.len()
+                ));
+            }
+            if let crate::mir::Operand::Constant(crate::mir::Constant::Function(fid)) = callee
+                && self
+                    .self_inline_funcs
+                    .get(fid.as_usize())
+                    .copied()
+                    .unwrap_or(false)
+            {
+                return std::ops::ControlFlow::Break(format!(
+                    "exported inline body contains unflattened direct call to same-package inline FuncId({})",
+                    fid.raw()
+                ));
+            }
+        }
+        self.super_terminator(terminator)
+    }
+
+    fn visit_rvalue(&mut self, rvalue: &'m crate::mir::Rvalue) -> std::ops::ControlFlow<String> {
+        if let crate::mir::Rvalue::PackageConst(slot) = rvalue
+            && (slot.0 as usize) >= self.dep_slots
+        {
+            return std::ops::ControlFlow::Break(format!(
+                "Rvalue::PackageConst(DepSlot({})) out of bounds (dependencies.len() == {})",
+                slot.0,
+                self.dep_slots.saturating_sub(1)
+            ));
+        }
+        self.super_rvalue(rvalue)
+    }
+
+    fn visit_func_key(&mut self, key: &'m crate::FuncKey) -> std::ops::ControlFlow<String> {
+        match key {
+            crate::FuncKey::Free(wn) if (wn.slot().0 as usize) >= self.dep_slots => {
+                return std::ops::ControlFlow::Break(format!(
+                    "FuncKey::Free DepSlot({}) out of bounds",
+                    wn.slot().0
+                ));
+            }
+            crate::FuncKey::ImplMethod { slot, .. } if (slot.0 as usize) >= self.dep_slots => {
+                return std::ops::ControlFlow::Break(format!(
+                    "FuncKey::ImplMethod DepSlot({}) out of bounds",
+                    slot.0
+                ));
+            }
+            _ => {}
+        }
+        self.super_func_key(key)
+    }
+}
+
+/// Index into [`InlineMirSection::bodies`].
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    borsh::BorshSerialize,
+    borsh::BorshDeserialize,
+)]
+pub struct InlineBodyId(pub u32);
+
+impl InlineBodyId {
+    pub const fn new(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+
+    pub const fn as_usize(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// Metadata carried on an exported `inline function` in `.bmeta` (BEP-105).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize,
+)]
+pub struct ExportedInline {
+    /// Index into [`BcuMeta::inline_mir`]'s `bodies` vector.
+    pub body: InlineBodyId,
+    /// True iff the pre-flattened body contains any `Rvalue::Site(_)` token.
+    /// When `true`, bare value capture is a compile error and no `.bcu` slot is emitted.
+    /// When `false`, the function also has an ordinary `.bcu` slot for value captures.
+    pub uses_call_site: bool,
+    /// True iff the function captures the caller's `reflect.Package` directly
+    /// (via `site_package()` in `reflect.Package.current()`) or transitively
+    /// through another `inline` call. Preserved from source analysis so
+    /// downstream callers inherit caller-package effects accurately.
+    pub uses_package: bool,
+}
+
+/// Self-contained BMIR section stored inside `.bmeta` for exported `inline function`s.
+#[derive(Debug, Clone, Default, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct InlineMirSection {
+    /// Package-relative source files referenced by spans inside `bodies`
+    /// (with owning `DepSlot` for foreign files pulled in by `inline -> inline` flattening).
+    pub files: Vec<String>,
+    /// UTF-8 byte offsets of line starts for each file in `files`.
+    pub file_line_starts: Vec<Vec<u32>>,
+    /// For files owned by a dependency rather than `DepSlot::SELF`.
+    pub foreign_file_owners: Vec<(BcuFileId, baml_type::wire::DepSlot)>,
+    /// Nominal types referenced by `bodies`, indexed by `TypeDefId`.
+    pub type_defs: Vec<TypeDefRef>,
+    /// Globals referenced by `bodies`, indexed by `GlobalId`.
+    pub globals: Vec<GlobalRef>,
+    /// Callables referenced by `bodies` (including package-private helpers),
+    /// indexed by `FuncId`.
+    pub funcs: Vec<FuncKey>,
+    /// Pre-flattened `MirFunction` bodies, indexed by [`InlineBodyId`].
+    pub bodies: Vec<MirFunction>,
+}
+
+impl InlineMirSection {
+    pub fn is_empty(&self) -> bool {
+        self.bodies.is_empty()
+            && self.files.is_empty()
+            && self.type_defs.is_empty()
+            && self.globals.is_empty()
+            && self.funcs.is_empty()
     }
 }
 
@@ -184,6 +734,29 @@ impl<N: Head> PackageInterface<N> {
     pub fn lookup_reexport(&self, namespace: &[Name], item: &Name) -> Option<&ReExport<N>> {
         self.reexports.get(namespace)?.get(item)
     }
+
+    /// Visit every exported `inline` metadata entry in deterministic row order
+    /// (free functions first, then class methods).
+    pub fn for_each_inline_mut(&mut self, mut f: impl FnMut(&mut ExportedInline)) {
+        for funcs in self.functions.values_mut() {
+            for func in funcs.values_mut() {
+                if let Some(inline) = &mut func.inline {
+                    f(inline);
+                }
+            }
+        }
+        for types in self.types.values_mut() {
+            for ty in types.values_mut() {
+                if let ExportedType::Class { methods, .. } = ty {
+                    for m in methods {
+                        if let Some(inline) = &mut m.inline {
+                            f(inline);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// What a re-export names: a type declaration, or a free function.
@@ -260,7 +833,7 @@ map_heads_by_fields!(ExportedImpl {
 map_heads_by_fields!(ExportedValue { ty; name });
 map_heads_by_fields!(ExportedFunction {
     params, return_type, callable_throws, generic_param_bounds, target;
-    name, docstring, generic_params, builtin_kind, linkability, effects, is_llm, is_language_internal, origin
+    name, docstring, generic_params, builtin_kind, linkability, effects, is_llm, is_language_internal, origin, inline
 });
 map_heads_by_fields!(FunctionThrowSets { direct, transitive; });
 
@@ -679,6 +1252,8 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub is_language_internal: bool,
     /// Syntactic / compiler origin of this function.
     pub origin: FunctionOrigin,
+    /// `Some(meta)` iff this function is declared `inline function` (BEP-105).
+    pub inline: Option<ExportedInline>,
 }
 
 impl<N: Head> ExportedFunction<N> {

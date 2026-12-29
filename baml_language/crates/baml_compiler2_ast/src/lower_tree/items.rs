@@ -300,6 +300,7 @@ impl<'t> Items<'t> {
                 | DirectiveKind::InClassOnly
                 | DirectiveKind::TrustMeBro
                 | DirectiveKind::TrustMeBroSuspend
+                | DirectiveKind::Internal
                 | DirectiveKind::Trace
                 | DirectiveKind::Effects(_)
                 | DirectiveKind::Dispatches(_) => continue,
@@ -688,6 +689,9 @@ impl<'t> Items<'t> {
         let trace_hook = self.trace_hook(func.docs);
         let explicit_trace_passthrough =
             self.has_directive(func.docs, DirectiveKind::TracePassthrough);
+        let is_language_internal =
+            self.is_stdlib && self.has_directive(func.docs, DirectiveKind::Internal);
+        let is_inline = func.inline_kw.is_some();
 
         Some(ast::FunctionDef {
             name,
@@ -699,11 +703,13 @@ impl<'t> Items<'t> {
             body,
             declarative_meta: declarative_meta.clone(),
             metadata: FunctionMetadata {
+                is_language_internal,
                 trace_passthrough: declarative_meta.is_some() || explicit_trace_passthrough,
                 explicit_trace_passthrough,
                 ..FunctionMetadata::user_facing(FunctionOrigin::UserDefined)
             },
             docstring,
+            is_inline,
             is_tagged_template_tag,
             trust_me_bro,
             directives,
@@ -997,6 +1003,7 @@ impl<'t> Items<'t> {
             return_type,
             throws,
             docstring: self.docstring(sig.docs),
+            is_inline: sig.inline_kw.is_some(),
             span,
             name_span,
         })

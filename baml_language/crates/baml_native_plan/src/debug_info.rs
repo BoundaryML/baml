@@ -33,6 +33,7 @@ fn format_inline_callee_name(program: &LinkedMirProgram, callee: &InlineCallee) 
             let disp = format_func_display_name(program, *pkg_idx, &lf.key);
             format_dotted_fn_name(pkg_name, &disp, func_display_name_includes_pkg(&lf.key))
         }
+        InlineCallee::Inline { name, .. } => name.clone(),
         InlineCallee::Synthetic {
             parent,
             kind,
@@ -135,10 +136,21 @@ impl DebugTableBuilder {
         let mut cur_line = match span {
             Some(s) => span_to_line(program, s),
             None => {
-                let fallback = inline
-                    .and_then(|sid| inline_scopes.get(sid.as_usize()))
-                    .and_then(|sc| program.func(sc.callee.root_func()).1.body.span)
-                    .or(fn_fallback_span);
+                // For `InlineCallee::Inline`, never fall back to `sc.call_span`
+                // (which lives in the caller's file, not the inline callee's
+                // definition file); use line 0 when no definition span exists.
+                let fallback = match inline.and_then(|sid| inline_scopes.get(sid.as_usize())) {
+                    Some(sc) => match &sc.callee {
+                        InlineCallee::Inline { .. } => None,
+                        _ => sc
+                            .callee
+                            .root_func()
+                            .and_then(|fid| program.func(fid).1.body.span)
+                            .or(sc.call_span)
+                            .or(fn_fallback_span),
+                    },
+                    None => fn_fallback_span,
+                };
                 fallback.map_or(0, |s| span_to_line(program, s))
             }
         };
@@ -149,11 +161,15 @@ impl DebugTableBuilder {
             let Some(scope) = next.and_then(|sid| inline_scopes.get(sid.as_usize())) else {
                 break;
             };
-            let callee_root = scope.callee.root_func();
-            let (_, callee_lf) = program.func(callee_root);
-            let callee_file = callee_lf
-                .file
-                .map_or("", |fid| program.file(fid).path.as_str());
+            let callee_file = match &scope.callee {
+                InlineCallee::Inline { file, .. } => {
+                    file.map_or("", |fid| program.file(fid).path.as_str())
+                }
+                other => other
+                    .root_func()
+                    .and_then(|fid| program.func(fid).1.file)
+                    .map_or("", |fid| program.file(fid).path.as_str()),
+            };
             let callee_name = format_inline_callee_name(program, &scope.callee);
             let file_idx = self.intern_string(callee_file);
             let name_idx = self.intern_string(&callee_name);

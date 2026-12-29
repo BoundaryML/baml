@@ -175,6 +175,21 @@ pub enum TokenKind {
     #[group(keyword)]
     #[token("is")]
     Is,
+    #[group(keyword)]
+    #[token("__FILE__")]
+    SiteFile,
+    #[group(keyword)]
+    #[token("__LINE__")]
+    SiteLine,
+    #[group(keyword)]
+    #[token("__COLUMN__")]
+    SiteColumn,
+    #[group(keyword)]
+    #[token("__FUNCTION__")]
+    SiteFunction,
+    #[group(keyword)]
+    #[token("__PACKAGE_NAME__")]
+    SitePackageName,
 
     // ----- contextual keywords: a name anywhere the grammar does not give
     // ----- them meaning. Logos prefers a `#[token]` over a regex of the same
@@ -266,6 +281,9 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("default")]
     Default,
+    #[group(contextual)]
+    #[token("inline")]
+    Inline,
 
     // ----- punctuation. `>>`, `>>=` and `??` are deliberately absent (see
     // ----- `crate::ops`); `${` is only produced inside template text.
@@ -664,6 +682,8 @@ pub mod sets {
         /// The keyword of a removed item form, kept only for its diagnostic.
         RemovedKw = RetryPolicy | TemplateString | Generator | TypeBuilder | Dynamic | Test;
         LiteralExprToken = Integer | Float | Bigint | True | False | Null;
+        /// Compile-time site tokens (`__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE_NAME__`).
+        SiteToken = SiteFile | SiteLine | SiteColumn | SiteFunction | SitePackageName;
         /// A string literal, closed or not: the parser accepts an unclosed one
         /// as the literal it was meant to be and reports the missing closer.
         StringToken = String | RawString | ByteString | LegacyHashString

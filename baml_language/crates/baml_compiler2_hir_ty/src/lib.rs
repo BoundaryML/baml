@@ -37,6 +37,7 @@ pub mod ide;
 pub mod impls;
 pub mod infer;
 pub mod init_io;
+pub mod inline_analysis;
 pub mod interfaces;
 pub mod json_attrs;
 pub mod layout;

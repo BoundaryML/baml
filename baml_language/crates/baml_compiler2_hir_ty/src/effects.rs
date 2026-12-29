@@ -1189,12 +1189,6 @@ fn named_nodes<'db>(
     index: &HashMap<Node<'db>, usize>,
     out: &mut Vec<usize>,
 ) {
-    if baml_compiler2_hir::body::body(db, owner)
-        .expr_body()
-        .is_none()
-    {
-        return;
-    }
     let inference = crate::infer::infer_body(db, owner);
     let paths = inference.path_resolutions.values().flat_map(|path| {
         path.segments
@@ -1210,15 +1204,15 @@ fn named_nodes<'db>(
         else {
             continue;
         };
-        let DeclRef::Source(func) = func else {
-            continue;
-        };
-        if is_current_package(db, DeclRef::Source(*func))
+        if (is_current_package(db, *func)
+            || crate::inline_analysis::function_uses_package_token(db, *func))
             && let Some(&i) = index.get(&Node::Package)
         {
             out.push(i);
         }
-        if let Some(&i) = index.get(&Node::Function(*func)) {
+        if let DeclRef::Source(func) = func
+            && let Some(&i) = index.get(&Node::Function(*func))
+        {
             out.push(i);
         }
     }
@@ -3179,6 +3173,15 @@ impl<'db> Walker<'_, 'db> {
                         }
                     }
                 }
+                // A call-site-sensitive `inline function` capturing `reflect.Package`
+                // can look up and invoke functions from the caller's package
+                // even when its own return type is not `reflect.Package`.
+                if !self.definite.get()
+                    && crate::inline_analysis::function_uses_package_token(self.db, *func)
+                    && !is_current_package(self.db, *func)
+                {
+                    out.join(&self.table.package(self.db, self.package));
+                }
             }
             Some(MemberResolution::Method {
                 callee:
@@ -3425,7 +3428,11 @@ impl<'db> Walker<'_, 'db> {
             Expr::Call { callee, .. } | Expr::OptionalCall { callee, .. } => {
                 out.join(&self.call_result(expr, self.peel(*callee), scope));
             }
-            Expr::Literal(_) | Expr::Null | Expr::ByteStringLiteral(_) | Expr::Missing => {}
+            Expr::Literal(_)
+            | Expr::Null
+            | Expr::ByteStringLiteral(_)
+            | Expr::SiteToken(_)
+            | Expr::Missing => {}
             _ => {
                 out.holes.insert(Hole::Indirect);
             }
@@ -3470,7 +3477,7 @@ impl<'db> Walker<'_, 'db> {
                 if is_current_package(self.db, *func) {
                     return self.table.package(self.db, self.package);
                 }
-                match func {
+                let mut res = match func {
                     DeclRef::Source(src) => {
                         let analysis = self.table.function(self.db, *src);
                         if self.definite.get() {
@@ -3506,7 +3513,16 @@ impl<'db> Walker<'_, 'db> {
                             self.instantiate_at(&returns, call, *func, scope)
                         }
                     }
+                };
+                // Join (never replace!) caller-package effects when an `inline`
+                // function captures `reflect.Package` so returned callback holes
+                // (`Hole::Param(f)`) are always preserved.
+                if !self.definite.get()
+                    && crate::inline_analysis::function_uses_package_token(self.db, *func)
+                {
+                    res.join(&self.table.package(self.db, self.package));
                 }
+                res
             }
             Some(MemberResolution::Variant { .. }) => Effects::default(),
             _ => Effects::hole(Hole::Indirect),
@@ -4110,7 +4126,7 @@ fn is_primitive_to_string_type(ty: &baml_type::Ty) -> bool {
     }
 }
 
-/// `reflect.Package.current()`: the package lexically enclosing the call.
+/// `reflect.Package.current()`: the caller's package, which is `self.package`.
 pub fn is_current_package(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>) -> bool {
     crate::callable::callable_display_name(db, func).as_str() == "current"
         && crate::callable::callable_owner_type(db, func).is_some_and(|owner| {

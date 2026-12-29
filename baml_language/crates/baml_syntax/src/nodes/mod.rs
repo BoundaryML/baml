@@ -51,7 +51,7 @@ crate::define_tree! {
         BindingPattern, WildcardPattern, DestructurePattern, FieldPattern, ArrayPattern, RestPattern,
         TypePattern, ParenPattern, TuplePattern, UnionPattern,
         // expressions
-        TupleExpr, TupleFieldExpr, Name, PathExpr, GenericApplyExpr, LiteralExpr, StringLit, FieldAccessExpr, OptionalFieldAccessExpr,
+        TupleExpr, TupleFieldExpr, Name, PathExpr, GenericApplyExpr, LiteralExpr, SiteTokenExpr, StringLit, FieldAccessExpr, OptionalFieldAccessExpr,
         UpcastExpr, SpecExpr, EnvAccessExpr, CallExpr, ArgList, Arg, OptionalCallExpr, IndexExpr,
         OptionalIndexExpr, TaggedTemplateExpr, BinaryExpr, IsExpr, UnaryExpr, AwaitExpr, SpawnExpr,
         CatchExpr, CatchClause, CatchArm, ThrowExpr, ReturnExpr, BreakExpr, ContinueExpr, ParenExpr,

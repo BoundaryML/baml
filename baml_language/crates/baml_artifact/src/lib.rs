@@ -235,7 +235,12 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// and `LocalInterfaceDecl` gained `default_impl`, `FuncKey` gained
 /// `DefaultImplMethod`, and `FunctionIdentity` gained
 /// `InterfaceDefaultImplMethod`.
-pub const FORMAT_VERSION: u32 = 56;
+/// Version 57: BEP-105 `inline function` + site tokens — `BcuMeta` gained
+/// `inline_mir: InlineMirSection`, `ExportedFunction` gained `inline`,
+/// `Rvalue` gained `Site(SiteToken)` and pinned `PackageConst(DepSlot)`
+/// (replacing `CurrentPackage`), `InlineCallee` gained `Inline`, and
+/// `IntrinsicOp::Log` / `LogLevel` were retired.
+pub const FORMAT_VERSION: u32 = 57;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

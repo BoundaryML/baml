@@ -1,6 +1,6 @@
 //! Where BAML program output goes.
 //!
-//! `eprintln` (and the resumable `baml_rt_eprintln_start`) write through
+//! `log.*` (via `baml_rt_log_emit_start`) writes through
 //! [`write_bytes`]. By default that is the process's stdout and stderr; an
 //! embedder (the wasm module, which has no file descriptors) registers a writer
 //! with [`set_output_writer`] instead. Native stdlib crates that print reach

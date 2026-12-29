@@ -22,16 +22,44 @@ pub(crate) fn remap_mir_body<'db>(
     r.remap_body(body)
 }
 
+/// Remap a foreign function's `inline_scopes` (e.g. from Step-1 mandatory
+/// `inline` expansion) from `src` into `dst`.
+pub(crate) fn remap_inline_scopes<'db>(
+    scopes: &[bcu_mir::InlineScope],
+    src: &BcuResolver<'_, 'db>,
+    dst: &mut ModuleInterner<'db>,
+) -> Vec<bcu_mir::InlineScope> {
+    let mut r = Remapper { src, dst };
+    scopes
+        .iter()
+        .map(|scope| bcu_mir::InlineScope {
+            callee: r.remap_inline_callee(&scope.callee),
+            call_span: r.remap_span(scope.call_span),
+            parent: scope.parent,
+        })
+        .collect()
+}
+
 struct Remapper<'a, 'b, 'db> {
     src: &'a BcuResolver<'b, 'db>,
     dst: &'a mut ModuleInterner<'db>,
 }
 
 impl Remapper<'_, '_, '_> {
+    fn remap_file(&mut self, file: baml_bcu::BcuFileId) -> Option<baml_bcu::BcuFileId> {
+        if let Some(sf) = self.src.resolve_file(file) {
+            return Some(self.dst.intern_file(sf));
+        }
+        let (owner, path, line_starts) = self.src.file_meta(file)?;
+        Some(
+            self.dst
+                .intern_foreign_file_entry(owner, path.to_owned(), line_starts.to_vec()),
+        )
+    }
+
     fn remap_span(&mut self, span: Option<BcuSpan>) -> Option<BcuSpan> {
         let span = span?;
-        let sf = self.src.resolve_file(span.file)?;
-        let file = self.dst.intern_file(sf);
+        let file = self.remap_file(span.file)?;
         Some(BcuSpan::new(file, span.start, span.end))
     }
 
@@ -57,6 +85,25 @@ impl Remapper<'_, '_, '_> {
             .resolve_func(id)
             .unwrap_or_else(|| panic!("remap: unresolved FuncId({})", id.raw()));
         self.dst.intern_resolved_func(target)
+    }
+
+    fn remap_inline_callee(&mut self, callee: &bcu_mir::InlineCallee) -> bcu_mir::InlineCallee {
+        match callee {
+            bcu_mir::InlineCallee::Func(id) => bcu_mir::InlineCallee::Func(self.remap_func(*id)),
+            bcu_mir::InlineCallee::Inline { name, file } => bcu_mir::InlineCallee::Inline {
+                name: name.clone(),
+                file: file.and_then(|f| self.remap_file(f)),
+            },
+            bcu_mir::InlineCallee::Synthetic {
+                parent,
+                kind,
+                ordinal,
+            } => bcu_mir::InlineCallee::Synthetic {
+                parent: Box::new(self.remap_inline_callee(parent)),
+                kind: *kind,
+                ordinal: *ordinal,
+            },
+        }
     }
 
     fn remap_runtime_ty(&mut self, ty: &bcu_mir::RuntimeTy) -> bcu_mir::RuntimeTy {
@@ -475,7 +522,12 @@ impl Remapper<'_, '_, '_> {
                     .as_deref()
                     .map(|ty| Box::new(self.remap_runtime_ty(ty))),
             },
-            bcu_mir::Rvalue::CurrentPackage => bcu_mir::Rvalue::CurrentPackage,
+            bcu_mir::Rvalue::Site(token) => bcu_mir::Rvalue::Site(*token),
+            bcu_mir::Rvalue::PackageConst(slot) => {
+                let target_root = self.src.resolve_dep_slot(*slot);
+                let dst_slot = self.dst.intern_dep_slot(target_root);
+                bcu_mir::Rvalue::PackageConst(dst_slot)
+            }
             bcu_mir::Rvalue::Heap { op, args } => bcu_mir::Rvalue::Heap {
                 op: *op,
                 args: args.iter().map(|a| self.remap_operand(a)).collect(),
@@ -758,6 +810,11 @@ impl DeltaInPlaceRemapper<'_> {
             bcu_mir::InlineCallee::Func(id) => {
                 *id = self.remap.func(*id);
             }
+            bcu_mir::InlineCallee::Inline { file, .. } => {
+                if let Some(f) = file {
+                    *f = self.remap.file(*f);
+                }
+            }
             bcu_mir::InlineCallee::Synthetic { parent, .. } => {
                 self.remap_inline_callee(parent);
             }
@@ -918,7 +975,10 @@ impl DeltaInPlaceRemapper<'_> {
             | bcu_mir::Rvalue::Discriminant(_)
             | bcu_mir::Rvalue::TypeTag(_)
             | bcu_mir::Rvalue::Len(_)
-            | bcu_mir::Rvalue::CurrentPackage => {}
+            | bcu_mir::Rvalue::Site(_) => {}
+            bcu_mir::Rvalue::PackageConst(slot) => {
+                *slot = self.remap.dep_slot(*slot);
+            }
             bcu_mir::Rvalue::Use(op)
             | bcu_mir::Rvalue::Narrow(op)
             | bcu_mir::Rvalue::Widen(op)

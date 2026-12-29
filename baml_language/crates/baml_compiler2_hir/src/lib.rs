@@ -85,6 +85,21 @@ pub trait Db: salsa::Database {
         None
     }
 
+    /// Build the serialized `InlineMirSection` payload (and the ordered list of
+    /// dependency `SourceRoot`s matching its `DepSlot`s, starting with `root` at
+    /// `DepSlot::SELF`) for `root`'s exported `inline function`s when exporting
+    /// `.bmeta` (BEP-105).
+    ///
+    /// Implemented by databases that include `baml_compiler2_mir` (such as
+    /// `ProjectDatabase` and MIR test DBs). Pure HIR-TY unit tests return `None`,
+    /// leaving `BcuMeta::inline_mir` empty.
+    fn export_inline_mir_bytes(
+        &self,
+        _root: baml_base::SourceRoot,
+    ) -> Option<(Vec<baml_base::SourceRoot>, Vec<u8>)> {
+        None
+    }
+
     /// Per-function `callable_throws` values from a previous compile, keyed by
     /// (source path, item-tree `LocalItemId`).
     ///

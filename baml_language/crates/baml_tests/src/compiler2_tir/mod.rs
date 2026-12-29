@@ -167,6 +167,7 @@ pub(crate) mod support {
                 Literal::Bool(b) => b.to_string(),
             },
             Expr::Null => "null".into(),
+            Expr::SiteToken(site) => site.as_str().into(),
             Expr::Path(segments) => segments
                 .iter()
                 .map(|n| n.as_str())
@@ -1755,6 +1756,7 @@ pub(crate) mod support {
                     Literal::Bool(b) => b.to_string(),
                 },
                 Expr::Null => "null".into(),
+                Expr::SiteToken(site) => site.as_str().into(),
                 Expr::Path(segments) => segments
                     .iter()
                     .map(|n| n.as_str())

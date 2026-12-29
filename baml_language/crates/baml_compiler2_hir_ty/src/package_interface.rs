@@ -15,8 +15,8 @@ use baml_base::{Name, SourceFile};
 pub use baml_bcu::{
     BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedEffectSet,
     ExportedEffects, ExportedEnumVariantAttrs, ExportedFieldAttrs, ExportedFunction, ExportedImpl,
-    ExportedImplOrigin, ExportedType, ExportedValue, FunctionThrowSets, PackageInterface, ReExport,
-    ThrowFact, throw_set_key,
+    ExportedImplOrigin, ExportedType, ExportedValue, FunctionThrowSets, InlineMirSection,
+    PackageInterface, ReExport, ThrowFact, throw_set_key,
 };
 use baml_compiler2_ast::BuiltinKind;
 use baml_compiler2_hir::{
@@ -933,7 +933,32 @@ pub fn export_interface_ref(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
 ) -> BcuMeta {
-    export(db, root, package_interface(db, root), |dependency| {
+    if root.kind(db) == baml_base::SourceRootKind::Stdlib
+        && let Some(name) = root.self_name(db)
+        && let Some(seeds) = db.seeded_stdlib_interface()
+        && let Some(bytes) = seeds.by_package(db).get(name.as_str())
+    {
+        return borsh::from_slice::<BcuMeta>(bytes).unwrap_or_else(|error| {
+            panic!(
+                "seeded interface for stdlib package `{}` does not decode: {error}",
+                name.as_str()
+            )
+        });
+    }
+    if let Some(bytes) = root.interface(db) {
+        let precompiled = is_precompiled_stdlib(db, root);
+        let spelled = crate::render::Viewpoint::canonical(db).display_label(root);
+        return if precompiled {
+            borsh::from_slice::<BcuMeta>(bytes).unwrap_or_else(|error| {
+                panic!("compiler-built package `{spelled}` has an invalid interface: {error}")
+            })
+        } else {
+            BcuMeta::decode_artifact(bytes).unwrap_or_else(|error| {
+                panic!("mounted package `{spelled}` has an invalid interface artifact: {error}")
+            })
+        };
+    }
+    export(db, root, package_interface(db, root), true, |dependency| {
         interface_digest(db, dependency)
     })
 }
@@ -944,6 +969,7 @@ fn export(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
     interface: &PackageInterface,
+    include_inline_mir: bool,
     digest: impl Fn(baml_base::SourceRoot) -> Digest,
 ) -> BcuMeta {
     let mut table = DependencyTable::new(root);
@@ -954,21 +980,127 @@ fn export(
             table.slot(db, dependency);
         }
     }
-    let rows = interface
+    let mut rows = interface
         .try_map_heads::<_, std::convert::Infallible>(&mut |decl| {
             Ok(decl.map_key(|declaring| table.slot(db, *declaring)))
         })
         .unwrap_or_else(|never| match never {});
+    let mut inline_mir = baml_bcu::InlineMirSection::default();
+    if include_inline_mir
+        && interface_has_inline_functions(&rows)
+        && let Some((inline_dep_roots, inline_mir_bytes)) = db.export_inline_mir_bytes(root)
+    {
+        let mut decoded: baml_bcu::InlineMirSection = borsh::from_slice(&inline_mir_bytes)
+            .expect("export_inline_mir_bytes always produces a valid InlineMirSection");
+        let slot_remap: Vec<baml_type::wire::DepSlot> = inline_dep_roots
+            .into_iter()
+            .map(|dep_root| table.slot(db, dep_root))
+            .collect();
+        remap_inline_mir_dep_slots(&mut decoded, &slot_remap);
+        assign_exported_inline_body_ids(&mut rows, decoded.bodies.len());
+        inline_mir = decoded;
+    }
     let dependencies = table.locators(db, digest, |root| passed_on(db, root).clone());
     BcuMeta {
         claimed: root.claim(db).identity,
         compiler_version: COMPILER_VERSION.to_owned(),
         dependencies,
         rows,
+        inline_mir,
     }
     // Slots were issued as the rows were walked. Their final order is the
     // table's own.
     .in_deterministic_form()
+}
+
+fn interface_has_inline_functions(rows: &PackageInterface<WireName>) -> bool {
+    rows.functions
+        .values()
+        .flat_map(|ns| ns.values())
+        .any(|f| f.inline.is_some())
+        || rows.types.values().flat_map(|ns| ns.values()).any(|ty| {
+            matches!(ty, ExportedType::Class { methods, .. } if methods.iter().any(|m| m.inline.is_some()))
+        })
+}
+
+fn assign_exported_inline_body_ids(rows: &mut PackageInterface<WireName>, body_count: usize) {
+    let mut next: u32 = 0;
+    for funcs in rows.functions.values_mut() {
+        for f in funcs.values_mut() {
+            if let Some(inline) = &mut f.inline
+                && (next as usize) < body_count
+            {
+                inline.body = baml_bcu::InlineBodyId::new(next);
+                next += 1;
+            }
+        }
+    }
+    for types in rows.types.values_mut() {
+        for ty in types.values_mut() {
+            if let ExportedType::Class { methods, .. } = ty {
+                for m in methods {
+                    if let Some(inline) = &mut m.inline
+                        && (next as usize) < body_count
+                    {
+                        inline.body = baml_bcu::InlineBodyId::new(next);
+                        next += 1;
+                    }
+                }
+            }
+        }
+    }
+    debug_assert_eq!(
+        next as usize, body_count,
+        "exported inline function count must match InlineMirSection::bodies len"
+    );
+}
+
+fn remap_inline_mir_dep_slots(
+    section: &mut baml_bcu::InlineMirSection,
+    slot_remap: &[baml_type::wire::DepSlot],
+) {
+    use baml_bcu::mir::visit::MirVisitorMut;
+
+    struct DepSlotRemapper<'a>(&'a [baml_type::wire::DepSlot]);
+    impl DepSlotRemapper<'_> {
+        fn remap(&self, slot: baml_type::wire::DepSlot) -> baml_type::wire::DepSlot {
+            self.0[slot.0 as usize]
+        }
+    }
+    impl MirVisitorMut for DepSlotRemapper<'_> {
+        fn visit_rvalue(&mut self, rvalue: &mut baml_bcu::mir::Rvalue) {
+            if let baml_bcu::mir::Rvalue::PackageConst(slot) = rvalue {
+                *slot = self.remap(*slot);
+            }
+            self.super_rvalue(rvalue);
+        }
+
+        fn visit_func_key(&mut self, key: &mut baml_bcu::FuncKey) {
+            match key {
+                baml_bcu::FuncKey::Free(name) => *name = name.map_key(|s| self.remap(*s)),
+                baml_bcu::FuncKey::ImplMethod { slot, .. } => *slot = self.remap(*slot),
+                _ => {}
+            }
+            self.super_func_key(key);
+        }
+    }
+
+    let mut remapper = DepSlotRemapper(slot_remap);
+    for (_, slot) in &mut section.foreign_file_owners {
+        *slot = remapper.remap(*slot);
+    }
+    for td in &mut section.type_defs {
+        td.0 = td.0.map_key(|s| remapper.remap(*s));
+    }
+    for g in &mut section.globals {
+        g.0 = g.0.map_key(|s| remapper.remap(*s));
+    }
+    for key in &mut section.funcs {
+        remapper.visit_func_key(key);
+    }
+    for body in &mut section.bodies {
+        remapper.visit_function(body);
+    }
 }
 
 pub fn export_interface(db: &dyn baml_compiler2_hir::Db, root: baml_base::SourceRoot) -> BcuMeta {
@@ -1043,7 +1175,7 @@ pub fn rust_interface_digest(
     interface
         .namespaces
         .retain(|namespace| !tests.namespaces.contains(namespace));
-    export(db, root, &interface, |dependency| {
+    export(db, root, &interface, false, |dependency| {
         rust_interface_digest(db, dependency)
     })
     .payload_digest()
@@ -1333,6 +1465,23 @@ fn exported_function<'db>(
         sig.generic_params[enclosing_param_count.min(sig.generic_params.len())..].to_vec();
     let all_bounds = crate::lower::function_generic_bounds(db, func_loc);
     let is_llm = baml_compiler2_hir::item_data::function_llm_meta(db, func_loc).is_some();
+    let inline = if func_data.is_inline
+        && crate::inline_analysis::inline_target_violation(db, func_loc).is_none()
+    {
+        Some(baml_bcu::ExportedInline {
+            body: baml_bcu::InlineBodyId::new(0),
+            uses_call_site: crate::inline_analysis::function_uses_call_site(
+                db,
+                baml_compiler2_hir::loc::DeclRef::Source(func_loc),
+            ),
+            uses_package: crate::inline_analysis::function_uses_package_token(
+                db,
+                baml_compiler2_hir::loc::DeclRef::Source(func_loc),
+            ),
+        })
+    } else {
+        None
+    };
     ExportedFunction {
         name: name.clone(),
         docstring: func_data.docstring.clone(),
@@ -1352,6 +1501,7 @@ fn exported_function<'db>(
         is_llm,
         is_language_internal: func_data.metadata.is_language_internal,
         origin: map_function_origin(func_data.metadata.origin),
+        inline,
     }
 }
 

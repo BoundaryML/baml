@@ -96,6 +96,7 @@ fn companion_def(
             ..crate::ast::FunctionMetadata::user_facing(crate::ast::FunctionOrigin::Companion)
         },
         docstring: parent.docstring.clone(),
+        is_inline: false,
         is_tagged_template_tag: parent.is_tagged_template_tag,
         trust_me_bro: None,
         directives: crate::ast::RustDirectives::NONE,

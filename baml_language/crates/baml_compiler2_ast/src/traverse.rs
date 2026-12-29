@@ -38,6 +38,7 @@ impl ExprBody {
     pub fn expr_children(&self, id: ExprId, out: &mut Vec<BodyNode>) {
         match &self.exprs[id] {
             Expr::Literal(_)
+            | Expr::SiteToken(_)
             | Expr::ByteStringLiteral(_)
             | Expr::Null
             | Expr::Path(_)

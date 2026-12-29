@@ -240,8 +240,7 @@ impl Rule {
             Rule::NullCompare => "a `==` or `!=` against `null`",
             Rule::IntrinsicOmitted => "an intrinsic statement with an `<omitted>` operand",
             Rule::InlinedIntrinsic => {
-                "an inlined block holding an intrinsic statement, `TraceHookSettings` or \
-                 `CurrentPackage`"
+                "an inlined block holding a non-inlinable intrinsic statement or `TraceHookSettings`"
             }
             Rule::IntrinsicSignature => {
                 "an intrinsic statement whose operand count or operand types are not its op's \
@@ -767,7 +766,7 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         self.omittable_parameters(function);
         let root_resolved = match callee {
             InlineCallee::Func(id) => self.lookup.resolve_func(*id),
-            InlineCallee::Synthetic { .. } => None,
+            InlineCallee::Inline { .. } | InlineCallee::Synthetic { .. } => None,
         };
         self.in_init = matches!(root_resolved, Some(ResolvedFunc::PackageInit(_)));
         if let (Some(ResolvedFunc::GlobalInit(DeclRef::Source(binding))), Some((body, _))) =
@@ -1257,7 +1256,10 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                 }
                 if inlined
                     && self.wants(Rule::InlinedIntrinsic)
-                    && !matches!(op, crate::IntrinsicOp::KeepAlive)
+                    && !matches!(
+                        op,
+                        crate::IntrinsicOp::KeepAlive | crate::IntrinsicOp::BindType { .. }
+                    )
                 {
                     self.report(
                         Rule::InlinedIntrinsic,
@@ -1485,17 +1487,11 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                     );
                 }
             }
-            Rvalue::TraceHookSettings { .. } | Rvalue::CurrentPackage
-                if inlined && self.wants(Rule::InlinedIntrinsic) =>
-            {
-                let what = match value {
-                    Rvalue::CurrentPackage => "CurrentPackage",
-                    _ => "TraceHookSettings",
-                };
+            Rvalue::TraceHookSettings { .. } if inlined && self.wants(Rule::InlinedIntrinsic) => {
                 self.report(
                     Rule::InlinedIntrinsic,
                     site,
-                    format!("{what} in an inlined block"),
+                    "TraceHookSettings in an inlined block".to_string(),
                 );
             }
             _ => {}
@@ -2421,7 +2417,8 @@ fn for_each_statement_operand<'o>(statement: &'o StatementKind, f: &mut impl FnM
             | Rvalue::Take(_)
             | Rvalue::MakeGenericFunction { .. }
             | Rvalue::LoadType { .. }
-            | Rvalue::CurrentPackage => {}
+            | Rvalue::Site(_)
+            | Rvalue::PackageConst(_) => {}
         },
         StatementKind::Intrinsic { args, .. } => args.iter().for_each(f),
         StatementKind::VirtualFieldStore {
@@ -3569,7 +3566,7 @@ mod intrinsic_tests {
         tests::{TestDb, TestLookup, as_function, test_root},
         *,
     };
-    use crate::{BasicBlock, InlineScope, IntrinsicOp, LocalDecl, LogLevel, Statement};
+    use crate::{BasicBlock, InlineScope, IntrinsicOp, LocalDecl, Statement};
 
     /// A body whose one block holds `statement` and returns.
     fn body_with(statement: StatementKind) -> MirFunctionBody {
@@ -3597,7 +3594,7 @@ mod intrinsic_tests {
 
     fn log(args: Vec<Operand>) -> StatementKind {
         StatementKind::Intrinsic {
-            op: IntrinsicOp::Log(LogLevel::Info),
+            op: IntrinsicOp::ApplyTraceHook,
             args,
         }
     }
@@ -3649,18 +3646,15 @@ mod intrinsic_tests {
     fn an_intrinsic_off_its_signature_is_rejected() {
         let db = TestDb::default();
         let lookup = TestLookup::new(&db, test_root(&db));
-        let short = as_function(&body_with(log(vec![text("x")])));
-        assert_eq!(judge(&lookup, &short, Rule::IntrinsicSignature), (1, true));
-        let int_name = as_function(&body_with(log(vec![
+        let empty = as_function(&body_with(log(vec![])));
+        assert_eq!(judge(&lookup, &empty, Rule::IntrinsicSignature), (1, true));
+        let extra = as_function(&body_with(log(vec![
             text("x"),
             Operand::Constant(Constant::Int(1)),
         ])));
-        assert_eq!(
-            judge(&lookup, &int_name, Rule::IntrinsicSignature),
-            (1, true)
-        );
-        let named = as_function(&body_with(log(vec![text("x"), text("event")])));
-        assert_eq!(judge(&lookup, &named, Rule::IntrinsicSignature), (0, false));
+        assert_eq!(judge(&lookup, &extra, Rule::IntrinsicSignature), (1, true));
+        let one = as_function(&body_with(log(vec![text("x")])));
+        assert_eq!(judge(&lookup, &one, Rule::IntrinsicSignature), (0, false));
     }
 
     #[test]

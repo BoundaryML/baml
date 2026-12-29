@@ -828,7 +828,8 @@ fn visit_rvalue(value: &mut Rvalue, f: &mut impl FnMut(&mut Place, Access)) {
         | Rvalue::Uint8Array(_)
         | Rvalue::MakeGenericFunction { .. }
         | Rvalue::LoadType { .. }
-        | Rvalue::CurrentPackage => {}
+        | Rvalue::Site(_)
+        | Rvalue::PackageConst(_) => {}
     }
 }
 

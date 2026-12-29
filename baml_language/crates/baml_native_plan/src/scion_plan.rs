@@ -420,6 +420,7 @@ pub struct BakedScionArena {
     pub root_package: Pointer<PackageObject>,
     pub own_globals: u32,
     pub own_package_id_slot: IdIn<section::Data>,
+    pub dep_package_id_slots: FxHashMap<PackageIdx, IdIn<section::Data>>,
     pub local_classes: FxHashMap<TypeDefId, Pointer<ClassObject>>,
     pub local_enums: FxHashMap<TypeDefId, Pointer<EnumObject>>,
     pub local_variants: FxHashMap<(TypeDefId, u32), Pointer<EnumVariantObject>>,
@@ -591,6 +592,18 @@ pub fn bake_dynamic_package_arena<C>(
         contents: DataContents::Bytes(vec![0u8; 4]),
         fixups: vec![(0, FixupValue::OwnPackageId)],
     });
+    let mut dep_entries: Vec<(PackageIdx, ImageDependencyId)> =
+        plan.pkg_to_dep.iter().map(|(&p, &d)| (p, d)).collect();
+    dep_entries.sort_unstable_by_key(|(p, _)| p.raw());
+    let mut dep_package_id_slots: FxHashMap<PackageIdx, IdIn<section::Data>> = FxHashMap::default();
+    for (pkg_idx, dep_id) in dep_entries {
+        let slot = arena.data.push(Definition {
+            align: 4,
+            contents: DataContents::Bytes(vec![0u8; 4]),
+            fixups: vec![(0, FixupValue::DependencyPackageId(dep_id.0))],
+        });
+        dep_package_id_slots.insert(pkg_idx, slot);
+    }
 
     let mut next_tag_offset = 0u32;
     let mut alloc_tag = || -> u32 {
@@ -1568,6 +1581,7 @@ pub fn bake_dynamic_package_arena<C>(
         root_package: root_pkg_ptr,
         own_globals,
         own_package_id_slot,
+        dep_package_id_slots,
         local_classes,
         local_enums,
         local_variants,
@@ -1996,6 +2010,7 @@ mod tests {
                     effects: baml_bcu::ExportedEffects::default(),
                     is_llm: false,
                     is_language_internal: false,
+                    inline: None,
                     origin: baml_bcu::mir::FunctionOrigin::UserDefined,
                 },
             );

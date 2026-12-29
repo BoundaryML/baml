@@ -293,7 +293,7 @@ macro_rules! with_runtime_imports {
             Rethrow / rethrow : Anchored "baml_rt_rethrow" (Ptr, Value, Value) -> () [Void], GC_THROW, Always;
             PreserveErrorContext / preserve_error_context : Leaf "baml_rt_preserve_error_context" (Ptr, Value, Value) -> () [Void], NONE, Always;
             Trap / trap : Anchored "baml_rt_trap" (Ptr, I8, I64, I64) -> () [Void], GC_THROW, Always;
-            Eprintln / eprintln : Anchored "baml_rt_eprintln_start" (Ptr, I8, Value, Ptr) -> (I8) [Resumable], RESUMABLE, Always;
+            LogEmit / log_emit : Anchored "baml_rt_log_emit_start" (Ptr, Ptr, Usize, Ptr) -> (I8) [Resumable], RESUMABLE, Always;
 
             Fmod / fmod : Leaf "baml_rt_fmod" (F64, F64) -> (F64) [Float], NONE, Always;
 

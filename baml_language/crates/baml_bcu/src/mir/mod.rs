@@ -424,6 +424,13 @@ pub fn inline_scope_chain(
 pub enum InlineCallee {
     /// A module-level function ([`FuncId`]).
     Func(FuncId),
+    /// A call-site-sensitive `inline function` (which has no standalone `.bcu` slot).
+    Inline {
+        /// Display name for stack traces (e.g. `"my_pkg.assert_positive"`).
+        name: String,
+        /// Source file of the `inline function` definition, if available.
+        file: Option<crate::ids::BcuFileId>,
+    },
     /// The `ordinal`-th synthetic child of `kind` lowered inside `parent`.
     Synthetic {
         parent: Box<InlineCallee>,
@@ -442,12 +449,13 @@ impl InlineCallee {
         }
     }
 
-    /// The top-level module [`FuncId`] enclosing this callee.
-    pub fn root_func(&self) -> FuncId {
+    /// The top-level module [`FuncId`] enclosing this callee, if backed by a `.bcu` slot.
+    pub fn root_func(&self) -> Option<FuncId> {
         let mut current = self;
         loop {
             match current {
-                Self::Func(id) => return *id,
+                Self::Func(id) => return Some(*id),
+                Self::Inline { .. } => return None,
                 Self::Synthetic { parent, .. } => current = parent,
             }
         }
@@ -556,13 +564,18 @@ pub struct Statement {
     pub span: Option<BcuSpan>,
 }
 
-/// Log level for the `Log` intrinsic.
+/// Compile-time site token deferred inside an `inline function` (BEP-105).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
-pub enum LogLevel {
-    Info,
-    Debug,
-    Warn,
-    Error,
+pub enum SiteToken {
+    File,
+    Line,
+    Column,
+    Function,
+    /// User-facing `__PACKAGE_NAME__`: materializes to `Constant::String(package_name)`.
+    PackageName,
+    /// Stdlib-only `site_package()` (via `//baml:trust_me_bro`, powering
+    /// `reflect.Package.current()`): materializes to `Rvalue::PackageConst(DepSlot::SELF)`.
+    Package,
 }
 
 /// Built-in telemetry trace hook mode.
@@ -578,8 +591,6 @@ pub enum BuiltinTraceHook {
 /// Compiler intrinsic operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum IntrinsicOp {
-    /// `log.info`, `log.debug`, `log.warn`, `log.error` — emit a `$baml_log` event.
-    Log(LogLevel),
     /// `let type T = ..`: bind an exact runtime type value into this bytecode
     /// frame's type slot `slot`, which holds `T` from here until it is bound
     /// again. `param` is the index of `T`'s type parameter, which tells it
@@ -606,10 +617,6 @@ impl IntrinsicOp {
     pub fn signature(self) -> Vec<IntrinsicParam> {
         let param = |name, ty| IntrinsicParam { name, ty };
         match self {
-            IntrinsicOp::Log(_) => vec![
-                param("data", RuntimeTy::Unknown),
-                param("event_name", RuntimeTy::optional(RuntimeTy::String)),
-            ],
             IntrinsicOp::BindType { .. } => vec![param("type", RuntimeTy::Type)],
             IntrinsicOp::ApplyTraceHook => vec![param("hook_result", RuntimeTy::Unknown)],
             IntrinsicOp::BuiltinTraceHook(_) => Vec::new(),
@@ -1136,8 +1143,15 @@ pub enum Rvalue {
         scoped_ty: Option<Box<RuntimeTy>>,
     },
 
-    /// Reify the package lexically enclosing this call site.
-    CurrentPackage,
+    /// Deferred compile-time site token inside an `inline function` (BEP-105).
+    /// Materialized to a constant (`string` / `int`) or [`Self::PackageConst`]
+    /// when expanded into a non-`inline` caller. Never allowed in finalized `.bcu`.
+    Site(SiteToken),
+
+    /// Pinned package identity (`DepSlot::SELF` in `.bcu`, relocated to
+    /// `DepSlot(PackageIdx::raw)` by `baml_mir_linker`). Unlike floating
+    /// `CurrentPackage`, remains invariant under optimizer cross-package inlining.
+    PackageConst(baml_type::wire::DepSlot),
 
     /// Direct non-unwinding heap/runtime operation.
     Heap {
@@ -1232,7 +1246,8 @@ impl Rvalue {
             }
             Self::TraceHookSettings { .. } => false,
             Self::LoadType { .. }
-            | Self::CurrentPackage
+            | Self::Site(_)
+            | Self::PackageConst(_)
             | Self::Uint8Array(_)
             | Self::IsOmitted(_)
             | Self::Take(_)

@@ -674,6 +674,7 @@ impl ExprBody {
                 }
             }
             Expr::Literal(lit) => lit.to_string(),
+            Expr::SiteToken(tok) => tok.as_str().to_string(),
             Expr::Null => "null".to_string(),
             _ => "...".to_string(),
         }
@@ -1023,10 +1024,34 @@ impl ArrayExprElement {
     }
 }
 
+/// Compile-time site token (`__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE_NAME__`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SiteToken {
+    File,
+    Line,
+    Column,
+    Function,
+    PackageName,
+}
+
+impl SiteToken {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "__FILE__",
+            Self::Line => "__LINE__",
+            Self::Column => "__COLUMN__",
+            Self::Function => "__FUNCTION__",
+            Self::PackageName => "__PACKAGE_NAME__",
+        }
+    }
+}
+
 /// Expressions — modeled after `Expr` in `body.rs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
     Literal(Literal),
+    /// Compile-time source site token (`__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE_NAME__`).
+    SiteToken(SiteToken),
     /// Byte string literal: `b"hello"`, `b"\x00\xFF"`.
     /// Stores the fully-resolved bytes (escape sequences already processed).
     ByteStringLiteral(Vec<u8>),
@@ -1880,6 +1905,8 @@ pub struct FunctionDef {
     pub metadata: FunctionMetadata,
     /// Joined `///` doc-comment lines preceding this declaration.
     pub docstring: Option<std::string::String>,
+    /// True when declared with `inline function` (BEP-105).
+    pub is_inline: bool,
     /// True when this fn is preceded by a `//baml:tagged_string` marker
     /// comment. BEP-049 §10: such fns are callable as tagged template
     /// tags (a tag name immediately followed by a backtick literal), and
@@ -2120,6 +2147,8 @@ pub struct MethodSigDef {
     pub return_type: Option<TypeExpr>,
     pub throws: Option<TypeExpr>,
     pub docstring: Option<std::string::String>,
+    /// True when written as `inline function` (rejected on interface signatures).
+    pub is_inline: bool,
     pub span: TextRange,
     pub name_span: TextRange,
 }

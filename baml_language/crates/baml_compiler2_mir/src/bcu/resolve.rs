@@ -15,7 +15,7 @@ use baml_compiler2_hir::{
         interface_data, let_data, method_owner,
     },
     loc::{DeclRef, ImplLoc},
-    package::{is_served_from_interface, package_functions, package_items, visible_packages},
+    package::{is_served_from_interface, package_items, visible_packages},
 };
 use baml_compiler2_hir_ty::{
     extern_loc::{
@@ -394,6 +394,13 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
         })
     }
 
+    pub(crate) fn resolve_dep_slot(&self, slot: baml_type::wire::DepSlot) -> SourceRoot {
+        self.slot_roots
+            .get(slot.0 as usize)
+            .copied()
+            .unwrap_or(self.root)
+    }
+
     fn type_def_index(&self) -> &FxHashMap<DeclName, TypeDefId> {
         self.type_def_by_decl.get_or_init(|| {
             let mut map =
@@ -431,6 +438,27 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
     /// Resolve a [`BcuFileId`] back to its [`SourceFile`].
     pub fn resolve_file(&self, file: BcuFileId) -> Option<SourceFile> {
         self.files_table().get(file.as_usize()).copied().flatten()
+    }
+
+    /// Metadata `(owner_root, rel_path, line_starts)` for a [`BcuFileId`],
+    /// working even for foreign files mounted from `.bmeta` with no `SourceFile`
+    /// in `db`.
+    pub(crate) fn file_meta(&self, file: BcuFileId) -> Option<(SourceRoot, &str, &[u32])> {
+        let idx = file.as_usize();
+        let path = self.module.files.get(idx)?.as_str();
+        let line_starts = self
+            .module
+            .file_line_starts
+            .get(idx)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let owner = self
+            .module
+            .foreign_file_owners
+            .iter()
+            .find_map(|&(fid, slot)| (fid == file).then(|| self.resolve_dep_slot(slot)))
+            .unwrap_or(self.root);
+        Some((owner, path, line_starts))
     }
 
     /// Resolve a [`BcuSpan`] back to a `baml_base::Span`.
@@ -519,7 +547,8 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                             });
                         }
                         FuncKey::GlobalInit(_) => {
-                            let base = package_functions(self.db, self.root).len();
+                            let base =
+                                super::lower::bcu_declared_functions(self.db, self.root).len();
                             if idx >= base {
                                 let init_plan =
                                     baml_compiler2_hir_ty::globals::package_global_init_plan(
@@ -537,7 +566,9 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                         | FuncKey::InterfaceDefault { .. }
                         | FuncKey::DefaultImplMethod { .. }
                         | FuncKey::ImplMethod { .. } => {
-                            if let Some(&loc) = package_functions(self.db, self.root).get(idx) {
+                            if let Some(&loc) =
+                                super::lower::bcu_declared_functions(self.db, self.root).get(idx)
+                            {
                                 return Some(ResolvedFunc::Function(DeclRef::Source(loc)));
                             }
                         }

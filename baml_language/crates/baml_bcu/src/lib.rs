@@ -61,8 +61,9 @@ pub use mangle::{
 pub use meta::{
     BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedEffectSet,
     ExportedEffects, ExportedEnumVariantAttrs, ExportedFieldAttrs, ExportedFunction, ExportedImpl,
-    ExportedImplOrigin, ExportedType, ExportedValue, ExternalCallTarget, ExternalLinkability,
-    FunctionThrowSets, PackageInterface, ReExport, ThrowFact, throw_set_key,
+    ExportedImplOrigin, ExportedInline, ExportedType, ExportedValue, ExternalCallTarget,
+    ExternalLinkability, FunctionThrowSets, InlineBodyId, InlineMirSection, PackageInterface,
+    ReExport, ThrowFact, throw_set_key,
 };
 pub use mir::RustFnMeta;
 pub use module::{

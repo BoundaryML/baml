@@ -210,7 +210,185 @@ impl BcuMeta {
                 Ok(name.map_key(|slot| slots.remap(*slot)))
             })
             .unwrap_or_else(|never| match never {});
+        if !self.inline_mir.is_empty() {
+            canonicalize_inline_mir(&mut self.inline_mir, &mut self.rows, &slots);
+        }
         self
+    }
+}
+
+/// Canonicalize `inline_mir` tables and body order so `BcuMeta::payload_digest`
+/// is independent of lowering/discovery order.
+fn canonicalize_inline_mir(
+    section: &mut crate::meta::InlineMirSection,
+    rows: &mut crate::meta::PackageInterface<baml_type::WireName>,
+    slots: &SlotMap,
+) {
+    use crate::{
+        ids::{BcuFileId, FuncId, GlobalId, TypeDefId},
+        meta::InlineBodyId,
+    };
+
+    // 1. Remap DepSlots on files, type_defs, globals, and funcs.
+    for (_, slot) in &mut section.foreign_file_owners {
+        *slot = slots.remap(*slot);
+    }
+    for td in &mut section.type_defs {
+        td.0 = td.0.map_key(|s| slots.remap(*s));
+    }
+    for g in &mut section.globals {
+        g.0 = g.0.map_key(|s| slots.remap(*s));
+    }
+
+    // 2. Canonicalize files by (owner_dep_slot, path).
+    let file_count = section.files.len();
+    let mut file_owners: Vec<DepSlot> = vec![DepSlot::SELF; file_count];
+    for &(fid, slot) in &section.foreign_file_owners {
+        if let Some(entry) = file_owners.get_mut(fid.as_usize()) {
+            *entry = slot;
+        }
+    }
+    let mut file_order: Vec<usize> = (0..file_count).collect();
+    file_order.sort_by(|&a, &b| {
+        file_owners[a]
+            .0
+            .cmp(&file_owners[b].0)
+            .then_with(|| section.files[a].cmp(&section.files[b]))
+    });
+    let mut file_remap: Vec<BcuFileId> = vec![BcuFileId::new(0); file_count];
+    let old_files = std::mem::take(&mut section.files);
+    let old_line_starts = std::mem::take(&mut section.file_line_starts);
+    section.foreign_file_owners.clear();
+    for (new_idx, &old_idx) in file_order.iter().enumerate() {
+        let new_id = BcuFileId::new(u32::try_from(new_idx).expect("file index fits u32"));
+        file_remap[old_idx] = new_id;
+        section.files.push(old_files[old_idx].clone());
+        if let Some(ls) = old_line_starts.get(old_idx) {
+            section.file_line_starts.push(ls.clone());
+        }
+        let owner = file_owners[old_idx];
+        if !owner.is_self() {
+            section.foreign_file_owners.push((new_id, owner));
+        }
+    }
+
+    // 3. Canonicalize type_defs and globals by WireName.
+    let type_remap = sort_vec_by_key(&mut section.type_defs, |t| t.0.clone(), TypeDefId::new);
+    let global_remap = sort_vec_by_key(&mut section.globals, |g| g.0.clone(), GlobalId::new);
+
+    // 4. Remap DepSlots, files, types, globals in funcs and bodies.
+    let mut renumber = InlineRenumber {
+        slots,
+        files: &file_remap,
+        types: &type_remap,
+        globals: &global_remap,
+    };
+    for key in &mut section.funcs {
+        renumber.visit_func_key(key);
+    }
+    for body in &mut section.bodies {
+        renumber.visit_function(body);
+    }
+
+    // 5. Canonicalize funcs by Borsh-encoded FuncKey and renumber FuncIds in bodies.
+    let func_remap = sort_vec_by_key(&mut section.funcs, encoded, FuncId::new);
+    let mut renumber_funcs = RenumberFuncs(&func_remap);
+    for body in &mut section.bodies {
+        renumber_funcs.visit_function(body);
+    }
+
+    // 6. Canonicalize bodies in deterministic row order (rows.functions then rows.types class methods).
+    let old_bodies = std::mem::take(&mut section.bodies);
+    let mut body_remap: Vec<Option<InlineBodyId>> = vec![None; old_bodies.len()];
+    let mut next_body = |old: InlineBodyId| -> InlineBodyId {
+        if let Some(mapped) = body_remap[old.as_usize()] {
+            return mapped;
+        }
+        let new_id =
+            InlineBodyId::new(u32::try_from(section.bodies.len()).expect("bodies fit u32"));
+        section.bodies.push(old_bodies[old.as_usize()].clone());
+        body_remap[old.as_usize()] = Some(new_id);
+        new_id
+    };
+    rows.for_each_inline_mut(|inline| {
+        inline.body = next_body(inline.body);
+    });
+}
+
+/// Sorts `items` by `key` and returns `old_idx -> new_id`.
+fn sort_vec_by_key<T, K: Ord, I: Copy>(
+    items: &mut Vec<T>,
+    mut key: impl FnMut(&T) -> K,
+    make_id: impl Fn(u32) -> I,
+) -> Vec<I> {
+    let mut keyed: Vec<(K, usize, T)> = std::mem::take(items)
+        .into_iter()
+        .enumerate()
+        .map(|(old, item)| (key(&item), old, item))
+        .collect();
+    keyed.sort_by(|(a, _, _), (b, _, _)| a.cmp(b));
+    let mut remap: Vec<I> = (0..keyed.len())
+        .map(|i| make_id(u32::try_from(i).expect("table ids fit u32")))
+        .collect();
+    for (new, (_, old, item)) in keyed.into_iter().enumerate() {
+        remap[old] = make_id(u32::try_from(new).expect("table ids fit u32"));
+        items.push(item);
+    }
+    remap
+}
+
+struct InlineRenumber<'a> {
+    slots: &'a SlotMap,
+    files: &'a [crate::ids::BcuFileId],
+    types: &'a [TypeDefId],
+    globals: &'a [GlobalId],
+}
+
+impl MirVisitorMut for InlineRenumber<'_> {
+    fn visit_file(&mut self, id: &mut crate::ids::BcuFileId) {
+        *id = self.files[id.as_usize()];
+    }
+
+    fn visit_type_def(&mut self, id: &mut TypeDefId) {
+        *id = self.types[id.as_usize()];
+    }
+
+    fn visit_global(&mut self, id: &mut GlobalId, _use: GlobalUse) {
+        *id = self.globals[id.as_usize()];
+    }
+
+    fn visit_runtime_ty(&mut self, ty: &mut RuntimeTy) {
+        ty.visit_heads_mut(&mut |head| self.visit_type_def(head));
+    }
+
+    fn visit_realized_ty(&mut self, ty: &mut RealizedTy) {
+        ty.visit_heads_mut(&mut |head| self.visit_type_def(head));
+    }
+
+    fn visit_template(&mut self, ty: &mut TyTemplate) {
+        ty.visit_heads_mut(&mut |head| self.visit_type_def(head));
+    }
+
+    fn visit_rvalue(&mut self, rvalue: &mut crate::mir::Rvalue) {
+        if let crate::mir::Rvalue::PackageConst(slot) = rvalue {
+            *slot = self.slots.remap(*slot);
+        }
+        self.super_rvalue(rvalue);
+    }
+
+    fn visit_func_key(&mut self, key: &mut FuncKey) {
+        match key {
+            FuncKey::Free(name) => *name = name.map_key(|slot| self.slots.remap(*slot)),
+            FuncKey::ImplMethod { slot, .. } => *slot = self.slots.remap(*slot),
+            FuncKey::Method { .. }
+            | FuncKey::InterfaceDefault { .. }
+            | FuncKey::DefaultImplMethod { .. }
+            | FuncKey::GlobalInit(_)
+            | FuncKey::PackageInit
+            | FuncKey::TestInit
+            | FuncKey::TagThunk { .. } => {}
+        }
+        self.super_func_key(key);
     }
 }
 
@@ -281,6 +459,13 @@ impl MirVisitorMut for Renumber<'_> {
 
     fn visit_template(&mut self, ty: &mut TyTemplate) {
         ty.visit_heads_mut(&mut |head| self.visit_type_def(head));
+    }
+
+    fn visit_rvalue(&mut self, rvalue: &mut crate::mir::Rvalue) {
+        if let crate::mir::Rvalue::PackageConst(slot) = rvalue {
+            *slot = self.slots.remap(*slot);
+        }
+        self.super_rvalue(rvalue);
     }
 
     fn visit_func_key(&mut self, key: &mut FuncKey) {
@@ -507,6 +692,7 @@ mod tests {
             compiler_version: "test".to_owned(),
             dependencies: diamond().dependencies,
             rows,
+            inline_mir: crate::InlineMirSection::default(),
         }
     }
 

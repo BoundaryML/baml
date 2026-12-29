@@ -2217,3 +2217,76 @@ fn reindenting_a_function_selects_nothing() {
     let head = edit(MINUS, "    a\n    - 1\n", "        a\n        - 1\n");
     assert_eq!(selected(MINUS, &head), Vec::<String>::new());
 }
+
+#[test]
+fn package_token_and_inline_wrapper_select_but_log_info_does_not_taint() {
+    let base = r#"function untouched() -> int {
+    1
+}
+
+inline function cur_pkg() -> reflect.Package throws never {
+    reflect.Package.current()
+}
+
+test "uses_current_package" {
+    let p = reflect.Package.current();
+    assert.is_true(p == reflect.Package.current())
+}
+
+test "uses_inline_pkg_wrapper" {
+    let p = cur_pkg();
+    assert.is_true(p == cur_pkg())
+}
+
+test "only_logs_and_pkg_name" {
+    log.info("hello");
+    assert.is_true(__PACKAGE_NAME__.length() > 0)
+}
+"#;
+    let head = edit(base, "    1\n}", "    2\n}");
+    assert_eq!(
+        selected(base, &head),
+        ["uses_current_package", "uses_inline_pkg_wrapper"],
+        "`reflect.Package.current()` and inline wrappers calling it must select on package edits, \
+         while `log.info` and `__PACKAGE_NAME__` must NOT falsely taint unrelated tests"
+    );
+}
+
+#[test]
+fn line_token_is_position_sensitive() {
+    let base = r#"function line_num() -> int throws never {
+    __LINE__
+}
+
+test "line" {
+    assert.equal(line_num(), 2)
+}
+
+test "plain" {
+    assert.equal(1, 1)
+}
+"#;
+    let head = format!("\n{base}");
+    assert_eq!(selected(base, &head), ["line"]);
+}
+
+#[test]
+fn catching_assertion_failed_is_position_sensitive() {
+    let base = r#"function check_assert() -> string throws never {
+    { assert.equal(1, 2); "" } catch_all_panics (e) {
+        baml.panics.AssertionFailed => e.message
+        _ => ""
+    }
+}
+
+test "catches_assert" {
+    assert.is_true(check_assert().includes(":2:"))
+}
+
+test "plain" {
+    assert.equal(1, 1)
+}
+"#;
+    let head = format!("\n{base}");
+    assert_eq!(selected(base, &head), ["catches_assert"]);
+}

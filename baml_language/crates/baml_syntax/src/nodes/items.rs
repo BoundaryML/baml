@@ -54,6 +54,7 @@ pub struct LetItem {
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionDef {
     pub docs: List<AnyDoc>,
+    pub inline_kw: Option<Token!["inline"]>,
     pub modifier: Option<Token![FunctionModifier]>,
     pub rust_crate: Option<Id<StringLit>>,
     pub kw: Token!["function"],
@@ -228,6 +229,7 @@ pub enum AnyInterfaceMember {
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MethodSig {
     pub docs: List<AnyDoc>,
+    pub inline_kw: Option<Token!["inline"]>,
     pub kw: Token!["function"],
     pub name: Result<Id<Name>, Missing>,
     pub generics: Option<Id<GenericParamList>>,
@@ -525,6 +527,9 @@ pub enum DirectiveKind {
     TrustMeBro,
     /// `//baml:trust_me_bro(suspend)`: inline MIR body function invoking a suspending op.
     TrustMeBroSuspend,
+    /// `//baml:internal`: language-internal stdlib helper (callable inside its own
+    /// defining package, hidden from external callers and public docs).
+    Internal,
     /// `//rust:async`: the Rust method of a rust function is async and may
     /// suspend the task.
     RustAsync,
@@ -554,6 +559,7 @@ impl DirectiveKind {
             "in_class_only" => Self::InClassOnly,
             "trust_me_bro" => Self::TrustMeBro,
             "trust_me_bro(suspend)" => Self::TrustMeBroSuspend,
+            "internal" => Self::Internal,
             name => {
                 if let Some(methods) = name.strip_prefix("dispatches ") {
                     Self::Dispatches(DispatchMethods::parse(methods)?)

@@ -33,8 +33,8 @@ use baml_syntax::{
         AwaitExpr, BinaryExpr, BreakExpr, CallExpr, ContinueExpr, EnvAccessExpr, FieldAccessExpr,
         FileTree, GenericApplyExpr, IndexExpr, IsExpr, LiteralExpr, MapEntry, MapLiteral,
         ObjectField, ObjectLiteral, OptionalCallExpr, OptionalFieldAccessExpr, OptionalIndexExpr,
-        ParenExpr, PathExpr, ReturnExpr, SpecExpr, SpreadElement, StringLit, TaggedTemplateExpr,
-        ThrowExpr, TupleExpr, TupleFieldExpr, UnaryExpr, UpcastExpr,
+        ParenExpr, PathExpr, ReturnExpr, SiteTokenExpr, SpecExpr, SpreadElement, StringLit,
+        TaggedTemplateExpr, ThrowExpr, TupleExpr, TupleFieldExpr, UnaryExpr, UpcastExpr,
     },
     ops::{BinaryOp, BinaryOpTok},
     token::{Token, TokenIdx, TokenKind, punct},
@@ -111,6 +111,7 @@ fn is_atom(expr: AnyExpr) -> bool {
     matches!(
         expr,
         AnyExpr::Path(_)
+            | AnyExpr::SiteToken(_)
             | AnyExpr::EnvAccess(_)
             | AnyExpr::Array(_)
             | AnyExpr::String(_)
@@ -249,7 +250,8 @@ fn unary_operand(f: &Formatter<'_>, expr: AnyExpr) -> Operand {
         inner = next;
     }
     let bare = !matches!(inner, AnyExpr::Paren(_))
-        && (binds_as_postfix_operand(f, inner) || matches!(inner, AnyExpr::Literal(_)));
+        && (binds_as_postfix_operand(f, inner)
+            || matches!(inner, AnyExpr::Literal(_) | AnyExpr::SiteToken(_)));
     if !bare {
         parens.clear();
         inner = expr;
@@ -326,6 +328,12 @@ impl FormatNode for ParenExpr {
 // ---------------------------------------------------------------------------
 
 impl FormatNode for LiteralExpr {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        f.token(f.tree.get(id).token)
+    }
+}
+
+impl FormatNode for SiteTokenExpr {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         f.token(f.tree.get(id).token)
     }

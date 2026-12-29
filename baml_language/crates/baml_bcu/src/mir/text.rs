@@ -12,8 +12,8 @@ use baml_type::{BuiltinKind, CallLayout, typetag};
 
 use super::{
     AggregateKind, BasicBlock, BinOp, BoundFrame, BuiltinTraceHook, Constant, InlineCallee,
-    InlineScope, IntrinsicOp, Local, LogLevel, MirFunction, MirFunctionBody, MirFunctionKind,
-    Operand, OperandKind, Place, RealizedTy, RuntimeTy, Rvalue, Statement, StatementKind,
+    InlineScope, IntrinsicOp, Local, MirFunction, MirFunctionBody, MirFunctionKind, Operand,
+    OperandKind, Place, RealizedTy, RuntimeTy, Rvalue, SiteToken, Statement, StatementKind,
     SwitchKey, SyntheticKind, Terminator, TyTemplate, TyTemplateInterface, UnaryOp,
 };
 use crate::ids::{FuncId, GlobalId, TypeDefId};
@@ -367,7 +367,7 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
                     }
                     write!(self.f, ")")?;
                 }
-                IntrinsicOp::ApplyTraceHook | IntrinsicOp::Log(_) | IntrinsicOp::KeepAlive => {
+                IntrinsicOp::ApplyTraceHook | IntrinsicOp::KeepAlive => {
                     let name = intrinsic_name(*op).expect("a named intrinsic");
                     write!(self.f, "intrinsic {name}(")?;
                     self.operands(args)?;
@@ -788,7 +788,15 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
             Rvalue::LoadType { template, .. } => {
                 write!(self.f, "load_type({})", self.names.template(template))
             }
-            Rvalue::CurrentPackage => self.f.write_str("current_package"),
+            Rvalue::Site(token) => match token {
+                SiteToken::File => self.f.write_str("site(__FILE__)"),
+                SiteToken::Line => self.f.write_str("site(__LINE__)"),
+                SiteToken::Column => self.f.write_str("site(__COLUMN__)"),
+                SiteToken::Function => self.f.write_str("site(__FUNCTION__)"),
+                SiteToken::PackageName => self.f.write_str("site(__PACKAGE_NAME__)"),
+                SiteToken::Package => self.f.write_str("site_package()"),
+            },
+            Rvalue::PackageConst(slot) => write!(self.f, "package_const({})", slot.0),
             Rvalue::MakeGenericFunction {
                 func,
                 type_arg_templates,
@@ -930,13 +938,9 @@ pub fn trace_hook_from_name(name: &str) -> Option<BuiltinTraceHook> {
         .map(|&(mode, _)| mode)
 }
 
-const INTRINSICS: [(IntrinsicOp, &str); 6] = [
+const INTRINSICS: [(IntrinsicOp, &str); 2] = [
     (IntrinsicOp::ApplyTraceHook, "apply_trace_hook"),
     (IntrinsicOp::KeepAlive, "keep_alive"),
-    (IntrinsicOp::Log(LogLevel::Info), "log_info"),
-    (IntrinsicOp::Log(LogLevel::Debug), "log_debug"),
-    (IntrinsicOp::Log(LogLevel::Warn), "log_warn"),
-    (IntrinsicOp::Log(LogLevel::Error), "log_error"),
 ];
 
 /// The name `intrinsic <name>(..)` spells `op` with, for the intrinsics that

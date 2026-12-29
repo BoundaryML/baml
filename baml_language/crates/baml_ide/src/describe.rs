@@ -3219,4 +3219,27 @@ function lambda_local_describe() -> string {
         assert_eq!(descs[0].shape, "let target: string");
         assert_eq!(descs[0].resolved_type.as_deref(), Some("string"));
     }
+
+    #[test]
+    fn describe_inline_function_shows_inline_keyword() {
+        let mut builder = ProjectTest::builder();
+        builder.source(
+            "inline.baml",
+            r#"
+inline function fast_add(a: int, b: int) -> int throws never {
+    a + b
+}
+"#,
+        );
+        let project = builder.build();
+
+        let descs = project.describe("fast_add");
+
+        assert_eq!(descs.len(), 1);
+        assert!(
+            descs[0].shape.starts_with("inline function fast_add("),
+            "expected `inline function fast_add(...)`, got: {}",
+            descs[0].shape
+        );
+    }
 }

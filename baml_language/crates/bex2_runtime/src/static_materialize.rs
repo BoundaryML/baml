@@ -456,6 +456,12 @@ impl MaterializedProgram {
         self.dynamic.package_by_runtime_id(id, &self.packages)
     }
 
+    /// Inverse of [`Self::package_by_runtime_id`]: returns the runtime id of a
+    /// live `PackageObject` (static host or dynamically grafted).
+    pub fn runtime_id_of_package(&self, pkg: ThinPtr<PackageObject>) -> Option<u32> {
+        self.dynamic.runtime_id_of_package(pkg, &self.packages)
+    }
+
     /// The registry of packages loaded at run time.
     pub fn dynamic_packages(&self) -> &crate::dynamic::Registry {
         &self.dynamic

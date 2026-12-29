@@ -317,6 +317,7 @@ impl MirNames for ModuleRenderer<'_> {
     fn callee(&self, callee: &InlineCallee) -> String {
         match callee {
             InlineCallee::Func(func_id) => self.func(*func_id),
+            InlineCallee::Inline { name, .. } => format!("inline({name})"),
             InlineCallee::Synthetic {
                 parent,
                 kind,
@@ -685,9 +686,9 @@ mod tests {
             AggregateKind, AllocHeapOp, BasicBlock, BinOp, BlockId, BuiltinTraceHook, CallHeapOp,
             CellId, Constant, FunctionMeta, FunctionOrigin, ImplKey, ImplRule, InlineCallee,
             InlineHeapOp, InlineScope, InlineScopeId, IntrinsicOp, Landing, Local, LocalDecl,
-            LogLevel, MirFunction, MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place,
-            RealizedTy, RuntimeInterface, RuntimeInterfaceBound, RuntimeSignature, RuntimeTy,
-            Rvalue, Statement, StatementKind, SwitchKey, SyntheticKind, Terminator, TyTemplate,
+            MirFunction, MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place, RealizedTy,
+            RuntimeInterface, RuntimeInterfaceBound, RuntimeSignature, RuntimeTy, Rvalue,
+            Statement, StatementKind, SwitchKey, SyntheticKind, Terminator, TyTemplate,
             TyTemplateInterface, TypeTest, UnaryOp,
         },
     };
@@ -1068,11 +1069,8 @@ mod tests {
                             },
                             Statement {
                                 kind: StatementKind::Intrinsic {
-                                    op: IntrinsicOp::Log(LogLevel::Info),
-                                    args: vec![
-                                        Operand::Copy(Place::Local(Local(6))),
-                                        Operand::Constant(Constant::Null),
-                                    ],
+                                    op: IntrinsicOp::KeepAlive,
+                                    args: vec![Operand::Copy(Place::Local(Local(6)))],
                                 },
                                 span: None,
                             },
