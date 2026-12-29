@@ -1066,7 +1066,7 @@ fn interface_method(
 }
 
 /// After the body's `{`: an expression body, or a removed `client`/`prompt`
-/// body, skipped with its one report.
+/// body, skipped with one report, and one for each `type_builder` block in it.
 fn function_body(
     p: &mut Parser<'_, '_>,
     l: Token!["{"],
@@ -1080,8 +1080,22 @@ fn function_body(
             message: AI_FUNCTION_REMOVED.to_string(),
             range: p.cur.error_range(),
         };
-        if !p.cur.skip_open_braces(removed_body_ends) {
-            p.unexpected("'}'");
+        // A `type_builder` block nests item heads, so it is skipped apart.
+        while !p.cur.skip_open_braces(|cur, open_braces| {
+            removed_body_ends(cur, open_braces)
+                || (open_braces == 1 && at_removed_type_builder(cur))
+        }) {
+            if at_removed_type_builder(p.cur)
+                && let Some(kw) = p.cur.eat::<ctx::TypeBuilder>()
+            {
+                let error = type_builder_removed_error(p, kw.idx);
+                p.out.report(error);
+                p.cur.eat::<punct::Colon>();
+                skip_removed_body(p, |_| false);
+            } else {
+                p.unexpected("'}'");
+                break;
+            }
         }
         AnyFunctionBody::Bogus(p.bogus_since(Mark::of(l), error))
     } else {

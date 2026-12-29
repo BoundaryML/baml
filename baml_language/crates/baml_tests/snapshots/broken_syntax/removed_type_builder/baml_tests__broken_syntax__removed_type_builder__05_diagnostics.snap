@@ -11,31 +11,13 @@ source: crates/baml_tests/src/generated_tests.rs
    ·      ╰── `client`/`prompt` functions were removed; build an `ai.FunctionSpec` in an ordinary function body and run it with `ai.Agent`
    ╰────
 
-  [parse] E0010
-
-  × unexpected token
-    ╭─[removed_type_builder.baml:11:5]
- 11 │     class LlmInner {
-    ·     ──┬──
-    ·       ╰── expected `'}'`, found `class`
-    ╰────
-
   [parse] E0098
 
   × removed language feature
-    ╭─[removed_type_builder.baml:14:5]
- 14 │     dynamic class LlmDynamic {
-    ·     ───┬───
-    ·        ╰── `dynamic class` definitions were removed; runtime type construction is `reflect` (BEP-066)
-    ╰────
-
-  [parse] E0010
-
-  × unexpected token
-    ╭─[removed_type_builder.baml:17:3]
- 17 │   }
-    ·   ┬
-    ·   ╰── expected `top-level declaration`, found `'}'`
+    ╭─[removed_type_builder.baml:10:3]
+ 10 │   type_builder {
+    ·   ──────┬─────
+    ·         ╰── `type_builder` blocks were removed; runtime type construction is `reflect` (BEP-066)
     ╰────
 
   [parse] E0098

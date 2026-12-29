@@ -120,6 +120,30 @@ fn a_test_inside_a_removed_prompt_does_not_end_the_body() {
     assert_eq!((items, parse.errors.len()), (1, 1), "{:?}", parse.errors);
 }
 
+/// A `type_builder` block in a removed body gets its own report, and the
+/// `class` heads inside it do not end the body.
+#[test]
+fn a_type_builder_in_a_removed_body_is_reported_and_skipped() {
+    for colon in ["", ":"] {
+        let parse = parse(&format!(
+            "function F() -> string {{\n  client: \"openai/gpt-4o\"\n  prompt: `hello`\n  type_builder{colon} {{\n    class Inner {{\n      a int\n    }}\n    dynamic class D {{\n      b int\n    }}\n  }}\n}}\nclass Next {{}}\n"
+        ));
+        let items = parse
+            .tree
+            .list(parse.tree.get(parse.tree.root()).items)
+            .len();
+        assert_eq!((items, parse.errors.len()), (2, 2), "{:?}", parse.errors);
+        assert!(
+            parse
+                .errors
+                .iter()
+                .all(|error| matches!(error, crate::ParseError::RemovedFeature { .. })),
+            "{:?}",
+            parse.errors
+        );
+    }
+}
+
 #[test]
 fn missing_pieces_are_reported_once() {
     insta::assert_snapshot!(tree(
