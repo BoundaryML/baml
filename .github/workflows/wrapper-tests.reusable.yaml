@@ -68,7 +68,7 @@ jobs:
           set -euo pipefail
           direnv allow .envrc
           direnv export gha >> "$GITHUB_ENV"
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Check installer bootstrap compatibility
