@@ -34,13 +34,10 @@
 //! while the top-level `impls` array is a *declaration set* (this package
 //! only).
 //!
-//! The JSON is a wire contract: `tools/stdlib-matrix` decodes it (its
-//! `models.baml` lists the fields it consumes), and the deployed matrix
-//! ratchets on the document's content hash. This module reproduces the
+//! The JSON is a wire contract for external consumers. This module reproduces the
 //! pre-rework `baml_surface` exporter's output byte for byte; do not change
 //! shapes, id spellings, or ordering without bumping [`FORMAT_VERSION`].
-//! (Adding fields is non-breaking — decoders ignore undeclared fields — but
-//! still moves the content hash, i.e. costs one full matrix re-judge.)
+//! (Adding fields is non-breaking: decoders ignore undeclared fields.)
 //!
 //! Known completeness gaps against the semantic model, deferred to an
 //! additive post-merge pass (ruled 2026-08-20): interface `requires` clauses
