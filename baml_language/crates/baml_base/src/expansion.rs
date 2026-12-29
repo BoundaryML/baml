@@ -135,6 +135,28 @@ impl Expansion {
         (from < to).then(|| TextRange::new(from, to))
     }
 
+    /// Whether the code at `range` of the new text can be less than what the user
+    /// wrote, since `comptime` code there has run or still has to.
+    pub fn is_changed_by_comptime(&self, range: TextRange) -> bool {
+        let first = self.part_at(range.start());
+        let parts = &self.parts[first..];
+        let parts = &parts[..parts.partition_point(|part| part.start < range.end())];
+        let is_left = |part: &ExpansionPart| {
+            matches!(
+                part.origin,
+                PartOrigin::Comptime(_) | PartOrigin::Internal(_)
+            )
+        };
+        // Code of which nothing is left has no part.
+        let has_gap = |pair: &[ExpansionPart]| match (pair[0].origin, pair[1].origin) {
+            (PartOrigin::Written(at), PartOrigin::Written(next)) => {
+                at + (pair[1].start - pair[0].start) != next
+            }
+            _ => false,
+        };
+        parts.iter().any(is_left) || parts.windows(2).any(has_gap)
+    }
+
     fn part_at(&self, offset: TextSize) -> usize {
         self.parts
             .partition_point(|part| part.start <= offset)

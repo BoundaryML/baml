@@ -17,7 +17,6 @@
 
 mod evaluate;
 mod generate;
-mod io;
 mod scan;
 
 use std::{

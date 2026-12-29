@@ -141,22 +141,111 @@ function c(order: Order) -> int {
 }
 
 #[test]
-fn run_time_values_and_io_are_not_there_at_compile_time() {
+fn run_time_values_are_not_there_at_compile_time() {
     check_reports(
         r#"class Order { id: string }
 function a(order: Order) -> string { comptime { order.id } }
-function b() -> string { comptime { baml.fs.read("config.json") } }
-function load() -> string { baml.fs.read("config.json") }
-function c() -> string { comptime { load() } }
-function d() -> int { comptime { baml.sys.panic("never"); 1 } }
-function e() -> int { comptime { e() } }
+function b() -> int { comptime { baml.sys.panic("never"); 1 } }
+function c() -> int { comptime { c() } }
 "#,
         &[
             "2: `order` has no value at compile time",
-            "3: `baml.fs.read` does I/O, which is not possible at compile time",
-            "5: `load` uses `baml.fs.read`, which does I/O, and that is not possible at compile time",
-            "6: this code failed while compiling: never",
-            "7: this function needs its own result at compile time",
+            "3: this code failed while compiling: never",
+            "4: this function needs its own result at compile time",
+        ],
+    );
+}
+
+/// The clause is for all types, and one type can need less.
+#[test]
+fn a_copy_can_throw_less_than_its_function_says() {
+    check_reports(
+        r#"interface Named {
+    function names(self) -> string throws string {
+        comptime for (let f in reflect.fields<Self>()) {
+            comptime if (f.name == "bad") { throw "bad field"; }
+        }
+        "names"
+    }
+}
+class Good { x: int, implements Named {} }
+class Bad { bad: int, implements Named {} }
+function first<T>(x: T) -> string throws string {
+    comptime if (reflect.fields<T>()[0].name == "bad") { throw "bad" } else { "good" }
+}
+function never_throws<T>(x: T) -> string throws never { first(x) }
+function in_place() -> int throws string { comptime if (1 == 2) { throw "no" } else { 1 } }
+function a(good: Good, bad: Bad) -> string { first(good) + first(bad) }
+function b(good: Good) -> string { never_throws(good) }
+function c(bad: Bad) -> string { never_throws(bad) }
+"#,
+        &["14: declared throws is `never`, but this function may also throw `string`"],
+    );
+}
+
+/// It is an ordinary program, which runs in the folder of the package.
+#[test]
+fn comptime_code_can_do_io() {
+    let folder = project(
+        r#"interface Source { function load(self) -> string throws unknown }
+class FromFile {
+    path: string,
+    implements Source {
+        function load(self) -> string { baml.fs.read(self.path) }
+    }
+}
+function get(source: Source) -> string { source.load() }
+const direct = comptime { baml.fs.read("note.txt") };
+const indirect = comptime { get(FromFile { path: "note.txt" }) };
+function main() -> string { `${direct}, ${indirect}` }
+"#,
+    );
+    let main = |expected: &str| {
+        let printed = text(&run(folder.path(), &["run", "main"]));
+        assert!(printed.contains(expected), "{printed}");
+    };
+    let note = folder.path().join("note.txt");
+    fs::write(&note, "one").unwrap();
+    main("one, one");
+    fs::write(&note, "two").unwrap();
+    main("two, two");
+    fs::remove_file(&note).unwrap();
+    let printed = text(&run(folder.path(), &["check", "--output-preset", "agent"]));
+    for line in [9, 10] {
+        assert!(
+            printed.lines().any(|text| {
+                text.contains(&format!("main.baml:{line}:"))
+                    && text.contains("this code failed while compiling: ")
+            }),
+            "{printed}"
+        );
+    }
+}
+
+#[test]
+fn a_type_of_the_running_program_is_not_known_at_compile_time() {
+    check_reports(
+        r#"class Order { id: string }
+function a(ty: reflect.Type) -> unknown {
+    let type T = ty;
+    reflect.build<T>((f) -> { "a" })
+}
+function b(ty: reflect.Type) -> void {
+    let type T = ty;
+    comptime for (let f in reflect.fields<T>()) { }
+}
+function c() -> int {
+    comptime {
+        let type T = reflect.Type.of<Order>();
+        reflect.fields<T>().length()
+    }
+}
+function d() -> int { reflect.build<int>((f) -> { 1 }) }
+"#,
+        &[
+            "4: `T` is only known when the program runs, and `reflect.build` has to know it at compile time: use `reflect.Class.instantiate<T>(…)`, which checks the fields when it is called",
+            "8: `T` is only known when the program runs",
+            "16: this code failed while compiling: `int` is not a class, so it has no fields",
         ],
     );
 }

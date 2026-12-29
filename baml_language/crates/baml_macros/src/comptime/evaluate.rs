@@ -13,7 +13,6 @@ use text_size::{TextRange, TextSize};
 use super::{
     CopyKey, STUB, allow_copy_names,
     generate::{self, Code, Evaluator, Target, fragment},
-    io::Io,
     scan::{self, CallSite, Files},
     set_code,
 };
@@ -263,19 +262,6 @@ impl Evaluation<'_> {
                 && !errors.is_empty()
             {
                 failed.push((*index, errors));
-            }
-        }
-        if failed.is_empty() && elsewhere.is_none() {
-            let mut io = Io::default();
-            for (index, file, code) in &own {
-                let errors: Vec<_> = io
-                    .errors(db, *file)
-                    .into_iter()
-                    .filter_map(|(range, message)| Some((code.place_of(range)?, message)))
-                    .collect();
-                if !errors.is_empty() {
-                    failed.push((*index, errors));
-                }
             }
         }
         if !failed.is_empty() {

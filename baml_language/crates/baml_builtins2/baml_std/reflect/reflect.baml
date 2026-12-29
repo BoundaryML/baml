@@ -752,8 +752,11 @@ function field(object: unknown, field: root.class.Field) -> unknown
 /// reflect.build<Order>((f) -> { parse(row[f.name]) })
 /// ```
 ///
-/// Compiles to `Order { id: parse(row["id"]), … }`. `value` must be written in the
-/// call.
+/// Compiles to `Order { id: parse(row["id"]), … }`, so each value is checked
+/// against the type of its field, and a generic function that is called there can
+/// find its type from it. `value` must be written in the call, and `T` must be
+/// known at compile time. For a class that is only known when the program runs,
+/// use `reflect.Class.instantiate`, which checks the values when it is called.
 function build<T>(value: (field: root.class.Field) -> unknown throws unknown) -> T throws unknown {
     // Every call is replaced before a program is compiled.
     let values: map<string, unknown> = {};

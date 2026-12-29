@@ -346,6 +346,30 @@ impl<'a> Generator<'a> {
         })
     }
 
+    /// Whether `name` at `at` is from a `let type` that `range`, which runs now,
+    /// does not have.
+    fn is_run_time_type(&self, name: &str, at: TextSize, range: TextRange) -> bool {
+        nodes_under(self.tree, self.tree.root_id())
+            .into_iter()
+            .any(|id| {
+                let AnyId::TypeBindingStmt(id) = id else {
+                    return false;
+                };
+                let binding = self.range_of(id);
+                binding.end() <= at
+                    && !range.contains_range(binding)
+                    && self
+                        .tree
+                        .get(id)
+                        .name
+                        .is_ok_and(|found| &self.tree.text()[self.range_of(found)] == name)
+                    && self
+                        .index
+                        .parent(AnyNodeId::of(id))
+                        .is_some_and(|block| self.range(block).contains(at))
+            })
+    }
+
     /// The first variable in `node` that has no value yet.
     fn later_variable(&self, node: AnyNodeId) -> Option<(String, TextRange)> {
         let all = self.range(node);
@@ -950,6 +974,19 @@ impl<'a> Generator<'a> {
         let Ok(name) = self.tree.get(param.item).name else {
             return;
         };
+        let class = self.range(ty.node_id());
+        if self.is_run_time_type(&self.tree.text()[class], class.start(), class) {
+            let name = &self.tree.text()[class];
+            self.error(
+                class,
+                format!(
+                    "`{name}` is only known when the program runs, and `reflect.build` has to know \
+                     it at compile time: use `reflect.Class.instantiate<{name}>(…)`, which checks \
+                     the fields when it is called"
+                ),
+            );
+            return;
+        }
         for id in nodes_under(self.tree, AnyNodeId::of(body)) {
             if let AnyId::ReturnExpr(id) = id
                 && self.jump_target(AnyNodeId::of(id), true) == Some(AnyNodeId::of(lambda))
@@ -1070,6 +1107,10 @@ impl<'a> Generator<'a> {
                                      only use the type parameters of its own function"
                                 ),
                             );
+                        }
+                    } else if self.is_run_time_type(name, at.start(), range) {
+                        if range.contains_range(at) {
+                            self.error(at, format!("`{name}` is only known when the program runs"));
                         }
                     } else if let Some(text) = self.name_at_home(id, at) {
                         edits.push((at, text));
