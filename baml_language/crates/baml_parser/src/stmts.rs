@@ -19,7 +19,7 @@ use baml_syntax::{
 use crate::{
     cursor::{Cursor, Mark},
     error::ParseError,
-    expr::{ITEM_KEYWORD, Restrictions, at_expression_start, expr, stmt_expr},
+    expr::{Restrictions, at_expression_start, at_item_keyword, expr, stmt_expr},
     items::{TestPosition, test_def},
     lookahead::{at_binding_intro, looks_like_for_in},
     parser::{Parse, Parser},
@@ -69,7 +69,7 @@ pub(crate) fn body_lines(
         }
     }
     loop {
-        if p.cur.at(TokenKind::RBrace) || p.cur.at_end() || p.cur.at_set(ITEM_KEYWORD) {
+        if p.cur.at(TokenKind::RBrace) || p.cur.at_end() || at_item_keyword(p.cur) {
             break;
         }
         match stmt(p) {

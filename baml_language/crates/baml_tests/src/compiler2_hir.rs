@@ -1468,8 +1468,8 @@ builtin function intrinsic_fn() -> int
         assert_eq!(
             refused.join(" "),
             "2v break catch catch_all continue defer else extends for generator if \
-             implement implements in instanceof is let match my-prompts requires \
-             retry_policy return template_string test testset throw throws while"
+             implement in instanceof is let match my-prompts requires \
+             retry_policy return template_string test testset throw while"
         );
     }
 

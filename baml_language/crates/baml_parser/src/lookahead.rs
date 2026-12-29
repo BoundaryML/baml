@@ -69,6 +69,36 @@ pub(crate) fn binding_intro_at(cur: Cursor<'_>, n: usize) -> bool {
                 || cur.nth_is(n + 1, TokenKind::LParen)))
 }
 
+/// At `implements I` or `implements<T> I`, the head of an implementation:
+/// `implements` is a name anywhere else. An interface on the next line does
+/// not count, so that a name ending one line and a word starting the next stay
+/// apart.
+pub(crate) fn at_implements_head(cur: Cursor<'_>) -> bool {
+    if !cur.at(TokenKind::Implements) {
+        return false;
+    }
+    let interface_at = if cur.nth_is(1, TokenKind::Less) {
+        match generic_args_close(cur, cur.pos() + 1) {
+            Some(close) => close + 1,
+            None => return false,
+        }
+    } else {
+        cur.pos() + 1
+    };
+    cur.nth_is_ident_at(interface_at)
+        // `implements as x` links a field, `implements with { … }` updates a value.
+        && !matches!(
+            cur.kind_at_sig(interface_at),
+            Some(TokenKind::As | TokenKind::With)
+        )
+        && !cur.newline_between_sig(cur.pos(), interface_at)
+}
+
+/// At the `throws` of a clause. `throws:` is the next member, named `throws`.
+pub(crate) fn at_throws_clause(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Throws) && !cur.nth_is(1, TokenKind::Colon)
+}
+
 pub(crate) fn at_catch_clause_start(cur: Cursor<'_>) -> bool {
     matches!(
         cur.kind(0),

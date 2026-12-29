@@ -86,9 +86,6 @@ pub enum TokenKind {
     #[token("interface")]
     Interface,
     #[group(keyword)]
-    #[token("implements")]
-    Implements,
-    #[group(keyword)]
     #[token("implement")]
     Implement,
     #[group(keyword)]
@@ -158,9 +155,6 @@ pub enum TokenKind {
     #[token("catch_all")]
     CatchAll,
     #[group(keyword)]
-    #[token("throws")]
-    Throws,
-    #[group(keyword)]
     #[token("spawn")]
     Spawn,
     #[group(keyword)]
@@ -194,6 +188,15 @@ pub enum TokenKind {
     // ----- contextual keywords: a name anywhere the grammar does not give
     // ----- them meaning. Logos prefers a `#[token]` over a regex of the same
     // ----- length, so these win over `Word`; a longer word (`typed`) is a `Word`.
+    /// Opens an implementation only before the interface it implements; see
+    /// the parser's `at_implements_head`.
+    #[group(contextual)]
+    #[token("implements")]
+    Implements,
+    /// Opens a clause only after a return type. Never the first name of a type.
+    #[group(contextual)]
+    #[token("throws")]
+    Throws,
     #[group(contextual)]
     #[token("type")]
     Type,
@@ -722,13 +725,11 @@ pub mod sets {
             TokenKind::Enum,
             TokenKind::Function,
             TokenKind::Interface,
-            TokenKind::Implements,
             TokenKind::Implement,
             TokenKind::Extends,
             TokenKind::Requires,
             TokenKind::Spawn,
             TokenKind::Await,
-            TokenKind::Throws,
         ]));
     }
 }

@@ -909,3 +909,115 @@ function f(v: int | string, xs: (int | string)[], b: Box, pair: (int | string, s
         "expected parse error for bare `_: int` without `let`"
     );
 }
+
+#[test]
+fn throws_and_implements_are_names_where_they_open_nothing() {
+    for text in [
+        // The shapes `ast.Function` and `ast.Class` are declared with.
+        "class Function {\n  returns: Type\n  throws: Type?\n  body: Block\n}",
+        "class Class {\n  methods: Function[]\n  implements: Implements[]\n  tags: Tag[]\n}",
+        "class C { throws: int, implements: int }",
+        "class C {\n  throws int\n  x: int\n}",
+        "interface I {\n  throws: int\n  implements: int\n}",
+        "enum E { throws implements }",
+        "function f(throws: int, implements: int) -> int { throws + implements }",
+        "function f(c: C) -> int { c.throws + c.implements }",
+        "function f(c: C?) -> int? { c?.throws }",
+        "function f() -> C { C { throws: 1, implements: 2 } }",
+        "function f(throws: int, implements: int) -> C { C { throws, implements } }",
+        "function f(c: C) -> int { let C { throws, implements } = c; throws }",
+        "function f() -> int { let throws = 1; let implements = 2\n implements\n}",
+        "function f() -> int { g(throws = 1, implements = 2) }",
+        "type T = (throws: int, implements: int) -> int throws E",
+        "implements I for C {\n  throws as implements\n  implements as throws\n}",
+    ] {
+        assert_eq!(errors(text), "", "{text}");
+    }
+}
+
+#[test]
+fn throws_and_implements_still_open_their_clauses() {
+    for (text, node) in [
+        ("function f() -> int throws E { 1 }", "ThrowsClause"),
+        (
+            "function f() -> int throws a.E | throw_.F { 1 }",
+            "ThrowsClause",
+        ),
+        ("type T = () -> int throws E", "ThrowsClause"),
+        ("const f = () -> int throws E { 1 }", "ThrowsClause"),
+        ("const f = () -> throws E { 1 }", "ThrowsClause"),
+        ("class C {\n  implements I { }\n}", "ImplementsBlock"),
+        ("class C {\n  implements a.I<int> { }\n}", "ImplementsBlock"),
+        (
+            "class C {\n  x: int\n  implements I { }\n}",
+            "ImplementsBlock",
+        ),
+        ("implements I for C { }", "ImplementsFor"),
+        ("implements<T> I<T> for C<T> { }", "ImplementsFor"),
+        ("default implements I for C { }", "ImplementsFor"),
+    ] {
+        let tree = tree(text);
+        assert!(
+            tree.contains(node) && !tree.contains("---"),
+            "{text}\n{tree}"
+        );
+    }
+    // The clause can follow its return type on the next line, and a field
+    // named `throws` can follow a function-typed one.
+    assert!(tree("function f() -> int\n  throws E { 1 }").contains("ThrowsClause"));
+    let fields = tree("class C {\n  f: () -> int\n  throws: int\n}");
+    assert!(
+        !fields.contains("ThrowsClause") && !fields.contains("---"),
+        "{fields}"
+    );
+}
+
+/// An `implements` head still marks where an unclosed body ends.
+#[test]
+fn an_implements_head_ends_an_unclosed_body() {
+    for text in [
+        "function f() -> int {\n  1\n\nimplements I for C { }\n",
+        "enum E {\n  A\n\nimplements I for C { }\n",
+        "function f() -> C {\n  C { x: 1\n\nimplements I for C { }\n",
+    ] {
+        assert!(
+            tree(text).contains("ImplementsFor"),
+            "{text}\n{}",
+            tree(text)
+        );
+    }
+}
+
+#[test]
+fn dollar_names_are_errors() {
+    for text in [
+        "function f() -> int { let $x = 1; 2 }",
+        "function f($x: int) -> int { 1 }",
+        "function f() -> int { $x }",
+        "function f() -> int { g($x = 1) }",
+        "function f(c: C) -> int { c.$x }",
+        "function $x() -> int { 1 }",
+        "class $x { }",
+        "class C { $x: int }",
+        "enum E { $x }",
+        "type T = $x",
+        "const $x = 1",
+    ] {
+        let errors = errors(text);
+        assert_eq!(
+            errors
+                .matches("`$x` is not a valid name: a name cannot start with `$`")
+                .count(),
+            1,
+            "{text}\n{errors}"
+        );
+    }
+    assert_eq!(errors("function f() -> int { g(1, $trace = t()) }"), "");
+    assert!(errors("function f() -> int { let $trace = 1; 2 }").contains("not a valid name"));
+    let parameter = errors("function f($trace: int) -> int { 1 }");
+    assert!(
+        parameter.contains("reserved for invocation tracing")
+            && !parameter.contains("not a valid name"),
+        "{parameter}"
+    );
+}

@@ -39,15 +39,15 @@ use crate::{
     error::ParseError,
     items::{Annotation, StringSite, dotted_name, param_list, string_lit},
     lookahead::{
-        PATH_SEGMENT, PLAIN_WORD, at_binding_intro, at_catch_clause_start,
-        brace_literal_before_body, brace_looks_like_fields, looks_like_generic_args,
-        looks_like_generic_lambda, looks_like_lambda, looks_like_map,
+        PATH_SEGMENT, PLAIN_WORD, at_binding_intro, at_catch_clause_start, at_implements_head,
+        at_throws_clause, brace_literal_before_body, brace_looks_like_fields,
+        looks_like_generic_args, looks_like_generic_lambda, looks_like_lambda, looks_like_map,
         looks_like_qualified_projection, looks_like_upcast,
     },
     parser::{Parse, Parser},
     patterns::{pattern, pattern_after_introducer},
     stmts::{block, body_block},
-    types::{MEMBER_NAME, any_type, qualified_path_expr},
+    types::{MEMBER_NAME, any_type, eat_throws, qualified_path_expr},
 };
 
 bitflags::bitflags! {
@@ -123,18 +123,23 @@ pub(crate) const EXPR_START: KindSet = EXPR_NAME
 
 /// Item keywords no statement can begin with: inside a block or an arm list
 /// one of these means the `}` was forgotten. `client` begins a path, `test`
-/// and `testset` a nested test.
+/// and `testset` a nested test. `implements` is a name unless it heads an
+/// implementation; see [`at_item_keyword`].
 pub(crate) const ITEM_KEYWORD: KindSet = KindSet::new(&[
     TokenKind::Class,
     TokenKind::Enum,
     TokenKind::Interface,
     TokenKind::Function,
-    TokenKind::Implements,
     TokenKind::Implement,
     TokenKind::Generator,
     TokenKind::RetryPolicy,
     TokenKind::TemplateString,
 ]);
+
+/// Whether an item no block can hold begins at the cursor.
+pub(crate) fn at_item_keyword(cur: Cursor<'_>) -> bool {
+    cur.at_set(ITEM_KEYWORD) || at_implements_head(cur)
+}
 
 /// Statement keywords: inside a brace literal one of these means the `}`
 /// was forgotten.
@@ -756,7 +761,12 @@ fn arg(p: &mut Parser<'_, '_>) -> Option<Id<Arg>> {
     let mark = p.cur.mark();
     let label = if p.cur.at_set(EXPR_NAME)
         && p.cur.nth_is(1, TokenKind::Equals)
-        && let Some(name) = p.eat_name(EXPR_NAME)
+        && let Some(name) = if p.cur.text_at(0) == Some("$trace") {
+            // The one `$` name a program writes: the reserved trace argument.
+            p.eat_dollar_name()
+        } else {
+            p.eat_name(EXPR_NAME)
+        }
         && let Some(eq) = p.cur.eat::<punct::Equals>()
     {
         Some(baml_syntax::nodes::ArgLabel { name, eq })
@@ -989,15 +999,12 @@ impl Parse for LambdaExpr {
         let mark = rejected_generics.map_or(Mark::of(l), |bogus| p.mark_of(AnyNodeId::of(bogus)));
         let params = param_list(p, l, Annotation::Optional);
         let arrow = p.expect_in::<AnyArrow>("'->' after lambda parameters");
-        let ret = if p.cur.at(TokenKind::LBrace) || p.cur.at(TokenKind::Throws) {
+        let ret = if p.cur.at(TokenKind::LBrace) || at_throws_clause(p.cur) {
             None
         } else {
             any_type(p).ok()
         };
-        let throws = p
-            .cur
-            .eat::<kw::Throws>()
-            .map(|kw| ThrowsClause::parse(p, kw));
+        let throws = eat_throws(p).map(|kw| ThrowsClause::parse(p, kw));
         let body = body_block(p, "lambda body '{'");
         p.alloc(
             mark,
@@ -1182,7 +1189,7 @@ fn match_with_scrutinee(
     let mut arms = Vec::new();
     let mut saw_line = false;
     if l.is_ok() {
-        while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() && !p.cur.at_set(ITEM_KEYWORD) {
+        while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() && !at_item_keyword(p.cur) {
             saw_line = true;
             if !crate::patterns::at_pattern_start(p.cur) {
                 p.unexpected("pattern");
@@ -1286,7 +1293,7 @@ impl Parse for CatchClause {
         let mut arms = Vec::new();
         let mut saw_line = false;
         if lbrace.is_ok() {
-            while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() && !p.cur.at_set(ITEM_KEYWORD) {
+            while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() && !at_item_keyword(p.cur) {
                 saw_line = true;
                 if !crate::patterns::at_pattern_start(p.cur) {
                     p.unexpected("pattern");

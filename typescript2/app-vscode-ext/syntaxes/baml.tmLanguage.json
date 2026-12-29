@@ -2740,7 +2740,7 @@
     },
     "implements-block": {
       "name": "meta.implements.baml",
-      "begin": "^\\s*(implements|implement)\\b",
+      "begin": "^\\s*(implements|implement)\\b(?!\\s*:)",
       "beginCaptures": {
         "1": {
           "name": "keyword.declaration.implements.baml"
@@ -2799,7 +2799,7 @@
     },
     "implements-for": {
       "name": "meta.implements-for.baml",
-      "begin": "^\\s*(implements|implement)\\b",
+      "begin": "^\\s*(implements|implement)\\b(?!\\s*:)",
       "beginCaptures": {
         "1": {
           "name": "keyword.declaration.implements.baml"
@@ -4965,7 +4965,7 @@
     },
     "type-throws-operator": {
       "name": "keyword.operator.expression.throws.baml",
-      "match": "\\bthrows\\b"
+      "match": "\\bthrows\\b(?!\\s*:)"
     },
     "typed-binding-pattern": {
       "name": "meta.pattern.binding.baml",

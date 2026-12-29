@@ -1066,10 +1066,11 @@ function Foo(t: TypeValue) -> string {
         let Expr::Call { callee, .. } = &body.exprs[tail_expr] else {
             panic!("expected call expression");
         };
-        let Expr::MemberAccess { member, .. } = &body.exprs[*callee] else {
-            panic!("expected member access callee");
+        // `implements` is an ordinary name, so this is a path like `t.name`.
+        let Expr::Path(segments) = &body.exprs[*callee] else {
+            panic!("expected path callee");
         };
-        assert_eq!(member.as_str(), "implements");
+        assert_eq!(segments.last().unwrap().as_str(), "implements");
     }
 
     #[test]
@@ -1354,14 +1355,12 @@ rust class BareClass {}
     }
 
     #[test]
-    fn old_rust_function_marker_is_an_ordinary_path() {
-        let func = first_function(&parse_and_lower(
-            "function f() -> int {\n  $rust_function\n}\n",
-        ));
-        assert!(
-            matches!(func.body, Some(FunctionBodyDef::Expr(..))),
-            "{:?}",
-            func.body
+    fn old_rust_function_marker_is_no_longer_a_name() {
+        let parsed = baml_parser::parse("function f() -> int {\n  $rust_function\n}\n");
+        assert_eq!(parsed.errors.len(), 1, "{:?}", parsed.errors);
+        assert_eq!(
+            parsed.errors[0].to_string(),
+            "`$rust_function` is not a valid name: a name cannot start with `$`"
         );
     }
 

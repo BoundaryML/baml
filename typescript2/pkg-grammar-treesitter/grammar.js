@@ -240,12 +240,22 @@ module.exports = grammar({
     // following lines (the parser is newline-blind here; so are we).
     field_declaration: ($) =>
       prec.right(
-        seq(
-          field('name', $.identifier),
-          optional(':'),
-          field('type', $._type),
-          repeat($.attribute),
-          optional(choice(',', ';')),
+        choice(
+          seq(
+            field('name', $.identifier),
+            optional(':'),
+            field('type', $._type),
+            repeat($.attribute),
+            optional(choice(',', ';')),
+          ),
+          // Contextual keywords: names when the colon follows.
+          seq(
+            field('name', alias(choice('throws', 'implements'), $.identifier)),
+            ':',
+            field('type', $._type),
+            repeat($.attribute),
+            optional(choice(',', ';')),
+          ),
         ),
       ),
 

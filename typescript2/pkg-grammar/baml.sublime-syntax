@@ -1331,7 +1331,7 @@ contexts:
     - include: implements-target
     - include: implements-body
   implements-block:
-    - match: '^\s*(implements|implement)\b'
+    - match: '^\s*(implements|implement)\b(?!\s*:)'
       captures:
         1: keyword.declaration.implements.baml
       push: implements-block--body
@@ -1362,7 +1362,7 @@ contexts:
     - include: implements-for-target
     - include: implements-body
   implements-for:
-    - match: '^\s*(implements|implement)\b'
+    - match: '^\s*(implements|implement)\b(?!\s*:)'
       captures:
         1: keyword.declaration.implements.baml
       push: implements-for--body
@@ -2496,7 +2496,7 @@ contexts:
         3: entity.name.namespace.baml
         4: entity.name.type.baml
   type-throws-operator:
-    - match: '\bthrows\b'
+    - match: '\bthrows\b(?!\s*:)'
       scope: keyword.operator.expression.throws.baml
   typed-binding-pattern:
     - match: '\b((?:let|const))\s+(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b\s*(:)'

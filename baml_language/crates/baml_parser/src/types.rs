@@ -16,7 +16,7 @@ use baml_syntax::{
         UnionArm, UnionType,
     },
     token::{
-        Ident, KindSet, TokenIdx, TokenKind, TokenSet as _, ctx, kw, lit, punct,
+        Ident, KindSet, TokenIdx, TokenKind, TokenSet as _, ctx, lit, punct,
         sets::{LiteralTypeToken, NameToken, StringToken},
     },
     tree::{AnyNode as _, AnyNodeId, Bogus, Id, Missing, NodeUnion as _, SepItem, TokenRange},
@@ -37,7 +37,6 @@ pub(crate) const MEMBER_NAME: KindSet = Ident::KINDS.union(KindSet::new(&[
     TokenKind::Class,
     TokenKind::Enum,
     TokenKind::Function,
-    TokenKind::Implements,
     TokenKind::Implement,
     TokenKind::Extends,
     TokenKind::Requires,
@@ -45,7 +44,7 @@ pub(crate) const MEMBER_NAME: KindSet = Ident::KINDS.union(KindSet::new(&[
 ]));
 const _: () = assert!(MEMBER_NAME.is_subset(NameToken::KINDS));
 
-use crate::lookahead::PATH_SEGMENT;
+use crate::lookahead::{PATH_SEGMENT, at_throws_clause};
 const _: () = assert!(PATH_SEGMENT.is_subset(NameToken::KINDS));
 
 const NUMBER: KindSet = KindSet::new(&[TokenKind::Bigint, TokenKind::Integer, TokenKind::Float]);
@@ -74,7 +73,8 @@ pub(crate) fn reject_unmatched_greater(p: &mut Parser<'_, '_>) {
 
 /// Whether the current token can start a type.
 pub(crate) fn is_at_type_start(cur: Cursor<'_>) -> bool {
-    cur.at_ident()
+    // `throws` ends a type; it never begins one.
+    (cur.at_ident() && !cur.at(TokenKind::Throws))
         || cur.at_in::<StringToken>()
         || cur.at_set(NUMBER)
         || cur.at_set(TYPE_START_PUNCT)
@@ -226,7 +226,9 @@ fn type_primary(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
         )));
     }
 
-    if let Some(head) = p.cur.eat_set::<NameToken>(Ident::KINDS) {
+    if !p.cur.at(TokenKind::Throws)
+        && let Some(head) = p.cur.eat_set::<NameToken>(Ident::KINDS)
+    {
         return Ok(AnyType::Path(path_type(p, head)));
     }
     if let Some(l) = p.cur.eat::<punct::LParen>() {
@@ -387,7 +389,7 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
         // followed by another function head is reported as ambiguous once the
         // whole type is built, instead of silently choosing this grouping.
         let ret = type_expr(p);
-        let throws = p.cur.eat::<kw::Throws>().map(|kw| throws_clause(p, kw));
+        let throws = eat_throws(p).map(|kw| throws_clause(p, kw));
         return Ok(AnyType::Function(p.alloc(
             mark,
             FunctionType {
@@ -495,6 +497,15 @@ fn qualified_projection(
     )
 }
 
+/// The `throws` of a clause, if the cursor is at one.
+pub(crate) fn eat_throws(p: &mut Parser<'_, '_>) -> Option<Token!["throws"]> {
+    if at_throws_clause(p.cur) {
+        p.cur.eat::<ctx::Throws>()
+    } else {
+        None
+    }
+}
+
 /// `E` after a function type's `throws`: the operand is part of the type
 /// being built.
 fn throws_clause(p: &mut Parser<'_, '_>, kw: Token!["throws"]) -> Id<ThrowsClause> {
@@ -521,8 +532,7 @@ fn function_type_param_name(p: &mut Parser<'_, '_>) -> Option<FunctionTypeParamN
     if !named {
         return None;
     }
-    crate::items::reject_reserved_trace_parameter(p);
-    let name = p.eat_name(crate::expr::EXPR_NAME)?;
+    let name = crate::items::eat_parameter_name(p)?;
     let question = p.cur.eat::<punct::Question>();
     let Some(colon) = p.cur.eat::<punct::Colon>() else {
         unreachable!("the shape was checked: a colon follows")

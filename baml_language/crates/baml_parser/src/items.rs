@@ -29,10 +29,10 @@ use crate::{
     cursor::{Cursor, Mark},
     error::ParseError,
     expr::{EXPR_NAME, Restrictions, at_expression_start, expr, with_clause},
-    lookahead::at_binding_intro,
+    lookahead::{at_binding_intro, at_implements_head},
     parser::{Parse, Parser},
     stmts::{Semi, at_let_type, block, body_block, let_stmt},
-    types::{MEMBER_NAME, any_type, is_at_type_start, reject_unmatched_greater},
+    types::{MEMBER_NAME, any_type, eat_throws, is_at_type_start, reject_unmatched_greater},
 };
 
 const HASH_STRING_REMOVED: &str = "Hash string literals like `#\"...\"#` are no longer supported. Use quoted strings or backtick strings instead.";
@@ -55,20 +55,20 @@ pub(crate) const TOP_LEVEL_KEYWORD: KindSet = KindSet::new(&[
     TokenKind::TemplateString,
 ]);
 
+/// Whether the cursor is at a [`TOP_LEVEL_KEYWORD`] that is not a name here.
+fn at_top_level_keyword(cur: Cursor<'_>) -> bool {
+    cur.at_set(TOP_LEVEL_KEYWORD) && (!cur.at(TokenKind::Implements) || at_implements_head(cur))
+}
+
 /// Reserved words of the interface syntax remain valid method and field-link
 /// names — notably on the reflection types.
 const FUNCTION_NAME: KindSet = Ident::KINDS.union(KindSet::new(&[
-    TokenKind::Implements,
     TokenKind::Implement,
     TokenKind::Extends,
     TokenKind::Requires,
     TokenKind::Interface,
 ]));
 const _: () = assert!(FUNCTION_NAME.is_subset(NameToken::KINDS));
-
-/// `@@name` segments: a name, or `throws` (`@@throws` is an attribute).
-const BLOCK_ATTR_NAME: KindSet = Ident::KINDS.insert(TokenKind::Throws);
-const _: () = assert!(BLOCK_ATTR_NAME.is_subset(NameToken::KINDS));
 
 /// Whether the cursor is at the head of an item no body can nest — `class
 /// Name {`, `function name(`, … — so a body still open here was
@@ -238,12 +238,15 @@ fn expect_name(p: &mut Parser<'_, '_>, expected: &str) -> Result<Id<Name>, Missi
     p.expect_name(Ident::KINDS, expected)
 }
 
-pub(crate) fn reject_reserved_trace_parameter(p: &mut Parser<'_, '_>) {
+/// The name of a parameter. `$trace` gets a report of its own.
+pub(crate) fn eat_parameter_name(p: &mut Parser<'_, '_>) -> Option<Id<Name>> {
     if p.cur.text_at(0) == Some("$trace") {
         p.error_here(
             "`$trace` is reserved for invocation tracing and cannot be declared as a parameter",
         );
+        return p.eat_dollar_name();
     }
+    p.eat_name(EXPR_NAME)
 }
 
 /// Where a string token is read: what is reported for it, and how.
@@ -450,11 +453,11 @@ fn trailing_attributes(p: &mut Parser<'_, '_>) -> List<Id<Attribute>> {
 impl Parse for BlockAttr {
     type Head = Token!["@@"];
     fn parse(p: &mut Parser<'_, '_>, at: Self::Head) -> Id<Self> {
-        let path = match p.cur.eat_set::<NameToken>(BLOCK_ATTR_NAME) {
+        let path = match p.cur.eat_set::<NameToken>(Ident::KINDS) {
             Some(head) => Ok(dotted_name(
                 p,
                 head,
-                BLOCK_ATTR_NAME,
+                Ident::KINDS,
                 "attribute name segment after dot",
             )),
             None => Err(p.missing("attribute name")),
@@ -810,9 +813,8 @@ pub(crate) fn param_list(
 /// without it the type must share the name's line.
 fn param(p: &mut Parser<'_, '_>, annotation: Annotation) -> Option<Id<Param>> {
     let mark = p.cur.mark();
-    reject_reserved_trace_parameter(p);
     let is_self = p.cur.at(TokenKind::SelfValue);
-    let name = if let Some(name) = p.eat_name(EXPR_NAME) {
+    let name = if let Some(name) = eat_parameter_name(p) {
         Ok(name)
     } else if annotation == Annotation::Required && is_at_type_start(p.cur) {
         // A bare type: the name is missing, the type is kept.
@@ -955,10 +957,7 @@ fn signature(p: &mut Parser<'_, '_>, kw: Token!["function"]) -> Signature {
         Err(p.missing("return type (->)"))
     };
 
-    let throws = p
-        .cur
-        .eat::<kw::Throws>()
-        .map(|kw| ThrowsClause::parse(p, kw));
+    let throws = eat_throws(p).map(|kw| ThrowsClause::parse(p, kw));
 
     Signature {
         kw,
@@ -1089,7 +1088,7 @@ impl Parse for LlmBody {
         let (mut has_client, mut has_prompt, mut has_tools) = (false, false, false);
         while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() {
             // A top-level keyword means a `}` is missing.
-            if p.cur.at_set(TOP_LEVEL_KEYWORD) {
+            if at_top_level_keyword(p.cur) {
                 break;
             }
             if p.cur.at(TokenKind::Client) && has_client {
@@ -1233,7 +1232,7 @@ fn enum_def(
         let mut members = Vec::new();
         while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() {
             // A top-level keyword means the closing brace is missing.
-            if p.cur.at_set(TOP_LEVEL_KEYWORD) {
+            if at_top_level_keyword(p.cur) {
                 break;
             }
             if let Some(at) = p.cur.eat::<punct::AtAt>() {
@@ -1246,15 +1245,14 @@ fn enum_def(
                 members.extend(reject_docs(p, &docs).map(AnyEnumMember::Bogus));
                 continue;
             }
-            if !p.cur.at_set(TOP_LEVEL_KEYWORD)
+            if !at_top_level_keyword(p.cur)
                 && let Some(name) = p.cur.eat_set::<NameToken>(Ident::KINDS)
             {
                 members.push(AnyEnumMember::Variant(EnumVariant::parse(p, (docs, name))));
             } else {
                 members.extend(reject_docs(p, &docs).map(AnyEnumMember::Bogus));
                 // After trailing docs the body may be over: nothing to skip.
-                if p.cur.at_set(TOP_LEVEL_KEYWORD) || p.cur.at(TokenKind::RBrace) || p.cur.at_end()
-                {
+                if at_top_level_keyword(p.cur) || p.cur.at(TokenKind::RBrace) || p.cur.at_end() {
                     break;
                 }
                 members.push(AnyEnumMember::Bogus(
@@ -1402,7 +1400,10 @@ fn class_def(
                 )));
                 continue;
             }
-            if let Some(kw) = p.cur.eat_in::<ImplementsKw>() {
+            // `implements:` is a field of that name.
+            if !p.cur.nth_is(1, TokenKind::Colon)
+                && let Some(kw) = p.cur.eat_in::<ImplementsKw>()
+            {
                 members.push(AnyClassMember::Implements(ImplementsBlock::parse(
                     p,
                     (docs, kw),
@@ -1525,7 +1526,7 @@ fn interface_def(
         };
         let mut members = Vec::new();
         while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() {
-            if p.cur.at_set(TOP_LEVEL_KEYWORD) && !p.cur.at(TokenKind::Function) {
+            if at_top_level_keyword(p.cur) && !p.cur.at(TokenKind::Function) {
                 break;
             }
             if let Some(at) = p.cur.eat::<punct::AtAt>() {
@@ -1566,8 +1567,7 @@ fn interface_def(
             } else {
                 members.extend(reject_docs(p, &docs).map(AnyInterfaceMember::Bogus));
                 // After trailing docs the body may be over: nothing to skip.
-                if p.cur.at_set(TOP_LEVEL_KEYWORD) || p.cur.at(TokenKind::RBrace) || p.cur.at_end()
-                {
+                if at_top_level_keyword(p.cur) || p.cur.at(TokenKind::RBrace) || p.cur.at_end() {
                     break;
                 }
                 members.push(AnyInterfaceMember::Bogus(
@@ -1742,7 +1742,7 @@ impl Parse for ImplementsFor {
 fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
     let mut members = Vec::new();
     while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() {
-        if p.cur.at_set(TOP_LEVEL_KEYWORD) && !p.cur.at(TokenKind::Function) {
+        if at_top_level_keyword(p.cur) && !p.cur.at(TokenKind::Function) {
             break;
         }
         let member_mark = p.cur.mark();
@@ -1778,7 +1778,7 @@ fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
             }
             if let Some(kw) = p.cur.eat::<ctx::Type>() {
                 Ok(AnyImplMember::AssocType(AssocTypeDef::parse(p, (docs, kw))))
-            } else if !p.cur.at_set(TOP_LEVEL_KEYWORD)
+            } else if !at_top_level_keyword(p.cur)
                 && let Some(name) = p.cur.eat_set::<NameToken>(MEMBER_NAME)
             {
                 // `name as field` links an interface field; otherwise a field.
@@ -1790,7 +1790,7 @@ fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
                 })
             } else if let Some(bogus) = reject_docs(p, &docs) {
                 Ok(AnyImplMember::Bogus(bogus))
-            } else if p.cur.at_set(TOP_LEVEL_KEYWORD) {
+            } else if at_top_level_keyword(p.cur) {
                 Err(p.unexpected_error("field or method definition expected in `implements` block"))
             } else {
                 Ok(AnyImplMember::Bogus(p.bogus_one(

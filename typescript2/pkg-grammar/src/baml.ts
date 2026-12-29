@@ -1088,7 +1088,7 @@ const typeArrowOperator: Rule = {
 const typeThrowsOperator: Rule = {
   key: 'type-throws-operator',
   scope: 'keyword.operator.expression.throws.baml',
-  match: String.raw`\bthrows\b`,
+  match: String.raw`\bthrows\b(?!\s*:)`,
 };
 
 const typeAsOperator: Rule = {
@@ -2553,7 +2553,7 @@ const implementsBody: Rule = braceBlock(
 const implementsBlock: Rule = {
   key: 'implements-block',
   scope: 'meta.implements.baml',
-  begin: String.raw`^\s*(implements|implement)\b`,
+  begin: String.raw`^\s*(implements|implement)\b(?!\s*:)`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.implements.baml' },
   },
@@ -2572,7 +2572,7 @@ const implementsBlock: Rule = {
 const implementsForItem: Rule = {
   key: 'implements-for',
   scope: 'meta.implements-for.baml',
-  begin: String.raw`^\s*(implements|implement)\b`,
+  begin: String.raw`^\s*(implements|implement)\b(?!\s*:)`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.implements.baml' },
   },

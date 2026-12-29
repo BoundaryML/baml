@@ -190,4 +190,4 @@ SourceFile@179..728
               token: String "\"boom\"" @718..724
           r: RBrace "}" @725..726
       r: RBrace "}" @727..728
-error @640..646: expected return type (->), found throws
+error @640..646: expected return type (->), found identifier
