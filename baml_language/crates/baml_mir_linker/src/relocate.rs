@@ -36,6 +36,10 @@ enum CanonicalFuncKey {
         interface: TypeDefId,
         name: Name,
     },
+    DefaultImplMethod {
+        interface: TypeDefId,
+        name: Name,
+    },
     ImplMethod {
         pkg: PackageIdx,
         impl_key: Box<ImplKey>,
@@ -215,6 +219,7 @@ pub(crate) fn link_and_relocate(
         funcs,
         impl_rules,
         well_known_types,
+        has_stub_packages: false,
     })
 }
 
@@ -625,6 +630,10 @@ fn canonicalize_func_key(
             name: name.clone(),
         },
         FuncKey::InterfaceDefault { interface, name } => CanonicalFuncKey::InterfaceDefault {
+            interface: type_map[interface.as_usize()],
+            name: name.clone(),
+        },
+        FuncKey::DefaultImplMethod { interface, name } => CanonicalFuncKey::DefaultImplMethod {
             interface: type_map[interface.as_usize()],
             name: name.clone(),
         },

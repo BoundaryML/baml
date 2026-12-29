@@ -24,7 +24,7 @@ use baml_compiler2_hir_ty::{
         ClassRef, EnumRef, ExternFunctionLoc, ExternRowAddr, FunctionRef,
         GlobalRef as HirGlobalRef, InterfaceRef,
     },
-    impls::structural_interface,
+    impls::is_compare_interface,
     layout,
     lower::qualify_def,
 };
@@ -1071,6 +1071,19 @@ impl<'db> ModuleInterner<'db> {
                 FuncKey::InterfaceDefault { interface, name }
             }
             Some(MethodOwner::Impl(block)) => {
+                if baml_compiler2_hir::item_data::impl_block_data(db, block).is_default {
+                    let iface_name = &baml_compiler2_hir_ty::impls::impl_facts(db, block)
+                        .resolved()
+                        .unwrap_or_else(|| {
+                            unreachable!(
+                                "an accepted `default implements` block has resolved facts"
+                            )
+                        })
+                        .interface
+                        .name;
+                    let interface = self.intern_type_def(iface_name);
+                    return FuncKey::DefaultImplMethod { interface, name };
+                }
                 let body_root = file_package(db, block.file(db)).root;
                 let slot = self.deps.slot(db, body_root);
                 let decl_key = decl_impl_key_for_source_block(db, block).unwrap_or_else(|| {
@@ -1124,6 +1137,13 @@ impl<'db> ModuleInterner<'db> {
                 FuncKey::ImplMethod {
                     slot,
                     impl_key: Box::new(impl_key),
+                    name: method.clone(),
+                }
+            }
+            ExternRowAddr::DefaultImplProvided { interface, method } => {
+                let iface_id = self.intern_type_def(interface);
+                FuncKey::DefaultImplMethod {
+                    interface: iface_id,
                     name: method.clone(),
                 }
             }
@@ -1506,24 +1526,36 @@ impl<'db> ModuleInterner<'db> {
             });
         }
 
-        let structural_default = structural_interface(db, head).map(|kind| {
-            let methods = kind
-                .native_methods()
-                .iter()
-                .map(|&(method_name, native_name)| {
-                    let native = baml_compiler2_hir_ty::callable::lang_function(
-                        db,
-                        baml_base::LangPackage::Baml,
-                        &[],
-                        native_name,
-                    )
-                    .expect("a structural interface has its native implementation");
-                    let func_id = self.intern_func(native);
-                    (Name::new(method_name), func_id)
-                })
-                .collect();
-            (kind, methods)
+        let tuple_compare_default = is_compare_interface(db, head).then(|| {
+            let native = baml_compiler2_hir_ty::callable::lang_function(
+                db,
+                baml_base::LangPackage::Baml,
+                &[],
+                "_compare_structural_default",
+            )
+            .expect("baml.ops.Compare has its tuple comparison helper");
+            self.intern_func(native)
         });
+
+        let default_impl =
+            baml_compiler2_hir_ty::impls::interface_default_impl(db, head).map(|def_impl| {
+                match def_impl {
+                    baml_compiler2_hir_ty::impls::DefaultImplRef::Source(block) => {
+                        let data = baml_compiler2_hir::item_data::impl_block_data(db, block);
+                        data.methods
+                            .iter()
+                            .map(|&m| {
+                                let name = function_data(db, m).name.clone();
+                                let func_id = self.intern_func(DeclRef::Source(m));
+                                (name, func_id)
+                            })
+                            .collect()
+                    }
+                    baml_compiler2_hir_ty::impls::DefaultImplRef::External(_) => {
+                        unreachable!("local interface cannot have external default impl")
+                    }
+                }
+            });
 
         let args = args_decl
             .into_iter()
@@ -1558,7 +1590,8 @@ impl<'db> ModuleInterner<'db> {
             assoc,
             fields,
             methods,
-            structural_default,
+            tuple_compare_default,
+            default_impl,
             in_class_only: interface.in_class_only,
         }
     }

@@ -106,7 +106,8 @@ pub fn link_dynamic(
         module: root_bcu,
     });
 
-    let program = crate::link(&inputs, root_package)?;
+    let mut program = crate::link(&inputs, root_package)?;
+    program.has_stub_packages = true;
 
     let mut external_impl_methods = FxHashMap::default();
     for (pkg_idx_usize, impl_methods) in per_pkg_impl_methods.into_iter().enumerate() {
@@ -142,6 +143,11 @@ fn stub_bcu_from_meta_in(
     meta: &BcuMeta,
     kind: PackageKind,
 ) -> (BcuModule, Vec<(u32, u32, String)>) {
+    type IfaceDefaultWork<'a> = (
+        TypeDefId,
+        &'a [ExportedFunction<WireName>],
+        Option<&'a [ExportedFunction<WireName>]>,
+    );
     let mut type_defs = SymbolTable::new();
     let mut globals = SymbolTable::new();
     let mut funcs = SymbolTable::new();
@@ -151,7 +157,7 @@ fn stub_bcu_from_meta_in(
 
     // 1. Pre-populate all local nominal type definitions in deterministic `meta.rows.types` order.
     let mut class_method_work: Vec<(TypeDefId, &[ExportedFunction<WireName>])> = Vec::new();
-    let mut iface_default_work: Vec<(TypeDefId, &[ExportedFunction<WireName>])> = Vec::new();
+    let mut iface_default_work: Vec<IfaceDefaultWork<'_>> = Vec::new();
 
     for (ns, items) in &meta.rows.types {
         for (name, exp_ty) in items {
@@ -244,6 +250,7 @@ fn stub_bcu_from_meta_in(
                     required_methods,
                     default_methods,
                     in_class_only,
+                    default_impl,
                     ..
                 } => {
                     let mut all_methods: Vec<LocalInterfaceMethod> =
@@ -276,12 +283,17 @@ fn stub_bcu_from_meta_in(
                                 })
                                 .collect(),
                             methods: all_methods,
-                            structural_default: None,
+                            tuple_compare_default: None,
+                            default_impl: None,
                             in_class_only: *in_class_only,
                         }),
                     });
                     local_type_index.insert((ns.clone(), name.clone()), tid);
-                    iface_default_work.push((tid, default_methods.as_slice()));
+                    iface_default_work.push((
+                        tid,
+                        default_methods.as_slice(),
+                        default_impl.as_ref().map(|imp| imp.methods.as_slice()),
+                    ));
                     continue;
                 }
                 ExportedType::TypeAlias { .. } => LocalTypeDecl::RecursiveTypeAlias {
@@ -339,8 +351,8 @@ fn stub_bcu_from_meta_in(
         }
     }
 
-    // 5. Interface default methods.
-    for (iface_tid, defaults) in iface_default_work {
+    // 5. Interface default methods + `default implements` methods (BEP-104).
+    for (iface_tid, defaults, default_impl_methods) in iface_default_work {
         let mut default_ids: Vec<(Name, FuncId)> = Vec::with_capacity(defaults.len());
         for m in defaults {
             let fid = funcs.push_local(stub_local_func(
@@ -352,6 +364,21 @@ fn stub_bcu_from_meta_in(
             ));
             default_ids.push((m.name.clone(), fid));
         }
+        let default_impl_ids: Option<Vec<(Name, FuncId)>> = default_impl_methods.map(|methods| {
+            methods
+                .iter()
+                .map(|m| {
+                    let fid = funcs.push_local(stub_local_func(
+                        FuncKey::DefaultImplMethod {
+                            interface: iface_tid,
+                            name: m.name.clone(),
+                        },
+                        m,
+                    ));
+                    (m.name.clone(), fid)
+                })
+                .collect()
+        });
         if let Some(LocalTypeDef {
             decl: LocalTypeDecl::Interface(iface),
             ..
@@ -362,6 +389,7 @@ fn stub_bcu_from_meta_in(
                     entry.default = Some(fid);
                 }
             }
+            iface.default_impl = default_impl_ids;
         }
     }
 

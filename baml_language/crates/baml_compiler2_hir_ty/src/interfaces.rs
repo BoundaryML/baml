@@ -1891,11 +1891,10 @@ fn check_head_args(
                 continue;
             };
             let arg = facts.normalize(actual);
-            let admissible = crate::impls::is_structural_interface(
+            let admissible = crate::impls::has_unconditional_default(
                 db,
                 &baml_type::interned::InferInterface::from_constraint(&bound),
-            ) || (crate::impls::structural_interface(db, &bound.name)
-                .is_some_and(baml_type::StructuralInterface::is_conditional)
+            ) || (crate::impls::is_compare_interface(db, &bound.name)
                 && normalized_arg_implements_bound(facts, &arg, &bound))
                 || arg.is_concrete()
                 || matches!(
@@ -2158,7 +2157,7 @@ fn determine_interface<'db>(
             let root = baml_type::Interface::new(qtn.clone(), args.clone(), assoc.clone());
             let undeclared = AssocContainer::Interface(root.name.clone());
             let mut roots = vec![root];
-            append_structural_roots(db, &mut roots);
+            append_default_roots(db, viewer, &mut roots);
             resolve_via_roots(
                 db, viewer, facts, roots, explicit, member, undeclared, &base, true, ns,
             )
@@ -2170,7 +2169,7 @@ fn determine_interface<'db>(
                 || AssocContainer::TypeVar(param.name().clone()),
                 |bound| AssocContainer::Interface(bound.name.clone()),
             );
-            append_structural_roots(db, &mut bounds);
+            append_default_roots(db, viewer, &mut bounds);
             if bounds.is_empty() {
                 match explicit {
                     Some(qualifier) => Determination::SubjectDoesNotImplementQualifier {
@@ -2237,7 +2236,7 @@ fn determine_interface<'db>(
                 |root| AssocContainer::Interface(root.name.clone()),
             );
             let mut roots = root.into_iter().collect();
-            append_structural_roots(db, &mut roots);
+            append_default_roots(db, viewer, &mut roots);
             resolve_via_roots(
                 db, viewer, facts, roots, explicit, member, container, &base, false, ns,
             )
@@ -2253,10 +2252,14 @@ fn determine_interface<'db>(
     }
 }
 
-fn append_structural_roots(db: &dyn baml_compiler2_hir::Db, roots: &mut Vec<baml_type::Interface>) {
-    for interface in crate::impls::structural_interface_roots(db) {
-        let interface = baml_type::Interface::try_from(&interface)
-            .expect("structural interface roots are closed");
+fn append_default_roots(
+    db: &dyn baml_compiler2_hir::Db,
+    viewer: baml_base::SourceRoot,
+    roots: &mut Vec<baml_type::Interface>,
+) {
+    for interface in crate::impls::direct_default_impl_roots(db, viewer) {
+        let interface =
+            baml_type::Interface::try_from(&interface).expect("default interface roots are closed");
         if !roots.contains(&interface) {
             roots.push(interface);
         }
@@ -2266,7 +2269,7 @@ fn append_structural_roots(db: &dyn baml_compiler2_hir::Db, roots: &mut Vec<baml
 #[allow(clippy::too_many_arguments)]
 fn resolve_via_roots<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    viewer: baml_base::SourceRoot,
+    _viewer: baml_base::SourceRoot,
     facts: &crate::facts::Facts<'db>,
     roots: Vec<baml_type::Interface>,
     explicit: Option<baml_type::Interface>,
@@ -2292,14 +2295,30 @@ fn resolve_via_roots<'db>(
                     &mut candidates,
                     |iface| &iface.name,
                 );
-                crate::method_resolution::prefer_explicit_members(
-                    db,
-                    viewer,
-                    facts,
-                    &baml_type::interned::Ty::from_plain(subject),
-                    &mut candidates,
-                    baml_type::interned::InferInterface::from_constraint,
-                );
+                // Root-wins across distinct roots (e.g. `Sub requires Base`
+                // shadows `Base` when both have universal defaults), matching
+                // value-receiver lookup in `method_resolution.rs`.
+                if candidates.len() > 1 {
+                    let subject_ty = crate::impls::interned_ty(subject);
+                    let heads: Vec<baml_type::interned::InferInterface> = candidates
+                        .iter()
+                        .map(baml_type::interned::InferInterface::from_constraint)
+                        .collect();
+                    candidates.retain(|target| {
+                        let target_inf =
+                            baml_type::interned::InferInterface::from_constraint(target);
+                        !heads.iter().any(|other| {
+                            other.name != target_inf.name
+                                && crate::impls::interface_requires(
+                                    db,
+                                    other,
+                                    &target_inf,
+                                    &subject_ty,
+                                    8,
+                                )
+                        })
+                    });
+                }
                 if candidates.len() == 1 {
                     Determination::Determined(candidates.remove(0))
                 } else {
@@ -2312,6 +2331,13 @@ fn resolve_via_roots<'db>(
         Some(qualifier) => {
             match realize_qualifier_through_roots(db, facts, &roots, &qualifier, fill_defaults) {
                 Some(realized) => Determination::Determined(realized),
+                None if crate::impls::has_unconditional_default(
+                    db,
+                    &baml_type::interned::InferInterface::from_constraint(&qualifier),
+                ) =>
+                {
+                    Determination::Determined(qualifier)
+                }
                 None => Determination::SubjectDoesNotImplementQualifier {
                     subject: subject.clone(),
                     qualifier,
@@ -2642,14 +2668,6 @@ fn determine_concrete<'db>(
     crate::impls::demote_concrete_type_member(facts.lang(), member, &mut declarers, |iface| {
         &iface.name
     });
-    crate::method_resolution::prefer_explicit_members(
-        db,
-        viewer,
-        facts,
-        &interned,
-        &mut declarers,
-        baml_type::interned::InferInterface::from_constraint,
-    );
     match declarers.len() {
         0 => Determination::Undeclared {
             container: match base {
@@ -2687,7 +2705,8 @@ fn concrete_realized_interface(
     let goal = baml_type::interned::InferInterface::from_constraint(qualifier);
     let resolved = match crate::impls::resolve_implementation(db, &interned, &goal)? {
         crate::impls::ResolvedImplementation::Explicit(resolved) => resolved,
-        crate::impls::ResolvedImplementation::StructuralDefault(_) => {
+        crate::impls::ResolvedImplementation::DefaultImpl(_)
+        | crate::impls::ResolvedImplementation::DerivedTupleCompare => {
             return Some(qualifier.clone());
         }
     };

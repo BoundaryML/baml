@@ -517,15 +517,13 @@ pub(crate) fn plan_exports_for_targets(
             ordered.push((group, fid, qualified, name, method_of, impl_export));
         }
     }
-    // Default methods: the interface's body, once per implementing class
-    // that does not write its own.
+    // Default methods: the interface's body, once per explicitly implementing
+    // class that does not write its own (`linked.impl_rules` holds explicit
+    // `implements` blocks only — never BEP-104 `default implements` fallbacks).
     for (ri, (rpkg, rule)) in linked.impl_rules.iter().enumerate() {
         let LocalTypeDecl::Interface(decl) = &linked.type_def(rule.interface).1.decl else {
             continue;
         };
-        if decl.structural_default.is_some() {
-            continue;
-        }
         let is_root = *rpkg == root;
         if !is_root
             && (!export_others
@@ -788,7 +786,7 @@ fn interface_targets(
     let LocalTypeDecl::Interface(decl) = &linked.type_def(iface).1.decl else {
         return None;
     };
-    if decl.structural_default.is_some() {
+    if decl.has_fallback_default() {
         return None;
     }
     let default = decl

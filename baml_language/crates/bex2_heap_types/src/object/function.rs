@@ -159,6 +159,10 @@ pub enum FunctionIdentity {
         interface: ThinPtr<InterfaceObject>,
         name: SharedStr,
     },
+    InterfaceDefaultImplMethod {
+        interface: ThinPtr<InterfaceObject>,
+        name: SharedStr,
+    },
     ImplMethod {
         impl_rule: ThinPtr<ImplRuleObject>,
         name: SharedStr,

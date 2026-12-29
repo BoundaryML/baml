@@ -14,7 +14,7 @@
 
 use std::{convert::Infallible, marker::PhantomData, num::NonZeroU64};
 
-use baml_type::{RealizedTy, StructuralInterface, TyTemplate};
+use baml_type::{RealizedTy, TyTemplate};
 pub use bex2_heap_types_macros::Bake;
 
 use crate::{
@@ -566,7 +566,7 @@ macro_rules! bake_as_its_byte {
         })*
     };
 }
-bake_as_its_byte!(RustPayloadKind, EdgeKind, LangPackage, StructuralInterface);
+bake_as_its_byte!(RustPayloadKind, EdgeKind, LangPackage);
 
 /// A number under another name bakes as the number.
 macro_rules! bake_as_its_number {

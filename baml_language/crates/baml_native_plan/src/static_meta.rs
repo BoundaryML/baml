@@ -548,6 +548,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
             ),
             FuncKey::Method { name, .. }
             | FuncKey::InterfaceDefault { name, .. }
+            | FuncKey::DefaultImplMethod { name, .. }
             | FuncKey::ImplMethod { name, .. } => (name.as_str().to_owned(), None, false),
             _ => (
                 format_func_display_name(program, *pkg_idx, &lf.key),
@@ -676,6 +677,19 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
             .iter()
             .map(|m| iface.method_default(m).and_then(&mut intern_static_func))
             .collect();
+
+        let default_impl_fn_indices: Option<Vec<Option<u32>>> =
+            iface.default_impl.as_ref().map(|_| {
+                iface
+                    .methods
+                    .iter()
+                    .map(|m| {
+                        iface
+                            .default_impl_method(m)
+                            .and_then(&mut intern_static_func)
+                    })
+                    .collect()
+            });
 
         let mut rule_indices: Vec<usize> = reach
             .interface_rules
@@ -819,7 +833,8 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
             assoc_count: u16::try_from(assoc_names.len()).expect("interface assoc_count fits u16"),
             assoc_names,
             requires,
-            structural_default: iface.structural_default.as_ref().map(|(kind, _)| *kind),
+            is_tuple_compare: iface.tuple_compare_default.is_some(),
+            default_impl_fn_indices,
             method_names,
             default_fn_indices,
             impl_rules,

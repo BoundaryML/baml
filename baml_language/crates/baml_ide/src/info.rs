@@ -951,7 +951,8 @@ fn extern_owner_path(
                 &mounted_type_row(db, class)?.to_ty(),
             ))
         }
-        ExternRowAddr::Declared(ExternalCallTarget::Interface { interface, .. }) => {
+        ExternRowAddr::Declared(ExternalCallTarget::Interface { interface, .. })
+        | ExternRowAddr::DefaultImplProvided { interface, .. } => {
             Some(render::addressable_path_for_file(db, reader, interface))
         }
         ExternRowAddr::ImplProvided { .. } => {

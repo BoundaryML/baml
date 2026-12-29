@@ -1178,6 +1178,34 @@ fn resolve_host_symbol(
                         Ok(ResolvedItem::Address(entry))
                     }
                 }
+                DependencyItemKind::DefaultImplMethod
+                | DependencyItemKind::DefaultImplMethodEntry => {
+                    let mname = member_name.ok_or_else(missing)?;
+                    let iface = unsafe { pkg.interfaces.as_slice_unchecked() }
+                        .iter()
+                        .find(|MapEntry { key, .. }| matches_local(key, ns, item_name))
+                        .map(|MapEntry { value, .. }| *value)
+                        .ok_or_else(missing)?;
+                    let iface_ref = unsafe { iface.as_ref() };
+                    let idx = iface_ref
+                        .methods()
+                        .iter()
+                        .position(|m| &*m.name == mname)
+                        .ok_or_else(missing)?;
+                    let default_methods =
+                        unsafe { iface_ref.default_impl_methods().as_slice_unchecked() };
+                    let func = default_methods
+                        .get(idx)
+                        .copied()
+                        .flatten()
+                        .ok_or_else(missing)?;
+                    if kind == DependencyItemKind::DefaultImplMethod {
+                        Ok(ResolvedItem::Address(func.addr().as_ptr().addr() as u64))
+                    } else {
+                        let entry = unsafe { func.as_ref() }.entry.as_ptr().as_ptr().addr() as u64;
+                        Ok(ResolvedItem::Address(entry))
+                    }
+                }
                 DependencyItemKind::ImplMethod {
                     iface_dep,
                     rule_key,

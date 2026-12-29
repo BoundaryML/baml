@@ -26,23 +26,26 @@ test "hash compiler accepts recursive data, generic fields, and universal types"
     })
 }
 
-test "hash compiler accepts method references and preserves inherent precedence" {
+test "hash compiler accepts method references and rejects bare inherent hash" {
     root.compiler.AssertCompiles({
         "references.baml": `
             class Point { x: int }
-            class Inherent {
-                function hash(self) -> int throws never { 42 }
-            }
             function references(value: Point, state: baml.hash.Hasher) -> void throws never {
                 let member = value.hash;
                 member(state);
                 let qualified: (Point, baml.hash.Hasher) -> void throws never = Point.hash;
                 qualified(value, state);
                 baml.ops.Equals.hash(value, state);
-                let own: int = Inherent {}.hash();
             }
         `,
-    })
+    });
+    root.compiler.AssertHasCode({
+        "inherent_hash.baml": `
+            class Inherent {
+                function hash(self) -> int throws never { 42 }
+            }
+        `,
+    }, "E0199");
 }
 
 test "hash compiler accepts explicit Equals providing both eq and hash" {

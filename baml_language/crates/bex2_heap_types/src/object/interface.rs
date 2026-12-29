@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use baml_type::{StructuralInterface, TyTemplate};
+use baml_type::TyTemplate;
 
 use crate::{
     ObjectHeader, ObjectLayout, ObjectTail, PackageObject, RawFunctionObject, SharedStr,
@@ -34,10 +34,16 @@ pub struct InterfaceObject {
     pub static_rules: ArenaList<ImplRuleObject>,
     pub dynamic_rules: AtomicOptionThinPtr<ImplRuleTableObject>,
     pub method_count: u32,
-    /// Language structural default kind (`ToString`, `ToJson`, `FromJson`, `Equals`,
-    /// `Compare`), if this interface provides a runtime structural fallback.
+    /// Non-zero only on `baml.ops.Compare`, which has conditional tuple ordering.
     /// Fits in the padding after `method_count` (0 bytes added).
-    pub structural_default: ArenaOption<StructuralInterface>,
+    pub is_tuple_compare: u8,
+    /// Non-zero when this interface owns a universal `default implements<T> I for T`
+    /// fallback (BEP-104). Fits in the padding next to `is_tuple_compare`.
+    pub has_default_impl: u8,
+    /// Per-method fallback function table for `default implements<T> I for T`
+    /// (length `method_count` when `has_default_impl != 0`, empty otherwise).
+    /// Zero per-type vtable entries are emitted for non-explicit implementors.
+    pub default_impl_methods: ArenaList<Option<ThinPtr<RawFunctionObject>>>,
     /// Length is `method_count`, in declaration order. A method index is a
     /// position here.
     pub methods: [InterfaceMethod],

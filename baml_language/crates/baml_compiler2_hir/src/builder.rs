@@ -16,7 +16,7 @@ use text_size::{TextRange, TextSize};
 
 use crate::{
     contributions::{Contribution, Definition, DefinitionKind, FileSymbolContributions},
-    diagnostic::{Hir2Diagnostic, MagicMethod, MemberSite},
+    diagnostic::{Hir2Diagnostic, MemberSite},
     file_package::file_package,
     ids::{ClassMarker, FunctionMarker, LocalItemId},
     item_tree::{ImplBlock, InterfaceFieldLink},
@@ -1376,20 +1376,6 @@ impl<'db> SemanticIndexBuilder<'db> {
             &c.tag_exprs,
         );
 
-        for method in &c.methods {
-            // `to_string` / `to_json` are not magic methods: each must be provided
-            // by implementing `baml.ToString` / `baml.ToJson`, never declared
-            // directly on the class. (Methods inside `implements I { ... }` blocks
-            // are the impl's, not `c.methods`, so an interface impl is fine.)
-            if let Some(method_kind) = MagicMethod::named(method.name.as_str()) {
-                self.diagnostics
-                    .push(Hir2Diagnostic::MagicMethodMustImplementInterface {
-                        method: method_kind,
-                        class_name: c.name.clone(),
-                        span: method.name_span,
-                    });
-            }
-        }
         // Unified per-scope duplicate detection: all members (fields, methods)
         // share one namespace so cross-kind collisions are also caught.
         self.emit_duplicate_diagnostics(
@@ -1455,6 +1441,7 @@ impl<'db> SemanticIndexBuilder<'db> {
             for_target: imp.for_target.clone(),
             generics: imp.generic_params.clone(),
             origin: imp.origin,
+            is_default: imp.is_default,
             owner,
             interface_target: imp.interface_target.clone(),
             field_links: imp

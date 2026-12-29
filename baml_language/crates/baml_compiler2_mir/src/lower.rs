@@ -1706,6 +1706,11 @@ pub fn function_display_name<'db>(db: &'db dyn crate::Db, func: FunctionRef<'db>
                         &[&segment, method.as_str()],
                     )
                 }
+                ExternRowAddr::DefaultImplProvided { interface, method } => dotted_name(
+                    &viewpoint.display_label(interface.root()),
+                    interface.namespace(),
+                    &[interface.name().as_str(), "$default_impl", method.as_str()],
+                ),
             }
         }
     }
@@ -8755,15 +8760,15 @@ impl LoweringContext<'_, '_> {
     ) -> Lowered<()> {
         let lhs_ty = self.tir_expr_type(lhs)?;
         let rhs_ty = self.tir_expr_type(rhs)?;
-        // Two operands of one closed builtin type call its structural default
-        // directly: no package can give such a type an `Equals` of its own,
-        // and the default answers as the driver does. Any other `==` is a
+        // Two operands of one closed builtin type call its `default implements`
+        // fallback directly: no package can give such a type an `Equals` of its
+        // own, and the default answers as the driver does. Any other `==` is a
         // call to the driver, which answers `true` for one object compared
         // with itself before any `eq` runs.
         let resolved = Some(lhs_ty)
             .filter(|lhs_ty| *lhs_ty == rhs_ty && has_closed_implementations(lhs_ty))
             .and_then(|ty| {
-                crate::dispatch::structural_default(
+                crate::dispatch::default_impl_fallback(
                     self.db,
                     &Tir2Ty::from(self.runtime().convert(ty)),
                     &self.baml_decl("ops", "Equals"),
@@ -13111,9 +13116,12 @@ impl<'db> LoweringContext<'_, 'db> {
         if iface_type_args.is_empty()
             && iface_assoc.is_empty()
             && value_ops.len() == 1
-            && method.as_str() == baml_type::StructuralInterface::ToString.primary_method()
-            && baml_compiler2_hir_ty::impls::structural_interface(self.db, iface_tn)
-                == Some(baml_type::StructuralInterface::ToString)
+            && method.as_str() == "to_string"
+            && iface_tn.is_lang_root_type(
+                baml_compiler2_hir::package::lang_roots(self.db),
+                baml_base::LangPackage::Baml,
+                "ToString",
+            )
             && let Some(Operand::Copy(Place::Local(receiver))) = value_ops.get(self_arg)
             && let Some(rendering) =
                 primitive_rendering(&Tir2Ty::from(self.local_decl_ty(*receiver)))

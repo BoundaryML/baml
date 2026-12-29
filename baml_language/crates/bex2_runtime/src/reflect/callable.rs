@@ -157,6 +157,7 @@ fn declared_fn_name(func: &RawFunctionObject) -> Option<String> {
         FunctionIdentity::Free(local) => Some((*local.name).to_owned()),
         FunctionIdentity::ClassMethod { name, .. }
         | FunctionIdentity::InterfaceDefaultMethod { name, .. }
+        | FunctionIdentity::InterfaceDefaultImplMethod { name, .. }
         | FunctionIdentity::ImplMethod { name, .. } => Some((**name).to_owned()),
         FunctionIdentity::Lambda { .. }
         | FunctionIdentity::TaggedTemplateBody { .. }

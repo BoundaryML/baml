@@ -1635,7 +1635,8 @@ fn a_declared_mint_address_equals_the_row_target() {
             rows += 1;
             match loc.addr(&db) {
                 ExternRowAddr::Declared(target) => assert_eq!(&row.target, target, "{}", row.name),
-                ExternRowAddr::ImplProvided { method, .. } => {
+                ExternRowAddr::ImplProvided { method, .. }
+                | ExternRowAddr::DefaultImplProvided { method, .. } => {
                     assert_eq!(*method, row.name);
                     assert!(
                         matches!(row.target, ExternalCallTarget::Interface { .. }),
@@ -1791,10 +1792,12 @@ fn structural_defaults_export_no_generated_impl_rows() {
         .get(baml_base::LangPackage::Baml)
         .expect("stdlib installed");
     for row in &package_interface(&db, root).impls {
-        if baml_compiler2_hir_ty::impls::structural_interface(&db, &row.interface.name).is_some() {
+        if baml_compiler2_hir_ty::impls::interface_default_impl(&db, &row.interface.name).is_some()
+            || baml_compiler2_hir_ty::impls::is_compare_interface(&db, &row.interface.name)
+        {
             assert!(
                 !matches!(row.for_ty_pattern, baml_type::Ty::TypeVar(_)),
-                "implicit defaults must not export blanket impls"
+                "default implements must live on ExportedType::Interface, not as blanket impl rows"
             );
         }
     }

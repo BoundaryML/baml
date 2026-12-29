@@ -275,7 +275,7 @@ function mixed(v: int | string) -> string { v.to_string() }
     for (name, calls) in [("structural", 1), ("mixed", 2)] {
         let mir = function_mir(&output, name);
         assert!(!mir.contains("_to_string_primitive"), "{mir}");
-        assert!(!mir.contains("as baml.ToString"), "{mir}");
+        assert!(!mir.contains("virtual_call"), "{mir}");
         assert_eq!(
             mir.matches("baml._to_string_default").count(),
             calls,

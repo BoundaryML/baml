@@ -450,7 +450,8 @@ pub fn interface(
                 default,
             })
             .collect(),
-        structural_default: None,
+        tuple_compare_default: None,
+        default_impl: None,
     })
 }
 
@@ -619,6 +620,7 @@ pub fn linked_program(
         funcs: funcs.into_iter().map(|f| (pkg, f)).collect(),
         impl_rules: Vec::new(),
         well_known_types: Vec::new(),
+        has_stub_packages: false,
     }
 }
 

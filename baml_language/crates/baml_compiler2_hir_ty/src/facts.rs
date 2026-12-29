@@ -415,11 +415,16 @@ impl TypeContext for Facts<'_> {
         let concrete = crate::impls::interned_ty(concrete);
         let target = InferInterface::from_constraint(interface);
         if let Some(eligible) =
-            crate::impls::conditional_structural_verdict(self.db, self, &concrete, &target)
+            crate::impls::tuple_compare_verdict(self.db, self, &concrete, &target)
         {
             return eligible;
         }
         crate::impls::implements_interface(self.db, &concrete, &target)
+    }
+
+    fn interface_has_unconditional_default(&self, interface: &Interface) -> bool {
+        let target = InferInterface::from_constraint(interface);
+        crate::impls::has_unconditional_default(self.db, &target)
     }
 
     fn type_var_bound(&self, param: &ParamTy) -> Vec<Interface> {

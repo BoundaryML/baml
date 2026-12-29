@@ -323,6 +323,7 @@ fn fmt_exported_type(
             required_methods,
             default_methods,
             in_class_only,
+            default_impl,
             ..
         } => {
             if *in_class_only {
@@ -345,33 +346,43 @@ fn fmt_exported_type(
                 && default_methods.is_empty();
             if empty_body {
                 writeln!(f, " {{}}")?;
-                return Ok(());
-            }
-            writeln!(f, " {{")?;
-            for assoc in associated_types {
-                write!(f, "    type {}", assoc.name.as_str())?;
-                if let Some(bound) = &assoc.bound {
-                    write!(f, " extends {}", renderer.render_interface(bound))?;
+            } else {
+                writeln!(f, " {{")?;
+                for assoc in associated_types {
+                    write!(f, "    type {}", assoc.name.as_str())?;
+                    if let Some(bound) = &assoc.bound {
+                        write!(f, " extends {}", renderer.render_interface(bound))?;
+                    }
+                    if let Some(default) = &assoc.default {
+                        write!(f, " = {}", renderer.render_ty(default))?;
+                    }
+                    writeln!(f)?;
                 }
-                if let Some(default) = &assoc.default {
-                    write!(f, " = {}", renderer.render_ty(default))?;
+                for (name, ty, _) in fields {
+                    writeln!(f, "    {}: {}", name.as_str(), renderer.render_ty(ty))?;
                 }
-                writeln!(f)?;
+                for method in required_methods {
+                    write!(f, "    ")?;
+                    fmt_exported_function(method, method.name.as_str(), None, renderer, f)?;
+                    writeln!(f)?;
+                }
+                for method in default_methods {
+                    write!(f, "    ")?;
+                    fmt_exported_function(
+                        method,
+                        method.name.as_str(),
+                        Some("default"),
+                        renderer,
+                        f,
+                    )?;
+                    writeln!(f)?;
+                }
+                writeln!(f, "  }}")?;
             }
-            for (name, ty, _) in fields {
-                writeln!(f, "    {}: {}", name.as_str(), renderer.render_ty(ty))?;
+            if let Some(default_impl) = default_impl {
+                fmt_exported_impl_with_prefix(default_impl, "  default implements", renderer, f)?;
             }
-            for method in required_methods {
-                write!(f, "    ")?;
-                fmt_exported_function(method, method.name.as_str(), None, renderer, f)?;
-                writeln!(f)?;
-            }
-            for method in default_methods {
-                write!(f, "    ")?;
-                fmt_exported_function(method, method.name.as_str(), Some("default"), renderer, f)?;
-                writeln!(f)?;
-            }
-            writeln!(f, "  }}")
+            Ok(())
         }
     }
 }
@@ -439,7 +450,16 @@ fn fmt_exported_impl(
     renderer: &WireTyRenderer,
     f: &mut impl fmt::Write,
 ) -> fmt::Result {
-    write!(f, "  implements")?;
+    fmt_exported_impl_with_prefix(imp, "  implements", renderer, f)
+}
+
+fn fmt_exported_impl_with_prefix(
+    imp: &ExportedImpl<WireName>,
+    prefix: &str,
+    renderer: &WireTyRenderer,
+    f: &mut impl fmt::Write,
+) -> fmt::Result {
+    write!(f, "{prefix}")?;
     fmt_generics(&imp.generic_params, &imp.param_bounds, renderer, f)?;
     write!(
         f,
@@ -557,6 +577,7 @@ mod tests {
                 }],
                 default_methods: Vec::new(),
                 in_class_only: false,
+                default_impl: None,
             },
         );
         root_types.insert(

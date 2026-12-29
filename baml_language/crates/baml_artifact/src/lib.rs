@@ -231,7 +231,11 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// Version 55: `InterfaceDef` (`ObjectWire::Interface`) gained `assoc_count`
 /// so runtime reflection distinguishes unpinned generic interfaces from concrete
 /// interfaces.
-pub const FORMAT_VERSION: u32 = 55;
+/// Version 56: BEP-104 `default implements<T> I for T` — exported interfaces
+/// and `LocalInterfaceDecl` gained `default_impl`, `FuncKey` gained
+/// `DefaultImplMethod`, and `FunctionIdentity` gained
+/// `InterfaceDefaultImplMethod`.
+pub const FORMAT_VERSION: u32 = 56;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

@@ -131,6 +131,10 @@ pub enum DependencyItemKind {
     InterfaceDefault,
     /// `EntryPoint` of default method `member` on interface `(namespace, name)`.
     InterfaceDefaultEntry,
+    /// `ThinPtr<RawFunctionObject>` of `default implements` method `member` on interface `(namespace, name)`.
+    DefaultImplMethod,
+    /// `EntryPoint` of `default implements` method `member` on interface `(namespace, name)`.
+    DefaultImplMethodEntry,
     /// `ThinPtr<RawFunctionObject>` of method `member` on the impl rule owned
     /// by `dep` targeting the interface `(namespace, name)` declared in
     /// `iface_dep` whose `(for_ty_pattern, interface_args...)` matches the

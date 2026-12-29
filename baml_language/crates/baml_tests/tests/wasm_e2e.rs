@@ -810,3 +810,180 @@ function run_unreachable() -> string throws never {
         "expected Wasm lowering of Terminator::Unreachable to import `baml_rt_trap`"
     );
 }
+
+/// BEP-104 multi-package runtime E2E on WebAssembly: mirrors
+/// `cranelift_e2e::e2e_default_impls_multipackage`.
+#[test]
+fn e2e_default_impls_multipackage() {
+    if !wasm_e2e_ready("e2e_default_impls_multipackage") {
+        return;
+    }
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+
+    let add_pkg = |db: &mut ProjectDatabase,
+                   name: &str,
+                   kind: baml_base::SourceRootKind,
+                   deps: Vec<(&str, baml_base::SourceRoot)>,
+                   src: &str|
+     -> baml_base::SourceRoot {
+        let dir = std::path::PathBuf::from(format!("/bep104-wasm-e2e/{name}"));
+        let root = db
+            .add_source_root(
+                baml_db::SourceRootSpec::new(&dir, kind)
+                    .named(baml_base::Name::new(name))
+                    .depending_on(
+                        deps.into_iter()
+                            .map(|(n, r)| baml_base::Dependency {
+                                name: baml_base::Name::new(n),
+                                root: r,
+                            })
+                            .collect(),
+                    ),
+            )
+            .expect("add_source_root");
+        db.add_or_update_file_in(root, &dir.join("main.baml"), src)
+            .expect("add_or_update_file_in");
+        root
+    };
+
+    let validate = add_pkg(
+        &mut db,
+        "validate",
+        baml_base::SourceRootKind::Dependency,
+        vec![],
+        r#"
+class ValidationError { message: string }
+interface Check {
+    function check(self) -> ValidationError[] throws never;
+}
+default implements<T> Check for T {
+    function check(self) -> ValidationError[] throws never {
+        [ValidationError { message: "validate-default" }]
+    }
+}
+function check_all<T>(v: T) -> ValidationError[] throws never {
+    v.upcast<Check>().check()
+}
+"#,
+    );
+
+    let lint = add_pkg(
+        &mut db,
+        "lint",
+        baml_base::SourceRootKind::Dependency,
+        vec![],
+        r#"
+class Warning { text: string }
+interface Check {
+    function check(self) -> Warning[] throws never;
+}
+default implements<T> Check for T {
+    function check(self) -> Warning[] throws never {
+        [Warning { text: "lint-default" }]
+    }
+}
+"#,
+    );
+
+    let audit = add_pkg(
+        &mut db,
+        "audit",
+        baml_base::SourceRootKind::Dependency,
+        vec![],
+        r#"
+interface MyCheck {
+    function check(self) -> bool throws never;
+}
+"#,
+    );
+
+    let orders = add_pkg(
+        &mut db,
+        "orders",
+        baml_base::SourceRootKind::Dependency,
+        vec![("audit", audit)],
+        r#"
+class Order { id: string }
+class CustomOrder {
+    id: string,
+    function check(self) -> bool throws never { self.id == "ok" }
+}
+class Invoice {
+    id: string,
+    implements audit.MyCheck {
+        function check(self) -> bool throws never { self.id == "inv" }
+    }
+}
+"#,
+    );
+
+    let billing = add_pkg(
+        &mut db,
+        "billing",
+        baml_base::SourceRootKind::Dependency,
+        vec![("validate", validate)],
+        r#"
+class Money {
+    cents: int,
+    implements validate.Check {
+        function check(self) -> validate.ValidationError[] throws never {
+            [validate.ValidationError { message: `money-explicit:${self.cents}` }]
+        }
+    }
+}
+"#,
+    );
+
+    let app = add_pkg(
+        &mut db,
+        "app",
+        baml_base::SourceRootKind::Workspace,
+        vec![
+            ("orders", orders),
+            ("billing", billing),
+            ("validate", validate),
+            ("lint", lint),
+            ("audit", audit),
+        ],
+        r#"
+function erased_validate(u: unknown) -> string throws never {
+    u.upcast<validate.Check>().check()[0].message
+}
+function erased_lint(u: unknown) -> string throws never {
+    u.upcast<lint.Check>().check()[0].text
+}
+function main_test() -> string throws never {
+    let order = orders.Order { id: "o1" };
+    let money = billing.Money { cents: 42 };
+    let custom = orders.CustomOrder { id: "ok" };
+    let inv = orders.Invoice { id: "inv" };
+
+    let r1 = order.upcast<validate.Check>().check()[0].message;
+    let r2 = order.upcast<lint.Check>().check()[0].text;
+    let r3 = money.upcast<validate.Check>().check()[0].message;
+    let r4 = validate.check_all(order)[0].message;
+    let r5 = validate.check_all(money)[0].message;
+    let r6 = orders.CustomOrder.check(custom);
+    let r7 = custom.upcast<validate.Check>().check()[0].message;
+    let r8 = inv.upcast<audit.MyCheck>().check();
+    let r9 = inv.upcast<validate.Check>().check()[0].message;
+    let r10 = erased_validate(order);
+    let r11 = erased_validate(money);
+    let r12 = erased_lint(money);
+    `${r1}|${r2}|${r3}|${r4}|${r5}|${r6}|${r7}|${r8}|${r9}|${r10}|${r11}|${r12}`
+}
+"#,
+    );
+
+    let serialized = serialize_world_and_drop_db(db, app);
+    let program = serialized
+        .decode_and_link(OptLevel::Two, false)
+        .expect("MIR link succeeds");
+    let stdout =
+        compile_link_and_run_wasm("default_impls_multipackage", &program, "main_test", &[]);
+    assert_eq!(
+        stdout.trim(),
+        "validate-default|lint-default|money-explicit:42|validate-default|money-explicit:42|true|validate-default|true|validate-default|validate-default|money-explicit:42|lint-default"
+    );
+}

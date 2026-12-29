@@ -1087,7 +1087,7 @@ pub fn impl_views_for_type(
     db: &dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
     concrete: &baml_type::Ty,
-    structural: impl Fn(&DeclName) -> bool,
+    include_default: impl Fn(&DeclName) -> bool,
 ) -> Vec<baml_type::Interface> {
     // Enumeration takes the plain goal directly; the interned form is only
     // needed as the subject `implemented_view` realizes against (and its
@@ -1104,14 +1104,13 @@ pub fn impl_views_for_type(
         })
         .collect();
     let facts = crate::facts::Facts::new(db, viewer);
-    for interface in structural_interface_candidates(db) {
-        if !structural(&interface.name)
-            || !structural_root_applies(db, &facts, &interned, &interface)
+    for interface in visible_default_interface_candidates(db, viewer) {
+        if !include_default(&interface.name)
+            || !default_root_applies(db, &facts, &interned, &interface)
         {
             continue;
         }
-        let view =
-            baml_type::Interface::try_from(&interface).expect("structural interface is closed");
+        let view = baml_type::Interface::try_from(&interface).expect("default interface is closed");
         if !views.contains(&view) {
             views.push(view);
         }
@@ -1618,6 +1617,9 @@ fn package_impl_index<'db>(
     };
 
     for &block in package_impl_locs(db, package) {
+        if baml_compiler2_hir::item_data::impl_block_data(db, block).is_default {
+            continue;
+        }
         let (iface, head) = source_impl_index_key(db, block);
         insert(baml_compiler2_hir::loc::DeclRef::Source(block), iface, head);
     }
@@ -1837,6 +1839,9 @@ pub(crate) fn impl_candidates<'db>(
     let mut out = Vec::new();
     for package in roots {
         for &block in package_impl_locs(db, package) {
+            if baml_compiler2_hir::item_data::impl_block_data(db, block).is_default {
+                continue;
+            }
             if let Some(facts) = impl_facts(db, block).resolved()
                 && facts.interface.name == *interface_name
             {
@@ -1858,6 +1863,9 @@ pub(crate) fn all_impl_facts(
     let mut out = Vec::new();
     for &package in baml_compiler2_hir::package::visible_packages(db, viewer) {
         for &block in package_impl_locs(db, package) {
+            if baml_compiler2_hir::item_data::impl_block_data(db, block).is_default {
+                continue;
+            }
             if let Some(facts) = impl_facts(db, block).resolved() {
                 out.push(facts);
             }
@@ -1865,14 +1873,6 @@ pub(crate) fn all_impl_facts(
     }
     out
 }
-
-const STRUCTURAL_INTERFACES: &[(&[&str], &str, baml_type::StructuralInterface)] = &[
-    (&[], "ToString", baml_type::StructuralInterface::ToString),
-    (&[], "ToJson", baml_type::StructuralInterface::ToJson),
-    (&[], "FromJson", baml_type::StructuralInterface::FromJson),
-    (&["ops"], "Equals", baml_type::StructuralInterface::Equals),
-    (&["ops"], "Compare", baml_type::StructuralInterface::Compare),
-];
 
 /// Whether `name` is the stdlib's `baml.json.json`, never a user alias with
 /// the same spelling.
@@ -1882,94 +1882,259 @@ pub(crate) fn is_json_alias(db: &dyn baml_compiler2_hir::Db, name: &DeclName) ->
         && name.name().as_str() == "json"
 }
 
-/// Recognize trusted language declarations, never user interfaces with the same spelling.
-pub fn structural_interface(
-    db: &dyn baml_compiler2_hir::Db,
-    name: &DeclName,
-) -> Option<baml_type::StructuralInterface> {
-    if !lang_roots(db).is(baml_base::LangPackage::Baml, name.root()) {
-        return None;
-    }
-    STRUCTURAL_INTERFACES
-        .iter()
-        .find_map(|(namespace, item, kind)| {
-            (name
-                .namespace()
-                .iter()
-                .map(Name::as_str)
-                .eq(namespace.iter().copied())
-                && name.name().as_str() == *item)
-                .then_some(*kind)
-        })
+/// Whether `name` is `baml.ops.Compare` (the single conditionally tuple-derived
+/// ordering interface; all 4 unconditional stdlib defaults — `ToString`,
+/// `ToJson`, `FromJson`, `Equals` — are regular `default implements<T>` blocks
+/// in `baml_std`).
+pub fn is_compare_interface(db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> bool {
+    lang_roots(db).is(baml_base::LangPackage::Baml, name.root())
+        && name.namespace().iter().map(Name::as_str).eq(["ops"])
+        && name.name().as_str() == "Compare"
 }
 
-/// The unconditional defaults. Conditional defaults must prove receiver eligibility.
-pub(crate) fn structural_interface_roots(db: &dyn baml_compiler2_hir::Db) -> Vec<InferInterface> {
-    let Some(root) = lang_roots(db).get(baml_base::LangPackage::Baml) else {
-        return Vec::new();
-    };
-    STRUCTURAL_INTERFACES
+/// Reference to an interface's universal `default implements<T> I for T` block
+/// (BEP-104), either in a source package or a mounted/exported package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DefaultImplRef<'db> {
+    Source(ImplLoc<'db>),
+    External(DeclName),
+}
+
+// SAFETY: `DefaultImplRef` owns its data; `'db` appears only inside Salsa IDs (`ImplLoc`).
+#[allow(unsafe_code)]
+unsafe impl salsa::SalsaValue for DefaultImplRef<'_> {}
+
+impl<'db> DefaultImplRef<'db> {
+    /// The function body implementing `method` in this `default implements`
+    /// block, or `None` if this block inherits the interface's default body.
+    pub fn provided_method(
+        &self,
+        db: &'db dyn baml_compiler2_hir::Db,
+        method: &Name,
+    ) -> Option<crate::extern_loc::FunctionRef<'db>> {
+        match self {
+            Self::Source(block) => {
+                let data = baml_compiler2_hir::item_data::impl_block_data(db, *block);
+                data.methods
+                    .iter()
+                    .copied()
+                    .find(|&f| baml_compiler2_hir::item_data::function_data(db, f).name == *method)
+                    .map(baml_compiler2_hir::loc::DeclRef::Source)
+            }
+            Self::External(interface) => {
+                crate::extern_loc::extern_default_impl_method(db, interface, method)
+                    .map(baml_compiler2_hir::loc::DeclRef::External)
+            }
+        }
+    }
+
+    /// The function body to call for `method`: the `default implements`
+    /// block's own provided body, else the interface's default method body.
+    /// Frame is always `[Self]`.
+    pub fn method_body(
+        &self,
+        db: &'db dyn baml_compiler2_hir::Db,
+        iface_tn: &DeclName,
+        method: &Name,
+    ) -> Option<crate::extern_loc::FunctionRef<'db>> {
+        self.provided_method(db, method)
+            .or_else(|| interface_default_body(db, iface_tn, method))
+    }
+}
+
+/// Validates whether a source `default implements` block satisfies BEP-104's
+/// header rules (owner-only, non-generic interface, single unconstrained `<T>`,
+/// target `for T`, no abstract associated types). Returns `Some(iface_qtn)` iff valid.
+pub(crate) fn valid_default_impl_interface(
+    db: &dyn baml_compiler2_hir::Db,
+    block: ImplLoc<'_>,
+) -> Option<DeclName> {
+    let data = baml_compiler2_hir::item_data::impl_block_data(db, block);
+    if !data.is_default || data.origin != baml_compiler2_ast::ImplOrigin::OutOfBody {
+        return None;
+    }
+    let facts = impl_facts(db, block).resolved()?;
+    let iface_qtn = facts.interface.name.clone();
+    // Rule 1: Owner-only (orphan rule).
+    if iface_qtn.root() != block.file(db).source_root(db) {
+        return None;
+    }
+    // Rule 3: Non-generic interface, single unconstrained `<T>`, target `for T`.
+    if !facts.interface.generics.is_empty() || !facts.interface.associated_types.is_empty() {
+        return None;
+    }
+    if facts.generic_params.len() != 1 || !facts.generic_params[0].1.is_empty() {
+        return None;
+    }
+    let param = &facts.generic_params[0].0;
+    if !matches!(facts.for_ty_pattern.kind(), InferTy::TypeVar(p) if p == param) {
+        return None;
+    }
+    // Rule 5: No associated types, no fields, and not `in_class_only` on `I` in v1.
+    if let Some(baml_compiler2_hir::contributions::Definition::Interface(iface_loc)) =
+        crate::facts::definition_of(db, &iface_qtn)
+    {
+        let iface_data = baml_compiler2_hir::item_data::interface_data(db, iface_loc);
+        if !iface_data.associated_types.is_empty()
+            || !iface_data.fields.is_empty()
+            || iface_data.in_class_only
+        {
+            return None;
+        }
+    }
+    Some(iface_qtn)
+}
+
+/// Per-package Salsa-tracked table of valid `default implements<T> I for T`
+/// declarations owned by that package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageDefaultImpls<'db>(pub Vec<(DeclName, DefaultImplRef<'db>)>);
+
+owned_salsa_value!(PackageDefaultImpls);
+
+/// All valid `default implements<T> I for T` blocks owned by `package`, in
+/// deterministic order (keep-first if duplicate; coherence diagnoses duplicates).
+#[salsa::tracked(returns(ref))]
+pub fn package_default_impls<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    package: baml_base::SourceRoot,
+) -> PackageDefaultImpls<'db> {
+    let mut out: Vec<(DeclName, DefaultImplRef<'db>)> = Vec::new();
+    if baml_compiler2_hir::package::is_served_from_interface(db, package) {
+        if let Some(interface) = crate::package_interface::mounted_interface(db, package) {
+            for ns_types in interface.types.values() {
+                for exported in ns_types.values() {
+                    if let crate::package_interface::ExportedType::Interface {
+                        qtn,
+                        default_impl: Some(_),
+                        ..
+                    } = exported
+                        && !out.iter().any(|(seen, _)| seen == qtn)
+                    {
+                        out.push((qtn.clone(), DefaultImplRef::External(qtn.clone())));
+                    }
+                }
+            }
+        }
+        return PackageDefaultImpls(out);
+    }
+    for &block in package_impl_locs(db, package) {
+        let Some(iface_qtn) = valid_default_impl_interface(db, block) else {
+            continue;
+        };
+        if !out.iter().any(|(seen, _)| *seen == iface_qtn) {
+            out.push((iface_qtn, DefaultImplRef::Source(block)));
+        }
+    }
+    PackageDefaultImpls(out)
+}
+
+/// The universal `default implements<T> I for T` for `interface`, if its owning
+/// package defines one (BEP-104). O(1) lookup restricted to `interface.root()`.
+pub fn interface_default_impl<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: &DeclName,
+) -> Option<DefaultImplRef<'db>> {
+    package_default_impls(db, interface.root())
+        .0
         .iter()
-        .filter(|(_, _, kind)| !kind.is_conditional())
-        .map(|(namespace, item, _)| {
-            InferInterface::new(
-                DeclName::in_root(
-                    root,
-                    namespace.iter().map(Name::new).collect(),
-                    Name::new(item),
-                ),
-                Box::new([]),
-                Box::new([]),
-            )
-        })
+        .find(|(qtn, _)| qtn == interface)
+        .map(|(_, r)| r.clone())
+}
+
+/// Packages whose `default implements` are directly visible to `viewer`
+/// (BEP-104 Rule 4): `viewer` itself, its direct `[dependencies]`, and `baml`.
+/// Never transitive dependencies or sibling packages.
+pub(crate) fn direct_default_impl_packages(
+    db: &dyn baml_compiler2_hir::Db,
+    viewer: baml_base::SourceRoot,
+) -> Vec<baml_base::SourceRoot> {
+    let mut pkgs = vec![viewer];
+    for dep in viewer.dependencies(db) {
+        if !pkgs.contains(&dep.root) {
+            pkgs.push(dep.root);
+        }
+    }
+    if let Some(baml_root) = lang_roots(db).get(baml_base::LangPackage::Baml)
+        && !pkgs.contains(&baml_root)
+    {
+        pkgs.push(baml_root);
+    }
+    pkgs
+}
+
+/// All unconditional `default implements` interfaces directly visible to `viewer`
+/// (BEP-104 Rule 4), uniformly discovering `baml` (`ToString`, `ToJson`,
+/// `FromJson`, `Equals`), `viewer`, and `viewer`'s direct `[dependencies]` with
+/// zero special cases.
+pub fn direct_default_impl_roots(
+    db: &dyn baml_compiler2_hir::Db,
+    viewer: baml_base::SourceRoot,
+) -> Vec<InferInterface> {
+    let mut roots = Vec::new();
+    for pkg in direct_default_impl_packages(db, viewer) {
+        for (qtn, _) in &package_default_impls(db, pkg).0 {
+            let iface = InferInterface::new(qtn.clone(), Box::new([]), Box::new([]));
+            if !roots.contains(&iface) {
+                roots.push(iface);
+            }
+        }
+    }
+    roots
+}
+
+/// Every default-impl interface root directly visible to `viewer`, plus the
+/// conditional tuple `Compare` root.
+pub(crate) fn visible_default_interface_candidates(
+    db: &dyn baml_compiler2_hir::Db,
+    viewer: baml_base::SourceRoot,
+) -> Vec<InferInterface> {
+    let mut roots = direct_default_impl_roots(db, viewer);
+    if let Some(compare) = compare_interface_root(db)
+        && !roots.contains(&compare)
+    {
+        roots.push(compare);
+    }
+    roots
+}
+
+/// Whether `receiver` implements a root from [`visible_default_interface_candidates`].
+pub(crate) fn default_root_applies(
+    db: &dyn baml_compiler2_hir::Db,
+    facts: &crate::facts::Facts<'_>,
+    receiver: &Ty,
+    interface: &InferInterface,
+) -> bool {
+    if is_compare_interface(db, &interface.name) {
+        derived_tuple_compare(db, facts, receiver, interface) == Some(true)
+    } else {
+        true
+    }
+}
+
+/// All default-impl interface roots applicable to `receiver` and directly
+/// visible to `viewer`.
+pub(crate) fn applicable_default_interface_roots(
+    db: &dyn baml_compiler2_hir::Db,
+    viewer: baml_base::SourceRoot,
+    facts: &crate::facts::Facts<'_>,
+    receiver: &Ty,
+) -> Vec<InferInterface> {
+    visible_default_interface_candidates(db, viewer)
+        .into_iter()
+        .filter(|interface| default_root_applies(db, facts, receiver, interface))
         .collect()
 }
 
-/// Whether every admissible type implements this interface without a bound.
-pub(crate) fn is_structural_interface(
+/// Whether every admissible type unconditionally implements `interface` via
+/// a `default implements<T> I for T` block (BEP-104).
+pub fn has_unconditional_default(
     db: &dyn baml_compiler2_hir::Db,
     interface: &InferInterface,
 ) -> bool {
     interface.generics.is_empty()
         && interface.associated_types.is_empty()
-        && structural_interface(db, &interface.name).is_some_and(|kind| !kind.is_conditional())
-}
-
-pub(crate) fn applicable_structural_interface_roots(
-    db: &dyn baml_compiler2_hir::Db,
-    facts: &crate::facts::Facts<'_>,
-    receiver: &Ty,
-) -> Vec<InferInterface> {
-    structural_interface_candidates(db)
-        .into_iter()
-        .filter(|interface| structural_root_applies(db, facts, receiver, interface))
-        .collect()
-}
-
-/// Every structural interface root a receiver may implement, in the order
-/// [`applicable_structural_interface_roots`] reports them: unconditional
-/// roots first, then the conditional `Compare`.
-pub(crate) fn structural_interface_candidates(
-    db: &dyn baml_compiler2_hir::Db,
-) -> Vec<InferInterface> {
-    let mut roots = structural_interface_roots(db);
-    roots.extend(compare_interface_root(db));
-    roots
-}
-
-/// Whether `receiver` implements a root from [`structural_interface_candidates`].
-pub(crate) fn structural_root_applies(
-    db: &dyn baml_compiler2_hir::Db,
-    facts: &crate::facts::Facts<'_>,
-    receiver: &Ty,
-    interface: &InferInterface,
-) -> bool {
-    match structural_interface(db, &interface.name) {
-        Some(baml_type::StructuralInterface::Compare) => {
-            derived_tuple_compare(db, facts, receiver, interface) == Some(true)
-        }
-        _ => true,
-    }
+        && interface_default_impl(db, &interface.name).is_some()
 }
 
 pub(crate) fn compare_interface_root(db: &dyn baml_compiler2_hir::Db) -> Option<InferInterface> {
@@ -1981,7 +2146,22 @@ pub(crate) fn compare_interface_root(db: &dyn baml_compiler2_hir::Db) -> Option<
     ))
 }
 
-pub(crate) fn conditional_structural_verdict(
+/// The interface implemented by an explicit impl block (source or mounted).
+pub(crate) fn impl_ref_interface(
+    db: &dyn baml_compiler2_hir::Db,
+    block: crate::extern_loc::ImplRef<'_>,
+) -> Option<InferInterface> {
+    match block {
+        baml_compiler2_hir::loc::DeclRef::Source(loc) => impl_facts(db, loc)
+            .resolved()
+            .map(|f| f.interface.as_reference().clone()),
+        baml_compiler2_hir::loc::DeclRef::External(ext) => {
+            Some(extern_impl_facts(db, ext).interface.as_reference().clone())
+        }
+    }
+}
+
+pub(crate) fn tuple_compare_verdict(
     db: &dyn baml_compiler2_hir::Db,
     facts: &crate::facts::Facts<'_>,
     ty: &Ty,
@@ -1990,10 +2170,10 @@ pub(crate) fn conditional_structural_verdict(
     if !interface.generics.is_empty() || !interface.associated_types.is_empty() {
         return None;
     }
-    match structural_interface(db, &interface.name)? {
-        baml_type::StructuralInterface::Compare => derived_tuple_compare(db, facts, ty, interface),
-        _ => None,
+    if !is_compare_interface(db, &interface.name) {
+        return None;
     }
+    derived_tuple_compare(db, facts, ty, interface)
 }
 
 pub(crate) fn derived_tuple_compare(
@@ -2042,7 +2222,7 @@ pub(crate) fn derived_tuple_compare(
     if ty.has_infer() || ty.has_error() {
         return None;
     }
-    if structural_interface(db, &compare.name) != Some(baml_type::StructuralInterface::Compare) {
+    if !is_compare_interface(db, &compare.name) {
         return None;
     }
     let ty = expand_alias_head(ty, &AliasOnlyFacts::new(db));
@@ -2061,21 +2241,28 @@ pub fn implements_interface(
     resolve_implementation(db, concrete, interface).is_some()
 }
 
-/// An implementation witness without inventing a source block for builtin behavior.
+/// An implementation witness: an explicit `implements` block, an interface's
+/// `default implements<T> I for T` (BEP-104), or conditional tuple `Compare`.
 pub enum ResolvedImplementation<'db> {
     Explicit(ResolvedImpl<'db>),
-    StructuralDefault(baml_type::StructuralInterface),
+    DefaultImpl(DefaultImplRef<'db>),
+    DerivedTupleCompare,
 }
 
-/// Select explicit implementations before the language-provided structural default.
-/// A symbolic witness proves membership, not that runtime overrides can be bypassed.
+/// Select explicit implementations before `default implements` or conditional
+/// tuple `Compare`. A symbolic witness proves membership, not that runtime
+/// overrides can be bypassed.
 pub fn resolve_implementation<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     concrete: &Ty,
     interface: &InferInterface,
 ) -> Option<ResolvedImplementation<'db>> {
-    if let Some(implementation) = resolve_impl(db, concrete, interface) {
-        return Some(ResolvedImplementation::Explicit(implementation));
+    match resolve_impl_checked(db, concrete, interface) {
+        ImplResolution::Resolved(implementation) => {
+            return Some(ResolvedImplementation::Explicit(implementation));
+        }
+        ImplResolution::Exhausted => return None,
+        ImplResolution::NotFound => {}
     }
     if concrete.has_infer()
         || concrete.has_error()
@@ -2084,18 +2271,20 @@ pub fn resolve_implementation<'db>(
     {
         return None;
     }
-    let kind = structural_interface(db, &interface.name)?;
-    if kind.is_conditional()
-        && conditional_structural_verdict(
+    if let Some(default_impl) = interface_default_impl(db, &interface.name) {
+        return Some(ResolvedImplementation::DefaultImpl(default_impl));
+    }
+    if is_compare_interface(db, &interface.name)
+        && tuple_compare_verdict(
             db,
             &crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default()),
             concrete,
             interface,
-        ) != Some(true)
+        ) == Some(true)
     {
-        return None;
+        return Some(ResolvedImplementation::DerivedTupleCompare);
     }
-    Some(ResolvedImplementation::StructuralDefault(kind))
+    None
 }
 
 /// Three-valued impl resolution outcome distinguishing a proved absence of any
@@ -3040,7 +3229,7 @@ fn bounds_hold(
                 }
                 continue;
             }
-            if !is_structural_interface(db, &bound) {
+            if !has_unconditional_default(db, &bound) {
                 if depth == 0 {
                     saw_exhausted = true;
                     continue;

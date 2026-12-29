@@ -613,7 +613,8 @@ fn remap_func_key_in_place(key: &mut FuncKey, remap: &DeltaRemap) {
         FuncKey::Method { class, .. } => {
             *class = remap.type_def(*class);
         }
-        FuncKey::InterfaceDefault { interface, .. } => {
+        FuncKey::InterfaceDefault { interface, .. }
+        | FuncKey::DefaultImplMethod { interface, .. } => {
             *interface = remap.type_def(*interface);
         }
         FuncKey::ImplMethod { slot, impl_key, .. } => {

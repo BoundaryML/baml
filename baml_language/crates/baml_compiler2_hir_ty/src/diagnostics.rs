@@ -1111,6 +1111,9 @@ pub enum TirTypeError {
         class_name: Name,
         method_name: Name,
         sources: Vec<String>,
+        /// True when the receiver's own inherent method is one of the
+        /// conflicting providers (requiring UFCS `Type.method(obj)` to pick it).
+        includes_inherent: bool,
     },
 
     /// BEP-044 interface fields live in per-interface namespaces. A bare
@@ -1384,6 +1387,28 @@ pub enum TirTypeError {
         /// The uncovered type parameter appearing before any local type, if that is the
         /// failure; `None` when no local type appears anywhere in the impl's inputs.
         uncovered_param: Option<Name>,
+    },
+    /// BEP-104: `default implements` declared outside the interface's owning package (E0139).
+    DefaultImplOrphan {
+        interface: DeclName,
+    },
+    /// BEP-104: `default implements` has an invalid header (must be single unconstrained `<T>`,
+    /// target `for T`, non-generic interface) (E0198).
+    InvalidDefaultImplTarget {
+        interface: DeclName,
+        reason: String,
+    },
+    /// BEP-104: `default implements` for an interface with an abstract associated type (E0198).
+    DefaultImplAbstractAssociatedType {
+        interface: DeclName,
+        name: Name,
+    },
+    /// BEP-104: bare inherent method on a class collides with a directly visible
+    /// `default implements` interface method (E0199).
+    InherentMethodCollidesWithDefaultImpl {
+        class_name: Name,
+        method_name: Name,
+        interface: DeclName,
     },
     /// The left side of a `field as class_field` link does not name a field of the
     /// implemented interface. Field-link well-formedness (E0128).
@@ -2766,23 +2791,39 @@ impl TirTypeError {
                     class_name,
                     method_name,
                     sources,
+                    includes_inherent,
                 } => {
                     let iface_list = sources
                         .iter()
                         .map(|n| format!("`{n}`"))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    let hint = sources
-                        .iter()
-                        .map(|n| format!("obj.upcast<{n}>().{method_name}()"))
-                        .collect::<Vec<_>>()
-                        .join(" or ");
-                    write!(
-                        f,
-                        "method `{method_name}` on class `{class_name}` is declared by \
-                     multiple interfaces: {iface_list}; unqualified calls will be \
-                    ambiguous — use {hint}"
-                    )
+                    if *includes_inherent {
+                        let mut hints = vec![format!("{class_name}.{method_name}(obj)")];
+                        hints.extend(
+                            sources
+                                .iter()
+                                .map(|n| format!("obj.upcast<{n}>().{method_name}()")),
+                        );
+                        let hint = hints.join(" or ");
+                        write!(
+                            f,
+                            "method `{method_name}` on `{class_name}` is ambiguous between inherent \
+                             method `{class_name}.{method_name}` and interface(s) {iface_list} — use {hint}"
+                        )
+                    } else {
+                        let hint = sources
+                            .iter()
+                            .map(|n| format!("obj.upcast<{n}>().{method_name}()"))
+                            .collect::<Vec<_>>()
+                            .join(" or ");
+                        write!(
+                            f,
+                            "method `{method_name}` on class `{class_name}` is declared by \
+                         multiple interfaces: {iface_list}; unqualified calls will be \
+                        ambiguous — use {hint}"
+                        )
+                    }
                 }
                 TirTypeError::AmbiguousInterfaceField {
                     class_name,
@@ -3149,6 +3190,33 @@ impl TirTypeError {
                         interface.spell(vp)
                     ),
                 },
+                TirTypeError::DefaultImplOrphan { interface } => write!(
+                    f,
+                    "orphan rule: `default implements` for `{}` may only be declared in the package that defines `{}`",
+                    interface.spell(vp),
+                    interface.spell(vp),
+                ),
+                TirTypeError::InvalidDefaultImplTarget { interface, reason } => write!(
+                    f,
+                    "invalid `default implements` for `{}`: {reason}",
+                    interface.spell(vp),
+                ),
+                TirTypeError::DefaultImplAbstractAssociatedType { interface, name } => write!(
+                    f,
+                    "`default implements` is not supported for `{}` because it declares associated type `{name}`",
+                    interface.spell(vp),
+                ),
+                TirTypeError::InherentMethodCollidesWithDefaultImpl {
+                    class_name,
+                    method_name,
+                    interface,
+                } => {
+                    let iface = interface.spell(vp);
+                    write!(
+                        f,
+                        "`{method_name}` cannot be declared as a direct method on `{class_name}` because `{iface}` provides a `default implements`; write `implements {iface} {{ ... }}` instead"
+                    )
+                }
                 TirTypeError::UnknownInterfaceFieldLink { interface, field } => {
                     write!(
                         f,

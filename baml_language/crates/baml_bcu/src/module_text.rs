@@ -8,7 +8,7 @@
 use std::{borrow::Cow, fmt};
 
 use baml_base::Name;
-use baml_type::{CallLayout, ClassCrossing, StructuralInterface, Ty, TyRenderStrategy, WireName};
+use baml_type::{CallLayout, ClassCrossing, Ty, TyRenderStrategy, WireName};
 
 use crate::{
     ids::{FuncId, GlobalId, TableEntry, TypeDefId},
@@ -185,6 +185,13 @@ impl<'a> ModuleRenderer<'a> {
             FuncKey::InterfaceDefault { interface, name } => {
                 format!(
                     "{}.default.{}",
+                    self.type_def_name(*interface),
+                    name.as_str()
+                )
+            }
+            FuncKey::DefaultImplMethod { interface, name } => {
+                format!(
+                    "{}.$default_impl.{}",
                     self.type_def_name(*interface),
                     name.as_str()
                 )
@@ -534,7 +541,8 @@ fn fmt_local_interface(
     let empty = iface.assoc.is_empty()
         && iface.fields.is_empty()
         && iface.methods.is_empty()
-        && iface.structural_default.is_none();
+        && iface.tuple_compare_default.is_none()
+        && iface.default_impl.is_none();
     if empty {
         return writeln!(f, " {{}}");
     }
@@ -585,28 +593,24 @@ fn fmt_local_interface(
         }
         writeln!(f)?;
     }
-    if let Some((kind, methods)) = &iface.structural_default {
+    if let Some(func_id) = iface.tuple_compare_default {
+        writeln!(
+            f,
+            "      tuple_compare_default cmp = {}",
+            renderer.func(func_id)
+        )?;
+    }
+    if let Some(methods) = &iface.default_impl {
         for (method_name, func_id) in methods {
             writeln!(
                 f,
-                "      structural_default {}.{} = {}",
-                structural_interface_label(*kind),
+                "      default_impl {} = {}",
                 method_name,
                 renderer.func(*func_id)
             )?;
         }
     }
     writeln!(f, "    }}")
-}
-
-fn structural_interface_label(kind: StructuralInterface) -> &'static str {
-    match kind {
-        StructuralInterface::ToString => "to_string",
-        StructuralInterface::ToJson => "to_json",
-        StructuralInterface::FromJson => "from_json",
-        StructuralInterface::Equals => "equals",
-        StructuralInterface::Compare => "compare",
-    }
 }
 
 fn fmt_impl_rule(
@@ -667,7 +671,7 @@ fn fmt_impl_rule(
 mod tests {
     use baml_base::{LangPackage, Name};
     use baml_type::{
-        BuiltinKind, CallLayout, ClassCrossing, StructuralInterface, WireName,
+        BuiltinKind, CallLayout, ClassCrossing, WireName,
         wire::{DepSlot, Locator},
     };
     use num_bigint::BigInt;
@@ -875,10 +879,8 @@ mod tests {
                             default: Some(show_default_fn),
                         },
                     ],
-                    structural_default: Some((
-                        StructuralInterface::Equals,
-                        vec![(Name::new("eq"), builtin_eq_fn)],
-                    )),
+                    tuple_compare_default: None,
+                    default_impl: Some(vec![(Name::new("eq"), builtin_eq_fn)]),
                 }),
             }),
             show_id
@@ -1845,7 +1847,7 @@ mod tests {
         assert!(rendered.contains("      cleanup = root.User.cleanup\n"));
         assert!(rendered.contains("    enum root.ui.Color {\n"));
         assert!(rendered.contains("    interface root.Show {\n"));
-        assert!(rendered.contains("      structural_default equals.eq = root._equals_default\n"));
+        assert!(rendered.contains("      default_impl eq = root._equals_default\n"));
         assert!(rendered.contains("    type root.Json = int | root.Json[]\n"));
         assert!(rendered.contains("    import type http.Client\n"));
         assert!(

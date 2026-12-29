@@ -471,13 +471,9 @@ impl<'db> InferenceContext<'db> {
                 // (a `Show` value is usable as a `Show`), never for a bound.
                 if purpose == GoalPurpose::Bound
                     && is_abstract_head(bound_subject.kind())
-                    && !crate::impls::is_structural_interface(self.db, &interface)
-                    && crate::impls::conditional_structural_verdict(
-                        self.db,
-                        &self.facts,
-                        &ty,
-                        &interface,
-                    ) != Some(true)
+                    && !crate::impls::has_unconditional_default(self.db, &interface)
+                    && crate::impls::tuple_compare_verdict(self.db, &self.facts, &ty, &interface)
+                        != Some(true)
                 {
                     // Named as the user wrote it: the judgment widened.
                     self.report(super::PendingDiag::BoundedArgNotConcrete {
@@ -635,11 +631,10 @@ impl<'db> InferenceContext<'db> {
             }
         }
         let Some(facts) = applicable else {
-            if crate::impls::is_structural_interface(self.db, interface) {
+            if crate::impls::has_unconditional_default(self.db, interface) {
                 return Ok(None);
             }
-            if crate::impls::structural_interface(self.db, &interface.name)
-                == Some(baml_type::StructuralInterface::Compare)
+            if crate::impls::is_compare_interface(self.db, &interface.name)
                 && matches!(subject.kind(), InferTy::Tuple(_))
             {
                 if goal.has_infer() || interface_has_infer(interface) {
@@ -751,6 +746,9 @@ impl<'db> InferenceContext<'db> {
             }
         }
         let Some(head) = applicable else {
+            if crate::impls::has_unconditional_default(self.db, &goal_target) {
+                return Selection::Confirmed;
+            }
             return Selection::NoCandidate;
         };
         let confirmed = self.confirm_object(head, &goal_target);
@@ -799,6 +797,9 @@ impl<'db> InferenceContext<'db> {
             }
         }
         let Some(head) = applicable else {
+            if crate::impls::has_unconditional_default(self.db, goal) {
+                return Selection::Confirmed;
+            }
             return Selection::NoCandidate;
         };
         let confirmed = self.confirm_param_head(subject, head, goal);
@@ -1152,7 +1153,7 @@ impl<'db> InferenceContext<'db> {
             return None;
         }
         let lang = baml_compiler2_hir::package::lang_roots(self.db);
-        let mut applicable: Option<&crate::impls::ImplFacts<'_>> = None;
+        let mut explicit_matches: Vec<&crate::impls::ImplFacts<'_>> = Vec::new();
         for facts in crate::impls::all_impl_facts(self.db, self.viewer()) {
             if !crate::impls::provides_concrete_members(lang, &facts.interface.name)
                 || crate::impls::is_concrete_type_member(lang, &facts.interface.name, name)
@@ -1163,26 +1164,48 @@ impl<'db> InferenceContext<'db> {
             let applies = self.probe_candidate(receiver, name, facts).is_some();
             self.rollback_probe(probe);
             if applies {
-                if applicable.is_some() {
-                    return None;
-                }
-                applicable = Some(facts);
+                explicit_matches.push(facts);
             }
         }
-        let Some(facts) = applicable else {
-            let roots = if receiver.has_infer() {
-                crate::impls::structural_interface_roots(self.db)
-                    .into_iter()
-                    .chain(
-                        matches!(receiver.kind(), InferTy::Tuple(_))
-                            .then(|| crate::impls::compare_interface_root(self.db))
-                            .flatten(),
-                    )
-                    .collect()
-            } else {
-                crate::impls::applicable_structural_interface_roots(self.db, &self.facts, receiver)
-            };
-            let mut candidates = roots.into_iter().filter_map(|interface| {
+        if explicit_matches.len() > 1 {
+            return None;
+        }
+        // Check directly visible `default implements` interfaces alongside
+        // explicit impls so cross-interface collisions (e.g. explicit
+        // `audit.MyCheck` + default `validate.Check`) are never silently
+        // shadowed on partially-inferred receivers like `Box<?0>`.
+        let default_roots = if receiver.has_infer() {
+            crate::impls::direct_default_impl_roots(self.db, self.viewer())
+                .into_iter()
+                .chain(
+                    matches!(receiver.kind(), InferTy::Tuple(_))
+                        .then(|| crate::impls::compare_interface_root(self.db))
+                        .flatten(),
+                )
+                .collect()
+        } else {
+            crate::impls::applicable_default_interface_roots(
+                self.db,
+                self.viewer(),
+                &self.facts,
+                receiver,
+            )
+        };
+        let default_matches: Vec<_> = default_roots
+            .into_iter()
+            .filter(|iface| {
+                !explicit_matches.iter().any(|facts| {
+                    facts.interface.name == iface.name
+                        || crate::impls::interface_requires(
+                            self.db,
+                            &facts.interface,
+                            iface,
+                            receiver,
+                            8,
+                        )
+                })
+            })
+            .filter_map(|interface| {
                 crate::method_resolution::member_on_interface(
                     self.db,
                     &self.facts,
@@ -1192,34 +1215,37 @@ impl<'db> InferenceContext<'db> {
                     false,
                 )
                 .map(|member| (interface, member))
-            });
-            let (interface, member) = candidates.next()?;
-            if candidates.next().is_some() {
-                return None;
+            })
+            .collect();
+        match (explicit_matches.len(), default_matches.len()) {
+            (1, 0) => {
+                let facts = explicit_matches[0];
+                let (member, instantiation) = self
+                    .probe_candidate(receiver, name, facts)
+                    .expect("the unique applicable candidate re-confirms");
+                let required_for = [RequiredFor {
+                    subject: receiver.clone(),
+                    interface: instantiate_interface(&facts.interface, &instantiation),
+                }];
+                self.register_impl_bound_obligations(facts, &instantiation, at, &required_for);
+                Some(member)
             }
-            // Discovering a conditional default's signature does not prove
-            // conformance. Fulfillment checks it once the receiver resolves.
-            if crate::impls::structural_interface(self.db, &interface.name)
-                .is_some_and(baml_type::StructuralInterface::is_conditional)
-            {
-                self.register_obligation(Obligation::implements(
-                    receiver.clone(),
-                    interface,
-                    at,
-                    GoalPurpose::Bound,
-                ));
+            (0, 1) => {
+                let (interface, member) = default_matches.into_iter().next().expect("len checked");
+                // Discovering a conditional default's signature does not prove
+                // conformance. Fulfillment checks it once the receiver resolves.
+                if crate::impls::is_compare_interface(self.db, &interface.name) {
+                    self.register_obligation(Obligation::implements(
+                        receiver.clone(),
+                        interface,
+                        at,
+                        GoalPurpose::Bound,
+                    ));
+                }
+                Some(member)
             }
-            return Some(member);
-        };
-        let (member, instantiation) = self
-            .probe_candidate(receiver, name, facts)
-            .expect("the unique applicable candidate re-confirms");
-        let required_for = [RequiredFor {
-            subject: receiver.clone(),
-            interface: instantiate_interface(&facts.interface, &instantiation),
-        }];
-        self.register_impl_bound_obligations(facts, &instantiation, at, &required_for);
-        Some(member)
+            _ => None,
+        }
     }
 
     /// One probe candidate: subject confirmation, then the member
@@ -1280,11 +1306,11 @@ impl<'db> InferenceContext<'db> {
     /// construction: a union reaches the registry and no impl subject is
     /// a union, so it fails - never "passes as a subtype".
     fn implements_holds(&mut self, ty: &Ty, interface: &InferInterface) -> bool {
-        if crate::impls::is_structural_interface(self.db, interface) {
+        if crate::impls::has_unconditional_default(self.db, interface) {
             return true;
         }
         if let Some(eligible) =
-            crate::impls::conditional_structural_verdict(self.db, &self.facts, ty, interface)
+            crate::impls::tuple_compare_verdict(self.db, &self.facts, ty, interface)
         {
             return eligible;
         }

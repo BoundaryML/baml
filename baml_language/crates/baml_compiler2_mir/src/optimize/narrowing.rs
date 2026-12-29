@@ -180,6 +180,18 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
                 Member::All(parts) => parts.iter().any(|part| self.reads_at(*part, ty)),
                 own => slots.iter().all(unknown) && self.length(own) == Some(slots.len()),
             },
+            DeclRuntimeTy::Interface(name, args, assoc) => {
+                use baml_type::normalize::TypeContext as _;
+                let iface = baml_type::Interface {
+                    name: name.clone(),
+                    generics: args.iter().map(Ty::from).collect(),
+                    associated_types: assoc
+                        .iter()
+                        .map(|(n, t)| (n.clone(), Ty::from(t)))
+                        .collect(),
+                };
+                self.facts.interface_has_unconditional_default(&iface)
+            }
             _ => false,
         }
     }

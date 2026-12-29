@@ -210,6 +210,14 @@ pub(super) fn resolve_func_key_with<'db>(
             DeclRef::External(ext_iface) => extern_interface_method(db, ext_iface.head(db), name)
                 .map(|ext| ResolvedFunc::Function(DeclRef::External(ext))),
         },
+        FuncKey::DefaultImplMethod { interface, name } => {
+            let iface_head = lookup.resolve_type_def(*interface)?;
+            let default_impl =
+                baml_compiler2_hir_ty::impls::interface_default_impl(db, &iface_head)?;
+            default_impl
+                .provided_method(db, name)
+                .map(ResolvedFunc::Function)
+        }
         FuncKey::ImplMethod {
             slot,
             impl_key,
@@ -527,6 +535,7 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                         FuncKey::Free(_)
                         | FuncKey::Method { .. }
                         | FuncKey::InterfaceDefault { .. }
+                        | FuncKey::DefaultImplMethod { .. }
                         | FuncKey::ImplMethod { .. } => {
                             if let Some(&loc) = package_functions(self.db, self.root).get(idx) {
                                 return Some(ResolvedFunc::Function(DeclRef::Source(loc)));

@@ -3324,7 +3324,7 @@ function main_test() -> CliResult {
 fn e2e_static_metadata_fidelity_from_real_baml() {
     use std::ffi::c_void;
 
-    use baml_type::{HeadDisplay, StructuralInterface, TyTemplate};
+    use baml_type::{HeadDisplay, TyTemplate};
     use bex2_abi::{StaticProgramMetadata, StaticRuntimeTables};
     use bex2_heap_types::{Object, TypeHead, Value};
 
@@ -3543,10 +3543,8 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     let eq_iface = unsafe { eq_ptr.as_ref() };
     let eq_head = unsafe { TypeHead::new(*eq_iface.type_tag(), eq_ptr.cast::<Object>()) };
     assert_eq!(eq_head.head_display_name(), "baml.ops.Equals");
-    assert_eq!(
-        *eq_iface.structural_default(),
-        Some(StructuralInterface::Equals).into()
-    );
+    assert_eq!(*eq_iface.has_default_impl(), 1);
+    assert_eq!(*eq_iface.is_tuple_compare(), 0);
 
     // 3. Recursive type alias `Tree` materialized as `TypeAliasObject`.
     let tree_ptr = program
@@ -4584,4 +4582,247 @@ function main_test() -> string {
         exe.run_ok(&[], &[]),
         "true|true|true|true|false|true|true|10|2|1|2|7|5|set {1}"
     );
+}
+
+/// BEP-104 multi-package runtime E2E on Native: exercises `validate`, `lint`,
+/// `audit`, `orders`, `billing`, and `app` with default impls, explicit
+/// overrides, UFCS upstream inherent vs `.upcast<I>()`, unrelated explicit vs
+/// default `.upcast<I>()`, two default impls `.upcast<I>()`, unconstrained
+/// cross-package `<T>`, and erased `unknown`.
+#[test]
+fn e2e_default_impls_multipackage() {
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+
+    let add_pkg = |db: &mut ProjectDatabase,
+                   name: &str,
+                   kind: SourceRootKind,
+                   deps: Vec<(&str, SourceRoot)>,
+                   src: &str|
+     -> SourceRoot {
+        let dir = PathBuf::from(format!("/bep104-native-e2e/{name}"));
+        let root = db
+            .add_source_root(
+                SourceRootSpec::new(&dir, kind)
+                    .named(Name::new(name))
+                    .depending_on(
+                        deps.into_iter()
+                            .map(|(n, r)| Dependency {
+                                name: Name::new(n),
+                                root: r,
+                            })
+                            .collect(),
+                    ),
+            )
+            .expect("add_source_root");
+        db.add_or_update_file_in(root, &dir.join("main.baml"), src)
+            .expect("add_or_update_file_in");
+        root
+    };
+
+    let validate = add_pkg(
+        &mut db,
+        "validate",
+        SourceRootKind::Dependency,
+        vec![],
+        r#"
+class ValidationError { message: string }
+interface Check {
+    function check(self) -> ValidationError[] throws never;
+}
+default implements<T> Check for T {
+    function check(self) -> ValidationError[] throws never {
+        [ValidationError { message: "validate-default" }]
+    }
+}
+function check_all<T>(v: T) -> ValidationError[] throws never {
+    v.upcast<Check>().check()
+}
+"#,
+    );
+
+    let lint = add_pkg(
+        &mut db,
+        "lint",
+        SourceRootKind::Dependency,
+        vec![],
+        r#"
+class Warning { text: string }
+interface Check {
+    function check(self) -> Warning[] throws never;
+}
+default implements<T> Check for T {
+    function check(self) -> Warning[] throws never {
+        [Warning { text: "lint-default" }]
+    }
+}
+"#,
+    );
+
+    let audit = add_pkg(
+        &mut db,
+        "audit",
+        SourceRootKind::Dependency,
+        vec![],
+        r#"
+interface MyCheck {
+    function check(self) -> bool throws never;
+}
+"#,
+    );
+
+    let orders = add_pkg(
+        &mut db,
+        "orders",
+        SourceRootKind::Dependency,
+        vec![("audit", audit)],
+        r#"
+class Order { id: string }
+class CustomOrder {
+    id: string,
+    function check(self) -> bool throws never { self.id == "ok" }
+}
+class Invoice {
+    id: string,
+    implements audit.MyCheck {
+        function check(self) -> bool throws never { self.id == "inv" }
+    }
+}
+"#,
+    );
+
+    let billing = add_pkg(
+        &mut db,
+        "billing",
+        SourceRootKind::Dependency,
+        vec![("validate", validate)],
+        r#"
+class Money {
+    cents: int,
+    implements validate.Check {
+        function check(self) -> validate.ValidationError[] throws never {
+            [validate.ValidationError { message: `money-explicit:${self.cents}` }]
+        }
+    }
+}
+"#,
+    );
+
+    let app = add_pkg(
+        &mut db,
+        "app",
+        SourceRootKind::Workspace,
+        vec![
+            ("orders", orders),
+            ("billing", billing),
+            ("validate", validate),
+            ("lint", lint),
+            ("audit", audit),
+        ],
+        r#"
+function erased_validate(u: unknown) -> string throws never {
+    u.upcast<validate.Check>().check()[0].message
+}
+function erased_lint(u: unknown) -> string throws never {
+    u.upcast<lint.Check>().check()[0].text
+}
+function main_test() -> string throws never {
+    let order = orders.Order { id: "o1" };
+    let money = billing.Money { cents: 42 };
+    let custom = orders.CustomOrder { id: "ok" };
+    let inv = orders.Invoice { id: "inv" };
+
+    let r1 = order.upcast<validate.Check>().check()[0].message;
+    let r2 = order.upcast<lint.Check>().check()[0].text;
+    let r3 = money.upcast<validate.Check>().check()[0].message;
+    let r4 = validate.check_all(order)[0].message;
+    let r5 = validate.check_all(money)[0].message;
+    let r6 = orders.CustomOrder.check(custom);
+    let r7 = custom.upcast<validate.Check>().check()[0].message;
+    let r8 = inv.upcast<audit.MyCheck>().check();
+    let r9 = inv.upcast<validate.Check>().check()[0].message;
+    let r10 = erased_validate(order);
+    let r11 = erased_validate(money);
+    let r12 = erased_lint(money);
+    `${r1}|${r2}|${r3}|${r4}|${r5}|${r6}|${r7}|${r8}|${r9}|${r10}|${r11}|${r12}`
+}
+"#,
+    );
+
+    let serialized = serialize_world_and_drop_db(db, app);
+    let program = decode_and_link(&serialized, OptLevel::Two);
+    let pack = single(&program, "main_test", "default_impls_multipackage");
+    let exe = Exe::link(
+        "default_impls_multipackage",
+        &compile_root(&program, Some(&pack), &O2),
+    );
+    assert_eq!(
+        exe.run_ok(&[], &[]),
+        "validate-default|lint-default|money-explicit:42|validate-default|money-explicit:42|true|validate-default|true|validate-default|validate-default|money-explicit:42|lint-default"
+    );
+}
+
+#[test]
+fn e2e_default_impl_generic_bound_on_unknown_and_int() {
+    let source = r#"
+interface Marker {
+    function mark(self) -> string throws never;
+}
+
+default implements<T> Marker for T {
+    function mark(self) -> string throws never {
+        "marked"
+    }
+}
+
+interface Check {
+    function check(self) -> string throws never;
+}
+
+class Box<T> {
+    value: T,
+}
+
+implements<T extends Marker> Check for Box<T> {
+    function check(self) -> string throws never {
+        `box:${self.value.upcast<Marker>().mark()}`
+    }
+}
+
+function run_check(c: Check) -> string throws never {
+    c.check()
+}
+
+function main_test() -> string throws never {
+    let u: unknown = 42;
+    let b_unknown = Box<unknown> { value: u };
+    let b_int = Box<int> { value: 7 };
+    let r1 = run_check(b_unknown);
+    let r2 = run_check(b_int);
+    let impl_u = reflect.Type.of<Box<unknown>>().implements(reflect.Type.of<Check>());
+    let impl_i = reflect.Type.of<Box<int>>().implements(reflect.Type.of<Check>());
+    `${r1}|${r2}|${impl_u}|${impl_i}`
+}
+"#;
+
+    let mut db = ProjectDatabase::new();
+    let root = db.workspace(Path::new("/default-impl-generic-bound"));
+    db.file("main.baml", source);
+    let serialized = serialize_world_and_drop_db(db, root);
+
+    // Run at O0 (forces runtime `RuntimeTypeContext::rule_applies` virtual dispatch)
+    // and O2 (exercises devirtualize + inlining).
+    for (label, opt, cc_opts) in [
+        ("default_impl_bound_o0", OptLevel::Zero, &O0_CHECKED),
+        ("default_impl_bound_o2", OptLevel::Two, &O2),
+    ] {
+        let program = decode_and_link(&serialized, opt);
+        let pack = single(&program, "main_test", label);
+        let exe = Exe::link(label, &compile_root(&program, Some(&pack), cc_opts));
+        assert_eq!(
+            exe.run_ok(&[], &[]),
+            "box:marked|box:marked|true|true",
+            "mismatch at {label}"
+        );
+    }
 }
