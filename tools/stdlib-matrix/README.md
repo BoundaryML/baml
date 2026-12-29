@@ -124,17 +124,15 @@ It never calls a model, so `--llm` alongside it is refused rather than ignored.
 `.github/workflows/pages.yml` publishes this site. That one workflow owns the
 whole of the repository's GitHub Pages site, because a Pages deploy uploads a
 complete site and replaces what was there: two workflows deploying
-independently would each erase the other. This tool is published at the root
-and the type-system quiz under `type-quiz/`, built together and deployed once.
+independently would each erase the other. This tool is published at the root.
 
 It runs on the main commits that can change what the matrix says — the
 stdlib surface, this tool, the page, and the pinned TypeScript — or on demand.
 It reads the report already published, uses `--check` to stop when the stdlib
 has not moved, and passes the report as `--previous` when it has, so the
 published report is its own cache and a typical commit costs a handful of
-sessions. The site is rebuilt and handed over on every run either way, judged
-or not: the deploy replaces everything, so a run that judged nothing still has
-to publish the matrix as it stands.
+sessions. A run that finds nothing to judge still rebuilds and publishes the
+page, from the report already on the site. A run that fails publishes nothing.
 
 It was built from the last release rather than from main, which meant the
 page described the stdlib as it was at the last cut rather than as it is.
