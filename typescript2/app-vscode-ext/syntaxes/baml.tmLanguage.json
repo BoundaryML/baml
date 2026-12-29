@@ -1201,7 +1201,7 @@
     },
     "class": {
       "name": "meta.class.baml",
-      "begin": "^\\s*(class)\\b",
+      "begin": "(?:^|(?<=\\]))\\s*(class)\\b",
       "beginCaptures": {
         "1": {
           "name": "keyword.declaration.class.baml"
@@ -1364,7 +1364,7 @@
     },
     "client": {
       "name": "meta.client.baml",
-      "begin": "^\\s*(client)\\b(?:\\s*(<)\\s*(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\s*(>)\\s*|\\s+)(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\b(?=\\s*\\{)",
+      "begin": "(?:^|(?<=\\]))\\s*(client)\\b(?:\\s*(<)\\s*(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\s*(>)\\s*|\\s+)(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\b(?=\\s*\\{)",
       "beginCaptures": {
         "1": {
           "name": "keyword.declaration.client.baml"
@@ -1909,7 +1909,7 @@
     },
     "enum": {
       "name": "meta.enum.baml",
-      "begin": "^\\s*(enum)\\b",
+      "begin": "(?:^|(?<=\\]))\\s*(enum)\\b",
       "beginCaptures": {
         "1": {
           "name": "keyword.declaration.enum.baml"
@@ -2386,7 +2386,7 @@
     },
     "function": {
       "name": "meta.function.baml",
-      "begin": "^\\s*(?:(macro)\\s+)?(function)\\s+(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\b",
+      "begin": "(?:^|(?<=\\]))\\s*(?:(macro)\\s+)?(function)\\s+(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\b",
       "beginCaptures": {
         "1": {
           "name": "storage.modifier.macro.baml"
@@ -2770,7 +2770,7 @@
     },
     "implements-block": {
       "name": "meta.implements.baml",
-      "begin": "^\\s*(implements|implement)\\b(?!\\s*:)",
+      "begin": "(?:^|(?<=\\]))\\s*(implements|implement)\\b(?!\\s*:)",
       "beginCaptures": {
         "1": {
           "name": "keyword.declaration.implements.baml"
@@ -2832,7 +2832,7 @@
     },
     "implements-for": {
       "name": "meta.implements-for.baml",
-      "begin": "^\\s*(implements|implement)\\b(?!\\s*:)",
+      "begin": "(?:^|(?<=\\]))\\s*(implements|implement)\\b(?!\\s*:)",
       "beginCaptures": {
         "1": {
           "name": "keyword.declaration.implements.baml"
@@ -2909,7 +2909,7 @@
     },
     "interface": {
       "name": "meta.interface.baml",
-      "begin": "^\\s*(interface)\\s+(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\b",
+      "begin": "(?:^|(?<=\\]))\\s*(interface)\\s+(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\b",
       "beginCaptures": {
         "1": {
           "name": "keyword.declaration.interface.baml"
@@ -3025,7 +3025,7 @@
     },
     "interface-method-signature": {
       "name": "meta.function.signature.baml",
-      "begin": "^\\s*(function)\\s+(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\b(?=[^{\\r\\n]*(?:\\r?\\n|;|\\}))",
+      "begin": "(?:^|(?<=\\]))\\s*(function)\\s+(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\b(?=[^{\\r\\n]*(?:\\r?\\n|;|\\}))",
       "beginCaptures": {
         "1": {
           "name": "keyword.declaration.function.baml"
@@ -4903,7 +4903,7 @@
     },
     "type-alias": {
       "name": "meta.type-alias.baml",
-      "begin": "^\\s*(type)\\s+(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\s*(=)",
+      "begin": "(?:^|(?<=\\]))\\s*(type)\\s+(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\s*(=)",
       "beginCaptures": {
         "1": {
           "name": "keyword.declaration.type-alias.baml"

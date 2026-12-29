@@ -20,11 +20,14 @@ use baml_db::{
     },
     marked_variable,
 };
-use baml_syntax::nodes::{AnyId, FileTree};
+use baml_syntax::{
+    nodes::{self as syntax, AnyId, AnyStmt, FileTree},
+    tree::{AnyNodeId, Id},
+};
 use text_size::TextRange;
 
 use crate::{
-    read::nodes_under,
+    read::{Reader, nodes_under},
     slice::path_of,
     text::{FileText, Fragment, Quoted},
 };
@@ -118,6 +121,7 @@ pub(crate) fn resolve_names(db: &ProjectDatabase, text: &mut FileText) {
     let here = file_package(db, text.file);
     let mut edits = Vec::new();
     let mut failures = Vec::new();
+    let types = type_variables(text, &tree);
     for used in uses(text, &tree) {
         let spelling = used.path[0].as_str();
         let mark = marked_variable("", used.quoted.run);
@@ -127,9 +131,19 @@ pub(crate) fn resolve_names(db: &ProjectDatabase, text: &mut FileText) {
                 ResolvedName::Local { .. }
             )
         };
+        // Types that code declares are not among the variables of the database.
+        let type_named = |name: &str| {
+            types
+                .iter()
+                .filter(|ty| ty.name == name && ty.scope.contains(used.range.start()))
+                .min_by_key(|ty| ty.scope.len())
+        };
+        // `T` of a `function f<T>` that the quote itself makes.
+        if type_named(spelling).is_some_and(|ty| ty.run == Some(used.quoted.run)) {
+            continue;
+        }
         let name = match spelling.strip_suffix(&mark) {
-            // A type that a quote declares is not among the variables.
-            Some(_) if is_variable(&used.path[0]) || declares_type(&tree, spelling) => continue,
+            Some(_) if is_variable(&used.path[0]) => continue,
             // It is used where the quote's variable is not in scope.
             Some(name) => name,
             None => spelling,
@@ -142,7 +156,9 @@ pub(crate) fn resolve_names(db: &ProjectDatabase, text: &mut FileText) {
         let same_package = here.root == there.root;
         let captured = is_variable(&first);
         let is_hidden = |edge: &Name| {
-            is_variable(edge) || namespace_declares(db, here.root, &here.namespace_path, edge)
+            is_variable(edge)
+                || type_named(edge.as_str()).is_some()
+                || namespace_declares(db, here.root, &here.namespace_path, edge)
         };
         let new = if name == "root" && used.path.len() > 1 {
             if same_package {
@@ -156,7 +172,8 @@ pub(crate) fn resolve_names(db: &ProjectDatabase, text: &mut FileText) {
                 }
             }
         } else if namespace_declares(db, there.root, &there.namespace_path, &first) {
-            if same_package && here.namespace_path == there.namespace_path && !captured {
+            let is_captured = captured || type_named(name).is_some();
+            if same_package && here.namespace_path == there.namespace_path && !is_captured {
                 name.to_string()
             } else {
                 let package = if same_package {
@@ -260,13 +277,59 @@ fn edge_to(
     })
 }
 
-fn declares_type(tree: &FileTree, name: &str) -> bool {
-    nodes_under(tree, tree.root_id()).into_iter().any(|node| {
-        matches!(node, AnyId::TypeBindingStmt(id) if tree
-            .get(id)
-            .name
-            .is_ok_and(|declared| tree.token_text(tree.get(declared).token.idx) == name))
-    })
+/// A type that code declares: `T` in `function f<T>` or in `let type T = ...`.
+struct TypeVariable {
+    name: String,
+    scope: TextRange,
+    /// The run of the macro whose quote declares it.
+    run: Option<usize>,
+}
+
+fn type_variables(text: &FileText, tree: &FileTree) -> Vec<TypeVariable> {
+    let reader = Reader::new(tree);
+    let range = |node: AnyNodeId| reader.range(node);
+    let mut declared: Vec<(Id<syntax::Name>, TextRange)> = Vec::new();
+    for node in nodes_under(tree, tree.root_id()) {
+        let (generics, declaration) = match node {
+            AnyId::FunctionDef(id) => (tree.get(id).generics, AnyNodeId::of(id)),
+            AnyId::ClassDef(id) => (tree.get(id).generics, AnyNodeId::of(id)),
+            AnyId::InterfaceDef(id) => (tree.get(id).generics, AnyNodeId::of(id)),
+            AnyId::MethodSig(id) => (tree.get(id).generics, AnyNodeId::of(id)),
+            AnyId::ImplementsFor(id) => (tree.get(id).generics, AnyNodeId::of(id)),
+            AnyId::TypeAliasDef(id) => (tree.get(id).generics, AnyNodeId::of(id)),
+            AnyId::Block(id) => {
+                let block = range(AnyNodeId::of(id));
+                for statement in tree.list(tree.get(id).stmts) {
+                    if let AnyStmt::TypeBinding(binding) = *statement
+                        && let Ok(name) = tree.get(binding).name
+                    {
+                        let after = range(AnyNodeId::of(binding)).end();
+                        declared.push((name, TextRange::new(after, block.end())));
+                    }
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if let Some(generics) = generics {
+            for param in tree.list(tree.get(generics).params) {
+                declared.push((tree.get(param.item).name, range(declaration)));
+            }
+        }
+    }
+    declared
+        .into_iter()
+        .map(|(name, scope)| {
+            let token = tree.get(name).token.idx;
+            TypeVariable {
+                name: tree.token_text(token).to_string(),
+                scope,
+                run: text
+                    .quoted_at(tree.tokens().range(token).start())
+                    .map(|quoted| quoted.run),
+            }
+        })
+        .collect()
 }
 
 /// The quoted names that are looked up: not fields, labels or declarations.

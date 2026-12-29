@@ -600,7 +600,7 @@ contexts:
     - include: class-header
     - include: class-body
   class:
-    - match: '^\s*(class)\b'
+    - match: '(?:^|(?<=\]))\s*(class)\b'
       captures:
         1: keyword.declaration.class.baml
       push: class--body
@@ -680,7 +680,7 @@ contexts:
     - include: comments
     - include: config-block
   client:
-    - match: '^\s*(client)\b(?:\s*(<)\s*(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\s*(>)\s*|\s+)(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b(?=\s*\{)'
+    - match: '(?:^|(?<=\]))\s*(client)\b(?:\s*(<)\s*(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\s*(>)\s*|\s+)(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b(?=\s*\{)'
       captures:
         1: keyword.declaration.client.baml
         2: punctuation.definition.type-parameters.begin.baml
@@ -925,7 +925,7 @@ contexts:
     - include: enum-header
     - include: enum-body
   enum:
-    - match: '^\s*(enum)\b'
+    - match: '(?:^|(?<=\]))\s*(enum)\b'
       captures:
         1: keyword.declaration.enum.baml
       push: enum--body
@@ -1168,7 +1168,7 @@ contexts:
     - include: function-return-type
     - include: function-block
   function:
-    - match: '^\s*(?:(macro)\s+)?(function)\s+(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b'
+    - match: '(?:^|(?<=\]))\s*(?:(macro)\s+)?(function)\s+(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b'
       captures:
         1: storage.modifier.macro.baml
         2: keyword.declaration.function.baml
@@ -1341,7 +1341,7 @@ contexts:
     - include: implements-target
     - include: implements-body
   implements-block:
-    - match: '^\s*(implements|implement)\b(?!\s*:)'
+    - match: '(?:^|(?<=\]))\s*(implements|implement)\b(?!\s*:)'
       captures:
         1: keyword.declaration.implements.baml
       push: implements-block--body
@@ -1373,7 +1373,7 @@ contexts:
     - include: implements-for-target
     - include: implements-body
   implements-for:
-    - match: '^\s*(implements|implement)\b(?!\s*:)'
+    - match: '(?:^|(?<=\]))\s*(implements|implement)\b(?!\s*:)'
       captures:
         1: keyword.declaration.implements.baml
       push: implements-for--body
@@ -1419,7 +1419,7 @@ contexts:
     - include: interface-requires-clause
     - include: interface-body
   interface:
-    - match: '^\s*(interface)\s+(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b'
+    - match: '(?:^|(?<=\]))\s*(interface)\s+(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b'
       captures:
         1: keyword.declaration.interface.baml
         2: entity.name.type.interface.baml
@@ -1477,7 +1477,7 @@ contexts:
     - include: interface-method-return-type
     - include: semicolon
   interface-method-signature:
-    - match: '^\s*(function)\s+(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b(?=[^{\r\n]*(?:\r?\n|;|\}))'
+    - match: '(?:^|(?<=\]))\s*(function)\s+(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b(?=[^{\r\n]*(?:\r?\n|;|\}))'
       captures:
         1: keyword.declaration.function.baml
         2: entity.name.function.baml
@@ -2478,7 +2478,7 @@ contexts:
     - include: type-expression
     - include: semicolon
   type-alias:
-    - match: '^\s*(type)\s+(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\s*(=)'
+    - match: '(?:^|(?<=\]))\s*(type)\s+(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\s*(=)'
       captures:
         1: keyword.declaration.type-alias.baml
         2: entity.name.type.alias.baml

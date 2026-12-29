@@ -946,6 +946,9 @@ const spawnExpression: Rule = {
   ],
 };
 
+// Where a declaration can start: on its line, or after `#[...]`.
+const DECLARATION_START = String.raw`(?:^|(?<=\]))\s*`;
+
 // `quote { ... }`, the code that a macro makes. `quote` is also a name, as in
 // `quote { a: 1 }`.
 const quoteExpression: Rule = {
@@ -2275,7 +2278,7 @@ configArray.patterns = [
 const clientItem: Rule = {
   key: 'client',
   scope: 'meta.client.baml',
-  begin: String.raw`^\s*(client)\b(?:\s*(<)\s*(${IDENT})\s*(>)\s*|\s+)(${IDENT})\b(?=\s*\{)`,
+  begin: String.raw`${DECLARATION_START}(client)\b(?:\s*(<)\s*(${IDENT})\s*(>)\s*|\s+)(${IDENT})\b(?=\s*\{)`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.client.baml' },
     '2': { scope: 'punctuation.definition.type-parameters.begin.baml' },
@@ -2375,7 +2378,7 @@ const enumBody: Rule = braceBlock(
 const enumItem: Rule = {
   key: 'enum',
   scope: 'meta.enum.baml',
-  begin: String.raw`^\s*(enum)\b`,
+  begin: String.raw`${DECLARATION_START}(enum)\b`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.enum.baml' },
   },
@@ -2386,7 +2389,7 @@ const enumItem: Rule = {
 const typeAliasItem: Rule = {
   key: 'type-alias',
   scope: 'meta.type-alias.baml',
-  begin: String.raw`^\s*(type)\s+(${IDENT})\s*(=)`,
+  begin: String.raw`${DECLARATION_START}(type)\s+(${IDENT})\s*(=)`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.type-alias.baml' },
     '2': { scope: 'entity.name.type.alias.baml' },
@@ -2497,7 +2500,7 @@ const functionBlock: Rule = braceBlock(
 const functionItem: Rule = {
   key: 'function',
   scope: 'meta.function.baml',
-  begin: String.raw`^\s*(?:(macro)\s+)?(function)\s+(${IDENT})\b`,
+  begin: String.raw`${DECLARATION_START}(?:(macro)\s+)?(function)\s+(${IDENT})\b`,
   beginCaptures: {
     '1': { scope: 'storage.modifier.macro.baml' },
     '2': { scope: 'keyword.declaration.function.baml' },
@@ -2538,7 +2541,7 @@ const associatedTypeItem: Rule = {
 const interfaceMethodSignature: Rule = {
   key: 'interface-method-signature',
   scope: 'meta.function.signature.baml',
-  begin: String.raw`^\s*(function)\s+(${IDENT})\b(?=[^{\r\n]*(?:\r?\n|;|\}))`,
+  begin: String.raw`${DECLARATION_START}(function)\s+(${IDENT})\b(?=[^{\r\n]*(?:\r?\n|;|\}))`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.function.baml' },
     '2': { scope: 'entity.name.function.baml' },
@@ -2606,7 +2609,7 @@ const implementsBody: Rule = braceBlock(
 const implementsBlock: Rule = {
   key: 'implements-block',
   scope: 'meta.implements.baml',
-  begin: String.raw`^\s*(implements|implement)\b(?!\s*:)`,
+  begin: String.raw`${DECLARATION_START}(implements|implement)\b(?!\s*:)`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.implements.baml' },
   },
@@ -2625,7 +2628,7 @@ const implementsBlock: Rule = {
 const implementsForItem: Rule = {
   key: 'implements-for',
   scope: 'meta.implements-for.baml',
-  begin: String.raw`^\s*(implements|implement)\b(?!\s*:)`,
+  begin: String.raw`${DECLARATION_START}(implements|implement)\b(?!\s*:)`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.implements.baml' },
   },
@@ -2655,7 +2658,7 @@ const implementsForItem: Rule = {
 const interfaceItem: Rule = {
   key: 'interface',
   scope: 'meta.interface.baml',
-  begin: String.raw`^\s*(interface)\s+(${IDENT})\b`,
+  begin: String.raw`${DECLARATION_START}(interface)\s+(${IDENT})\b`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.interface.baml' },
     '2': { scope: 'entity.name.type.interface.baml' },
@@ -2712,7 +2715,7 @@ const classBody: Rule = braceBlock('class-body', 'meta.class.body.baml', [
 const classItem: Rule = {
   key: 'class',
   scope: 'meta.class.baml',
-  begin: String.raw`^\s*(class)\b`,
+  begin: String.raw`${DECLARATION_START}(class)\b`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.class.baml' },
   },

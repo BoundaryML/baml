@@ -280,6 +280,30 @@ function f() -> int { 1 }
 }
 
 #[test]
+fn a_quote_does_not_see_the_types_around_it() {
+    let folder = project(
+        r#"type T = int
+
+macro function counts(f: ast.Function) -> ast.Item[] {
+    let body = f.body;
+    [f.with_body(quote {
+        if (false) { let type T = string.type(); }
+        let n: T = 1;
+        n + $body
+    })]
+}
+
+#[counts]
+function f<T>(x: T) -> int { 1 }
+
+function main() -> int { f("a") }
+"#,
+    );
+    let printed = text(&run(folder.path(), &["run", "main"]));
+    assert!(printed.lines().any(|line| line == "2"), "{printed}");
+}
+
+#[test]
 fn an_argument_with_an_error_stops_only_its_macro() {
     check_reports(
         r#"macro function on(f: ast.Function, n: int) -> ast.Item[] { [f] }

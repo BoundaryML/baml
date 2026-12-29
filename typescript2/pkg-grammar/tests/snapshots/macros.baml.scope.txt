@@ -267,3 +267,33 @@
 51:40-41     "}"                source.baml meta.implements-for.baml meta.implements.body.baml meta.function.baml meta.block.function.baml meta.expression.match.baml meta.block.match.baml punctuation.definition.block.end.baml
 52:5-6       "}"                source.baml meta.implements-for.baml meta.implements.body.baml meta.function.baml meta.block.function.baml punctuation.definition.block.end.baml
 53:1-2       "}"                source.baml meta.implements-for.baml meta.implements.body.baml punctuation.definition.block.end.baml
+55:1-3       "#["               source.baml meta.attribute.macro.baml punctuation.definition.annotation.baml storage.type.annotation.baml
+55:3-7       "same"             source.baml meta.attribute.macro.baml storage.type.annotation.baml
+55:7-8       "]"                source.baml meta.attribute.macro.baml punctuation.definition.annotation.baml storage.type.annotation.baml
+55:9-17      "function"         source.baml meta.function.baml keyword.declaration.function.baml
+55:18-19     "g"                source.baml meta.function.baml entity.name.function.baml
+55:19-20     "("                source.baml meta.function.baml meta.parameters.baml punctuation.definition.parameters.begin.baml
+55:20-21     ")"                source.baml meta.function.baml meta.parameters.baml punctuation.definition.parameters.end.baml
+55:22-24     "->"               source.baml meta.function.baml meta.return-type.baml keyword.operator.arrow.baml
+55:25-28     "int"              source.baml meta.function.baml meta.return-type.baml support.type.primitive.baml
+55:29-30     "{"                source.baml meta.function.baml meta.block.function.baml punctuation.definition.block.begin.baml
+55:31-32     "1"                source.baml meta.function.baml meta.block.function.baml constant.numeric.integer.baml
+55:33-34     "}"                source.baml meta.function.baml meta.block.function.baml punctuation.definition.block.end.baml
+56:1-3       "#["               source.baml meta.attribute.macro.baml punctuation.definition.annotation.baml storage.type.annotation.baml
+56:3-7       "same"             source.baml meta.attribute.macro.baml storage.type.annotation.baml
+56:7-8       "]"                source.baml meta.attribute.macro.baml punctuation.definition.annotation.baml storage.type.annotation.baml
+56:9-14      "class"            source.baml meta.class.baml keyword.declaration.class.baml
+56:15-19     "Pair"             source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
+56:20-21     "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
+56:22-23     "a"                source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
+56:23-24     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+56:25-28     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+56:29-30     "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
+57:1-3       "#["               source.baml meta.attribute.macro.baml punctuation.definition.annotation.baml storage.type.annotation.baml
+57:3-7       "same"             source.baml meta.attribute.macro.baml storage.type.annotation.baml
+57:7-8       "]"                source.baml meta.attribute.macro.baml punctuation.definition.annotation.baml storage.type.annotation.baml
+57:9-13      "enum"             source.baml meta.enum.baml keyword.declaration.enum.baml
+57:14-18     "Side"             source.baml meta.enum.baml meta.enum.header.baml entity.name.type.enum.baml
+57:19-20     "{"                source.baml meta.enum.baml meta.enum.body.baml punctuation.definition.block.begin.baml
+57:21-25     "Left"             source.baml meta.enum.baml meta.enum.body.baml meta.enum.variant.baml variable.other.enummember.baml
+57:26-27     "}"                source.baml meta.enum.baml meta.enum.body.baml punctuation.definition.block.end.baml

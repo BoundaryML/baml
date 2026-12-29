@@ -51,3 +51,7 @@ implements Named for Order {
         match (quote { 1 }) { _ => "c" }
     }
 }
+
+#[same] function g() -> int { 1 }
+#[same] class Pair { a: int }
+#[same] enum Side { Left }
