@@ -15,7 +15,11 @@ use std::{convert::Infallible, ops::ControlFlow};
 
 use rustc_hash::FxHashMap;
 
-use super::*;
+use super::{
+    BlockId, BlockUse, CellId, IntrinsicOp, Local, LocalUse, MirFunctionBody, MirVisitor,
+    MirVisitorMut, Operand, Place, PlaceUse, RuntimeTy, Rvalue, Statement, StatementKind,
+    Terminator,
+};
 
 /// Each block's deduplicated predecessors. A block's `unwind` handler is a
 /// successor of it.

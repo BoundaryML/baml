@@ -4,7 +4,10 @@ use std::collections::VecDeque;
 
 use rustc_hash::FxHashSet;
 
-use super::*;
+use super::{
+    BlockId, CellId, IntrinsicOp, Local, MirFunctionBody, Operand, Place, RuntimeTy, Rvalue,
+    Statement, StatementKind, count_local_defs,
+};
 
 /// Simplify `IntrinsicOp::KeepAlive` barriers so they do not pin dead copies,
 /// constants, non-cleanup primitives, or inlined closures (and their captured
