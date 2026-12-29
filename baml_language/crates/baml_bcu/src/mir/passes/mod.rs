@@ -2,8 +2,8 @@
 //! shared by the compiler's per-function optimizer (`baml_compiler2_mir`) and
 //! the post-link one (`baml_mir_linker`).
 //!
-//! The two judge index traps differently ([`memory::IndexTraps`]), so a pass
-//! that depends on it takes the caller's [`memory::ClobberModel`].
+//! The two judge index traps differently ([`IndexTraps`](super::memory::IndexTraps)), so a pass
+//! that depends on it takes the caller's [`ClobberModel`](super::memory::ClobberModel).
 
 pub mod effects;
 pub mod keep_alive;

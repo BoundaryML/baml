@@ -1,11 +1,11 @@
 //! Redundancy elimination: evaluations and jumps whose outcome the body
 //! already has.
 //!
-//! - [`reuse_available_values`] replaces a computation with a copy of the
+//! - `reuse_available_values` replaces a computation with a copy of the
 //!   local that already holds its value (common-subexpression elimination).
-//! - [`fold_negated_branches`] branches on a condition instead of on its
+//! - `fold_negated_branches` branches on a condition instead of on its
 //!   negation.
-//! - [`thread_returns`] returns where a block would jump to a bare `return`.
+//! - `thread_returns` returns where a block would jump to a bare `return`.
 //!
 //! None of them moves an evaluation. Each removes one whose result is known
 //! at that point, so the order of the traps and effects that remain is the
