@@ -24,7 +24,6 @@ use crate::{
     lookahead::{at_binding_intro, looks_like_for_in},
     parser::{Parse, Parser},
     patterns::pattern_after_introducer,
-    types::any_type,
 };
 
 /// The block its `{` opens, through its `}`. An unclosed block ends at an
@@ -99,8 +98,6 @@ fn stmt(p: &mut Parser<'_, '_>) -> Line {
         && let Some(introducer) = p.cur.eat_in::<LetIntroducer>()
     {
         AnyStmt::Let(let_stmt(p, introducer, Semi::Own))
-    } else if at_removed_type_binding(p.cur) {
-        AnyStmt::Bogus(removed_type_binding(p))
     } else if let Some(kw) = p.cur.eat::<kw::While>() {
         while_stmt(p, kw)
     } else if let Some(kw) = p.cur.eat::<kw::For>() {
@@ -272,78 +269,6 @@ impl Parse for TypeBindingStmt {
             },
         )
     }
-}
-
-/// The removed body-level `type Name = …` statement: `type` is contextual
-/// in expressions, so only the complete head claims the position.
-fn at_removed_type_binding(cur: Cursor<'_>) -> bool {
-    cur.at(TokenKind::Type) && cur.nth_is_ident(1) && cur.nth_is(2, TokenKind::Equals)
-}
-
-/// E0098 for a removed `type T = …;` statement, spelling the `let type`
-/// replacement. The right-hand side is read as a type only to find where
-/// the statement ends; nothing inside it is kept or reported, as the
-/// statement's own diagnostic covers it.
-fn removed_type_binding(p: &mut Parser<'_, '_>) -> Id<baml_syntax::tree::Bogus> {
-    let mark = p.cur.mark();
-    let name = p.cur.text_at(1).unwrap_or_default().to_string();
-    let rhs = p.probe(|p| {
-        p.cur.skip(); // type
-        p.cur.skip(); // name
-        p.cur.skip(); // =
-        let rhs = p.cur.mark();
-        let _extent = any_type(p);
-        let rhs = p.cur.range_from(rhs);
-        p.cur.eat::<punct::Semicolon>();
-        rhs
-    });
-    let rhs = p.cur.text_of_range(rhs).trim();
-    let message = match whole_unreflect_operand(rhs) {
-        Some(operand) => format!(
-            "body-level `type {name} = …` bindings were removed; write \
-             `let type {name} = {operand};` instead"
-        ),
-        // Spelling the replacement verbatim would keep the removed
-        // `unreflect` inside it.
-        None if rhs.contains("unreflect") => format!(
-            "body-level `type {name} = …` bindings were removed; bind each `unreflect` \
-             operand with `let type U = <expr>;` first, then write \
-             `let type {name} = reflect.Type.of<…>();` naming `U`"
-        ),
-        None => format!(
-            "body-level `type {name} = …` bindings were removed; write \
-             `let type {name} = reflect.Type.of<{rhs}>();` instead"
-        ),
-    };
-    let range = p.cur.text_range(p.cur.range_from(mark));
-    p.bogus_since(mark, ParseError::RemovedFeature { message, range })
-}
-
-/// The operand of a right-hand side that is exactly `unreflect(<operand>)`;
-/// a multi-line operand is elided rather than reflowed.
-fn whole_unreflect_operand(rhs: &str) -> Option<&str> {
-    let inner = rhs
-        .strip_prefix("unreflect")?
-        .trim_start()
-        .strip_prefix('(')?
-        .strip_suffix(')')?;
-    // `unreflect(a) | unreflect(b)` also starts and ends with the marker's
-    // parentheses; only a balanced interior is one operand.
-    let mut depth = 0_i32;
-    for ch in inner.chars() {
-        match ch {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth < 0 {
-                    return None;
-                }
-            }
-            _ => {}
-        }
-    }
-    let inner = inner.trim();
-    (depth == 0 && !inner.is_empty()).then_some(if inner.contains('\n') { "…" } else { inner })
 }
 
 /// After `while`: `while c { }` or `while let p = s { }`.

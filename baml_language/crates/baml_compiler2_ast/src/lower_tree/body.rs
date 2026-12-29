@@ -990,8 +990,6 @@ fn string_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<StringLit>) -> 
                 .unwrap_or("");
             Expr::ByteStringLiteral(baml_base::escape::unescape_byte_string_literal(content))
         }
-        // Removed syntax, reported by the parser: no value.
-        TokenKind::LegacyHashString | TokenKind::UnclosedHashString => Expr::Missing,
         // `String` and `UnclosedString`, the rest of `StringToken`.
         _ => Expr::Literal(Literal::String(strip_string_delimiters(text))),
     };
@@ -1541,28 +1539,6 @@ fn binary_expr(
         ops::BinaryOp::Shl => BinaryOp::Shl,
         ops::BinaryOp::Shr => BinaryOp::Shr,
         ops::BinaryOp::NullCoalesce => BinaryOp::NullCoalesce,
-        ops::BinaryOp::Instanceof => {
-            let op_span = v
-                .tree
-                .tokens()
-                .text_range(baml_syntax::tree::TokenRange::new(
-                    node.op
-                        .tokens()
-                        .next()
-                        .unwrap_or_else(|| unreachable!("an operator has a token")),
-                    baml_syntax::token::TokenIdx(
-                        node.op
-                            .tokens()
-                            .last()
-                            .unwrap_or_else(|| unreachable!("an operator has a token"))
-                            .0
-                            + 1,
-                    ),
-                ));
-            ctx.diags
-                .push(LoweringDiagnostic::InstanceofRemoved { span: op_span });
-            return ctx.alloc_expr(Expr::Missing, span);
-        }
     };
     let rhs = expr_or_missing(ctx, v, node.rhs, span);
     ctx.alloc_expr(Expr::Binary { op, lhs, rhs }, span)

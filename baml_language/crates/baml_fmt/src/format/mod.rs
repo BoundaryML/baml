@@ -352,7 +352,6 @@ impl<'a> Formatter<'a> {
                 TokenKind::String
                 | TokenKind::RawString
                 | TokenKind::ByteString
-                | TokenKind::LegacyHashString
                 | TokenKind::BlockComment
                     if tree.token_text(token).contains('\n') =>
                 {

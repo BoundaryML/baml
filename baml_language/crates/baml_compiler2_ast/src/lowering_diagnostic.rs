@@ -41,16 +41,6 @@ pub enum LoweringDiagnostic {
     /// A parameter default was parsed in a context that does not support defaults.
     UnsupportedParameterDefault { context: String, span: TextRange },
 
-    /// A `generator { … }` block was found in `.baml`. Code generators are
-    /// now configured in `baml.toml` under `[generator.<name>]`; the block is
-    /// ignored. Carries the optional generator name for the message.
-    GeneratorBlockInBaml {
-        name: Option<String>,
-        span: TextRange,
-    },
-    /// The `instanceof` operator was used; it has been removed. Use `match` instead.
-    InstanceofRemoved { span: TextRange },
-
     /// A `rust function` or `builtin function` with a body: it is implemented
     /// outside BAML.
     BodyOnBodilessFunction {
@@ -143,14 +133,6 @@ pub enum LoweringDiagnostic {
     /// plain function reference (e.g. `(foo)<int>`). Only a path reference to a
     /// generic function may be specialized into a value (`foo<int>`).
     TypeArgsOnNonPathBase { span: TextRange },
-    /// A legacy `retry_policy` block. Removed: retry composes at the client
-    /// boundary via `ai.clients.Retry.new(inner, ...)`.
-    RetryPolicyRemoved { name: String, span: TextRange },
-
-    /// A legacy `template_string` declaration. Removed: use a function
-    /// returning a backtick string.
-    TemplateStringRemoved { span: TextRange },
-
     /// A numeric literal token failed validation (`baml_base::num_lit`):
     /// uppercase base prefix, no digits after the prefix, a digit invalid
     /// for the base, or an integer magnitude exceeding `i64::MAX`. For
@@ -200,28 +182,6 @@ impl LoweringDiagnostic {
                 *span,
                 "default value is not allowed here",
             ),
-            LoweringDiagnostic::GeneratorBlockInBaml { name, span } => {
-                let what = match name {
-                    Some(n) => format!("`generator {n}`"),
-                    None => "this `generator` block".to_string(),
-                };
-                return Diagnostic::new(
-                    DiagnosticId::GeneratorBlockUnsupported,
-                    Severity::Warning,
-                    format!(
-                        "{what} is ignored: code generators are configured in `baml.toml` now. \
-                         Move it to a `[generator.<name>]` section in `baml.toml`."
-                    ),
-                )
-                .with_primary(
-                    Span {
-                        file_id,
-                        range: *span,
-                    },
-                    "move this to baml.toml",
-                )
-                .with_phase(DiagnosticPhase::Hir);
-            }
             LoweringDiagnostic::BodyOnBodilessFunction { keyword, span } => (
                 DiagnosticId::InvalidSyntax,
                 Severity::Error,
@@ -256,13 +216,6 @@ impl LoweringDiagnostic {
                 ),
                 *span,
                 "name the errors, or write `throws never`",
-            ),
-            LoweringDiagnostic::InstanceofRemoved { span } => (
-                DiagnosticId::RemovedFeature,
-                Severity::Error,
-                "`instanceof` is no longer supported. Use a `match` expression for type checking instead.".to_string(),
-                *span,
-                "use `match` instead",
             ),
             LoweringDiagnostic::EmptyInterpolation { span } => (
                 DiagnosticId::InvalidSyntax,
@@ -385,25 +338,6 @@ impl LoweringDiagnostic {
                 "type arguments can only be applied to a function reference".to_string(),
                 *span,
                 "specialize a generic function directly, e.g. `foo<int>`",
-            ),
-            LoweringDiagnostic::RetryPolicyRemoved { name, span } => (
-                DiagnosticId::InvalidSyntax,
-                Severity::Error,
-                format!(
-                    "`retry_policy` blocks are removed; wrap the client instead: \
-                     `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);` \
-                     (`{name}` has no effect)"
-                ),
-                *span,
-                "retry composes at the client boundary now",
-            ),
-            LoweringDiagnostic::TemplateStringRemoved { span } => (
-                DiagnosticId::InvalidSyntax,
-                Severity::Error,
-                "`template_string` declarations are no longer supported. Use a function returning a backtick string instead."
-                    .to_string(),
-                *span,
-                "use a function returning a backtick string instead",
             ),
             LoweringDiagnostic::InvalidNumericLiteral { error, span } => {
                 use baml_base::num_lit::IntLitError;

@@ -16,7 +16,7 @@ use baml_syntax::{
         AnyInterfaceMember, AnyItem, AnyPattern, AnyType, ArgList, AssocTypeDecl, AssocTypeDef,
         Attribute, Block, ClassDef, DirectiveKind, EnumDef, EnumVariant, Field, FileTree,
         FunctionDef, GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef,
-        InterfaceFieldLink, LetItem, MethodSig, RemovedItem, TestDef, TypeAliasDef, WithClause,
+        InterfaceFieldLink, LetItem, MethodSig, TestDef, TypeAliasDef, WithClause,
     },
     token::{TokenIdx, TokenKind},
     tree::{Id, List, Missing},
@@ -114,7 +114,6 @@ pub fn lower_file_with_stdlib(
                 span: v.range_of(id),
             }),
             AnyItem::Test(id) => registrations.extend(items.test_registration(id)),
-            AnyItem::Removed(id) => items.removed_item(id),
             AnyItem::Bogus(_) => {}
         }
     }
@@ -1252,40 +1251,6 @@ impl<'t> Items<'t> {
             body: def.body.ok()?,
             with: def.with,
         })
-    }
-
-    // ── Removed forms ────────────────────────────────────────────────────────
-
-    /// A removed top-level form the parser kept the shape of: the migration
-    /// diagnostic, one per block, no cascade.
-    fn removed_item(&mut self, id: Id<RemovedItem>) {
-        let v = self.v;
-        let item = *v.node(id);
-        let span = v.range_of(id);
-        let name = item.name.map(|name| v.name(name).to_string());
-        match v.tree.tokens().kind(item.kw.idx) {
-            // Legacy `retry_policy` block: retry composes at the client
-            // boundary now (ai.Retry).
-            TokenKind::RetryPolicy => self.diags.push(LoweringDiagnostic::RetryPolicyRemoved {
-                name: name.unwrap_or_else(|| "policy".to_string()),
-                span,
-            }),
-            // Generators are configured in `baml.toml`; the diagnostic points
-            // at the `generator <name>` header, not the opaque body.
-            TokenKind::Generator => {
-                let kw = v.token_range(item.kw.idx);
-                let span = item
-                    .name
-                    .map_or(kw, |name| span_from(kw, v.name_range(name)));
-                self.diags
-                    .push(LoweringDiagnostic::GeneratorBlockInBaml { name, span });
-            }
-            TokenKind::TemplateString => self
-                .diags
-                .push(LoweringDiagnostic::TemplateStringRemoved { span }),
-            // The parser's E0098 is the whole report.
-            _ => {}
-        }
     }
 }
 

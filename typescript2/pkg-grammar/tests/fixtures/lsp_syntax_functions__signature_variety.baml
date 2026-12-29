@@ -1,11 +1,11 @@
 function InputNone() -> int {
-  client "openai/gpt-4o"
-  prompt #"fa"#
+  let client = ai.clients.resolve("openai/gpt-4o");
+  run(client, prompt`fa`)
 }
 
 function InputSimple(a: string, b: int | bool) -> int {
-  client "openai/gpt-4o"
-  prompt #"fa"#
+  let client = ai.clients.resolve("openai/gpt-4o");
+  run(client, prompt`fa`)
 }
 
 class Email {
@@ -14,8 +14,8 @@ class Email {
 }
 
 function InputObject(email: Email) -> string {
-  client "openai/gpt-4o"
-  prompt #" subject line {{ email.subject }} "#
+  let client = ai.clients.resolve("openai/gpt-4o");
+  run(client, prompt` subject line ${email.subject} `)
 }
 
 enum Color {
@@ -25,8 +25,8 @@ enum Color {
 }
 
 function InputEnum(color: Color) -> string {
-  client "openai/gpt-4o"
-  prompt #" color {{ color }} "#
+  let client = ai.clients.resolve("openai/gpt-4o");
+  run(client, prompt` color ${color} `)
 }
 
 // Try it with wierd spacing and comments
@@ -48,21 +48,20 @@ string
 
 // Or else
 {
-  client "openai/gpt-4o"
-  prompt #" color {{ color }} "#
+  let client = ai.clients.resolve("openai/gpt-4o");
+  run(client, prompt` color ${color} `)
 }
 
 
 function InputImage(img: image) -> string {
-  client "openai/gpt-4o"
-  prompt #" image {{ img }} "#
+  let client = ai.clients.resolve("openai/gpt-4o");
+  run(client, prompt` image ${img} `)
 }
 
-// Test unquoted client string (no quotes around the client name)
 function ExtractName(text: string) -> string {
-  client openai/gpt-4o-mini
-  prompt #"
-    Extract the person's name from this text: {{ text }}
+  let client = ai.clients.resolve("openai/gpt-4o-mini");
+  run(client, prompt`
+    Extract the person's name from this text: ${text}
     Return only the name, nothing else.
-  "#
+  `)
 }

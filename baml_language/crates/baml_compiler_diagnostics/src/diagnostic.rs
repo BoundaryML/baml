@@ -82,8 +82,9 @@ pub enum DiagnosticId {
     DuplicateAttribute,
     UnknownAttribute,
     InvalidAttributeContext,
-    /// A `generator { … }` block was found in `.baml`; code generators are
-    /// now configured in `baml.toml` under `[generator.<name>]`.
+    /// Retired (E0017): a `generator { … }` block in a `.baml` file. Nothing
+    /// produces it since the block is no longer parsed; the variant stays so
+    /// later variants keep their cached discriminants.
     GeneratorBlockUnsupported,
     MissingGeneratorProperty,
     InvalidGeneratorPropertyValue,
@@ -148,8 +149,9 @@ pub enum DiagnosticId {
     // VIR lowering errors (E0089)
     LoweringError,
 
-    // Removed feature errors (E0098) — shared by all removed-syntax
-    // diagnostics (`instanceof`, `retry_policy`, ...).
+    /// Retired (E0098): removed language features. Nothing produces it since
+    /// removed syntax gets ordinary errors; the variant stays so later variants
+    /// keep their cached discriminants.
     RemovedFeature,
 
     // Namespace diagnostics (E0099)
@@ -364,8 +366,7 @@ pub enum DiagnosticId {
     ConditionAlwaysConstant,
     /// Retired (E0168): `unreflect(value)` written anywhere other than as the
     /// whole right-hand side of a body-level `type T = …;` binding. Nothing
-    /// produces it since `let type T = value;` replaced both spellings (their
-    /// removal reports E0098); the variant stays so later variants keep their
+    /// produces it since `let type T = value;` replaced both spellings; the variant stays so later variants keep their
     /// cached discriminants.
     RuntimeTypeMustBeNamed,
     /// `reflect.Function.specialize` was given type arguments the

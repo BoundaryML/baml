@@ -1,17 +1,13 @@
-// Test raw string parsing in prompts and descriptions
-class RawStrings {
-  @description(#"raw string"#)
-  simple string
-  @description(#"contains "quotes" easily"#)
-  with_quotes string
-  @description(##"contains #"hash"# inside"##)
-  multi_hash string
-  @description(###"
+// Test raw string parsing in expressions
+function RawStrings() -> string[] {
+  [
+    r"raw string",
+    r"no \d escapes",
+    r"
     This is a multiline
-    raw string with "quotes"
-    and #hashes#
-  "###)
-  multiline string
+    raw string with #hashes#
+  ",
+  ]
 }
 
 function ProcessText(input: string) -> string {

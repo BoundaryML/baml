@@ -14994,11 +14994,7 @@ impl<'db> InferenceContext<'db> {
                         expr,
                         name,
                         suggestions,
-                    } => (
-                        crate::diagnostics::removed_reflect_spelling(&name)
-                            .unwrap_or(TirTypeError::UnresolvedType { name, suggestions }),
-                        expr,
-                    ),
+                    } => (TirTypeError::UnresolvedType { name, suggestions }, expr),
                     PendingDiag::ConstructedTypeParameter { expr, name } => {
                         (TirTypeError::ConstructedTypeParameter { name }, expr)
                     }
@@ -15047,11 +15043,7 @@ impl<'db> InferenceContext<'db> {
                         expr,
                         name,
                         suggestions,
-                    } => (
-                        crate::diagnostics::removed_reflect_spelling(&name)
-                            .unwrap_or(TirTypeError::UnresolvedName { name, suggestions }),
-                        expr,
-                    ),
+                    } => (TirTypeError::UnresolvedName { name, suggestions }, expr),
                     PendingDiag::ItemShadowsPackage { expr, name } => {
                         (TirTypeError::ItemShadowsPackage { name }, expr)
                     }
@@ -16073,8 +16065,7 @@ impl<'db> InferenceContext<'db> {
                         suggestions,
                     } => {
                         diags.push(TirDiagnostic {
-                            error: crate::diagnostics::removed_reflect_spelling(&name)
-                                .unwrap_or(TirTypeError::UnresolvedType { name, suggestions }),
+                            error: TirTypeError::UnresolvedType { name, suggestions },
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),

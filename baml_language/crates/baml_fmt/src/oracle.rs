@@ -152,8 +152,7 @@ pub fn check(input: &FileTree, output: &str) -> Result<(), Violation> {
 }
 
 /// The text of every comment token of `tree`, sorted, with the trailing
-/// blanks the printer drops. Comments the rules print as written — inside a
-/// removed item's body, a jinja argument — count the same as the ones the
+/// blanks the printer drops. Comments the rules print as written count the same as the ones the
 /// comment layer places.
 fn comment_texts(tree: &FileTree) -> Vec<String> {
     let tokens = tree.tokens();

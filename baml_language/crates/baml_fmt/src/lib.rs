@@ -300,25 +300,6 @@ mod rejection_tests {
         }
     }
 
-    /// The removed `type T = …` / `unreflect` spellings are parse errors
-    /// (E0098), and the formatter leaves a file with parse errors alone.
-    #[test]
-    fn removed_type_binding_syntax_does_not_format() {
-        for source in [
-            "function f(t: reflect.Type) -> int {\n    type T = unreflect(t)\n    1\n}\n",
-            "function f() -> int {\n    type T = int[]\n    1\n}\n",
-            "function f(t: reflect.Type) -> int {\n    g<unreflect(t)>()\n}\n",
-        ] {
-            assert!(
-                matches!(
-                    format(source, &FormatOptions::default()),
-                    Err(FormatterError::ParseErrors(_))
-                ),
-                "expected a parse error for:\n{source}"
-            );
-        }
-    }
-
     /// `let _: Type => ...` formats cleanly and round-trips idempotently in
     /// match arms, nested patterns, and statements.
     #[test]

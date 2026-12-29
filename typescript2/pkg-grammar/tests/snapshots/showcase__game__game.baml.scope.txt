@@ -11,39 +11,43 @@
 2:64-66      "->"               source.baml meta.function.baml meta.return-type.baml keyword.operator.arrow.baml
 2:67-73      "string"           source.baml meta.function.baml meta.return-type.baml support.type.primitive.baml
 2:74-75      "{"                source.baml meta.function.baml meta.block.function.baml punctuation.definition.block.begin.baml
-3:5-11       "client"           source.baml meta.function.baml meta.block.function.baml meta.field.llm.client.baml keyword.other.llm.client.baml
-3:11-12      ":"                source.baml meta.function.baml meta.block.function.baml meta.field.llm.client.baml punctuation.separator.colon.baml
-3:13-24      "CustomHaiku"      source.baml meta.function.baml meta.block.function.baml meta.field.llm.client.baml meta.dotted-expression.baml variable.other.readwrite.baml
-4:5-11       "prompt"           source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml keyword.other.llm.prompt.baml
-4:11-12      ":"                source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml punctuation.separator.colon.baml
-4:13-14      "#"                source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml punctuation.definition.string.begin.baml
-4:14-15      "\""               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml punctuation.definition.string.begin.baml
-5:9-11       "{{"               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml punctuation.section.interpolation.begin.baml
-5:12-13      "_"                source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml meta.function-call.baml variable.other.readwrite.baml
-5:13-14      "."                source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml meta.function-call.baml punctuation.accessor.baml
-5:14-18      "role"             source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml meta.function-call.baml entity.name.function.baml
-5:18-19      "("                source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
-5:19-20      "\""               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml punctuation.definition.string.begin.baml
-5:20-24      "user"             source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml
-5:24-25      "\""               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml punctuation.definition.string.end.baml
-5:25-26      ")"                source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
-5:27-29      "}}"               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml punctuation.section.interpolation.end.baml
-6:1-74       "        You are a famous person generator for a \"Heads Up\" guessing game." source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-8:1-61       "        Generate the name of a well-known famous person who:" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-9:1-41       "        - Is recognizable to most people" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-10:1-86      "        - Has distinctive characteristics that can be described with yes/no questions" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-11:1-43      "        - Is appropriate for all audiences" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-12:1-40      "        - Has a clear, unambiguous name" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-14:1-81      "        IMPORTANT: Check the list of what famous people you've already suggested" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-15:1-60      "        and NEVER repeat a person you've already suggested." source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-17:1-33      "        Already suggested names:" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-18:9-11      "{{"               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml punctuation.section.interpolation.begin.baml
-18:12-26     "previous_names"   source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml meta.dotted-expression.baml variable.other.readwrite.baml
-18:27-29     "}}"               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml punctuation.section.interpolation.end.baml
-20:1-93      "        Examples: Albert Einstein, Beyoncé, Leonardo da Vinci, Oprah Winfrey, Michael Jordan" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-22:1-53      "        Return only the person's name, nothing else." source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-23:5-6       "\""               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml punctuation.definition.string.end.baml
-23:6-7       "#"                source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml punctuation.definition.string.end.baml
+3:5-8        "let"              source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
+3:9-15       "client"           source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
+3:16-17      "="                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml keyword.operator.assignment.baml
+3:18-29      "CustomHaiku"      source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.dotted-expression.baml variable.other.readwrite.baml
+3:29-30      ";"                source.baml meta.function.baml meta.block.function.baml punctuation.terminator.statement.baml
+4:5-8        "run"              source.baml meta.function.baml meta.block.function.baml meta.function-call.baml entity.name.function.baml
+4:8-9        "("                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
+4:9-15       "client"           source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
+4:15-16      ","                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.separator.comma.baml
+4:17-23      "prompt"           source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
+4:23-24      "`"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml punctuation.definition.string.begin.baml
+5:9-11       "${"               source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml punctuation.section.interpolation.begin.baml
+5:11-12      "_"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml meta.function-call.baml variable.other.readwrite.baml
+5:12-13      "."                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml meta.function-call.baml punctuation.accessor.baml
+5:13-17      "role"             source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml meta.function-call.baml entity.name.function.baml
+5:17-18      "("                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
+5:18-19      "\""               source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml punctuation.definition.string.begin.baml
+5:19-23      "user"             source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml
+5:23-24      "\""               source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml punctuation.definition.string.end.baml
+5:24-25      ")"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
+5:25-26      "}"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml punctuation.section.interpolation.end.baml
+6:1-74       "        You are a famous person generator for a \"Heads Up\" guessing game." source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+8:1-61       "        Generate the name of a well-known famous person who:" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+9:1-41       "        - Is recognizable to most people" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+10:1-86      "        - Has distinctive characteristics that can be described with yes/no questions" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+11:1-43      "        - Is appropriate for all audiences" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+12:1-40      "        - Has a clear, unambiguous name" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+14:1-81      "        IMPORTANT: Check the list of what famous people you've already suggested" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+15:1-60      "        and NEVER repeat a person you've already suggested." source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+17:1-33      "        Already suggested names:" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+18:9-11      "${"               source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml punctuation.section.interpolation.begin.baml
+18:11-25     "previous_names"   source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml meta.dotted-expression.baml variable.other.readwrite.baml
+18:25-26     "}"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml punctuation.section.interpolation.end.baml
+20:1-93      "        Examples: Albert Einstein, Beyoncé, Leonardo da Vinci, Oprah Winfrey, Michael Jordan" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+22:1-53      "        Return only the person's name, nothing else." source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+23:5-6       "`"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml punctuation.definition.string.end.baml
+23:6-7       ")"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
 24:1-2       "}"                source.baml meta.function.baml meta.block.function.baml punctuation.definition.block.end.baml
 26:1-6       "class"            source.baml meta.class.baml keyword.declaration.class.baml
 26:7-20      "GuessResponse"    source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
@@ -96,47 +100,53 @@
 40:3-5       "->"               source.baml meta.function.baml meta.return-type.baml keyword.operator.arrow.baml
 40:6-19      "GuessResponse"    source.baml meta.function.baml meta.return-type.baml meta.type-reference.baml entity.name.type.baml
 40:20-21     "{"                source.baml meta.function.baml meta.block.function.baml punctuation.definition.block.begin.baml
-41:5-11      "client"           source.baml meta.function.baml meta.block.function.baml meta.field.llm.client.baml keyword.other.llm.client.baml
-41:11-12     ":"                source.baml meta.function.baml meta.block.function.baml meta.field.llm.client.baml punctuation.separator.colon.baml
-41:13-24     "CustomHaiku"      source.baml meta.function.baml meta.block.function.baml meta.field.llm.client.baml meta.dotted-expression.baml variable.other.readwrite.baml
-42:5-11      "prompt"           source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml keyword.other.llm.prompt.baml
-42:11-12     ":"                source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml punctuation.separator.colon.baml
-42:13-14     "#"                source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml punctuation.definition.string.begin.baml
-42:14-15     "\""               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml punctuation.definition.string.begin.baml
-43:1-73      "        You are a helpful game assistant for a \"Heads Up\" guessing game." source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-45:1-98      "        CRITICAL: You know the famous person's name but you must NEVER reveal it in any response." source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-47:1-61      "        When a user asks a question about the famous person:" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-48:1-64      "        - Answer truthfully based on the famous person provided" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-49:1-46      "        - Keep responses concise and friendly" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-50:1-68      "        - NEVER mention the person's name, even if it seems natural" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-51:1-106     "        - NEVER reveal gender, nationality, or other characteristics unless specifically asked about them" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-52:1-69      "        - Answer yes/no questions with clear \"Yes\" or \"No\" responses" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-53:1-85      "        - Be consistent - same question asked differently should get the same answer" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-54:1-57      "        - Ask for clarification if a question is unclear" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-55:1-81      "        - If multiple questions are asked at once, ask them to ask one at a time" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-57:1-32      "        When they make a guess:" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-58:1-47      "        - If correct: Congratulate them warmly" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-59:1-78      "        - If incorrect: Politely correct them and encourage them to try again" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-61:1-85      "        Encourage players to make a guess when they seem to have enough information." source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-63:9-11      "{{"               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml punctuation.section.interpolation.begin.baml
-63:12-15     "ctx"              source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml meta.dotted-expression.baml variable.other.readwrite.baml
-63:15-16     "."                source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml meta.dotted-expression.baml punctuation.accessor.baml
-63:16-29     "output_format"    source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml meta.dotted-expression.baml variable.other.readwrite.baml
-63:30-32     "}}"               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml punctuation.section.interpolation.end.baml
-65:1-30      "        Conversation history:" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-67:9-11      "{{"               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml punctuation.section.interpolation.begin.baml
-67:12-19     "history"          source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml meta.dotted-expression.baml variable.other.readwrite.baml
-67:20-22     "}}"               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml punctuation.section.interpolation.end.baml
-69:1-23      "        Famous person:" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-71:9-11      "{{"               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml punctuation.section.interpolation.begin.baml
-71:12-30     "famous_person_name" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml meta.dotted-expression.baml variable.other.readwrite.baml
-71:31-33     "}}"               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml punctuation.section.interpolation.end.baml
-73:1-31      "        Here's the user input:" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-75:9-11      "{{"               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml punctuation.section.interpolation.begin.baml
-75:12-22     "user_guess"       source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml meta.dotted-expression.baml variable.other.readwrite.baml
-75:23-25     "}}"               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml punctuation.section.interpolation.end.baml
-76:5-6       "\""               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml punctuation.definition.string.end.baml
-76:6-7       "#"                source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml punctuation.definition.string.end.baml
+41:5-8       "let"              source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
+41:9-15      "client"           source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
+41:16-17     "="                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml keyword.operator.assignment.baml
+41:18-29     "CustomHaiku"      source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.dotted-expression.baml variable.other.readwrite.baml
+41:29-30     ";"                source.baml meta.function.baml meta.block.function.baml punctuation.terminator.statement.baml
+42:5-8       "run"              source.baml meta.function.baml meta.block.function.baml meta.function-call.baml entity.name.function.baml
+42:8-9       "("                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
+42:9-15      "client"           source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
+42:15-16     ","                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.separator.comma.baml
+42:17-23     "prompt"           source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
+42:23-24     "`"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml punctuation.definition.string.begin.baml
+43:1-73      "        You are a helpful game assistant for a \"Heads Up\" guessing game." source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+45:1-98      "        CRITICAL: You know the famous person's name but you must NEVER reveal it in any response." source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+47:1-61      "        When a user asks a question about the famous person:" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+48:1-64      "        - Answer truthfully based on the famous person provided" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+49:1-46      "        - Keep responses concise and friendly" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+50:1-68      "        - NEVER mention the person's name, even if it seems natural" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+51:1-106     "        - NEVER reveal gender, nationality, or other characteristics unless specifically asked about them" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+52:1-69      "        - Answer yes/no questions with clear \"Yes\" or \"No\" responses" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+53:1-85      "        - Be consistent - same question asked differently should get the same answer" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+54:1-57      "        - Ask for clarification if a question is unclear" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+55:1-81      "        - If multiple questions are asked at once, ask them to ask one at a time" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+57:1-32      "        When they make a guess:" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+58:1-47      "        - If correct: Congratulate them warmly" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+59:1-78      "        - If incorrect: Politely correct them and encourage them to try again" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+61:1-85      "        Encourage players to make a guess when they seem to have enough information." source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+63:9-11      "${"               source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml punctuation.section.interpolation.begin.baml
+63:11-14     "ctx"              source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml meta.function-call.baml variable.other.readwrite.baml
+63:14-15     "."                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml meta.function-call.baml punctuation.accessor.baml
+63:15-28     "output_format"    source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml meta.function-call.baml entity.name.function.baml
+63:28-29     "("                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
+63:29-30     ")"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
+63:30-31     "}"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml punctuation.section.interpolation.end.baml
+65:1-30      "        Conversation history:" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+67:9-11      "${"               source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml punctuation.section.interpolation.begin.baml
+67:11-18     "history"          source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml meta.dotted-expression.baml variable.other.readwrite.baml
+67:18-19     "}"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml punctuation.section.interpolation.end.baml
+69:1-23      "        Famous person:" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+71:9-11      "${"               source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml punctuation.section.interpolation.begin.baml
+71:11-29     "famous_person_name" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml meta.dotted-expression.baml variable.other.readwrite.baml
+71:29-30     "}"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml punctuation.section.interpolation.end.baml
+73:1-31      "        Here's the user input:" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+75:9-11      "${"               source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml punctuation.section.interpolation.begin.baml
+75:11-21     "user_guess"       source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml meta.dotted-expression.baml variable.other.readwrite.baml
+75:21-22     "}"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml punctuation.section.interpolation.end.baml
+76:5-6       "`"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml punctuation.definition.string.end.baml
+76:6-7       ")"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
 77:1-2       "}"                source.baml meta.function.baml meta.block.function.baml punctuation.definition.block.end.baml
 79:1-9       "function"         source.baml meta.function.baml keyword.declaration.function.baml
 79:10-30     "simulate_human_guess" source.baml meta.function.baml entity.name.function.baml
@@ -150,21 +160,25 @@
 79:51-53     "->"               source.baml meta.function.baml meta.return-type.baml keyword.operator.arrow.baml
 79:54-60     "string"           source.baml meta.function.baml meta.return-type.baml support.type.primitive.baml
 79:61-62     "{"                source.baml meta.function.baml meta.block.function.baml punctuation.definition.block.begin.baml
-80:5-11      "client"           source.baml meta.function.baml meta.block.function.baml meta.field.llm.client.baml keyword.other.llm.client.baml
-80:11-12     ":"                source.baml meta.function.baml meta.block.function.baml meta.field.llm.client.baml punctuation.separator.colon.baml
-80:13-24     "CustomHaiku"      source.baml meta.function.baml meta.block.function.baml meta.field.llm.client.baml meta.dotted-expression.baml variable.other.readwrite.baml
-81:5-11      "prompt"           source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml keyword.other.llm.prompt.baml
-81:11-12     ":"                source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml punctuation.separator.colon.baml
-81:13-14     "#"                source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml punctuation.definition.string.begin.baml
-81:14-15     "\""               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml punctuation.definition.string.begin.baml
-82:1-84      "        You are playing a \"Heads Up\" guessing game. Given the conversation history," source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-83:1-88      "        you must take a guess at the famous person's name or ask a question about them." source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-85:1-30      "        Conversation history:" source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml
-87:9-11      "{{"               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml punctuation.section.interpolation.begin.baml
-87:12-19     "history"          source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml meta.dotted-expression.baml variable.other.readwrite.baml
-87:20-22     "}}"               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml meta.template.interpolation.baml punctuation.section.interpolation.end.baml
-88:5-6       "\""               source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml punctuation.definition.string.end.baml
-88:6-7       "#"                source.baml meta.function.baml meta.block.function.baml meta.field.llm.prompt.baml string.quoted.raw.template.baml punctuation.definition.string.end.baml
+80:5-8       "let"              source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
+80:9-15      "client"           source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
+80:16-17     "="                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml keyword.operator.assignment.baml
+80:18-29     "CustomHaiku"      source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.dotted-expression.baml variable.other.readwrite.baml
+80:29-30     ";"                source.baml meta.function.baml meta.block.function.baml punctuation.terminator.statement.baml
+81:5-8       "run"              source.baml meta.function.baml meta.block.function.baml meta.function-call.baml entity.name.function.baml
+81:8-9       "("                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
+81:9-15      "client"           source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
+81:15-16     ","                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.separator.comma.baml
+81:17-23     "prompt"           source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
+81:23-24     "`"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml punctuation.definition.string.begin.baml
+82:1-84      "        You are playing a \"Heads Up\" guessing game. Given the conversation history," source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+83:1-88      "        you must take a guess at the famous person's name or ask a question about them." source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+85:1-30      "        Conversation history:" source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml
+87:9-11      "${"               source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml punctuation.section.interpolation.begin.baml
+87:11-18     "history"          source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml meta.dotted-expression.baml variable.other.readwrite.baml
+87:18-19     "}"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml meta.interpolation.baml punctuation.section.interpolation.end.baml
+88:5-6       "`"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml string.interpolated.baml punctuation.definition.string.end.baml
+88:6-7       ")"                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
 89:1-2       "}"                source.baml meta.function.baml meta.block.function.baml punctuation.definition.block.end.baml
 91:1-6       "class"            source.baml meta.class.baml keyword.declaration.class.baml
 91:7-13      "Memory"           source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml

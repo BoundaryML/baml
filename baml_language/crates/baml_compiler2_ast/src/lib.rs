@@ -275,27 +275,6 @@ mod tests {
         (items, diags)
     }
 
-    /// Lower source written in a removed spelling: the parser's E0098 reports
-    /// are the only parse errors allowed, and lowering must add nothing.
-    fn lower_removed_syntax(source: &str) -> Vec<Item> {
-        let parsed = baml_parser::parse(source);
-        assert!(
-            !parsed.errors.is_empty()
-                && parsed
-                    .errors
-                    .iter()
-                    .all(|error| matches!(error, baml_parser::ParseError::RemovedFeature { .. })),
-            "expected only removed-feature parse errors, got: {:#?}",
-            parsed.errors
-        );
-        let (items, diags, _env_var_refs) = lower_file(&parsed.tree, None, None);
-        assert!(
-            diags.is_empty(),
-            "unexpected lowering diagnostics: {diags:#?}"
-        );
-        items
-    }
-
     /// Generic parameters rendered back to source form (`T extends A & B`), so
     /// one assertion covers both the names and the full conjunction of bounds.
     fn rendered_generic_params(params: &[crate::ast::GenericParam]) -> Vec<String> {
@@ -375,68 +354,6 @@ mod tests {
             else_branch.map(|id| &body.exprs[id]),
             Some(Expr::Block { .. })
         ));
-    }
-
-    #[test]
-    fn removed_type_statement_binds_nothing() {
-        // The parser reports the removed statement (E0098) and lowering
-        // leaves it a `Stmt::Missing`: `T` is not bound, so its later uses
-        // cascade — the accepted price of not keeping removed syntax alive.
-        for source in [
-            "function main(t: reflect.Type) -> reflect.Type { type T = unreflect(t); return reflect.Type.of<T>() }",
-            "function main() -> int { type T = int[]; 0 }",
-        ] {
-            let items = lower_removed_syntax(source);
-            let Some(crate::ast::FunctionBodyDef::Expr(body, _)) = first_function(&items).body
-            else {
-                panic!("expected expression body")
-            };
-            assert!(
-                !body
-                    .stmts
-                    .iter()
-                    .any(|(_, stmt)| matches!(stmt, Stmt::TypeBinding { .. })),
-                "a removed `type` statement binds nothing: {source}"
-            );
-            assert!(
-                body.stmts
-                    .iter()
-                    .any(|(_, stmt)| matches!(stmt, Stmt::Missing)),
-                "the removed statement lowers to `Stmt::Missing`: {source}"
-            );
-        }
-    }
-
-    #[test]
-    fn removed_ai_functions_and_companions_add_no_second_diagnostic() {
-        // The parser reports each removed body and companion (E0098). The
-        // function itself is still declared, with only its written parameters.
-        let items = lower_removed_syntax(
-            "function Ask(q: string) -> string {\n  client: \"openai/gpt-4o\"\n  \
-             tools: [f]\n  prompt: `${q} ${ctx.output_format()}`\n}\n\
-             function main() -> int {\n  Ask@spec(\"a\");\n  Ask@stream(\"a\");\n  0\n}\n",
-        );
-        let ask = item!(items, Function, "Ask");
-        let params: Vec<&str> = ask.params.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(params, ["q"]);
-        let functions = items
-            .iter()
-            .filter(|item| matches!(item, Item::Function(_)))
-            .count();
-        assert_eq!(functions, 2, "no companions are generated");
-    }
-
-    #[test]
-    fn removed_unreflect_lowers_to_the_error_type_without_a_second_diagnostic() {
-        // The parser reports every `unreflect` (E0098); lowering only turns
-        // each position into the error sentinel.
-        let source = "function main(t: reflect.Type, v: int) -> int {\n  \
-             let a = identity<unreflect(t)>(v)\n  \
-             let b: unreflect(t)? = null\n  \
-             let c = v is unreflect(t)\n  \
-             0\n\
-             }";
-        lower_removed_syntax(source);
     }
 
     #[test]
@@ -893,38 +810,6 @@ function Broken() -> int {
                 crate::LoweringDiagnostic::MissingObjectConstructor { .. }
             )),
             "the recovery must remain visible as a lowering diagnostic"
-        );
-    }
-
-    #[test]
-    fn removed_hash_string_does_not_lower_to_a_string_literal() {
-        let source = r##"
-function legacy() -> string {
-  #"value"#
-}
-"##;
-        let parsed = baml_parser::parse(source);
-        assert!(
-            !parsed.errors.is_empty(),
-            "removed hash strings must fail parsing"
-        );
-        let (items, _diags, _env_var_refs) = lower_file(&parsed.tree, None, None);
-        let function = first_function(&items);
-        let Some(FunctionBodyDef::Expr(body, _)) = function.body else {
-            panic!("expected expression body")
-        };
-
-        assert!(
-            body.exprs
-                .iter()
-                .any(|(_, expr)| matches!(expr, Expr::Missing)),
-            "removed hash strings must lower only to Expr::Missing"
-        );
-        assert!(
-            !body.exprs.iter().any(
-                |(_, expr)| matches!(expr, Expr::Literal(crate::ast::Literal::String(value)) if value == "value")
-            ),
-            "removed hash strings must never become semantic string literals"
         );
     }
 
@@ -1644,26 +1529,6 @@ function f() -> int {
                 Some(TypeExprKind::Never)
             ),
             "expected explicit nested throws never to be preserved, got {throws:?}"
-        );
-    }
-
-    #[test]
-    fn retry_policy_block_lowers_to_a_removal_diagnostic() {
-        // `retry_policy` blocks are removed; retry composes at the client
-        // boundary (ai.Retry).
-        let source = r#"
-retry_policy MyRetry {
-  max_retries 3
-}
-"#;
-        let (items, diags) = parse_and_lower_with_diagnostics(source);
-        assert!(items.is_empty(), "retry_policy lowers to no items");
-        assert!(
-            diags.iter().any(|diag| matches!(
-                diag,
-                crate::LoweringDiagnostic::RetryPolicyRemoved { name, .. } if name == "MyRetry"
-            )),
-            "expected RetryPolicyRemoved, got: {diags:#?}"
         );
     }
 

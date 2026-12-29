@@ -101,133 +101,6 @@ function f() -> string {
           (identifier))))))
 
 ==================
-raw strings: one hash with jinja content
-==================
-
-function f() -> string {
-  client "openai/gpt-4o"
-  prompt #"
-    {# comment #}
-    {% for m in convo %}
-    {{ _.role(m.role) }}
-    {% endfor %}
-  "#
-}
-
----
-
-(source_file
-  (function_declaration
-    (identifier)
-    (parameter_list)
-    (type_path
-      (identifier))
-    (function_body
-      (client_field
-        (string))
-      (prompt_field
-        (property_identifier)
-        (raw_string
-          (raw_string_content))))))
-
-==================
-raw strings: nested hash levels
-==================
-
-function Describe() -> string {
-  let raw = ##"raw #"quoted"# text"##;
-  let deeper = ###"has "## inside"###;
-  #"inline "raw" string,,"#
-}
-
----
-
-(source_file
-  (function_declaration
-    (identifier)
-    (parameter_list)
-    (type_path
-      (identifier))
-    (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
-        (raw_string
-          (raw_string_content
-            (quote)
-            (quote))))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
-        (raw_string
-          (raw_string_content
-            (quote))))
-      (expression_statement
-        (raw_string
-          (raw_string_content
-            (quote)
-            (quote)))))))
-
-==================
-raw strings: five hash delimiter
-==================
-
-function f() -> string {
-  #####"Complex ####"nested"#### content here"#####
-}
-
----
-
-(source_file
-  (function_declaration
-    (identifier)
-    (parameter_list)
-    (type_path
-      (identifier))
-    (function_body
-      (expression_statement
-        (raw_string
-          (raw_string_content
-            (quote)
-            (quote)))))))
-
-==================
-raw string as attribute argument
-==================
-
-class TestClassAlias {
-  @alias("key-dash")
-  @description(#"
-     This is a description for key
-   "#)
-  key string
-}
-
----
-
-(source_file
-  (class_declaration
-    (identifier)
-    (class_body
-      (field_declaration
-        (attribute
-          (attribute_name
-            (identifier))
-          (attribute_arguments
-            (string)))
-        (attribute
-          (attribute_name
-            (identifier))
-          (attribute_arguments
-            (raw_string
-              (raw_string_content))))
-        (identifier)
-        (type_path
-          (identifier))))))
-
-==================
 backtick strings: plain, escapes, multi-tick
 ==================
 
@@ -399,3 +272,35 @@ ${endfor}`;
           (string_content)
           (interpolation
             (template_endif)))))))
+
+==================
+tagged template
+==================
+
+let p = prompt`Hi ${name}`;
+let q = a.tag`x`;
+
+---
+
+(source_file
+  (let_declaration
+    (type_pattern
+      (type_path
+        (identifier)))
+    (tagged_template
+      (identifier)
+      (backtick_string
+        (string_content)
+        (interpolation
+          (expression_statement
+            (identifier))))))
+  (let_declaration
+    (type_pattern
+      (type_path
+        (identifier)))
+    (tagged_template
+      (member_expression
+        (identifier)
+        (property_identifier))
+      (backtick_string
+        (string_content)))))

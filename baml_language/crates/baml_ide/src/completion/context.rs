@@ -356,22 +356,17 @@ fn attribute_at(tokens: &Tokens, token: TokenIdx) -> Option<TokenIdx> {
     }
 }
 
-/// Whether `at` is the second `@` of a removed `@@name`.
-fn is_block_attribute(tokens: &Tokens, at: TokenIdx) -> bool {
-    at.0 > 0 && tokens.kind(TokenIdx(at.0 - 1)) == TokenKind::At
-}
-
 /// The name of an attribute no declaration owns. One written before what it
 /// will annotate is in a `Bogus`: in a body it will be a member's, and at the
 /// top level it may be a class's or an enum's. Any other names nothing to
-/// offer: a removed `@@name`, or one after the member it was meant for.
+/// offer: one after the member it was meant for.
 fn unowned_attribute(spec: &Speculative, token: TokenIdx) -> Option<Position> {
     let tokens = spec.tree.tokens();
     let at = attribute_at(tokens, token)?;
     let starts_with_dot = tokens
         .next_significant(at)
         .is_some_and(|next| tokens.kind(next) == TokenKind::Dot);
-    if is_block_attribute(tokens, at) || starts_with_dot {
+    if starts_with_dot {
         return Some(Position::Unsupported);
     }
     let positions = spec
@@ -420,8 +415,8 @@ fn unowned_attribute_argument(spec: &Speculative, token: TokenIdx) -> Option<Pos
                 let at = tokens
                     .prev_significant(current)
                     .and_then(|name| attribute_at(tokens, name));
-                if let Some(at) = at {
-                    return Some(if in_braces || is_block_attribute(tokens, at) {
+                if at.is_some() {
+                    return Some(if in_braces {
                         Position::Unsupported
                     } else {
                         Position::Expression
