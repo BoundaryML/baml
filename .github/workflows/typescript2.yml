@@ -24,6 +24,23 @@ permissions:
   contents: read
 
 jobs:
+  beps-convex-guards:
+    name: BEPs Convex guards
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: useblacksmith/checkout@v1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: ./.github/actions/setup-node2
+
+      - name: Check that public Convex functions need the server secret
+        run: node scripts/check-convex-guards.mjs
+        working-directory: typescript2/app-beps
+
   biome:
     name: Biome
     runs-on: blacksmith-4vcpu-ubuntu-2404

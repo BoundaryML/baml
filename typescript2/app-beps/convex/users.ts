@@ -99,8 +99,9 @@ async function upsertGitHubUser(ctx: MutationCtx, profile: GitHubProfile) {
       .query("users")
       .withIndex("by_github_id", (q) => q.eq("githubId", profile.githubId))
       .unique()) ??
-    // A user from the old passkey login, linked to GitHub on their first GitHub sign-in.
-    sameName.find((user) => !user.githubId) ??
+    // A user from the old passkey login, linked to GitHub on their first GitHub sign-in. Anyone can
+    // pick any display name on GitHub, so a name never links to a user with a team role.
+    sameName.find((user) => !user.githubId && !hasTeamPermissions(user.role)) ??
     null;
 
   if (existing) {
