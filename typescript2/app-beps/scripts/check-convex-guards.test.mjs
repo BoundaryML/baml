@@ -47,6 +47,11 @@ const accepted = {
   "a comment before the guard": fn(`// Server only.\n    ${GUARD}`),
   "a guarded mutation with a space before its parenthesis": fn(GUARD, "mutation ("),
   "a guarded HTTP action": http("return new Response(null, { status: 401 });"),
+  "imports from the directory and known packages": `
+import { v } from "convex/values";
+import { mutation } from "./_generated/server";
+import { requireServerSecret } from "./serverSecret";
+${fn(GUARD)}`,
   "a dynamic import of the BAML client": `${fn(GUARD)}const baml = await import("../baml_sdk");`,
   "other uses of the word query": fn(GUARD) + 'const rows = ctx.db.query("beps");',
 };
@@ -66,6 +71,8 @@ const refused = {
   ),
   "a guard that is a default import": `import requireServerSecret from "./fake";\n${fn(GUARD)}`,
   "a guard that is a named import from elsewhere": `import { requireServerSecret } from "./fake";\n${fn(GUARD)}`,
+  "a guard from another module named serverSecret": `import { requireServerSecret } from "../support/serverSecret";\n${fn(GUARD)}`,
+  "a guard from a nested module named serverSecret": `import { requireServerSecret } from "./lib/serverSecret";\n${fn(GUARD)}`,
   "a file that does not parse": `${fn(GUARD)}const broken = ;`,
   "a guarded handler in a comment": fn("").replace(
     "  handler",
@@ -89,6 +96,8 @@ const hidden = {
   "a namespace import in single quotes": "import * as server from './_generated/server';",
   "a dynamic import": 'const server = await import("./_generated/server");',
   "a roundabout path": 'import { mutation as write } from "./_generated/./server.js";',
+  "a builder from outside the directory": 'import { mutation as write } from "../support/builders";',
+  "a builder from an unknown package": 'import { write } from "builders";',
   "an import-equals": 'import server = require("./_generated/server");',
   "a dynamic import of a computed path": "const server = await import(path);",
   "a re-export": 'export { mutation as write } from "./_generated/server";',

@@ -52,6 +52,9 @@ const CONVEX_SERVER = new Set(["httpRouter", "defineSchema", "defineTable"]);
 /** The one module loaded with a dynamic import: it exists only once it has been generated. */
 const BAML_CLIENT = '"../baml_sdk"';
 
+/** The packages these files may import from. Another could export builders of its own. */
+const PACKAGES = new Set(["convex/server", "convex/values", "@anthropic-ai/sdk"]);
+
 const directory = process.argv[2] ?? fileURLToPath(new URL("../convex", import.meta.url));
 const problems = [];
 let checked = 0;
@@ -156,17 +159,26 @@ function checkFile(file) {
     problems.push(`${file}:${line + 1} does not parse: ${message}`);
   }
 
+  /** The module of this directory that `from` names, such as "lib/prompts", or null. */
+  function localModule(from) {
+    if (!from.startsWith(".")) return null;
+    const resolved = posix.join(posix.dirname(file), from).replace(/\.[cm]?[jt]sx?$/, "");
+    return resolved.startsWith("..") ? null : resolved;
+  }
+
   function checkImport(node) {
     const from = node.moduleSpecifier.text;
     const clause = node.importClause;
     if (!clause || clause.isTypeOnly) return;
-    // `./_generated/./server` is the same module under a name the rules below do not know.
-    const plain = posix.normalize(from);
-    if (from !== plain && from !== `./${plain}`) return report(node, `"${from}" is not a plain path`);
+    // Only what this scan reads: a module outside the directory could export an unguarded builder.
+    const module = localModule(from);
+    if (module === null && !PACKAGES.has(from)) {
+      return report(node, `imports "${from}", which this check does not read`);
+    }
     if (clause.name?.text === GUARD || clause.namedBindings?.name?.text === GUARD) {
       report(node, `"${GUARD}" is not from ./serverSecret`);
     }
-    const generated = /(^|\/)_generated\/server(\.\w+)?$/.test(from);
+    const generated = module === "_generated/server";
     const server = from === "convex/server";
     if (!generated && !server) return;
     const named = clause.namedBindings;
@@ -217,7 +229,7 @@ function checkFile(file) {
       const named = node.importClause?.namedBindings;
       if (named && ts.isNamedImports(named)) {
         for (const each of named.elements) {
-          const real = /(^|\/)serverSecret$/.test(node.moduleSpecifier.text) && !each.propertyName;
+          const real = localModule(node.moduleSpecifier.text) === "serverSecret" && !each.propertyName;
           if (each.name.text === GUARD && !real) report(each, `"${GUARD}" is not from ./serverSecret`);
         }
       }
@@ -244,8 +256,8 @@ function checkFile(file) {
 }
 
 const files = readdirSync(directory, { recursive: true })
-  .map(String)
-  .filter((file) => /\.[cm]?[jt]sx?$/.test(file) && !file.startsWith("_generated"));
+  .map((file) => String(file).replaceAll("\\", "/"))
+  .filter((file) => /\.[cm]?[jt]sx?$/.test(file) && !file.startsWith("_generated/"));
 for (const file of files) checkFile(file);
 
 if (checked === 0) problems.push(`No public Convex functions found in ${directory}`);
