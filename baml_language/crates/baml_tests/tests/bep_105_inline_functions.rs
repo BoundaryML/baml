@@ -900,6 +900,17 @@ fn bmeta_deserialize_rejects_out_of_bounds_inline_mir_file_id() {
         err.to_string().contains("unflattened direct call"),
         "unexpected error: {err}"
     );
+
+    // Empty or non-increasing file_line_starts table must fail deserialization.
+    let mut bad_lines = export_interface(&db, root);
+    bad_lines.inline_mir.file_line_starts[0].clear();
+    let bytes = borsh::to_vec(&bad_lines).expect("encode empty line starts");
+    let err = borsh::from_slice::<baml_bcu::BcuMeta>(&bytes)
+        .expect_err("empty file_line_starts must be rejected on deserialize");
+    assert!(
+        err.to_string().contains("file_line_starts[0]"),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]

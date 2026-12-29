@@ -124,6 +124,15 @@ impl BcuMeta {
                 sec.files.len()
             ));
         }
+        for (i, line_starts) in sec.file_line_starts.iter().enumerate() {
+            if line_starts.first().copied() != Some(0)
+                || line_starts.windows(2).any(|w| w[0] >= w[1])
+            {
+                return Err(format!(
+                    "inline_mir.file_line_starts[{i}] must start with 0 and be strictly increasing"
+                ));
+            }
+        }
         for &(fid, slot) in &sec.foreign_file_owners {
             if fid.as_usize() >= sec.files.len() {
                 return Err(format!(
