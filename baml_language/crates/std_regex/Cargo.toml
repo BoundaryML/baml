@@ -18,8 +18,8 @@ workspace = true
 [dependencies]
 baml_native_rt = { workspace = true }
 std_common_bindings = { workspace = true }
-indexmap = { workspace = true }
 sys_regex = { workspace = true }
+indexmap = { workspace = true }
 
 [dev-dependencies]
 bex2_runtime = { workspace = true }
