@@ -1292,16 +1292,15 @@ builtin function intrinsic_fn() -> int
     }
 
     #[test]
-    fn a_block_attribute_before_a_function_is_a_parse_error() {
+    fn an_attribute_before_a_function_is_a_parse_error() {
         use baml_compiler2_hir::diagnostic::Hir2Diagnostic;
 
-        // A `@@` attribute is written inside the body of the declaration it
-        // describes; before a function it describes nothing, so the parser
-        // reports it and HIR never sees an attribute to reject.
+        // A function takes no attributes, so the parser reports it and HIR
+        // never sees an attribute to reject.
         let mut db = make_db();
         let file = db.file(
             "user_function_attr.baml",
-            "@@internal.uses(vm)\nfunction helper(value: string) -> string {\n  value\n}",
+            "@internal.uses(vm)\nfunction helper(value: string) -> string {\n  value\n}",
         );
 
         let errors = baml_parser::typed_parse_errors(&db, file);
@@ -1309,7 +1308,7 @@ builtin function intrinsic_fn() -> int
             errors.iter().any(|error| matches!(
                 error,
                 baml_parser::ParseError::InvalidSyntax { message, .. }
-                    if message.contains("`@@` attribute is written inside the body")
+                    if message.contains("attributes can only be attached to")
             )),
             "{errors:?}"
         );

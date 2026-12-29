@@ -161,8 +161,10 @@ test "sap_parse_shape_failures_are_catchable_as_parse_errors" {
 // field and in every element of a list alike.
 
 enum ParseCompanionsDay {
-    ONE @sap.Description(text = "MONDAY"),
-    TWO @sap.Description(text = "TUESDAY"),
+    @sap.Description(text = "MONDAY")
+    ONE,
+    @sap.Description(text = "TUESDAY")
+    TWO,
 }
 
 class ParseCompanionsDayEntry {
@@ -203,7 +205,8 @@ enum ParseCompanionsMeal {
     /// eaten in the morning
     A,
     /// eaten at noon
-    B @sap.Description(text = "LUNCH"),
+    @sap.Description(text = "LUNCH")
+    B,
 }
 
 function ParseCompanionsParseMeal_spec() -> ai.FunctionSpec<ParseCompanionsMeal> {
@@ -262,13 +265,20 @@ class ParseCompanionsSkipInner {
 
 class ParseCompanionsSkipPerson {
     name: string,
-    age: int @sap.Skip,
-    score: float @sap.Skip,
-    active: bool @sap.Skip,
-    tags: string[] @sap.Skip,
-    nick: string? @sap.Skip,
-    color: ParseCompanionsSkipColor @sap.Skip,
-    inner: ParseCompanionsSkipInner @sap.Skip,
+    @sap.Skip
+    age: int,
+    @sap.Skip
+    score: float,
+    @sap.Skip
+    active: bool,
+    @sap.Skip
+    tags: string[],
+    @sap.Skip
+    nick: string?,
+    @sap.Skip
+    color: ParseCompanionsSkipColor,
+    @sap.Skip
+    inner: ParseCompanionsSkipInner,
 }
 
 function parse_companions_skipped_fields_fn() -> bool {

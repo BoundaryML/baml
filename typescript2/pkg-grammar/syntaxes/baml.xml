@@ -151,8 +151,8 @@
         <Detect2Chars attribute="Comment" context="CommentLine" char="/" char1="/"/>
         <Detect2Chars attribute="Comment" context="CommentBlock" char="/" char1="*" beginRegion="Comment"/>
 
-        <!-- Attributes: `@name`, `@@name`, dotted paths allowed
-             (`@stream.done`, `@@assert`). -->
+        <!-- Attributes: `@name`, dotted paths allowed (`@sap.stream.Done`),
+             and the `@@name` of older BAML. -->
         <RegExpr attribute="Attribute" context="#stay" String="@@?[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*"/>
 
         <!-- Environment variable access: `env.OPENAI_API_KEY`. -->

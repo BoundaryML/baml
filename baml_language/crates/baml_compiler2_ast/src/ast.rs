@@ -14,7 +14,7 @@ use text_size::TextRange;
 
 // ── Attributes / Typed Tags ─────────────────────────────────────
 
-/// Lowered argument expressions for all `@` / `@@` tags on a declaration
+/// Lowered argument expressions for all `@` tags on a declaration
 /// (a class and its fields, or an enum and its variants).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagExprs {
@@ -35,7 +35,7 @@ impl TagExprs {
     }
 }
 
-/// A `@Path(...)` or `@@Path(...)` tag attachment lowered from the CST.
+/// A `@Path(...)` tag attachment lowered from the CST.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagAttr {
     /// Dotted path segments as written (`baml.json.Rename`).
@@ -47,7 +47,7 @@ pub struct TagAttr {
     pub args: Vec<CallArg>,
     /// Label spans for named arguments (`(arg_expr_id, label_span)`).
     pub label_spans: Vec<(ExprId, TextRange)>,
-    /// Full span of `@Path(...)` or `@@Path(...)`.
+    /// Full span of `@Path(...)`.
     pub span: TextRange,
 }
 

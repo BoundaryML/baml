@@ -20,22 +20,24 @@ interface Marker {
 }
 
 /// Person docs
+@sap.Alias(name = "PersonAlias")
+@sap.Description(text = "Person description")
 class Person {
     /// Name docs
-    name: string @sap.Alias(name = "full_name") @sap.Description(text = "Name description"),
-
-    @@sap.Alias(name = "PersonAlias")
-    @@sap.Description(text = "Person description")
+    @sap.Alias(name = "full_name")
+    @sap.Description(text = "Name description")
+    name: string,
 }
 
 /// Color docs
+@sap.Alias(name = "ColorAlias")
+@sap.Description(text = "Color description")
 enum Color {
     /// Red docs
-    Red @sap.Alias(name = "rouge") @sap.Description(text = "Red description"),
+    @sap.Alias(name = "rouge")
+    @sap.Description(text = "Red description")
+    Red,
     Blue,
-
-    @@sap.Alias(name = "ColorAlias")
-    @@sap.Description(text = "Color description")
 }
 
 type Callback = (x: int, label: string) -> bool throws string;
@@ -303,12 +305,14 @@ test "class_and_enum_readback_preserves_schema_metadata" {
 
 class WithSkippedField {
     kept: string,
-    hidden: string? @sap.Skip,
+    @sap.Skip
+    hidden: string?,
 }
 
 enum WithSkippedVariant {
     Kept,
-    Hidden @sap.Skip,
+    @sap.Skip
+    Hidden,
 }
 
 test "skip_flag_reads_back_on_fields_and_variants_only" {

@@ -15,6 +15,8 @@ contexts:
     - include: generator
     - include: template-string
     - include: block-attribute
+    - include: bare-attribute
+    - include: attribute
     - include: enum
     - include: type-alias
     - include: implements-for
@@ -101,7 +103,7 @@ contexts:
       push: associated-type-projection--body
   attribute--body:
     - meta_scope: meta.attribute.baml
-    - match: '(?<=\))|(?=\s*@|\s*,|\s*\}|\s+\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b|\r?\n\s*(?:\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b|@@|\}))'
+    - match: '(?<=\))|(?=\s*@|\s*,|\s*\}|\s+\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b|\r?\n\s*(?:\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b|@|\}))'
       pop: true
     - include: comments
     - include: attribute-arguments
@@ -452,7 +454,7 @@ contexts:
       scope: constant.numeric.bigint.baml
   block-attribute--body:
     - meta_scope: meta.attribute.block.baml
-    - match: '(?<=\))|(?=\s*@@|\s*@|\s*,|\s*\}|\s+\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b|\r?\n\s*(?:\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b|@@|\}))'
+    - match: '(?<=\))|(?=\s*@@|\s*@|\s*,|\s*\}|\s+\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b|\r?\n\s*(?:\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b|@|\}))'
       pop: true
     - include: comments
     - include: attribute-arguments
@@ -932,6 +934,8 @@ contexts:
       pop: true
     - include: comments
     - include: block-attribute
+    - include: bare-attribute
+    - include: attribute
     - include: enum-variant
     - include: comma
   enum-body:
@@ -952,7 +956,7 @@ contexts:
       scope: entity.name.type.enum.baml
   enum-variant--body:
     - meta_scope: meta.enum.variant.baml
-    - match: '(?=,|\s+@@|\s*\}|\s+\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b|\r?\n\s*(?:\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b|@@|\}))'
+    - match: '(?=,|\s+@@|\s*\}|\s+\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b|\r?\n\s*(?:\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\b|@|\}))'
       pop: true
     - include: comments
     - include: bare-attribute
@@ -1422,6 +1426,8 @@ contexts:
     - include: interface-method-signature
     - include: function
     - include: associated-type
+    - include: bare-attribute
+    - include: attribute
     - include: field
     - include: semicolon
     - include: comma

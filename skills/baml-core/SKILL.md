@@ -140,12 +140,13 @@ Every `baml run` and `baml test` records what ran, and `baml local recordings qu
 - **Make a function a span** with a directive above its declaration: `/// baml:$trace=trace.span`. `trace.empty_span` (a span without values), `trace.timing` and `trace.hidden` are the other choices.
 - **Or choose per call.** Every function takes a hidden `$trace` parameter, passed by name: `fee(paid, $trace = trace.span())`. `trace.context(distinct_id = …, metadata = {…})` labels the call and everything it runs; `spans` serves the labels as `context_distinct_id` and `context_metadata['phase']`. Builders chain: `trace.context(…).span()`.
 - **What a span captures.** `trace.span()` captures the call's inputs and output (`input_args`, `output_value`). `inputs = false` or `output = false` leaves one out, and `trace.empty_span()` leaves out both. When a call throws or panics, the innermost span the error escapes records it as `error_value`. An outer span records it again only with `error = true`, and `error = false` passes it to the next span out. A cancelled span records no error. A failed future, a failed root call included, carries the error that escaped it. `http_bodies = false` in `baml.toml` keeps every error value out, since an error can quote a response body. A timing call captures nothing.
-- **Keep a value out** with `@trace.Redact` on a class field or `@@trace.Redact` on a class. A recording holds a marker in its place wherever the value would be captured. Redaction does not follow copies: a value copied out of a redacted field into a plain string or another field is recorded as that copy.
+- **Keep a value out** with `@trace.Redact` before a class field or before a class. A recording holds a marker in its place wherever the value would be captured. Redaction does not follow copies: a value copied out of a redacted field into a plain string or another field is recorded as that copy.
 
 ```baml
 class Account {
     name: string,
-    api_key: string @trace.Redact,
+    @trace.Redact
+    api_key: string,
 }
 
 /// baml:$trace=trace.span
@@ -224,7 +225,7 @@ function Extract(raw: string, client: ai.Client? = null) -> Resume {
 - **Tools** go in the spec: `toolbox: ai.tools.Toolbox.new([ai.tools.tool(lookup)])`. Pass an empty list for none.
 - **A host SDK skips a function with a parameter it cannot represent**, and `ai.Client` is one. Export a function without the `client` parameter.
 - **Bind a client value with `const`.** `const Fast = openai.ResponsesClient.new(model = "…", api_key = env.OPENAI_API_KEY);`. Anything implementing `ai.Client` works (`openai.ResponsesClient`, `openai.ChatClient`, `anthropic.Client`, …; constructor parameters differ by provider). `api_key` and `base_url` accept `ai.Credential`: a literal string, `null` for the provider default, or a late-bound `env.NAME` reference resolved at request time. Compose reliability by **wrapping**: `ai.clients.Retry.new(inner = c, max_attempts = 3)` and `ai.clients.RoundRobin.new(members = […])` have `.new`, but `ai.clients.Fallback { members: […] }` does **not**; construct it as a class literal. Then set `default_client: Fast` in the spec; `ai.clients.resolve("openai/gpt-6-luna")` turns a runtime string into a client. `baml describe openai` / `baml describe ai.Credential` / `baml describe ai.clients`.
-- **Shape the schema with field attributes.** `@sap.Description(text = "…")` adds a `///` hint the model sees in `${ctx.output_format()}`; `@sap.Alias(name = "name")` renames the emitted JSON key. Chain: `tags: string[] @sap.Alias(name = "labels") @sap.Description(text = "…")`. On output types, `///` comments, `@sap.Description`, and enum names all render into `ctx.output_format()`, so editing them edits the prompt; put notes in `//` comments.
+- **Shape the schema with attributes, written before the field, enum variant, class or enum they annotate.** `@sap.Description(text = "…")` adds a `///` hint the model sees in `${ctx.output_format()}`; `@sap.Alias(name = "name")` renames the emitted JSON key. Stack them: `@sap.Alias(name = "labels") @sap.Description(text = "…") tags: string[]`, or one per line, which is how `baml fmt` writes them. On output types, `///` comments, `@sap.Description`, and enum names all render into `ctx.output_format()`, so editing them edits the prompt; put notes in `//` comments.
 
 ### Running a spec
 
@@ -309,8 +310,10 @@ class LineItem {
 }
 
 class Invoice {
-    vendor: string @sap.Alias(name = "seller"),
-    status: "draft" | "final" @sap.Description(text = "invoice state"),
+    @sap.Alias(name = "seller")
+    vendor: string,
+    @sap.Description(text = "invoice state")
+    status: "draft" | "final",
     items: LineItem[],
     note: string?,
 }

@@ -941,7 +941,7 @@ pub enum ExportedType<N: Head = DefaultCompilerHead> {
         is_panic: bool,
         /// How instances of this class cross the host/runtime boundary.
         crossing: ClassCrossing,
-        /// True when the class carries `@@baml.json.OmitNulls`.
+        /// True when the class carries `@baml.json.OmitNulls`.
         json_omit_nulls: bool,
     },
     Enum {

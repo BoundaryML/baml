@@ -2286,7 +2286,8 @@ mod tests {
     fn schema_attribute_hover_only_documents_the_attribute_name() {
         let name = CursorTest::new(
             r#"class Example {
-  value string @sap.Descrip<[CURSOR]tion("Displayed value")
+  @sap.Descrip<[CURSOR]tion("Displayed value")
+  value string
 }"#,
         );
         let TypeInfo::Class { name: cls_name, .. } = info_at(&name) else {
@@ -2296,7 +2297,8 @@ mod tests {
 
         let argument = CursorTest::new(
             r#"class Example {
-  value string @sap.Description(text = "Displayed <[CURSOR]value")
+  @sap.Description(text = "Displayed <[CURSOR]value")
+  value string
 }"#,
         );
         let block = info_at(&argument).to_describe_block();
@@ -3206,7 +3208,8 @@ function example(name: string) -> string {
 }
 
 class User {
-    name: string @sap.Descrip<[CURSOR]tion("display name"),
+    @sap.Descrip<[CURSOR]tion("display name")
+    name: string,
 }"#,
         );
         let info = info_at(&test);

@@ -264,18 +264,14 @@
 (config_value_path (identifier) @string.special)
 
 ; ---------------------------------------------------------------------------
-; Attributes: @description(...), @stream.done, @@dynamic
+; Attributes: @description(...), @stream.done, @dynamic
 ; ---------------------------------------------------------------------------
 
 (attribute
   "@" @attribute
   name: (attribute_name) @attribute)
 
-(block_attribute
-  "@@" @attribute
-  name: (attribute_name) @attribute)
-
-; note: `@@dynamic` reuses the keyword token, aliased to identifier in the tree
+; note: `@dynamic` reuses the keyword token, aliased to identifier in the tree
 (attribute_name (identifier) @attribute)
 
 ; ---------------------------------------------------------------------------

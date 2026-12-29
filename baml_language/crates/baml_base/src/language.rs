@@ -266,36 +266,20 @@ impl RustPayloadKind {
     }
 }
 
-/// Where a schema attribute is written. Attributes belong to declarations: a
-/// member position takes `@name` trailing the member, a block position takes
-/// `@@name` inside the declaration's body.
+/// What a schema attribute annotates: the declaration it is written before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttributePosition {
-    /// `@name` trailing a class field.
     ClassField,
-    /// `@name` trailing an interface field.
     InterfaceField,
-    /// `@name` trailing an enum variant.
     EnumVariant,
-    /// `@@name` inside a class body.
     Class,
-    /// `@@name` inside an enum body.
     Enum,
-    /// `@@name` inside an interface body.
     Interface,
-    /// `@@name` on a function, method, or interface method signature.
+    /// A function, method, or interface method signature.
     Function,
 }
 
 impl AttributePosition {
-    /// The prefix an attribute is written with at this position.
-    pub const fn sigil(self) -> &'static str {
-        match self {
-            Self::ClassField | Self::InterfaceField | Self::EnumVariant => "@",
-            Self::Class | Self::Enum | Self::Interface | Self::Function => "@@",
-        }
-    }
-
     /// The position as a diagnostic reads it, article included.
     pub const fn describe(self) -> &'static str {
         match self {

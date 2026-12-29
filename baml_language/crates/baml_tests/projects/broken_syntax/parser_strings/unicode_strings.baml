@@ -1,24 +1,36 @@
 // Test Unicode and special character handling
 class UnicodeStrings {
   // Emoji support
-  emoji_basic string @alias("🎉")
-  emoji_multiple string @alias("🎉🎊🎈")
-  emoji_in_text string @description("Hello 👋 World 🌍")
+  @alias("🎉")
+  emoji_basic string
+  @alias("🎉🎊🎈")
+  emoji_multiple string
+  @description("Hello 👋 World 🌍")
+  emoji_in_text string
   
   // Different languages
-  chinese string @alias("你好世界")
-  arabic string @alias("مرحبا بالعالم")
-  japanese string @alias("こんにちは世界")
-  russian string @alias("Привет мир")
+  @alias("你好世界")
+  chinese string
+  @alias("مرحبا بالعالم")
+  arabic string
+  @alias("こんにちは世界")
+  japanese string
+  @alias("Привет мир")
+  russian string
   
   // Special characters
-  math_symbols string @description("α + β = γ")
-  currency string @alias("Price: €100 or $120 or ¥1000")
-  arrows string @description("→ ← ↑ ↓ ⇒ ⇐")
+  @description("α + β = γ")
+  math_symbols string
+  @alias("Price: €100 or $120 or ¥1000")
+  currency string
+  @description("→ ← ↑ ↓ ⇒ ⇐")
+  arrows string
   
   // Zero-width and special Unicode
-  zero_width string @alias("Hello​World") // Contains zero-width space
-  rtl_override string @alias("‏Hello World‏") // RTL override characters
+  @alias("Hello​World")
+  zero_width string // Contains zero-width space
+  @alias("‏Hello World‏")
+  rtl_override string // RTL override characters
 }
 
 // Test Unicode in function names and prompts

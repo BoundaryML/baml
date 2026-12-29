@@ -12,17 +12,23 @@ source: crates/baml_tests/src/generated_tests.rs
 
 // Case 1: two `@alias` on one class field.
 class TwoFieldAlias {
-    a: string @sap.Alias(name = "first") @sap.Alias(name = "second"),
+    @sap.Alias(name = "first")
+    @sap.Alias(name = "second")
+    a: string,
 }
 
 // Case 2: two `@description` on one class field.
 class TwoFieldDescription {
-    a: string @sap.Description(text = "first") @sap.Description(text = "second"),
+    @sap.Description(text = "first")
+    @sap.Description(text = "second")
+    a: string,
 }
 
 // Case 3: two `@alias` on a single enum variant.
 enum TwoVariantAlias {
-    ACTIVE @sap.Alias(name = "on") @sap.Alias(name = "enabled"),
+    @sap.Alias(name = "on")
+    @sap.Alias(name = "enabled")
+    ACTIVE,
     INACTIVE,
 }
 
@@ -30,16 +36,20 @@ enum TwoVariantAlias {
 
 // A single `@alias` is fine.
 class SingleAlias {
-    a: string @sap.Alias(name = "only"),
+    @sap.Alias(name = "only")
+    a: string,
 }
 
 // `@alias` and `@description` together are two different attributes — fine.
 class AliasAndDescription {
-    a: string @sap.Alias(name = "id") @sap.Description(text = "the identifier"),
+    @sap.Alias(name = "id")
+    @sap.Description(text = "the identifier")
+    a: string,
 }
 
 // A single `@alias` on a variant is fine.
 enum SingleVariantAlias {
-    RED @sap.Alias(name = "r"),
+    @sap.Alias(name = "r")
+    RED,
     BLUE,
 }

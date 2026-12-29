@@ -2,15 +2,19 @@
 // with their `naming`, `indent`, and `omit_nulls` options.
 
 enum ApiTone {
-    Calm @sap.Alias(name = "calm")
+    @sap.Alias(name = "calm")
+    Calm
     Loud
-    Hidden @sap.Skip
+    @sap.Skip
+    Hidden
 }
 
 class ApiNamed {
-    title: string @sap.Alias(name = "headline"),
+    @sap.Alias(name = "headline")
+    title: string,
     tone: ApiTone,
-    note: string @sap.Skip,
+    @sap.Skip
+    note: string,
 }
 
 class ApiBox {
@@ -197,7 +201,8 @@ test "from with omit_nulls leaves out null class fields at any depth" {
 // ─── baml.ToJson overrides do not see the options ─────────────────────────────
 
 class ApiCustom {
-    inner_value: int @sap.Alias(name = "innerValue"),
+    @sap.Alias(name = "innerValue")
+    inner_value: int,
 
     implements baml.ToJson {
         function to_json(self) -> json throws baml.json.SerializationError {
@@ -207,8 +212,10 @@ class ApiCustom {
 }
 
 class ApiOuter {
-    outer_name: string @sap.Alias(name = "outerName"),
-    custom: ApiCustom @sap.Alias(name = "customValue"),
+    @sap.Alias(name = "outerName")
+    outer_name: string,
+    @sap.Alias(name = "customValue")
+    custom: ApiCustom,
     gone: string?,
 }
 
@@ -225,7 +232,8 @@ test "an override owns its output under aliased names and omit_nulls" {
 }
 
 class ApiTwoCustom {
-    hidden: ApiCustom @sap.Skip,
+    @sap.Skip
+    hidden: ApiCustom,
     shown: ApiCustom,
 }
 
@@ -257,7 +265,8 @@ test "stringify writes a value typed unknown" {
 
 class ApiEvent {
     at: baml.time.Instant,
-    label: string @sap.Alias(name = "eventLabel"),
+    @sap.Alias(name = "eventLabel")
+    label: string,
 }
 
 function decode_event() -> string {
@@ -280,7 +289,8 @@ test "to builds a root through its FromJson override" {
 // ─── B-1822: `@alias` reaches baml.json through naming ────────────────────────
 
 class ApiOpts {
-    enable_escape: bool? @sap.Alias(name = "enableEscape"),
+    @sap.Alias(name = "enableEscape")
+    enable_escape: bool?,
 }
 
 function escape_flag(text: string, naming: baml.json.Naming) -> bool? {

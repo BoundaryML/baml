@@ -13,31 +13,31 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0186
 
   × `OmitNullsWithToJson` implements `baml.ToJson`, so its `@baml.json` tags would be ignored. Remove the tags or the override
-    ╭─[json_attribute_overrides.baml:15:7]
- 15 │ class OmitNullsWithToJson {
+    ╭─[json_attribute_overrides.baml:17:7]
+ 17 │ class OmitNullsWithToJson {
     ·       ───────────────────
     ╰────
 
   [type] E0186
 
   × `FieldRenameWithFromJson` implements `baml.FromJson`, so its `@baml.json` tags would be ignored. Remove the tags or the override
-    ╭─[json_attribute_overrides.baml:26:7]
- 26 │ class FieldRenameWithFromJson { a: string @baml.json.Rename(key = "b") }
+    ╭─[json_attribute_overrides.baml:27:7]
+ 27 │ class FieldRenameWithFromJson { @baml.json.Rename(key = "b") a: string }
     ·       ───────────────────────
     ╰────
 
   [type] E0186
 
   × `OverriddenBox` implements `baml.ToJson`, so its `@baml.json` tags would be ignored. Remove the tags or the override
-    ╭─[json_attribute_overrides.baml:32:7]
- 32 │ class OverriddenBox<T> { a: T @baml.json.Rename(key = "b") }
+    ╭─[json_attribute_overrides.baml:33:7]
+ 33 │ class OverriddenBox<T> { @baml.json.Rename(key = "b") a: T }
     ·       ─────────────
     ╰────
 
   [type] E0186
 
   × `OverriddenMode` implements `baml.ToJson`, so its `@baml.json` tags would be ignored. Remove the tags or the override
-    ╭─[json_attribute_overrides.baml:38:6]
- 38 │ enum OverriddenMode { Fast @baml.json.Rename(key = "fast") }
+    ╭─[json_attribute_overrides.baml:39:6]
+ 39 │ enum OverriddenMode { @baml.json.Rename(key = "fast") Fast }
     ·      ──────────────
     ╰────

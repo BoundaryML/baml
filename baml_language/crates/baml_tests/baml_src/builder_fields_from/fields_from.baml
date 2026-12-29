@@ -6,12 +6,15 @@ interface Named {
 }
 
 /// An agent step.
+@sap.Description(text = "One step")
 class Action {
     /// Which tool runs.
-    tool: string @sap.Alias(name = "tool_name") @sap.Description(text = "The tool to call."),
+    @sap.Alias(name = "tool_name")
+    @sap.Description(text = "The tool to call.")
+    tool: string,
     args: map<string, string>,
-    trace_id: string? @sap.Skip,
-    @@sap.Description(text = "One step")
+    @sap.Skip
+    trace_id: string?,
 }
 
 class Person {
@@ -111,12 +114,14 @@ test "fields_from_a_colliding_class_throws_and_appends_nothing" {
 }
 
 class FlatOne {
-    one: map<string, json> @baml.json.Flatten,
+    @baml.json.Flatten
+    one: map<string, json>,
 }
 
 class FlatTwo {
     kind: "UNKNOWN",
-    two: map<string, json> @baml.json.Fallback,
+    @baml.json.Fallback
+    two: map<string, json>,
 }
 
 test "fields_from_two_classes_that_claim_the_rest_throws" {

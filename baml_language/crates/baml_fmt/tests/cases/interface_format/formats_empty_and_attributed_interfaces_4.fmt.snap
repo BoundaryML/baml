@@ -1,6 +1,5 @@
 ---
 source: crates/baml_fmt/tests/cases.rs
 ---
-interface Marker {
-    @@internal
-}
+@internal
+interface Marker {}

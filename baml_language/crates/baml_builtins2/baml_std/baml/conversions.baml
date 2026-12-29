@@ -227,7 +227,7 @@ function _cleanup_begin(value: unknown) -> bool throws never {
 ///
 /// To rename a key, keep unlisted keys or leave out nulls, use the `@json`
 /// attributes instead: `@json.rename`, `@json.flatten`, `@json.fallback` and
-/// `@@json.omit_nulls`. They need no override, and generated `serde` impls
+/// `@json.omit_nulls`. They need no override, and generated `serde` impls
 /// follow them, which an override can't offer. A class can't have both.
 interface ToJson {
     function to_json(self) -> root.json.json throws root.json.SerializationError {

@@ -3366,7 +3366,7 @@ pub(crate) unsafe fn encode_map_key_str(key: Value, aliased: bool) -> Result<Str
 
 /// Collects `(json_key, value_root, is_flatten_key)` entries for encoding a
 /// GC-rooted class instance, honoring `@sap.Skip`, `@baml.json.Rename`,
-/// `@@baml.json.OmitNulls`, shared keys, and `@baml.json.Flatten` inline
+/// `@baml.json.OmitNulls`, shared keys, and `@baml.json.Flatten` inline
 /// splicing where any non-omitted declared field wins over a colliding
 /// flattened map key.
 ///

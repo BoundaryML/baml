@@ -13,43 +13,57 @@
 
 // ─── shared fixtures ─────────────────────────────────────────────────────────
 
+@sap.Description(text = "Which team should handle this ticket?")
 enum Team {
-    Billing @sap.Description(text = "Payments, charges, refunds, or invoices"),
-    Technical @sap.Description(text = "Bugs, outages, or integrations"),
-    Account @sap.Description(text = "Login, identity, or account access"),
-
-    @@sap.Description(text = "Which team should handle this ticket?")
+    @sap.Description(text = "Payments, charges, refunds, or invoices")
+    Billing,
+    @sap.Description(text = "Bugs, outages, or integrations")
+    Technical,
+    @sap.Description(text = "Login, identity, or account access")
+    Account,
 }
 
+@sap.Description(text = "How should this ticket be prioritized?")
 enum Priority {
-    P0 @sap.Alias(name = "critical") @sap.Description(text = "Production is down or data is at risk"),
-    P1 @sap.Alias(name = "high"),
-    P2 @sap.Alias(name = "normal") @sap.Description(text = "Everything else"),
-
-    @@sap.Description(text = "How should this ticket be prioritized?")
+    @sap.Alias(name = "critical")
+    @sap.Description(text = "Production is down or data is at risk")
+    P0,
+    @sap.Alias(name = "high")
+    P1,
+    @sap.Alias(name = "normal")
+    @sap.Description(text = "Everything else")
+    P2,
 }
 
 type Mood = "calm" | "concerned" | "angry";
 
 class TicketAssessment {
-    urgent: bool @sap.Description(text = "Does this ticket require immediate attention?"),
+    @sap.Description(text = "Does this ticket require immediate attention?")
+    urgent: bool,
     route: Team,
-    reply_within_hour: float @sap.Description(text = "How likely is it that the customer expects a reply within the hour?"),
-    mood: Mood @sap.Description(text = "What is the customer's emotional state?"),
+    @sap.Description(text = "How likely is it that the customer expects a reply within the hour?")
+    reply_within_hour: float,
+    @sap.Description(text = "What is the customer's emotional state?")
+    mood: Mood,
 }
 
 class Escalation {
-    owner: Team @sap.Description(text = "Which team should own the escalation, not the first response?"),
+    @sap.Description(text = "Which team should own the escalation, not the first response?")
+    owner: Team,
 }
 
 class Routed {
-    route: Team @sap.Alias(name = "department"),
-    urgent: bool @sap.Description(text = "Does this ticket require immediate attention?"),
+    @sap.Alias(name = "department")
+    route: Team,
+    @sap.Description(text = "Does this ticket require immediate attention?")
+    urgent: bool,
 }
 
 class Sentiment {
-    angry: bool @sap.Description(text = "Is the customer angry?"),
-    churn_risk: float @sap.Description(text = "How likely is the customer to cancel?"),
+    @sap.Description(text = "Is the customer angry?")
+    angry: bool,
+    @sap.Description(text = "How likely is the customer to cancel?")
+    churn_risk: float,
 }
 
 class TicketReport {
@@ -67,21 +81,28 @@ class Thread {
 }
 
 class ThreadAliased {
-    customer: Sentiment @sap.Alias(name = "the customer"),
-    agent: Sentiment @sap.Alias(name = "the support agent"),
+    @sap.Alias(name = "the customer")
+    customer: Sentiment,
+    @sap.Alias(name = "the support agent")
+    agent: Sentiment,
 }
 
 class Judged<T> {
     value: T,
-    confident: bool @sap.Description(text = "Is the judgment about this ticket clear-cut?"),
+    @sap.Description(text = "Is the judgment about this ticket clear-cut?")
+    confident: bool,
 }
 
 class AssessmentWithConfidence {
-    urgent: bool @sap.Description(text = "Does this ticket require immediate attention?"),
+    @sap.Description(text = "Does this ticket require immediate attention?")
+    urgent: bool,
     route: Team,
-    reply_within_hour: float @sap.Description(text = "How likely is it that the customer expects a reply within the hour?"),
-    mood: Mood @sap.Description(text = "What is the customer's emotional state?"),
-    route_confidence: float @sap.Description(text = "How confident are you in the route?"),
+    @sap.Description(text = "How likely is it that the customer expects a reply within the hour?")
+    reply_within_hour: float,
+    @sap.Description(text = "What is the customer's emotional state?")
+    mood: Mood,
+    @sap.Description(text = "How confident are you in the route?")
+    route_confidence: float,
 }
 
 class WithNotes {
@@ -107,12 +128,13 @@ enum Only {
 class Empty {
 }
 
+@sap.Description(text = "Pick one")
 enum Partial {
-    Visible @sap.Description(text = "Shown"),
+    @sap.Description(text = "Shown")
+    Visible,
     Also,
-    Hidden @sap.Skip,
-
-    @@sap.Description(text = "Pick one")
+    @sap.Skip
+    Hidden,
 }
 
 // ─── shared input ────────────────────────────────────────────────────────────
@@ -1061,7 +1083,7 @@ test "1.5 alias key decodes to variant" {
     assert.equal(case_1_5_decode(), Priority.P0)
 }
 
-// ─── 1.6 enum with both role("instructions") and @@description ───────────────
+// ─── 1.6 enum with both role("instructions") and @description ───────────────
 
 function case_1_6_request() -> bool {
     let req = RouteTicketWithContext_build_request(tier(), message());
@@ -1345,7 +1367,7 @@ test "2.1 flat class decodes" {
     assert.is_true(case_2_1_decode())
 }
 
-// ─── 2.2 field @description overrides the enum's @@description ───────────────
+// ─── 2.2 field @description overrides the enum's @description ───────────────
 
 function case_2_2_request() -> bool {
     let req = Escalate_build_request(tier(), message());

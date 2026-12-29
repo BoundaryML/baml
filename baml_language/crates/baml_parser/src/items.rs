@@ -7,12 +7,12 @@ use baml_syntax::{
     nodes::{
         AnyClassMember, AnyDoc, AnyEnumMember, AnyFunctionBody, AnyImplMember, AnyInterfaceMember,
         AnyItem, ArgList, AssocBound, AssocDefault, AssocTypeDecl, AssocTypeDef, Attribute,
-        BacktickString, BlockAttr, BoundArm, ClassDef, DefaultValue, Directive, DirectiveKind,
-        DocLine, DottedName, EnumDef, EnumVariant, Field, FunctionDef, GenericParam,
-        GenericParamBounds, GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef,
-        InterfaceFieldLink, LetItem, MethodSig, Name, Param, ParamList, PathSegment, RemovedItem,
-        RequiresClause, ReturnType, SourceFile, StringLit, TestDef, ThrowsClause, TypeAliasDef,
-        TypeAscription, TypeBindingStmt,
+        BacktickString, BoundArm, ClassDef, DefaultValue, Directive, DirectiveKind, DocLine,
+        DottedName, EnumDef, EnumVariant, Field, FunctionDef, GenericParam, GenericParamBounds,
+        GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink,
+        LetItem, MethodSig, Name, Param, ParamList, PathSegment, RemovedItem, RequiresClause,
+        ReturnType, SourceFile, StringLit, TestDef, ThrowsClause, TypeAliasDef, TypeAscription,
+        TypeBindingStmt,
     },
     token::{
         Ident, KindSet, TokenIdx, TokenKind, TokenSet, ctx, doc, kw, lit, punct,
@@ -67,10 +67,6 @@ const FUNCTION_NAME: KindSet = Ident::KINDS.union(KindSet::new(&[
 ]));
 const _: () = assert!(FUNCTION_NAME.is_subset(NameToken::KINDS));
 
-/// `@@name` segments: a name, or `throws` (`@@throws` is an attribute).
-const BLOCK_ATTR_NAME: KindSet = Ident::KINDS.insert(TokenKind::Throws);
-const _: () = assert!(BLOCK_ATTR_NAME.is_subset(NameToken::KINDS));
-
 /// Whether the cursor is at the head of an item no body can nest — `class
 /// Name {`, `function name(`, … — so a body still open here was
 /// never closed. Reserved words are also member names (`class Class` is a
@@ -116,11 +112,11 @@ fn at_item_start(cur: Cursor<'_>) -> bool {
         TokenKind::Type,
         TokenKind::TypeBuilder,
         TokenKind::Dynamic,
-        TokenKind::AtAt,
         TokenKind::DocComment,
         TokenKind::DirectiveComment,
     ]));
     cur.at_set(ITEM_START)
+        || (cur.at(TokenKind::At) && cur.has_newline_ahead())
         || cur.at_in::<LetIntroducer>()
         || at_inline_function(cur)
         || at_function_modifier(cur)
@@ -393,7 +389,7 @@ pub(crate) fn string_lit(p: &mut Parser<'_, '_>, site: StringSite) -> Option<Id<
 
 // ----- attributes --------------------------------------------------------------------
 
-/// `name.segment(args)` after the `@` of a field or variant attribute.
+/// `name.segment(args)` after the `@` of an attribute.
 impl Parse for Attribute {
     type Head = Token!["@"];
     fn parse(p: &mut Parser<'_, '_>, at: Self::Head) -> Id<Self> {
@@ -433,37 +429,68 @@ fn attr_args(p: &mut Parser<'_, '_>, named: bool) -> Option<Id<ArgList>> {
     p.cur.eat::<punct::LParen>().map(|l| ArgList::parse(p, l))
 }
 
-/// The `@attr`s trailing a field or enum variant. Attributes attach to
-/// declarations, never to types: a type parse stops at `@` and leaves them to
-/// the declaration that owns them.
-fn trailing_attributes(p: &mut Parser<'_, '_>) -> List<Id<Attribute>> {
-    let mut attrs = Vec::new();
-    while let Some(at) = p.cur.eat::<punct::At>() {
-        attrs.push(Attribute::parse(p, at));
-    }
-    p.out.alloc_list(attrs)
+/// At the removed `@@`: two adjacent `@`s. `@@name` once annotated the
+/// declaration whose body it was written in.
+fn at_block_attribute(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::At)
+        && cur.nth_is(1, TokenKind::At)
+        && cur
+            .nth(0)
+            .zip(cur.nth(1))
+            .is_some_and(|(first, second)| second.0 == first.0 + 1)
 }
 
-/// `name.segment(args)` after the `@@` of a declaration attribute.
-impl Parse for BlockAttr {
-    type Head = Token!["@@"];
-    fn parse(p: &mut Parser<'_, '_>, at: Self::Head) -> Id<Self> {
-        let path = match p.cur.eat_set::<NameToken>(BLOCK_ATTR_NAME) {
-            Some(head) => Ok(dotted_name(
-                p,
-                head,
-                BLOCK_ATTR_NAME,
-                "attribute name segment after dot",
-            )),
-            None => Err(p.missing("attribute name")),
-        };
-        let args = attr_args(p, path.is_ok());
-        p.alloc(Mark::of(at), BlockAttr { at, path, args })
+/// A removed `@@name(args)`, at its `@@`: read for its extent and reported as
+/// one `Bogus`.
+fn removed_block_attribute(p: &mut Parser<'_, '_>) -> Id<Bogus> {
+    let mark = p.cur.mark();
+    p.cur.skip();
+    skip_attribute(p);
+    let range = p.cur.text_range(p.cur.range_from(mark));
+    p.bogus_since(
+        mark,
+        ParseError::RemovedFeature {
+            message: "`@@` attributes have been removed: write `@name` on the line before the class or enum it describes, not inside the body".to_string(),
+            range,
+        },
+    )
+}
+
+/// Skip the attribute at the cursor's `@`, its diagnostics included: one that
+/// covers all of it is the caller's to report.
+fn skip_attribute(p: &mut Parser<'_, '_>) {
+    p.probe(|p| {
+        if let Some(at) = p.cur.eat::<punct::At>() {
+            Attribute::parse(p, at);
+        }
+    });
+}
+
+/// Report the attributes on the line of the declaration that was just parsed,
+/// up to where its separator would be. An attribute precedes what it
+/// annotates; read as the next declaration's, one written after its own would
+/// silently move there. The tokens stay unowned.
+fn reject_trailing_attributes(p: &mut Parser<'_, '_>) {
+    let last = TokenIdx(p.cur.end().0 - 1);
+    if p.cur.tokens().kind(last) == TokenKind::Semicolon {
+        return;
+    }
+    let mark = p.cur.mark();
+    while p.cur.at(TokenKind::At) && !at_block_attribute(p.cur) && !p.cur.has_newline_ahead() {
+        skip_attribute(p);
+    }
+    let tokens = p.cur.range_from(mark);
+    if !tokens.is_empty() {
+        let range = p.cur.text_range(tokens);
+        p.error(
+            "attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line",
+            range,
+        );
     }
 }
 
-/// A `///` or `//baml:` line read before a declaration, not yet a node: it
-/// becomes one once the declaration that owns it is known, or one `Bogus`
+/// A `///` or `//baml:` line or an attribute read before a declaration, not yet
+/// a node: it becomes one once the declaration that owns it is known, or one `Bogus`
 /// with its neighbours when no declaration follows — so no node is ever
 /// allocated and then left unreferenced.
 pub(crate) enum DocPart {
@@ -471,6 +498,8 @@ pub(crate) enum DocPart {
     Directive(Token![DocToken], DirectiveKind),
     /// A `//baml:` line naming no directive, or a malformed trace hook.
     Invalid(Token![DocToken], DocProblem),
+    /// `@name(args)`, read for its extent; parsed again for its node.
+    Attribute(TokenRange),
 }
 
 /// Why a doc line is no directive.
@@ -489,9 +518,12 @@ pub(crate) enum DocOwner<'a> {
     /// its attributes, with one trace hook at most.
     Function { name: Option<&'a str> },
     /// An interface definition: accepts `//baml:in_class_only`; function
-    /// directives are rejected.
+    /// directives are rejected. Its attributes are rejected by name later.
     Interface,
-    /// Any other declaration or member: no directives are accepted.
+    /// A class, an enum, a field or a variant: attributes and no directives.
+    Data,
+    /// Any other declaration or member: no attributes or directives are
+    /// accepted.
     Other,
 }
 
@@ -501,19 +533,20 @@ const TRACE_PASSTHROUGH_MISPLACED: &str =
 const TRACE_HOOK_MALFORMED: &str = "Expected `/// baml:$trace=hook_name` with a function reference.\nhelp: Use a function name without call parentheses, for example `/// baml:$trace=trace.empty_span`.";
 
 impl DocPart {
-    fn token(&self) -> TokenIdx {
-        match self {
+    fn tokens(&self) -> TokenRange {
+        let token = match self {
             DocPart::Doc(token) => token.idx,
             DocPart::Directive(token, _) | DocPart::Invalid(token, _) => token.idx,
-        }
+            DocPart::Attribute(tokens) => return *tokens,
+        };
+        TokenRange::new(token, TokenIdx(token.0 + 1))
     }
 }
 
-/// What precedes a declaration — `///` doc lines and `//baml:` directives —
-/// in source order, parsed before anything decides what
-/// they belong to: the caller dispatches on the token after them. A `@@`
-/// attribute is never one of these: it is written inside the body of the
-/// declaration it is for.
+/// What precedes a declaration — `///` doc lines, `//baml:` directives and
+/// `@name(args)` attributes — in source order, read before anything decides
+/// what they belong to: the caller dispatches on the token after them. They
+/// stop at a removed `@@`.
 fn leading_docs(p: &mut Parser<'_, '_>) -> Vec<DocPart> {
     let mut parts = Vec::new();
     loop {
@@ -521,6 +554,10 @@ fn leading_docs(p: &mut Parser<'_, '_>) -> Vec<DocPart> {
             parts.push(doc_line(p, token));
         } else if let Some(token) = p.cur.eat::<doc::DirectiveComment>() {
             parts.push(directive(p, token));
+        } else if p.cur.at(TokenKind::At) && !at_block_attribute(p.cur) {
+            let mark = p.cur.mark();
+            skip_attribute(p);
+            parts.push(DocPart::Attribute(p.cur.range_from(mark)));
         } else {
             return parts;
         }
@@ -566,13 +603,16 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
     let mut hook_seen = false;
     docs.into_iter()
         .map(|part| {
+            if let DocPart::Attribute(tokens) = part {
+                return AnyDoc::Attribute(alloc_attribute(p, tokens, owner));
+            }
             // The declaration's keyword has been read by now: each node
             // spans exactly its own line.
-            let token = part.token();
-            let end = TokenIdx(token.0 + 1);
+            let (token, end) = (part.tokens().start(), part.tokens().end());
             let text = p.cur.text_of(token).trim_end();
             let message = match owner {
                 DocOwner::Function { name } => match part {
+                    DocPart::Attribute(_) => unreachable!("returned above"),
                     DocPart::Doc(token) => {
                         return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
                     }
@@ -602,6 +642,7 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                     },
                 },
                 DocOwner::Interface => match part {
+                    DocPart::Attribute(_) => unreachable!("returned above"),
                     DocPart::Doc(token) => {
                         return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
                     }
@@ -633,7 +674,8 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                         format!("unknown directive `{text}`")
                     }
                 },
-                DocOwner::Other => match part {
+                DocOwner::Data | DocOwner::Other => match part {
+                    DocPart::Attribute(_) => unreachable!("returned above"),
                     DocPart::Doc(token) => {
                         return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
                     }
@@ -669,15 +711,51 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
         .collect()
 }
 
+/// The node of the attribute read at `tokens`, now that it has an owner;
+/// reported when the owner takes none.
+fn alloc_attribute(
+    p: &mut Parser<'_, '_>,
+    tokens: TokenRange,
+    owner: DocOwner<'_>,
+) -> Id<Attribute> {
+    match owner {
+        DocOwner::Interface | DocOwner::Data => {}
+        DocOwner::Function { .. } | DocOwner::Other => {
+            let range = p.cur.text_range(tokens);
+            p.error(
+                "attributes can only be attached to classes, enums, class fields and enum variants",
+                range,
+            );
+        }
+    }
+    let after = p.cur;
+    p.cur.set_pos(after.sig_index(tokens.start()));
+    let at = p
+        .cur
+        .eat::<punct::At>()
+        .unwrap_or_else(|| unreachable!("an attribute was read at its `@`"));
+    let attribute = Attribute::parse(p, at);
+    p.cur = after;
+    attribute
+}
+
 /// Docs that precede nothing they can document: one `Bogus` over their lines,
 /// with the error; `None` when there are none.
 fn reject_docs(p: &mut Parser<'_, '_>, docs: &[DocPart]) -> Option<Id<Bogus>> {
-    let (first, last) = (docs.first()?.token(), docs.last()?.token());
-    let tokens = TokenRange::new(first, TokenIdx(last.0 + 1));
+    let tokens = TokenRange::new(docs.first()?.tokens().start(), docs.last()?.tokens().end());
     let range = p.cur.text_range(tokens);
-    let error = ParseError::InvalidDirective {
-        message: "`///` doc comments and `//baml:` directives must directly precede the declaration they belong to; use `//` for a plain comment".to_string(),
-        range,
+    let error = if docs.iter().any(|doc| matches!(doc, DocPart::Attribute(_))) {
+        ParseError::InvalidSyntax {
+            message:
+                "attributes must directly precede the class, enum, field or variant they annotate"
+                    .to_string(),
+            range,
+        }
+    } else {
+        ParseError::InvalidDirective {
+            message: "`///` doc comments and `//baml:` directives must directly precede the declaration they belong to; use `//` for a plain comment".to_string(),
+            range,
+        }
     };
     Some(p.bogus_tokens(tokens, error))
 }
@@ -686,7 +764,7 @@ fn reject_docs(p: &mut Parser<'_, '_>, docs: &[DocPart]) -> Option<Id<Bogus>> {
 /// `token`.
 fn prefixed_mark<S: TokenSet>(docs: &[DocPart], token: baml_syntax::token::Token<S>) -> Mark {
     docs.first()
-        .map_or(Mark::of(token), |doc| Mark::at(doc.token()))
+        .map_or(Mark::of(token), |doc| Mark::at(doc.tokens().start()))
 }
 
 /// `b.c` after the first name `head` of `a.b.c`, each later segment one of
@@ -985,7 +1063,10 @@ fn function_def(
     let docs = sig.function_docs(p, docs);
     let body = match (p.cur.eat::<punct::LBrace>(), modifier) {
         (Some(l), _) => Some(Ok(function_body(p, l, sig.allow_removed_body))),
-        (None, Some(_)) => None,
+        (None, Some(_)) => {
+            reject_trailing_attributes(p);
+            None
+        }
         (None, None) => Some(Err(p.missing("function body"))),
     };
     p.alloc(
@@ -1048,6 +1129,7 @@ fn interface_method(
     // A required method is no definition: nothing reads a directive on it.
     let docs = alloc_docs(p, docs, DocOwner::Other);
     let docs = p.out.alloc_list(docs);
+    reject_trailing_attributes(p);
     let semi = p.cur.eat::<punct::Semicolon>();
     AnyInterfaceMember::MethodSig(p.alloc(
         mark,
@@ -1138,13 +1220,13 @@ fn enum_def(
             if p.cur.at_set(TOP_LEVEL_KEYWORD) {
                 break;
             }
-            if let Some(at) = p.cur.eat::<punct::AtAt>() {
-                members.push(AnyEnumMember::BlockAttr(BlockAttr::parse(p, at)));
+            if at_block_attribute(p.cur) {
+                members.push(AnyEnumMember::Bogus(removed_block_attribute(p)));
                 continue;
             }
             let docs = leading_docs(p);
-            if p.cur.at(TokenKind::AtAt) {
-                // The docs documented nothing; the attribute is the next member.
+            if at_block_attribute(p.cur) {
+                // The docs documented nothing; the `@@` is the next member.
                 members.extend(reject_docs(p, &docs).map(AnyEnumMember::Bogus));
                 continue;
             }
@@ -1185,7 +1267,7 @@ impl Parse for EnumVariant {
     type Head = (Vec<DocPart>, Token![NameToken]);
     fn parse(p: &mut Parser<'_, '_>, (docs, name): Self::Head) -> Id<Self> {
         let mark = prefixed_mark(&docs, name);
-        let docs = alloc_docs(p, docs, DocOwner::Other);
+        let docs = alloc_docs(p, docs, DocOwner::Data);
         let docs = p.out.alloc_list(docs);
         let name = p.name(name);
         // `A int | string` is a type annotation (an error), `A\n    B` is the
@@ -1217,18 +1299,10 @@ impl Parse for EnumVariant {
             let range = p.cur.text_range(p.cur.range_from(ty_mark));
             p.error("enum variants cannot have type annotations", range);
         }
-        let attrs = trailing_attributes(p);
+        reject_trailing_attributes(p);
         // Commas are canonical; a semicolon is a slip the formatter repairs.
         let sep = p.cur.eat_in::<MemberSep>();
-        p.alloc(
-            mark,
-            EnumVariant {
-                docs,
-                name,
-                attrs,
-                sep,
-            },
-        )
+        p.alloc(mark, EnumVariant { docs, name, sep })
     }
 }
 
@@ -1275,15 +1349,14 @@ fn class_def(
             if class_body_ends(p.cur) {
                 break;
             }
-            // A `@@` attribute is the class's, wherever in the body it stands.
-            if let Some(at) = p.cur.eat::<punct::AtAt>() {
-                members.push(AnyClassMember::BlockAttr(BlockAttr::parse(p, at)));
+            if at_block_attribute(p.cur) {
+                members.push(AnyClassMember::Bogus(removed_block_attribute(p)));
                 continue;
             }
             let member_mark = p.cur.mark();
             let docs = leading_docs(p);
-            if p.cur.at(TokenKind::AtAt) {
-                // The docs documented nothing; the attribute is the next member.
+            if at_block_attribute(p.cur) {
+                // The docs documented nothing; the `@@` is the next member.
                 members.extend(reject_docs(p, &docs).map(AnyClassMember::Bogus));
                 continue;
             }
@@ -1345,14 +1418,14 @@ fn class_def(
     }
 }
 
-/// `name: T @attr,` — the colon is optional, but without it the type must
+/// `name: T,` — the colon is optional, but without it the type must
 /// share the name's line.
 /// A field after its name.
 impl Parse for Field {
     type Head = (Vec<DocPart>, Token![NameToken]);
     fn parse(p: &mut Parser<'_, '_>, (docs, name): Self::Head) -> Id<Self> {
         let mark = prefixed_mark(&docs, name);
-        let docs = alloc_docs(p, docs, DocOwner::Other);
+        let docs = alloc_docs(p, docs, DocOwner::Data);
         let docs = p.out.alloc_list(docs);
         let name_idx = name.idx;
         let name = p.name(name);
@@ -1367,7 +1440,7 @@ impl Parse for Field {
             Err(p.missing_because(message, range))
         };
         reject_unmatched_greater(p);
-        let attrs = trailing_attributes(p);
+        reject_trailing_attributes(p);
         let sep = p.cur.eat_in::<MemberSep>();
         p.alloc(
             mark,
@@ -1376,7 +1449,6 @@ impl Parse for Field {
                 name,
                 colon,
                 ty,
-                attrs,
                 sep,
             },
         )
@@ -1430,14 +1502,14 @@ fn interface_def(
             if p.cur.at_set(TOP_LEVEL_KEYWORD) && !p.cur.at(TokenKind::Function) {
                 break;
             }
-            if let Some(at) = p.cur.eat::<punct::AtAt>() {
-                members.push(AnyInterfaceMember::BlockAttr(BlockAttr::parse(p, at)));
+            if at_block_attribute(p.cur) {
+                members.push(AnyInterfaceMember::Bogus(removed_block_attribute(p)));
                 continue;
             }
             let member_mark = p.cur.mark();
             let docs = leading_docs(p);
-            if p.cur.at(TokenKind::AtAt) {
-                // The docs documented nothing; the attribute is the next member.
+            if at_block_attribute(p.cur) {
+                // The docs documented nothing; the `@@` is the next member.
                 members.extend(reject_docs(p, &docs).map(AnyInterfaceMember::Bogus));
                 continue;
             }
@@ -1651,16 +1723,12 @@ fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
         let before = p.cur.pos();
         let member = p.attempt(|p| {
             let docs = leading_docs(p);
-            // An `implements` body has no attributes of its own: the docs
-            // before a `@@` documented nothing, and the `@@` is skipped so
-            // the loop moves on.
-            if p.cur.at(TokenKind::AtAt) {
+            // The docs before a `@@` documented nothing.
+            if at_block_attribute(p.cur) {
                 if let Some(bogus) = reject_docs(p, &docs) {
                     return Ok(AnyImplMember::Bogus(bogus));
                 }
-                return Ok(AnyImplMember::Bogus(p.bogus_one(
-                    "field or method definition expected in `implements` block",
-                )));
+                return Ok(AnyImplMember::Bogus(removed_block_attribute(p)));
             }
             let FunctionPrefixes {
                 inline_kw,
@@ -1722,6 +1790,7 @@ impl Parse for InterfaceFieldLink {
         let iface_field = p.name(iface_field);
         let as_kw = Ok(as_kw);
         let class_field = p.expect_name(MEMBER_NAME, "class field name");
+        reject_trailing_attributes(p);
         let sep = p.cur.eat_in::<MemberSep>();
         p.alloc(
             mark,
@@ -1761,6 +1830,7 @@ impl Parse for AssocTypeDecl {
             };
             AssocDefault { eq, ty }
         });
+        reject_trailing_attributes(p);
         let sep = p.cur.eat_in::<MemberSep>();
         p.alloc(
             mark,
@@ -1812,6 +1882,7 @@ impl Parse for AssocTypeDef {
                 (Err(missing), Err(missing))
             }
         };
+        reject_trailing_attributes(p);
         let sep = p.cur.eat_in::<MemberSep>();
         p.alloc(
             mark,
@@ -1846,6 +1917,7 @@ impl Parse for TypeAliasDef {
         // reports that they have no lexical scope.
         let ty = any_type(p);
         reject_unmatched_greater(p);
+        reject_trailing_attributes(p);
         let semi = p.cur.eat::<punct::Semicolon>();
         p.alloc(
             mark,
@@ -2213,15 +2285,13 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
     // with nothing to document become one `Bogus`.
     let item = p.attempt(|p| {
         let docs = leading_docs(p);
-        if p.cur.at(TokenKind::AtAt) {
-            // A `@@` attribute has no position at the top level: it is written
-            // inside the body of the declaration it is for. The docs before it
-            // documented nothing and are their own `Bogus`; the attribute is
-            // the next item.
+        if at_block_attribute(p.cur) {
+            // The docs before a `@@` documented nothing and are their own
+            // `Bogus`; the attribute is the next item.
             if let Some(bogus) = reject_docs(p, &docs) {
                 return Ok(AnyItem::Bogus(bogus));
             }
-            return Ok(AnyItem::Bogus(misplaced_block_attr(p)));
+            return Ok(AnyItem::Bogus(removed_block_attribute(p)));
         }
         let (rust, class_rust_crate) = eat_rust_class(p);
         let FunctionPrefixes {
@@ -2234,10 +2304,10 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
             FunctionPrefixes::default()
         };
         if let Some(kw) = p.cur.eat::<kw::Enum>() {
-            let docs = alloc_docs(p, docs, DocOwner::Other);
+            let docs = alloc_docs(p, docs, DocOwner::Data);
             Ok(AnyItem::Enum(enum_def(p, mark, docs, kw)))
         } else if let Some(kw) = p.cur.eat::<kw::Class>() {
-            let docs = alloc_docs(p, docs, DocOwner::Other);
+            let docs = alloc_docs(p, docs, DocOwner::Data);
             Ok(AnyItem::Class(class_def(
                 p,
                 mark,
@@ -2267,26 +2337,6 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
         Ok(item) => item,
         Err(error) => AnyItem::Bogus(p.bogus_since(mark, error)),
     }
-}
-
-/// A `@@` attribute outside every body, at its `@@`: read for its extent and
-/// reported as one `Bogus`.
-fn misplaced_block_attr(p: &mut Parser<'_, '_>) -> Id<Bogus> {
-    let mark = p.cur.mark();
-    let Some(at) = p.cur.eat::<punct::AtAt>() else {
-        unreachable!("called at `@@`");
-    };
-    p.probe(|p| {
-        BlockAttr::parse(p, at);
-    });
-    let range = p.cur.text_range(p.cur.range_from(mark));
-    p.bogus_since(
-        mark,
-        ParseError::InvalidSyntax {
-            message: "a `@@` attribute is written inside the body of the class, enum or interface it describes".to_string(),
-            range,
-        },
-    )
 }
 
 /// An item at its first token, with the docs read before it. Docs before a form that cannot be documented (a removed
@@ -2382,6 +2432,7 @@ fn let_item(
     let docs = alloc_docs(p, docs, DocOwner::Other);
     let docs = p.out.alloc_list(docs);
     let stmt = let_stmt(p, introducer, Semi::Own);
+    reject_trailing_attributes(p);
     p.alloc(mark, LetItem { docs, stmt })
 }
 

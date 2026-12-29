@@ -320,9 +320,6 @@ pub enum TokenKind {
     #[token("=>")]
     FatArrow,
     #[group(punct)]
-    #[token("@@")]
-    AtAt,
-    #[group(punct)]
     #[token("@")]
     At,
     #[group(punct)]

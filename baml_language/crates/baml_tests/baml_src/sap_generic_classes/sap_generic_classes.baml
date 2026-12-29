@@ -19,7 +19,8 @@ class Tree<T> {
 
 class WithSkipped<T> {
     item: T,
-    history: T[] @sap.Skip,
+    @sap.Skip
+    history: T[],
 }
 
 class Nest<T> {
@@ -210,7 +211,8 @@ class Tagged<T> {
 
 class SkipOnly<T> {
     name: string,
-    cache: T? @sap.Skip,
+    @sap.Skip
+    cache: T?,
 }
 
 class TaggedNotes {

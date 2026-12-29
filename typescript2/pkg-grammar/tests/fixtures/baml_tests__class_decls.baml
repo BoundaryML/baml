@@ -24,20 +24,32 @@ class ColonFields {
 
 // ===== Field with single attribute =====
 class SingleAttrField {
-    name string @description("The user's name")
+    @description("The user's name")
+    name string
 }
 
 // ===== Field with multiple attributes =====
 class MultiAttrField {
-    name: string @description("The user's name") @alias("user_name")
-    summary string? @description("A summary") @alias("sum") @stream.done @stream.not_null
+    @description("The user's name")
+    @alias("user_name")
+    name: string
+    @description("A summary")
+    @alias("sum")
+    @stream.done
+    @stream.not_null
+    summary string?
 }
 
 // ===== Field type + attr exceeding limit =====
 class LongAttrField {
-    name string @description("This is an extremely long description attribute value that should push the field definition well past the default line width limit of one hundred columns")
-    data map<string, int | string | bool> @description("complex data") @alias("payload") @stream.done
-    config map<string, map<string, int | string | bool | null>> @description("deeply nested config structure for testing wrapping")
+    @description("This is an extremely long description attribute value that should push the field definition well past the default line width limit of one hundred columns")
+    name string
+    @description("complex data")
+    @alias("payload")
+    @stream.done
+    data map<string, int | string | bool>
+    @description("deeply nested config structure for testing wrapping")
+    config map<string, map<string, int | string | bool | null>>
 }
 
 // ===== Field name + long union type exceeding limit =====
@@ -68,16 +80,16 @@ class TypeVariety {
 }
 
 // ===== Block attribute =====
+@dynamic
 class DynamicClass {
     name: string
-    @@dynamic
 }
 
 // ===== Multiple block attributes =====
+@dynamic
+@streaming
 class MultiBlockAttr {
     name string
-    @@dynamic
-    @@streaming
 }
 
 // ===== Trivia on class declaration (line comments) =====
@@ -119,42 +131,48 @@ TriviaClassBlock /* 4 name trailing */
 // ===== Trivia on field with attributes (line comments) =====
 class TriviaFieldAttrs {
     // 1 field leading
-    name // 2 field name trailing
-    // 3 colon leading
-    :  // 4 colon trailing
-    // 5 type leading
-    string // 6 type trailing
-    // 7 attr leading
     @description // 8 attr name trailing
     // 9 open paren leading
     ( // 10 open paren trailing
     // 11 arg leading
     "the name" // 12 arg trailing
     // 13 close paren leading
-    ) // 14 close paren trailing
+    )
+    name // 2 field name trailing
+    // 3 colon leading
+    :  // 4 colon trailing
+    // 5 type leading
+    string // 6 type trailing
+    // 7 attr leading
+     // 14 close paren trailing
 }
 
 // ===== Trivia on field with attributes (block comments) =====
 class TriviaFieldAttrsBlock {
     /* 1 field leading */
-    name /* 2 field name trailing */
-    /* 3 colon leading */
-    :  /* 4 colon trailing */
-    /* 5 type leading */
-    string /* 6 type trailing */
-    /* 7 attr leading */
     @description /* 8 attr name trailing */
     /* 9 open paren leading */
     ( /* 10 open paren trailing */
     /* 11 arg leading */
     "the name" /* 12 arg trailing */
     /* 13 close paren leading */
-    ) /* 14 close paren trailing */
+    )
+    name /* 2 field name trailing */
+    /* 3 colon leading */
+    :  /* 4 colon trailing */
+    /* 5 type leading */
+    string /* 6 type trailing */
+    /* 7 attr leading */ /* 14 close paren trailing */
 }
 
 // ===== Trivia on field with long wrapping type (line comments) =====
 class TriviaLongFieldType {
     // 1 field leading
+    @description // 27 attr name trailing
+    ( // 28 attr open trailing
+    // 29 attr arg leading
+    "a long description" // 30 attr arg trailing
+    )
     data // 2 field name trailing
     // 3 colon leading
     :  // 4 colon trailing
@@ -180,16 +198,17 @@ class TriviaLongFieldType {
     null // 24 fifth trailing
     > // 25 close angle trailing
     // 26 attr leading
-    @description // 27 attr name trailing
-    ( // 28 attr open trailing
-    // 29 attr arg leading
-    "a long description" // 30 attr arg trailing
-    ) // 31 attr close trailing
+     // 31 attr close trailing
 }
 
 // ===== Trivia on field with long wrapping type (block comments) =====
 class TriviaLongFieldTypeBlock {
     /* 1 field leading */
+    @description /* 27 attr name trailing */
+    ( /* 28 attr open trailing */
+    /* 29 attr arg leading */
+    "a long description" /* 30 attr arg trailing */
+    )
     data /* 2 field name trailing */
     /* 3 colon leading */
     :  /* 4 colon trailing */
@@ -214,60 +233,58 @@ class TriviaLongFieldTypeBlock {
     /* 23 fifth leading */
     null /* 24 fifth trailing */
     > /* 25 close angle trailing */
-    /* 26 attr leading */
-    @description /* 27 attr name trailing */
-    ( /* 28 attr open trailing */
-    /* 29 attr arg leading */
-    "a long description" /* 30 attr arg trailing */
-    ) /* 31 attr close trailing */
+    /* 26 attr leading */ /* 31 attr close trailing */
 }
 
 // ===== Trivia on field with multiple attributes (line comments) =====
 class TriviaMultiAttr {
     // 1 field leading
+    @description // 8 first attr name trailing
+    ( // 9 first attr open trailing
+    // 10 arg leading
+    "name" // 11 arg trailing
+    )
+    @alias // 14 second attr name trailing
+    ( // 15 second attr open trailing
+    // 16 arg leading
+    "user_name" // 17 arg trailing
+    )
+    @stream.done
     name // 2 name trailing
     // 3 colon leading
     :  // 4 colon trailing
     // 5 type leading
     string // 6 type trailing
     // 7 first attr leading
-    @description // 8 first attr name trailing
-    ( // 9 first attr open trailing
-    // 10 arg leading
-    "name" // 11 arg trailing
-    ) // 12 first attr close trailing
+     // 12 first attr close trailing
     // 13 second attr leading
-    @alias // 14 second attr name trailing
-    ( // 15 second attr open trailing
-    // 16 arg leading
-    "user_name" // 17 arg trailing
-    ) // 18 second attr close trailing
+     // 18 second attr close trailing
     // 19 third attr leading
-    @stream.done // 20 third attr trailing
+     // 20 third attr trailing
 }
 
 // ===== Trivia on field with multiple attributes (block comments) =====
 class TriviaMultiAttrBlock {
     /* 1 field leading */
+    @description /* 8 first attr name trailing */
+    ( /* 9 first attr open trailing */
+    /* 10 arg leading */
+    "name" /* 11 arg trailing */
+    )
+    @alias /* 14 second attr name trailing */
+    ( /* 15 second attr open trailing */
+    /* 16 arg leading */
+    "user_name" /* 17 arg trailing */
+    )
+    @stream.done
     name /* 2 name trailing */
     /* 3 colon leading */
     :  /* 4 colon trailing */
     /* 5 type leading */
     string /* 6 type trailing */
-    /* 7 first attr leading */
-    @description /* 8 first attr name trailing */
-    ( /* 9 first attr open trailing */
-    /* 10 arg leading */
-    "name" /* 11 arg trailing */
-    ) /* 12 first attr close trailing */
-    /* 13 second attr leading */
-    @alias /* 14 second attr name trailing */
-    ( /* 15 second attr open trailing */
-    /* 16 arg leading */
-    "user_name" /* 17 arg trailing */
-    ) /* 18 second attr close trailing */
-    /* 19 third attr leading */
-    @stream.done /* 20 third attr trailing */
+    /* 7 first attr leading */ /* 12 first attr close trailing */
+    /* 13 second attr leading */ /* 18 second attr close trailing */
+    /* 19 third attr leading */ /* 20 third attr trailing */
 }
 
 // ===== Short class name =====
@@ -282,19 +299,26 @@ class ThisIsAnExtremelyLongClassNameThatDefinitelyExceedsTheOneHundredCharacterL
 
 // ===== Fields with various attribute types =====
 class AttributeVariety {
-    a string @skip
+    @skip
+    a string
+    @alias("alt_name")
     b: string
 
-    @alias("alt_name")
-    c string @description("desc")
-    d string @stream.done
-    e string @stream.not_null
-    f string @stream.with_state
+    @description("desc")
+    c string
+    @stream.done
+    d string
+    @stream.not_null
+    e string
+    @stream.with_state
+    f string
 }
 
 // ===== Extraneous whitespace =====
 class    ExtraWhitespace    {
-    name     string     @description(  "name"  )     @alias(  "n"  )
+    @description(  "name"  )
+    @alias(  "n"  )
+    name     string
     age     int
 }
 
@@ -416,9 +440,12 @@ class NoColonDelimiters {
 
 // ===== Fields with attributes and delimiters =====
 class AttrsWithDelimiters {
-    name: string @description("name"),
-    age: int @alias("user_age");
-    active bool @stream.done
+    @description("name")
+    name: string,
+    @alias("user_age")
+    age: int;
+    @stream.done
+    active bool
 }
 
 // ===== Semicolon delimiter with trailing comment (trivia preservation) =====

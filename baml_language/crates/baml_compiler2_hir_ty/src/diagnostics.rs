@@ -1547,15 +1547,15 @@ pub enum TirTypeError {
         name: Name,
         interface: String,
     },
-    /// `@Path` / `@@Path` does not resolve to any type in scope.
+    /// `@Path` does not resolve to any type in scope.
     UnknownTag {
         path: String,
     },
-    /// `@Path` / `@@Path` resolved to a non-class declaration.
+    /// `@Path` resolved to a non-class declaration.
     TagNotAClass {
         path: String,
     },
-    /// `@Path` / `@@Path` resolved to a generic class, which cannot be used as a tag.
+    /// `@Path` resolved to a generic class, which cannot be used as a tag.
     TagGenericClassNotAllowed {
         tag: DeclName,
     },

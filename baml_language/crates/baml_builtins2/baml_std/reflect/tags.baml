@@ -1,4 +1,4 @@
-/// Base marker interface for all typed declaration tags (`@` and `@@`).
+/// Base marker interface for all typed declaration tags (`@MyTag(...)`).
 ///
 /// A tag is an ordinary BAML class that implements one or more of the four
 /// position interfaces below (`ClassTag`, `FieldTag`, `EnumTag`, `VariantTag`)
@@ -6,7 +6,7 @@
 //baml:in_class_only
 interface Tag {}
 
-/// A tag that can be attached inside a `class` body (`@@MyTag(...)`).
+/// A tag that can be attached to a `class` (`@MyTag(...)`).
 //baml:in_class_only
 interface ClassTag requires Tag {
     function build_tag() -> Self throws never;
@@ -18,7 +18,7 @@ interface FieldTag requires Tag {
     function build_tag() -> Self throws never;
 }
 
-/// A tag that can be attached inside an `enum` body (`@@MyTag(...)`).
+/// A tag that can be attached to an `enum` (`@MyTag(...)`).
 //baml:in_class_only
 interface EnumTag requires Tag {
     function build_tag() -> Self throws never;

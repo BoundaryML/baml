@@ -88,7 +88,7 @@ function _llm_shape(ty: reflect.Type) -> reflect.Type? throws never {
 }
 
 /// (internal) The hint shown for a `sap.FromLlmOutput` type: its
-/// `@@sap.Description` only (never its `///` docstring).
+/// `@sap.Description` only (never its `///` docstring).
 function _llm_shape_hint(ty: reflect.Type) -> string? throws never {
     let desc_tag: sap.Description? = match (ty.kind()) {
         let cls: reflect.Class => cls.tag<sap.Description>(),

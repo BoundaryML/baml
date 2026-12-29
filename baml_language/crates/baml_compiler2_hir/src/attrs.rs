@@ -1,4 +1,4 @@
-//! Reject `@` / `@@` tags on declarations that do not admit tags (`interface`,
+//! Reject `@` tags on declarations that do not admit tags (`interface`,
 //! interface fields, and functions).
 //!
 //! Tags on `class`, class fields, `enum`, and enum variants are stored raw in
@@ -10,7 +10,7 @@ use baml_compiler2_ast::ast;
 
 use crate::diagnostic::Hir2Diagnostic;
 
-/// Report every `@` / `@@` tag written on a declaration position that admits no tags.
+/// Report every `@` tag written on a declaration position that admits no tags.
 pub(crate) fn reject_attributes(
     raw: &[ast::TagAttr],
     position: AttributePosition,

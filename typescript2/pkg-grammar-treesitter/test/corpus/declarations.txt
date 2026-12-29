@@ -2,24 +2,26 @@
 class with fields, both colon forms, attributes
 ==================
 
+@dynamic
 class Resume {
-  name string @description("Candidate name") @alias("full_name")
+  @description("Candidate name")
+  @alias("full_name")
+  name string
   email string?
   level: Level,
   score: int;
-  @@dynamic
 }
 
 ---
 
 (source_file
   (class_declaration
+    (attribute
+      (attribute_name
+        (identifier)))
     (identifier)
     (class_body
       (field_declaration
-        (identifier)
-        (type_path
-          (identifier))
         (attribute
           (attribute_name
             (identifier))
@@ -29,7 +31,10 @@ class Resume {
           (attribute_name
             (identifier))
           (attribute_arguments
-            (string))))
+            (string)))
+        (identifier)
+        (type_path
+          (identifier)))
       (field_declaration
         (identifier)
         (optional_type
@@ -42,9 +47,6 @@ class Resume {
       (field_declaration
         (identifier)
         (type_path
-          (identifier)))
-      (block_attribute
-        (attribute_name
           (identifier))))))
 
 ==================
@@ -89,32 +91,33 @@ class Box<T> {
 enum with variants and attributes
 ==================
 
+@description("Seniority ladder")
 enum Level {
   Junior
-  Senior @description("Five or more years"),
-  @@description("Seniority ladder")
+  @description("Five or more years")
+  Senior,
 }
 
 ---
 
 (source_file
   (enum_declaration
+    (attribute
+      (attribute_name
+        (identifier))
+      (attribute_arguments
+        (string)))
     (identifier)
     (enum_body
       (enum_variant
         (identifier))
       (enum_variant
-        (identifier)
         (attribute
           (attribute_name
             (identifier))
           (attribute_arguments
-            (string))))
-      (block_attribute
-        (attribute_name
-          (identifier))
-        (attribute_arguments
-          (string))))))
+            (string)))
+        (identifier)))))
 
 ==================
 interface with requires, fields, method signatures and defaults

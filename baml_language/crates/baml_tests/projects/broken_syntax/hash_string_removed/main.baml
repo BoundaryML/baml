@@ -1,5 +1,6 @@
 class Record {
-    value: string @description(#"legacy description"#)
+    @description(#"legacy description"#)
+    value: string
 }
 
 function hash_strings() -> string {

@@ -286,7 +286,7 @@ pub struct StaticClassDesc {
     pub methods: Vec<(String, u32)>,
     /// Optional index into [`Self::methods`] for `ClassObject::cleanup`.
     pub cleanup: Option<u32>,
-    /// Baked typed `@@` tags on this class, in declaration order.
+    /// Baked typed `@` tags on this class, in declaration order.
     pub tags: Vec<StaticTagDesc>,
 }
 
@@ -316,7 +316,7 @@ pub struct StaticEnumDesc {
     pub docstring: Option<String>,
     pub type_tag: u64,
     pub variants: Vec<StaticEnumVariantDesc>,
-    /// Baked typed `@@` tags on this enum, in declaration order.
+    /// Baked typed `@` tags on this enum, in declaration order.
     pub tags: Vec<StaticTagDesc>,
 }
 

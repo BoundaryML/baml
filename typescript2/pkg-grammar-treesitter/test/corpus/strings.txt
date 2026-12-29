@@ -198,10 +198,11 @@ raw string as attribute argument
 ==================
 
 class TestClassAlias {
-  key string @alias("key-dash")
+  @alias("key-dash")
   @description(#"
      This is a description for key
    "#)
+  key string
 }
 
 ---
@@ -211,9 +212,6 @@ class TestClassAlias {
     (identifier)
     (class_body
       (field_declaration
-        (identifier)
-        (type_path
-          (identifier))
         (attribute
           (attribute_name
             (identifier))
@@ -224,7 +222,10 @@ class TestClassAlias {
             (identifier))
           (attribute_arguments
             (raw_string
-              (raw_string_content))))))))
+              (raw_string_content))))
+        (identifier)
+        (type_path
+          (identifier))))))
 
 ==================
 backtick strings: plain, escapes, multi-tick

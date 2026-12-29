@@ -263,6 +263,12 @@ fn fmt_exported_type(
             is_panic,
             ..
         } => {
+            if let ExportedClassBody::RustType(kind) = body {
+                match kind.spelling() {
+                    Some(spelling) => writeln!(f, "  @rust_type(\"{spelling}\")")?,
+                    None => writeln!(f, "  @rust_type")?,
+                }
+            }
             write!(f, "  class {item_path}")?;
             fmt_generics(generic_params, generic_param_bounds, renderer, f)?;
             if *is_panic {
@@ -281,10 +287,8 @@ fn fmt_exported_type(
                         writeln!(f, "    {}: {}", name.as_str(), renderer.render_ty(ty))?;
                     }
                 }
-                ExportedClassBody::RustType(kind) => match kind.spelling() {
-                    Some(spelling) => writeln!(f, "    @@rust_type(\"{spelling}\")")?,
-                    None => writeln!(f, "    @@rust_type")?,
-                },
+                // Written before the class.
+                ExportedClassBody::RustType(_) => {}
             }
             for method in methods {
                 write!(f, "    ")?;

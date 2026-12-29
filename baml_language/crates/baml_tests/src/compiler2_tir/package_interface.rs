@@ -51,7 +51,9 @@ interface Swapped<A, B> requires Pair<B, A> {
 }
 
 class Card {
-    title string @sap.Alias(name = "t") @sap.Description(text = "card title")
+    @sap.Alias(name = "t")
+    @sap.Description(text = "card title")
+    title string
 
     implements Anchor {
         function id(self) -> string throws never {

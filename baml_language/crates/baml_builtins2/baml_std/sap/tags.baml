@@ -1,4 +1,4 @@
-/// Override the wire/prompt name shown to an LLM (`@sap.Alias(name = "name")` / `@@sap.Alias(name = "name")`).
+/// Override the wire/prompt name shown to an LLM (`@sap.Alias(name = "name")`).
 class Alias {
     name: string,
 
@@ -29,7 +29,7 @@ class Alias {
     }
 }
 
-/// Attach a prompt description shown to an LLM (`@sap.Description(text = "...")` / `@@sap.Description(text = "...")`).
+/// Attach a prompt description shown to an LLM (`@sap.Description(text = "...")`).
 class Description {
     text: string,
 

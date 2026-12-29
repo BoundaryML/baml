@@ -1,0 +1,106 @@
+---
+source: crates/baml_parser/src/tests.rs
+expression: "tree(\"@a\\nfunction f() -> int { 1 }\\n@b\\ntype T = int\\nclass C {\\n  @c\\n  function m(self) -> int { 1 }\\n  x: int\\n  @orphan\\n}\\n@d\\nlet g = 1;\\n@end\\n\")"
+---
+SourceFile@0..131
+  items: FunctionDef@0..28
+    docs: Attribute@0..2
+      at: At "@" @0..1
+      path: DottedName@1..2
+        head: Name@1..2
+          token: Word "a" @1..2
+    kw: Function "function" @3..11
+    name: Name@12..13
+      token: Word "f" @12..13
+    params: ParamList@13..15
+      l: LParen "(" @13..14
+      r: RParen ")" @14..15
+    ret: ReturnType@16..22
+      arrow: Arrow "->" @16..18
+      ty: PathType@19..22
+        head: Name@19..22
+          token: Word "int" @19..22
+    body: Block@23..28
+      l: LBrace "{" @23..24
+      tail: LiteralExpr@25..26
+        token: Integer "1" @25..26
+      r: RBrace "}" @27..28
+  items: TypeAliasDef@29..44
+    docs: Attribute@29..31
+      at: At "@" @29..30
+      path: DottedName@30..31
+        head: Name@30..31
+          token: Word "b" @30..31
+    kw: Type "type" @32..36
+    name: Name@37..38
+      token: Word "T" @37..38
+    eq: Equals "=" @39..40
+    ty: PathType@41..44
+      head: Name@41..44
+        token: Word "int" @41..44
+  items: ClassDef@45..112
+    kw: Class "class" @45..50
+    name: Name@51..52
+      token: Word "C" @51..52
+    l: LBrace "{" @53..54
+    members: FunctionDef@57..91
+      docs: Attribute@57..59
+        at: At "@" @57..58
+        path: DottedName@58..59
+          head: Name@58..59
+            token: Word "c" @58..59
+      kw: Function "function" @62..70
+      name: Name@71..72
+        token: Word "m" @71..72
+      params: ParamList@72..78
+        l: LParen "(" @72..73
+        params: Param@73..77
+          name: Name@73..77
+            token: SelfValue "self" @73..77
+        r: RParen ")" @77..78
+      ret: ReturnType@79..85
+        arrow: Arrow "->" @79..81
+        ty: PathType@82..85
+          head: Name@82..85
+            token: Word "int" @82..85
+      body: Block@86..91
+        l: LBrace "{" @86..87
+        tail: LiteralExpr@88..89
+          token: Integer "1" @88..89
+        r: RBrace "}" @90..91
+    members: Field@94..100
+      name: Name@94..95
+        token: Word "x" @94..95
+      colon: Colon ":" @95..96
+      ty: PathType@97..100
+        head: Name@97..100
+          token: Word "int" @97..100
+    members: Bogus@103..110
+      tokens: At "@" @103..104
+      tokens: Word "orphan" @104..110
+    r: RBrace "}" @111..112
+  items: LetItem@113..126
+    docs: Attribute@113..115
+      at: At "@" @113..114
+      path: DottedName@114..115
+        head: Name@114..115
+          token: Word "d" @114..115
+    stmt: LetStmt@116..126
+      introducer: Let "let" @116..119
+      pattern: BindingPattern@120..121
+        name: Name@120..121
+          token: Word "g" @120..121
+      eq: Equals "=" @122..123
+      init: LiteralExpr@124..125
+        token: Integer "1" @124..125
+      semi: Semicolon ";" @125..126
+  items: Bogus@127..131
+    tokens: At "@" @127..128
+    tokens: Word "end" @128..131
+---
+InvalidSyntax { message: "attributes can only be attached to classes, enums, class fields and enum variants", range: 0..2 }
+InvalidSyntax { message: "attributes can only be attached to classes, enums, class fields and enum variants", range: 29..31 }
+InvalidSyntax { message: "attributes can only be attached to classes, enums, class fields and enum variants", range: 57..59 }
+InvalidSyntax { message: "attributes must directly precede the class, enum, field or variant they annotate", range: 103..110 }
+InvalidSyntax { message: "attributes can only be attached to classes, enums, class fields and enum variants", range: 113..115 }
+InvalidSyntax { message: "attributes must directly precede the class, enum, field or variant they annotate", range: 127..131 }

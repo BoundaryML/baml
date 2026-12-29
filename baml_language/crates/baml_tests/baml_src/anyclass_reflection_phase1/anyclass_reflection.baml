@@ -93,9 +93,10 @@ test "reflected_membership_and_static_field_handles_agree_with_narrowing" {
     let result = root.mixed_phase1_support.call(
         `
             /// Point docs
+            @sap.Alias(name = "point")
             class Point {
-                x int @sap.Description(text = "x coordinate")
-                @@sap.Alias(name = "point")
+                @sap.Description(text = "x coordinate")
+                x int
             }
 
             function main() -> bool {

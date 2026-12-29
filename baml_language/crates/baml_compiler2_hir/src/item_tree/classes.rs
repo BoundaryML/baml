@@ -38,7 +38,7 @@ pub struct Class {
     /// entries in the same `ItemTree`. A method inside an `implements I { … }`
     /// block is the impl's (`ImplBlock::methods`), not the class's.
     pub methods: Vec<LocalItemId<FunctionMarker>>,
-    /// Raw `@@` tags written on this class (expressions live in [`Self::tag_exprs`]).
+    /// Raw `@` tags written on this class (expressions live in [`Self::tag_exprs`]).
     pub tags: Vec<ast::TagAttr>,
     /// Lowered argument expressions for all tags on this class and its fields.
     pub tag_exprs: ast::TagExprs,

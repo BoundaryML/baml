@@ -1,6 +1,5 @@
 ---
 source: crates/baml_tests/src/generated_tests.rs
-assertion_line: 25658
 ---
 // Rust items (`rust class`, `rust function`, `builtin function`) belong to the
 // standard library. Outside it each is refused; the rules a rust item brings
@@ -47,6 +46,5 @@ class Square {
 }
 
 // The attribute that `rust class` replaced is no longer recognized.
-class OldSpelling {
-    @@rust_type
-}
+@rust_type
+class OldSpelling {}

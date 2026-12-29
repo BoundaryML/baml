@@ -13,7 +13,8 @@ interface Labeled {
 
 class User {
     name: string,
-    secret: string @sap.Skip,
+    @sap.Skip
+    secret: string,
     implements Labeled {
         function label(self) -> string throws never { self.name }
     }
@@ -25,7 +26,8 @@ implement<T extends Labeled> Labeled for Box<T> {
 
 enum Status {
     Active,
-    Hidden @sap.Skip,
+    @sap.Skip
+    Hidden,
 }
 
 type MutA = int | MutB[]

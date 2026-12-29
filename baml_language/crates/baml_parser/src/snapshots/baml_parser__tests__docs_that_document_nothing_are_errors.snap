@@ -29,11 +29,10 @@ SourceFile@0..174
     l: LBrace "{" @51..52
     members: Bogus@55..65
       tokens: DocComment "/// orphan" @55..65
-    members: BlockAttr@68..77
-      at: AtAt "@@" @68..70
-      path: DottedName@70..77
-        head: Name@70..77
-          token: Dynamic "dynamic" @70..77
+    members: Bogus@68..77
+      tokens: At "@" @68..69
+      tokens: At "@" @69..70
+      tokens: Dynamic "dynamic" @70..77
     members: Field@80..86
       name: Name@80..81
         token: Word "x" @80..81
@@ -83,5 +82,6 @@ SourceFile@0..174
 ---
 InvalidDirective { message: "`///` doc comments and `//baml:` directives must directly precede the declaration they belong to; use `//` for a plain comment", range: 24..36 }
 InvalidDirective { message: "`///` doc comments and `//baml:` directives must directly precede the declaration they belong to; use `//` for a plain comment", range: 55..65 }
+RemovedFeature { message: "`@@` attributes have been removed: write `@name` on the line before the class or enum it describes, not inside the body", range: 68..77 }
 InvalidDirective { message: "unknown directive `//baml:nope`", range: 89..100 }
 InvalidDirective { message: "Invalid trace hook directive on function `h`.\nExpected `/// baml:$trace=hook_name` with a function reference.\nhelp: Use a function name without call parentheses, for example `/// baml:$trace=trace.empty_span`.", range: 127..148 }
