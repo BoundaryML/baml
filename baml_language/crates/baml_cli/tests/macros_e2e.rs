@@ -399,7 +399,8 @@ function empty() -> OrderPatch {
         },
     }));
     editor.shows(&[
-        "6: there is no macro `match_all`",
         "11: unresolved type: OrderPatch",
+        "12: unresolved type: OrderPatch",
+        "6: there is no macro `match_all`",
     ]);
 }
