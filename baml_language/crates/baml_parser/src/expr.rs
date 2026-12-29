@@ -12,16 +12,16 @@
 use baml_syntax::{
     Token,
     nodes::{
-        AnyArrayElement, AnyElse, AnyExpr, AnyMapMember, AnyMatchScrutinee, AnyObjectCtor,
-        AnyObjectKey, AnyObjectMember, Arg, ArgList, ArrayElement, ArrayLiteral, AwaitExpr,
-        BacktickString, BinaryExpr, BreakExpr, CallExpr, CatchArm, CatchClause, CatchExpr,
-        ContinueExpr, ElseBranch, EnvAccessExpr, FieldAccessExpr, FieldValue, GenericApplyExpr,
-        GenericArgs, GenericParamList, IfExpr, IfLetExpr, IndexExpr, IsExpr, LambdaExpr,
-        LiteralExpr, MapEntry, MapLiteral, MatchArm, MatchExpr, MatchGuard, MatchParen,
-        ObjectField, ObjectLiteral, OptionalCallExpr, OptionalFieldAccessExpr, OptionalIndexExpr,
-        ParenExpr, PathExpr, PathSegment, QuoteExpr, ReturnExpr, SiteTokenExpr, SpawnExpr,
-        SpreadElement, TaggedTemplateExpr, ThrowExpr, ThrowsClause, TraceBinding, TupleExpr,
-        TupleFieldExpr, TypeAscription, UnaryExpr, UpcastExpr, WithClause,
+        AnyArrayElement, AnyComptimeBody, AnyElse, AnyExpr, AnyMapMember, AnyMatchScrutinee,
+        AnyObjectCtor, AnyObjectKey, AnyObjectMember, Arg, ArgList, ArrayElement, ArrayLiteral,
+        AwaitExpr, BacktickString, BinaryExpr, BreakExpr, CallExpr, CatchArm, CatchClause,
+        CatchExpr, ComptimeExpr, ContinueExpr, ElseBranch, EnvAccessExpr, FieldAccessExpr,
+        FieldValue, GenericApplyExpr, GenericArgs, GenericParamList, IfExpr, IfLetExpr, IndexExpr,
+        IsExpr, LambdaExpr, LiteralExpr, MapEntry, MapLiteral, MatchArm, MatchExpr, MatchGuard,
+        MatchParen, ObjectField, ObjectLiteral, OptionalCallExpr, OptionalFieldAccessExpr,
+        OptionalIndexExpr, ParenExpr, PathExpr, PathSegment, QuoteExpr, ReturnExpr, SiteTokenExpr,
+        SpawnExpr, SpreadElement, TaggedTemplateExpr, ThrowExpr, ThrowsClause, TraceBinding,
+        TupleExpr, TupleFieldExpr, TypeAscription, UnaryExpr, UpcastExpr, WithClause,
     },
     ops::{AssignOp, BinaryOp, IS_BINDING_POWER, PREFIX_BINDING_POWER, UnaryOpToken},
     token::{
@@ -680,6 +680,11 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
     {
         return Ok(AnyExpr::Quote(quote_expr(p, kw, l)));
     }
+    if at_comptime_expr(p.cur, r)
+        && let Some(kw) = p.cur.eat::<ctx::Comptime>()
+    {
+        return Ok(AnyExpr::Comptime(comptime_expr(p, kw, r)));
+    }
     if let Some(head) = p.cur.eat_set::<NameToken>(EXPR_NAME) {
         return Ok(AnyExpr::Path(PathExpr::parse(p, head)));
     }
@@ -689,8 +694,18 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
 /// At `quote {`, unless the braces are the body of the construct around it
 /// (`if quote { … }`) or hold the fields of an object (`quote { a: 1 }`).
 fn at_quote(cur: Cursor<'_>, r: Restrictions) -> bool {
-    cur.at(TokenKind::Quote)
-        && cur.nth_is(1, TokenKind::LBrace)
+    cur.at(TokenKind::Quote) && at_keyword_block(cur, r)
+}
+
+/// At `comptime {` or `comptime if`. Braces are told from those of an object
+/// as for a `quote`.
+fn at_comptime_expr(cur: Cursor<'_>, r: Restrictions) -> bool {
+    cur.at(TokenKind::Comptime) && (cur.nth_is(1, TokenKind::If) || at_keyword_block(cur, r))
+}
+
+/// Whether the `{` after a contextual keyword opens a block of code.
+fn at_keyword_block(cur: Cursor<'_>, r: Restrictions) -> bool {
+    cur.nth_is(1, TokenKind::LBrace)
         && !(cur.kind(2).is_some_and(|kind| Ident::KINDS.contains(kind))
             && cur.nth_is(3, TokenKind::Colon))
         && r.brace_literal_allowed(cur, cur.pos() + 1)
@@ -708,6 +723,25 @@ fn quote_expr(p: &mut Parser<'_, '_>, kw: Token!["quote"], l: Token!["{"]) -> Id
     let body = block(p, l);
     p.in_quote = outer;
     p.alloc(Mark::of(kw), QuoteExpr { kw, body })
+}
+
+/// `comptime { … }` or `comptime if …` after its keyword.
+fn comptime_expr(
+    p: &mut Parser<'_, '_>,
+    kw: Token!["comptime"],
+    r: Restrictions,
+) -> Id<ComptimeExpr> {
+    let body = if let Some(if_kw) = p.cur.eat::<kw::If>() {
+        match if_expr(p, if_kw, r) {
+            IfLike::If(id) => AnyComptimeBody::If(id),
+            IfLike::IfLet(id) => AnyComptimeBody::IfLet(id),
+        }
+    } else if let Some(l) = p.cur.eat::<punct::LBrace>() {
+        AnyComptimeBody::Block(block(p, l))
+    } else {
+        AnyComptimeBody::Bogus(p.bogus_one("block"))
+    };
+    p.alloc(Mark::of(kw), ComptimeExpr { kw, body })
 }
 
 /// `x`, `a.b.c`: a name and the `.segment`s that follow it. The first segment

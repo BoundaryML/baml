@@ -264,6 +264,18 @@ impl SourceFile {
         }
     }
 
+    /// The code at `range` of [`Self::text`] as a person should see it: a text and
+    /// the range in it. That is the text of the user if `comptime` code was there,
+    /// and otherwise what macros made of it.
+    pub fn shown(self, db: &dyn salsa::Database, range: TextRange) -> (&str, TextRange) {
+        match self.expansion(db) {
+            Some(expansion) if let Some(range) = expansion.with_comptime(range) => {
+                (&expansion.written, range)
+            }
+            _ => (self.text(db), range),
+        }
+    }
+
     /// Where the code at `range` of [`Self::text`] is in [`Self::written_text`].
     /// For code that a macro wrote, that is the `#[...]`.
     pub fn written_range(self, db: &dyn salsa::Database, range: TextRange) -> TextRange {

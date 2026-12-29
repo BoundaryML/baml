@@ -6,11 +6,12 @@
 use baml_base::{Literal, Name, num_lit};
 use baml_syntax::{
     nodes::{
-        AnyArrayElement, AnyArrayPatternElement, AnyElse, AnyExpr, AnyForHeader, AnyForInit,
-        AnyForStep, AnyMapMember, AnyMatchScrutinee, AnyObjectCtor, AnyObjectKey, AnyObjectMember,
-        AnyPattern, AnyStmt, AnyTypeArg, ArgList, ArrayPattern, AssignStmt, BindingPattern, Block,
-        DestructurePattern, FileTree, GenericArgs, IfExpr, IfLetExpr, LambdaExpr, LetStmt,
-        ObjectLiteral, ParamList, PathExpr, QuoteExpr, StringLit, TestDef, UnaryExpr, WithClause,
+        AnyArrayElement, AnyArrayPatternElement, AnyComptimeBody, AnyComptimeStmt, AnyElse,
+        AnyExpr, AnyForHeader, AnyForInit, AnyForStep, AnyMapMember, AnyMatchScrutinee,
+        AnyObjectCtor, AnyObjectKey, AnyObjectMember, AnyPattern, AnyStmt, AnyTypeArg, ArgList,
+        ArrayPattern, AssignStmt, BindingPattern, Block, DestructurePattern, FileTree, GenericArgs,
+        IfExpr, IfLetExpr, LambdaExpr, LetStmt, ObjectLiteral, ParamList, PathExpr, QuoteExpr,
+        StringLit, TestDef, UnaryExpr, WithClause,
     },
     ops,
     token::{TokenIdx, TokenKind},
@@ -160,6 +161,15 @@ fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<St
             )
         }
         AnyStmt::For(id) => for_stmt(ctx, v, id),
+        AnyStmt::Comptime(id) => {
+            let node = *v.node(id);
+            unexpanded_comptime(ctx, v, node.kw.idx);
+            match node.stmt {
+                AnyComptimeStmt::For(id) => for_stmt(ctx, v, id),
+                AnyComptimeStmt::Let(id) => let_stmt(ctx, v, id),
+                AnyComptimeStmt::Bogus(_) => return None,
+            }
+        }
         AnyStmt::TypeBinding(id) => {
             let node = *v.node(id);
             let span = v.range_of(id);
@@ -822,6 +832,16 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
         }
         AnyExpr::Lambda(id) => lambda_expr(ctx, v, id),
         AnyExpr::Quote(id) => quote_expr(ctx, v, id),
+        AnyExpr::Comptime(id) => {
+            let node = *v.node(id);
+            unexpanded_comptime(ctx, v, node.kw.idx);
+            match node.body {
+                AnyComptimeBody::Block(id) => block_expr(ctx, v, id),
+                AnyComptimeBody::If(id) => if_expr(ctx, v, id),
+                AnyComptimeBody::IfLet(id) => if_let_expr(ctx, v, id),
+                AnyComptimeBody::Bogus(_) => ctx.alloc_expr(Expr::Missing, span),
+            }
+        }
         AnyExpr::Object(id) => object_literal(ctx, v, id),
         AnyExpr::Catch(id) => catch_expr(ctx, v, id),
         AnyExpr::Spawn(id) => spawn_expr(ctx, v, id),
@@ -862,6 +882,15 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
         AnyExpr::TaggedTemplate(id) => templates::tagged_template_expr(ctx, v, id),
         AnyExpr::Bogus(_) => ctx.alloc_expr(Expr::Missing, span),
     }
+}
+
+/// `comptime` code is run before a program is compiled, and what is lowered here
+/// was not. It is lowered as the ordinary code it looks like, so that an editor
+/// can still say what the names in it are.
+fn unexpanded_comptime(ctx: &mut LoweringContext, v: View<'_>, kw: TokenIdx) {
+    ctx.diags.push(LoweringDiagnostic::UnexpandedComptime {
+        span: v.token_range(kw),
+    });
 }
 
 /// `quote { a $b c }` as
@@ -1088,6 +1117,16 @@ fn call_expr(
     let callee = match node.callee {
         // The call owns the type args; the callee is the path alone.
         AnyExpr::GenericApply(_) => expression_in_chain(ctx, v, callee_node),
+        // The one function that every file can call by a bare name.
+        AnyExpr::Path(path)
+            if v.node(path).segments.is_empty()
+                && v.name(v.node(path).head).as_str() == "comptime_error" =>
+        {
+            ctx.alloc_expr(
+                Expr::Path(baml_base::compiler_path!(baml.comptime.error)),
+                v.range_of(path),
+            )
+        }
         callee => callee_without_receiver_args(ctx, v, callee),
     };
     let callee = if matches!(node.callee, AnyExpr::Paren(_)) {

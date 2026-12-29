@@ -49,6 +49,10 @@ pub(crate) fn surface_of(
     name: &Name,
     def: Definition<'_>,
 ) -> Surface {
+    // A copy of a function with `comptime` code: the function itself is there too.
+    if name.contains(baml_base::VARIABLE_MARK) {
+        return Surface::LanguageInternal;
+    }
     // Read function metadata through the item-data firewall.
     let metadata = match def {
         Definition::Function(func) => Some(function_data(db, func).metadata),

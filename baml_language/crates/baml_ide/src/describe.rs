@@ -2439,7 +2439,7 @@ fn clean_body_source(
     file: SourceFile,
     range: TextRange,
 ) -> String {
-    let text = file.text(db);
+    let (text, range) = file.shown(db, range);
     let end: usize = range.end().into();
     // Show the body from the start of its first line so the original
     // indentation is preserved. Callers pass either a trimmed item span
@@ -2457,7 +2457,11 @@ fn clean_body_source(
     };
 
     // Deletion intervals, relative to `src`, for every non-doc comment token.
-    let tree = baml_parser::typed_tree(db, file);
+    let tree = if text == file.text(db) {
+        baml_parser::typed_tree(db, file)
+    } else {
+        std::sync::Arc::new(baml_parser::parse(text).tree)
+    };
     let tokens = tree.tokens();
     let mut deletions: Vec<(usize, usize)> = Vec::new();
     for idx in tokens.iter() {

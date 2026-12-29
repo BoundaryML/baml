@@ -11,6 +11,7 @@
 //! the new ones. See `slice` for what is in it, and `hygiene` for what the
 //! names in the new text mean.
 
+mod comptime;
 mod hygiene;
 mod read;
 mod run;
@@ -55,10 +56,10 @@ pub fn expand(db: &mut ProjectDatabase, builder: &dyn Builder) {
         text.contains("#[") || text.contains("macro")
     };
     let packages: Vec<SourceRoot> = in_dependency_order(db);
-    if !packages
+    let uses_macros = packages
         .iter()
-        .any(|root| root.files(db).iter().any(uses_macros))
-    {
+        .any(|root| root.files(db).iter().any(uses_macros));
+    if !uses_macros && !comptime::is_used(db, &packages) {
         return;
     }
     let mut expander = Expander {
@@ -70,21 +71,31 @@ pub fn expand(db: &mut ProjectDatabase, builder: &dyn Builder) {
         runs: 0,
     };
     for root in &packages {
-        let macros = slice::macros_of(db, *root);
         for file in root.files(db).clone() {
             let text = FileText::new(file, file.text(db).clone());
             expander.texts.insert(file, text);
         }
-        for (file, range, message) in &macros.errors {
-            expander.text(*file).fail(*range, message.clone());
-        }
-        if !macros.errors.is_empty() {
-            expander.broken.insert(*root);
-        }
-        expander.macros.insert(*root, macros);
-        expander.expand_package(db, *root);
     }
-    expander.remove_macros(db);
+    if uses_macros {
+        for root in &packages {
+            let macros = slice::macros_of(db, *root);
+            for (file, range, message) in &macros.errors {
+                expander.text(*file).fail(*range, message.clone());
+            }
+            if !macros.errors.is_empty() {
+                expander.broken.insert(*root);
+            }
+            expander.macros.insert(*root, macros);
+            expander.expand_package(db, *root);
+        }
+        expander.remove_macros(db);
+        let files: Vec<SourceFile> = expander.texts.keys().copied().collect();
+        expander.write(db, &files);
+    }
+    // A macro can make `comptime` code.
+    if comptime::is_used(db, &packages) {
+        comptime::expand(db, builder, &mut expander.texts, &packages, expander.runs);
+    }
     expander.finish(db);
 }
 
@@ -491,8 +502,12 @@ impl Expander<'_> {
                 .find(|(other, _)| other == file)
                 .map_or_else(|| file.text(db), |(_, text)| text)
         };
+        let built_from = |file: &SourceFile| {
+            let text = built_from(file);
+            comptime::without_comptime(text).unwrap_or_else(|| text.clone())
+        };
         let mut files = hygiene::quote_files(db, package, &piece.file)
-            .filter(|file| baml_db::text_hash(built_from(file)) == piece.hash);
+            .filter(|file| baml_db::text_hash(&built_from(file)) == piece.hash);
         match (files.next(), files.next()) {
             (Some(file), None) => Ok(file),
             (None, _) => Err(format!("there is no file `{}`", piece.file)),
@@ -604,12 +619,25 @@ impl Expander<'_> {
         package: SourceRoot,
         calls: &[Call],
     ) -> Result<Program, BuildErrors> {
-        let texts = &self.macros[&package].texts;
+        // The `comptime` code of the package and of what it depends on runs later.
+        let own = &self.macros[&package].texts;
+        let mut texts: Vec<(SourceFile, String)> = Vec::new();
+        for (file, text) in own {
+            let new = comptime::without_comptime(text);
+            texts.push((*file, new.unwrap_or_else(|| text.clone())));
+        }
+        for file in written_world(db, package) {
+            if !own.iter().any(|(other, _)| *other == file)
+                && let Some(text) = comptime::without_comptime(file.text(db))
+            {
+                texts.push((file, text));
+            }
+        }
         let restore: Vec<_> = texts
             .iter()
             .map(|(file, _)| (*file, file.text(db).clone(), file.expansion(db).clone()))
             .collect();
-        for (file, text) in texts {
+        for (file, text) in &texts {
             set_text(db, *file, text);
             if file.expansion(db).is_some() {
                 file.set_expansion(db).to(None);
@@ -643,24 +671,10 @@ impl Expander<'_> {
         let driver_file = db
             .add_or_update_file_in(package, driver_path, &driver)
             .map_err(|error| BuildErrors::all(error.to_string()))?;
-        let world: Vec<SourceFile> = world_files(db, package)
-            .iter()
-            .copied()
-            .filter(|file| file.source_root(db).kind(db) != SourceRootKind::Stdlib)
-            .collect();
-        let cache = self.builder.cache().map(|folder| {
-            let name = cache_key(db, &world);
-            folder.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
-        });
-        if let Some(path) = &cache
-            && path.is_file()
-        {
-            // Programs that nothing has used for long are removed. That this one
-            // is used matters only for that, so a failure does not. The file is
-            // not opened to write, since Linux does not run a file that is.
-            let _ = std::fs::File::open(path)
-                .and_then(|file| file.set_modified(std::time::SystemTime::now()));
-            return Ok(Program::Kept(path.clone()));
+        let world = written_world(db, package);
+        // A program that is there was made from files without errors.
+        if let (_, Some(program)) = kept_program(db, self.builder, &world) {
+            return Ok(program);
         }
 
         let mut errors = BuildErrors::default();
@@ -694,34 +708,12 @@ impl Expander<'_> {
             return Err(errors);
         }
 
-        let folder = ScratchFolder::new(cache.as_ref().and_then(|path| path.parent()))
-            .map_err(|error| BuildErrors::all(format!("cannot make a folder: {error}")))?;
-        let output = folder
-            .path
-            .join(format!("macros{}", std::env::consts::EXE_SUFFIX));
-        let built = self
-            .builder
-            .build(db, package, &run::entry(calls), &output)
-            .map_err(|error| match error {
-                BuildError::Calls(calls) => BuildErrors {
-                    all: String::new(),
-                    calls: calls.into_iter().collect(),
-                },
-                BuildError::Other(message) => BuildErrors::all(message),
-            })?;
-        // The move is one step, so no other process sees half a program.
-        if built == Built::FromBaml
-            && let Some(path) = cache
-            && std::fs::rename(&output, &path).is_ok()
-        {
-            if let Some(folder) = path.parent() {
-                remove_unused(folder);
-            }
-            return Ok(Program::Kept(path));
-        }
-        Ok(Program::Scratch {
-            path: output,
-            _folder: folder,
+        make_program(db, self.builder, package, &run::entry(calls)).map_err(|error| match error {
+            BuildError::Calls(calls) => BuildErrors {
+                all: String::new(),
+                calls: calls.into_iter().collect(),
+            },
+            BuildError::Other(message) => BuildErrors::all(message),
         })
     }
 
@@ -755,6 +747,72 @@ impl Expander<'_> {
             }
         }
     }
+}
+
+/// The files that a program of `package` is made of, without those that every
+/// program has.
+fn written_world(db: &ProjectDatabase, package: SourceRoot) -> Vec<SourceFile> {
+    world_files(db, package)
+        .iter()
+        .copied()
+        .filter(|file| file.source_root(db).kind(db) != SourceRootKind::Stdlib)
+        .collect()
+}
+
+/// Where the program that the files of `world` make is kept, and the program if
+/// it is there.
+fn kept_program(
+    db: &ProjectDatabase,
+    builder: &dyn Builder,
+    world: &[SourceFile],
+) -> (Option<PathBuf>, Option<Program>) {
+    let Some(folder) = builder.cache() else {
+        return (None, None);
+    };
+    let name = cache_key(db, world);
+    let path = folder.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let program = path.is_file().then(|| {
+        // Programs that nothing has used for long are removed. That this one
+        // is used matters only for that, so a failure does not. The file is
+        // not opened to write, since Linux does not run a file that is.
+        let _ = std::fs::File::open(&path)
+            .and_then(|file| file.set_modified(std::time::SystemTime::now()));
+        Program::Kept(path.clone())
+    });
+    (Some(path), program)
+}
+
+/// The executable for `entry`. The files of `package` have no errors.
+fn make_program(
+    db: &ProjectDatabase,
+    builder: &dyn Builder,
+    package: SourceRoot,
+    entry: &Entry,
+) -> Result<Program, BuildError> {
+    let (cache, program) = kept_program(db, builder, &written_world(db, package));
+    if let Some(program) = program {
+        return Ok(program);
+    }
+    let folder = ScratchFolder::new(cache.as_ref().and_then(|path| path.parent()))
+        .map_err(|error| BuildError::Other(format!("cannot make a folder: {error}")))?;
+    let output = folder
+        .path
+        .join(format!("macros{}", std::env::consts::EXE_SUFFIX));
+    let built = builder.build(db, package, entry, &output)?;
+    // The move is one step, so no other process sees half a program.
+    if built == Built::FromBaml
+        && let Some(path) = cache
+        && std::fs::rename(&output, &path).is_ok()
+    {
+        if let Some(folder) = path.parent() {
+            remove_unused(folder);
+        }
+        return Ok(Program::Kept(path));
+    }
+    Ok(Program::Scratch {
+        path: output,
+        _folder: folder,
+    })
 }
 
 #[derive(Debug, Default)]

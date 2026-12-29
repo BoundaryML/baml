@@ -707,3 +707,63 @@ rust function call_any<R, E>(
     f: AnyFunction<Returns = R, Throws = E>,
     args: map<string, unknown>,
 ) -> R throws E | InvalidArgumentError | root.errors.CompilationError
+
+/// The fields of the class `T`, in the order they are declared.
+///
+/// ```baml
+/// comptime for (let f in reflect.fields<Order>()) { … }
+/// ```
+///
+/// # Throws
+///
+/// - `reflect.errors.InvalidArgument` if `T` is not a class.
+function fields<T>() -> root.class.Field[] throws root.errors.InvalidArgument {
+    let class_type: root.Class = root.Type.of<T>().as_class() else {
+        throw root.errors.InvalidArgument {
+            // NOTE: `_to_string_impl()`, not `to_string()`; see `AnyClass.name`.
+            message: "`"
+                + root.Type.of<T>()._to_string_impl()
+                + "` is not a class, so it has no fields",
+        };
+    };
+    class_type.fields()
+}
+
+/// The field `field` of `object`, to read or to assign to.
+///
+/// ```baml
+/// comptime for (let f in reflect.fields<T>()) {
+///     out[f.name] = reflect.field(x, f).to_string();
+/// }
+/// ```
+///
+/// Compiles to `object.name`, so its type is that of the field and it cannot
+/// fail. `field` must be known at compile time.
+function field(object: unknown, field: root.class.Field) -> unknown
+    throws root.errors.CompilationError
+{
+    // Every call is replaced before a program is compiled.
+    root.Class.get_field<unknown>(object, field.name)
+}
+
+/// A new `T` with each field set to what `value` returns for it.
+///
+/// ```baml
+/// reflect.build<Order>((f) -> { parse(row[f.name]) })
+/// ```
+///
+/// Compiles to `Order { id: parse(row["id"]), … }`, so each value is checked
+/// against the type of its field, and a generic function that is called there can
+/// find its type from it. `value` must be written in the call, and `T` must be
+/// known at compile time. For a class that is only known when the program runs,
+/// use `reflect.Class.instantiate`, which checks the values when it is called.
+function build<T>(value: (field: root.class.Field) -> unknown throws unknown) -> T throws unknown {
+    // Every call is replaced before a program is compiled.
+    let values: map<string, unknown> = {};
+    let fields = root.fields<T>();
+    // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
+    for (let i = 0; i < fields.length(); i += 1) {
+        values[fields[i].name] = value(fields[i]);
+    }
+    root.Class.instantiate<T>(values)
+}

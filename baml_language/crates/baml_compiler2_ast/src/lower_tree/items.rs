@@ -613,6 +613,13 @@ impl<'t> Items<'t> {
             self.is_stdlib && self.has_directive(func.docs, DirectiveKind::Internal);
         let is_inline = func.inline_kw.is_some();
 
+        // A copy of a function for its `comptime` code: the user did not write it.
+        let origin = if name.contains(baml_base::VARIABLE_MARK) {
+            FunctionOrigin::Internal
+        } else {
+            FunctionOrigin::UserDefined
+        };
+
         Some(ast::FunctionDef {
             name,
             generic_params,
@@ -625,7 +632,7 @@ impl<'t> Items<'t> {
                 is_language_internal,
                 trace_passthrough: explicit_trace_passthrough,
                 explicit_trace_passthrough,
-                ..FunctionMetadata::user_facing(FunctionOrigin::UserDefined)
+                ..FunctionMetadata::user_facing(origin)
             },
             docstring,
             is_inline,

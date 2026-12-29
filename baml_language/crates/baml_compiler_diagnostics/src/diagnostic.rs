@@ -500,6 +500,8 @@ pub enum DiagnosticId {
     CallSiteInlineFunctionValue,
     /// A macro that could not run, or whose result cannot be used (E0203).
     MacroError,
+    /// `comptime` code that is wrong or that failed (E0204).
+    ComptimeError,
 }
 
 impl DiagnosticId {
@@ -721,6 +723,7 @@ impl DiagnosticId {
             DiagnosticId::RecursiveInlineFunction => "E0201",
             DiagnosticId::CallSiteInlineFunctionValue => "E0202",
             DiagnosticId::MacroError => "E0203",
+            DiagnosticId::ComptimeError => "E0204",
         }
     }
 }

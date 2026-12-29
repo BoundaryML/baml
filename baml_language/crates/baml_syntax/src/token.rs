@@ -250,6 +250,11 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("quote")]
     Quote,
+    /// `comptime { … }`, `comptime if`, `comptime for`, `comptime let`: code
+    /// that runs while compiling. A name before anything else.
+    #[group(contextual)]
+    #[token("comptime")]
+    Comptime,
 
     // ----- punctuation. `>>`, `>>=` and `??` are deliberately absent (see
     // ----- `crate::ops`); `${` is only produced inside template text.

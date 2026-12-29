@@ -445,6 +445,32 @@ impl Editor {
         Self { server, messages }
     }
 
+    /// An editor with the only file of `project` open, and the address of the file.
+    fn with_file(project: &Path, text: &str) -> (Self, String) {
+        let root = project.canonicalize().unwrap();
+        let uri = |path: &Path| url::Url::from_file_path(path).unwrap().to_string();
+        let file = uri(&root.join("baml_src/main.baml"));
+        let mut editor = Self::open(&root);
+        editor.send(serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "processId": null,
+                "capabilities": {},
+                "workspaceFolders": [{ "uri": uri(&root), "name": "macros" }],
+            },
+        }));
+        let reply = editor.messages.recv_timeout(Duration::from_mins(1));
+        assert_eq!(reply.unwrap()["id"], 1);
+        editor.send(serde_json::json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
+        editor.send(serde_json::json!({
+            "jsonrpc": "2.0", "method": "textDocument/didOpen",
+            "params": { "textDocument": {
+                "uri": file, "languageId": "baml", "version": 1, "text": text,
+            } },
+        }));
+        (editor, file)
+    }
+
     #[expect(clippy::needless_pass_by_value, reason = "it is called with json!")]
     fn send(&mut self, message: serde_json::Value) {
         let body = message.to_string();
@@ -508,27 +534,7 @@ function empty() -> OrderPatch {
 }
 "#;
     let folder = project(wrong);
-    let root = folder.path().canonicalize().unwrap();
-    let uri = |path: &Path| url::Url::from_file_path(path).unwrap().to_string();
-    let file = uri(&root.join("baml_src/main.baml"));
-    let mut editor = Editor::open(&root);
-    editor.send(serde_json::json!({
-        "jsonrpc": "2.0", "id": 1, "method": "initialize",
-        "params": {
-            "processId": null,
-            "capabilities": {},
-            "workspaceFolders": [{ "uri": uri(&root), "name": "macros" }],
-        },
-    }));
-    let reply = editor.messages.recv_timeout(Duration::from_mins(1));
-    assert_eq!(reply.unwrap()["id"], 1);
-    editor.send(serde_json::json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
-    editor.send(serde_json::json!({
-        "jsonrpc": "2.0", "method": "textDocument/didOpen",
-        "params": { "textDocument": {
-            "uri": file, "languageId": "baml", "version": 1, "text": wrong,
-        } },
-    }));
+    let (mut editor, file) = Editor::with_file(folder.path(), wrong);
     editor.shows(&["12: mismatched types: expected `int | null`, found `\"none\"`"]);
     editor.send(serde_json::json!({
         "jsonrpc": "2.0", "method": "textDocument/didChange",
@@ -550,4 +556,35 @@ function empty() -> OrderPatch {
         "12: unresolved type: OrderPatch",
         "6: there is no macro `match_all`",
     ]);
+}
+
+/// `comptime` code runs in the same place.
+#[test]
+fn the_editor_runs_comptime_code() {
+    let wrong = r#"class Order {
+    id: string,
+    total: int,
+}
+
+function reset<T>(x: T) -> void {
+    comptime for (let f in reflect.fields<T>()) {
+        reflect.field(x, f) = 0;
+    }
+}
+
+function a(order: Order) -> void {
+    reset(order)
+}
+"#;
+    let folder = project(wrong);
+    let (mut editor, file) = Editor::with_file(folder.path(), wrong);
+    editor.shows(&["8: mismatched types: expected `string`, found `0`"]);
+    editor.send(serde_json::json!({
+        "jsonrpc": "2.0", "method": "textDocument/didChange",
+        "params": {
+            "textDocument": { "uri": file, "version": 2 },
+            "contentChanges": [{ "text": wrong.replace("id: string", "id: int") }],
+        },
+    }));
+    editor.shows(&[]);
 }

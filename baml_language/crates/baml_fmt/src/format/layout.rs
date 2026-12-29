@@ -30,8 +30,8 @@ pub struct ListItem<'a> {
 }
 
 /// Whether a node ends in braces of its own that can break instead of the
-/// construct around it: a block, an `if`, a `match`, a `catch`, a lambda or
-/// a `spawn`. A right-hand side like that stays on the `=` line, and an
+/// construct around it: a block, an `if`, a `match`, a `catch`, a lambda, a
+/// `spawn` or a `comptime`. A right-hand side like that stays on the `=` line, and an
 /// operator after one stays on its `}` line.
 pub(super) fn braced(id: AnyNodeId) -> bool {
     matches!(
@@ -43,6 +43,7 @@ pub(super) fn braced(id: AnyNodeId) -> bool {
             | AnyId::CatchExpr(_)
             | AnyId::LambdaExpr(_)
             | AnyId::SpawnExpr(_)
+            | AnyId::ComptimeExpr(_)
     )
 }
 

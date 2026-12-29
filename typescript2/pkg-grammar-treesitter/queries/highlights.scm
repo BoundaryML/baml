@@ -83,6 +83,7 @@
   "catch_all"
   "spawn"
   "quote"
+  "comptime"
   "await"
   "defer"
 ] @keyword.control

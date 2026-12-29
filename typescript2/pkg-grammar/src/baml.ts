@@ -824,6 +824,14 @@ const quoteExpression: Rule = {
   patterns: [comments, codeBlock],
 };
 
+// `comptime for`, `comptime if`, `comptime let` and `comptime { ... }`: code that
+// runs while the program is compiled. `comptime` is also a name.
+const comptimeKeyword: Rule = {
+  key: 'comptime-keyword',
+  scope: 'keyword.control.comptime.baml',
+  match: String.raw`\bcomptime\b(?=\s*(?:(?:for|if|let|const)\b|\{(?!\s*${IDENT}\s*:)))`,
+};
+
 const awaitExpression: Rule = {
   key: 'await-expression',
   scope: 'keyword.operator.expression.await.baml',
@@ -1876,6 +1884,7 @@ expression.patterns = [
   ifExpression,
   matchExpression,
   quoteExpression,
+  comptimeKeyword,
   spawnExpression,
   mapExpression,
   constructorExpression,
@@ -1903,7 +1912,12 @@ guardExpression.patterns = expression.patterns.map((rule) =>
 
 conditionExpression.patterns = expression.patterns
   // The `{` after a condition is the body.
-  .filter((rule) => rule !== constructorExpression && rule !== quoteExpression)
+  .filter(
+    (rule) =>
+      rule !== constructorExpression &&
+      rule !== quoteExpression &&
+      rule !== comptimeKeyword,
+  )
   .map((rule) =>
     rule === isPatternExpression ? conditionIsPatternExpression : rule,
   );
@@ -2177,6 +2191,7 @@ blockContents.patterns = [
   testItem,
   letTypeStatement,
   letStatement,
+  comptimeKeyword,
   returnStatement,
   breakStatement,
   continueStatement,

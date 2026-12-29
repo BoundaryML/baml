@@ -1509,9 +1509,9 @@ fn write_text_description(
         )
         && desc.file.source_root(db).kind(db) != baml_db::SourceRootKind::Stdlib)
         .then(|| {
-            let text = desc.file.text(db);
-            let start: usize = desc.item_range.start().into();
-            let end: usize = desc.item_range.end().into();
+            let (text, range) = desc.file.shown(db, desc.item_range);
+            let start: usize = range.start().into();
+            let end: usize = range.end().into();
             text.get(start..end)
         })
         .flatten();
@@ -2285,7 +2285,10 @@ fn written_lines(db: &ProjectDatabase, file: SourceFile, range: TextRange) -> (u
     if file.expansion(db).is_none() {
         return definition_line_range(file.text(db), range.start().into(), range.end().into());
     }
-    let written = file.written_range(db, range);
+    let written = match file.shown(db, range) {
+        (text, range) if text == file.written_text(db) => range,
+        _ => file.written_range(db, range),
+    };
     definition_line_range(
         file.written_text(db),
         written.start().into(),

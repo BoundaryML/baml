@@ -46,6 +46,7 @@ class            baml.ast.Let                     <builtin>/baml/ast/ast.baml:64
 class            baml.ast.Test                    <builtin>/baml/ast/ast.baml:679
 class            baml.ast.AssocType               <builtin>/baml/ast/ast.baml:707
 type             baml.ast.Item                    <builtin>/baml/ast/ast.baml:727
+function         baml.comptime.error              <builtin>/baml/comptime/comptime.baml:15
 class            baml.crypto.Aes256GcmSiv         <builtin>/baml/crypto/aes_gcm_siv.baml:29
 class            baml.crypto.Aes128GcmSiv         <builtin>/baml/crypto/aes_gcm_siv.baml:113
 class            baml.crypto.ChaCha20Poly1305     <builtin>/baml/crypto/chacha20poly1305.baml:38

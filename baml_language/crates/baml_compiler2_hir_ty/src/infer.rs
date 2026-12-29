@@ -14775,7 +14775,21 @@ impl<'db> InferenceContext<'db> {
                 Some(baml_compiler2_hir::item_data::MethodOwner::Interface(_))
             )
         });
+        // Neither does code that `comptime` changed: it is what one type needs, and
+        // the clause is for all of them.
+        let is_changed_by_comptime = self.owner_function().is_some_and(|function| {
+            let file = function.file(self.db);
+            file.expansion(self.db).as_ref().is_some_and(|expansion| {
+                let range =
+                    baml_compiler2_hir::item_data::function_source_map(self.db, function).span;
+                baml_compiler2_hir::item_data::function_data(self.db, function)
+                    .name
+                    .contains(baml_base::VARIABLE_MARK)
+                    || expansion.is_changed_by_comptime(range)
+            })
+        });
         if !is_interface_default_method
+            && !is_changed_by_comptime
             && let ThrowsClause::Closed(declared) = self.throws_channels[0].clause.clone()
             && let Some(root) = self.body_root
         {

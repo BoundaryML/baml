@@ -394,6 +394,9 @@ fn emit_fn_symtab<M: Module>(
             &spec.display_name,
             func_display_name_includes_pkg(&lf.key),
         );
+        // Stack traces show a copy of a function with `comptime` code as the
+        // function that the user wrote.
+        let qualified = baml_base::without_variable_marks(&qualified);
         let offset = name_blob.len();
         name_blob.extend_from_slice(qualified.as_bytes());
         let name_len = u32::try_from(qualified.len()).unwrap_or(u32::MAX);

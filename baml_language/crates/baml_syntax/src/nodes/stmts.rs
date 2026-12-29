@@ -21,6 +21,7 @@ pub enum AnyStmt {
     While(Id<WhileStmt>),
     WhileLet(Id<WhileLetStmt>),
     For(Id<ForStmt>),
+    Comptime(Id<ComptimeStmt>),
     /// A `test`/`testset` nested in a testset.
     Test(Id<TestDef>),
     Bogus(Id<Bogus>),
@@ -166,5 +167,21 @@ pub enum AnyForInit {
 pub enum AnyForStep {
     Assign(Id<AssignStmt>),
     Expr(AnyExpr),
+    Bogus(Id<Bogus>),
+}
+
+/// `comptime for … { … }` or `comptime let … = …;`: a loop that is unrolled, or
+/// a variable that only compile-time code sees. As for a
+/// [`ComptimeExpr`](super::ComptimeExpr), no compiled program has one.
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ComptimeStmt {
+    pub kw: Token!["comptime"],
+    pub stmt: AnyComptimeStmt,
+}
+
+#[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AnyComptimeStmt {
+    For(Id<ForStmt>),
+    Let(Id<LetStmt>),
     Bogus(Id<Bogus>),
 }

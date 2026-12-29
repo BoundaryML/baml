@@ -32,6 +32,9 @@ class            reflect.CompileArtifact          <builtin>/reflect/reflect.baml
 class            reflect.Package                  <builtin>/reflect/reflect.baml:422
 function         reflect.signature                <builtin>/reflect/reflect.baml:691
 function         reflect.call_any                 <builtin>/reflect/reflect.baml:706
+function         reflect.fields                   <builtin>/reflect/reflect.baml:720
+function         reflect.field                    <builtin>/reflect/reflect.baml:742
+function         reflect.build                    <builtin>/reflect/reflect.baml:760
 interface        reflect.Tag                      <builtin>/reflect/tags.baml:7
 interface        reflect.ClassTag                 <builtin>/reflect/tags.baml:11
 interface        reflect.FieldTag                 <builtin>/reflect/tags.baml:17

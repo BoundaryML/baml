@@ -21,6 +21,7 @@ use baml_syntax::{
 use text_size::TextRange;
 
 use crate::{
+    comptime,
     read::{Reader, Target, nodes_under, nodes_where},
     text::blank,
 };
@@ -75,39 +76,13 @@ pub(crate) fn macros_of(db: &ProjectDatabase, root: SourceRoot) -> Macros {
         return macros;
     }
 
-    let trees: Vec<_> = files
-        .iter()
-        .map(|file| baml_parser::typed_tree(db, *file))
-        .collect();
-    let mut items = Vec::new();
-    let mut by_path: HashMap<ItemPath, Vec<usize>> = HashMap::new();
-    for (index, (file, tree)) in files.iter().zip(&trees).enumerate() {
-        let namespace = &file_package(db, *file).namespace_path;
-        let reader = Reader::new(tree);
-        let annotated = reader.annotated();
-        for &item in tree.list(tree.get(tree.root()).items) {
-            let range = reader.range(item.node_id());
-            let path = item_name(tree, item).map(|name| (namespace.clone(), name));
-            let has_macro = annotated
-                .iter()
-                .find(|target| range.contains_range(reader.target_range(**target)))
-                .and_then(|target| reader.macros_of(*target).first().copied())
-                .map(|attribute| {
-                    reader
-                        .text(reader.range(baml_syntax::tree::AnyNodeId::of(attribute)))
-                        .to_string()
-                });
-            if let Some(path) = &path {
-                by_path.entry(path.clone()).or_default().push(items.len());
-            }
-            items.push(Item {
-                file: index,
-                path,
-                declaration: item,
-                has_macro,
-            });
-        }
-    }
+    let package = Package::of(db, files);
+    let Package {
+        files,
+        trees,
+        items,
+        ..
+    } = &package;
 
     let mut kept: HashSet<usize> = HashSet::new();
     let mut pending: Vec<usize> = Vec::new();
@@ -140,90 +115,187 @@ pub(crate) fn macros_of(db: &ProjectDatabase, root: SourceRoot) -> Macros {
         }
     }
 
-    loop {
-        while let Some(index) = pending.pop() {
-            let item = &items[index];
-            let file = files[item.file];
-            let tree = &trees[item.file];
-            for (path, range) in uses(db, file, tree, item.declaration) {
-                for &used in by_path.get(&path).into_iter().flatten() {
-                    if let Some(attribute) = &items[used].has_macro {
-                        let user = item
-                            .path
-                            .as_ref()
-                            .map_or("a macro", |(_, name)| name.as_str());
-                        macros.errors.push((
-                            file,
-                            range,
-                            format!(
-                                "`{user}` uses `{}`, which is changed by `{attribute}`",
-                                path.1
-                            ),
-                        ));
-                    } else if kept.insert(used) {
-                        pending.push(used);
-                    }
+    macros
+        .errors
+        .extend(package.add_needed(db, &mut kept, pending));
+    macros.texts = package.texts(db, &kept);
+    macros
+}
+
+/// The declarations of a package.
+struct Package<'a> {
+    files: &'a [SourceFile],
+    trees: Vec<std::sync::Arc<FileTree>>,
+    items: Vec<Item>,
+    by_path: HashMap<ItemPath, Vec<usize>>,
+}
+
+impl<'a> Package<'a> {
+    fn of(db: &ProjectDatabase, files: &'a [SourceFile]) -> Self {
+        let trees: Vec<_> = files
+            .iter()
+            .map(|file| baml_parser::typed_tree(db, *file))
+            .collect();
+        let mut items = Vec::new();
+        let mut by_path: HashMap<ItemPath, Vec<usize>> = HashMap::new();
+        for (index, (file, tree)) in files.iter().zip(&trees).enumerate() {
+            let namespace = &file_package(db, *file).namespace_path;
+            let reader = Reader::new(tree);
+            let annotated = reader.annotated();
+            for &item in tree.list(tree.get(tree.root()).items) {
+                let range = reader.range(item.node_id());
+                let path = item_name(tree, item).map(|name| (namespace.clone(), name));
+                let has_macro = annotated
+                    .iter()
+                    .find(|target| range.contains_range(reader.target_range(**target)))
+                    .and_then(|target| reader.macros_of(*target).first().copied())
+                    .map(|attribute| {
+                        reader
+                            .text(reader.range(baml_syntax::tree::AnyNodeId::of(attribute)))
+                            .to_string()
+                    });
+                if let Some(path) = &path {
+                    by_path.entry(path.clone()).or_default().push(items.len());
                 }
+                items.push(Item {
+                    file: index,
+                    path,
+                    declaration: item,
+                    has_macro,
+                });
             }
         }
-        // `implements Check for Order` is needed when both of them are.
-        for (index, item) in items.iter().enumerate() {
-            let AnyItem::ImplementsFor(id) = item.declaration else {
-                continue;
-            };
-            if kept.contains(&index) || item.has_macro.is_some() {
-                continue;
-            }
-            let tree = &trees[item.file];
-            let node = tree.get(id);
-            let heads: Vec<ItemPath> = [node.target, node.self_ty]
-                .into_iter()
-                .flatten()
-                .flat_map(|ty| uses_under(db, files[item.file], tree, ty.node_id()))
-                .map(|(path, _)| path)
-                .collect();
-            let is_kept = |path: &ItemPath| {
-                by_path
-                    .get(path)
-                    .is_some_and(|items| items.iter().all(|item| kept.contains(item)))
-            };
-            if !heads.is_empty() && heads.iter().all(is_kept) {
-                kept.insert(index);
-                pending.push(index);
-            }
-        }
-        if pending.is_empty() {
-            break;
+        Self {
+            files,
+            trees,
+            items,
+            by_path,
         }
     }
 
-    macros.texts = files
-        .iter()
-        .enumerate()
-        .map(|(index, file)| {
-            let tree = &trees[index];
-            let reader = Reader::new(tree);
-            let source = file.text(db);
-            let mut text = blank(source);
-            for item in kept
-                .iter()
-                .map(|item| &items[*item])
-                .filter(|item| item.file == index)
-            {
-                let range =
-                    std::ops::Range::<usize>::from(reader.range(item.declaration.node_id()));
-                text.replace_range(range.clone(), &source[range]);
-                if let AnyItem::Function(id) = item.declaration
-                    && let Some(kw) = tree.get(id).macro_kw
-                {
-                    let range = std::ops::Range::<usize>::from(tree.tokens().range(kw.idx));
-                    text.replace_range(range.clone(), &" ".repeat(range.len()));
+    /// Adds what the items in `pending` use to `kept`, and what those use. The
+    /// result is what is wrong with the uses.
+    fn add_needed(
+        &self,
+        db: &ProjectDatabase,
+        kept: &mut HashSet<usize>,
+        mut pending: Vec<usize>,
+    ) -> Vec<(SourceFile, TextRange, String)> {
+        let mut errors = Vec::new();
+        loop {
+            while let Some(index) = pending.pop() {
+                let item = &self.items[index];
+                let file = self.files[item.file];
+                let tree = &self.trees[item.file];
+                for (path, range) in uses(db, file, tree, item.declaration) {
+                    for &used in self.by_path.get(&path).into_iter().flatten() {
+                        if let Some(attribute) = &self.items[used].has_macro {
+                            let user = item
+                                .path
+                                .as_ref()
+                                .map_or("a macro", |(_, name)| name.as_str());
+                            errors.push((
+                                file,
+                                range,
+                                format!(
+                                    "`{user}` uses `{}`, which is changed by `{attribute}`",
+                                    path.1
+                                ),
+                            ));
+                        } else if kept.insert(used) {
+                            pending.push(used);
+                        }
+                    }
                 }
             }
-            (*file, text)
-        })
+            // `implements Check for Order` is needed when both of them are.
+            for (index, item) in self.items.iter().enumerate() {
+                let AnyItem::ImplementsFor(id) = item.declaration else {
+                    continue;
+                };
+                if kept.contains(&index) || item.has_macro.is_some() {
+                    continue;
+                }
+                let tree = &self.trees[item.file];
+                let node = tree.get(id);
+                let heads: Vec<ItemPath> = [node.target, node.self_ty]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|ty| uses_under(db, self.files[item.file], tree, ty.node_id()))
+                    .map(|(path, _)| path)
+                    .collect();
+                let is_kept = |path: &ItemPath| {
+                    self.by_path
+                        .get(path)
+                        .is_some_and(|items| items.iter().all(|item| kept.contains(item)))
+                };
+                if !heads.is_empty() && heads.iter().all(is_kept) {
+                    kept.insert(index);
+                    pending.push(index);
+                }
+            }
+            if pending.is_empty() {
+                break;
+            }
+        }
+        errors
+    }
+
+    /// The text of every file with only the items in `kept`. Every byte is where
+    /// it is in the file.
+    fn texts(&self, db: &ProjectDatabase, kept: &HashSet<usize>) -> Vec<(SourceFile, String)> {
+        self.files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| {
+                let tree = &self.trees[index];
+                let reader = Reader::new(tree);
+                let source = file.text(db);
+                let mut text = blank(source);
+                for item in kept
+                    .iter()
+                    .map(|item| &self.items[*item])
+                    .filter(|item| item.file == index)
+                {
+                    let range =
+                        std::ops::Range::<usize>::from(reader.range(item.declaration.node_id()));
+                    text.replace_range(range.clone(), &source[range]);
+                    if let AnyItem::Function(id) = item.declaration
+                        && let Some(kw) = tree.get(id).macro_kw
+                    {
+                        // All of a macro runs at compile time.
+                        let mut words = comptime::keywords(tree, item.declaration.node_id());
+                        words.push(tree.tokens().range(kw.idx));
+                        for range in words {
+                            let range = std::ops::Range::<usize>::from(range);
+                            text.replace_range(range.clone(), &" ".repeat(range.len()));
+                        }
+                    }
+                }
+                (*file, text)
+            })
+            .collect()
+    }
+}
+
+/// The text of every file of `root` with only what the files `users` need, and
+/// those files as they are.
+pub(crate) fn needed_by(
+    db: &ProjectDatabase,
+    root: SourceRoot,
+    users: &[SourceFile],
+) -> Vec<(SourceFile, String)> {
+    let package = Package::of(db, root.files(db));
+    let pending: Vec<usize> = package
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| users.contains(&package.files[item.file]))
+        .map(|(index, _)| index)
         .collect();
-    macros
+    let mut kept: HashSet<usize> = pending.iter().copied().collect();
+    package.add_needed(db, &mut kept, pending);
+    package.texts(db, &kept)
 }
 
 fn has_macro_function(db: &ProjectDatabase, file: SourceFile) -> bool {
@@ -411,13 +483,23 @@ pub(crate) fn path_of(tree: &FileTree, node: AnyId) -> Option<Vec<(Name, TextRan
     )
 }
 
-/// The macros of `text` that are still in it, whole.
-pub(crate) fn macro_functions(tree: &FileTree) -> Vec<TextRange> {
-    let reader = Reader::new(tree);
+/// The macros of `tree` that are still in it.
+pub(crate) fn macro_ids(tree: &FileTree) -> Vec<Id<FunctionDef>> {
     tree.list(tree.get(tree.root()).items)
         .iter()
-        .filter(|item| matches!(item, AnyItem::Function(id) if tree.get(*id).macro_kw.is_some()))
-        .map(|item| reader.target_range(Target::Item(*item)))
+        .filter_map(|item| match item {
+            AnyItem::Function(id) if tree.get(*id).macro_kw.is_some() => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The ranges of [`macro_ids`], whole.
+pub(crate) fn macro_functions(tree: &FileTree) -> Vec<TextRange> {
+    let reader = Reader::new(tree);
+    macro_ids(tree)
+        .into_iter()
+        .map(|id| reader.target_range(Target::Item(AnyItem::Function(id))))
         .collect()
 }
 

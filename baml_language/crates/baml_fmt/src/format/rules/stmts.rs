@@ -9,9 +9,9 @@
 
 use baml_syntax::{
     nodes::{
-        AnyExpr, AnyForHeader, AnyForInit, AnyForStep, AnyStmt, AssignStmt, Block, CForHeader,
-        DeferStmt, EmptyStmt, ExprStmt, ForInHeader, ForStmt, LetElse, LetStmt, ParenForInHeader,
-        TypeBindingStmt, WhileLetStmt, WhileStmt,
+        AnyComptimeStmt, AnyExpr, AnyForHeader, AnyForInit, AnyForStep, AnyStmt, AssignStmt, Block,
+        CForHeader, ComptimeStmt, DeferStmt, EmptyStmt, ExprStmt, ForInHeader, ForStmt, LetElse,
+        LetStmt, ParenForInHeader, TypeBindingStmt, WhileLetStmt, WhileStmt,
     },
     token::TokenIdx,
     tree::{Id, NodeUnion as _},
@@ -316,6 +316,18 @@ impl FormatNode for ForStmt {
             Doc::HANG_LINE,
             f.expanded_block(f.tree.present(node.body)),
         ])
+    }
+}
+
+/// `comptime for …`, `comptime let …`
+impl FormatNode for ComptimeStmt {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        let stmt = match node.stmt {
+            AnyComptimeStmt::Bogus(bogus) => f.tree.absent(bogus),
+            stmt => f.alt(stmt),
+        };
+        f.docs.concat([f.keyword(node.kw), Doc::SPACE, stmt])
     }
 }
 
