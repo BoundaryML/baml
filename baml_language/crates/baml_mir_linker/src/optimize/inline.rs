@@ -69,6 +69,8 @@ struct CalleeSnapshot {
     cost: usize,
     reads_frame_types: bool,
     calls_a_value: bool,
+    /// Asks reflection about its own type parameters.
+    queries_type_params: bool,
 }
 
 /// Whether `body` invokes a function value (making it a higher-order function
@@ -104,6 +106,7 @@ pub(crate) fn inline_funcs(
     funcs: &mut [(PackageIdx, LocalFunc)],
     hotswap: bool,
     active_funcs: Option<&[bool]>,
+    reflect: Option<&super::reflect_fold::ReflectIds>,
 ) -> Vec<bool> {
     // 1. Parallel pre-pass: extract compact metadata for every function.
     let meta: Vec<FuncInlineMeta> = funcs
@@ -160,8 +163,9 @@ pub(crate) fn inline_funcs(
             }
             let (cost, reads_frame_types) = body_cost(&meta, Some(func_id), body)?;
             let higher_order = calls_a_value(body);
-            let eligible_size =
-                cost <= MAX_CALLEE_SIZE || (cost <= MAX_HIGHER_ORDER_CALLEE_SIZE && higher_order);
+            let queries_type_params = reflect.is_some_and(|ids| ids.queries_type_params(body));
+            let eligible_size = cost <= MAX_CALLEE_SIZE
+                || (cost <= MAX_HIGHER_ORDER_CALLEE_SIZE && (higher_order || queries_type_params));
             if !eligible_size {
                 return None;
             }
@@ -180,6 +184,7 @@ pub(crate) fn inline_funcs(
                     cost,
                     reads_frame_types,
                     calls_a_value: higher_order,
+                    queries_type_params,
                 },
             ))
         })
@@ -512,7 +517,14 @@ fn declared_callee<'a>(
 ) -> Option<Callee<'a>> {
     let snap = ctx.callees.get(&func_id)?;
     let fits = snap.cost <= MAX_CALLEE_SIZE
-        || (snap.cost <= MAX_HIGHER_ORDER_CALLEE_SIZE && snap.calls_a_value && passes_a_closure());
+        || (snap.cost <= MAX_HIGHER_ORDER_CALLEE_SIZE
+            && ((snap.calls_a_value && passes_a_closure())
+                // Known type arguments fold the callee's reflection queries,
+                // and with them most of its body.
+                || (snap.queries_type_params
+                    && type_arguments
+                        .iter()
+                        .all(|t| t.as_ref().is_some_and(TyTemplate::is_fully_concrete)))));
     if !fits {
         return None;
     }

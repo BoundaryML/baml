@@ -25,6 +25,7 @@ pub(crate) mod effects;
 pub(crate) mod inline;
 pub(crate) mod loops;
 pub(crate) mod redundancy;
+pub(crate) mod reflect_fold;
 pub(crate) mod scalar_replace;
 pub(crate) mod type_tests;
 pub(crate) mod values;
@@ -118,15 +119,26 @@ pub fn optimize_with_active(
         funcs,
         impl_rules,
         has_stub_packages,
+        root_package,
         ..
     } = program;
+    let reflect_ids = (opt >= OptLevel::Two && !hotswap && !*has_stub_packages)
+        .then(|| reflect_fold::ReflectIds::extract(packages, type_defs, funcs))
+        .flatten();
     let impl_index =
         devirtualize::ImplIndex::new(impl_rules, type_defs, func_layouts, *has_stub_packages);
 
     devirtualize::devirtualize_funcs(&impl_index, funcs, active_funcs);
 
     let o2 = (opt >= OptLevel::Two).then(|| {
-        let inlined = inline::inline_funcs(packages, &impl_index, funcs, hotswap, active_funcs);
+        let inlined = inline::inline_funcs(
+            packages,
+            &impl_index,
+            funcs,
+            hotswap,
+            active_funcs,
+            reflect_ids.as_ref(),
+        );
         // Second devirtualization pass only revisits functions where inlining
         // actually spliced a callee body and could have exposed concrete receivers.
         if inlined.iter().any(|&changed| changed) {
@@ -149,6 +161,23 @@ pub fn optimize_with_active(
             },
             escape,
             type_defs,
+            reflect: reflect_ids.as_ref().map(|ids| reflect_fold::Env {
+                ids,
+                type_defs,
+                impl_index: &impl_index,
+                unprefixed_package: packages
+                    .iter()
+                    .find(|p| {
+                        p.idx == *root_package
+                            && p.meta
+                                .claimed
+                                .name
+                                .as_deref()
+                                .unwrap_or(p.display_name.as_str())
+                                == "user"
+                    })
+                    .map(|p| p.idx),
+            }),
         }
     });
     funcs.par_iter_mut().enumerate().for_each(|(idx, (_, lf))| {
@@ -355,6 +384,8 @@ struct O2Env<'a> {
     types: scalar_replace::LinkedTypeEnv<'a>,
     escape: &'a crate::escape::ProgramEscape,
     type_defs: &'a [(PackageIdx, LocalTypeDef)],
+    /// `None` where reflection queries must be left to the runtime.
+    reflect: Option<reflect_fold::Env<'a>>,
 }
 
 /// Optimize `func` and its lambdas at O1, or at O2 when `o2` is given.
@@ -400,6 +431,9 @@ fn optimize_body(
         cleanup::merge_linear_blocks(body);
         let mut changed = false;
         if let Some(o2) = o2 {
+            if let Some(env) = &o2.reflect {
+                changed |= reflect_fold::run(env, body, arity);
+            }
             changed |= values::fold_constants(body, arity);
             cleanup::eliminate_dead_blocks(body);
             changed |= scalar_replace::run(&o2.types, body, arity);
