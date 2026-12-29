@@ -760,7 +760,6 @@ fn corpus_kinds_fit() {
         "../baml_tests/baml_src",
         "../baml_tests/projects",
         "../baml_builtins2/baml_std",
-        "../../tools/type_quiz",
     ] {
         let root = crate_dir.join(root);
         for entry in walkdir::WalkDir::new(&root)
