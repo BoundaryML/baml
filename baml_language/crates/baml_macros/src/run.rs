@@ -7,15 +7,10 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc,
-    time::{Duration, Instant},
 };
 
 use baml_db::{ProjectDatabase, SourceRoot};
 use serde::{Deserialize, Serialize};
-
-/// How long the macros of one package may run.
-const TIME_LIMIT: Duration = Duration::from_secs(10);
 
 /// What the program prints before its answer. A macro can print too.
 const MARKER: &str = "@@baml-macro-answer@@";
@@ -200,7 +195,6 @@ pub(crate) fn run(
     else {
         unreachable!("all three are piped");
     };
-    let (sender, output) = mpsc::channel();
     // A pipe holds little, so each has a thread. The threads end with the child.
     std::thread::spawn(move || {
         // A child that ends early closes the pipe, and its exit says why.
@@ -211,33 +205,13 @@ pub(crate) fn run(
         let _ = stderr.read_to_end(&mut text);
         String::from_utf8_lossy(&text).into_owned()
     });
-    std::thread::spawn(move || {
-        let mut text = Vec::new();
-        let _ = stdout.read_to_end(&mut text);
-        let _ = sender.send(String::from_utf8_lossy(&text).into_owned());
-    });
-    let started = Instant::now();
-    let Ok(output) = output.recv_timeout(TIME_LIMIT) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(format!(
-            "it did not finish in {} seconds",
-            TIME_LIMIT.as_secs()
-        ));
-    };
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < TIME_LIMIT => {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("it did not exit".to_string());
-            }
-        }
-    };
+    // A macro can take as long as it needs, as in Rust.
+    let mut output = Vec::new();
+    let _ = stdout.read_to_end(&mut output);
+    let output = String::from_utf8_lossy(&output);
+    let status = child
+        .wait()
+        .map_err(|error| format!("cannot wait for it: {error}"))?;
     let errors = errors.join().unwrap_or_default();
     let Some((printed, answer)) = output.rsplit_once(MARKER) else {
         let errors = errors.trim();

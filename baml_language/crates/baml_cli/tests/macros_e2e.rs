@@ -400,21 +400,6 @@ class C {
     }
 }
 
-#[test]
-fn a_macro_that_never_ends_is_stopped() {
-    check_reports(
-        r#"macro function forever(f: baml.ast.Function) -> baml.ast.Item[] {
-    while (true) {}
-    [f]
-}
-
-#[forever]
-function f() -> int { 1 }
-"#,
-        &["6: `forever` failed: it did not finish in 10 seconds"],
-    );
-}
-
 /// `baml lsp`, which is stopped when this is dropped.
 struct Editor {
     server: std::process::Child,
