@@ -11,7 +11,7 @@ const Fast = openai.ResponsesClient.new(
     api_key = "test-key",
 );
 
-// Backtick value in `prompt:` position (the originally reported crash).
+// Backtick value in a `prompt_template` (the originally reported crash).
 function Greet_spec(name: string) -> ai.FunctionSpec<string> {
     ai.FunctionSpec<string> {
         spec_name: "Greet",

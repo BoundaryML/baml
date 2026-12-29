@@ -12,8 +12,7 @@
 //     (test-block locals are boxed by the VM);
 //   * cross-namespace names are `root.`-absolute;
 //   * the mock's port is only known at runtime, so the client is constructed
-//     inside the case and handed to `ai.Agent.new(client = …)` — which is
-//     exactly what a direct `Fn(args)` call desugars to.
+//     inside the case and handed to `ai.Agent.new(client = …)`.
 //
 // The two endpoints differ on media INPUT: /images/generations is text-only
 // (editing lives behind the multipart /images/edits), while the gateway's

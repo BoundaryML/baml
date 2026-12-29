@@ -63,9 +63,6 @@ pub const BYTECODE_DEFAULT_MODE: InvocationMode = InvocationMode::Timing;
 /// **Fixed support boundary.** Native instrumentation is currently unsupported and must
 /// remain Hidden until implemented.
 pub const NATIVE_DEFAULT_MODE: InvocationMode = InvocationMode::Hidden;
-/// **Observability semantics.** AI calls are identified from entry; changing mode affects
-/// announcements and ancestry.
-pub const AI_DEFAULT_MODE: InvocationMode = InvocationMode::Span;
 /// **Measure first.** Entries in each VM thread's direct-mapped call-path cache,
 /// which a call checks before the call-path map. A power of two. Each entry is about 48
 /// bytes, allocated when the thread first repeats a call path; two hot call sites that

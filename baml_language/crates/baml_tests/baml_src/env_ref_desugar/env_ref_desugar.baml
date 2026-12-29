@@ -109,7 +109,7 @@ function EnvRefDesugarFnClientId() -> string {
 
 // ─── dynamic client selection ────────────────────────────────────────────────
 
-// A runtime `"provider/model"` string in `client:` position: not a literal, so
+// A runtime `"provider/model"` string as the default client: not a literal, so
 // `ai.clients.resolve` maps it to a client.
 function EnvRefDynSelector() -> string {
     "openai/gpt-4o-mini"

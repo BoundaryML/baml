@@ -610,8 +610,8 @@ source: crates/baml_tests/src/generated_tests.rs
   │        ·          ───────────────
   │        ╰────
   ├─▶   ☞ duplicate function definition
-  │        ╭─[function_decls.baml:492:13]
-  │    492 │ function    ExtraWhitespace   (   a   :   int   ,   b   :   int   )   ->   int   {
+  │        ╭─[function_decls.baml:469:13]
+  │    469 │ function    ExtraWhitespace   (   a   :   int   ,   b   :   int   )   ->   int   {
   │        ·             ───────────────
   │        ╰────
   ╰─▶   ☞ duplicate type definition
@@ -639,8 +639,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [validation] E0011
 
   × name `Minimal` defined 2 times as: enum, function
-   ╭─[function_decls.baml:5:10]
- 5 │ function Minimal() -> int {
+   ╭─[function_decls.baml:4:10]
+ 4 │ function Minimal() -> int {
    ·          ───┬───
    ·             ╰── duplicate function definition
    ╰────
@@ -653,10 +653,10 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0001
 
   × mismatched types
-    ╭─[function_decls.baml:72:167]
- 72 │ ╭─▶ function DeepFnReturn() -> (x: int) -> ((y: int) -> ((z: int) -> ((w: int) -> map<string, int | string | bool> throws never) throws never) throws never) throws never {
- 73 │ │       1
- 74 │ ├─▶ }
+    ╭─[function_decls.baml:71:167]
+ 71 │ ╭─▶ function DeepFnReturn() -> (x: int) -> ((y: int) -> ((z: int) -> ((w: int) -> map<string, int | string | bool> throws never) throws never) throws never) throws never {
+ 72 │ │       1
+ 73 │ ├─▶ }
     · ╰──── expected `(x: int) -> ((y: int) -> ((z: int) -> ((w: int) -> map<string, int | string | bool> throws never) throws never) throws never) throws never`, found `1`
     ╰────
 
@@ -877,8 +877,8 @@ source: crates/baml_tests/src/generated_tests.rs
     ·               ╰── duplicate function definition
     ╰────
   ╰─▶   ☞ first defined as function here
-          ╭─[function_decls.baml:23:10]
-       23 │ function ManyParams(first_parameter: int, second_parameter: string, third_parameter: bool, fourth_parameter: float) -> string {
+          ╭─[function_decls.baml:22:10]
+       22 │ function ManyParams(first_parameter: int, second_parameter: string, third_parameter: bool, fourth_parameter: float) -> string {
           ·          ──────────
           ╰────
 

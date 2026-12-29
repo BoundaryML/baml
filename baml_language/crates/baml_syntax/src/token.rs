@@ -232,12 +232,6 @@ pub enum TokenKind {
     #[token("env")]
     Env,
     #[group(contextual)]
-    #[token("prompt")]
-    Prompt,
-    #[group(contextual)]
-    #[token("tools")]
-    Tools,
-    #[group(contextual)]
     #[token("self")]
     SelfValue,
     /// Spelled by a one-character word, so it needs an explicit edge over
@@ -245,21 +239,6 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("_", priority = 3)]
     Underscore,
-    #[group(contextual)]
-    #[token("spec")]
-    Spec,
-    #[group(contextual)]
-    #[token("stream")]
-    Stream,
-    #[group(contextual)]
-    #[token("render_prompt")]
-    RenderPrompt,
-    #[group(contextual)]
-    #[token("build_request")]
-    BuildRequest,
-    #[group(contextual)]
-    #[token("parse")]
-    Parse,
     #[group(contextual)]
     #[token("catch_all_panics")]
     CatchAllPanics,
@@ -699,9 +678,6 @@ pub mod sets {
         /// The keyword of `value.upcast<Interface>()`; `as` is its removed
         /// spelling, kept only for its diagnostic.
         UpcastKw = Upcast | As;
-        /// The selector of the removed `F@spec`, `F@stream`, …, kept only for
-        /// its diagnostic.
-        SpecSelector = Spec | Stream | RenderPrompt | BuildRequest | Parse;
         EndTagKw = Endfor | Endif;
         /// A `///` line or a `//baml:` directive: what a declaration may own
         /// before its attributes and keyword.

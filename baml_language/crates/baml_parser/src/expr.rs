@@ -28,7 +28,7 @@ use baml_syntax::{
         Ident, KindSet, TokenKind, TokenSet as _, ctx, kw, punct,
         sets::{
             AnyArrow, CatchKw, LetIntroducer, LiteralExprToken, MemberDot, NameToken, SiteToken,
-            SpecSelector, StringToken, UpcastKw,
+            StringToken, UpcastKw,
         },
     },
     tree::{AnyNodeId, Bogus, Id, Missing, SepItem},
@@ -408,7 +408,10 @@ fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) 
             };
         } else if p.cur.at(TokenKind::At)
             && !p.cur.has_newline_ahead()
-            && p.cur.nth_in::<SpecSelector>(1)
+            && matches!(
+                p.cur.text_at(1),
+                Some("spec" | "stream" | "render_prompt" | "build_request" | "parse")
+            )
             && let Some(dot) = p.cur.eat_in::<MemberDot>()
         {
             // The removed `F@spec`: a member access with no name. An attribute

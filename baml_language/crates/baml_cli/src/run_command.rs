@@ -1031,8 +1031,7 @@ impl RunArgs {
 
     /// Just/npm-style flat list of runnable targets, grouped by kind
     /// (scripts → namespaces → functions) under bold-purple section
-    /// headers. Auto-derived `to_json` / `from_json`, companion
-    /// constructors, and other compiler-synthesized helpers are hidden
+    /// headers. Auto-derived `to_json` / `from_json` and other compiler-synthesized helpers are hidden
     /// by default — `--include-generated` shows them.
     fn write_list(
         out: &mut dyn Write,
@@ -1050,8 +1049,8 @@ impl RunArgs {
 
         // Visible by default: user-authored entries only. Pass
         // `--include-generated` to expose compiler-synthesized helpers
-        // (autoderive `to_json` / `from_json` per class, companion
-        // `$new` constructors per client, internal `$init` etc).
+        // (autoderive `to_json` / `from_json` per class, internal
+        // `$init` etc).
         let visible: Vec<&ListedFunction> = if include_generated {
             functions.iter().collect()
         } else {

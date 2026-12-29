@@ -2956,11 +2956,13 @@ mod tests {
     }
 
     #[test]
-    fn llm_function_keeps_a_throwing_binding_and_is_reported() {
+    fn unsupported_function_keeps_a_throwing_binding_and_is_reported() {
         let sdk = generate(&pool());
         let root = file(&sdk, "index.ts");
         assert!(root.contains("export const Extract_sync = defineFunction(\"user.Extract\""));
-        assert!(root.contains("import { defineFunction } from \"./_baml_native.js\";"));
+        assert!(
+            root.contains("import { defineFunction, type BamlType } from \"./_baml_native.js\";")
+        );
         assert!(
             sdk.skipped
                 .iter()

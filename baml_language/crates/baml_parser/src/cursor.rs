@@ -455,8 +455,8 @@ impl<'t> Cursor<'t> {
     /// which never start an expression statement.
     pub(crate) fn looks_like_removed_ai_function_body(&self, open: usize) -> bool {
         matches!(
-            self.kind_at_sig(open + 1),
-            Some(TokenKind::Client | TokenKind::Prompt | TokenKind::Tools)
+            self.sig(open + 1).map(|idx| self.text_of(idx)),
+            Some("client" | "prompt" | "tools")
         ) && self.kind_at_sig(open + 2) == Some(TokenKind::Colon)
     }
 }

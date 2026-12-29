@@ -1,8 +1,7 @@
 //! Items, declarations, parameters, generics and attributes.
 
 use super::{
-    AnyExpr, AnyType, ArgList, BacktickString, Block, LetStmt, Name, PathSegment, StringLit,
-    TypeBindingStmt,
+    AnyExpr, AnyType, ArgList, Block, LetStmt, Name, PathSegment, StringLit, TypeBindingStmt,
 };
 use crate::{
     AnyNode, Node, Walk,
@@ -82,13 +81,6 @@ pub struct ThrowsClause {
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyFunctionBody {
     Expr(Id<Block>),
-    Bogus(Id<Bogus>),
-}
-
-#[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AnyStringLike {
-    String(Id<StringLit>),
-    Backtick(Id<BacktickString>),
     Bogus(Id<Bogus>),
 }
 

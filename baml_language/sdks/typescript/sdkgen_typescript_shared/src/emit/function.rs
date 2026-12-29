@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, rc::Rc};
 use baml_sdkgen_types::{FunctionArgumentDefault, Ty};
 
 /// Async/sync marker carried by factory bindings. Each BAML `Function`
-/// (and each of its companions) fans out into one async binding (the plain
+/// fans out into one async binding (the plain
 /// name) and one blocking `_sync` binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SyncAsync {
@@ -19,11 +19,9 @@ pub(crate) enum SyncAsync {
 
 pub(crate) struct TypeScriptFunction {
     /// TS identifier. Async form = BAML name verbatim; blocking form =
-    /// `<name>_sync`. Companion forms (`foo$stream`, `foo_spec`) are also
-    /// `TypeScriptFunction` stubs.
+    /// `<name>_sync`.
     pub(crate) name: String,
-    /// FQN passed as the first arg to `defineFunction`. Carries the
-    /// `@<suffix>` tail for companions.
+    /// FQN passed as the first arg to `defineFunction`.
     pub(crate) baml_fqn: String,
     /// `Sync` or `Async`.
     pub(crate) mode: SyncAsync,

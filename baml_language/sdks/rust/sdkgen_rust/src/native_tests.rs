@@ -378,7 +378,11 @@ fn what_the_library_cannot_run_is_skipped_with_a_reason_and_generics_are_not() {
             .map(|w| w.reason.clone())
             .unwrap_or_else(|| panic!("no skip for {fqn}"))
     };
-    assert!(reason("extract").contains("type"));
+    assert!(
+        reason("extract").contains("needs a handle"),
+        "{}",
+        reason("extract")
+    );
     // A function of another package is generated: callable when the library
     // exports it, "not available natively" otherwise.
     assert!(

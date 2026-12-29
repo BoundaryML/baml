@@ -738,8 +738,7 @@ fn upcast_is_an_ordinary_word_outside_the_view() {
         // declarations with their own keywords
         "test upcast { }",
         "test \"t\" { let upcast = 1; assert.equal(upcast, 1) }",
-        "function upcast(x: string) -> string { client: \"openai/gpt-4o\" prompt: `hi` }",
-        "function f(upcast: string) -> string { client: upcast prompt: `hi` }",
+        "function upcast(x: string) -> string { x }",
         "class C { x int @alias(upcast) @@upcast }",
         "//baml:upcast\nfunction f() -> int { 1 }",
     ];

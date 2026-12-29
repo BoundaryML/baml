@@ -387,7 +387,7 @@ test "google splits system and maps user prompt" {
     )
 }
 
-// ── the compiler-generated `prompt:` role defaults (assemble_llm_prompt) ─────
+// ── the role defaults of `assemble_llm_prompt` ─────
 
 function RolelessShape_spec() -> ai.FunctionSpec<string> {
     ai.FunctionSpec<string> {

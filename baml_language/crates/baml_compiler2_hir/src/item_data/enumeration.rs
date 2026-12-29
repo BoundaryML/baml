@@ -18,8 +18,7 @@ use crate::{
 };
 
 /// Declare an enumeration query: `file_<plural>(file) -> Vec<XLoc>`, ordered by
-/// source position. Derived functions share their parent's span, so they
-/// sort beside it.
+/// source position.
 macro_rules! file_items {
     ($(#[$meta:meta])* $name:ident, $map:ident, $loc:ident) => {
         $(#[$meta])*
@@ -28,7 +27,7 @@ macro_rules! file_items {
             let item_tree = crate::file_item_tree(db, file);
             let mut items: Vec<_> = item_tree.$map.iter().collect();
             // Source position, then a stable tiebreaker for items that share an
-            // offset: derived functions sit at their parent's offset, and
+            // offset (a synthesized function sits at `0..0`), and
             // `$map` is an `FxHashMap` (nondeterministic iteration), so ties must
             // be broken by a position-independent key — otherwise this query's
             // value (and its early-cutoff) would be unstable across rebuilds.
@@ -54,7 +53,7 @@ file_items!(
     ClassLoc
 );
 file_items!(
-    /// Every function in `file`, in source order (derived ones beside their parent). Includes methods.
+    /// Every function in `file`, in source order. Includes methods.
     file_functions,
     functions,
     FunctionLoc

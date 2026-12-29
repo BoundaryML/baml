@@ -248,7 +248,7 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("ai", "events/events.baml"),
     builtin!("ai", "journal.baml"),
     // Render-context surface (`ai.Context`, `ai.Role`, `ai.OutputFormat`,
-    // `ai.ContextClient`) — the `ctx` object LLM prompt bodies touch.
+    // `ai.ContextClient`) — the `ctx` object prompt templates touch.
     builtin!("ai", "context.baml"),
     builtin!("ai", "spec.baml"),
     builtin!("ai", "tools/tools.baml"),

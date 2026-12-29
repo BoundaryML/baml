@@ -296,39 +296,6 @@ function f(seed: int) -> int throws never {
     }
 
     #[test]
-    fn a_synthesized_companion_is_never_offered() {
-        // `summarize@stream` and friends resolve, but no reader can write an
-        // `@` in a name, so an enumeration of what to WRITE drops them.
-        let test = CursorTest::new(
-            r#"function summarize(input: string) -> string {
-    `Summarize ${input}`
-}
-
-function f() -> int throws never {
-    <[CURSOR]
-    0
-}
-"#,
-        );
-        let labels = labels(&complete(&test))
-            .into_iter()
-            .map(str::to_string)
-            .collect::<Vec<_>>();
-        assert!(
-            labels.iter().any(|label| label == "summarize"),
-            "the function itself completes: {labels:?}"
-        );
-        assert!(
-            !labels.iter().any(|label| label.contains('@')),
-            "no companion spelling is offerable: {:?}",
-            labels
-                .iter()
-                .filter(|label| label.contains('@'))
-                .collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
     fn a_shadowed_name_is_offered_once_as_the_binding_that_wins() {
         let test = CursorTest::new(
             r#"function f(x: int) -> int throws never {
@@ -512,10 +479,6 @@ function f() -> int throws never {
         );
         let http = items.iter().find(|item| item.label == "http").unwrap();
         assert_eq!(http.kind, CompletionKind::Package);
-        assert!(
-            !labels.iter().any(|label| label.contains('$')),
-            "no companion spellings"
-        );
     }
 
     #[test]

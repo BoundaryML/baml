@@ -159,7 +159,7 @@ Use that class as the function's return type. Put `ctx.output_format()` in the s
 
 <BamlProject id="vision" file="baml_src/main.baml" regions={["extract"]} annotation="vision-extract" />
 
-- `ctx` is the prompt context BAML supplies to the function.
+- `ctx` is the prompt context BAML supplies to the `prompt` template.
 - `ctx.output_format()` generates output instructions from `Receipt`, including its fields, types, and descriptions. Interpolating it here adds those instructions to the system message.
 - Update `Receipt` when the output shape changes. BAML generates the corresponding instructions; you don't need to repeat the schema in your prompt.
 

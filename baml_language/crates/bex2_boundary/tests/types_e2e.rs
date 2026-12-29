@@ -8,7 +8,7 @@
 //!
 //! Fixtures:
 //! - `types_kinds/`: every kind `describe` writes, methods (one class in a
-//!   namespace), generics, an LLM function (left out);
+//!   namespace), generics;
 //! - `types_native_sdk/`: a program, with `old_describe.json`, the
 //!   `describe` the previous native library gave for it (the form today's
 //!   SDK runtimes were written against), and its digest under `_digest`.

@@ -344,25 +344,22 @@ fn shape(tree: &FileTree) -> Vec<String> {
             note(child_scope(skipped), skipped, &mut scope_comments);
         }
         let children = parts.children;
-        match id.typed() {
-            AnyId::BacktickString(template) => {
-                // The text with every non-text part held out, dedented: what
-                // the literal means, whatever its layout.
-                let joined: String = tree
-                    .list(tree.get(template).parts)
-                    .iter()
-                    .map(|part| match *part {
-                        AnyTemplatePart::Chunk(chunk) => tree.token_text(chunk.idx),
-                        AnyTemplatePart::Interp(_)
-                        | AnyTemplatePart::For(_)
-                        | AnyTemplatePart::If(_)
-                        | AnyTemplatePart::Bogus(_) => "\0",
-                    })
-                    .collect();
-                parts.out.push(' ');
-                parts.out.push_str(&dedent_backtick(&joined));
-            }
-            _ => {}
+        if let AnyId::BacktickString(template) = id.typed() {
+            // The text with every non-text part held out, dedented: what
+            // the literal means, whatever its layout.
+            let joined: String = tree
+                .list(tree.get(template).parts)
+                .iter()
+                .map(|part| match *part {
+                    AnyTemplatePart::Chunk(chunk) => tree.token_text(chunk.idx),
+                    AnyTemplatePart::Interp(_)
+                    | AnyTemplatePart::For(_)
+                    | AnyTemplatePart::If(_)
+                    | AnyTemplatePart::Bogus(_) => "\0",
+                })
+                .collect();
+            parts.out.push(' ');
+            parts.out.push_str(&dedent_backtick(&joined));
         }
         lines.push(parts.out);
         stack.extend(

@@ -272,8 +272,7 @@ fn member_position_at(
 
     // Innermost claim wins (`a.b(c.d)` — the argument's member span nests
     // inside the call's expression span), searched across EVERY candidate
-    // function: derived functions alias their parent's span, and the real
-    // expressions may live in any of the family.
+    // function: at a boundary offset two adjacent functions both cover it.
     let mut claim: Option<Claim<'_>> = None;
     let mut seen: Vec<baml_compiler2_hir::body::BodyOwnerId<'_>> = Vec::new();
     for scope_id in scope_candidates_at(db, file, index, offset) {
@@ -817,8 +816,7 @@ pub fn object_literal_at<'db>(
 }
 
 /// The body a scope belongs to, with everything a position query reads from
-/// it. `seen` keeps a function's family (derived functions share their
-/// parent's span) from being walked twice.
+/// it. `seen` keeps a function from being walked twice.
 fn body_at<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     index: &'db FileSemanticIndex<'db>,
@@ -903,9 +901,9 @@ fn local_in_scope<'db>(
 
 /// Every scope that can own code at `offset`: the position-derived pick
 /// first (the fast, unambiguous common case), then the body scope of every
-/// function whose span covers the offset. Derived functions
-/// alias their parent's span — `scope_at_offset`'s single pick among that
-/// family is arbitrary, so position resolution must try them all.
+/// function whose span covers the offset. At a boundary offset two adjacent
+/// functions both cover it and `scope_at_offset` picks only one, so position
+/// resolution must try them all.
 fn scope_candidates_at(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -948,8 +946,7 @@ pub(crate) fn enclosing_body_scope(
 
 /// The body owner of `owner_scope` (as [`enclosing_body_scope`] returns it):
 /// a function, or a global variable. The recorded item↔scope link, not a
-/// span match — a span cannot tell derived functions apart (they
-/// share one declaration span).
+/// span match.
 pub(crate) fn scope_body_owner<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     index: &FileSemanticIndex<'db>,
@@ -1123,8 +1120,7 @@ pub(crate) fn template_position_at(
     let hit = |span: TextRange| span.contains(offset) || span.end() == offset;
 
     // The innermost template across every function whose span holds the
-    // cursor — scope lookup alone is ambiguous here, because derived
-    // functions alias their parent's span.
+    // cursor.
     let mut innermost: Option<(
         baml_compiler2_hir::loc::FunctionLoc<'_>,
         baml_compiler2_ast::ExprId,
@@ -1155,9 +1151,7 @@ pub(crate) fn template_position_at(
             }
         }
     }
-    let Some((func_loc, template_id, _)) = innermost else {
-        return None;
-    };
+    let (func_loc, template_id, _) = innermost?;
 
     let body = baml_compiler2_hir::body::function_body(db, func_loc);
     let baml_compiler2_hir::body::FunctionBody::Expr(expr_body) = body.as_ref() else {
@@ -1568,11 +1562,6 @@ pub(crate) fn member_resolution_target<'db>(
     match resolution {
         MemberResolution::Field { class, field } => {
             let field_index = match class {
-                // Read the canonical (PPIR) tree, not the HIR pre-expansion
-                // tree: an inferred `class` can be a synthetic `$stream` class
-                // (the type of a streamed partial), which is absent
-                // pre-expansion. Its field name-spans alias the user-authored
-                // class's, so navigation still lands on real source.
                 DeclRef::Source(class) => item_data::class_data(db, *class)
                     .fields
                     .iter()

@@ -25,12 +25,3 @@ function prompt_template(
     };
     render
 }
-
-/// A spec's `prompt_template` that is one fixed text.
-function prompt_text(
-    text: string,
-) -> (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError {
-    (_: ai.OutputFormat) -> {
-        ai.internal.assemble_llm_prompt([text], [])
-    }
-}

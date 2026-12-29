@@ -11,8 +11,7 @@ A function requesting auto (`null` / no explicit policy) inherits
 `AutoTelemetryLevel`. The engine reads `BAML_TELEMETRY` once at startup:
 
 - `low`: auto functions are unobserved.
-- `medium` (default): ordinary auto functions produce timing aggregates; auto LLM
-  functions produce spans with their default input/output/error captures.
+- `medium` (default): auto functions produce timing aggregates.
 - `high`: supported auto functions produce spans, without extra input or output
   capture.
 

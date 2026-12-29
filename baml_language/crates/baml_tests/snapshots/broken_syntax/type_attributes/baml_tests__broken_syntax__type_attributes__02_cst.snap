@@ -171,7 +171,7 @@ SourceFile@100..833
         at: At "@" @430..431
         path: DottedName@431..442
           head: Name@431..437
-            token: Stream "stream" @431..437
+            token: Word "stream" @431..437
           dot: Dot "." @437..438
           name: Name@438..442
             token: Word "done" @438..442
@@ -220,7 +220,7 @@ SourceFile@100..833
         at: At "@" @627..628
         path: DottedName@628..639
           head: Name@628..634
-            token: Stream "stream" @628..634
+            token: Word "stream" @628..634
           dot: Dot "." @634..635
           name: Name@635..639
             token: Word "done" @635..639
@@ -372,7 +372,7 @@ SourceFile@154..758
         token: Word "EFoo" @294..298
   items: Bogus@299..311
     tokens: At "@" @299..300
-    tokens: Stream "stream" @300..306
+    tokens: Word "stream" @300..306
     tokens: Dot "." @306..307
     tokens: Word "done" @307..311
   items: TypeAliasDef@313..348
@@ -391,7 +391,7 @@ SourceFile@154..758
     tokens: RParen ")" @363..364
     tokens: Whitespace " " @364..365
     tokens: At "@" @365..366
-    tokens: Stream "stream" @366..372
+    tokens: Word "stream" @366..372
     tokens: Dot "." @372..373
     tokens: Word "done" @373..377
   items: TypeAliasDef@379..417
@@ -467,7 +467,7 @@ SourceFile@154..758
     body: <missing @560>
   items: Bogus@560..597
     tokens: At "@" @560..561
-    tokens: Stream "stream" @561..567
+    tokens: Word "stream" @561..567
     tokens: Dot "." @567..568
     tokens: Word "done" @568..572
     tokens: RParen ")" @572..573
@@ -532,7 +532,7 @@ SourceFile@154..758
     body: <missing @726>
   items: Bogus@726..758
     tokens: At "@" @726..727
-    tokens: Stream "stream" @727..733
+    tokens: Word "stream" @727..733
     tokens: Dot "." @733..734
     tokens: Word "done" @734..738
     tokens: Whitespace " " @738..739
@@ -625,7 +625,7 @@ SourceFile@157..616
         at: At "@" @263..264
         path: DottedName@264..275
           head: Name@264..270
-            token: Stream "stream" @264..270
+            token: Word "stream" @264..270
           dot: Dot "." @270..271
           name: Name@271..275
             token: Word "done" @271..275
@@ -691,7 +691,7 @@ SourceFile@157..616
         at: At "@" @410..411
         path: DottedName@411..422
           head: Name@411..417
-            token: Stream "stream" @411..417
+            token: Word "stream" @411..417
           dot: Dot "." @417..418
           name: Name@418..422
             token: Word "done" @418..422

@@ -1867,7 +1867,7 @@ test "bedrock_stream_text" {
     )
 }
 
-// The typed path a generated `Fn_stream` binding takes.
+// The typed path a streaming call takes.
 function bedrock_stream_from_spec() -> string {
     root.llm_mock.mock_eventstream_serve(
         _stream_frames("end_turn", true),

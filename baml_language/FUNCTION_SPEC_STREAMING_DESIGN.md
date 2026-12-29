@@ -1,6 +1,10 @@
 # FunctionSpec, streaming, and FFI values: reset-friendly design
 
-Status: implemented in the current working tree; focused validation complete
+> **Superseded:** AI functions and their `@spec` / `@stream` companions were
+> removed. This document records the earlier design. An `ai.FunctionSpec` is now
+> an ordinary value that a function builds and returns.
+
+Status: superseded
 Scope: preserve the useful behavior from `codex/function-spec-streaming-redesign` while removing the cross-layer function-operation redesign
 Baseline: surgically restored to `origin/canary` semantics inside `codex/function-spec-streaming-redesign`, then replayed by concern
 

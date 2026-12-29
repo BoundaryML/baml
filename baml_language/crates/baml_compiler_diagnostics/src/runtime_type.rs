@@ -109,23 +109,6 @@ pub fn unspecialized_reflected_generic(name: &str) -> Diagnostic {
     )
 }
 
-/// E0165 — a reflected generic callable was invoked without its type arguments.
-///
-/// The sibling above covers *extraction*: a callable whose signature still
-/// mentions its own type parameters cannot even be handed out. This one covers
-/// the callables that get past that edge — a companion whose signature is free
-/// of `T` but whose body still materializes it. Invoking one would fail inside
-/// the body as an internal error, so reflection refuses it up front.
-pub fn unspecialized_reflected_generic_call(name: &str) -> Diagnostic {
-    Diagnostic::error(
-        DiagnosticId::UnspecializedReflectedGeneric,
-        format!(
-            "generic function `{name}` cannot be invoked through reflection: its body needs \
-             type arguments"
-        ),
-    )
-}
-
 /// E0002 — a value name was written where a type argument belongs. A runtime
 /// type enters a type position only through a `let type T = value;` binding;
 /// the slot then names `T`.
@@ -310,11 +293,6 @@ mod tests {
                 unspecialized_reflected_generic("root.Extract"),
                 "E0165",
                 "generic function `root.Extract` cannot be extracted through reflection: its signature still mentions its own type parameters",
-            ),
-            (
-                unspecialized_reflected_generic_call("GenericList@render_prompt"),
-                "E0165",
-                "generic function `GenericList@render_prompt` cannot be invoked through reflection: its body needs type arguments",
             ),
             (
                 computed_generic_argument_requires_let_type("runtime_t"),

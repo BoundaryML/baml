@@ -243,8 +243,8 @@ test "chat_openai_message_text" {
     assert.equal(chat_openai_message_text(), "You are terse.//Say pong.")
 }
 
-// A prompt with no `${role(...)}` marker is legacy system content. The
-// compiler-generated LLM spec applies this compatibility default while the
+// A prompt with no `${role(...)}` marker is legacy system content.
+// `ai.internal.assemble_llm_prompt` applies this compatibility default while the
 // standalone `prompt` tag remains role-less unless explicitly marked.
 function chat_roleless_defaults_to_system() -> string {
     root.llm_mock.mock_json_serve(

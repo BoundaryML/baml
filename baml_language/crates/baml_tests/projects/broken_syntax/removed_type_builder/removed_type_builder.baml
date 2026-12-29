@@ -3,7 +3,7 @@
 // targeted E0098 "removed language feature" parse error instead of silently
 // parsing (converted from the old compiles/type_builder_test project).
 
-// `type_builder` inside an LLM function body.
+// `type_builder` inside a function body.
 function LlmWithTypeBuilder(from_text: string) -> string {
   `Hello`
   type_builder {

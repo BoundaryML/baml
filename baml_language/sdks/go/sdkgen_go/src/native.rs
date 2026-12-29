@@ -5540,10 +5540,16 @@ mod tests {
 
     #[test]
     fn functions_the_library_cannot_run_are_skipped_with_a_reason() {
-        let reflected = function(
+        // A function that returns a spec: a value only the engine can hold.
+        let spec_name = Name::new(BaseName::new("ai"), vec![], BaseName::new("FunctionSpec"));
+        let mut spec_class = class(&spec_name, vec![]);
+        if let Symbol::Class(class) = &mut spec_class.1 {
+            class.crossing = baml_sdkgen_types::ClassCrossing::FunctionSpec;
+        }
+        let spec = function(
             &user("extract"),
-            vec![argument("shape", Ty::Type)],
-            Ty::String,
+            vec![argument("text", Ty::String)],
+            Ty::Class(spec_name, vec![Ty::String].into()),
         );
         let media = function(
             &user("describe_image"),
@@ -5575,12 +5581,12 @@ mod tests {
             ))
         };
         let keep = function(&user("keep"), vec![argument("j", json_ty())], Ty::Int);
-        let pool = SymbolPool::from([reflected, media, literal, json, keep]);
+        let pool = SymbolPool::from([spec_class, spec, media, literal, json, keep]);
         let generated = native(&pool);
         let reason = |fqn: &str| -> Option<&SkipWarning> {
             generated.warnings.iter().find(|warning| warning.fqn == fqn)
         };
-        assert!(reason("user.extract").is_some_and(|w| w.reason.contains("type")));
+        assert!(reason("user.extract").is_some_and(|w| w.reason.contains("LLM values")));
         assert!(
             reason("user.describe_image").is_some_and(|w| w.reason.contains("media")),
             "{:?}",

@@ -1,6 +1,6 @@
 ---
 title: TypeScript bridge
-description: Generate a Node.js SDK, call BAML functions, and read streamed results.
+description: Generate a Node.js SDK and call BAML functions.
 breadcrumbs:
   - href: /baml
     label: BAML
@@ -89,35 +89,7 @@ export async function classify(input: string): Promise<Category> {
 
 ## Streaming
 
-A BAML function that returns an `ai.stream.Stream<T>` streams to TypeScript. Add one beside `classify_message`:
-
-```baml
-function stream_category(input: string) -> ai.stream.Stream<Category> {
-    ai.stream.from_spec<Category>(classify_message_spec(input))
-}
-```
-
-Read partial values with `next()` until it returns `ai.stream.Done`, then call `final()` for the complete result:
-
-```typescript
-import { ai, stream_category } from "./baml_sdk/index.js"
-
-export async function streamCategory(input: string) {
-  const stream = await stream_category(input)
-  while (true) {
-    const partial: unknown = await stream.next()
-    if (partial instanceof ai.stream.Done) break
-    console.log(partial)
-  }
-  return await stream.final()
-}
-```
-
-The blocking twins are `stream_category_sync`, `stream.nextSync()` and `stream.finalSync()`.
-
-Canary’s generated stream type currently omits the `Done` sentinel from `next()`’s return type. The example narrows from `unknown` to check the runtime sentinel.
-
-A partial value can be `null`; it does not mean the stream has ended. Calls and stream reads can fail, so handle rejections at your application boundary.
+The generated SDK can't return an `ai.stream.Stream<T>` to TypeScript yet. `baml bridge build` prints a warning and leaves out any function that returns one. Read the stream inside BAML and return its final value.
 
 ## Transition rules
 

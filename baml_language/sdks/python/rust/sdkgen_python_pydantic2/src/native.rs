@@ -2812,8 +2812,9 @@ mod tests {
         );
         let codecs = file(&sdk, "_baml_codecs.py");
         assert!(codecs.contains(
-            "    \"user.Extract\": \"`type` values need handles, not supported natively yet\",\n"
-        ));
+            "    \"user.Extract\": \"parameter `shape`: `type` values need handles, not supported natively yet\",\n"
+        )
+        );
     }
 
     #[test]

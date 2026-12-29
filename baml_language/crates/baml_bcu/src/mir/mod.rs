@@ -372,7 +372,7 @@ pub struct MirFunction {
     pub signature: Option<RuntimeSignature>,
     /// Provenance of this function in the compiler/runtime pipeline.
     pub origin: FunctionOrigin,
-    /// Model-facing function metadata (`Llm` or `ModelInvoke`), if any.
+    /// Model-facing function metadata (`ModelInvoke`), if any.
     pub body_meta: Option<FunctionMeta>,
     /// Compiler/stdlib forwarding entry: hold controls without an automatic span.
     pub trace_passthrough: bool,

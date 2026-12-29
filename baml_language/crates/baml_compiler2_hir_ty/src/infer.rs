@@ -10696,8 +10696,7 @@ impl<'db> InferenceContext<'db> {
             instantiation.push(self.table.new_var_ty());
         }
         self.register_class_bounds(class, &instantiation, object);
-        // The object's head: the written spelling (a `$stream` companion
-        // re-qualifies under its own name), or through an alias the class
+        // The object's head: the written spelling, or through an alias the class
         // the alias denotes.
         let object_head = if through_alias {
             class_name.clone()

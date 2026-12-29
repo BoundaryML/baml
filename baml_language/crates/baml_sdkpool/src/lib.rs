@@ -3,7 +3,7 @@
 //! compiler query, needs no database, and reads no `.bcu` bodies.
 //!
 //! Every declaration, docstring, `ClassCrossing`, JSON tag attribute, default
-//! presence flag, LLM marker, function origin, interface table, and
+//! presence flag, function origin, interface table, and
 //! implementation row comes directly from `.bmeta` in deterministic row order.
 //!
 //! Interfaces reach the pool as tables ([`cg::Interface`]): their associated

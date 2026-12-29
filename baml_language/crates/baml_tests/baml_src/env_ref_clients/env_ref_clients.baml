@@ -1,5 +1,5 @@
 // `env.NAME` as a LATE-BOUND reference, in the two positions that used to
-// force an eager read: a client's credential options, and a `client:` selector.
+// force an eager read: a client's credential options, and a client selector.
 //
 // The motivation, in one sentence: `const Foo = ...` is evaluated during
 // `$init`, which cannot run io sysops, so an eager env read there died with an
@@ -39,7 +39,7 @@ function EnvRefEcho(question: string, client: ai.Client? = null, on_event: ((ai.
     EnvRefEcho_spec(question = question).call(client = client, on_event = on_event)
 }
 
-// A dynamic `client:`: the variable is unset, so the `??` fallback selects the
+// A dynamic default client: the variable is unset, so the `??` fallback selects the
 // client — at CALL time, not during `$init`. This is the shape a deployment
 // uses to override its model from the environment.
 function EnvRefDynamicEcho_spec(question: string) -> ai.FunctionSpec<string> {
@@ -61,7 +61,7 @@ function EnvRefDynamicEcho(question: string, client: ai.Client? = null, on_event
 }
 
 // The same thing written explicitly, for the case where the selector is built
-// by ordinary code rather than by the `client:` sugar.
+// by ordinary code rather than by a literal.
 function EnvRefResolvedEcho_spec(question: string) -> ai.FunctionSpec<string> {
     ai.FunctionSpec<string> {
         spec_name: "EnvRefResolvedEcho",
@@ -488,7 +488,7 @@ function dynamic_client_selector_runs_against_the_mock() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            // The spec's `client:` selected openai/gpt-4o-mini through the
+            // The spec's default client selected openai/gpt-4o-mini through the
             // `??` fallback; the run is pointed at the mock explicitly, since
             // the ephemeral port cannot appear in a declaration.
             let cl = openai.ResponsesClient.new(

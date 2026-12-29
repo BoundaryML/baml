@@ -2,8 +2,7 @@
 //!
 //! These types describe what the emitter will render to TypeScript, as
 //! opposed to `baml_sdkgen_types` which describes BAML-side input
-//! symbols. The fan-out logic (sync + async per callable, companion
-//! suffix rules) is a verbatim port of `sdkgen_python_pydantic2/src/emit/mod.rs`.
+//! symbols. The fan-out logic (sync + async per callable) is a verbatim port of `sdkgen_python_pydantic2/src/emit/mod.rs`.
 
 pub(crate) mod class;
 pub(crate) mod enum_;
@@ -178,9 +177,6 @@ pub(crate) fn build_emitted(
 }
 
 /// Fan out a `Symbol::Function` into its sync and async bindings.
-/// Companions arrive as their own pool entries (keyed on the suffixed
-/// name) and flow through this same path; they share the parent's span
-/// so `group_and_sort` keeps them contiguous within the leaf.
 fn expand_function(
     leaf: &LeafPath,
     key: &Name,
@@ -364,9 +360,9 @@ fn collect_raises_names(throws: Option<&baml_sdkgen_types::Ty>) -> Vec<String> {
     out
 }
 
-/// Fan out source-declared methods (parents and companions) into one
+/// Fan out source-declared methods into one
 /// `TypeScriptMethodBinding` per emitted line. Methods are sorted by `(file,
-/// span, name)` so a parent and its companions cluster together.
+/// span, name)`.
 /// The class `key` through each interface it implements, one view per
 /// implementation, in the order of their export keys. Static methods of an
 /// implementation are left out of the view (an instance's view has no use

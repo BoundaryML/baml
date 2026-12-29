@@ -451,7 +451,7 @@ impl RustNames {
         convention: NamingConvention,
         reserved: &[&str],
     ) {
-        // `$` companions are never emitted.
+        // `$` functions are never emitted.
         let callables: Vec<_> = callables.filter(|(_, raw, _)| !raw.contains('$')).collect();
         let direct = allocate(
             callables
@@ -577,8 +577,7 @@ fn allocate<'a, 'r, K: Eq + std::hash::Hash>(
 /// with the keywords no raw identifier can spell (`self`, `crate`, ...)
 /// renamed.
 fn spell(raw: &str, case: Case, convention: NamingConvention) -> String {
-    // A companion's `@` is no identifier character.
-    idents::dir_segment(&convention.spell(raw, case).replace('@', "_"))
+    idents::dir_segment(&convention.spell(raw, case))
 }
 
 #[cfg(test)]

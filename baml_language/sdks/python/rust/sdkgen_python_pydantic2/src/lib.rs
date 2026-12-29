@@ -1965,7 +1965,7 @@ mod tests {
     #[test]
     fn factory_import_present_only_in_leaves_with_functions() {
         // G5 emits `define_function as _define_function` exactly once
-        // per leaf that carries any function/companion binding, and
+        // per leaf that carries any function binding, and
         // never in leaves that don't. 25b Phase 2: every leaf with a
         // class/enum/alias also pulls `register_class`/`register_enum`/
         // `register_type_alias`, so the surrounding `from baml_bridge ...`
@@ -2461,7 +2461,7 @@ mod tests {
         }
     }
 
-    /// Insert a parent function that takes args, no companions.
+    /// Insert a parent function that takes args.
     fn insert_parent_only(
         pool: &mut SymbolPool,
         pkg: &str,

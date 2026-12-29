@@ -11,8 +11,7 @@
 //   ai.Agent.new(client = cl).run(Fn_spec(args))        // non-streaming
 //   ai.stream.from_spec<Out>(Fn_spec(args), client = cl)  // streaming
 //
-// which is exactly what a direct `Fn(args)` call desugars to
-// (crates/baml_compiler2_ast/src/lower_expr_body.rs:729, :819). `from_spec`
+// `from_spec`
 // cannot infer its two type parameters from an argument, so they are written
 // out.
 

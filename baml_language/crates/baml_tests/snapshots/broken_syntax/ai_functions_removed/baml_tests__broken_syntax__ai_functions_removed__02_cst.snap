@@ -33,7 +33,7 @@ SourceFile@189..1193
       tokens: String "\"openai/gpt-4o\"" @245..260
       tokens: Newline "\n" @260..261
       tokens: Whitespace "    " @261..265
-      tokens: Prompt "prompt" @265..271
+      tokens: Word "prompt" @265..271
       tokens: Colon ":" @271..272
       tokens: Whitespace " " @272..273
       tokens: BacktickStart "`" @273..274
@@ -82,7 +82,7 @@ SourceFile@189..1193
       tokens: String "\"openai/gpt-4o\"" @372..387
       tokens: Newline "\n" @387..388
       tokens: Whitespace "    " @388..392
-      tokens: Tools "tools" @392..397
+      tokens: Word "tools" @392..397
       tokens: Colon ":" @397..398
       tokens: Whitespace " " @398..399
       tokens: LBracket "[" @399..400
@@ -90,7 +90,7 @@ SourceFile@189..1193
       tokens: RBracket "]" @406..407
       tokens: Newline "\n" @407..408
       tokens: Whitespace "    " @408..412
-      tokens: Prompt "prompt" @412..418
+      tokens: Word "prompt" @412..418
       tokens: Colon ":" @418..419
       tokens: Whitespace " " @419..420
       tokens: BacktickStart "`" @420..421
@@ -125,7 +125,7 @@ SourceFile@189..1193
       tokens: LBrace "{" @484..485
       tokens: Newline "\n" @485..486
       tokens: Whitespace "    " @486..490
-      tokens: Prompt "prompt" @490..496
+      tokens: Word "prompt" @490..496
       tokens: Colon ":" @496..497
       tokens: Whitespace " " @497..498
       tokens: LegacyHashString "#\"Hello {{ name }}\"#" @498..518
@@ -202,7 +202,7 @@ SourceFile@189..1193
         tokens: String "\"openai/gpt-4o\"" @687..702
         tokens: Newline "\n" @702..703
         tokens: Whitespace "        " @703..711
-        tokens: Prompt "prompt" @711..717
+        tokens: Word "prompt" @711..717
         tokens: Colon ":" @717..718
         tokens: Whitespace " " @718..719
         tokens: BacktickStart "`" @719..720
@@ -334,7 +334,7 @@ SourceFile@189..1193
       params: Comma "," @1107..1108
       params: Param@1109..1123
         name: Name@1109..1115
-          token: Prompt "prompt" @1109..1115
+          token: Word "prompt" @1109..1115
         ascription: TypeAscription@1115..1123
           colon: Colon ":" @1115..1116
           ty: PathType@1117..1123
@@ -343,7 +343,7 @@ SourceFile@189..1193
       params: Comma "," @1123..1124
       params: Param@1125..1140
         name: Name@1125..1130
-          token: Tools "tools" @1125..1130
+          token: Word "tools" @1125..1130
         ascription: TypeAscription@1130..1140
           colon: Colon ":" @1130..1131
           ty: ArrayType@1132..1140
@@ -368,12 +368,12 @@ SourceFile@189..1193
           op: Plus "+" @1165..1166
           rhs: PathExpr@1167..1173
             head: Name@1167..1173
-              token: Prompt "prompt" @1167..1173
+              token: Word "prompt" @1167..1173
         op: Plus "+" @1174..1175
         rhs: CallExpr@1176..1191
           callee: PathExpr@1176..1186
             head: Name@1176..1181
-              token: Tools "tools" @1176..1181
+              token: Word "tools" @1176..1181
             dot: Dot "." @1181..1182
             name: Name@1182..1186
               token: Word "join" @1182..1186

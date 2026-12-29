@@ -35,7 +35,7 @@ pub(crate) fn emit(
     if name.name().as_str().contains('$') {
         return Err(SkipWarning::new(
             name,
-            "legacy `$` companion functions are not emitted; callable companions use `@`",
+            "`$` functions are compiler-generated and not emitted",
         ));
     }
     // Generic free functions ARE emitted: their `<...>` params become Rust
@@ -78,7 +78,7 @@ pub(crate) fn emit_method(
         return Err(SkipWarning::member(
             class_name,
             method_name,
-            "legacy `$` companion methods are not emitted; callable companions use `@`",
+            "`$` methods are compiler-generated and not emitted",
         ));
     }
     emit_binding(

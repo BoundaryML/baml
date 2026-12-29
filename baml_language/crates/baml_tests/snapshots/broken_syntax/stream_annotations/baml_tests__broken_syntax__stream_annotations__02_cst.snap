@@ -66,7 +66,7 @@ SourceFile@243..2853
         at: At "@" @550..551
         path: DottedName@551..567
           head: Name@551..557
-            token: Stream "stream" @551..557
+            token: Word "stream" @551..557
           dot: Dot "." @557..558
           name: Name@558..567
             token: Word "starts_as" @558..567
@@ -86,7 +86,7 @@ SourceFile@243..2853
         at: At "@" @596..597
         path: DottedName@597..612
           head: Name@597..603
-            token: Stream "stream" @597..603
+            token: Word "stream" @597..603
           dot: Dot "." @603..604
           name: Name@604..612
             token: Word "not_null" @604..612
@@ -103,7 +103,7 @@ SourceFile@243..2853
         at: At "@" @644..645
         path: DottedName@645..656
           head: Name@645..651
-            token: Stream "stream" @645..651
+            token: Word "stream" @645..651
           dot: Dot "." @651..652
           name: Name@652..656
             token: Type "type" @652..656
@@ -128,7 +128,7 @@ SourceFile@243..2853
         at: At "@" @690..691
         path: DottedName@691..702
           head: Name@691..697
-            token: Stream "stream" @691..697
+            token: Word "stream" @691..697
           dot: Dot "." @697..698
           name: Name@698..702
             token: Type "type" @698..702
@@ -154,7 +154,7 @@ SourceFile@243..2853
         at: At "@" @847..848
         path: DottedName@848..859
           head: Name@848..854
-            token: Stream "stream" @848..854
+            token: Word "stream" @848..854
           dot: Dot "." @854..855
           name: Name@855..859
             token: Word "done" @855..859
@@ -168,7 +168,7 @@ SourceFile@243..2853
         at: At "@" @876..877
         path: DottedName@877..888
           head: Name@877..883
-            token: Stream "stream" @877..883
+            token: Word "stream" @877..883
           dot: Dot "." @883..884
           name: Name@884..888
             token: Word "done" @884..888
@@ -182,7 +182,7 @@ SourceFile@243..2853
         at: At "@" @903..904
         path: DottedName@904..915
           head: Name@904..910
-            token: Stream "stream" @904..910
+            token: Word "stream" @904..910
           dot: Dot "." @910..911
           name: Name@911..915
             token: Word "done" @911..915
@@ -190,7 +190,7 @@ SourceFile@243..2853
         at: At "@" @916..917
         path: DottedName@917..932
           head: Name@917..923
-            token: Stream "stream" @917..923
+            token: Word "stream" @917..923
           dot: Dot "." @923..924
           name: Name@924..932
             token: Word "not_null" @924..932
@@ -204,7 +204,7 @@ SourceFile@243..2853
       at: AtAt "@@" @960..962
       path: DottedName@962..973
         head: Name@962..968
-          token: Stream "stream" @962..968
+          token: Word "stream" @962..968
         dot: Dot "." @968..969
         name: Name@969..973
           token: Word "done" @969..973
@@ -230,7 +230,7 @@ SourceFile@243..2853
       at: AtAt "@@" @1032..1034
       path: DottedName@1034..1045
         head: Name@1034..1040
-          token: Stream "stream" @1034..1040
+          token: Word "stream" @1034..1040
         dot: Dot "." @1040..1041
         name: Name@1041..1045
           token: Word "done" @1041..1045
@@ -250,7 +250,7 @@ SourceFile@243..2853
         at: At "@" @1070..1071
         path: DottedName@1071..1087
           head: Name@1071..1077
-            token: Stream "stream" @1071..1077
+            token: Word "stream" @1071..1077
           dot: Dot "." @1077..1078
           name: Name@1078..1087
             token: Word "starts_as" @1078..1087
@@ -270,7 +270,7 @@ SourceFile@243..2853
       at: AtAt "@@" @1255..1257
       path: DottedName@1257..1272
         head: Name@1257..1263
-          token: Stream "stream" @1257..1263
+          token: Word "stream" @1257..1263
         dot: Dot "." @1263..1264
         name: Name@1264..1272
           token: Word "not_null" @1264..1272
@@ -296,7 +296,7 @@ SourceFile@243..2853
       at: AtAt "@@" @1332..1334
       path: DottedName@1334..1349
         head: Name@1334..1340
-          token: Stream "stream" @1334..1340
+          token: Word "stream" @1334..1340
         dot: Dot "." @1340..1341
         name: Name@1341..1349
           token: Word "not_null" @1341..1349
@@ -363,7 +363,7 @@ SourceFile@243..2853
         at: At "@" @1692..1693
         path: DottedName@1693..1704
           head: Name@1693..1699
-            token: Stream "stream" @1693..1699
+            token: Word "stream" @1693..1699
           dot: Dot "." @1699..1700
           name: Name@1700..1704
             token: Word "done" @1700..1704
@@ -377,7 +377,7 @@ SourceFile@243..2853
         at: At "@" @1719..1720
         path: DottedName@1720..1735
           head: Name@1720..1726
-            token: Stream "stream" @1720..1726
+            token: Word "stream" @1720..1726
           dot: Dot "." @1726..1727
           name: Name@1727..1735
             token: Word "not_null" @1727..1735
@@ -391,7 +391,7 @@ SourceFile@243..2853
         at: At "@" @1753..1754
         path: DottedName@1754..1770
           head: Name@1754..1760
-            token: Stream "stream" @1754..1760
+            token: Word "stream" @1754..1760
           dot: Dot "." @1760..1761
           name: Name@1761..1770
             token: Word "starts_as" @1761..1770
@@ -411,7 +411,7 @@ SourceFile@243..2853
         at: At "@" @1808..1809
         path: DottedName@1809..1820
           head: Name@1809..1815
-            token: Stream "stream" @1809..1815
+            token: Word "stream" @1809..1815
           dot: Dot "." @1815..1816
           name: Name@1816..1820
             token: Type "type" @1816..1820
@@ -432,7 +432,7 @@ SourceFile@243..2853
         at: At "@" @1845..1846
         path: DottedName@1846..1857
           head: Name@1846..1852
-            token: Stream "stream" @1846..1852
+            token: Word "stream" @1846..1852
           dot: Dot "." @1852..1853
           name: Name@1853..1857
             token: Word "done" @1853..1857
@@ -440,7 +440,7 @@ SourceFile@243..2853
         at: At "@" @1858..1859
         path: DottedName@1859..1874
           head: Name@1859..1865
-            token: Stream "stream" @1859..1865
+            token: Word "stream" @1859..1865
           dot: Dot "." @1865..1866
           name: Name@1866..1874
             token: Word "not_null" @1866..1874
@@ -475,7 +475,7 @@ SourceFile@243..2853
         at: At "@" @2059..2060
         path: DottedName@2060..2076
           head: Name@2060..2066
-            token: Stream "stream" @2060..2066
+            token: Word "stream" @2060..2066
           dot: Dot "." @2066..2067
           name: Name@2067..2076
             token: Word "starts_as" @2067..2076
@@ -510,7 +510,7 @@ SourceFile@243..2853
         at: At "@" @2305..2306
         path: DottedName@2306..2317
           head: Name@2306..2312
-            token: Stream "stream" @2306..2312
+            token: Word "stream" @2306..2312
           dot: Dot "." @2312..2313
           name: Name@2313..2317
             token: Type "type" @2313..2317
@@ -533,7 +533,7 @@ SourceFile@243..2853
         at: At "@" @2344..2345
         path: DottedName@2345..2356
           head: Name@2345..2351
-            token: Stream "stream" @2345..2351
+            token: Word "stream" @2345..2351
           dot: Dot "." @2351..2352
           name: Name@2352..2356
             token: Type "type" @2352..2356
@@ -554,7 +554,7 @@ SourceFile@243..2853
         at: At "@" @2382..2383
         path: DottedName@2383..2394
           head: Name@2383..2389
-            token: Stream "stream" @2383..2389
+            token: Word "stream" @2383..2389
           dot: Dot "." @2389..2390
           name: Name@2390..2394
             token: Type "type" @2390..2394
@@ -585,7 +585,7 @@ SourceFile@243..2853
         at: At "@" @2428..2429
         path: DottedName@2429..2440
           head: Name@2429..2435
-            token: Stream "stream" @2429..2435
+            token: Word "stream" @2429..2435
           dot: Dot "." @2435..2436
           name: Name@2436..2440
             token: Type "type" @2436..2440
@@ -612,7 +612,7 @@ SourceFile@243..2853
         at: At "@" @2600..2601
         path: DottedName@2601..2612
           head: Name@2601..2607
-            token: Stream "stream" @2601..2607
+            token: Word "stream" @2601..2607
           dot: Dot "." @2607..2608
           name: Name@2608..2612
             token: Word "done" @2608..2612
@@ -626,7 +626,7 @@ SourceFile@243..2853
         at: At "@" @2640..2641
         path: DottedName@2641..2656
           head: Name@2641..2647
-            token: Stream "stream" @2641..2647
+            token: Word "stream" @2641..2647
           dot: Dot "." @2647..2648
           name: Name@2648..2656
             token: Word "not_null" @2648..2656
@@ -640,7 +640,7 @@ SourceFile@243..2853
         at: At "@" @2682..2683
         path: DottedName@2683..2698
           head: Name@2683..2689
-            token: Stream "stream" @2683..2689
+            token: Word "stream" @2683..2689
           dot: Dot "." @2689..2690
           name: Name@2690..2698
             token: Word "not_null" @2690..2698
@@ -654,7 +654,7 @@ SourceFile@243..2853
         at: At "@" @2728..2729
         path: DottedName@2729..2740
           head: Name@2729..2735
-            token: Stream "stream" @2729..2735
+            token: Word "stream" @2729..2735
           dot: Dot "." @2735..2736
           name: Name@2736..2740
             token: Word "done" @2736..2740
@@ -662,7 +662,7 @@ SourceFile@243..2853
         at: At "@" @2741..2742
         path: DottedName@2742..2757
           head: Name@2742..2748
-            token: Stream "stream" @2742..2748
+            token: Word "stream" @2742..2748
           dot: Dot "." @2748..2749
           name: Name@2749..2757
             token: Word "not_null" @2749..2757
@@ -676,7 +676,7 @@ SourceFile@243..2853
         at: At "@" @2780..2781
         path: DottedName@2781..2792
           head: Name@2781..2787
-            token: Stream "stream" @2781..2787
+            token: Word "stream" @2781..2787
           dot: Dot "." @2787..2788
           name: Name@2788..2792
             token: Type "type" @2788..2792
@@ -696,7 +696,7 @@ SourceFile@243..2853
         at: At "@" @2832..2833
         path: DottedName@2833..2844
           head: Name@2833..2839
-            token: Stream "stream" @2833..2839
+            token: Word "stream" @2833..2839
           dot: Dot "." @2839..2840
           name: Name@2840..2844
             token: Type "type" @2840..2844

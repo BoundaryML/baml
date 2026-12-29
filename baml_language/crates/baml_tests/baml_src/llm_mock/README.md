@@ -147,8 +147,7 @@ Each element of `events` is one SSE event **without** the trailing blank line;
 the mock appends the delimiter and flushes each event as its own socket write,
 sleeping `chunk_delay_ms` in between. Do not set the delay to 0: a buffered
 single-write body arrives in one socket read, the partial parser drains straight
-to done, and host-driven streaming bugs go unseen (the reason is spelled out at
-`sdk_tests/fixtures/llm_functions/baml_src/replay/replay_server.baml:21-28`).
+to done, and host-driven streaming bugs go unseen.
 
 Event constructors:
 

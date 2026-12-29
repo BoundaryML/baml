@@ -2147,7 +2147,7 @@ struct LoweringContext<'a, 'db> {
     let_loc: Option<LetLoc<'db>>,
     source_param_scope: Option<FileScopeId>,
     /// Raw function name from the item tree (e.g. `"Foo.to_json"`).
-    /// Used to disambiguate derived scopes that share the same span.
+    /// Used to disambiguate function scopes that cover the same offset.
     scope_func_name: Option<Name>,
     /// True when lowering an `inline function` (including its default parameter
     /// expressions and nested lambdas): site tokens (`__FILE__`, ...) emit
@@ -2968,8 +2968,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
         let func_data = baml_compiler2_hir::item_data::function_data(db, func_loc);
         // The scope this function opened, from the recorded item↔scope index.
-        // Exact — no span match, so companion functions and synthesized `0..0`
-        // functions (which the old scan special-cased) resolve correctly.
+        // Exact — no span match, so synthesized `0..0` functions resolve correctly.
         let func_scope_id = baml_compiler2_hir::item_data::function_scope(db, func_loc)
             .expect("every item-tree function has a recorded scope")
             .file_scope_id(db);
@@ -6163,11 +6162,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// scope when the body has no source map, `None` when no scope is
     /// registered there.
     ///
-    /// Two functions can carry a closure at the *same* source span — derived
-    /// functions share the parent's ranges. A bare range match would
-    /// pick whichever lambda scope appears first in the file, binding the
-    /// closure to the *other* function's captures, so a scope nested within
-    /// the function being lowered is preferred.
+    /// A scope nested within the function being lowered is preferred.
     fn closure_scope(&self, expr_id: AstExprId) -> Option<FileScopeId> {
         let Some(sm) = &self.source_map else {
             return Some(self.current_scope);

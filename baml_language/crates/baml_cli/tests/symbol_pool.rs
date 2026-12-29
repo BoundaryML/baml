@@ -514,10 +514,10 @@ fn test_namespaced_class_has_path() {
     );
 }
 
-/// Pure-expression functions (no `llm` declarative meta) must reach the
+/// Pure-expression functions must reach the
 /// pool as `Symbol::Function` entries so Python codegen emits a factory
-/// binding for them. Regression for 18b §2 / 18c2: a non-LLM,
-/// non-internal parent function used to be filtered out, leaving the
+/// binding for them. Regression for 18b §2 / 18c2: a
+/// non-internal function used to be filtered out, leaving the
 /// only emission path through synthetic class-field workarounds.
 #[test]
 fn test_pure_expression_function_reaches_pool() {

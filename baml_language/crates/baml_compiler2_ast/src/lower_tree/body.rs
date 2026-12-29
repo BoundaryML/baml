@@ -866,7 +866,7 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
 /// One element of a list literal: a value, lowered by `value`, or a
 /// `...operand`, whose operand is always an ordinary expression. A spread
 /// with no operand was reported by the parser and is no element.
-pub(super) fn array_element(
+fn array_element(
     ctx: &mut LoweringContext,
     v: View<'_>,
     element: AnyArrayElement,

@@ -121,7 +121,7 @@ fn collect_interface_tys(ty: &Ty, out: &mut BTreeSet<Name>) {
 
 fn public_interface_tokens(pool: &SymbolPool) -> BTreeSet<Name> {
     fn collect_function(function: &Function, out: &mut BTreeSet<Name>) {
-        for argument in function.arguments.iter() {
+        for argument in &function.arguments {
             collect_interface_tys(&argument.ty, out);
         }
         collect_interface_tys(&function.return_type, out);
@@ -2347,7 +2347,7 @@ fn supported_function(
     projection: &GoTypeProjection<'_>,
     native: bool,
 ) -> Result<(), String> {
-    for argument in function.arguments.iter() {
+    for argument in &function.arguments {
         supported_signature_type(&argument.ty, wireable_classes, projection)
             .map_err(|reason| format!("parameter `{}`: {reason}", argument.name))?;
     }
@@ -2530,7 +2530,7 @@ fn render_functions(
                 &mut imports,
             ),
         }
-        for argument in routed.function.arguments.iter() {
+        for argument in &routed.function.arguments {
             add_input_encoder_imports(
                 &projection.project(&argument.ty),
                 current_baml_package,
@@ -6697,7 +6697,7 @@ fn method_signature(
 ) -> Option<MethodSignature> {
     let supported = |ty: &GoTy| supported_go_type(ty, context.renderable) && in_scope(ty, scope);
     let mut params = Vec::new();
-    for argument in function.arguments.iter() {
+    for argument in &function.arguments {
         let ident = context
             .names
             .try_project(
