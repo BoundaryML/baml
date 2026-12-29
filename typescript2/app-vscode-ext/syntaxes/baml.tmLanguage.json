@@ -22,6 +22,9 @@
       "include": "#template-string"
     },
     {
+      "include": "#macro-attribute"
+    },
+    {
       "include": "#block-attribute"
     },
     {
@@ -1236,6 +1239,9 @@
           "include": "#comments"
         },
         {
+          "include": "#macro-attribute"
+        },
+        {
           "include": "#block-attribute"
         },
         {
@@ -1446,6 +1452,9 @@
         },
         {
           "include": "#match-expression"
+        },
+        {
+          "include": "#quote-expression"
         },
         {
           "include": "#spawn-expression"
@@ -1941,6 +1950,9 @@
           "include": "#comments"
         },
         {
+          "include": "#macro-attribute"
+        },
+        {
           "include": "#block-attribute"
         },
         {
@@ -2018,6 +2030,9 @@
         },
         {
           "include": "#match-expression"
+        },
+        {
+          "include": "#quote-expression"
         },
         {
           "include": "#spawn-expression"
@@ -2374,12 +2389,15 @@
     },
     "function": {
       "name": "meta.function.baml",
-      "begin": "^\\s*(function)\\s+(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\b",
+      "begin": "^\\s*(?:(macro)\\s+)?(function)\\s+(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\b",
       "beginCaptures": {
         "1": {
-          "name": "keyword.declaration.function.baml"
+          "name": "storage.modifier.macro.baml"
         },
         "2": {
+          "name": "keyword.declaration.function.baml"
+        },
+        "3": {
           "name": "entity.name.function.baml"
         }
       },
@@ -2588,6 +2606,9 @@
         },
         {
           "include": "#match-expression"
+        },
+        {
+          "include": "#quote-expression"
         },
         {
           "include": "#spawn-expression"
@@ -3304,6 +3325,39 @@
         }
       ]
     },
+    "macro-attribute": {
+      "name": "meta.attribute.macro.baml",
+      "begin": "(#\\[)\\s*(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*(?:\\s*\\.\\s*\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)*)\\b",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.annotation.baml storage.type.annotation.baml"
+        },
+        "2": {
+          "patterns": [
+            {
+              "include": "#accessor-dot"
+            },
+            {
+              "include": "#attribute-path-segment"
+            }
+          ]
+        }
+      },
+      "end": "\\]",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.annotation.baml storage.type.annotation.baml"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#attribute-arguments"
+        }
+      ]
+    },
     "map-expression": {
       "name": "meta.expression.map.baml",
       "begin": "\\bmap\\b(?=\\s*\\{)",
@@ -3442,6 +3496,9 @@
         },
         {
           "include": "#array-expression"
+        },
+        {
+          "include": "#quote-expression"
         },
         {
           "include": "#spawn-expression"
@@ -3885,6 +3942,24 @@
     "primitive-type": {
       "name": "support.type.primitive.baml",
       "match": "\\b(?:int|float|bigint|string|bool|image|audio|map|json|unknown|never|Self)\\b"
+    },
+    "quote-expression": {
+      "name": "meta.expression.quote.baml",
+      "begin": "\\b(quote)\\b(?=\\s*\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.operator.expression.quote.baml"
+        }
+      },
+      "end": "(?<=\\})|(?=,|;|$)",
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#code-block"
+        }
+      ]
     },
     "raw-quoted-string-escaped-char": {
       "match": "\\\\."

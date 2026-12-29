@@ -946,6 +946,18 @@ const spawnExpression: Rule = {
   ],
 };
 
+// `quote { ... }`, the code that a macro makes. `quote` is also a name.
+const quoteExpression: Rule = {
+  key: 'quote-expression',
+  scope: 'meta.expression.quote.baml',
+  begin: String.raw`\b(quote)\b(?=\s*\{)`,
+  beginCaptures: {
+    '1': { scope: 'keyword.operator.expression.quote.baml' },
+  },
+  end: EXPRESSION_BODY_END,
+  patterns: [comments, codeBlock],
+};
+
 const awaitExpression: Rule = {
   key: 'await-expression',
   scope: 'keyword.operator.expression.await.baml',
@@ -1202,6 +1214,19 @@ const bareAttribute: Rule = {
   scope: 'meta.attribute.baml',
   match: String.raw`(@)(?!@)\s*(${DOTTED_ATTRIBUTE_IDENT}|skip)\b(?=\s*(?:@|,|\}|$|//|/\*))`,
   captures: attributeNameCaptures,
+};
+
+// `#[tools.logged(level = 2)]`: a macro changes the declaration after it.
+const macroAttribute: Rule = {
+  key: 'macro-attribute',
+  scope: 'meta.attribute.macro.baml',
+  begin: String.raw`(#\[)\s*(${DOTTED_IDENT})\b`,
+  beginCaptures: attributeNameCaptures,
+  end: String.raw`\]`,
+  endCaptures: caps0(
+    'punctuation.definition.annotation.baml storage.type.annotation.baml',
+  ),
+  patterns: [comments, attributeArguments],
 };
 
 const blockAttribute: Rule = {
@@ -1511,6 +1536,7 @@ const matchScrutinee: Rule = {
     comments,
     literal,
     arrayExpression,
+    quoteExpression,
     spawnExpression,
     awaitExpression,
     throwExpression,
@@ -1980,6 +2006,7 @@ expression.patterns = [
   parenthesizedExpression,
   ifExpression,
   matchExpression,
+  quoteExpression,
   spawnExpression,
   mapExpression,
   constructorExpression,
@@ -2318,7 +2345,7 @@ const enumVariant: Rule = {
 const enumBody: Rule = braceBlock(
   'enum-body',
   'meta.enum.body.baml',
-  [comments, blockAttribute, bareAttribute, attribute, enumVariant, comma],
+  [comments, macroAttribute, blockAttribute, bareAttribute, attribute, enumVariant, comma],
   String.raw`\}|(?=${TOP_LEVEL_ITEM_START})`,
 );
 
@@ -2447,10 +2474,11 @@ const functionBlock: Rule = braceBlock(
 const functionItem: Rule = {
   key: 'function',
   scope: 'meta.function.baml',
-  begin: String.raw`^\s*(function)\s+(${IDENT})\b`,
+  begin: String.raw`^\s*(?:(macro)\s+)?(function)\s+(${IDENT})\b`,
   beginCaptures: {
-    '1': { scope: 'keyword.declaration.function.baml' },
-    '2': { scope: 'entity.name.function.baml' },
+    '1': { scope: 'storage.modifier.macro.baml' },
+    '2': { scope: 'keyword.declaration.function.baml' },
+    '3': { scope: 'entity.name.function.baml' },
   },
   end: String.raw`(?<=\})`,
   patterns: [
@@ -2645,6 +2673,7 @@ const classHeader: Rule = {
 
 const classBody: Rule = braceBlock('class-body', 'meta.class.body.baml', [
   comments,
+  macroAttribute,
   blockAttribute,
   bareAttribute,
   attribute,
@@ -2714,6 +2743,7 @@ export const baml: Grammar = {
     retryPolicyItem,
     generatorItem,
     templateStringItem,
+    macroAttribute,
     blockAttribute,
     bareAttribute,
     attribute,

@@ -14,6 +14,7 @@ contexts:
     - include: retry-policy
     - include: generator
     - include: template-string
+    - include: macro-attribute
     - include: block-attribute
     - include: bare-attribute
     - include: attribute
@@ -609,6 +610,7 @@ contexts:
       scope: punctuation.definition.block.end.baml
       pop: true
     - include: comments
+    - include: macro-attribute
     - include: block-attribute
     - include: bare-attribute
     - include: attribute
@@ -713,6 +715,7 @@ contexts:
     - include: parenthesized-expression
     - include: if-expression
     - include: match-expression
+    - include: quote-expression
     - include: spawn-expression
     - include: map-expression
     - include: braced-expression
@@ -933,6 +936,7 @@ contexts:
       scope: punctuation.definition.block.end.baml
       pop: true
     - include: comments
+    - include: macro-attribute
     - include: block-attribute
     - include: bare-attribute
     - include: attribute
@@ -976,6 +980,7 @@ contexts:
     - include: parenthesized-expression
     - include: if-expression
     - include: match-expression
+    - include: quote-expression
     - include: spawn-expression
     - include: map-expression
     - include: constructor-expression
@@ -1164,10 +1169,11 @@ contexts:
     - include: function-return-type
     - include: function-block
   function:
-    - match: '^\s*(function)\s+(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b'
+    - match: '^\s*(?:(macro)\s+)?(function)\s+(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b'
       captures:
-        1: keyword.declaration.function.baml
-        2: entity.name.function.baml
+        1: storage.modifier.macro.baml
+        2: keyword.declaration.function.baml
+        3: entity.name.function.baml
       push: function--body
   function-block--body:
     - meta_scope: meta.block.function.baml
@@ -1250,6 +1256,7 @@ contexts:
     - include: parenthesized-expression
     - include: if-expression
     - include: match-expression
+    - include: quote-expression
     - include: spawn-expression
     - include: map-expression
     - include: constructor-expression
@@ -1629,6 +1636,19 @@ contexts:
         1: keyword.other.llm.prompt.baml
         2: punctuation.separator.colon.baml
       push: llm-prompt-field--body
+  macro-attribute--body:
+    - meta_scope: meta.attribute.macro.baml
+    - match: '\]'
+      scope: punctuation.definition.annotation.baml storage.type.annotation.baml
+      pop: true
+    - include: comments
+    - include: attribute-arguments
+  macro-attribute:
+    - match: '(#\[)\s*(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*(?:\s*\.\s*\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)*)\b'
+      captures:
+        1: punctuation.definition.annotation.baml storage.type.annotation.baml
+        2: storage.type.annotation.baml
+      push: macro-attribute--body
   map-expression--body:
     - meta_scope: meta.expression.map.baml
     - match: '(?<=\})'
@@ -1706,6 +1726,7 @@ contexts:
     - include: comments
     - include: literal
     - include: array-expression
+    - include: quote-expression
     - include: spawn-expression
     - include: await-expression
     - include: throw-expression
@@ -1927,6 +1948,17 @@ contexts:
   primitive-type:
     - match: '\b(?:int|float|bigint|string|bool|image|audio|map|json|unknown|never|Self)\b'
       scope: support.type.primitive.baml
+  quote-expression--body:
+    - meta_scope: meta.expression.quote.baml
+    - match: '(?<=\})|(?=,|;|$)'
+      pop: true
+    - include: comments
+    - include: code-block
+  quote-expression:
+    - match: '\b(quote)\b(?=\s*\{)'
+      captures:
+        1: keyword.operator.expression.quote.baml
+      push: quote-expression--body
   raw-quoted-string-escaped-char:
     - match: '\\.'
   raw-quoted-string-literal--body:

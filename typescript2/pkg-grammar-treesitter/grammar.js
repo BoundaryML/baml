@@ -186,6 +186,8 @@ module.exports = grammar({
     // the negative dynamic precedence on the name settles that tie the
     // way the real parser's condition position does.
     [$._expression, $.spawn_expression],
+    // `quote` alone is a name.
+    [$.quote_identifier, $.quote_expression],
   ],
 
   rules: {
@@ -202,6 +204,8 @@ module.exports = grammar({
         $.interface_declaration,
         $.implements_for_declaration,
         $.function_declaration,
+        $.macro_declaration,
+        $.macro_attribute,
         $.client_declaration,
         $.generator_declaration,
         $.retry_policy_declaration,
@@ -232,6 +236,7 @@ module.exports = grammar({
       choice(
         $.field_declaration,
         $.function_declaration,
+        $.macro_attribute,
         $.implements_block,
         $.empty_statement,
       ),
@@ -305,6 +310,7 @@ module.exports = grammar({
           choice(
             $.field_declaration,
             $.function_declaration,
+            $.macro_attribute,
             $.associated_type_declaration,
             $.empty_statement,
           ),
@@ -352,6 +358,7 @@ module.exports = grammar({
         repeat(
           choice(
             $.function_declaration,
+            $.macro_attribute,
             $.associated_type_declaration,
             $.field_link,
             $.empty_statement,
@@ -387,6 +394,18 @@ module.exports = grammar({
           optional($.throws_clause),
           optional(field('body', $.function_body)),
         ),
+      ),
+
+    // `macro function logged(f: ast.Function) -> ast.Item[] { ... }`
+    macro_declaration: ($) => seq('macro', $.function_declaration),
+
+    // `#[tools.logged(level = 2)]`, before the declaration that it changes.
+    macro_attribute: ($) =>
+      seq(
+        '#[',
+        field('name', $.attribute_name),
+        optional(field('arguments', $.attribute_arguments)),
+        ']',
       ),
 
     parameter_list: ($) => seq('(', commaSep($.parameter), ')'),
@@ -864,12 +883,17 @@ module.exports = grammar({
         $.assignment_expression,
         $.await_expression,
         $.spawn_expression,
+        $.quote_expression,
         $.throw_expression,
         $.return_expression,
         $.break_expression,
         $.continue_expression,
         alias($.const_identifier, $.identifier),
+        alias($.quote_identifier, $.identifier),
       ),
+
+    // `quote` is only a keyword before a block.
+    quote_identifier: (_) => prec.dynamic(-1, 'quote'),
 
     // The real lexer has no `const` keyword; `let const = x; const` is legal.
     const_identifier: (_) => prec.dynamic(-1, 'const'),
@@ -1255,6 +1279,9 @@ module.exports = grammar({
         optional(seq('with', commaSep1(field('modifier', $._expression)))),
         field('body', $.block),
       ),
+
+    // `quote { ... }`: the code that a macro makes. `$name` in it is a splice.
+    quote_expression: ($) => seq('quote', field('body', $.block)),
 
     throw_expression: ($) =>
       prec.right(seq('throw', field('value', $._expression))),
