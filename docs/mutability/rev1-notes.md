@@ -13,25 +13,7 @@
 
 
 
-### **The 3 Axes**
-
-1. **Value Mutability *(Whole-program, forever — property of the value/type)***
-   - *Can **any** part of the program **ever** mutate the contents of this value?*
-   - **Mutable value** (`Order`, `T[]`): Its contents can change over time, so the program enforces single-writer discipline and forbids unbounded aliasing.
-   - **Immutable value** (`ReadOnly<Order>`, `string`, `int`, or an `immutable class`): Permanently frozen across the whole program forever, so any task, struct, or cache can freely retain a reference to it indefinitely.
-2. **Local Access Permission *(Right here — property of this name/handle)***
-   - *Is **this** code allowed to write through* `x`*?*
-   - **Read-only:** Cannot reassign `x = ...` or mutate `x.field = ...` through `x`.
-   - **Read-write:** Allowed to write through `x` — can reassign `x = ...` (changing *which* value is at that place), and if Axis 1 is Mutable, can mutate `x.field = ...` in place.
-   - *(This is the single axis that answers "can I mutate through this name?" — whether* `x` *is owned or borrowed.)*
-3. **Scope of Authority *(Cross-scope — unbounded vs. temporarily lent)***
-   - *Does **this** code hold independent authority over access to this place/value, or was access only lent temporarily by an enclosing scope that will reclaim control?*
-   - **Independent ("Owned"):** No enclosing scope is waiting to reclaim access. This code controls the value's future — it can retain it arbitrarily long, transfer authority elsewhere (`move`/`return`), or (if Mutable) permanently freeze it (`.readonly()`).
-   - **Scoped ("Borrowed"):** An enclosing scope (caller, loop, `scope` block) retains ultimate authority and has only lent access for a bounded lexical duration:
-     - *Scoped + Read-only:* Multiple parts of the program may read concurrently; **nobody** (including the lender) may write until the scope ends.
-     - *Scoped + Read-write:* **Only** this scope may read or write; the lender is suspended until the scope ends.
-
-
+&nbsp;
 
 ====
 
@@ -44,4 +26,68 @@ step 2 through N:
 - for each baml language feature, figure out how our ownership proposal intersects with it
 - what are all the different ways a new alias may be created?
   - `scope`and `spawn`
-- what are all the different ways a new 
+- what are all the different ways a parameter may be passed
+
+
+
+concrete ideas
+
+- type attribute
+- copy-on-write types: `let k = cow`
+- what about having generation numbers on fields? where to write to a field, you must also write to a separate int?
+
+
+
+=====
+
+
+
+&nbsp;
+
+new goal: figure out `readonly` abstractions
+
+
+
+&nbsp;
+
+- deadlock watchdog
+- livelock detection?
+
+
+
+idea:
+
+- what if you somehow indicate that "this is a thing i promise is done in a safe way", and the compiler extracts it into a minimal subset that is checkable, and if it's not checkable you have to say "might race"?
+- something where you switch something between read-only mode and writeable mode via compare-and-swap
+
+
+
+thoughts
+
+- i want hints that we can use to establish compile-time guarantees ahead-of-time
+- the goal is not to prevent all bugs or even most bugs, but to prevent SOME bugs
+- combinatorial explosion of read-write interleavings makes it really hard to guarantee that scope/spawn's are not racing with each other
+  - potential solution: all reads must be statically coupled to a "i claim read only" or "i claim the ability to write"
+  - compiler can then check against RO claims and then check against RW claims
+
+
+
+use cases for `readonly`
+
+- feature flags
+
+
+
+&nbsp;
+
+bugs from lack of readonly
+
+- lost updates (interleaved read-modify-write)
+- torn read (read a write before it is done, e.g. modify `user.role`and `user.permissions`)
+- container corruption (reallocate the array under a HashMap while someone iterates over it)
+
+
+
+- **Dynamic lock sets:** Locking a `std::vector<Mutex*>` in a loop or picking a shard lock by index (`locks_[hash(k)]`).
+- **Single-threaded lifecycle phases:** `Init()` / `Reset()` / `Shutdown()` methods that touch guarded fields before worker threads start or after they join.
+- **Lock-expression aliasing:** If `a` and `b` point to the same object, locking `a->mu` and accessing `b->x` triggers a false positive because Clang compares lock expressions mostly syntactically.
