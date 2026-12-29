@@ -732,7 +732,12 @@ fn arg(p: &mut Parser<'_, '_>) -> Option<Id<Arg>> {
     let mark = p.cur.mark();
     let label = if p.cur.at_set(EXPR_NAME)
         && p.cur.nth_is(1, TokenKind::Equals)
-        && let Some(name) = p.eat_name(EXPR_NAME)
+        && let Some(name) = if p.cur.text_at(0) == Some("$trace") {
+            // The one `$` name a program writes: the reserved trace argument.
+            p.eat_dollar_name()
+        } else {
+            p.eat_name(EXPR_NAME)
+        }
         && let Some(eq) = p.cur.eat::<punct::Equals>()
     {
         Some(baml_syntax::nodes::ArgLabel { name, eq })

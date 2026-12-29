@@ -91,8 +91,29 @@ impl<'t, 'a> Parser<'t, 'a> {
     }
 
     /// The `Name` node of a consumed name token: exactly that token, however
-    /// much has been read since.
+    /// much has been read since. A name starting with `$` is reported: those
+    /// belong to the compiler.
     pub(crate) fn name(&mut self, token: Token![NameToken]) -> Id<Name> {
+        let text = self.cur.text_of(token.idx);
+        if text.starts_with('$') {
+            let range = self.cur.token_range(token.idx);
+            self.error(
+                format!("`{text}` is not a valid name: a name cannot start with `$`"),
+                range,
+            );
+        }
+        self.name_node(token)
+    }
+
+    /// The `$` name at the cursor, in a position that gives it a meaning.
+    pub(crate) fn eat_dollar_name(&mut self) -> Option<Id<Name>> {
+        let token = self
+            .cur
+            .eat_set::<NameToken>(KindSet::single(TokenKind::Word))?;
+        Some(self.name_node(token))
+    }
+
+    fn name_node(&mut self, token: Token![NameToken]) -> Id<Name> {
         self.alloc_to(Mark::of(token), TokenIdx(token.idx.0 + 1), Name { token })
     }
 
