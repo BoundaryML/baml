@@ -835,6 +835,71 @@ fn bmeta_deserialize_rejects_out_of_bounds_inline_mir_file_id() {
         err.to_string().contains("has no blocks"),
         "unexpected error: {err}"
     );
+
+    // Malformed Call terminator with ntypeargs + has_trace > args.len() must fail deserialization.
+    let mut bad_call_args = export_interface(&db, root);
+    bad_call_args
+        .inline_mir
+        .funcs
+        .push(baml_bcu::FuncKey::Free(baml_type::WireName::own(
+            Vec::new(),
+            Name::new("other"),
+        )));
+    let other_fid = baml_bcu::FuncId::new(
+        u32::try_from(bad_call_args.inline_mir.funcs.len() - 1).expect("fits u32"),
+    );
+    if let baml_bcu::mir::MirFunctionKind::Bytecode(body) =
+        &mut bad_call_args.inline_mir.bodies[0].kind
+    {
+        body.blocks[0].terminator = Some(baml_bcu::mir::Terminator::Call {
+            callee: baml_bcu::mir::Operand::Constant(baml_bcu::mir::Constant::Function(other_fid)),
+            args: Vec::new(),
+            ntypeargs: 1,
+            has_trace: true,
+            destination: baml_bcu::mir::Place::Local(baml_bcu::mir::Local(0)),
+            target: baml_bcu::mir::BlockId(0),
+            unwind: None,
+        });
+    }
+    let bytes = borsh::to_vec(&bad_call_args).expect("encode bad call args");
+    let err = borsh::from_slice::<baml_bcu::BcuMeta>(&bytes)
+        .expect_err("malformed call ntypeargs+has_trace must be rejected on deserialize");
+    assert!(
+        err.to_string().contains("exceeds args.len()"),
+        "unexpected error: {err}"
+    );
+
+    // Unflattened direct self-call to same-package inline function `f` must fail deserialization.
+    let mut self_call = export_interface(&db, root);
+    self_call
+        .inline_mir
+        .funcs
+        .push(baml_bcu::FuncKey::Free(baml_type::WireName::own(
+            Vec::new(),
+            Name::new("f"),
+        )));
+    let self_fid = baml_bcu::FuncId::new(
+        u32::try_from(self_call.inline_mir.funcs.len() - 1).expect("fits u32"),
+    );
+    if let baml_bcu::mir::MirFunctionKind::Bytecode(body) = &mut self_call.inline_mir.bodies[0].kind
+    {
+        body.blocks[0].terminator = Some(baml_bcu::mir::Terminator::Call {
+            callee: baml_bcu::mir::Operand::Constant(baml_bcu::mir::Constant::Function(self_fid)),
+            args: Vec::new(),
+            ntypeargs: 0,
+            has_trace: false,
+            destination: baml_bcu::mir::Place::Local(baml_bcu::mir::Local(0)),
+            target: baml_bcu::mir::BlockId(0),
+            unwind: None,
+        });
+    }
+    let bytes = borsh::to_vec(&self_call).expect("encode unflattened self call");
+    let err = borsh::from_slice::<baml_bcu::BcuMeta>(&bytes)
+        .expect_err("unflattened same-package inline call must be rejected on deserialize");
+    assert!(
+        err.to_string().contains("unflattened direct call"),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]

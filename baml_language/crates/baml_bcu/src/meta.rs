@@ -175,12 +175,43 @@ impl BcuMeta {
             }
         }
 
+        let self_inline_funcs: Vec<bool> = sec
+            .funcs
+            .iter()
+            .map(|key| match key {
+                crate::FuncKey::Free(wn) if wn.slot().is_self() => self
+                    .rows
+                    .functions
+                    .get(wn.namespace())
+                    .and_then(|ns| ns.get(wn.name()))
+                    .is_some_and(|f| f.inline.is_some()),
+                crate::FuncKey::Method { class, name } => sec
+                    .type_defs
+                    .get(class.as_usize())
+                    .filter(|td| td.wire_name().slot().is_self())
+                    .and_then(|td| {
+                        self.rows
+                            .types
+                            .get(td.wire_name().namespace())
+                            .and_then(|ns| ns.get(td.wire_name().name()))
+                    })
+                    .is_some_and(|ty| match ty {
+                        ExportedType::Class { methods, .. } => methods
+                            .iter()
+                            .any(|m| &m.name == name && m.inline.is_some()),
+                        _ => false,
+                    }),
+                _ => false,
+            })
+            .collect();
+
         let mut v = InlineMirBoundsValidator {
             dep_slots,
             files: sec.files.len(),
             type_defs: sec.type_defs.len(),
             globals: sec.globals.len(),
             funcs: sec.funcs.len(),
+            self_inline_funcs,
             lambdas: 0,
             inline_scopes: 0,
             blocks: 0,
@@ -211,6 +242,7 @@ struct InlineMirBoundsValidator {
     type_defs: usize,
     globals: usize,
     funcs: usize,
+    self_inline_funcs: Vec<bool>,
     lambdas: usize,
     inline_scopes: usize,
     blocks: usize,
@@ -430,6 +462,52 @@ impl<'m> crate::mir::visit::MirVisitor<'m, String> for InlineMirBoundsValidator 
         self.locals = outer_locals;
         self.captures = outer_captures;
         res
+    }
+
+    fn visit_terminator(
+        &mut self,
+        terminator: &'m crate::mir::Terminator,
+    ) -> std::ops::ControlFlow<String> {
+        if let crate::mir::Terminator::Call {
+            callee,
+            args,
+            ntypeargs,
+            has_trace,
+            ..
+        } = terminator
+        {
+            let reserved = ntypeargs
+                .checked_add(usize::from(*has_trace))
+                .ok_or_else(|| {
+                    format!(
+                        "call terminator ntypeargs ({ntypeargs}) + has_trace ({has_trace}) overflow"
+                    )
+                });
+            let reserved = match reserved {
+                Ok(n) => n,
+                Err(e) => return std::ops::ControlFlow::Break(e),
+            };
+            if reserved > args.len() {
+                return std::ops::ControlFlow::Break(format!(
+                    "call terminator ntypeargs ({ntypeargs}) + has_trace ({}) exceeds args.len() ({})",
+                    usize::from(*has_trace),
+                    args.len()
+                ));
+            }
+            if let crate::mir::Operand::Constant(crate::mir::Constant::Function(fid)) = callee
+                && self
+                    .self_inline_funcs
+                    .get(fid.as_usize())
+                    .copied()
+                    .unwrap_or(false)
+            {
+                return std::ops::ControlFlow::Break(format!(
+                    "exported inline body contains unflattened direct call to same-package inline FuncId({})",
+                    fid.raw()
+                ));
+            }
+        }
+        self.super_terminator(terminator)
     }
 
     fn visit_rvalue(&mut self, rvalue: &'m crate::mir::Rvalue) -> std::ops::ControlFlow<String> {
