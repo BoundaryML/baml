@@ -68,17 +68,6 @@ Target options:
           Use `-e @file` to read an expression from a file or `-e -` for standard input. Mutually
           exclusive with `<TARGET>` and `--function`.
 
-      --context <SOURCE>
-          Set process launch context from JSON; overrides BAML_CONTEXT.
-
-          Accepts `distinct_id` (string or null) and `metadata` (a map whose values are strings,
-          integers, floats, or booleans).
-
-          Use `--context @file` to read JSON from a file or `--context -` for standard input.
-
-      --hot
-          Watch the project's files and hot swap each save into the running program
-
       --list
           List runnable targets (scripts, functions)
 
@@ -96,19 +85,7 @@ Run output options:
       --include-generated
           Include compiler-synthesized functions in `--list` output
 
-Shutdown options:
-      --shutdown-timeout <DURATION>
-          Wait at most this long at exit for in-flight calls and background futures.
-
-          Accepts durations such as `500ms`, `15s` or `2m`; `none` waits forever. Ctrl+C still
-          cancels immediately.
-
-          [default: 15s]
-
 Build options:
-      --native
-          Compile and run natively via Cranelift (AOT) instead of the VM
-
       --wasm
           Compile and run as WebAssembly (via `baml_wasm` + `baml-lld` + Node.js)
 

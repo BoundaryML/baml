@@ -1,4 +1,4 @@
-//! Test helpers for compiling BAML source into bytecode.
+//! Test helpers for compiling and type-checking BAML source in tests.
 //!
 //! These utilities panic on compile errors, so they are appropriate for test
 //! code only. Production callers check through [`crate::CheckedWorld`] and
@@ -7,8 +7,8 @@
 //! # These are for white-box tests, not behavior tests
 //!
 //! Reach for these only when the *subject* of the test is something Rust can
-//! see but BAML cannot: emitted bytecode, VM/heap state, salsa invalidation,
-//! diagnostics, or a host-boundary value.
+//! see but BAML cannot: HIR/TIR/MIR output, salsa invalidation, diagnostics,
+//! or a host-boundary value.
 //!
 //! If the test just compiles some BAML, runs a function, and asserts the
 //! returned value or a catchable throw, it does not belong in Rust at all —
@@ -16,46 +16,21 @@
 //! corpus compiles once instead of once per test. See
 //! `baml_language/TEST_INSTRUCTIONS.md` ("Where does a new test go?").
 //!
-//! # Two flavors: honest and prefix-accelerated
+//! # Prefix acceleration
 //!
 //! The stdlib is the same ~50 files on every compile, so re-deriving it per
 //! test is pure waste — and under `cargo nextest`, which runs each test in its
-//! own process, no in-process cache can amortize it. The fix is a
-//! [`StdlibPrefix`]: the stdlib's typed interfaces plus each of its packages'
-//! compiled output, built once per toolchain by a build script (see
-//! `baml_tests::stdlib_prefix`) and handed to the compile helpers.
-//!
-//! - [`compile_source`] and friends derive everything honestly. They are the
-//!   reference implementation, and the control arm the equivalence oracle in
-//!   `baml_tests` compares the fast path against. They are not deprecated.
-//! - [`compile_source_with_prefix`] and friends link the prefix's stdlib
-//!   packages in. The output is **byte-identical** to the honest path (pinned
-//!   by that oracle) because the stdlib *sources* stay in the database — only
-//!   its interface derivation and its packages' emit are skipped.
-//!
-//! Keeping the sources is load-bearing, not incidental. A database that mounts
-//! the stdlib as a source-less precompiled package (what
-//! [`ProjectDatabase::ensure_precompiled_stdlib`] builds, and what
-//! runtime `reflect.Package.compile` uses) is much faster still, but it is
-//! not a faithful substitute: with no stdlib bodies to look through, a direct
-//! sysop call is emitted as `Call` instead of `SysOp`, and checks that
-//! walk stdlib bodies or declaration sites go quiet. Emit helpers therefore
-//! never use that mode.
+//! own process, no in-process cache can amortize it. A [`StdlibPrefix`] holds
+//! the stdlib's typed interfaces built once per toolchain so test databases
+//! can skip re-deriving them while keeping stdlib sources available.
 
 use std::path::Path;
 
 use baml_base::{Name, SourceFile, SourceRoot, SourceRootKind};
 use baml_compiler_diagnostics::{Diagnostic, Severity};
-pub use baml_compiler2_emit::OptLevel;
-use bex_vm_types::Program;
+pub use baml_compiler2_mir::OptLevel;
 
-use crate::{
-    ProjectDatabase, SourceRootSpec,
-    check::{ProjectDiagnostics, collect_compiler2_diagnostics_narrowed},
-    collect_diagnostics,
-    program::CheckedWorld,
-    stdlib_prefix::StdlibPrefix,
-};
+use crate::{ProjectDatabase, SourceRootSpec, collect_diagnostics, stdlib_prefix::StdlibPrefix};
 
 /// A fresh database with the stdlib installed and one empty, unnamed
 /// `Workspace` root (path `.`).
@@ -95,32 +70,6 @@ pub fn assert_no_diagnostic_errors(db: &ProjectDatabase) {
         })
         .collect();
     assert_clean(&errors);
-}
-
-/// The world `root` heads, admitted by its check; a refused world panics with
-/// every error rendered.
-#[track_caller]
-fn checked_world<'db>(
-    diagnostics: &ProjectDiagnostics<'db>,
-    root: SourceRoot,
-) -> CheckedWorld<'db> {
-    CheckedWorld::check(diagnostics, root)
-        .unwrap_or_else(|refused| panic!("{}", errors_message(refused.errors())))
-}
-
-/// Compile BAML source with default optimization (`OptLevel::One`).
-pub fn compile_source(source: &str) -> Program {
-    compile_source_with_opt(source, OptLevel::One)
-}
-
-/// Compile BAML source with a specific optimization level.
-pub fn compile_source_with_opt(source: &str, opt: OptLevel) -> Program {
-    let (mut db, root) = workspace_db();
-    db.add_or_update_file_in(root, Path::new("test.baml"), source)
-        .expect("a fixture's files are within its package");
-    checked_world(&ProjectDiagnostics::collect(&db), root)
-        .compile(opt)
-        .expect("compile should succeed for valid test source")
 }
 
 /// Set up a test database whose stdlib interface derivation is served from
@@ -222,55 +171,6 @@ pub fn assert_no_user_diagnostic_errors(db: &ProjectDatabase) {
         .filter(|d| matches!(d.severity, Severity::Error))
         .collect();
     assert_clean(&errors);
-}
-
-/// [`compile_source_with_opt`] accelerated by `prefix`.
-///
-/// Byte-identical to the honest path — pinned by the equivalence oracle in
-/// `baml_tests` — because the prefix only replaces work whose inputs are the
-/// stdlib sources that are still present in the database.
-///
-/// # Panics
-///
-/// If `opt` differs from the level `prefix` was built at: the stdlib packages
-/// it serves and the user package linked with them must be lowered the same
-/// way.
-pub fn compile_source_with_prefix(prefix: &StdlibPrefix, source: &str, opt: OptLevel) -> Program {
-    compile_multi_file_with_prefix(prefix, &[("test.baml", source)], opt)
-}
-
-/// Compile multiple BAML files at the given relative paths in one project,
-/// accelerated by `prefix`. Use when a test needs cross-file or namespaced
-/// (`<name>/`) layout. See
-/// [`compile_source_with_prefix`] for the guarantees and the panic.
-pub fn compile_multi_file_with_prefix(
-    prefix: &StdlibPrefix,
-    files: &[(&str, &str)],
-    opt: OptLevel,
-) -> Program {
-    assert_eq!(
-        prefix.opt, opt,
-        "stdlib prefix was lowered at {:?} but the caller asked to compile at {opt:?}; \
-         the served stdlib packages and the user package linked with them must agree",
-        prefix.opt
-    );
-    let (mut db, root) = workspace_db_with_prefix(prefix);
-    db.add_or_update_files_in(
-        root,
-        files
-            .iter()
-            .map(|(path, content)| (Path::new(*path), *content)),
-    )
-    .expect("a fixture's files are within its package");
-    // The stdlib's check is the prefix's: `build_stdlib_prefix` emits only a
-    // stdlib that checked clean, so only the test's own files are checked.
-    let user_files: std::collections::HashSet<SourceFile> =
-        db.workspace_files().into_iter().collect();
-    let diagnostics =
-        collect_compiler2_diagnostics_narrowed(&db, &|file| user_files.contains(&file), Vec::new());
-    checked_world(&diagnostics.merged, root)
-        .compile_with(opt, prefix)
-        .expect("compile should succeed for valid test source")
 }
 
 // ── Root-aware fixture builders ─────────────────────────────────────────────

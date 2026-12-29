@@ -212,35 +212,13 @@ class VersionToolTests(unittest.TestCase):
             return result.group(1)
 
         return {
-            "python": match(
-                "baml_language/sdks/python/pyproject.toml",
-                r'^version = "([^"]+)"$',
-            ),
-            "node": json_version(
-                "baml_language/sdks/typescript/bridge_typescript/package.json"
-            ),
-            "web": json_version(
-                "baml_language/sdks/typescript/bridge_typescript_web/package.json"
-            ),
-            "rust": match(
-                "baml_language/sdks/rust/bridge_rust/Cargo.toml",
+            "rust_native": match(
+                "baml_language/sdks/rust/bridge_native/Cargo.toml",
                 r'^version = "([^"]+)"$',
             ),
             "go": match(
                 "baml_language/sdks/go/baml_go/version.go",
                 r'^const ToolchainVersion = "([^"]+)"$',
-            ),
-            "ruby": match(
-                "baml_language/sdks/ruby/bridge_ruby/lib/baml/bridge/version.rb",
-                r'^    TOOLCHAIN_VERSION = "([^"]+)"$',
-            ),
-            "ruby_runtime": match(
-                "baml_language/sdks/ruby/bridge_ruby/lib/baml/bridge/version.rb",
-                r'^    BRIDGE_RUNTIME_VERSION = "([^"]+)"$',
-            ),
-            "csharp": match(
-                "baml_language/sdks/csharp/bridge_csharp/src/Baml.Bridge.csproj",
-                r"^    <Version>([^<]+)</Version>$",
             ),
             "vsix": json_version("typescript2/app-vscode-ext/package.json"),
         }
@@ -292,15 +270,9 @@ class VersionToolTests(unittest.TestCase):
 
         self.run_tool("stamp", "--plan", str(plan_path))
         versions = self.surface_versions()
-        self.assertEqual(versions["python"], "1.2.4.dev2026072307")
         for sdk in (
-            "node",
-            "web",
-            "rust",
+            "rust_native",
             "go",
-            "ruby",
-            "ruby_runtime",
-            "csharp",
             "vsix",
         ):
             self.assertEqual(versions[sdk], canonical)
@@ -332,34 +304,34 @@ class VersionToolTests(unittest.TestCase):
         )
 
     def test_exact_named_field_checks_reject_loose_version_text(self) -> None:
-        rust_version = (
+        go_version = (
             self.root
-            / "baml_language/sdks/rust/bridge_rust/src/version.rs"
+            / "baml_language/sdks/go/baml_go/version.go"
         )
-        rust_version.write_text(
-            'pub(crate) const TOOLCHAIN_VERSION: &str = "9.9.9";\n'
-            'pub(crate) const BRIDGE_RUNTIME_VERSION: &str = "1.2.3";\n'
-            'pub(crate) const DECOY: &str = "1.2.3";\n',
+        go_version.write_text(
+            'package baml_go\n\n'
+            'const ToolchainVersion = "9.9.9"\n'
+            'const BridgeRuntimeVersion = "v1.2.3"\n'
+            'const DecoyVersion = "1.2.3"\n',
             encoding="utf-8",
         )
         result = self.run_tool("check", check=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("rust bridge toolchain version", result.stderr)
+        self.assertIn("go toolchain version", result.stderr)
 
         self.run_tool("sync")
-        csharp = (
+        rust_native = (
             self.root
-            / "baml_language/sdks/csharp/bridge_csharp/src/Baml.Bridge.csproj"
+            / "baml_language/sdks/rust/bridge_native/Cargo.toml"
         )
-        csharp.write_text(
-            "<Project>\n  <PropertyGroup>\n    <Version>9.9.9</Version>\n"
-            "    <DecoyVersion>1.2.3</DecoyVersion>\n"
-            "  </PropertyGroup>\n</Project>\n",
+        rust_native.write_text(
+            '[package]\nname = "baml_native"\nversion = "9.9.9"\n'
+            'decoy = "1.2.3"\n',
             encoding="utf-8",
         )
         result = self.run_tool("check", check=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("C# NuGet project version", result.stderr)
+        self.assertIn("rust native Cargo.toml version", result.stderr)
 
     def test_nightly_letter_advances_past_the_nights_published_tags(self) -> None:
         # `already_cut` used to sit on top of this; the letter scan is what it

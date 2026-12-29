@@ -10,9 +10,15 @@ class Artifact {
         if (!response.ok()) {
             discard_response_body(response);
         }
-        ensure(response.ok(), `failed to download ${self.url}: HTTP ${response.status_code}`);
+        ensure(
+            response.ok(),
+            `failed to download ${self.url}: HTTP ${response.status_code}`,
+        );
         let data = response.bytes();
-        ensure(hash(data) == self.sha256.to_lower_case(), `sha256 mismatch for ${self.url}`);
+        ensure(
+            hash(data) == self.sha256.to_lower_case(),
+            `sha256 mismatch for ${self.url}`,
+        );
         data
     }
 
@@ -21,7 +27,9 @@ class Artifact {
         baml.fs.mkdir(toolchains(), baml.fs.MkdirOptions { recursive: true });
         let lock = `${toolchains()}/.${value}.lock`;
         let held_lock = acquire_lock(lock);
-        defer { held_lock.close(); }
+        defer {
+            held_lock.close();
+        }
         let destination = `${toolchains()}/${value}`;
         if (installation_present(value) && !force) {
             verify_managed(value);
@@ -44,21 +52,24 @@ class Artifact {
                 "assets/playground/assets/index.css",
             ]
         ) {
-            ensure(entries.includes(required), `archive missing expected binary or asset ${required}`);
+            ensure(
+                entries.includes(required),
+                `archive missing expected binary or asset ${required}`,
+            );
         }
         ensure(
-            !entries.includes(
-                if (windows()) {
-                    "bin/baml.exe"
-                } else {
-                    "bin/baml"
-                },
-            ),
+            !entries.includes(if (windows()) {
+                "bin/baml.exe"
+            } else {
+                "bin/baml"
+            }),
             "toolchain archive contains a wrapper",
         );
         let staging = `${toolchains()}/.${value}.${baml.sys.pid()}.staging`;
         baml.fs.mkdir(staging, baml.fs.MkdirOptions { recursive: false });
-        defer { baml.fs.remove_dir_all(staging); }
+        defer {
+            baml.fs.remove_dir_all(staging);
+        }
         baml.archive.extract(data, format, staging);
         verify_local(`${staging}/bin/${cli_name()}`, "downloaded archive");
         if (baml.fs.exists(`${staging}/VERSION`)) {
@@ -70,9 +81,11 @@ class Artifact {
         baml.fs.write(`${staging}/VERSION`, `${value}\n`);
         baml.fs.write(
             `${staging}/install.json`,
-            baml.json.stringify(
-                { "version": value, "target": baml.sys.host_target(), "archive_url": self.url },
-            ),
+            baml.json.stringify({
+                "version": value,
+                "target": baml.sys.host_target(),
+                "archive_url": self.url,
+            }),
         );
         let backup = `${toolchains()}/.${value}.backup`;
         let replacing = installation_present(value);
@@ -119,7 +132,9 @@ class WrapperManifest {
 // HTTPS or loopback HTTP only, e.g. http://127.0.0.1:8080/manifest.
 function secure_url(url: string) -> bool {
     url.starts_with("https://")
-        || baml.regex.new("^http://(127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?(/|$)").has_match(url)
+        || baml.regex
+            .new("^http://(127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?(/|$)")
+            .has_match(url)
 }
 
 function hash(data: uint8array) -> string {
@@ -149,12 +164,15 @@ function validate_artifacts(schema: int, artifacts: map<string, Artifact>) -> nu
         "manifest has an unsupported target set",
     );
     for (let target in SUPPORTED_TARGETS) {
-        let artifact = artifacts.get(target) ?? fail(`manifest has no artifact for target ${target}`);
+        let artifact =
+            artifacts.get(target) ?? fail(`manifest has no artifact for target ${target}`);
         {
             ensure(secure_url(artifact.url), "artifact URL must use HTTPS");
             ensure(
                 // A SHA-256 digest: exactly 64 hexadecimal digits.
-                baml.regex.new("^[0-9a-fA-F]{64}$").has_match(artifact.sha256),
+                baml.regex
+                    .new("^[0-9a-fA-F]{64}$")
+                    .has_match(artifact.sha256),
                 "invalid artifact sha256",
             );
         }
@@ -163,11 +181,17 @@ function validate_artifacts(schema: int, artifacts: map<string, Artifact>) -> nu
 }
 
 function fetch_text(url: string, timeout_seconds: int = DOWNLOAD_TIMEOUT_SECONDS) -> string {
-    let response = baml.http.fetch(url, timeout = baml.time.Duration.from_seconds(timeout_seconds));
+    let response = baml.http.fetch(
+        url,
+        timeout = baml.time.Duration.from_seconds(timeout_seconds),
+    );
     if (!response.ok()) {
         discard_response_body(response);
     }
-    ensure(response.ok(), `failed to fetch ${url}: HTTP ${response.status_code}`);
+    ensure(
+        response.ok(),
+        `failed to fetch ${url}: HTTP ${response.status_code}`,
+    );
     response.text()
 }
 
@@ -176,7 +200,7 @@ function fetch_text(url: string, timeout_seconds: int = DOWNLOAD_TIMEOUT_SECONDS
 // telemetry event which must not be retried just because its body was unreadable.
 function discard_response_body(response: baml.http.Response) -> null {
     let _ = response.bytes() catch (error) {
-        baml.errors.Io | baml.errors.Timeout => null
+        baml.errors.Io | baml.errors.Timeout => null,
     };
     null
 }
@@ -189,7 +213,9 @@ function acquire_lock(path: string) -> baml.fs.Lock {
         }
         baml.sys.sleep(INSTALL_LOCK_RETRY_INTERVAL);
     }
-    throw baml.errors.Io { message: `timed out waiting for install lock ${path}; another installer is still running` };
+    throw baml.errors.Io {
+        message: `timed out waiting for install lock ${path}; another installer is still running`,
+    };
 }
 
 // Both wire manifest shapes expose this common metadata contract.

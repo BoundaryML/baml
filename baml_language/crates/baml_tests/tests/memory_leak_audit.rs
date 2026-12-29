@@ -103,13 +103,14 @@ fn editing_session_memory_growth() {
         db.file(&file_path, &text);
         let diags = baml_db::collect_compiler2_diagnostics(&db);
 
-        // Simulate the rest of an editor's didChange path: bytecode
-        // generation on top of the diagnostics sweep.
+        // Simulate the rest of an editor's didChange path: MIR lowering and
+        // linking on top of the diagnostics sweep.
         if full_lsp_path && diags.is_empty() {
             let package = db
                 .workspace_root()
                 .unwrap_or_else(|| unreachable!("the audit adds one workspace root"));
-            let _bytecode = db.get_bytecode(package);
+            let _linked = baml_db::CheckedWorld::collect(&db, package)
+                .map(|world| world.compile_linked_mir(baml_db::OptLevel::One));
         }
 
         if i % 50 == 0 {

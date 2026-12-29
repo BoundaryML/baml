@@ -243,7 +243,7 @@ pub(crate) fn analyze(
     pool: &SymbolPool,
     convention: NamingConvention,
 ) -> (Analysis, Vec<SkipWarning>) {
-    analyze_for(pool, convention, crate::Backend::Bridge)
+    analyze_for(pool, convention, crate::Backend::Native)
 }
 
 /// [`analyze`] for a back end. The native back end skips, in the same

@@ -15,7 +15,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use baml_db::{ProjectDatabase, SourceRoot, baml_compiler2_emit::OptLevel, project_search_dir};
+use baml_db::{OptLevel, ProjectDatabase, SourceRoot, project_search_dir};
 
 use crate::project_load::{
     ResolvedProject, Scope, Selected, build_db_from_sources, resolve_leniently, resolve_package,

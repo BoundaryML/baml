@@ -80,21 +80,17 @@ pub fn write_bytes(stream: OutputStream, bytes: &[u8]) {
         OutputStream::Stderr => {
             let mut err = std::io::stderr().lock();
             let _ = err.write_all(bytes);
+            let _ = err.flush();
         }
     }
 }
 
 /// Writes `bytes` followed by a newline to `stream`.
 pub fn write_line(stream: OutputStream, bytes: &[u8]) {
-    if HAS_WRITER.load(Ordering::Acquire) {
-        let mut line = Vec::with_capacity(bytes.len() + 1);
-        line.extend_from_slice(bytes);
-        line.push(b'\n');
-        write_bytes(stream, &line);
-        return;
-    }
-    write_bytes(stream, bytes);
-    write_bytes(stream, b"\n");
+    let mut line = Vec::with_capacity(bytes.len() + 1);
+    line.extend_from_slice(bytes);
+    line.push(b'\n');
+    write_bytes(stream, &line);
 }
 
 /// C entry point for native stdlib crates: writes `ptr[0..len]` to stream

@@ -42,8 +42,6 @@ use baml_compiler2_mir::{
     pretty::display_function,
 };
 use baml_db::ProjectDatabase;
-use bex_vm::debug::{BytecodeFormat, display_program};
-use bex_vm_types::Function;
 
 use crate::engine::TestDbExt;
 
@@ -132,7 +130,6 @@ fn validate_snapshot_policy(files: &[(String, String)]) {
     for (phase, examples) in [
         ("hir", snapshot_policy::HIR),
         ("mir", snapshot_policy::MIR),
-        ("bytecode", snapshot_policy::BYTECODE),
         ("formatter", snapshot_policy::FORMATTER),
     ] {
         let mut destinations = std::collections::BTreeSet::new();
@@ -156,7 +153,7 @@ fn validate_snapshot_policy(files: &[(String, String)]) {
                 "{phase}: duplicate snapshot destination for {}",
                 example.path
             );
-            if phase == "mir" || phase == "bytecode" {
+            if phase == "mir" {
                 assert!(
                     !example.functions.is_empty(),
                     "{phase}: select specific functions"
@@ -236,7 +233,6 @@ fn snapshot_inventory_matches_policy() {
     for (phase, examples) in [
         ("hir", snapshot_policy::HIR),
         ("mir", snapshot_policy::MIR),
-        ("bytecode", snapshot_policy::BYTECODE),
         ("fmt", snapshot_policy::FORMATTER),
     ] {
         for example in examples {
@@ -398,47 +394,11 @@ fn corpus_snapshots() {
         snap(&source_dir(example.path), "mir", &out);
     }
 
-    // ---- Bytecode: one emit, snapshotted per namespace ----
-    // `OptLevel::Two` matches what the deleted per-project codegen tests used
-    // (the CLI's level), and O2 lets emit reuse the MIR memos the snapshots
-    // above populated.
-    let program = baml_db::CheckedWorld::collect(&db, package)
+    // Verify full-corpus MIR linking succeeds cleanly.
+    let _linked = baml_db::CheckedWorld::collect(&db, package)
         .expect("the world checks")
-        .compile(baml_compiler2_emit::OptLevel::Two)
-        .expect("bytecode emit should succeed for an error-free corpus");
-
-    // Emit mints tag-only type heads (the pointer half exists only once a heap
-    // does), so a signature rendered off the raw program would show
-    // `<unresolved type #tag>`. Display heap-resident functions instead: the
-    // bound pool resolves every head, matching what the runtime shows.
-    let heap = crate::engine::bound_pool(&program);
-
-    // Exact emitted names prevent a growing runtime namespace from silently
-    // inflating its golden. Missing functions fail instead of emitting nothing.
-    let by_name: BTreeMap<_, _> =
-        crate::engine::named_and_interface_body_functions(&program).collect();
-    for example in snapshot_policy::BYTECODE {
-        let mut functions: Vec<(String, &Function)> = Vec::new();
-        for name in example.functions {
-            let idx = *by_name
-                .get(*name)
-                .unwrap_or_else(|| panic!("bytecode snapshot function missing: {name}"));
-            let func = crate::engine::bound_function(&heap, idx)
-                .unwrap_or_else(|| panic!("bytecode snapshot entry is not a function: {name}"));
-            assert_eq!(
-                func.source_file.replace('\\', "/"),
-                example.path,
-                "wrong source for {name}"
-            );
-            functions.push((name.strip_prefix("user.").unwrap_or(name).to_string(), func));
-        }
-        functions.sort_by(|(a, _), (b, _)| a.cmp(b));
-        snap(
-            &source_dir(example.path),
-            "bytecode",
-            &display_program(&functions, BytecodeFormat::Textual),
-        );
-    }
+        .compile_linked_mir(OptLevel::Two)
+        .expect("MIR linking should succeed for an error-free corpus");
 }
 
 /// Formatter coverage for the corpus: selected files get an output snapshot;

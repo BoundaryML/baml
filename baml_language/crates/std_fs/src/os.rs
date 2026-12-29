@@ -244,9 +244,8 @@ impl crate::bindings::fs::Rust for Natives {
             }
         }
         spawn_blocking(move || {
-            if let Some(parent) = Path::new(&path).parent()
-                && !parent.as_os_str().is_empty()
-            {
+            let dest = PathBuf::from(&path);
+            if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
                 std::fs::create_dir_all(parent).map_err(|e| {
                     io_owned(format!(
                         "Failed to create parent directories for '{path}': {e}"
@@ -254,7 +253,7 @@ impl crate::bindings::fs::Rust for Natives {
                 })?;
             }
             let n = i64::try_from(content.len()).unwrap_or(i64::MAX);
-            std::fs::write(&path, &content)
+            std::fs::write(&dest, &content)
                 .map_err(|e| io_owned(format!("Failed to write '{path}': {e}")))?;
             Ok(n)
         })
@@ -537,15 +536,24 @@ impl crate::bindings::fs::Rust for Natives {
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new("."));
+            std::fs::create_dir_all(parent).map_err(|e| {
+                io_owned(format!(
+                    "Failed to create parent directories for '{path}': {e}"
+                ))
+            })?;
             let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
             let tmp_name = format!(".baml_tmp_{}_{seq}", std::process::id());
             let tmp_path = parent.join(tmp_name);
 
+            let existing_perms = std::fs::metadata(&dest).ok().map(|m| m.permissions());
             let write_res: std::io::Result<()> = (|| {
                 let mut f = std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
                     .open(&tmp_path)?;
+                if let Some(perms) = existing_perms {
+                    f.set_permissions(perms)?;
+                }
                 f.write_all(&content)?;
                 f.flush()?;
                 drop(f);
@@ -918,6 +926,26 @@ mod tests {
             assert_eq!(
                 Natives::read(atomic_s.clone()).await.unwrap(),
                 "atomic payload"
+            );
+
+            let auto_parent_write = dir.join("auto_parent/deep/file.txt");
+            let auto_parent_write_s = auto_parent_write.to_string_lossy().into_owned();
+            assert_eq!(
+                Natives::write_bytes(auto_parent_write_s.clone(), b"nested".to_vec())
+                    .await
+                    .unwrap(),
+                6
+            );
+            assert_eq!(Natives::read(auto_parent_write_s).await.unwrap(), "nested");
+
+            let auto_parent_atomic = dir.join("auto_atomic/deep/file.txt");
+            let auto_parent_atomic_s = auto_parent_atomic.to_string_lossy().into_owned();
+            Natives::write_atomic(auto_parent_atomic_s.clone(), b"atomic nested".to_vec())
+                .await
+                .unwrap();
+            assert_eq!(
+                Natives::read(auto_parent_atomic_s).await.unwrap(),
+                "atomic nested"
             );
 
             let sub_s = sub_dir.to_string_lossy().into_owned();

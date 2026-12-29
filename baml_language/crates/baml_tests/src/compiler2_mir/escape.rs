@@ -911,46 +911,14 @@ fn escape_coverage() {
             let mut tally = Tally::default();
             tally.files(&db, &files, &name);
             all.files(&db, &files, &name);
-            let input: Vec<_> = sources
-                .iter()
-                .map(|(name, text)| (name.as_str(), text.as_str()))
-                .collect();
-            let program = baml_db::testing::compile_multi_file_with_prefix(
-                baml_test_support::prefix(OptLevel::Two),
-                &input,
-                OptLevel::Two,
-            );
-            let bytecode = crate::engine::display_user_functions(&program);
-            let mut local_ops = 0;
-            let mut locked_ops = 0;
-            for line in bytecode.lines() {
-                let tokens: Vec<_> = line.split_whitespace().collect();
-                for token in tokens {
-                    match token {
-                        "load_field_local"
-                        | "store_field_local"
-                        | "load_array_element_local"
-                        | "store_array_element_local"
-                        | "container_len_local"
-                        | "call_local" => local_ops += 1,
-                        "load_field"
-                        | "store_field"
-                        | "load_array_element"
-                        | "store_array_element"
-                        | "container_len"
-                        | "call" => locked_ops += 1,
-                        _ => {}
-                    }
-                }
-            }
-            per_workload.push((name, tally.totals(), local_ops, locked_ops));
+            per_workload.push((name, tally.totals()));
         }
     }
     all.print("speedtest workloads");
     println!("  per workload:");
-    for (name, (total, local), local_ops, locked_ops) in &per_workload {
+    for (name, (total, local)) in &per_workload {
         println!(
-            "  {:>3}%  {local:>4}/{total:<4}  {name}  O2 opcodes local={local_ops} locked={locked_ops}",
+            "  {:>3}%  {local:>4}/{total:<4}  {name}",
             percent(*local, *total)
         );
     }
@@ -1264,137 +1232,6 @@ fn callers_pass_what_they_prove_about_each_argument() {
 }
 
 #[test]
-fn bytecode_takes_the_lock_free_paths_for_thread_local_arrays() {
-    let program = crate::engine::compile_source_with_opt(
-        r#"
-function build(n: int) -> int {
-  let xs: int[] = [];
-  let i = 0;
-  while (i < n) { xs.push(i); i += 1; }
-  xs[0] + xs.length()
-}
-function walk(xs: int[]) -> int {
-  let total = 0;
-  for (let x in xs) { total += x; }
-  xs.push(total);
-  total + xs[0]
-}
-"#,
-        OptLevel::Two,
-    );
-    let bytecode = crate::engine::display_user_functions(&program);
-    let body = |name: &str| {
-        bytecode
-            .split(&format!("function {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\nfunction ").next())
-            .unwrap_or_else(|| panic!("no `{name}` in:\n{bytecode}"))
-    };
-    let build = body("build");
-    for local in [
-        "load_const baml.Array.push",
-        "load_array_element_local",
-        "container_len_local",
-    ] {
-        assert!(build.contains(local), "`build` lacks {local}:\n{build}");
-    }
-    let walk = body("walk");
-    // A lock-free instruction's name ends in `_local`.
-    let lock_free = walk.split_whitespace().any(|word| word.ends_with("_local"));
-    assert!(!lock_free, "a parameter's array keeps its locks:\n{walk}");
-}
-
-#[test]
-fn bytecode_takes_the_lock_free_paths_for_thread_local_maps() {
-    let program = crate::engine::compile_source_with_opt(
-        r#"
-function build(n: int) -> int {
-  let m: map<string, int> = {};
-  m.set("a", n);
-  m["b"] = n;
-  let c = m.get_or_insert("c", 1);
-  let total = m["a"] + c + m.length();
-  if (m.has("b")) { m.delete("b"); }
-  total + (m.get("a") ?? 0)
-}
-function share(m: map<string, int>) -> int {
-  m.set("a", 1);
-  m["a"]
-}
-"#,
-        OptLevel::Two,
-    );
-    let bytecode = crate::engine::display_user_functions(&program);
-    let body = |name: &str| {
-        bytecode
-            .split(&format!("function {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\nfunction ").next())
-            .unwrap_or_else(|| panic!("no `{name}` in:\n{bytecode}"))
-    };
-    let build = body("build");
-    for local in [
-        "load_const baml.Map.set\n",
-        "load_const baml.Map.get_or_insert\n",
-        "load_const baml.Map.index\n",
-        "load_const baml.Map.has\n",
-        "load_const baml.Map.delete\n",
-        "load_const baml.Map.get\n",
-        "container_len_local\n",
-    ] {
-        assert!(build.contains(local), "`build` lacks {local}:\n{build}");
-    }
-    let share = body("share");
-    assert!(
-        !share.contains("_local"),
-        "a parameter's map keeps its locks:\n{share}"
-    );
-}
-
-#[test]
-fn bytecode_takes_relaxed_field_paths_for_thread_local_instances() {
-    let program = crate::engine::compile_source_with_opt(
-        r#"
-class Counter {
-  n: int
-}
-function build(k: int) -> Counter {
-  let c = Counter { n: 0 };
-  let i = 0;
-  while (i < k) { c.n = c.n + i; i += 1; }
-  c
-}
-function bump(c: Counter) -> int {
-  c.n = c.n + 1;
-  c.n
-}
-"#,
-        OptLevel::Two,
-    );
-    let bytecode = crate::engine::display_user_functions(&program);
-    let body = |name: &str| {
-        bytecode
-            .split(&format!("function {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\nfunction ").next())
-            .unwrap_or_else(|| panic!("no `{name}` in:\n{bytecode}"))
-    };
-    let build = body("build");
-    for local in ["load_field_local .n", "store_field_local .n"] {
-        assert!(build.contains(local), "`build` lacks {local}:\n{build}");
-    }
-    assert!(
-        !build.contains("load_field .n") && !build.contains("store_field .n"),
-        "`build` keeps an ordered field access:\n{build}"
-    );
-    let bump = body("bump");
-    assert!(
-        !bump.contains("_local"),
-        "a parameter's instance keeps ordered fields:\n{bump}"
-    );
-}
-
-#[test]
 fn builtin_effects_match_native_signatures() {
     use baml_bcu::mir::HeapEscapeReturn;
     use baml_compiler2_hir::{
@@ -1428,41 +1265,6 @@ fn builtin_effects_match_native_signatures() {
                 assert!(index < effect.arity, "{path}: Fresh {index}");
             }
         }
-    }
-}
-
-#[test]
-fn bytecode_keeps_container_and_field_locks_at_o0() {
-    let source = r#"
-class Box { items: int[] }
-function main() -> int {
-  let box = Box { items: [1] };
-  box.items = [2];
-  box.items[0] = 3;
-  box.items.push(4);
-  let xs = [1, 2];
-  for (let x in xs) { box.items.push(x); }
-  let map = {"x": box.items[0]};
-  map.set("y", 5);
-  box.items.length() + map["y"]
-}
-"#;
-    let bytecode = crate::engine::display_user_functions(&crate::engine::compile_source_with_opt(
-        source,
-        OptLevel::Zero,
-    ));
-    for opcode in [
-        "load_field_local",
-        "store_field_local",
-        "load_array_element_local",
-        "store_array_element_local",
-        "container_len_local",
-        "call_local",
-    ] {
-        assert!(
-            !bytecode.contains(opcode),
-            "O0 emitted {opcode}:\n{bytecode}"
-        );
     }
 }
 

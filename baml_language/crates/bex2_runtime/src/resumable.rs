@@ -1291,7 +1291,9 @@ impl FormatDriver {
 
 enum FormatOpDriverMode {
     ReturnString,
-    Eprintln,
+    Eprintln {
+        level: u8,
+    },
     ArrayJoin {
         r_arr: usize,
         sep: String,
@@ -1322,12 +1324,10 @@ impl FormatOpDriver {
                             FormatOpDriverMode::ReturnString => {
                                 return DriverStep::Done(w.alloc_string_val(&rendered));
                             }
-                            FormatOpDriverMode::Eprintln => {
+                            FormatOpDriverMode::Eprintln { level } => {
+                                let level = *level;
                                 w.in_native(|| {
-                                    crate::output::write_line(
-                                        crate::output::OutputStream::Stderr,
-                                        rendered.as_bytes(),
-                                    );
+                                    write_baml_log_line(level, &rendered);
                                 });
                                 return DriverStep::Done(Value::NULL);
                             }
@@ -1340,7 +1340,7 @@ impl FormatOpDriver {
             }
 
             match &mut self.mode {
-                FormatOpDriverMode::ReturnString | FormatOpDriverMode::Eprintln => {
+                FormatOpDriverMode::ReturnString | FormatOpDriverMode::Eprintln { .. } => {
                     return DriverStep::Done(Value::NULL);
                 }
                 FormatOpDriverMode::ArrayJoin {
@@ -5070,22 +5070,68 @@ pub unsafe extern "C" fn baml_rt_array_join_start(
     )
 }
 
+fn baml_log_level_enabled(level: u8) -> bool {
+    #[cfg(not(target_family = "wasm"))]
+    let max_level: i8 = match std::env::var("BAML_LOG") {
+        Ok(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "off" => -1,
+            "error" => 0,
+            "warn" => 1,
+            "info" | "" => 2,
+            "debug" => 3,
+            "trace" => 4,
+            _ => 2,
+        },
+        Err(_) => 2,
+    };
+    #[cfg(target_family = "wasm")]
+    let max_level: i8 = 2;
+    i8::try_from(level).unwrap_or(2) <= max_level
+}
+
+fn write_baml_log_line(level: u8, message: &str) {
+    let prefix = match level {
+        0 => "[ERROR] ",
+        1 => "[WARN] ",
+        2 => "[INFO] ",
+        3 => "[DEBUG] ",
+        _ => "[INFO] ",
+    };
+    #[cfg(not(target_family = "wasm"))]
+    let stream = if std::env::var_os("BAML_LOG_STREAM").is_some_and(|v| v == "stdout") {
+        crate::output::OutputStream::Stdout
+    } else {
+        crate::output::OutputStream::Stderr
+    };
+    #[cfg(target_family = "wasm")]
+    let stream = crate::output::OutputStream::Stderr;
+
+    let mut line = Vec::with_capacity(prefix.len() + message.len());
+    line.extend_from_slice(prefix.as_bytes());
+    line.extend_from_slice(message.as_bytes());
+    crate::output::write_line(stream, &line);
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_eprintln_start(
     worker: *mut OSWorker,
+    level: u8,
     val_hdr: u64,
     val_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
     let step = unsafe { init_step_out(step) };
+    if !baml_log_level_enabled(level) {
+        return step.write_done(Value::NULL);
+    }
     let val = value_from_parts(val_hdr, val_pay);
     let mark = w.root_mark();
     let r_val = w.push_root(val);
     if let Ok(s) = unsafe { format_value_fast(w, val, false) } {
         w.pop_roots_to(mark);
         w.in_native(|| {
-            crate::output::write_line(crate::output::OutputStream::Stderr, s.as_bytes());
+            write_baml_log_line(level, &s);
         });
         return step.write_done(Value::NULL);
     }
@@ -5097,7 +5143,7 @@ pub unsafe extern "C" fn baml_rt_eprintln_start(
         |r_v| {
             DriverState::format(FormatOpDriver {
                 sub: Some(FormatDriver::new(r_v, false)),
-                mode: FormatOpDriverMode::Eprintln,
+                mode: FormatOpDriverMode::Eprintln { level },
             })
         },
         step,

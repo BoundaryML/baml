@@ -72,9 +72,15 @@ class ParsedArg {
         }
         let body = self.inner.slice(2, self.inner.length());
         match (body.index_of("=")) {
-            null => LongFlag { name: body, value: null },
+            null => LongFlag {
+                name: body,
+                value: null,
+            },
             let at: int => {
-                LongFlag { name: body.slice(0, at), value: body.slice(at + 1, body.length()) }
+                LongFlag {
+                    name: body.slice(0, at),
+                    value: body.slice(at + 1, body.length()),
+                }
             },
         }
     }
@@ -83,7 +89,10 @@ class ParsedArg {
         if (!self.is_short()) {
             return null;
         }
-        ShortFlags { chars: self.inner.slice(1, self.inner.length()).chars(), index: 0 }
+        ShortFlags {
+            chars: self.inner.slice(1, self.inner.length()).chars(),
+            index: 0,
+        }
     }
 }
 

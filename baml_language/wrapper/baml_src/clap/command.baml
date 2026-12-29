@@ -161,11 +161,11 @@ class Command {
         matcher.matches
     }
 
-    // Parses the process's arguments. BAML runs a program as
-    // `<binary> <entry function> args...`, so the first two are skipped.
+    // Parses the process's arguments. Native binaries pass `<binary> args...`,
+    // so only argv[0] is skipped.
     function try_get_matches(self) -> ArgMatches throws Error {
         let argv = baml.sys.argv();
-        self.try_get_matches_from(argv.slice(2, argv.length()))
+        self.try_get_matches_from(argv.slice(1, argv.length()))
     }
 
     // Finishes the command tree: the built-in help and version args,
@@ -194,9 +194,7 @@ class Command {
         self._inherit(inherited);
         self._add_builtin_args();
         self._add_help_subcommand();
-        let globals = self.arg_list.filter((arg: Arg) -> bool {
-            arg.is_global
-        });
+        let globals = self.arg_list.filter((arg: Arg) -> bool { arg.is_global });
         for (let sub in self.subcommand_list) {
             // The help subcommand only names other subcommands.
             let passed = if (sub._is_builtin_help(self)) {
@@ -204,7 +202,12 @@ class Command {
             } else {
                 globals
             };
-            sub._build(path.concat([sub.name]), root_name, self._usage_name_of(sub), passed);
+            sub._build(
+                path.concat([sub.name]),
+                root_name,
+                self._usage_name_of(sub),
+                passed,
+            );
         }
         null
     }
@@ -212,7 +215,10 @@ class Command {
     // A subcommand's usage names what must come before it: this
     // command and its required args.
     function _usage_name_of(self, sub: Command) -> string {
-        [self.usage_name].concat(Usage.required(self)).concat([sub.name]).join(" ")
+        [self.usage_name]
+            .concat(Usage.required(self))
+            .concat([sub.name])
+            .join(" ")
     }
 
     // Positionals are numbered by declaration, and so are options, for
@@ -234,7 +240,11 @@ class Command {
 
     function _add_builtin_args(self) -> null {
         if (!self.help_flag_disabled && self.find_arg("help") == null) {
-            let help = Arg.new("help").short("h").long("help").action(ArgAction.Help).help("Print help");
+            let help = Arg.new("help")
+                .short("h")
+                .long("help")
+                .action(ArgAction.Help)
+                .help("Print help");
             help.display_order = HELP_DISPLAY_ORDER;
             self.arg_list.push(help);
         }
@@ -243,9 +253,11 @@ class Command {
                 && self.version_text != null
                 && self.find_arg("version") == null
         ) {
-            let version = Arg.new("version").short("V").long("version").action(ArgAction.Version).help(
-                "Print version",
-            );
+            let version = Arg.new("version")
+                .short("V")
+                .long("version")
+                .action(ArgAction.Version)
+                .help("Print version");
             version.display_order = VERSION_DISPLAY_ORDER;
             self.arg_list.push(version);
         }
@@ -259,9 +271,10 @@ class Command {
                     .about("Print this message or the help of the given subcommand(s)")
                     .disable_help_flag(true)
                     .arg(
-                        Arg.new("command").value_name("COMMAND").action(ArgAction.Append).help(
-                            "Print help for the subcommand(s)",
-                        ),
+                        Arg.new("command")
+                            .value_name("COMMAND")
+                            .action(ArgAction.Append)
+                            .help("Print help for the subcommand(s)"),
                     ),
             );
         }
@@ -294,9 +307,7 @@ class Command {
             .filter((arg: Arg) -> bool {
                 arg.is_global && matches.contains_id(arg.id)
             })
-            .map((arg: Arg) -> string {
-                arg.id
-            });
+            .map((arg: Arg) -> string { arg.id });
         let below: string[] = match (matches.sub) {
             null => [],
             let sub: SubCommand => match (self.find_subcommand(sub.name)) {
@@ -305,53 +316,35 @@ class Command {
                 let cmd: Command => cmd._used_global_ids(sub.matches),
             },
         };
-        own.concat(
-            below.filter((id: string) -> bool {
-                !own.includes(id)
-            }),
-        )
+        own.concat(below.filter((id: string) -> bool { !own.includes(id) }))
     }
 
     function find_arg(self, id: string) -> Arg? {
-        self.arg_list.find((arg: Arg) -> bool {
-            arg.id == id
-        })
+        self.arg_list.find((arg: Arg) -> bool { arg.id == id })
     }
 
     function find_long(self, name: string) -> Arg? {
-        self.arg_list.find((arg: Arg) -> bool {
-            arg.long_name == name
-        })
+        self.arg_list.find((arg: Arg) -> bool { arg.long_name == name })
     }
 
     function find_short(self, name: string) -> Arg? {
-        self.arg_list.find((arg: Arg) -> bool {
-            arg.short_name == name
-        })
+        self.arg_list.find((arg: Arg) -> bool { arg.short_name == name })
     }
 
     function find_subcommand(self, name: string) -> Command? {
-        self.subcommand_list.find((sub: Command) -> bool {
-            sub.name == name
-        })
+        self.subcommand_list.find((sub: Command) -> bool { sub.name == name })
     }
 
     function positionals(self) -> Arg[] {
-        self.arg_list.filter((arg: Arg) -> bool {
-            arg.is_positional()
-        })
+        self.arg_list.filter((arg: Arg) -> bool { arg.is_positional() })
     }
 
     function positional_at(self, index: int) -> Arg? {
-        self.arg_list.find((arg: Arg) -> bool {
-            arg.index == index
-        })
+        self.arg_list.find((arg: Arg) -> bool { arg.index == index })
     }
 
     function options(self) -> Arg[] {
-        self.arg_list.filter((arg: Arg) -> bool {
-            !arg.is_positional()
-        })
+        self.arg_list.filter((arg: Arg) -> bool { !arg.is_positional() })
     }
 
     function has_subcommands(self) -> bool {
@@ -359,9 +352,7 @@ class Command {
     }
 
     function has_visible_subcommands(self) -> bool {
-        self.subcommand_list.some((sub: Command) -> bool {
-            !sub.is_hidden
-        })
+        self.subcommand_list.some((sub: Command) -> bool { !sub.is_hidden })
     }
 
     // The command as usage names it: `tool check`.

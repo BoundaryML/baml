@@ -3,21 +3,11 @@
 use std::{
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
 };
 
 use anyhow::{Context, Result, anyhow};
-use baml_exec::log_output::{LogFilter, LogOutput};
-use bex_engine::{
-    BexEngine, BexExternalValue, CancellationToken, FunctionCallContext,
-    FunctionCallContextBuilder, WireTy, logger::TraceLogger,
-};
 use clap::{Args, FromArgMatches};
 use serde::{Deserialize, Serialize};
-use sys_native::CallId;
 
 use crate::{
     ExitCode,
@@ -27,6 +17,7 @@ use crate::{
     },
     project_session::ProjectSession,
     reporter::Reporter,
+    run_command::{LOG_ENV, LogFilter},
 };
 
 /// Run BAML tests.
@@ -158,7 +149,7 @@ pub struct TestArgs {
 
     #[arg(
         long = "log",
-        env = baml_exec::log_output::LOG_ENV,
+        env = LOG_ENV,
         value_enum,
         default_value_t = LogFilter::Info,
         ignore_case = true,
@@ -254,13 +245,9 @@ pub struct TestArgs {
     #[arg(long, default_value_t = false, help_heading = "Execution options")]
     no_cache: bool,
 
-    /// Compile and run tests natively via Cranelift (AOT) instead of the VM.
-    #[arg(long, help_heading = "Build options")]
-    native: bool,
-
     /// Optimization level for MIR and native codegen (`0`, `1`, or `2`).
     ///
-    /// Defaults to `0` for `--native` (fastest compile/test loop) and `2` otherwise.
+    /// Defaults to `0` (fastest compile/test loop).
     #[arg(long, value_enum, value_name = "LEVEL", help_heading = "Build options")]
     opt: Option<TestOptLevel>,
 
@@ -277,9 +264,6 @@ pub struct TestArgs {
 
     #[command(flatten)]
     native_flags: crate::pack_command::NativeBuildFlags,
-
-    #[command(flatten)]
-    shutdown: crate::shutdown::ShutdownArgs,
 }
 
 /// When `--fail-fast` stops starting tests.
@@ -329,7 +313,6 @@ struct TestInvocation {
     /// The package the tests are in, to name it in messages; `None` outside a
     /// workspace.
     package: Option<String>,
-    native: bool,
     recipe: Option<crate::recipe::Recipe>,
     native_flags: crate::pack_command::NativeBuildFlags,
     opt: Option<TestOptLevel>,
@@ -440,56 +423,6 @@ fn validate_selectors<'a>(selectors: impl Iterator<Item = &'a String>) -> Result
         }
     }
     Ok(())
-}
-
-/// Bundle of the engine + tokio runtime + cancellation token shared by every
-/// test invocation. Kept as a struct rather than separate arguments so the
-/// helper functions don't trip `clippy::too_many_arguments`.
-struct RunCtx<'a> {
-    engine: &'a Arc<BexEngine>,
-    rt: &'a tokio::runtime::Runtime,
-    cancel: &'a CancellationToken,
-    unhandled_spawn_failures: &'a AtomicUsize,
-    logs: LogFilter,
-    shutdown_timeout: crate::optional_duration::OptionalDuration,
-    test_timeout: crate::optional_duration::OptionalDuration,
-    max_concurrency: Option<u32>,
-    /// Each leaf id's priority from `--since`; empty without it.
-    priorities: &'a [(String, f64)],
-    fail_fast: FailFast,
-    fail_fast_ratio: f64,
-}
-
-impl RunCtx<'_> {
-    fn call_context(&self, call_id: CallId) -> (FunctionCallContext, Option<TraceLogger>) {
-        let builder =
-            FunctionCallContextBuilder::new(call_id).with_cancel_token(self.cancel.clone());
-        LogOutput::status(self.logs, "test").call_context(builder)
-    }
-
-    fn block_on_with_logs<T>(
-        &self,
-        future: impl std::future::Future<Output = T>,
-        producer: Option<&TraceLogger>,
-    ) -> T {
-        LogOutput::status(self.logs, "test").block_on(self.rt, future, producer)
-    }
-}
-
-fn finish_engine(
-    ctx: &RunCtx<'_>,
-    reporter: &Reporter,
-    status: bex_engine::ProcessStatus,
-) -> usize {
-    crate::shutdown::shutdown_engine(ctx.rt, ctx.engine, reporter, status, ctx.shutdown_timeout);
-    if let Some(error) = ctx.engine.initial_cloud_authorization_error() {
-        crate::reporter::print_error(format_args!("{error}"));
-        return ctx
-            .unhandled_spawn_failures
-            .load(Ordering::SeqCst)
-            .saturating_add(1);
-    }
-    ctx.unhandled_spawn_failures.load(Ordering::SeqCst)
 }
 
 /// The selected tests and, unless `--list`, how they went.
@@ -700,9 +633,7 @@ impl TestArgs {
         // Salsa database, serve pure cache hits up front, and compile all
         // remaining uncached packages into ONE unified native test binary.
         let unified_native = several
-            && runs
-                .iter()
-                .all(|(_, inv)| inv.native && inv.recipe.is_none())
+            && runs.iter().all(|(_, inv)| inv.recipe.is_none())
             && runs.windows(2).all(|w| {
                 w[0].1.opt == w[1].1.opt
                     && w[0].1.native_flags.rust == w[1].1.native_flags.rust
@@ -876,216 +807,27 @@ impl TestArgs {
             }
         };
 
-        if invocation.native || invocation.recipe.is_some() {
-            let world_file_ids: std::collections::HashSet<_> =
-                baml_db::baml_compiler2_hir::package::world_files(db, package)
-                    .iter()
-                    .map(|f| f.file_id(db))
-                    .collect();
-            let has_throwing_init = diagnostics.iter().any(|d| {
-                d.id == baml_db::baml_compiler_diagnostics::DiagnosticId::InitThrowNotHandled
-                    && d.primary_span()
-                        .is_none_or(|span| world_file_ids.contains(&span.file_id))
-            });
-            drop(world);
-            drop(diagnostics);
-            return self.execute_native(
-                session,
-                invocation,
-                has_throwing_init,
-                impact,
-                ranking,
-                reporter,
-                report,
-            );
-        }
-
-        // 3. Compile + engine + runtime
-        let vm_opt = invocation.opt.map_or(
-            crate::project_session::CLI_OPT_LEVEL,
-            TestOptLevel::to_mir_opt_level,
-        );
-        let mut program = world
-            .compile(vm_opt)
-            .map_err(|e| anyhow!("compilation failed: {e}"))?;
-
-        let build = crate::build_record::provider(
-            &session.db,
-            session.package,
-            &mut program,
-            btel_types::BuildOrigin::Test,
-        );
-        let engine = Arc::new(
-            crate::runtime_telemetry::create_engine(
-                program,
-                Vec::new(),
-                session.root(),
-                crate::runtime_telemetry::session_sources(&session),
-                build,
-            )
-            .context("failed to create engine")?,
-        );
-        let priorities = join_priorities(ranking, reporter);
-        let unhandled_spawn_failures = Arc::new(AtomicUsize::new(0));
-        let unhandled_spawn_failures_for_handler = Arc::clone(&unhandled_spawn_failures);
-        engine.set_unhandled_spawn_error_handler(Some(Arc::new(move |report| {
-            let cancelled = report.cancelled;
-            let error = report.into_engine_error();
-            if cancelled {
-                eprintln!("WARN cancelled spawned task failed: {error}");
-            } else {
-                eprintln!("FAIL testing::unhandled_spawn_error");
-                eprintln!("  => {error}");
-                unhandled_spawn_failures_for_handler.fetch_add(1, Ordering::SeqCst);
-            }
-        })));
-        let rt = tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
-        let cancel = CancellationToken::new();
-        let mut run_ctx = RunCtx {
-            engine: &engine,
-            rt: &rt,
-            cancel: &cancel,
-            unhandled_spawn_failures: &unhandled_spawn_failures,
-            logs: invocation.logs,
-            shutdown_timeout: self.shutdown.shutdown_timeout,
-            test_timeout: self.test_timeout,
-            max_concurrency: self.max_concurrency,
-            priorities: &priorities,
-            fail_fast: invocation.fail_fast,
-            fail_fast_ratio: invocation.fail_fast_ratio,
-        };
-
-        // ── 5. Resolve the testset registry handle ─────────────────────────
-        // `testing.registry()` returns a live `testing.TestRegistry` handle
-        // for the root package (empty when it declares no tests). All
-        // discovery/filtering/execution then happens inside that package via
-        // `run_filtered` / `list_filtered`.
-        reporter.spin("Discovering", "tests");
-        let registry = match rt.block_on(
-            engine.call_function_bound_args(
-                "testing.registry",
-                vec![bex_engine::BexCallArg::OmittedDefault],
-                FunctionCallContextBuilder::new(CallId::next())
-                    .with_cancel_token(cancel.clone())
-                    .build(),
-                false, // a handle to the live registry, not a deep copy
-            ),
-        ) {
-            Ok(handle @ BexExternalValue::Handle(_)) => Some(handle),
-            Ok(other) => {
-                reporter.warning(format_args!(
-                    "unexpected testing.registry result: {}",
-                    other.type_name()
-                ));
-                None
-            }
-            Err(e) => {
-                // A failure resolving the registry (vs. a project with no
-                // tests, which returns Null) is a real error — don't silently
-                // continue as if there were no testset tests.
-                crate::reporter::print_error(format_args!("testset discovery failed: {e}"));
-                finish_engine(&run_ctx, reporter, bex_engine::ProcessStatus::Error);
-                return Ok(crate::ExitCode::Failure);
-            }
-        };
-
-        // Narrow the registry to the tests the change can affect.
-        let selected_impact = match resolve_impact_selection(
+        let world_file_ids: std::collections::HashSet<_> =
+            baml_db::baml_compiler2_hir::package::world_files(db, package)
+                .iter()
+                .map(|f| f.file_id(db))
+                .collect();
+        let has_throwing_init = diagnostics.iter().any(|d| {
+            d.id == baml_db::baml_compiler_diagnostics::DiagnosticId::InitThrowNotHandled
+                && d.primary_span()
+                    .is_none_or(|span| world_file_ids.contains(&span.file_id))
+        });
+        drop(world);
+        drop(diagnostics);
+        self.execute_native(
+            session,
+            invocation,
+            has_throwing_init,
             impact,
-            &mut run_ctx.fail_fast,
-            invocation.fail_fast_explicit,
+            ranking,
             reporter,
-            registry.is_some(),
-            invocation.package.as_deref(),
-            invocation.since_explicit,
-        ) {
-            Ok(selected) => selected,
-            Err(()) => {
-                finish_engine(&run_ctx, reporter, bex_engine::ProcessStatus::Error);
-                return Ok(crate::ExitCode::Failure);
-            }
-        };
-        if let (Some(reg), Some(selected)) = (&registry, &selected_impact)
-            && let Err(e) = retain_registry_sites(&run_ctx, reg, selected)
-        {
-            crate::reporter::print_error(format_args!("{e}"));
-            finish_engine(&run_ctx, reporter, bex_engine::ProcessStatus::Error);
-            return Ok(crate::ExitCode::Failure);
-        }
-
-        // 5. List mode
-        if invocation.list {
-            let testset_names = match &registry {
-                Some(reg) => match list_selected_testset_names(&run_ctx, reg, &invocation) {
-                    Ok(names) => names,
-                    Err(e) => {
-                        crate::reporter::print_error(format_args!("failed to list tests: {e}"));
-                        finish_engine(&run_ctx, reporter, bex_engine::ProcessStatus::Error);
-                        return Ok(crate::ExitCode::Failure);
-                    }
-                },
-                None => Vec::new(),
-            };
-
-            if finish_engine(&run_ctx, reporter, bex_engine::ProcessStatus::Success) != 0 {
-                return Ok(crate::ExitCode::Failure);
-            }
-
-            let status = list_tests(testset_names, report);
-            attach_priorities(report, &priorities);
-            return Ok(status);
-        }
-
-        // 6. Execute
-        // Test execution writes per-test PASS/FAIL lines to stdout; clear the
-        // spinner so those lines don't fight with the ticks.
-
-        let mut command_failed = false;
-        let mut summary = TestSummary::default();
-
-        // Tests run inside the stdlib: a single `run_filtered` call
-        // expands, filters, runs (concurrently via spawn/await), and aggregates
-        // (honoring testset runners), returning a tolerated-aware flat report.
-        if let Some(reg) = &registry {
-            match run_filtered_report(&run_ctx, reg, &invocation) {
-                Ok(value) => match parse_flat_report(&value) {
-                    Some(flat) => {
-                        command_failed = consume_flat_report(flat, report, &mut summary);
-                    }
-                    None => {
-                        crate::reporter::print_error("could not read the test report");
-                        summary.failed += 1;
-                        summary.total += 1;
-                        command_failed = true;
-                    }
-                },
-                Err(e) => {
-                    crate::reporter::print_error(format_args!("{e}"));
-                    summary.failed += 1;
-                    summary.total += 1;
-                    command_failed = true;
-                }
-            }
-        }
-
-        let status = if summary.failed == 0 {
-            bex_engine::ProcessStatus::Success
-        } else {
-            bex_engine::ProcessStatus::Error
-        };
-        let unhandled_spawn_failure_count = finish_engine(&run_ctx, reporter, status);
-        if unhandled_spawn_failure_count != 0 {
-            summary.failed += unhandled_spawn_failure_count;
-            summary.total += unhandled_spawn_failure_count;
-            command_failed = true;
-            summary.outcome = "fail".to_owned();
-        }
-        Ok(finalize_test_report(
-            summary,
-            command_failed,
-            &priorities,
             report,
-        ))
+        )
     }
 
     fn resolve_invocation(
@@ -1193,13 +935,9 @@ impl TestArgs {
             FailFast::Off
         });
 
-        let native = self.native || profile_args.as_ref().is_some_and(|p| p.test.native);
         let recipe = self
             .recipe
             .or_else(|| profile_args.as_ref().and_then(|p| p.test.recipe));
-        if native && recipe.is_some() {
-            crate::usage_bail!("`--native` and `--recipe` are mutually exclusive.");
-        }
         let native_flags = crate::pack_command::NativeBuildFlags {
             rust: profile_args
                 .as_ref()
@@ -1209,11 +947,10 @@ impl TestArgs {
             runtime_lib: self.native_flags.runtime_lib.clone(),
             std_lib_dir: self.native_flags.std_lib_dir.clone(),
         };
-        native_flags.validate(native || recipe.is_some())?;
+        native_flags.validate(true)?;
 
         let invocation = TestInvocation {
             package: None,
-            native,
             recipe,
             native_flags,
             opt: self
@@ -1362,9 +1099,12 @@ impl TestArgs {
         // 1b. Check Tier-1 (whole-package) and Tier-2 (per-test SCC Merkle +
         //     per-test BEP-91 effects) native test caches BEFORE synthesizing
         //     the driver or lowering MIR / running Cranelift.
+        let logs_explicit =
+            self.cli_log.is_some() || baml_env::raw_var(crate::run_command::LOG_ENV).is_some();
         let cache_enabled = !invocation.list
             && invocation.recipe.is_none()
             && !invocation.no_cache
+            && !logs_explicit
             && !crate::test_cache::env_disables_cache();
         let target_triple = crate::native_link::host_target_triple();
         let lib_overrides_valid = cache_enabled
@@ -1619,6 +1359,8 @@ impl TestArgs {
                 );
                 let display = exe.path.display().to_string();
                 let child = std::process::Command::new(&exe.path)
+                    .env(crate::run_command::LOG_ENV, invocation.logs.as_env_str())
+                    .env("BAML_LOG_STREAM", "stderr")
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::inherit())
@@ -1952,8 +1694,13 @@ impl TestArgs {
                     let retain_ref = selected_impact
                         .as_ref()
                         .map(|s| (s.sites.as_slice(), s.known.as_deref()));
-                    let cache_enabled =
-                        !list && !invocation.no_cache && !env_no_cache && lib_overrides_valid;
+                    let logs_explicit = self.cli_log.is_some()
+                        || baml_env::raw_var(crate::run_command::LOG_ENV).is_some();
+                    let cache_enabled = !list
+                        && !invocation.no_cache
+                        && !logs_explicit
+                        && !env_no_cache
+                        && lib_overrides_valid;
                     let cache_inputs = crate::test_cache::CacheKeyInputs {
                         target_triple: &target_triple,
                         opt_level,
@@ -2347,7 +2094,12 @@ impl TestArgs {
                                 format!("tests ({} packages)", run.len()),
                             );
                             let exe_display = exe.path.display().to_string();
+                            let batch_log = run
+                                .first()
+                                .map_or(self.log, |(_, _, _, bi)| batched[*bi].invocation.logs);
                             let mut child = std::process::Command::new(&exe.path)
+                                .env(crate::run_command::LOG_ENV, batch_log.as_env_str())
+                                .env("BAML_LOG_STREAM", "stderr")
                                 .stdin(std::process::Stdio::null())
                                 .stdout(std::process::Stdio::piped())
                                 .stderr(std::process::Stdio::inherit())
@@ -2595,6 +2347,11 @@ impl TestArgs {
                                 );
                                 let exe_display = exe.path.display().to_string();
                                 let mut child = std::process::Command::new(&exe.path)
+                                    .env(
+                                        crate::run_command::LOG_ENV,
+                                        item.invocation.logs.as_env_str(),
+                                    )
+                                    .env("BAML_LOG_STREAM", "stderr")
                                     .stdin(std::process::Stdio::null())
                                     .stdout(std::process::Stdio::piped())
                                     .stderr(std::process::Stdio::inherit())
@@ -3808,66 +3565,6 @@ fn print_summary(summary: &TestSummary, reporter: &Reporter) {
     }
 }
 
-fn run_filtered_report(
-    ctx: &RunCtx,
-    registry: &BexExternalValue,
-    invocation: &TestInvocation,
-) -> Result<BexExternalValue> {
-    let (call_ctx, logs) = ctx.call_context(CallId::next());
-    let max_concurrency = resolved_max_concurrency(ctx.max_concurrency);
-    let test_timeout_ms = resolved_test_timeout_ms(ctx.test_timeout);
-    let [priority_names, priority_values] = priority_arguments(ctx.priorities);
-    let result = ctx.block_on_with_logs(
-        ctx.engine.call_function(
-            "testing.TestRegistry.run_filtered",
-            vec![
-                registry.clone(),
-                string_array(&invocation.profile_include),
-                string_array(&invocation.profile_exclude),
-                string_array(&invocation.cli_include),
-                string_array(&invocation.cli_exclude),
-                BexExternalValue::Int(max_concurrency),
-                BexExternalValue::Int(test_timeout_ms),
-                priority_names,
-                priority_values,
-                BexExternalValue::String(ctx.fail_fast.as_str().into()),
-                BexExternalValue::Float(ctx.fail_fast_ratio),
-            ],
-            call_ctx,
-            true,
-        ),
-        logs.as_ref(),
-    );
-    result.map_err(|e| anyhow!("run_filtered failed: {e}"))
-}
-
-/// Keep only the impact-selected test sites in the live VM registry.
-fn retain_registry_sites(
-    ctx: &RunCtx,
-    registry: &BexExternalValue,
-    selected: &baml_test_impact::SelectedTests,
-) -> Result<()> {
-    let call_ctx = FunctionCallContextBuilder::new(CallId::next())
-        .with_cancel_token(ctx.cancel.clone())
-        .build();
-    ctx.rt
-        .block_on(ctx.engine.call_function(
-            "testing.TestRegistry.retain_sites",
-            vec![
-                registry.clone(),
-                string_array(&selected.sites),
-                selected
-                    .known
-                    .as_deref()
-                    .map_or(BexExternalValue::Null, string_array),
-            ],
-            call_ctx,
-            true,
-        ))
-        .map_err(|e| anyhow!("retain_sites failed: {e}"))?;
-    Ok(())
-}
-
 /// How many selected tests each kind of reason accounts for, as
 /// ` (1 new, 2 reach changed code, 3 share mutable state)`, or nothing when
 /// no test was selected.
@@ -3993,51 +3690,6 @@ fn avoidable_selection(
     Some(message)
 }
 
-fn list_selected_testset_names(
-    ctx: &RunCtx,
-    registry: &BexExternalValue,
-    invocation: &TestInvocation,
-) -> Result<Vec<TestResult>> {
-    let call_ctx = FunctionCallContextBuilder::new(CallId::next())
-        .with_cancel_token(ctx.cancel.clone())
-        .build();
-    let [priority_names, priority_values] = priority_arguments(ctx.priorities);
-    let value = ctx
-        .rt
-        .block_on(ctx.engine.call_function(
-            "testing.TestRegistry.list_filtered_ranked",
-            vec![
-                registry.clone(),
-                string_array(&invocation.profile_include),
-                string_array(&invocation.profile_exclude),
-                string_array(&invocation.cli_include),
-                string_array(&invocation.cli_exclude),
-                priority_names,
-                priority_values,
-            ],
-            call_ctx,
-            true,
-        ))
-        .map_err(|e| anyhow!("list_filtered_ranked failed: {e}"))?;
-    let BexExternalValue::Tuple { items, .. } = value else {
-        anyhow::bail!("expected test names and their priorities");
-    };
-    let [names, priorities] = items.as_slice() else {
-        anyhow::bail!("expected test names and their priorities");
-    };
-    let priorities = float_map_values(priorities);
-    Ok(string_array_values(names)
-        .into_iter()
-        .map(|id| TestResult {
-            package: None,
-            priority: priorities.get(&id).copied(),
-            id,
-            status: None,
-            duration_ms: None,
-        })
-        .collect())
-}
-
 /// Fold a flat report into the test report and its summary; returns whether
 /// the aggregate failed.
 ///
@@ -4136,149 +3788,9 @@ pub(crate) struct FlatReport {
     pub(crate) priorities: std::collections::HashMap<String, f64>,
 }
 
-fn parse_flat_report(value: &BexExternalValue) -> Option<FlatReport> {
-    let BexExternalValue::Instance { fields, .. } = unwrap_union(value) else {
-        return None;
-    };
-    let strs = |k| fields.get(k).map(string_array_values).unwrap_or_default();
-    let ints = |k| fields.get(k).map(int_array_values).unwrap_or_default();
-    // Counts are always present in a well-formed FlatTestReport; treat a missing
-    // one as an FFI contract break (parse fails -> reported, not silently zeroed).
-    Some(FlatReport {
-        outcome: fields
-            .get("outcome")
-            .and_then(|v| as_string(unwrap_union(v)))?
-            .to_string(),
-        passed: fields.get("passed").and_then(as_usize)?,
-        failed: fields.get("failed").and_then(as_usize)?,
-        tolerated: fields.get("tolerated").and_then(as_usize)?,
-        total: fields.get("total").and_then(as_usize)?,
-        passed_names: strs("passed_names"),
-        failed_names: strs("failed_names"),
-        tolerated_names: strs("tolerated_names"),
-        passed_ms: ints("passed_ms"),
-        failed_ms: ints("failed_ms"),
-        tolerated_ms: ints("tolerated_ms"),
-        messages: strs("messages"),
-        skipped_names: strs("skipped_names"),
-        skipped_unknown: matches!(
-            fields.get("skipped_names_known").map(unwrap_union),
-            Some(BexExternalValue::Bool(false))
-        ),
-        priorities: fields
-            .get("priorities")
-            .map(float_map_values)
-            .unwrap_or_default(),
-    })
-}
-
-// ---------------------------------------------------------------------------
-// FFI value helpers
-// ---------------------------------------------------------------------------
-
-fn string_array(items: &[String]) -> BexExternalValue {
-    BexExternalValue::Array {
-        element_type: WireTy::string(),
-        items: items
-            .iter()
-            .map(|s| BexExternalValue::String(s.as_str().into()))
-            .collect(),
-    }
-}
-
-fn priority_arguments(priorities: &[(String, f64)]) -> [BexExternalValue; 2] {
-    [
-        BexExternalValue::Array {
-            element_type: WireTy::string(),
-            items: priorities
-                .iter()
-                .map(|(name, _)| BexExternalValue::String(name.as_str().into()))
-                .collect(),
-        },
-        BexExternalValue::Array {
-            element_type: WireTy::Float,
-            items: priorities
-                .iter()
-                .map(|&(_, priority)| BexExternalValue::Float(priority))
-                .collect(),
-        },
-    ]
-}
-
-fn float_map_values(value: &BexExternalValue) -> std::collections::HashMap<String, f64> {
-    let BexExternalValue::Map { entries, .. } = unwrap_union(value) else {
-        return std::collections::HashMap::new();
-    };
-    entries
-        .iter()
-        .filter_map(|(name, value)| match unwrap_union(value) {
-            BexExternalValue::Float(priority) => Some((name.clone(), *priority)),
-            _ => None,
-        })
-        .collect()
-}
-
-fn int_array_values(value: &BexExternalValue) -> Vec<i64> {
-    match unwrap_union(value) {
-        BexExternalValue::Array { items, .. } => items
-            .iter()
-            .filter_map(|item| match unwrap_union(item) {
-                BexExternalValue::Int(i) => Some(*i),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn string_array_values(value: &BexExternalValue) -> Vec<String> {
-    match unwrap_union(value) {
-        BexExternalValue::Array { items, .. } => items
-            .iter()
-            .filter_map(|item| as_string(unwrap_union(item)).map(str::to_string))
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// Strip a leading `Union { value, … }` wrapper. Union-typed values (e.g. the
-/// `Outcome = "pass" | "fail" | "error"` field) come back wrapped when
-/// deep-copied across the FFI boundary.
-fn unwrap_union(value: &BexExternalValue) -> &BexExternalValue {
-    match value {
-        BexExternalValue::Union { value, .. } => unwrap_union(value),
-        other => other,
-    }
-}
-
-fn as_string(value: &BexExternalValue) -> Option<&str> {
-    match value {
-        BexExternalValue::String(s) => Some(s.as_str()),
-        BexExternalValue::Union { value, .. } => as_string(value),
-        _ => None,
-    }
-}
-
-fn as_usize(value: &BexExternalValue) -> Option<usize> {
-    match unwrap_union(value) {
-        BexExternalValue::Int(i) => usize::try_from(*i).ok(),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use bex_engine::WireTy;
-
     use super::*;
-
-    fn string(value: &str) -> BexExternalValue {
-        BexExternalValue::String(value.into())
-    }
-
-    fn int(value: i64) -> BexExternalValue {
-        BexExternalValue::Int(value)
-    }
 
     #[test]
     fn attaches_priorities_beneath_computed_testset_names() {
@@ -4310,101 +3822,32 @@ mod tests {
         assert_eq!(priorities, [Some(0.4), Some(0.8), Some(0.0)]);
     }
 
-    fn array(items: Vec<BexExternalValue>) -> BexExternalValue {
-        BexExternalValue::Array {
-            element_type: WireTy::unknown(),
-            items,
-        }
-    }
-
-    fn instance(class_name: &str, fields: Vec<(&str, BexExternalValue)>) -> BexExternalValue {
-        BexExternalValue::Instance {
-            class_name: class_name.to_string(),
-            type_args: Vec::new(),
-            fields: fields
-                .into_iter()
-                .map(|(name, value)| (name.to_string(), value))
-                .collect(),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn flat_report(
         outcome: &str,
-        passed: i64,
-        failed: i64,
-        tolerated: i64,
-        total: i64,
-        failed_names: Vec<BexExternalValue>,
-        messages: Vec<BexExternalValue>,
-    ) -> BexExternalValue {
-        instance(
-            "testing.FlatTestReport",
-            vec![
-                ("outcome", string(outcome)),
-                ("passed", int(passed)),
-                ("failed", int(failed)),
-                ("tolerated", int(tolerated)),
-                ("total", int(total)),
-                ("passed_names", array(Vec::new())),
-                ("failed_names", array(failed_names)),
-                ("tolerated_names", array(Vec::new())),
-                ("messages", array(messages)),
-            ],
-        )
-    }
-
-    #[test]
-    fn parses_flat_report_fields() {
-        let value = flat_report(
-            "fail",
-            1,
-            1,
-            1,
-            3,
-            vec![string("hard/fails")],
-            vec![string("assertion failed")],
-        );
-
-        let parsed = parse_flat_report(&value).expect("should parse");
-        assert_eq!(parsed.outcome, "fail");
-        assert_eq!(
-            (parsed.passed, parsed.failed, parsed.tolerated, parsed.total),
-            (1, 1, 1, 3)
-        );
-        assert_eq!(parsed.failed_names, vec!["hard/fails".to_string()]);
-        assert_eq!(parsed.messages, vec!["assertion failed".to_string()]);
-    }
-
-    #[test]
-    fn parse_flat_report_unwraps_union_wrapped_outcome() {
-        // Union-typed fields (Outcome) arrive wrapped across the FFI boundary.
-        let wrapped_outcome = BexExternalValue::union(
-            string("pass"),
-            [WireTy::string(), WireTy::int()],
-            WireTy::string(),
-        );
-        let value = instance(
-            "testing.FlatTestReport",
-            vec![
-                ("outcome", wrapped_outcome),
-                ("passed", int(1)),
-                ("failed", int(0)),
-                ("tolerated", int(0)),
-                ("total", int(1)),
-                ("passed_names", array(vec![string("root::passes")])),
-                ("failed_names", array(Vec::new())),
-                ("tolerated_names", array(Vec::new())),
-                ("skipped_names_known", BexExternalValue::Bool(false)),
-                ("messages", array(Vec::new())),
-            ],
-        );
-
-        let parsed = parse_flat_report(&value).expect("should parse");
-        assert_eq!(parsed.outcome, "pass");
-        assert_eq!(parsed.total, 1);
-        assert_eq!(parsed.passed_names, ["root::passes"]);
-        assert!(parsed.skipped_unknown);
+        passed: usize,
+        failed: usize,
+        tolerated: usize,
+        total: usize,
+        failed_names: Vec<String>,
+        messages: Vec<String>,
+    ) -> FlatReport {
+        FlatReport {
+            outcome: outcome.to_string(),
+            skipped_names: Vec::new(),
+            skipped_unknown: false,
+            passed,
+            failed,
+            tolerated,
+            total,
+            passed_names: Vec::new(),
+            failed_names,
+            tolerated_names: Vec::new(),
+            passed_ms: Vec::new(),
+            failed_ms: Vec::new(),
+            tolerated_ms: Vec::new(),
+            messages,
+            priorities: std::collections::HashMap::new(),
+        }
     }
 
     fn consume(flat: FlatReport) -> (usize, usize, usize, usize, bool) {
@@ -4421,47 +3864,33 @@ mod tests {
 
     #[test]
     fn consume_empty_report_folds_zero_counts_without_printing_pass() {
-        // A no-match selector aggregates to a vacuous `pass` over zero tests.
-        // Folding it must leave every counter at zero (so the caller's
-        // `total == 0` guard fires "no tests selected") and must NOT print a
-        // green aggregate pass line when nothing ran (B-628).
-        let parsed =
-            parse_flat_report(&flat_report("pass", 0, 0, 0, 0, Vec::new(), Vec::new())).unwrap();
+        let parsed = flat_report("pass", 0, 0, 0, 0, Vec::new(), Vec::new());
         assert_eq!(consume(parsed), (0, 0, 0, 0, false));
     }
 
     #[test]
     fn consume_empty_report_with_fail_outcome_still_propagates_failure() {
-        // The vacuous-pass skip must NOT swallow a report with no leaf that
-        // reports a failure: it has to fall through to the FAIL branch and
-        // set `command_failed`. The stdlib counts the failed verdict itself
-        // as one failure, which is the count this report carries.
-        let parsed =
-            parse_flat_report(&flat_report("fail", 0, 1, 0, 1, Vec::new(), Vec::new())).unwrap();
+        let parsed = flat_report("fail", 0, 1, 0, 1, Vec::new(), Vec::new());
         assert_eq!(consume(parsed), (0, 1, 0, 1, true));
     }
 
     #[test]
     fn consume_aggregate_pass_with_tolerated_failure() {
-        // PassRate-style: aggregate passes; the failing leaf is tolerated, not hard.
-        let parsed =
-            parse_flat_report(&flat_report("pass", 2, 0, 1, 3, Vec::new(), Vec::new())).unwrap();
+        let parsed = flat_report("pass", 2, 0, 1, 3, Vec::new(), Vec::new());
         assert_eq!(consume(parsed), (2, 0, 1, 3, false));
     }
 
     #[test]
     fn consume_aggregate_fail_keeps_tolerated_out_of_failed() {
-        // A hard sibling fails the command; tolerated stays separate from failed.
-        let parsed = parse_flat_report(&flat_report(
+        let parsed = flat_report(
             "fail",
             1,
             1,
             1,
             3,
-            vec![string("hard/fails")],
+            vec!["hard/fails".to_string()],
             Vec::new(),
-        ))
-        .unwrap();
+        );
         assert_eq!(consume(parsed), (1, 1, 1, 3, true));
     }
 
@@ -4608,7 +4037,6 @@ args = ["--color", "never", "--log", "warn"]
         let framing = NativeTestFraming::fresh();
         let invocation = TestInvocation {
             package: None,
-            native: true,
             recipe: None,
             native_flags: crate::pack_command::NativeBuildFlags::default(),
             opt: None,

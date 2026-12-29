@@ -13,9 +13,8 @@
 use std::path::Path;
 
 use baml_base::{Dependency, Name};
-use baml_compiler2_emit::OptLevel;
 use baml_compiler2_hir_ty::package_interface::export_interface;
-use baml_compiler2_mir::lower_package;
+use baml_compiler2_mir::{OptLevel, lower_package};
 use baml_db::{ProjectDatabase, SourceRootKind, SourceRootSpec};
 use baml_tests::engine::TestDbExt;
 

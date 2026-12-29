@@ -5332,19 +5332,19 @@ mod tests {
     }
 
     #[test]
-    fn default_backend_output_is_unchanged() {
+    fn default_backend_output_is_native() {
         let pool = person_pool();
         let before = try_to_source_code_with_bytecode_and_options(&pool, &[1, 2], &options())
-            .expect("bridge generation");
+            .expect("native generation");
         let after = try_to_source_code_with_backend(
             &pool,
             &[1, 2],
             None,
             &options(),
-            Backend::Bridge,
+            Backend::Native,
             None,
         )
-        .expect("bridge generation");
+        .expect("native generation");
         assert_eq!(before.files, after.files);
         assert_eq!(before.warnings, after.warnings);
     }
@@ -5352,18 +5352,12 @@ mod tests {
     #[test]
     fn native_backend_keeps_signatures_and_calls_the_library() {
         let pool = person_pool();
-        let bridge = try_to_source_code_with_bytecode_and_options(&pool, &[1, 2], &options())
-            .expect("bridge generation");
         let generated = native(&pool);
         let functions = file(&generated, "native_functions.go");
         for signature in [
             "func RoundTripPerson(ctx_ context.Context, person Person, options_ ...baml_go.CallOption) (Person, error) {",
             "func RoundTripInt(ctx_ context.Context, value int64, options_ ...baml_go.CallOption) (int64, error) {",
         ] {
-            assert!(
-                file(&bridge, "functions.go").contains(signature),
-                "{signature}"
-            );
             assert!(functions.contains(signature), "{signature}\n{functions}");
         }
         assert!(functions.contains("native.Program.Begin(ctx_, "));
@@ -5379,8 +5373,6 @@ mod tests {
                 .contains_key(&PathBuf::from("internal/bootstrap/bootstrap.go"))
         );
         assert!(!file(&generated, "functions.go").contains("CallWithPreparedOptions"));
-        // The types are those of the default back end.
-        assert_eq!(file(&generated, "types.go"), file(&bridge, "types.go"));
         let manifest = file(&generated, "native/native.go");
         assert!(
             manifest.contains(r#"{Name: "round_trip_person", Params: []string{"class:Person"}, Returns: "class:Person", Types: []int{0}, ParamNames: []string{"person"}, Defaulted: []bool{false}}"#),
@@ -6023,19 +6015,13 @@ mod tests {
     }
 
     #[test]
-    fn bridge_preserves_default_union_arity_three_while_native_is_unlimited() {
+    fn native_union_arity_is_unlimited_by_default() {
         let wide = Ty::Union(vec![Ty::Int, Ty::String, Ty::Bool, Ty::Float].into());
         let pool = SymbolPool::from([function(
             &user("f"),
             vec![argument("x", wide.clone())],
             wide,
         )]);
-        assert_eq!(crate::DEFAULT_MAX_TYPED_UNION_ARITY, 3);
-        let bridge = crate::try_to_source_code_with_bytecode_and_options(&pool, &[], &options())
-            .expect("bridge");
-        let bridge_fn = file(&bridge, "functions.go");
-        assert!(bridge_fn.contains("x any"), "{bridge_fn}");
-
         let nat = native(&pool);
         let native_fn = file(&nat, "native_functions.go");
         assert!(
@@ -6045,7 +6031,7 @@ mod tests {
     }
 
     #[test]
-    fn cross_package_recursive_alias_uses_exported_codecs_and_scoped_native_helpers() {
+    fn cross_package_recursive_alias_uses_scoped_native_helpers() {
         let tree_name = Name::new(BaseName::new("models"), vec![], BaseName::new("Tree"));
         let tree_alias = (
             tree_name.clone(),
@@ -6073,22 +6059,6 @@ mod tests {
                 Ty::TypeAlias(tree_name),
             ),
         ]);
-        // Bridge: root calls models.BAMLEncodeTree / models.BAMLDecodeTree.
-        let bridge = crate::try_to_source_code_with_bytecode_and_options(&pool, &[], &options())
-            .expect("bridge");
-        let models_types = file(&bridge, "packages/models/types.go");
-        assert!(
-            models_types.contains("func BAMLEncodeTree("),
-            "{models_types}"
-        );
-        assert!(
-            models_types.contains("func BAMLDecodeTree("),
-            "{models_types}"
-        );
-        let root_fns = file(&bridge, "functions.go");
-        assert!(root_fns.contains("models.BAMLEncodeTree("), "{root_fns}");
-        assert!(root_fns.contains("models.BAMLDecodeTree("), "{root_fns}");
-
         // Native: both packages define their own local recursive alias helpers.
         let nat = native(&pool);
         let models_nat = file(&nat, "packages/models/native_functions.go");

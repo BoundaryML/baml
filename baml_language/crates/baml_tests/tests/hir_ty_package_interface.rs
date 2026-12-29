@@ -2249,14 +2249,6 @@ function apply(f: () -> int) -> int { f() }
         imported.throw_sets.transitive_for(&Name::new("fail")),
         Some(fail_facts)
     );
-
-    // MIR / VM emission preserves `TyTemplate::TypeArgRef(0)`.
-    let program = baml_tests::engine::compile_source(source);
-    let fail_idx = baml_tests::engine::function_index(&program, "user.fail").unwrap();
-    let Some(bex_vm_types::Object::Function(fail_fn)) = program.objects.get(fail_idx) else {
-        panic!("expected Function object for user.fail");
-    };
-    assert_eq!(fail_fn.throws_type, baml_type::TyTemplate::TypeArgRef(0));
 }
 
 #[test]

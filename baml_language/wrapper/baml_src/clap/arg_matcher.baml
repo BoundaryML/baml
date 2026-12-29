@@ -20,7 +20,10 @@ class ArgMatcher {
     pending: PendingArg?,
 
     function new() -> ArgMatcher {
-        ArgMatcher { matches: ArgMatches.new(), pending: null }
+        ArgMatcher {
+            matches: ArgMatches.new(),
+            pending: null,
+        }
     }
 
     function contains(self, id: string) -> bool {
@@ -34,7 +37,10 @@ class ArgMatcher {
 
     // The ids given on the command line, in the order first seen.
     function explicit_ids(self) -> string[] {
-        self.matches.args.keys().filter(self.check_explicit).collect()
+        self.matches.args
+            .keys()
+            .filter(self.check_explicit)
+            .collect()
     }
 
     // Removes the arg. True when it had been given on the command line.
@@ -46,7 +52,10 @@ class ArgMatcher {
 
     // Begins an occurrence of the arg from `source`.
     function start_arg(self, id: string, source: ValueSource) -> null {
-        let matched = self.matches.args.get_or_insert(id, MatchedArg { source: source, vals: [] });
+        let matched = self.matches.args.get_or_insert(id, MatchedArg {
+            source: source,
+            vals: [],
+        });
         matched.source = source;
         null
     }
@@ -61,7 +70,11 @@ class ArgMatcher {
         match (self.pending) {
             let pending: PendingArg if pending.id == id => pending.raw_vals,
             _ => {
-                let pending = PendingArg { id: id, ident: ident, raw_vals: [] };
+                let pending = PendingArg {
+                    id: id,
+                    ident: ident,
+                    raw_vals: [],
+                };
                 self.pending = pending;
                 pending.raw_vals
             },
@@ -98,9 +111,8 @@ class ArgMatcher {
         for (let id in global_ids) {
             if let matched: MatchedArg = matches.args.get(id) {
                 let keep = match (vals.get(id)) {
-                    let parent: MatchedArg if ArgMatcher._outranks(parent.source, matched.source) => {
-                        parent
-                    },
+                    let parent: MatchedArg if ArgMatcher._outranks(parent.source, matched.source) =>
+                        { parent },
                     _ => matched,
                 };
                 vals.set(id, keep);
