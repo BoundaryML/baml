@@ -2842,7 +2842,7 @@ fn check_associated_default<'db>(
     let mut own = Vec::new();
     let default = crate::interfaces::reject_defined_by_itself(
         &default,
-        &ParamTy::new(0, Name::new("Self")),
+        &baml_type::Ty::TypeVar(ParamTy::new(0, Name::new("Self"))),
         &interface_qualified_name(db, interface),
         &assoc.name,
         &mut own,
