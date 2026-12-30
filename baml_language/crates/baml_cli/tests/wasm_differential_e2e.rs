@@ -4,9 +4,6 @@
 
 #![allow(clippy::print_stderr)]
 
-#[path = "common/json_enum_rename.rs"]
-mod json_enum_rename;
-
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -162,24 +159,3 @@ diff_tests!(
     strings,
     tail_call_stack_args,
 );
-
-/// The same calls run natively in `pack_native_e2e`.
-#[test]
-fn json_enum_rename_matches_native() {
-    if !wasm_e2e_ready("json_enum_rename_matches_native") {
-        return;
-    }
-    let dir = tempfile::tempdir().expect("tempdir");
-    let base = dir.path().join("colors");
-    let mut build = Command::new(baml_cli_bin());
-    build
-        .args(["build", "--wasm", "-o"])
-        .arg(&base)
-        .env("CI", "true")
-        .env("BAML_CLI_ALLOW_DIRECT", "1");
-    json_enum_rename::check(build, || {
-        let mut run = Command::new("node");
-        run.arg(base.with_extension("mjs"));
-        run
-    });
-}

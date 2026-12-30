@@ -1,9 +1,6 @@
 //! The names enum variants go by in JSON.
 
-use crate::{Program, WASM_SMALL, json, prints, refuses};
-
-/// The small codec goes by declared names and `@sap.Alias`, not by renames.
-const NAMES: &str = "ignores `@baml.json.Rename` and accepts `@sap.Alias`";
+use crate::{Program, json, prints, refuses};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
@@ -62,34 +59,34 @@ function decode(s: string) -> string { declared(baml.json.decode<Color>(s)) }
     own_hooks: false,
     rows: &[
         // A variant goes by its rename, and not by its declared name.
-        json!("echo", r#"{"c":"red"}"#, prints(r#""red""#)).known(WASM_SMALL, refuses("unknown variant `red` for enum `Color`"), NAMES),
-        json!("echo", r#"{"c":"Red"}"#, refuses("unknown variant `Red` for enum `Color`")).known(WASM_SMALL, prints(r#""Red""#), NAMES),
+        json!("echo", r#"{"c":"red"}"#, prints(r#""red""#)),
+        json!("echo", r#"{"c":"Red"}"#, refuses("unknown variant `Red` for enum `Color`")),
         json!("echo", r#"{"c":"Green"}"#, prints(r#""Green""#)),
         // An alias is a name for models, not for JSON.
         json!("echo", r#"{"c":"Blue"}"#, prints(r#""Blue""#)),
-        json!("echo", r#"{"c":"azure"}"#, refuses("unknown variant `azure` for enum `Color`")).known(WASM_SMALL, prints(r#""Blue""#), NAMES),
-        json!("echo", r#"{"c":"both_json"}"#, prints(r#""both_json""#)).known(WASM_SMALL, refuses("unknown variant `both_json` for enum `Color`"), NAMES),
-        json!("echo", r#"{"c":"both_alias"}"#, refuses("unknown variant `both_alias` for enum `Color`")).known(WASM_SMALL, prints(r#""Both""#), NAMES),
+        json!("echo", r#"{"c":"azure"}"#, refuses("unknown variant `azure` for enum `Color`")),
+        json!("echo", r#"{"c":"both_json"}"#, prints(r#""both_json""#)),
+        json!("echo", r#"{"c":"both_alias"}"#, refuses("unknown variant `both_alias` for enum `Color`")),
         // A rename that is another variant's declared name.
-        json!("declared", r#"{"c":"Up"}"#, prints("Down")).known(WASM_SMALL, prints("Up"), NAMES),
-        json!("declared", r#"{"c":"Down"}"#, prints("Up")).known(WASM_SMALL, prints("Down"), NAMES),
+        json!("declared", r#"{"c":"Up"}"#, prints("Down")),
+        json!("declared", r#"{"c":"Down"}"#, prints("Up")),
         // Single-variant types.
-        json!("echo_only", r#"{"c":"red"}"#, prints(r#""red""#)).known(WASM_SMALL, refuses("expected enum variant `Red`"), NAMES),
-        json!("echo_only", r#"{"c":"Red"}"#, refuses("unknown variant `Red` for enum `Color`")).known(WASM_SMALL, prints(r#""Red""#), NAMES),
+        json!("echo_only", r#"{"c":"red"}"#, prints(r#""red""#)),
+        json!("echo_only", r#"{"c":"Red"}"#, refuses("unknown variant `Red` for enum `Color`")),
         json!("echo_only", r#"{"c":"Green"}"#, refuses("expected enum variant `Red`")),
-        json!("echo_down", r#"{"c":"Up"}"#, prints(r#""Up""#)).known(WASM_SMALL, refuses("expected enum variant `Down`"), NAMES),
-        json!("echo_down", r#"{"c":"Down"}"#, refuses("expected enum variant `Down`")).known(WASM_SMALL, prints(r#""Down""#), NAMES),
+        json!("echo_down", r#"{"c":"Up"}"#, prints(r#""Up""#)),
+        json!("echo_down", r#"{"c":"Down"}"#, refuses("expected enum variant `Down`")),
         // Inside unions, map keys and classes.
-        json!("echo_union", r#"{"c":"red"}"#, prints(r#""red""#)).known(WASM_SMALL, refuses("value did not match any member of union"), NAMES),
-        json!("echo_union", r#"{"c":"Red"}"#, refuses("invalid value for parameter `c`")).known(WASM_SMALL, prints(r#""Red""#), NAMES),
-        json!("echo_map", r#"{"m":{"red":1,"Up":2}}"#, prints(r#"{"red":1,"Up":2}"#)).known(WASM_SMALL, refuses("unknown variant `red` for enum `Color`"), NAMES),
-        json!("echo_map", r#"{"m":{"Red":1}}"#, refuses("unknown variant `Red` for enum `Color`")).known(WASM_SMALL, prints(r#"{"Red":1}"#), NAMES),
-        json!("echo_map", r#"{"m":{"azure":1}}"#, refuses("unknown variant `azure` for enum `Color`")).known(WASM_SMALL, prints(r#"{"Blue":1}"#), NAMES),
-        json!("echo_only_map", r#"{"m":{"red":1}}"#, prints(r#"{"red":1}"#)).known(WASM_SMALL, refuses("expected enum variant `Red`, got `red`"), NAMES),
-        json!("echo_only_map", r#"{"m":{"Red":1}}"#, refuses("unknown variant `Red` for enum `Color`")).known(WASM_SMALL, prints(r#"{"Red":1}"#), NAMES),
-        json!("echo_paint", r#"{"p":{"color":"red","maybe":"red","either":"red","only":"red","by_color":{"red":1}}}"#, prints(r#"{"color":"red","maybe":"red","either":"red","only":"red","by_color":{"red":1}}"#)).known(WASM_SMALL, refuses("field `color`: unknown variant `red` for enum `Color`"), NAMES),
+        json!("echo_union", r#"{"c":"red"}"#, prints(r#""red""#)),
+        json!("echo_union", r#"{"c":"Red"}"#, refuses("invalid value for parameter `c`")),
+        json!("echo_map", r#"{"m":{"red":1,"Up":2}}"#, prints(r#"{"red":1,"Up":2}"#)),
+        json!("echo_map", r#"{"m":{"Red":1}}"#, refuses("unknown variant `Red` for enum `Color`")),
+        json!("echo_map", r#"{"m":{"azure":1}}"#, refuses("unknown variant `azure` for enum `Color`")),
+        json!("echo_only_map", r#"{"m":{"red":1}}"#, prints(r#"{"red":1}"#)),
+        json!("echo_only_map", r#"{"m":{"Red":1}}"#, refuses("unknown variant `Red` for enum `Color`")),
+        json!("echo_paint", r#"{"p":{"color":"red","maybe":"red","either":"red","only":"red","by_color":{"red":1}}}"#, prints(r#"{"color":"red","maybe":"red","either":"red","only":"red","by_color":{"red":1}}"#)),
         // `baml.json` inside the program uses the same names.
-        json!("stringify", r#"{"c":"red"}"#, prints(r#"["red"]"#)).known(WASM_SMALL, refuses("unknown variant `red` for enum `Color`"), NAMES),
+        json!("stringify", r#"{"c":"red"}"#, prints(r#"["red"]"#)),
         json!("decode", r#"{"s":"\"red\""}"#, prints("Red")),
         json!("decode", r#"{"s":"\"Up\""}"#, prints("Down")),
     ],

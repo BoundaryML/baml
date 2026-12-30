@@ -1935,6 +1935,79 @@ function entry_token() -> string {
     );
 }
 
+/// An uncaught error prints one-element tuples as `(x,)`: at any depth, when
+/// the output is cut short, and at the depth limit.
+#[test]
+fn run_wasm_uncaught_error_prints_one_element_tuple_comma() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let error_line = |name: &str, source: &str| {
+        let src = tmp.path().join(format!("{name}.baml"));
+        std::fs::write(&src, source).expect("write baml source");
+        let out = baml_cli_cmd()
+            .args(["run", "--wasm", "--file", src.to_str().unwrap(), "main"])
+            .output()
+            .expect("run baml-cli run --wasm");
+        let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+        assert_eq!(out.status.code(), Some(1), "{name}: stderr:\n{stderr}");
+        // The error is the line before its traceback, which prints it again.
+        let (before, _) = stderr
+            .split_once("\nTraceback (most recent call last):\n")
+            .unwrap_or_else(|| panic!("{name}: no traceback in stderr:\n{stderr}"));
+        before.lines().last().unwrap_or_default().to_owned()
+    };
+
+    assert_eq!(
+        error_line("plain", "function main() -> null { throw (1,); }"),
+        "(1,)"
+    );
+    assert_eq!(
+        error_line(
+            "nested",
+            r#"
+class Shapes {
+  one: (int,),
+  two: (int, string),
+  nested: ((int,),),
+  list: (int,)[],
+  dict: map<string, (int,)>,
+}
+
+function main() -> null {
+  throw Shapes { one: (1,), two: (1, "a"), nested: ((1,),), list: [(1,)], dict: {"k": (1,)} };
+}
+"#
+        ),
+        r#"Shapes { one: (1,), two: (1, "a"), nested: ((1,),), list: [(1,)], dict: {"k": (1,)} }"#
+    );
+
+    let truncated = error_line(
+        "truncated",
+        r#"function main() -> null { throw (["x".repeat(65532), "b"],); }"#,
+    );
+    assert!(
+        truncated.ends_with(r#"xxx", <...>],)"#),
+        "truncated: {}",
+        &truncated[truncated.len().saturating_sub(40)..]
+    );
+
+    let deep = error_line(
+        "deep",
+        r#"
+function main() -> null {
+  let value: unknown = 1;
+  for (let i = 0; i < 200; i += 1) { value = (value,); }
+  throw value;
+}
+"#,
+    );
+    let (open, close) = deep.split_once("<...>").expect("depth limit marker");
+    assert!(!open.is_empty() && open.chars().all(|c| c == '('), "{deep}");
+    assert_eq!(close, ",)".repeat(open.len()), "{deep}");
+}
+
 #[test]
 fn build_cloudflare_workers_recipe_bundle_and_preserve_edits_e2e() {
     if !wasm_e2e_ready() {

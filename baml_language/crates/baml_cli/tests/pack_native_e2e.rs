@@ -6,9 +6,6 @@ mod common;
 #[path = "common/native.rs"]
 mod native;
 
-#[path = "common/json_enum_rename.rs"]
-mod json_enum_rename;
-
 use std::{
     fs,
     io::ErrorKind,
@@ -294,21 +291,6 @@ function echo() -> string {
         help_text.contains("mul"),
         "help missing `mul`:\n{help_text}"
     );
-}
-
-/// The same calls run on wasm in `wasm_differential_e2e`.
-#[test]
-fn pack_native_json_enum_rename() {
-    let built = ensure_native_built();
-    let dir = tempfile::tempdir().unwrap();
-    let bin = dir.path().join("colors");
-    let mut build = baml_cli_cmd(&built.baml_cli, &["build", "-o"]);
-    build.arg(&bin);
-    json_enum_rename::check(build, || {
-        let mut run = Command::new(&bin);
-        run.env("BAML_TELEMETRY", "off");
-        run
-    });
 }
 
 // ============================================================================
