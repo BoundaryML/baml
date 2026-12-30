@@ -747,18 +747,24 @@ impl<'db> InferenceContext<'db> {
         }
         // A thrown value typed by an alias (a rethrown `e: SendError`)
         // covers the members the alias stands for.
-        let effective_members: BTreeSet<baml_type::Ty> = effective
+        let thrown: BTreeSet<baml_type::Ty> = effective
             .iter()
             .flat_map(|fact| self.alias_member_facts(fact))
+            .chain(effective.iter().cloned())
+            .chain(relaxed)
             .collect();
+        // Throwing a class covers an interface it implements, a variant its
+        // enum, and a function each function type that admits it.
         let leaf_covered = |leaf: &baml_type::Ty| {
-            effective_members.contains(leaf)
-                || relaxed.contains(leaf)
-                || has_equivalent(&effective, leaf)
-                || matches!(leaf, baml_type::Ty::Interface(..))
-                    && effective
-                        .iter()
-                        .any(|eff| baml_type::normalize::is_subtype(eff, leaf, &self.facts))
+            has_equivalent(&thrown, leaf)
+                || matches!(
+                    leaf,
+                    baml_type::Ty::Interface(..)
+                        | baml_type::Ty::Enum(..)
+                        | baml_type::Ty::Function { .. }
+                ) && thrown
+                    .iter()
+                    .any(|fact| baml_type::normalize::is_subtype(fact, leaf, &self.facts))
         };
         // A meaningful `unknown` (including aliases) is not extraneous,
         // but uncovered named members of its union still are.

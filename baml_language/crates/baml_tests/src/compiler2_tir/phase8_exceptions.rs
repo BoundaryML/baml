@@ -1206,3 +1206,52 @@ fn interface_default_method_throws_oversized_witness_omits_unbound_template_para
         );
     }
 }
+
+/// A declared error is thrown when something narrower is: a variant of a
+/// declared enum, a function the declared function type admits, an implementor
+/// of a declared interface named through an alias.
+#[test]
+fn throwing_a_narrower_type_covers_the_declared_one() {
+    let output = tir_of(
+        r#"enum Color { Red Blue }
+interface Failure {}
+class Oops { implements Failure {} }
+type Errors = Oops | string
+
+function variant() -> int throws Color { throw Color.Red }
+
+function make() -> int throws never { 1 }
+function wider_function() -> int throws (() -> int | string throws never) { throw make }
+
+function through_alias(e: Errors) -> int throws Failure | string { throw e }
+
+function other_function() -> int throws (() -> bool throws never) | string { throw "s" }"#,
+    );
+    let warnings: Vec<&str> = output
+        .lines()
+        .filter(|line| line.contains("extraneous throws declaration:"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "got:\n{output}");
+    assert!(
+        warnings[0].contains("() -> bool throws never"),
+        "got:\n{output}"
+    );
+}
+
+/// An error that may or may not be of the arm's type reaches the arm.
+#[test]
+fn catch_arm_for_an_undecided_fact_is_reachable() {
+    let output = tir_of(
+        r#"interface Tag {}
+interface Other {}
+
+function risky(o: Other) -> int throws Other { throw o }
+function another_interface(o: Other) -> int throws Other {
+  risky(o) catch (e) { Tag => 0 }
+}
+function callback(cb: () -> int) -> int {
+  cb() catch (e) { string => 0 }
+}"#,
+    );
+    assert!(!output.contains("unreachable arm"), "got:\n{output}");
+}
