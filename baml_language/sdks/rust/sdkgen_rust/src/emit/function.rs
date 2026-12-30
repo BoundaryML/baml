@@ -434,10 +434,14 @@ fn emit_binding_in(
         Receiver::RefSelf => quote! { &self, },
     };
     let binding = |binding| idents::ident(names.binding(callable, binding));
-    let sync_name = binding(Binding::Sync);
-    let async_name = binding(Binding::Async);
-    let sync_options_name = binding(Binding::SyncWithOptions);
-    let async_options_name = binding(Binding::AsyncWithOptions);
+    let fn_name = binding(Binding::Direct);
+    let options_name = binding(Binding::DirectWithOptions);
+    let is_async = ctx.analysis.client_mode == crate::ClientMode::Async;
+    let async_kw = if is_async {
+        quote! { async }
+    } else {
+        TokenStream::new()
+    };
     let mut control_name = "baml".to_string();
     while param_names.contains(&control_name.as_str()) {
         control_name.push('_');
@@ -555,12 +559,7 @@ fn emit_binding_in(
                 .collect(),
             CallableId::Function(_) => own_params,
         };
-        let crate::native::Bodies {
-            sync,
-            async_,
-            sync_with,
-            async_with,
-        } = crate::native::function_bodies(
+        let crate::native::Bodies { call, call_with } = crate::native::function_bodies(
             &library_fqn,
             receiver_value.as_ref(),
             &native_params,
@@ -576,79 +575,47 @@ fn emit_binding_in(
             #(#doc_attrs)*
             #too_many_arguments_attr
             #schema_method_name_attr
-            pub fn #sync_name #generics_decl (#self_param #(#params),*) -> #result_ty {
-                #sync
-            }
-
-            #(#doc_attrs)*
-            #too_many_arguments_attr
-            #schema_method_name_attr
-            pub async fn #async_name #generics_decl (#self_param #(#params),*) -> #result_ty {
-                #async_
+            pub #async_kw fn #fn_name #generics_decl (#self_param #(#params),*) -> #result_ty {
+                #call
             }
 
             #(#doc_attrs)*
             #[allow(clippy::too_many_arguments)]
             #schema_method_name_attr
-            pub fn #sync_options_name #generics_decl (#self_param #(#params,)* #control: impl ::std::convert::Into<crate::BamlOptions>) -> #result_ty {
-                #sync_with
-            }
-
-            #(#doc_attrs)*
-            #[allow(clippy::too_many_arguments)]
-            #schema_method_name_attr
-            pub async fn #async_options_name #generics_decl (#self_param #(#params,)* #control: impl ::std::convert::Into<crate::BamlOptions>) -> #result_ty {
-                #async_with
+            pub #async_kw fn #options_name #generics_decl (#self_param #(#params,)* #control: impl ::std::convert::Into<crate::BamlOptions>) -> #result_ty {
+                #call_with
             }
         });
     }
 
+    let (invoke_fn, await_suffix) = if is_async {
+        (quote! { invoke_with_options }, quote! { .await })
+    } else {
+        (quote! { invoke_sync_with_options }, TokenStream::new())
+    };
     let controlled_bindings = quote! {
         #(#doc_attrs)*
         #[allow(clippy::too_many_arguments)]
         #schema_method_name_attr
-        pub fn #sync_options_name #generics_decl (#self_param #(#params,)* #control: impl ::std::convert::Into<crate::BamlOptions>) -> #result_ty {
+        pub #async_kw fn #options_name #generics_decl (#self_param #(#params,)* #control: impl ::std::convert::Into<crate::BamlOptions>) -> #result_ty {
             crate::_runtime::ensure_init().map_err(::baml_bridge::Error::Sdk)?;
             let invocation_options: ::baml_bridge::invocation::InvocationOptions = ::std::convert::Into::<crate::BamlOptions>::into(#control).into();
-            ::baml_bridge::runtime::invoke_sync_with_options(#fqn, |#arguments| {
+            ::baml_bridge::runtime::#invoke_fn(#fqn, |#arguments| {
                 #(#converts)*
                 #(#argument_stmts)*
                 ::std::result::Result::Ok(#type_args_expr)
-            }, invocation_options)
-        }
-        #(#doc_attrs)*
-        #[allow(clippy::too_many_arguments)]
-        #schema_method_name_attr
-        pub async fn #async_options_name #generics_decl (#self_param #(#params,)* #control: impl ::std::convert::Into<crate::BamlOptions>) -> #result_ty {
-            crate::_runtime::ensure_init().map_err(::baml_bridge::Error::Sdk)?;
-            let invocation_options: ::baml_bridge::invocation::InvocationOptions = ::std::convert::Into::<crate::BamlOptions>::into(#control).into();
-            ::baml_bridge::runtime::invoke_with_options(#fqn, |#arguments| {
-                #(#converts)*
-                #(#argument_stmts)*
-                ::std::result::Result::Ok(#type_args_expr)
-            }, invocation_options).await
+            }, invocation_options)#await_suffix
         }
     };
-    let sync_body = if fqn == "trace.current_context" {
+    let call_body = if fqn == "trace.current_context" {
         quote! { ::baml_bridge::invocation::current_context() }
     } else {
         quote! {
-            ::baml_bridge::runtime::invoke_sync_with_options(#fqn, |#arguments| {
+            ::baml_bridge::runtime::#invoke_fn(#fqn, |#arguments| {
                 #(#converts)*
                 #(#argument_stmts)*
                 ::std::result::Result::Ok(#type_args_expr)
-            }, ::baml_bridge::invocation::InvocationOptions::default())
-        }
-    };
-    let async_body = if fqn == "trace.current_context" {
-        quote! { ::baml_bridge::invocation::current_context() }
-    } else {
-        quote! {
-            ::baml_bridge::runtime::invoke_with_options(#fqn, |#arguments| {
-                #(#converts)*
-                #(#argument_stmts)*
-                ::std::result::Result::Ok(#type_args_expr)
-            }, ::baml_bridge::invocation::InvocationOptions::default()).await
+            }, ::baml_bridge::invocation::InvocationOptions::default())#await_suffix
         }
     };
 
@@ -656,17 +623,9 @@ fn emit_binding_in(
         #(#doc_attrs)*
         #too_many_arguments_attr
         #schema_method_name_attr
-        pub fn #sync_name #generics_decl (#self_param #(#params),*) -> #result_ty {
+        pub #async_kw fn #fn_name #generics_decl (#self_param #(#params),*) -> #result_ty {
             crate::_runtime::ensure_init().map_err(::baml_bridge::Error::Sdk)?;
-            #sync_body
-        }
-
-        #(#doc_attrs)*
-        #too_many_arguments_attr
-        #schema_method_name_attr
-        pub async fn #async_name #generics_decl (#self_param #(#params),*) -> #result_ty {
-            crate::_runtime::ensure_init().map_err(::baml_bridge::Error::Sdk)?;
-            #async_body
+            #call_body
         }
 
         #controlled_bindings

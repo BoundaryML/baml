@@ -54,18 +54,18 @@ Run it with `npx tsx app.ts`. It prints `42`.
 
 ## Call synchronously
 
-The Node.js generator also exports a `_sync` variant of each function. It blocks the JavaScript thread until the call finishes and returns the value directly:
+To generate blocking synchronous functions instead of async functions, set `client_mode = "sync"` on the TypeScript bridge in `baml.toml` (or pass `--client-mode sync` to `baml bridge add`) and rebuild with `baml bridge build`. Each function is still exported under its unsuffixed name, blocking the JavaScript thread until the call finishes:
 
 ```typescript
-import { return_number_sync } from "./baml_sdk/index.js"
+import { return_number } from "./baml_sdk/index.js"
 
-const value = return_number_sync(42)
+const value = return_number(42)
 console.log(value)
 ```
 
 Replace `app.ts` with this version and run `npx tsx app.ts` again. It also prints `42`.
 
-Use the `_sync` variant only in scripts and command-line tools where blocking is acceptable.
+Use `client_mode = "sync"` only in scripts and command-line tools where blocking is acceptable.
 
 ## Compatibility
 

@@ -15,7 +15,7 @@ pub(crate) mod typemap_file;
 use std::collections::BTreeMap;
 
 use baml_sdkgen_types::{
-    ClassCrossing, FunctionArgumentDefault, Name, Symbol, SymbolPool, Ty, is_nullable,
+    ClassCrossing, ClientMode, FunctionArgumentDefault, Name, Symbol, SymbolPool, Ty, is_nullable,
 };
 
 use crate::{
@@ -57,12 +57,20 @@ impl EmittedSymbol {
 /// leaf in source-declaration order.
 pub(crate) type SortKey = (String, u32);
 
+fn sync_async(client_mode: ClientMode) -> SyncAsync {
+    match client_mode {
+        ClientMode::Async => SyncAsync::Async,
+        ClientMode::Sync => SyncAsync::Sync,
+    }
+}
+
 /// Walk every `(Name, Symbol)` in the pool and build the
 /// `(LeafPath, EmittedSymbol, SortKey)` triples that drive emission.
-/// Each concrete callable symbol gets one sync and one async binding.
+/// Each concrete callable symbol gets one binding in `client_mode`.
 pub(crate) fn build_emitted(
     pool: &SymbolPool,
     names: &PythonNames,
+    client_mode: ClientMode,
 ) -> Vec<(LeafPath, EmittedSymbol, SortKey)> {
     // Determinism: SymbolPool is a HashMap, so iteration order is
     // nondeterministic. Sort pool entries by Name before the walk so
@@ -116,12 +124,14 @@ pub(crate) fn build_emitted(
                     &class_fqn_root,
                     MethodKind::Static,
                     names,
+                    client_mode,
                 );
                 let instance_methods = expand_methods(
                     &c.instance_methods,
                     &class_fqn_root,
                     MethodKind::Instance,
                     names,
+                    client_mode,
                 );
                 let generic_params = c
                     .generic_params
@@ -143,7 +153,7 @@ pub(crate) fn build_emitted(
                         )
                     })
                     .collect();
-                let views = expand_views(key, names);
+                let views = expand_views(key, names, client_mode);
                 out.push((
                     leaf,
                     EmittedSymbol::Class(PyClass {
@@ -198,7 +208,7 @@ pub(crate) fn build_emitted(
             }
             Symbol::Function(f) => {
                 let sort_key = origin_key(&f.origin);
-                expand_function(&leaf, key, f, &sort_key, names, &mut out);
+                expand_function(&leaf, key, f, &sort_key, names, client_mode, &mut out);
             }
             Symbol::Interface(_) => {}
         }
@@ -207,13 +217,14 @@ pub(crate) fn build_emitted(
     out
 }
 
-/// Emit sync and async Python bindings for one exact BAML callable FQN.
+/// Emit a Python binding for one exact BAML callable FQN in `client_mode`.
 fn expand_function(
     leaf: &LeafPath,
     key: &Name,
     f: &baml_sdkgen_types::Function,
     sort_key: &SortKey,
     names: &PythonNames,
+    client_mode: ClientMode,
     out: &mut Vec<(LeafPath, EmittedSymbol, SortKey)>,
 ) {
     let fqn_root = key.to_string();
@@ -277,50 +288,43 @@ fn expand_function(
             }
         })
         .collect();
-    for role in [BindingRole::Direct, BindingRole::DirectSync] {
-        let arguments: Vec<_> = f.arguments.iter().collect();
-        let wire_params: Vec<String> = arguments
-            .iter()
-            .map(|argument| argument.name.as_str().to_string())
-            .collect();
-        let params: Vec<String> = wire_params
-            .iter()
-            .map(|param| names.param(&fqn_root, param).into_owned())
-            .collect();
-        let arg_tys: Vec<Ty> = arguments
-            .iter()
-            .map(|argument| argument.ty.clone())
-            .collect();
-        let arg_defaults: Vec<Option<FunctionArgumentDefault>> = arguments
-            .iter()
-            .map(|argument| argument.default.clone())
-            .collect();
-        let mode = if role.is_async() {
-            SyncAsync::Async
-        } else {
-            SyncAsync::Sync
-        };
-        out.push((
-            leaf.clone(),
-            EmittedSymbol::Function(PyFunction {
-                py_name: names.callable(&fqn_root, role).into_owned(),
-                baml_fqn: fqn_root.clone(),
-                mode,
-                param_names: params,
-                wire_param_names: wire_params,
-                arg_defaults,
-                arg_tys,
-                return_ty: f.return_type.clone(),
-                generic_params: func_generic_params.clone(),
-                wire_generic_params: wire_generic_params.clone(),
-                type_var_names: type_var_names.clone(),
-                docstring: func_docstring.clone(),
-                raises_names: raises_names.clone(),
-                overloads: overloads.clone(),
-            }),
-            sort_key.clone(),
-        ));
-    }
+    let arguments: Vec<_> = f.arguments.iter().collect();
+    let wire_params: Vec<String> = arguments
+        .iter()
+        .map(|argument| argument.name.as_str().to_string())
+        .collect();
+    let params: Vec<String> = wire_params
+        .iter()
+        .map(|param| names.param(&fqn_root, param).into_owned())
+        .collect();
+    let arg_tys: Vec<Ty> = arguments
+        .iter()
+        .map(|argument| argument.ty.clone())
+        .collect();
+    let arg_defaults: Vec<Option<FunctionArgumentDefault>> = arguments
+        .iter()
+        .map(|argument| argument.default.clone())
+        .collect();
+    out.push((
+        leaf.clone(),
+        EmittedSymbol::Function(PyFunction {
+            py_name: names.callable(&fqn_root, BindingRole::Direct).into_owned(),
+            baml_fqn: fqn_root,
+            mode: sync_async(client_mode),
+            param_names: params,
+            wire_param_names: wire_params,
+            arg_defaults,
+            arg_tys,
+            return_ty: f.return_type.clone(),
+            generic_params: func_generic_params,
+            wire_generic_params,
+            type_var_names,
+            docstring: func_docstring,
+            raises_names,
+            overloads,
+        }),
+        sort_key.clone(),
+    ));
 }
 
 /// Collect the unqualified leaf names of the thrown types in a `throws` `Ty`,
@@ -356,7 +360,7 @@ fn collect_raises_names(
 /// The class `key` through each interface it implements (native back end
 /// only: `names` carries the implementations then), one view per
 /// implementation, in the order of their export keys.
-fn expand_views(key: &Name, names: &PythonNames) -> Vec<PyView> {
+fn expand_views(key: &Name, names: &PythonNames, client_mode: ClientMode) -> Vec<PyView> {
     let mut groups: Vec<(String, Vec<&baml_sdkgen_types::ExportedMethod>)> = Vec::new();
     for method in names.interface_methods(key) {
         let text = method.interface_text();
@@ -387,28 +391,32 @@ fn expand_views(key: &Name, names: &PythonNames) -> Vec<PyView> {
                     &root,
                     MethodKind::Static,
                     names,
+                    client_mode,
                 ),
                 instance_methods: expand_methods(
                     &functions(&instance),
                     &root,
                     MethodKind::Instance,
                     names,
+                    client_mode,
                 ),
             }
         })
         .collect()
 }
 
-/// Emit sync and async bindings for source-declared methods.
+/// Emit bindings for source-declared methods in `client_mode`.
 fn expand_methods(
     methods: &[baml_sdkgen_types::Function],
     class_fqn_root: &str,
     kind: MethodKind,
     names: &PythonNames,
+    client_mode: ClientMode,
 ) -> Vec<PyMethodBinding> {
     let mut sorted: Vec<&baml_sdkgen_types::Function> = methods.iter().collect();
     sorted.sort_by_key(|m| (origin_key(&m.origin), m.name.as_str()));
 
+    let mode = sync_async(client_mode);
     let mut out: Vec<PyMethodBinding> = Vec::new();
     for m in sorted {
         let m_name = m.name.as_str();
@@ -435,29 +443,22 @@ fn expand_methods(
             .collect();
         let method_docstring = m.docstring.clone();
         let raises_names = collect_raises_names(m.throws.as_ref(), names);
-        for role in [BindingRole::Direct, BindingRole::DirectSync] {
-            let arguments: Vec<_> = m.arguments.iter().collect();
-            let (required_args, optional_args) = split_arguments(&arguments, &fqn_root, names);
-            let mode = if role.is_async() {
-                SyncAsync::Async
-            } else {
-                SyncAsync::Sync
-            };
-            out.push(PyMethodBinding {
-                py_name: names.callable(&fqn_root, role).into_owned(),
-                baml_fqn: fqn_root.clone(),
-                mode,
-                required_args,
-                optional_args,
-                kind,
-                return_ty: m.return_type.clone(),
-                generic_params: method_generic_params.clone(),
-                wire_generic_params: wire_generic_params.clone(),
-                type_var_names: type_var_names.clone(),
-                docstring: method_docstring.clone(),
-                raises_names: raises_names.clone(),
-            });
-        }
+        let arguments: Vec<_> = m.arguments.iter().collect();
+        let (required_args, optional_args) = split_arguments(&arguments, &fqn_root, names);
+        out.push(PyMethodBinding {
+            py_name: names.callable(&fqn_root, BindingRole::Direct).into_owned(),
+            baml_fqn: fqn_root,
+            mode,
+            required_args,
+            optional_args,
+            kind,
+            return_ty: m.return_type.clone(),
+            generic_params: method_generic_params,
+            wire_generic_params,
+            type_var_names,
+            docstring: method_docstring,
+            raises_names,
+        });
     }
     out
 }

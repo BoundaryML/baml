@@ -29,6 +29,7 @@ name = "native_stress"
 [bridge.rust]
 language = "rust"
 naming_convention = "preserve-case"
+client_mode = "async"
 backend = "native"
 destination = "sdk"
 "#;
@@ -771,8 +772,12 @@ fn native_sdk_of_a_stress_project_compiles_without_warnings() {
         "generic_arg",
     ] {
         assert!(
-            lib.contains(&format!("pub fn {f}_sync")),
+            lib.contains(&format!("pub async fn {f}")),
             "`{f}` was not generated:\n{log}"
+        );
+        assert!(
+            !lib.contains(&format!("pub fn {f}_sync")),
+            "`{f}_sync` must not be generated:\n{log}"
         );
     }
     // The root names the native crate root declares itself are taken by
@@ -839,9 +844,13 @@ fn native_sdk_of_a_stress_project_compiles_without_warnings() {
     ] {
         // A function with a callback is generic over the closure.
         assert!(
-            lib.contains(&format!("pub fn {f}_sync("))
-                || lib.contains(&format!("pub fn {f}_sync<")),
+            lib.contains(&format!("pub async fn {f}("))
+                || lib.contains(&format!("pub async fn {f}<")),
             "`{f}` was not generated:\n{log}"
+        );
+        assert!(
+            !lib.contains(&format!("pub fn {f}_sync")),
+            "`{f}_sync` must not be generated:\n{log}"
         );
     }
     cargo_check(&krate, &[&["--all-features"], &[]]);

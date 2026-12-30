@@ -32,7 +32,7 @@ use std::{
     path::PathBuf,
 };
 
-pub use baml_sdkgen_types::{Backend, NamingConvention};
+pub use baml_sdkgen_types::{Backend, ClientMode, NamingConvention};
 use baml_sdkgen_types::{Symbol, SymbolPool};
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -56,6 +56,8 @@ pub struct RustGenOptions {
     /// How BAML names are spelled in Rust; the wire keeps the BAML names
     /// under either convention.
     pub naming_convention: NamingConvention,
+    /// Whether generated functions and methods are async or sync.
+    pub client_mode: ClientMode,
     /// Cargo package name for the generated crate.
     pub package_name: String,
     /// Library target name: the name user code imports the SDK by. Kept
@@ -263,8 +265,12 @@ pub fn to_source_code_for_backend(
     let pool = effect_rename::rename_effect_params(pool);
     let pool = &host_types::lower_unrepresentable_literals(&pool);
 
-    let (mut analysis, mut warnings) =
-        analyze::analyze_for(pool, options.naming_convention, backend);
+    let (mut analysis, mut warnings) = analyze::analyze_for(
+        pool,
+        options.naming_convention,
+        options.client_mode,
+        backend,
+    );
     if native_backend {
         analysis.native = native::Tables::new(&analysis, pool);
         analysis.impl_library_names = interface_methods.library_names;
@@ -488,6 +494,24 @@ pub fn to_source_code_for_backend(
             .emitted
             .iter()
             .any(|name| name.to_string() == "trace.Options");
+    let experimental_invoke = match options.client_mode {
+        ClientMode::Async => quote! {
+            /// Call a BAML function or method chosen at runtime, binding its type
+            /// parameters from `types`.
+            pub async fn invoke(target: Target, args: Arguments, types: TypeBindings, baml: impl ::std::convert::Into<crate::BamlOptions>) -> ::std::result::Result<Value, ::baml_bridge::Error<Value>> {
+                crate::_runtime::ensure_init().map_err(::baml_bridge::Error::Sdk)?;
+                ::baml_bridge::dynamic::invoke(target, args, types, ::std::convert::Into::<crate::BamlOptions>::into(baml).into()).await
+            }
+        },
+        ClientMode::Sync => quote! {
+            /// Call a BAML function or method chosen at runtime, binding its type
+            /// parameters from `types`.
+            pub fn invoke(target: Target, args: Arguments, types: TypeBindings, baml: impl ::std::convert::Into<crate::BamlOptions>) -> ::std::result::Result<Value, ::baml_bridge::Error<Value>> {
+                crate::_runtime::ensure_init().map_err(::baml_bridge::Error::Sdk)?;
+                ::baml_bridge::dynamic::invoke_sync(target, args, types, ::std::convert::Into::<crate::BamlOptions>::into(baml).into())
+            }
+        },
+    };
     let invocation_root = if has_invocation_types {
         quote! {
             mod _invocation;
@@ -496,17 +520,7 @@ pub fn to_source_code_for_backend(
             /// Experimental APIs: these may change independently of the stable SDK.
             pub mod experimental {
                 pub use ::baml_bridge::dynamic::{Arguments, Input, Target, Type, TypeBindings, Value};
-                /// Call a BAML function or method chosen at runtime, binding its type
-                /// parameters from `types`.
-                pub async fn invoke(target: Target, args: Arguments, types: TypeBindings, baml: impl ::std::convert::Into<crate::BamlOptions>) -> ::std::result::Result<Value, ::baml_bridge::Error<Value>> {
-                    crate::_runtime::ensure_init().map_err(::baml_bridge::Error::Sdk)?;
-                    ::baml_bridge::dynamic::invoke(target, args, types, ::std::convert::Into::<crate::BamlOptions>::into(baml).into()).await
-                }
-                /// The blocking twin of [`invoke`].
-                pub fn invoke_sync(target: Target, args: Arguments, types: TypeBindings, baml: impl ::std::convert::Into<crate::BamlOptions>) -> ::std::result::Result<Value, ::baml_bridge::Error<Value>> {
-                    crate::_runtime::ensure_init().map_err(::baml_bridge::Error::Sdk)?;
-                    ::baml_bridge::dynamic::invoke_sync(target, args, types, ::std::convert::Into::<crate::BamlOptions>::into(baml).into())
-                }
+                #experimental_invoke
             }
             pub mod invocation {
                 #[derive(Clone)]
@@ -691,7 +705,7 @@ pub fn to_source_code_for_backend(
             let callable = names::CallableId::Function(name.clone());
             if let Some(generated) = analysis
                 .names
-                .binding_if_any(&callable, names::Binding::Async)
+                .binding_if_any(&callable, names::Binding::Direct)
                 && generated != name.name().as_str()
             {
                 renames.push(Rename {
@@ -778,6 +792,7 @@ fn render_runtime_module() -> String {
 fn render_manifest_for(options: &RustGenOptions, backend: Backend) -> String {
     let RustGenOptions {
         naming_convention: _,
+        client_mode: _,
         package_name,
         lib_name,
         runtime_dep,
