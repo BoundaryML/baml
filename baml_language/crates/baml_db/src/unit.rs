@@ -527,11 +527,6 @@ impl UnitInput {
     }
 
     #[must_use]
-    pub fn flags(&self) -> UnitFlags {
-        self.0.flags
-    }
-
-    #[must_use]
     pub fn claim(&self) -> &PackageClaim {
         &self.0.claim
     }
@@ -549,12 +544,6 @@ impl UnitInput {
     #[must_use]
     pub fn graph(&self) -> &SparseGraph {
         &self.0.graph
-    }
-
-    /// The `.bmeta` of every package of the language.
-    #[must_use]
-    pub fn language(&self) -> &BTreeMap<LangPackage, Vec<u8>> {
-        &self.0.language
     }
 }
 

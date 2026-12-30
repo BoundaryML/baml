@@ -16,10 +16,10 @@ use std::{
 
 use baml_type::RealizedTy;
 use bex2_heap::{
-    ArenaAlloc, GcStats, Heap, ImmediateValue, LARGE_OBJECT_THRESHOLD, LINEAR_GROWTH_THRESHOLD,
-    Mutator, ONE_MIB, PackageArenaBuilder, PackageArenaSizer, RootVisitor, SafepointCoordinator,
-    StackMaps, class_alloc_size, instance_to_value, map_entries_hashes_ptr, next_space_size_for,
-    read_string_object_str, read_string_str, rust_instance_to_value,
+    ArenaAlloc, GcStats, Heap, ImmediateValue, LARGE_OBJECT_THRESHOLD, Mutator,
+    PackageArenaBuilder, PackageArenaSizer, RootVisitor, SafepointCoordinator, StackMaps,
+    class_alloc_size, instance_to_value, map_entries_hashes_ptr, read_string_object_str,
+    read_string_str, rust_instance_to_value,
 };
 use bex2_heap_types::{
     ArenaList, ArenaMap, ArenaOption, ArrayObject, BigIntObject, BoundMethodObject, BytesObject,
@@ -169,27 +169,8 @@ fn val_obj<T: ?Sized>(ptr: ThinPtr<T>) -> Value {
 }
 
 // ============================================================================
-// 1. Space Sizing & Sentinels
+// 1. Sentinels
 // ============================================================================
-
-#[test]
-fn space_sizing_geometric_below_32mib_and_1mib_above() {
-    assert_eq!(next_space_size_for(500), 512);
-    assert_eq!(next_space_size_for(4096), 4096);
-    assert_eq!(next_space_size_for(4097), 8192);
-    assert_eq!(
-        next_space_size_for(LINEAR_GROWTH_THRESHOLD),
-        LINEAR_GROWTH_THRESHOLD
-    );
-    assert_eq!(
-        next_space_size_for(LINEAR_GROWTH_THRESHOLD + 1),
-        LINEAR_GROWTH_THRESHOLD + ONE_MIB
-    );
-    assert_eq!(
-        next_space_size_for(LINEAR_GROWTH_THRESHOLD + ONE_MIB + 123),
-        LINEAR_GROWTH_THRESHOLD + 2 * ONE_MIB
-    );
-}
 
 #[test]
 fn sentinels_are_valid_permanent_objects_never_moved_by_gc() {

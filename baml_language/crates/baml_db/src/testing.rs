@@ -162,17 +162,6 @@ fn errors_message<'a>(errors: impl IntoIterator<Item = &'a Diagnostic>) -> Strin
     msg
 }
 
-/// [`assert_no_diagnostic_errors`] over [`check_user_files`].
-#[track_caller]
-pub fn assert_no_user_diagnostic_errors(db: &ProjectDatabase) {
-    let diagnostics = check_user_files(db);
-    let errors: Vec<&Diagnostic> = diagnostics
-        .iter()
-        .filter(|d| matches!(d.severity, Severity::Error))
-        .collect();
-    assert_clean(&errors);
-}
-
 // ── Root-aware fixture builders ─────────────────────────────────────────────
 
 /// Test-database conveniences over [`ProjectDatabase`]'s source-root API.

@@ -797,8 +797,6 @@ pub const OS_WORKER_ACTIVE_ASYNC_OP_OFFSET: usize =
 /// The worker status word: [`OS_WORKER_HAS_EXCEPTION_OFFSET`] under the name the wasm
 /// design uses. A `u64` whose byte 0 is the exception flag and byte 1 the suspending flag.
 pub const OS_WORKER_STATUS_OFFSET: usize = OS_WORKER_HAS_EXCEPTION_OFFSET;
-/// Byte of the status word that is non-zero while an exception is pending.
-pub const OS_WORKER_EXCEPTION_PENDING_OFFSET: usize = OS_WORKER_STATUS_OFFSET;
 /// Byte of the status word that is non-zero while a wasm task is suspending.
 pub const OS_WORKER_SUSPENDING_OFFSET: usize = OS_WORKER_STATUS_OFFSET + 1;
 /// Bit of the status word (read as a little-endian `u64`) for a pending exception.

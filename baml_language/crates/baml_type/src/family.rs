@@ -119,10 +119,6 @@ ty_family! {
             }
         }
 
-        pub fn is_required(&self) -> bool {
-            matches!(self.mode, FunctionParamMode::Required)
-        }
-
         pub fn is_optional(&self) -> bool {
             matches!(self.mode, FunctionParamMode::Optional)
         }
@@ -726,30 +722,6 @@ mod tests {
         assert_eq!(
             RealizedTy::try_from(&t),
             Err(NotRealizedTy { variant: "TypeVar" })
-        );
-    }
-
-    /// Codegen types carry media, which no compiler or runtime member does:
-    /// read as one of those, a kind is its `baml.media` class and media of
-    /// any kind is the interface those classes implement.
-    #[test]
-    fn codegen_media_reads_as_what_it_names() {
-        let codegen = CodegenTy::List(Box::new(CodegenTy::Media(MediaKind::Image)));
-        assert_eq!(codegen.to_string(), "image[]");
-        assert_eq!(
-            codegen.to_runtime(),
-            RuntimeTy::List(Box::new(RuntimeTy::Class(
-                TypeName::from_dotted_path("baml.media.Image"),
-                Box::new([])
-            )))
-        );
-        assert_eq!(
-            CodegenTy::Media(MediaKind::Generic).to_runtime(),
-            RuntimeTy::Interface(
-                TypeName::from_dotted_path(MediaKind::INTERFACE_NAME),
-                Box::new([]),
-                Box::new([])
-            )
         );
     }
 

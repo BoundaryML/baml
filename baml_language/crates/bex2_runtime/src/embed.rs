@@ -9,15 +9,15 @@
 //!    creates the runtime, the single worker (in [`BAML_WASM_WORKER`]), and the
 //!    scheduler, registers the module's site table, and starts static program
 //!    initialization as a root task.
-//! 3. Starts exported functions with [`Embedding::start_call_json`],
-//!    [`Embedding::start_call_cli`], or [`Embedding::start_call_values`], and
-//!    runs the driver with [`Embedding::run`] until [`Embedding::call_outcome`]
-//!    is no longer pending. `run` never blocks: when nothing is ready it
+//! 3. Starts exported functions with [`Embedding::start_call_json`] or
+//!    [`Embedding::start_call_cli`], and
+//!    runs the driver with [`Embedding::run_or_stop`] until [`Embedding::call_outcome`]
+//!    is no longer pending. `run_or_stop` never blocks: when nothing is ready it
 //!    returns the next timer deadline, and the host calls it again then (or
 //!    when it delivers an I/O completion).
 //!
 //! Argument parsing waits for static program initialization (`$init`) to finish
-//! before invoking any custom `FromJson` hooks, and [`Embedding::run`] tracks
+//! before invoking any custom `FromJson` hooks, and [`Embedding::run_or_stop`] tracks
 //! total elapsed budget across `advance()` passes.
 
 use std::{
@@ -289,8 +289,8 @@ pub enum EmbedError {
     Init(String),
 }
 
-/// Identifies a call started with [`Embedding::start_call_json`],
-/// [`Embedding::start_call_cli`], or [`Embedding::start_call_values`].
+/// Identifies a call started with [`Embedding::start_call_json`] or
+/// [`Embedding::start_call_cli`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CallId(pub u64);
 
@@ -551,26 +551,10 @@ impl Embedding {
         Ok(emb)
     }
 
-    /// The scheduler.
-    pub fn scheduler(&self) -> &Arc<Scheduler> {
-        &self.scheduler
-    }
-
     /// The worker.
     pub fn worker(&mut self) -> &mut OSWorker {
         // SAFETY: initialized in `register_program` and never moved.
         unsafe { &mut *self.worker }
-    }
-
-    /// `true` once program initialization has finished successfully.
-    pub fn is_initialized(&self) -> bool {
-        self.init_task.is_none() && self.init_error.is_none()
-    }
-
-    /// Runs the driver, advancing calls between driver passes, until no task
-    /// is ready (`Idle`) or total `budget_ns` has elapsed (`Yielded`).
-    pub fn run(&mut self, budget_ns: Option<u64>) -> DriverStatus {
-        self.run_or_stop(budget_ns, &|| false)
     }
 
     /// Runs scheduled tasks until idle, `budget_ns` expires, or `stop()` returns
@@ -753,30 +737,6 @@ impl Embedding {
         Ok(id)
     }
 
-    /// Starts exported function `name` with already-built argument values
-    /// (`Value::OMITTED` for a defaulted parameter).
-    pub fn start_call_values(
-        &mut self,
-        name: &str,
-        args: Vec<Value>,
-    ) -> Result<CallId, EmbedError> {
-        let func = self
-            .find_func(name)
-            .ok_or_else(|| EmbedError::UnknownFunction(name.to_owned()))?;
-        let args_pin = self.scheduler.pin_values(args);
-        let id = self.new_call(Call {
-            func,
-            args_pin,
-            phase: Phase::ParseArgs {
-                node_args: Vec::new(),
-                next: usize::MAX,
-                job: None,
-            },
-        });
-        self.advance_call(id.0);
-        Ok(id)
-    }
-
     fn new_call(&mut self, call: Call) -> CallId {
         self.next_call += 1;
         self.calls.insert(self.next_call, call);
@@ -789,11 +749,6 @@ impl Embedding {
             self.calls.get(&id.0).map(|c| &c.phase),
             Some(Phase::Finished(_))
         )
-    }
-
-    /// Returns `true` if `id` refers to a known (pending or finished) call.
-    pub fn has_call(&self, id: CallId) -> bool {
-        self.calls.contains_key(&id.0)
     }
 
     /// Cancels every active call (including running root tasks and any in-flight

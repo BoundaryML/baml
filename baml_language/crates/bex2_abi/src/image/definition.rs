@@ -14,8 +14,8 @@ use std::{collections::HashMap, hash::Hash, marker::PhantomData};
 #[cfg(doc)]
 use bex2_heap_types::FixupValue;
 use bex2_heap_types::{
-    DeclarationSymbol, Definition, DefinitionSink, IdIn, ImageSection, ImageTextId, ImageTypeId,
-    InSection, TypeDesc, section,
+    DeclarationSymbol, Definition, DefinitionSink, IdIn, ImageTextId, ImageTypeId, InSection,
+    TypeDesc, section,
 };
 
 /// Everything an arena image is made from.
@@ -63,20 +63,6 @@ impl<S, Contents, Outside> Default for Section<S, Contents, Outside> {
 }
 
 impl<S: InSection, Contents, Outside> Section<S, Contents, Outside> {
-    /// Which of an arena's sections this is.
-    pub const fn kind(&self) -> ImageSection {
-        S::SECTION
-    }
-
-    /// How many names it has given.
-    pub const fn len(&self) -> usize {
-        self.definitions.len()
-    }
-
-    pub const fn is_empty(&self) -> bool {
-        self.definitions.is_empty()
-    }
-
     /// A name for what [`Self::define`] is given later.
     pub fn reserve(&mut self) -> IdIn<S> {
         self.definitions.push(None);
@@ -104,11 +90,6 @@ impl<S: InSection, Contents, Outside> Section<S, Contents, Outside> {
     pub fn push(&mut self, definition: Definition<Contents, Outside>) -> IdIn<S> {
         self.definitions.push(Some(definition));
         IdIn::new(self.definitions.len() - 1)
-    }
-
-    /// What each name it has given names, in the order it gave them.
-    pub fn iter(&self) -> impl Iterator<Item = Option<&Definition<Contents, Outside>>> + '_ {
-        self.definitions.iter().map(Option::as_ref)
     }
 }
 

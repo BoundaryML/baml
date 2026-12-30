@@ -9,28 +9,11 @@ use std::fmt;
 
 use crate::{Diagnostic, DiagnosticId};
 
-/// The declaration kind whose members collide after serialization.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SerializedKeyContainer {
-    Class,
-    Enum,
-}
-
 /// The kind of repeated runtime-type member reported by E0012.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DuplicateMemberKind {
     Field,
     Variant,
-}
-
-/// The declaration position containing an invalid runtime-supplied name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InvalidIdentifierKind {
-    Class,
-    Enum,
-    Field,
-    EnumVariant,
-    ExportedType,
 }
 
 impl fmt::Display for DuplicateMemberKind {
@@ -42,71 +25,14 @@ impl fmt::Display for DuplicateMemberKind {
     }
 }
 
-impl fmt::Display for SerializedKeyContainer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Class => f.write_str("class"),
-            Self::Enum => f.write_str("enum"),
-        }
-    }
-}
-
-impl fmt::Display for InvalidIdentifierKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Class => f.write_str("class"),
-            Self::Enum => f.write_str("enum"),
-            Self::Field => f.write_str("field"),
-            Self::EnumVariant => f.write_str("enum variant"),
-            Self::ExportedType => f.write_str("exported type"),
-        }
-    }
-}
-
 /// Check a runtime-supplied name with the compiler lexer's identifier rules.
 pub fn is_baml_identifier(value: &str) -> bool {
     baml_syntax::lexer::is_identifier(value)
 }
 
-/// E0010 — a runtime-supplied declaration name is not a BAML identifier.
-pub fn invalid_identifier(kind: InvalidIdentifierKind, name: &str) -> Diagnostic {
-    Diagnostic::error(
-        DiagnosticId::InvalidSyntax,
-        format!("invalid {kind} name `{name}`"),
-    )
-}
-
 /// E0001 — the compiler's type-mismatch headline.
 pub fn mismatched_types() -> Diagnostic {
     Diagnostic::error(DiagnosticId::TypeMismatch, "mismatched types")
-}
-
-/// E0001 — a reflection class operation received a non-instance value.
-pub fn expected_class_instance(callee: &str, got: &str) -> Diagnostic {
-    Diagnostic::error(
-        DiagnosticId::TypeMismatch,
-        format!("{callee} expected a class instance, got {got}"),
-    )
-}
-
-/// E0165 — reflection cannot construct a complete generic frame.
-///
-/// Package extraction supplies a package-qualified display name; dynamic
-/// `call_any` has no package context and supplies the callable's bare declared
-/// name. The difference is intentional and keeps both diagnostics actionable.
-///
-/// A by-name lookup has nowhere to put type arguments, so an unspecialized
-/// generic is refused. (No route supplies them today; when descriptor
-/// specialization lands on the reflection kind views, the message should
-/// name it again.)
-pub fn unspecialized_reflected_generic(name: &str) -> Diagnostic {
-    Diagnostic::error(
-        DiagnosticId::UnspecializedReflectedGeneric,
-        format!(
-            "generic function `{name}` cannot be extracted through reflection: its signature \
-             still mentions its own type parameters"
-        ),
-    )
 }
 
 /// E0002 — a value name was written where a type argument belongs. A runtime
@@ -211,71 +137,6 @@ pub fn duplicate_member(kind: DuplicateMemberKind, container: &str, member: &str
     )
 }
 
-/// E0149 — two members serialize to the same key.
-pub fn duplicate_serialized_key(key: &str, container: SerializedKeyContainer) -> Diagnostic {
-    Diagnostic::error(
-        DiagnosticId::DuplicateFieldAlias,
-        format!("duplicate serialized key `{key}` in {container}"),
-    )
-}
-
-/// E0160 — runtime-only empty-union construction failure.
-pub fn runtime_empty_union() -> Diagnostic {
-    Diagnostic::error(
-        DiagnosticId::RuntimeEmptyUnion,
-        "a runtime union must contain at least one member",
-    )
-}
-
-/// E0161 — an open interface reached an LLM schema render.
-pub fn open_interface_at_render(field: &str, open_type: &str) -> Diagnostic {
-    Diagnostic::error(
-        DiagnosticId::OpenInterfaceAtRender,
-        format!(
-            "field `{field}` has open interface type `{open_type}`, which cannot be rendered as an LLM output schema"
-        ),
-    )
-}
-
-/// E0164 — a non-data type reached an LLM schema render.
-pub fn non_data_type_at_render(ty: &str) -> Diagnostic {
-    Diagnostic::error(
-        DiagnosticId::NonDataTypeAtRender,
-        format!("non-data type `{ty}` cannot be rendered as an LLM output schema"),
-    )
-}
-
-/// E0164 — a class field contains a non-data type at the LLM schema boundary.
-pub fn non_data_field_at_render(field: &str, ty: &str) -> Diagnostic {
-    Diagnostic::error(
-        DiagnosticId::NonDataTypeAtRender,
-        format!(
-            "field `{field}` has non-data type `{ty}`, which cannot be rendered as an LLM output schema"
-        ),
-    )
-}
-
-/// E0164 — a `@skip` field of an LLM output type has no empty value to hold.
-pub fn unfillable_skip_field_at_render(field: &str, ty: &str) -> Diagnostic {
-    Diagnostic::error(
-        DiagnosticId::NonDataTypeAtRender,
-        format!(
-            "the `@sap.Skip` field `{field}` has type `{ty}`, which has no empty value for it to hold, so its class cannot be rendered as an LLM output schema"
-        ),
-    )
-}
-
-/// E0164 — every value of an LLM output type is cyclic, and JSON holds only
-/// finite values.
-pub fn cyclic_type_at_render(ty: &str) -> Diagnostic {
-    Diagnostic::error(
-        DiagnosticId::NonDataTypeAtRender,
-        format!(
-            "every value of `{ty}` is cyclic, and JSON holds only finite values, so it cannot be rendered as an LLM output schema"
-        ),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,16 +145,6 @@ mod tests {
     fn constructors_own_code_and_complete_message() {
         let cases = [
             (mismatched_types(), "E0001", "mismatched types"),
-            (
-                expected_class_instance("reflect.Class.get_field", "int"),
-                "E0001",
-                "reflect.Class.get_field expected a class instance, got int",
-            ),
-            (
-                unspecialized_reflected_generic("root.Extract"),
-                "E0165",
-                "generic function `root.Extract` cannot be extracted through reflection: its signature still mentions its own type parameters",
-            ),
             (
                 computed_generic_argument_requires_let_type("runtime_t"),
                 "E0002",
@@ -338,51 +189,6 @@ mod tests {
                 mounted_package_call_unsupported("dep.tool"),
                 "E0158",
                 "cannot call mounted callable `dep.tool`: this callable kind has no loc-free bytecode link contract",
-            ),
-            (
-                duplicate_serialized_key("wire", SerializedKeyContainer::Class),
-                "E0149",
-                "duplicate serialized key `wire` in class",
-            ),
-            (
-                invalid_identifier(InvalidIdentifierKind::Class, "type"),
-                "E0010",
-                "invalid class name `type`",
-            ),
-            (
-                invalid_identifier(InvalidIdentifierKind::EnumVariant, "Choice.function"),
-                "E0010",
-                "invalid enum variant name `Choice.function`",
-            ),
-            (
-                runtime_empty_union(),
-                "E0160",
-                "a runtime union must contain at least one member",
-            ),
-            (
-                open_interface_at_render("payload", "user.Open"),
-                "E0161",
-                "field `payload` has open interface type `user.Open`, which cannot be rendered as an LLM output schema",
-            ),
-            (
-                non_data_type_at_render("never"),
-                "E0164",
-                "non-data type `never` cannot be rendered as an LLM output schema",
-            ),
-            (
-                non_data_field_at_render("Envelope.payload", "unknown"),
-                "E0164",
-                "field `Envelope.payload` has non-data type `unknown`, which cannot be rendered as an LLM output schema",
-            ),
-            (
-                unfillable_skip_field_at_render("Envelope.raw", "reflect.Type"),
-                "E0164",
-                "the `@sap.Skip` field `Envelope.raw` has type `reflect.Type`, which has no empty value for it to hold, so its class cannot be rendered as an LLM output schema",
-            ),
-            (
-                cyclic_type_at_render("Loop"),
-                "E0164",
-                "every value of `Loop` is cyclic, and JSON holds only finite values, so it cannot be rendered as an LLM output schema",
             ),
         ];
 

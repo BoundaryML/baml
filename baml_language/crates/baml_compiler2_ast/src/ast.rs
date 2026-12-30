@@ -29,10 +29,6 @@ impl TagExprs {
             source_map: AstSourceMap::default(),
         }
     }
-
-    pub fn is_empty(&self) -> bool {
-        self.exprs.exprs.is_empty()
-    }
 }
 
 /// A `@Path(...)` tag attachment lowered from the CST.
