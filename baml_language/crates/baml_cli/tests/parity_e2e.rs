@@ -60,6 +60,9 @@ mod common;
 #[path = "common/native.rs"]
 mod native;
 
+#[path = "../../baml_tests/tests/common/net_peer.rs"]
+mod net_peer;
+
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -94,6 +97,7 @@ programs!(
     json_args,
     json_hooks,
     json_results,
+    network,
     process_io,
     type_equality,
 );
@@ -428,6 +432,7 @@ fn run(program: &[PathBuf], row: &Row) -> Ran {
         .args(row.args)
         .env_remove("TZ")
         .envs(row.env.iter().copied())
+        .envs(parity::network::servers())
         .env("BAML_TELEMETRY", "off")
         .current_dir(cwd.path())
         .stdin(Stdio::piped())

@@ -29,6 +29,8 @@ impl NetPeer {
 /// Over HTTP:
 /// - `/big/N`: a body of N bytes
 /// - `/loop/N`: N redirects, then `/echo`
+/// - `/nowhere`: a redirect with an empty `Location`
+/// - `/headers`: the request's `x-` headers
 /// - `/header`: `x-text` holds UTF-8
 /// - anything else: the request's method, path and body
 fn serve(mut stream: TcpStream) {
@@ -65,6 +67,18 @@ fn serve(mut stream: TcpStream) {
             0 | 1 => "location: /echo\r\n".to_string(),
             _ => format!("location: /loop/{}\r\n", left - 1),
         };
+    } else if path == "/nowhere" {
+        status = "302 Found";
+        header = "location:\r\n".to_string();
+    } else if path == "/headers" {
+        let head = String::from_utf8_lossy(&head).into_owned();
+        let sent = head
+            .lines()
+            .filter_map(|line| line.split_once(": "))
+            .map(|(name, value)| (name.to_ascii_lowercase(), value))
+            .filter(|(name, _)| name.starts_with("x-"))
+            .map(|(name, value)| format!("{name}: {value}"));
+        body = sent.collect::<Vec<_>>().join("\n").into_bytes();
     } else if path == "/header" {
         header = "x-text: héllo ✓\r\n".to_string();
     } else {
@@ -90,8 +104,9 @@ fn serve(mut stream: TcpStream) {
     let _ = stream.write_all(&body);
 }
 
-/// Over WebSocket, `/ws/big/N` sends one message of N bytes, `/ws/length`
-/// answers a text with its length in bytes, and `/ws/refuse` answers 404.
+/// Over WebSocket, `/ws/big/N` sends one message of N bytes, `/ws/bom` text
+/// that starts with U+FEFF, `/ws/length` answers a text with its length in
+/// bytes, and `/ws/refuse` answers 404.
 fn serve_websocket(stream: TcpStream, path: &str) {
     #[allow(clippy::result_large_err)]
     fn accept(
@@ -108,8 +123,12 @@ fn serve_websocket(stream: TcpStream, path: &str) {
     let Ok(mut socket) = tungstenite::accept_hdr(stream, accept) else {
         return;
     };
-    if let Some(size) = path.strip_prefix("/ws/big/").and_then(|n| n.parse().ok())
-        && socket.send(Message::text("x".repeat(size))).is_err()
+    let first = match path.strip_prefix("/ws/big/") {
+        Some(size) => Some("x".repeat(size.parse().unwrap_or(0))),
+        None => (path == "/ws/bom").then(|| "\u{feff}ab".to_string()),
+    };
+    if let Some(text) = first
+        && socket.send(Message::text(text)).is_err()
     {
         return;
     }
