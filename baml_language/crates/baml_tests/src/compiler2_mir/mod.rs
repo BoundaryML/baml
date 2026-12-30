@@ -7,7 +7,6 @@ mod escape;
 
 use std::fmt::Write;
 
-use baml_base::Name;
 use baml_compiler2_ast::BuiltinKind;
 use baml_compiler2_hir::item_data::{file_functions, function_data, function_source_map};
 use baml_compiler2_hir_ty::package_interface::export_interface;

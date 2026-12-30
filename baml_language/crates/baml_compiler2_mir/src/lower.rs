@@ -1442,9 +1442,10 @@ fn resolution_external_function<'db>(
 use baml_compiler2_ast::{
     ArrayExprElement as AstArrayElement, AssignOp as AstAssignOp, AstSourceMap,
     BinaryOp as AstBinaryOp, Expr as AstExpr, ExprBody as AstExprBody, ExprId as AstExprId,
-    Literal as AstLiteral, LoopOrigin, MapExprMember as AstMapMember, PatId as AstPatId,
-    Pattern as AstPattern, Stmt as AstStmt, StmtId as AstStmtId, TypeExpr as AstTypeExpr,
-    TypeExprKind as AstTypeExprKind, UnaryOp as AstUnaryOp,
+    Literal as AstLiteral, LoopOrigin, MapExprMember as AstMapMember,
+    ObjectExprMember as AstObjectMember, PatId as AstPatId, Pattern as AstPattern, Stmt as AstStmt,
+    StmtId as AstStmtId, TypeExpr as AstTypeExpr, TypeExprKind as AstTypeExprKind,
+    UnaryOp as AstUnaryOp,
 };
 use baml_compiler2_hir::{
     body::{BodyOwnerId, FunctionBody, LetBody, let_body},
@@ -6645,10 +6646,8 @@ impl LoweringContext<'_, '_> {
                 self.assign_operand(dest, Operand::Copy(map));
             }
 
-            AstExpr::Object {
-                fields, spreads, ..
-            } => {
-                self.lower_object(expr_id, &fields, &spreads, dest)?;
+            AstExpr::Object { members, .. } => {
+                self.lower_object(expr_id, &members, dest)?;
             }
 
             AstExpr::MemberAccess { base, member } => {
@@ -10879,8 +10878,7 @@ impl<'db> LoweringContext<'_, 'db> {
     fn lower_object(
         &mut self,
         expr_id: AstExprId,
-        fields: &[baml_compiler2_ast::ObjectExprField],
-        spreads: &[baml_compiler2_ast::SpreadField],
+        members: &[AstObjectMember],
         dest: Place,
     ) -> Lowered<()> {
         let type_arg_templates = self.object_class_type_arg_templates(expr_id)?;
@@ -10891,135 +10889,72 @@ impl<'db> LoweringContext<'_, 'db> {
         // lowering — so a literal with no class behind its type is a compiler
         // bug, never a source-order guess.
         let ty = self.expr_ty(expr_id)?;
-        let RuntimeTy::Class(head, _) = &ty else {
+        let RuntimeTy::Class(head, class_args) = &ty else {
             return Err(self.internal_error_here(&format!(
                 "object literal typed `{}`, which is not a class",
                 self.spelled(&ty)
             )));
         };
         let class = self.class_ref_of(head)?;
-        // TIR admitted every written field against this declaration, so a
-        // field the layout does not know is a compiler bug, never a value
-        // silently dropped on the floor.
-        let slot_of = |this: &Self, class: ClassRef<'db>, field: &Name| -> Lowered<usize> {
-            layout::class_field_index(this.db, class, field)
-                .map(|index| usize::try_from(index).expect("u32 fits usize"))
-                .ok_or_else(|| {
-                    this.internal_error_here(&format!(
-                        "object literal names field `{field}`, which `{}` does not declare",
-                        class_display_name(this.db, class)
-                    ))
-                })
-        };
-
-        if spreads.is_empty() {
-            // Lower fields in class-definition order, filling unspecified slots
-            // with Null. Source order in the literal does not match definition
-            // order, so a partial literal like `ScanOptions { absolute: true }`
-            // would otherwise put `absolute` into whichever slot happens to be
-            // first. TIR resolves every user-written class literal to its
-            // declaration, so the layout is always known here.
-            let mut field_operands: Vec<Operand> = (0..layout::class_field_count(self.db, class))
-                .map(|_| Operand::Constant(Constant::Null))
-                .collect();
-            for field in fields {
-                let idx = slot_of(self, class, &field.name)?;
-                field_operands[idx] = self.lower_to_operand(field.value)?;
-            }
-            let kind = self.class_aggregate(class, type_arg_templates);
-            self.builder.assign(
-                dest,
-                Rvalue::Aggregate {
-                    kind,
-                    fields: field_operands,
-                },
-            );
-        } else {
-            // Lower spread base(s) and explicit fields eagerly (in source
-            // order), then assemble the aggregate respecting override semantics:
-            // later source entries override earlier ones for the same class field.
-
-            enum Entry {
-                Spread(Local),
-                Named(Name, Operand),
-            }
-
-            let field_count = layout::class_field_count(self.db, class);
-
-            // Lower all spread expressions into locals.
-            let spread_locals: Vec<(usize, Local)> = spreads
-                .iter()
-                .map(|s| {
-                    let op = self.lower_to_operand(s.expr)?;
-                    let ty = self.expr_ty(s.expr)?;
-                    Ok((s.position, self.operand_to_local(op, ty)))
-                })
-                .collect::<Lowered<Vec<_>>>()?;
-
-            // Lower all explicit field expressions into operands.
-            // Named fields occupy source positions 0.. excluding spread positions.
-            // Assign each named field its source position by counting up and
-            // skipping positions occupied by spreads.
-            let spread_positions: HashSet<usize> = spreads.iter().map(|s| s.position).collect();
-            let explicit_with_pos: Vec<(usize, Name, Operand)> = {
-                let mut pos = 0usize;
-                fields
-                    .iter()
-                    .map(|field| {
-                        while spread_positions.contains(&pos) {
-                            pos += 1;
+        // Members run in source order. A slot no member writes is null: TIR
+        // admitted leaving it out.
+        let mut slots =
+            vec![Operand::Constant(Constant::Null); layout::class_field_count(self.db, class)];
+        for (position, member) in members.iter().enumerate() {
+            match member {
+                AstObjectMember::Field(field) => {
+                    let Some(slot) = layout::class_field_index(self.db, class, &field.name) else {
+                        // TIR admitted every written field against this
+                        // declaration, so a field the layout does not know is a
+                        // compiler bug, never a value silently dropped.
+                        return Err(self.internal_error_here(&format!(
+                            "object literal names field `{}`, which `{}` does not declare",
+                            field.name,
+                            class_display_name(self.db, class)
+                        )));
+                    };
+                    slots[usize::try_from(slot).expect("u32 fits usize")] =
+                        self.lower_to_operand(field.value)?;
+                }
+                AstObjectMember::Spread(spread) => {
+                    let operand = self.lower_to_operand(*spread)?;
+                    let spread_ty = self.expr_ty(*spread)?;
+                    let source = Place::Local(self.operand_to_local(operand, spread_ty));
+                    // The fields a later member does not replace are read at
+                    // the spread's own position: a value evaluated later
+                    // cannot change what was copied.
+                    let later = &members[position + 1..];
+                    for (name, _) in layout::class_fields(self.db, class) {
+                        if later.iter().any(|member| match member {
+                            AstObjectMember::Field(field) => field.name == name,
+                            AstObjectMember::Spread(_) => true,
+                        }) {
+                            continue;
                         }
-                        let cur = pos;
-                        pos += 1;
-                        Ok((cur, field.name.clone(), self.lower_to_operand(field.value)?))
-                    })
-                    .collect::<Lowered<Vec<_>>>()?
-            };
-
-            // Build per-class-field operand array. Process all entries in source
-            // position order; later entries overwrite earlier ones.
-            // Merge all entries into a single sorted list by source position.
-            let mut entries: Vec<(usize, Entry)> = Vec::new();
-            for (pos, local) in &spread_locals {
-                entries.push((*pos, Entry::Spread(*local)));
-            }
-            for (pos, name, op) in explicit_with_pos {
-                entries.push((pos, Entry::Named(name, op)));
-            }
-            entries.sort_by_key(|(pos, _)| *pos);
-
-            // Initialize all fields to null, then apply entries in order.
-            let mut result: Vec<Operand> = (0..field_count)
-                .map(|_| Operand::Constant(Constant::Null))
-                .collect();
-
-            for (_, entry) in &entries {
-                match entry {
-                    Entry::Spread(local) => {
-                        // A spread fills every field from the base object.
-                        for (idx, slot) in result.iter_mut().enumerate().take(field_count) {
-                            *slot = Operand::Copy(Place::Field {
-                                base: Box::new(Place::Local(*local)),
-                                field: idx,
-                            });
-                        }
-                    }
-                    Entry::Named(name, op) => {
-                        let idx = slot_of(self, class, name)?;
-                        result[idx] = op.clone();
+                        let slot = self
+                            .class_field_slot(class, &name, class_args)
+                            .unwrap_or_else(|| unreachable!("the class declares its own field"));
+                        let copied = self.checked_temp(slot.ty);
+                        self.assign_operand(
+                            Place::local(copied),
+                            Operand::Copy(Place::Field {
+                                base: Box::new(source.clone()),
+                                field: slot.index,
+                            }),
+                        );
+                        slots[slot.index] = Operand::Copy(Place::local(copied));
                     }
                 }
             }
-
-            let kind = self.class_aggregate(class, type_arg_templates);
-            self.builder.assign(
-                dest,
-                Rvalue::Aggregate {
-                    kind,
-                    fields: result,
-                },
-            );
         }
+        let kind = self.class_aggregate(class, type_arg_templates);
+        self.builder.assign(
+            dest,
+            Rvalue::Aggregate {
+                kind,
+                fields: slots,
+            },
+        );
         Ok(())
     }
 
@@ -14010,10 +13945,14 @@ impl LoweringContext<'_, '_> {
             if guard.is_some() {
                 return Ok(false);
             }
-            // Narrowed bindings require NarrowBind's atomic test-and-bind
-            // semantics, which Switch cannot preserve.
-            if self.pattern_narrow_type(pattern).is_some() {
-                return Ok(false);
+            // A pattern that takes whatever reaches it, with no test of its
+            // own, is the switch's `otherwise` when it comes last.
+            if self.takes_value_untested(pattern) {
+                if i != arms.len() - 1 {
+                    return Ok(false);
+                }
+                otherwise_idx = Some(i);
+                continue;
             }
 
             // Helpers that classify a pattern (the arm pattern itself, or a
@@ -14118,16 +14057,10 @@ impl LoweringContext<'_, '_> {
                         }
                     }
                 }
-                // Plain `let x` without a narrow always acts as the
-                // catch-all arm, enabling jump-table dispatch. (Narrowed
-                // bindings — e.g. `let n: int` — are encoded as `Chain` and
-                // were handled by the `pattern_narrow_type` branch above.)
-                AstPattern::Wildcard | AstPattern::Bind { .. } => {
-                    if i != arms.len() - 1 {
-                        return Ok(false);
-                    }
-                    otherwise_idx = Some(i);
-                }
+                // A binding that tests its value (`let n: int`,
+                // `let f: Foo { code: 404 }`) tests and binds in one step,
+                // which a switch cannot.
+                AstPattern::Bind { .. } => return Ok(false),
                 _ => {
                     if !classify_atom(
                         self,
@@ -15723,23 +15656,18 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// Type ascription on the pattern, if any. For `let x: T` (where the
-    /// sub-pattern is a `Type`), returns `T`. For `[…]: T` (Array with
-    /// ascription), returns `T`. Returns `None` for everything else
-    /// (including `let x: <non-type-pattern>`).
-    fn pattern_narrow_type(&self, pat_id: AstPatId) -> Option<AstTypeExpr> {
+    /// Whether `pat_id` takes every value and has nothing to test: `_`,
+    /// `let x`, or a chain of bindings that ends in one of them. Unlike
+    /// [`Self::is_irrefutable_catch_all`], no or-pattern: in a catch,
+    /// `Panic | _` still tests its named alternative, because the wildcard
+    /// lets panics pass.
+    fn takes_value_untested(&self, pat_id: AstPatId) -> bool {
         match &self.body.patterns[pat_id] {
-            AstPattern::Bind {
-                subpat: Some(sp), ..
-            } => match &self.body.patterns[*sp] {
-                AstPattern::Type(t) => Some(t.clone()),
-                _ => None,
-            },
-            AstPattern::Array {
-                ascription: Some(t),
-                ..
-            } => Some(t.clone()),
-            _ => None,
+            AstPattern::Wildcard => true,
+            AstPattern::Bind { subpat, .. } => {
+                subpat.is_none_or(|subpat| self.takes_value_untested(subpat))
+            }
+            _ => false,
         }
     }
 

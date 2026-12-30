@@ -28,7 +28,7 @@ pub mod unify;
 use std::{cell::RefCell, sync::Arc};
 
 use baml_compiler2_ast::{
-    ArrayExprElement, Expr, ExprBody, ExprId, MapExprMember, ObjectExprField, PatId, Pattern,
+    ArrayExprElement, Expr, ExprBody, ExprId, MapExprMember, ObjectExprMember, PatId, Pattern,
     PropertySyntax, Stmt, StmtId, traverse::BodyNode,
 };
 use baml_compiler2_hir::{
@@ -3100,8 +3100,8 @@ impl<'db> InferenceContext<'db> {
 
     fn register_property_shorthands(&mut self, body: &ExprBody) {
         for (_, expr) in body.exprs.iter() {
-            if let Expr::Object { fields, .. } = expr {
-                for field in fields {
+            if let Expr::Object { members, .. } = expr {
+                for field in ObjectExprMember::fields(members) {
                     if field.syntax == PropertySyntax::Shorthand {
                         self.property_shorthand_values
                             .insert(field.value, field.name.clone());
@@ -4176,11 +4176,8 @@ impl<'db> InferenceContext<'db> {
             Expr::Unary { op, expr: operand } => self.infer_unary(body, *op, *operand),
             Expr::Call { callee, args, .. } => self.infer_call(body, expr, *callee, args),
             Expr::Object {
-                type_name,
-                fields,
-                spreads,
-                ..
-            } => self.infer_object(body, expr, expected, type_name, fields, spreads),
+                type_name, members, ..
+            } => self.infer_object(body, expr, expected, type_name, members),
             Expr::MemberAccess { base, member } => {
                 let base_ty = self.infer_expr(body, *base, &Expectation::None);
                 self.field_access(expr, &base_ty, member)
@@ -10485,16 +10482,18 @@ impl<'db> InferenceContext<'db> {
         class_name: &baml_type::DeclName,
         field_types: &[(baml_type::Name, baml_type::Ty)],
         instantiation: &[Ty],
-        fields: &[ObjectExprField],
-        has_spread: bool,
+        members: &[ObjectExprMember],
     ) {
-        if has_spread {
+        if members
+            .iter()
+            .any(|member| matches!(member, ObjectExprMember::Spread(_)))
+        {
             return;
         }
 
         let mut missing = Vec::new();
         for (name, field_ty) in field_types {
-            if fields.iter().any(|field| field.name == *name) {
+            if ObjectExprMember::fields(members).any(|field| field.name == *name) {
                 continue;
             }
             // Declaration types are plain; the engine ingests them here (the
@@ -10525,6 +10524,14 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
+    /// Walks the members of an object literal whose class is unknown or may
+    /// not be constructed, so their own errors report.
+    fn infer_object_members(&mut self, body: &ExprBody, members: &[ObjectExprMember]) {
+        for member in members {
+            self.infer_expr(body, member.expr(), &Expectation::None);
+        }
+    }
+
     /// Object-constructor typing: resolve the written head to the class it
     /// denotes, instantiate that class's generics (explicit args or fresh
     /// vars - `Box<_> { .. }` holes are vars too - or the arguments an alias
@@ -10537,8 +10544,7 @@ impl<'db> InferenceContext<'db> {
         object: ExprId,
         expected: &Expectation,
         type_name: &baml_base::Path,
-        fields: &[ObjectExprField],
-        spreads: &[baml_compiler2_ast::SpreadField],
+        members: &[ObjectExprMember],
     ) -> Ty {
         let (class, pinned) = match self.constructor_head(object, type_name) {
             Ok(head) => head,
@@ -10571,21 +10577,16 @@ impl<'db> InferenceContext<'db> {
                     // shape, and the parse error is its report.
                     ConstructorMiss::Unresolved | ConstructorMiss::Reported => {}
                 }
-                for field in fields {
-                    self.infer_expr(body, field.value, &Expectation::None);
-                }
-                for spread in spreads {
-                    self.infer_expr(body, spread.expr, &Expectation::None);
-                }
+                self.infer_object_members(body, members);
                 return Ty::error();
             }
         };
         match class {
-            DeclRef::Source(class) => self.infer_source_object(
-                body, object, expected, type_name, class, pinned, fields, spreads,
-            ),
+            DeclRef::Source(class) => {
+                self.infer_source_object(body, object, expected, type_name, class, pinned, members)
+            }
             DeclRef::External(class) => {
-                self.infer_exported_object(body, object, expected, class, pinned, fields, spreads)
+                self.infer_exported_object(body, object, expected, class, pinned, members)
             }
         }
     }
@@ -10712,18 +10713,12 @@ impl<'db> InferenceContext<'db> {
         type_name: &baml_base::Path,
         class: baml_compiler2_hir::loc::ClassLoc<'db>,
         pinned: Option<Vec<Ty>>,
-        fields: &[ObjectExprField],
-        spreads: &[baml_compiler2_ast::SpreadField],
+        members: &[ObjectExprMember],
     ) -> Ty {
         let db = self.db;
         let class_name = crate::lower::class_qualified_name(db, class);
         if baml_type::type_kind::is_type_kind_class_decl(self.lang(), &class_name) {
-            for field in fields {
-                self.infer_expr(body, field.value, &Expectation::None);
-            }
-            for spread in spreads {
-                self.infer_expr(body, spread.expr, &Expectation::None);
-            }
+            self.infer_object_members(body, members);
             self.report(PendingDiag::CannotConstructReflectionKind {
                 expr: object,
                 class_name,
@@ -10733,12 +10728,7 @@ impl<'db> InferenceContext<'db> {
         if let Some(companion) =
             baml_type::type_kind::builtin_companion_of_decl(self.lang(), &class_name)
         {
-            for field in fields {
-                self.infer_expr(body, field.value, &Expectation::None);
-            }
-            for spread in spreads {
-                self.infer_expr(body, spread.expr, &Expectation::None);
-            }
+            self.infer_object_members(body, members);
             self.report(PendingDiag::CannotConstructBuiltinCompanion {
                 expr: object,
                 class_name,
@@ -10748,7 +10738,7 @@ impl<'db> InferenceContext<'db> {
         }
         let class_data = baml_compiler2_hir::item_data::class_data(db, class);
         if class_data.rust_type.is_some() {
-            return self.refuse_opaque_construction(body, object, class_name, fields, spreads);
+            return self.refuse_opaque_construction(body, object, class_name, members);
         }
         let field_types = crate::lower::class_field_types(db, class);
         let generic_count = class_data.generic_params.len();
@@ -10775,7 +10765,19 @@ impl<'db> InferenceContext<'db> {
             )
         };
         let hints = self.constructor_arg_hints(expected, &object_head, &instantiation);
-        for field in fields {
+        // A spread source must BE the constructed class at the same
+        // arguments (fields are invariant slots): checking against the
+        // object's own type both enforces that and lets `Left {
+        // ...source }` solve open instantiation slots from the source.
+        let object_ty = crate::lower::class_ty(self.lang(), object_head, instantiation.clone());
+        for member in members {
+            let field = match member {
+                ObjectExprMember::Field(field) => field,
+                ObjectExprMember::Spread(spread) => {
+                    self.check_expr(body, *spread, &object_ty);
+                    continue;
+                }
+            };
             let name = &field.name;
             let value = field.value;
             match field_types.iter().find(|(field, _)| field == name) {
@@ -10842,17 +10844,8 @@ impl<'db> InferenceContext<'db> {
             &class_name,
             &field_types,
             &instantiation,
-            fields,
-            !spreads.is_empty(),
+            members,
         );
-        let object_ty = crate::lower::class_ty(self.lang(), object_head, instantiation);
-        // A spread source must BE the constructed class at the same
-        // arguments (fields are invariant slots): checking against the
-        // object's own type both enforces that and lets `Left {
-        // ...source }` solve open instantiation slots from the source.
-        for spread in spreads {
-            self.check_expr(body, spread.expr, &object_ty);
-        }
         object_ty
     }
 
@@ -10864,15 +10857,9 @@ impl<'db> InferenceContext<'db> {
         body: &ExprBody,
         object: ExprId,
         class_name: baml_type::DeclName,
-        fields: &[ObjectExprField],
-        spreads: &[baml_compiler2_ast::SpreadField],
+        members: &[ObjectExprMember],
     ) -> Ty {
-        for member in fields {
-            self.infer_expr(body, member.value, &Expectation::None);
-        }
-        for spread in spreads {
-            self.infer_expr(body, spread.expr, &Expectation::None);
-        }
+        self.infer_object_members(body, members);
         self.report(PendingDiag::CannotConstructOpaqueClass {
             expr: object,
             class_name,
@@ -10891,8 +10878,7 @@ impl<'db> InferenceContext<'db> {
         expected: &Expectation,
         class: crate::extern_loc::ExternClassLoc<'db>,
         pinned: Option<Vec<Ty>>,
-        fields: &[ObjectExprField],
-        spreads: &[baml_compiler2_ast::SpreadField],
+        members: &[ObjectExprMember],
     ) -> Ty {
         let db = self.db;
         let row = crate::extern_loc::extern_class_row(db, class);
@@ -10900,12 +10886,7 @@ impl<'db> InferenceContext<'db> {
         let generic_params = row.generic_params;
         let generic_param_bounds = row.generic_param_bounds;
         if baml_type::type_kind::is_type_kind_class_decl(self.lang(), &class_name) {
-            for field in fields {
-                self.infer_expr(body, field.value, &Expectation::None);
-            }
-            for spread in spreads {
-                self.infer_expr(body, spread.expr, &Expectation::None);
-            }
+            self.infer_object_members(body, members);
             self.report(PendingDiag::CannotConstructReflectionKind {
                 expr: object,
                 class_name,
@@ -10915,12 +10896,7 @@ impl<'db> InferenceContext<'db> {
         if let Some(companion) =
             baml_type::type_kind::builtin_companion_of_decl(self.lang(), &class_name)
         {
-            for field in fields {
-                self.infer_expr(body, field.value, &Expectation::None);
-            }
-            for spread in spreads {
-                self.infer_expr(body, spread.expr, &Expectation::None);
-            }
+            self.infer_object_members(body, members);
             self.report(PendingDiag::CannotConstructBuiltinCompanion {
                 expr: object,
                 class_name,
@@ -10930,7 +10906,7 @@ impl<'db> InferenceContext<'db> {
         }
         let exported_fields = match row.body {
             crate::extern_loc::ClassRowBody::RustType(_) => {
-                return self.refuse_opaque_construction(body, object, class_name, fields, spreads);
+                return self.refuse_opaque_construction(body, object, class_name, members);
             }
             crate::extern_loc::ClassRowBody::Fields(fields) => fields,
         };
@@ -10975,7 +10951,16 @@ impl<'db> InferenceContext<'db> {
             .map(|(name, ty, _)| (name.clone(), Ty::from_plain(ty)))
             .collect();
         let hints = self.constructor_arg_hints(expected, &class_name, &instantiation);
-        for field in fields {
+        let object_ty =
+            crate::lower::class_ty(self.lang(), class_name.clone(), instantiation.clone());
+        for member in members {
+            let field = match member {
+                ObjectExprMember::Field(field) => field,
+                ObjectExprMember::Spread(spread) => {
+                    self.check_expr(body, *spread, &object_ty);
+                    continue;
+                }
+            };
             let name = &field.name;
             let value = field.value;
             if let Some((_, field_ty)) = field_types.iter().find(|(field, _)| field == name) {
@@ -11002,13 +10987,8 @@ impl<'db> InferenceContext<'db> {
             &class_name,
             &plain_field_types,
             &instantiation,
-            fields,
-            !spreads.is_empty(),
+            members,
         );
-        let object_ty = crate::lower::class_ty(self.lang(), class_name, instantiation);
-        for spread in spreads {
-            self.check_expr(body, spread.expr, &object_ty);
-        }
         object_ty
     }
 
