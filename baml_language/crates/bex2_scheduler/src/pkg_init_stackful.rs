@@ -9,9 +9,9 @@ use std::{ffi::c_void, ptr::NonNull, thread::ThreadId};
 use bex2_abi::{
     ANCHOR_SEGMENT_FP_OFFSET, ANCHOR_SEGMENT_PC_OFFSET, ANCHOR_SEGMENT_PREV_OFFSET,
     ANCHOR_SEGMENT_SP_OFFSET, ANCHOR_SEGMENT_STOP_FP_OFFSET, OS_WORKER_ANCHOR_HEAD_OFFSET,
-    OS_WORKER_RUST_DEPTH_OFFSET, value_to_parts, write_out,
+    OS_WORKER_RUST_DEPTH_OFFSET, value_to_parts,
 };
-use bex2_abi::{OSWorker, OSWorkerHeader, ProgramInitFn, RtPanic, value_layout};
+use bex2_abi::{OSWorker, OSWorkerHeader, ProgramInitFn, RtPanic, value_layout, write_out};
 use bex2_heap_types::{CalleeLayout, ClosureObject, EntryPoint, ObjectLayout, Value};
 
 use crate::{
