@@ -461,7 +461,7 @@ enum ConstructorMiss {
 #[allow(unsafe_code)]
 unsafe impl salsa::SalsaValue for InferenceResult<'_> {}
 
-fn infer_function_body_cycle_initial<'db>(
+fn infer_callable_cycle_initial<'db>(
     _db: &'db dyn baml_compiler2_hir::Db,
     _id: salsa::Id,
     _function: baml_compiler2_hir::loc::FunctionLoc<'db>,
@@ -544,7 +544,7 @@ fn infer_let_body_cycle_initial<'db>(
     result
 }
 
-fn infer_function_body_settle<'db>(
+fn infer_callable_settle<'db>(
     _db: &'db dyn baml_compiler2_hir::Db,
     cycle: &salsa::Cycle<'_>,
     last: &InferenceResult<'db>,
@@ -560,8 +560,8 @@ fn infer_function_body_settle<'db>(
 /// and its readers do not rerun.
 #[salsa::tracked(
     returns(ref),
-    cycle_initial = infer_function_body_cycle_initial,
-    cycle_fn = infer_function_body_settle
+    cycle_initial = infer_callable_cycle_initial,
+    cycle_fn = infer_callable_settle
 )]
 fn infer_function_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -582,14 +582,30 @@ fn infer_let_body<'db>(
     infer_body_impl(db, BodyOwnerId::Let(let_binding))
 }
 
-/// A function's parameter defaults, inferred as a body of their own. No
-/// cycle seed: no signature is computed from its defaults' inference.
-#[salsa::tracked(returns(ref))]
+/// A function's parameter defaults, inferred as a body of their own. What
+/// they throw is part of what the function throws.
+#[salsa::tracked(
+    returns(ref),
+    cycle_initial = infer_callable_cycle_initial,
+    cycle_fn = infer_callable_settle
+)]
 fn infer_parameter_defaults<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: baml_compiler2_hir::loc::FunctionLoc<'db>,
 ) -> InferenceResult<'db> {
     infer_body_impl(db, BodyOwnerId::ParameterDefaults(function))
+}
+
+/// What `function`'s parameter defaults throw, when it has any.
+pub(crate) fn parameter_defaults_throws<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
+) -> Option<&'db baml_type::Ty> {
+    baml_compiler2_hir::signature::function_parameter_defaults(db, function)
+        .params
+        .iter()
+        .any(Option::is_some)
+        .then(|| &infer_parameter_defaults(db, function).throws)
 }
 
 /// A class's typed-tag arguments, inferred as a body of their own.
@@ -839,15 +855,7 @@ fn infer_body_impl<'db>(
             // The owner checks its throw sites against the WRITTEN clause (a
             // partial clause opens the contract), never the caller-facing
             // surface, which for a partial clause is derived FROM those sites.
-            match crate::lower::declared_throws(db, function) {
-                crate::lower::DeclaredThrows::Closed(declared) => {
-                    ThrowsClause::Closed(Ty::from_plain(declared))
-                }
-                crate::lower::DeclaredThrows::Partial { named } => ThrowsClause::Open {
-                    named: Ty::from_plain(named),
-                },
-                crate::lower::DeclaredThrows::Omitted => ThrowsClause::Inferred,
-            },
+            owner_throws_clause(db, function),
         ),
         // A global's initializer checks against its annotation the way a
         // function body checks against its declared return type.
@@ -857,10 +865,10 @@ fn infer_body_impl<'db>(
                 .map(crate::impls::interned_ty),
             ThrowsClause::Inferred,
         ),
-        BodyOwnerId::ParameterDefaults(_)
-        | BodyOwnerId::ClassTags(_)
-        | BodyOwnerId::EnumTags(_)
-        | BodyOwnerId::FunctionTags(_) => (None, ThrowsClause::Inferred),
+        BodyOwnerId::ParameterDefaults(function) => (None, owner_throws_clause(db, function)),
+        BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) | BodyOwnerId::FunctionTags(_) => {
+            (None, ThrowsClause::Inferred)
+        }
     };
     let mut ctx = InferenceContext::new(db, owner, lower, param_tys, return_ty, clause);
     let roots: Vec<(ExprId, Option<Ty>)> = match owner {
@@ -908,6 +916,23 @@ fn infer_body_impl<'db>(
         ctx.infer_arena_roots(arena, roots);
     }
     ctx.finish(expr_body)
+}
+
+/// The clause that what `function`'s body and parameter defaults throw is
+/// checked against.
+fn owner_throws_clause<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
+) -> ThrowsClause {
+    match crate::lower::declared_throws(db, function) {
+        crate::lower::DeclaredThrows::Closed(declared) => {
+            ThrowsClause::Closed(Ty::from_plain(declared))
+        }
+        crate::lower::DeclaredThrows::Partial { named } => ThrowsClause::Open {
+            named: Ty::from_plain(named),
+        },
+        crate::lower::DeclaredThrows::Omitted => ThrowsClause::Inferred,
+    }
 }
 
 /// Each matched tag argument, with its `build_tag` parameter's declared type.
@@ -1653,7 +1678,7 @@ fn external_target_path(
 }
 
 /// The union of finalized (plain) members, flat and without repeats.
-fn plain_union(members: impl IntoIterator<Item = baml_type::Ty>) -> baml_type::Ty {
+pub(crate) fn plain_union(members: impl IntoIterator<Item = baml_type::Ty>) -> baml_type::Ty {
     baml_type::flat_union(
         members,
         |ty| match ty {

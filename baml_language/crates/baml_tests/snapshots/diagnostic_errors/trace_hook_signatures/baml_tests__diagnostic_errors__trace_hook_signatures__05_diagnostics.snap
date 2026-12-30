@@ -51,30 +51,30 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0105
 
   × Invalid trace hook `throwing_default_hook` for function `throwing_default_target`.
-  │ The hook's omitted default expressions may throw `string`, but trace hooks require `throws never`.
-  │ help: Handle these errors inside the default expressions.
+  │ The hook may throw `string`, but trace hooks require `throws never`.
+  │ help: Handle these errors inside the hook or its default expressions.
     ╭─[trace_hook_signatures.baml:24:1]
  24 │ /// baml:$trace=throwing_default_hook
     · ─────────────────────────────────────
     ╰────
   ╰─▶   ☞ hook declared here
           ╭─[trace_hook_signatures.baml:23:10]
-       23 │ function throwing_default_hook(value: int = throwing_default()) -> trace.Options throws never { trace.timing() }
+       23 │ function throwing_default_hook(value: int = throwing_default()) -> trace.Options throws string { trace.timing() }
           ·          ─────────────────────
           ╰────
 
   [type] E0105
 
   × Invalid trace hook `generic_default_hook` for function `generic_default_target`.
-  │ The hook's omitted default expressions may throw `string`, but trace hooks require `throws never`.
-  │ help: Handle these errors inside the default expressions.
+  │ The hook may throw `string`, but trace hooks require `throws never`.
+  │ help: Handle these errors inside the hook or its default expressions.
     ╭─[trace_hook_signatures.baml:32:1]
  32 │ /// baml:$trace=generic_default_hook
     · ────────────────────────────────────
     ╰────
   ╰─▶   ☞ hook declared here
           ╭─[trace_hook_signatures.baml:29:10]
-       29 │ function generic_default_hook<E>(callback: () -> int throws E, settings: trace.Settings, extra: int = callback()) -> trace.Options throws never {
+       29 │ function generic_default_hook<E>(callback: () -> int throws E, settings: trace.Settings, extra: int = callback()) -> trace.Options throws E {
           ·          ────────────────────
           ╰────
 
