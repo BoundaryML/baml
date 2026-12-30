@@ -149,7 +149,7 @@ impl<'db> Reachability<'_, 'db> {
         // The type is the reason only where it decides the value by itself.
         let ty = ClosedTy::try_from(ty)
             .ok()
-            .filter(|_| truthiness(ty).decided() == Some(value))
+            .filter(|_| truthiness(ty) == Some(value))
             .map(|ty| ty.to_plain());
         self.diagnostics.push(TirDiagnostic {
             error: TirTypeError::ConditionAlwaysConstant {
@@ -280,6 +280,6 @@ pub(super) fn static_condition(
                 lhs.and(rhs)
             }
         }
-        _ => truthiness(&type_of(expr)?).decided(),
+        _ => truthiness(&type_of(expr)?),
     }
 }

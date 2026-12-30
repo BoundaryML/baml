@@ -32,10 +32,7 @@ use baml_compiler2_hir::semantic_index::BindingId;
 use baml_type::interned::{InferTy, Ty};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{
-    Diverges, Expectation, InferenceContext,
-    truthy::{Truthiness, truthiness},
-};
+use super::{Diverges, Expectation, InferenceContext, truthy::truthiness};
 use crate::{diagnostics::LoopHeaderSlot, exhaustiveness::type_values};
 
 /// The narrowing overlay: a binding's flow type where a fact about it is in
@@ -131,23 +128,6 @@ pub(super) enum TestPosition {
     Value,
 }
 
-/// The operators that evaluate their right operand for one outcome of the
-/// left operand only.
-#[derive(Clone, Copy)]
-pub(super) enum ShortCircuit {
-    And,
-    Or,
-}
-
-impl From<ShortCircuit> for baml_compiler2_ast::BinaryOp {
-    fn from(op: ShortCircuit) -> Self {
-        match op {
-            ShortCircuit::And => Self::And,
-            ShortCircuit::Or => Self::Or,
-        }
-    }
-}
-
 impl InferenceContext<'_> {
     /// Infers an expression that is tested for truthiness and returns, with
     /// its type, what each outcome proves about bare locals.
@@ -164,15 +144,10 @@ impl InferenceContext<'_> {
                 expr: operand,
             } => self.infer_not(body, *operand, position),
             Expr::Binary {
-                op: BinaryOp::And,
+                op: op @ (BinaryOp::And | BinaryOp::Or),
                 lhs,
                 rhs,
-            } => self.infer_short_circuit(body, ShortCircuit::And, *lhs, *rhs, position),
-            Expr::Binary {
-                op: BinaryOp::Or,
-                lhs,
-                rhs,
-            } => self.infer_short_circuit(body, ShortCircuit::Or, *lhs, *rhs, position),
+            } => self.infer_short_circuit(body, *op, *lhs, *rhs, position),
             Expr::Is { scrutinee, pattern } => self.infer_is(body, *scrutinee, *pattern, position),
             leaf => {
                 let ty = self.infer_expr(body, expr, &Expectation::None);
@@ -206,17 +181,15 @@ impl InferenceContext<'_> {
     pub(super) fn infer_short_circuit(
         &mut self,
         body: &ExprBody,
-        op: ShortCircuit,
+        op: baml_compiler2_ast::BinaryOp,
         lhs: ExprId,
         rhs: ExprId,
         position: TestPosition,
     ) -> (Ty, CondFacts) {
         // `a || b` is `!(!a && !b)`: with the facts of both operands and of
         // the result swapped, `||` is `&&`.
-        let as_and = |facts: CondFacts| match op {
-            ShortCircuit::And => facts,
-            ShortCircuit::Or => facts.swapped(),
-        };
+        let is_or = op == baml_compiler2_ast::BinaryOp::Or;
+        let as_and = |facts: CondFacts| if is_or { facts.swapped() } else { facts };
         let (lhs_ty, left) = self.check_truthy_operand(body, lhs, true, position);
         let mut left = as_and(left);
         let skip = self.skip_point();
@@ -230,11 +203,11 @@ impl InferenceContext<'_> {
         }
         let facts = as_and(CondFacts {
             when_true: self.all_facts(left.when_true, right.when_true),
-            when_false: self.any_facts(left.when_false, &right.when_false),
+            when_false: self.merge_flows(left.when_false, [right.when_false]),
         });
         let lhs_ty = self.table.resolve_completely(&lhs_ty);
         let rhs_ty = self.table.resolve_completely(&rhs_ty);
-        let ty = super::const_fold_binary(op.into(), &lhs_ty, &rhs_ty).unwrap_or_else(Ty::bool);
+        let ty = super::const_fold_binary(op, &lhs_ty, &rhs_ty).unwrap_or_else(Ty::bool);
         (ty, facts)
     }
 
@@ -249,15 +222,15 @@ impl InferenceContext<'_> {
         if scrut.has_error() {
             return CondFacts::default();
         }
-        let mut without = |dropped: Truthiness| {
+        let mut without = |dropped: bool| {
             let kept = self.refine_values(&scrut, |_, value| {
-                (truthiness(value) != dropped).then(|| value.clone())
+                (truthiness(value) != Some(dropped)).then(|| value.clone())
             });
             Flow::from_iter([(binding, kept)])
         };
         CondFacts {
-            when_true: without(Truthiness::AlwaysFalsy),
-            when_false: without(Truthiness::AlwaysTruthy),
+            when_true: without(false),
+            when_false: without(true),
         }
     }
 
@@ -353,17 +326,6 @@ impl InferenceContext<'_> {
             left.insert(binding, both);
         }
         left
-    }
-
-    /// Disjunction of fact maps: only facts BOTH sides establish survive,
-    /// joined.
-    fn any_facts(&mut self, left: Flow, right: &Flow) -> Flow {
-        left.into_iter()
-            .filter_map(|(binding, ty)| {
-                let other = right.get(&binding)?;
-                Some((binding, self.join(&[ty, other.clone()])))
-            })
-            .collect()
     }
 
     // -- The narrowing algebra ------------------------------------------------

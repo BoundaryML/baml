@@ -6,12 +6,12 @@
 //! pattern as `crate::exhaustiveness` reads it, which judges the arms of a
 //! `match` together.
 
-use baml_compiler2_ast::{ExprBody, ExprId, MatchArmId, PatId, Pattern};
+use baml_compiler2_ast::{ExprBody, ExprId, FieldPat, MatchArmId, PatId, Pattern};
 use baml_compiler2_hir::{contributions::Definition, semantic_index::BindingId};
 use baml_type::{
     DeclName, Name,
     interned::{ClosedTy, InferInterface, InferTy, OpenTy, Ty},
-    normalize::{TypeContext as _, normalize_interned},
+    normalize::TypeContext as _,
 };
 
 use super::{
@@ -436,7 +436,10 @@ impl<'db> InferenceContext<'db> {
     /// neither an open type nor an error.
     pub(super) fn matrix_scrut(&self, ty: &Ty) -> Ty {
         match ClosedTy::try_from(ty) {
-            Ok(closed) if !ty.has_error() => normalize_interned(&closed, &self.facts).into_ty(),
+            Ok(closed) if !ty.has_error() => self
+                .canonical_cache
+                .normalize(&closed, &self.facts)
+                .into_ty(),
             Ok(_) | Err(OpenTy) => ty.clone(),
         }
     }
@@ -487,7 +490,7 @@ impl<'db> InferenceContext<'db> {
     /// a bare `let name`, a chain of bare bindings) takes whatever reaches
     /// it, so `reaching` is its type. Every other pattern is typed by what
     /// it writes, against `scrut`.
-    pub(super) fn lower_pattern_reaching(
+    fn lower_pattern_reaching(
         &mut self,
         body: &ExprBody,
         pat: PatId,
@@ -510,11 +513,7 @@ impl<'db> InferenceContext<'db> {
                 self.lower_type_pattern(pat, scrut, &tested)
             }
             Pattern::Class { class, fields, .. } => {
-                let fields: Vec<(&Name, PatId)> = fields
-                    .iter()
-                    .map(|field| (&field.field, field.pat))
-                    .collect();
-                self.lower_class_pattern(body, pat, class, &fields, scrut)
+                self.lower_class_pattern(body, pat, class, fields, scrut)
             }
             Pattern::Array {
                 prefix,
@@ -629,7 +628,7 @@ impl<'db> InferenceContext<'db> {
             .into_iter()
             .map(|member| DPat::ctor(Ctor::Type(member)))
             .collect();
-        DPat::any(tests)
+        DPat::Or(tests)
     }
 
     fn tuple_type_test_never_matches(&self, scrut: &Ty, tested: &Ty) -> bool {
@@ -764,7 +763,7 @@ impl<'db> InferenceContext<'db> {
         body: &ExprBody,
         pat: PatId,
         path: &[Name],
-        field_pats: &[(&Name, PatId)],
+        field_pats: &[FieldPat],
         scrut: &Ty,
     ) -> PatternOutcome {
         let head = if scrut.has_error() {
@@ -773,8 +772,8 @@ impl<'db> InferenceContext<'db> {
             self.class_pattern_head(pat, path, scrut)
         };
         let Some((name, head)) = head else {
-            for &(_, field_pat) in field_pats {
-                self.lower_pattern(body, field_pat, &Ty::error());
+            for field in field_pats {
+                self.lower_pattern(body, field.pat, &Ty::error());
             }
             return PatternOutcome::error(Ty::error());
         };
@@ -782,9 +781,14 @@ impl<'db> InferenceContext<'db> {
         let declared = self.fields(&head);
         let mut fields = vec![DPat::Wildcard; declared.len()];
         let mut fields_cover = true;
-        for &(field_name, field_pat) in field_pats {
+        for FieldPat {
+            field: field_name,
+            pat: field_pat,
+            ..
+        } in field_pats
+        {
             if let Some(index) = declared.iter().position(|(field, _)| field == field_name) {
-                let outcome = self.lower_pattern(body, field_pat, &declared[index].1);
+                let outcome = self.lower_pattern(body, *field_pat, &declared[index].1);
                 fields_cover &= outcome.covers_type;
                 fields[index] = outcome.dpat;
             } else {
@@ -794,7 +798,7 @@ impl<'db> InferenceContext<'db> {
                     field_name: field_name.clone(),
                     declared: declared.iter().map(|(field, _)| field.clone()).collect(),
                 });
-                self.lower_pattern(body, field_pat, &Ty::error());
+                self.lower_pattern(body, *field_pat, &Ty::error());
             }
         }
         let head_covers = self.provable_subtype(scrut, &head);
@@ -810,9 +814,11 @@ impl<'db> InferenceContext<'db> {
             // Arguments that are errors have their own report. The match is
             // judged as if they were right, where there is one way to be.
             InferTy::Class(class, _) => {
-                let sole = head.has_error().then(|| sole_member_of_class(scrut, class));
-                let class = sole.flatten().unwrap_or(&head);
-                (Ctor::Class(class.clone()), None)
+                let sole = head
+                    .has_error()
+                    .then(|| self.sole_member_of_class(scrut, class));
+                let class = sole.flatten().unwrap_or_else(|| head.clone());
+                (Ctor::Class(class), None)
             }
             // A builtin class that is another type's name (`Array<T>`).
             _ => (Ctor::Type(head.clone()), None),
@@ -892,6 +898,13 @@ impl<'db> InferenceContext<'db> {
         Some(self.expand_alias_ty(&Ty::intern(written)))
     }
 
+    /// The one member of `scrut` that is an instance of `class`.
+    fn sole_member_of_class(&self, scrut: &Ty, class: &DeclName) -> Option<Ty> {
+        let mut held = self.union_members(scrut);
+        held.retain(|member| matches!(member.kind(), InferTy::Class(name, _) if name == class));
+        held.pop().filter(|_| held.is_empty())
+    }
+
     /// A class destructure's type arguments. A generic class must write them;
     /// after that report, the scrutinee's own stand in where one member of it
     /// is the class.
@@ -913,7 +926,11 @@ impl<'db> InferenceContext<'db> {
         if !written.is_empty() || generic_count == 0 {
             return written;
         }
-        match sole_member_of_class(scrut, name).map(Ty::kind) {
+        match self
+            .sole_member_of_class(scrut, name)
+            .as_ref()
+            .map(Ty::kind)
+        {
             Some(InferTy::Class(_, args)) => args.to_vec(),
             _ => vec![Ty::error(); generic_count],
         }
@@ -946,7 +963,8 @@ impl<'db> InferenceContext<'db> {
 
         // A member of the scrutinee that is the interface itself, at the
         // written arguments if there are any.
-        let existential = scrut_members(scrut).find_map(|member| match member.kind() {
+        let members = self.union_members(scrut);
+        let existential = members.iter().find_map(|member| match member.kind() {
             InferTy::Interface(member_name, args, pins)
                 if member_name == name
                     && (written_args.is_empty()
@@ -975,7 +993,7 @@ impl<'db> InferenceContext<'db> {
                 .map(|assoc| assoc.name.clone())
                 .collect();
             let mut provided = None;
-            for member in scrut_members(scrut) {
+            for member in &members {
                 let Some(instantiation) = self.implemented_instantiation(
                     member,
                     name,
@@ -1043,12 +1061,11 @@ impl<'db> InferenceContext<'db> {
         let of_union = matches!(structure.kind(), InferTy::Union(_));
         // The members that may hold such a tuple, with the types of its slots.
         let mut claimed: Vec<(Ty, Vec<Ty>)> = Vec::new();
-        for member in scrut_members(&structure) {
-            let member = self.structurally_resolve(member);
+        for member in self.union_members(&structure) {
             let slots = match member.kind() {
                 InferTy::Tuple(slots) if slots.len() == arity => slots.to_vec(),
                 InferTy::Never => vec![Ty::never(); arity],
-                _ if tuple_pattern_is_open(&member) => {
+                _ if holds_any_shape(&member) => {
                     vec![Ty::intern(InferTy::Unknown); arity]
                 }
                 _ => continue,
@@ -1083,13 +1100,9 @@ impl<'db> InferenceContext<'db> {
                 })
             };
             // An open member also holds what is no such tuple.
-            consumes &= covers && !tuple_pattern_is_open(member);
+            consumes &= covers && !holds_any_shape(member);
             let tuple = DPat::Ctor(Ctor::Tuple(arity), fields);
-            dpats.push(if of_union {
-                DPat::Ctor(Ctor::Member(member.clone()), vec![tuple])
-            } else {
-                tuple
-            });
+            dpats.push(DPat::Ctor(Ctor::Member(member.clone()), vec![tuple]));
         }
         if !single {
             // The bindings hold what they do in any of the members.
@@ -1102,7 +1115,7 @@ impl<'db> InferenceContext<'db> {
             self.lower_tuple_elements(body, elements, &slots);
         }
         PatternOutcome {
-            dpat: DPat::any(dpats),
+            dpat: DPat::Or(dpats),
             matched_ty: if of_union {
                 let members: Vec<Ty> = claimed.into_iter().map(|(member, _)| member).collect();
                 self.union_of(&members)
@@ -1167,14 +1180,12 @@ impl<'db> InferenceContext<'db> {
         // list type describes the lists that `unknown`, an interface or a
         // type parameter may hold.
         let mut only_lists = !erroneous;
-        let mut holders: Vec<(Ty, ListHolding)> = Vec::new();
+        let mut holders: Vec<(Ty, Ty)> = Vec::new();
         for member in self.union_members(&effective) {
-            let Some(holding) = list_holding(&member) else {
-                only_lists = false;
-                continue;
-            };
-            only_lists &= matches!(holding, ListHolding::Elements(_));
-            holders.push((member, holding));
+            only_lists &= matches!(member.kind(), InferTy::List(_));
+            if let Some(element) = list_element(&member) {
+                holders.push((member, element));
+            }
         }
         // Among several, the pattern claims those its ascriptions and nested
         // shapes may fit. One that fits none is dead, and its sub-patterns
@@ -1182,9 +1193,7 @@ impl<'db> InferenceContext<'db> {
         let holder_count = holders.len();
         let mut claimed = holders.clone();
         if holder_count > 1 {
-            claimed.retain(|(member, holding)| {
-                matches!(holding, ListHolding::AnyElements) || self.pattern_fits(body, pat, member)
-            });
+            claimed.retain(|(member, _)| self.pattern_fits(body, pat, member));
             if claimed.is_empty() {
                 claimed = holders;
             }
@@ -1209,19 +1218,8 @@ impl<'db> InferenceContext<'db> {
             } else {
                 Ty::never()
             }
-        } else if claimed
-            .iter()
-            .any(|(_, holding)| matches!(holding, ListHolding::AnyElements))
-        {
-            Ty::intern(InferTy::Unknown)
         } else {
-            let elements: Vec<Ty> = claimed
-                .iter()
-                .filter_map(|(_, holding)| match holding {
-                    ListHolding::Elements(element) => Some(element.clone()),
-                    ListHolding::AnyElements => None,
-                })
-                .collect();
+            let elements: Vec<Ty> = claimed.iter().map(|(_, e)| e.clone()).collect();
             self.union_of(&elements)
         };
         let matched_ty = if claimed.is_empty() {
@@ -1300,9 +1298,7 @@ impl<'db> InferenceContext<'db> {
                 && claimed.len() == holder_count,
             consumes_matched: any_length
                 && !claimed.is_empty()
-                && claimed
-                    .iter()
-                    .all(|(_, holding)| matches!(holding, ListHolding::Elements(_))),
+                && !claimed.iter().any(|(member, _)| holds_any_shape(member)),
         }
     }
 
@@ -1341,10 +1337,11 @@ impl<'db> InferenceContext<'db> {
                 suffix,
                 ..
             } => {
-                let element = match list_holding(ty) {
-                    Some(ListHolding::Elements(element)) => element,
-                    Some(ListHolding::AnyElements) => return true,
-                    None => return false,
+                if holds_any_shape(ty) {
+                    return true;
+                }
+                let Some(element) = list_element(ty) else {
+                    return false;
                 };
                 if let Some(type_ref) = self.type_refs.array_ascriptions.get(&pat).copied() {
                     let ascribed = self.lower_body_annotation(type_ref);
@@ -1468,7 +1465,7 @@ impl<'db> InferenceContext<'db> {
 /// pattern asks nothing of its scrutinee's structure and takes every value
 /// that reaches it (`TYPE_SYSTEM.md`, Pattern Matching: "a pattern that
 /// writes no type of its own").
-pub(super) fn binds_without_a_type(body: &ExprBody, pat: PatId) -> bool {
+fn binds_without_a_type(body: &ExprBody, pat: PatId) -> bool {
     catches_all(body, pat, true)
 }
 
@@ -1514,25 +1511,11 @@ fn rest_pattern_shape_ok(body: &ExprBody, pat: PatId) -> bool {
     }
 }
 
-/// A scrutinee's members: union members, or the type itself.
-fn scrut_members(scrut: &Ty) -> impl Iterator<Item = &Ty> {
-    match scrut.kind() {
-        InferTy::Union(members) => members.iter(),
-        _ => std::slice::from_ref(scrut).iter(),
-    }
-}
-
-/// The one member of `scrut` that is an instance of `class`.
-fn sole_member_of_class<'t>(scrut: &'t Ty, class: &DeclName) -> Option<&'t Ty> {
-    let mut held = scrut_members(scrut)
-        .filter(|member| matches!(member.kind(), InferTy::Class(name, _) if name == class));
-    let sole = held.next();
-    sole.filter(|_| held.next().is_none())
-}
-
-/// Whether values of `ty` may be tuples of any slot types, and may be no
-/// tuple at all.
-fn tuple_pattern_is_open(ty: &Ty) -> bool {
+/// Whether values of `ty`, a member of a union, may be tuples or lists of any
+/// types, and may be neither: any value at all, an implementor of an
+/// interface, whatever a type parameter or projection is instantiated with, a
+/// type that is still being inferred, or one that did not unfold.
+fn holds_any_shape(ty: &Ty) -> bool {
     matches!(
         ty.kind(),
         InferTy::Unknown
@@ -1540,59 +1523,20 @@ fn tuple_pattern_is_open(ty: &Ty) -> bool {
             | InferTy::TypeVar(_)
             | InferTy::AssociatedTypeProjection { .. }
             | InferTy::InferVar { .. }
+            | InferTy::Error
             | InferTy::TypeAlias(_)
             | InferTy::GenericTypeAlias(..)
-            | InferTy::Error
+            | InferTy::Union(_)
     )
 }
 
-/// The lists a list pattern can match among one type's values.
-#[derive(Clone)]
-enum ListHolding {
-    /// Lists of exactly this element type.
-    Elements(Ty),
-    /// Lists of any element type, among other values: no one list type
-    /// describes them, and their elements are only known to be `unknown`.
-    AnyElements,
-}
-
-/// What a list pattern can match among the values of `ty`, a type that is
-/// neither a union nor an alias; `None` when no value of it is a list.
-fn list_holding(ty: &Ty) -> Option<ListHolding> {
+/// The element type of the lists among the values of `ty`, a member of a
+/// union; `None` when none of them is a list.
+fn list_element(ty: &Ty) -> Option<Ty> {
     match ty.kind() {
-        InferTy::List(element) => Some(ListHolding::Elements(element.clone())),
-        // Any value at all, an implementor of an interface, whatever a type
-        // parameter or projection is instantiated with, or a type that is
-        // still being inferred: each may be a list of any element.
-        InferTy::Unknown
-        | InferTy::Interface(..)
-        | InferTy::TypeVar(_)
-        | InferTy::AssociatedTypeProjection { .. }
-        | InferTy::InferVar { .. }
-        | InferTy::Error => Some(ListHolding::AnyElements),
-        // An alias that did not unfold: its shape is not known here.
-        InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..) => Some(ListHolding::AnyElements),
-        InferTy::Union(_) => Some(ListHolding::AnyElements),
-        InferTy::Int
-        | InferTy::Bigint
-        | InferTy::Float
-        | InferTy::String
-        | InferTy::Bool
-        | InferTy::Null
-        | InferTy::Uint8Array
-        | InferTy::Literal(..)
-        | InferTy::Class(..)
-        | InferTy::Enum(_)
-        | InferTy::EnumVariant(..)
-        | InferTy::FreshEnumVariant(..)
-        | InferTy::Tuple(..)
-        | InferTy::Map { .. }
-        | InferTy::Function { .. }
-        | InferTy::Future(..)
-        | InferTy::Type
-        | InferTy::Resource
-        | InferTy::PromptAst
-        | InferTy::Never => None,
+        InferTy::List(element) => Some(element.clone()),
+        _ if holds_any_shape(ty) => Some(Ty::intern(InferTy::Unknown)),
+        _ => None,
     }
 }
 

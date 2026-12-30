@@ -111,15 +111,6 @@ impl DPat {
     pub fn ctor(ctor: Ctor) -> DPat {
         DPat::Ctor(ctor, Vec::new())
     }
-
-    /// The pattern that matches what any of `alternatives` does.
-    pub fn any(mut alternatives: Vec<DPat>) -> DPat {
-        if alternatives.len() == 1 {
-            alternatives.remove(0)
-        } else {
-            DPat::Or(alternatives)
-        }
-    }
 }
 
 /// A value no arm matches, as a pattern.
@@ -309,43 +300,15 @@ fn check_matrix(
     let split = split_column(cx, col, &members, &rows);
 
     let mut missing = Vec::new();
-    for ctor in &split.alphabet {
-        let mut sub_cols = ctor_fields(cx, ctor, col);
-        let arity = sub_cols.len();
-        sub_cols.extend_from_slice(later_cols);
-        let mut sub_rows = Vec::new();
-        for row in &rows {
-            if let Some(fields) = specialize(cx, row.pats[0], ctor, arity) {
-                row.with_head(fields).push_to(&mut sub_rows);
-            }
-        }
-        let sub_missing = check_matrix(cx, &sub_cols, sub_rows, useful);
-        missing.extend(sub_missing.into_iter().map(|mut witness| {
-            let fields = witness.split_off(witness.len() - arity);
-            witness.push(Witness {
-                ctor: Some(ctor.clone()),
-                fields: fields.into_iter().rev().collect(),
-            });
-            witness
-        }));
+    for case in &split.alphabet {
+        missing.extend(check_case(cx, case, None, later_cols, &rows, useful));
     }
-    for (tested, within) in &split.undecided {
-        let mut sub_cols = ctor_fields(cx, tested, col);
-        let arity = sub_cols.len();
-        sub_cols.extend_from_slice(later_cols);
-        let mut sub_rows = Vec::new();
-        for row in &rows {
-            let head = row.pats[0];
-            let fields = specialize(cx, head, tested, arity).or_else(|| {
-                let within = within.as_ref()?;
-                takes_all(cx, head, within, col).then(|| vec![&DPat::Wildcard; arity])
-            });
-            if let Some(fields) = fields {
-                row.with_head(fields).push_to(&mut sub_rows);
-            }
+    for (case, places) in &split.undecided {
+        for place in places {
+            let within = place.map(|index| &split.alphabet[index]);
+            // What is missing here is missing from the alphabet too.
+            check_case(cx, case, within, later_cols, &rows, useful);
         }
-        // What is missing here is missing from the alphabet too.
-        check_matrix(cx, &sub_cols, sub_rows, useful);
     }
     if !split.rest.is_empty() {
         let mut sub_rows = Vec::new();
@@ -366,19 +329,65 @@ fn check_matrix(
     missing
 }
 
+/// [`check_matrix`] for the values of `case` in the first column, of those
+/// that are `within` another case if that is given.
+fn check_case(
+    cx: &dyn PatCtx,
+    case: &Case,
+    within: Option<&Case>,
+    later_cols: &[Ty],
+    rows: &[Row<'_>],
+    useful: &mut [bool],
+) -> Vec<Vec<Witness>> {
+    let arity = case.fields.len();
+    let cols = [&case.fields, later_cols].concat();
+    let mut sub_rows = Vec::new();
+    for row in rows {
+        let head = row.pats[0];
+        let fields = specialize(cx, head, case)
+            .or_else(|| takes_all(cx, head, within?).then(|| vec![&DPat::Wildcard; arity]));
+        if let Some(fields) = fields {
+            row.with_head(fields).push_to(&mut sub_rows);
+        }
+    }
+    let mut missing = check_matrix(cx, &cols, sub_rows, useful);
+    for witness in &mut missing {
+        let fields = witness.split_off(witness.len() - arity);
+        witness.push(Witness {
+            ctor: Some(case.ctor.clone()),
+            fields: fields.into_iter().rev().collect(),
+        });
+    }
+    missing
+}
+
+/// A constructor in a column, with the types of its fields there.
+struct Case {
+    ctor: Ctor,
+    fields: Vec<Ty>,
+}
+
+impl Case {
+    fn new(cx: &dyn PatCtx, ctor: Ctor, col: &Ty) -> Case {
+        let fields = ctor_fields(cx, &ctor, col);
+        Case { ctor, fields }
+    }
+}
+
 /// The cases a column is split into.
 #[derive(Default)]
 struct Split {
     /// With `rest`, these cover every value of the column.
-    alphabet: Vec<Ctor>,
+    alphabet: Vec<Case>,
     /// The values of the column that no constructor in it names, as
     /// witnesses: only a wildcard matches them. Empty when there are none.
     rest: Vec<Witness>,
     /// Constructors in the column that may match values of one in `alphabet`,
     /// or of `rest`, without provably covering them (`let t: T` on an `int`).
     /// They are examined so that their arms count as reachable where the
-    /// rows before them leave a value of both.
-    undecided: Vec<(Ctor, Option<Ctor>)>,
+    /// rows before them leave a value of both. Each comes with the indices of
+    /// those cases in `alphabet`, `None` being `rest`.
+    undecided: Vec<(Case, Vec<Option<usize>>)>,
 }
 
 fn split_column(cx: &dyn PatCtx, col: &Ty, members: &[Ty], rows: &[Row<'_>]) -> Split {
@@ -391,11 +400,8 @@ fn split_column(cx: &dyn PatCtx, col: &Ty, members: &[Ty], rows: &[Row<'_>]) -> 
             present.push(ctor);
         }
     }
-    if let InferTy::List(element) = col.kind() {
-        // A list with elements exists only if an element does.
-        let has_elements = is_inhabited(cx, element, &mut Vec::new());
-        let split = split_list(&present, has_elements, rows.is_empty());
-        return with_undecided(cx, col, &present, split);
+    if matches!(col.kind(), InferTy::List(_)) && !rows.is_empty() {
+        return with_undecided(cx, col, &present, split_list(cx, col, &present));
     }
     if present.is_empty() && !rows.is_empty() && !matches!(col.kind(), InferTy::Never) {
         // No pattern tests this column.
@@ -409,18 +415,21 @@ fn split_column(cx: &dyn PatCtx, col: &Ty, members: &[Ty], rows: &[Row<'_>]) -> 
     let implemented = present
         .iter()
         .find(|ctor| matches!(ctor, Ctor::Interface(i) if covers(cx, i, col)));
+    let cases = |ctors: Vec<Ctor>| {
+        let ctors = ctors.into_iter();
+        ctors.map(|ctor| Case::new(cx, ctor, col)).collect()
+    };
     let split = match alphabet(cx, members).or_else(|| implemented.map(|&i| vec![i.clone()])) {
-        Some(ctors) if rows.is_empty() => {
-            // Split no further than the heads: a recursive type has no end.
-            let inhabited = is_inhabited(cx, col, &mut Vec::new());
-            let heads = ctors.into_iter().filter(|_| inhabited);
-            Split {
-                rest: heads.filter_map(|ctor| witness_of(cx, ctor, col)).collect(),
-                ..Split::default()
-            }
-        }
+        // Split no further than the heads: a recursive type has no end.
+        Some(ctors) if rows.is_empty() => Split {
+            rest: ctors
+                .into_iter()
+                .filter_map(|ctor| witness_of(cx, ctor, col))
+                .collect(),
+            ..Split::default()
+        },
         Some(ctors) => Split {
-            alphabet: ctors,
+            alphabet: cases(ctors),
             ..Split::default()
         },
         None if matches!(col.kind(), InferTy::Interface(..)) => Split {
@@ -430,7 +439,7 @@ fn split_column(cx: &dyn PatCtx, col: &Ty, members: &[Ty], rows: &[Row<'_>]) -> 
             ..Split::default()
         },
         None => Split {
-            alphabet: distinct_tests(cx, &present, &seen),
+            alphabet: cases(distinct_tests(cx, &present, &seen)),
             rest: vec![Witness::ANY],
             ..Split::default()
         },
@@ -444,22 +453,24 @@ fn with_undecided(cx: &dyn PatCtx, col: &Ty, present: &[&Ctor], mut split: Split
     for &ctor in present {
         let pat = DPat::ctor(ctor.clone());
         let mut placed = false;
-        for named in &split.alphabet {
-            let arity = ctor_fields(cx, named, col).len();
-            if specialize(cx, &pat, named, arity).is_some() {
+        let mut places = Vec::new();
+        for (index, case) in split.alphabet.iter().enumerate() {
+            if specialize(cx, &pat, case).is_some() {
                 placed = true;
             } else if let Some(tested) = ctor.ty()
-                && !cx.is_disjoint(tested, named.ty().unwrap_or(col))
+                && !cx.is_disjoint(tested, case.ctor.ty().unwrap_or(col))
             {
-                split.undecided.push((by_fields(ctor), Some(named.clone())));
+                places.push(Some(index));
             }
         }
         // One that matches nothing here is reported where it is lowered, not
         // as an arm that earlier ones made unreachable.
-        let ctor = by_fields(ctor);
-        let decided = split.undecided.last().is_none_or(|(last, _)| *last != ctor);
-        if !placed && (decided || !split.rest.is_empty()) {
-            split.undecided.push((ctor, None));
+        if !placed && (places.is_empty() || !split.rest.is_empty()) {
+            places.push(None);
+        }
+        if !places.is_empty() {
+            let case = Case::new(cx, by_fields(ctor), col);
+            split.undecided.push((case, places));
         }
     }
     split
@@ -493,18 +504,7 @@ fn distinct_tests(cx: &dyn PatCtx, present: &[&Ctor], seen: &FxHashSet<&Ctor>) -
 
 /// Splits a list column by length: every length the slices in it tell apart,
 /// then all the longer ones together.
-fn split_list(present: &[&Ctor], has_elements: bool, no_rows: bool) -> Split {
-    let variable = |prefix, suffix| SliceShape::Variable { prefix, suffix };
-    let witness = |shape: SliceShape| Witness {
-        ctor: Some(Ctor::Slice(shape)),
-        fields: vec![Witness::ANY; shape.arity()],
-    };
-    if no_rows {
-        return Split {
-            rest: vec![witness(variable(0, 0))],
-            ..Split::default()
-        };
-    }
+fn split_list(cx: &dyn PatCtx, col: &Ty, present: &[&Ctor]) -> Split {
     let shapes: Vec<SliceShape> = present
         .iter()
         .filter_map(|ctor| match ctor {
@@ -528,19 +528,22 @@ fn split_list(present: &[&Ctor], has_elements: bool, no_rows: bool) -> Split {
     prefix = prefix.max((longest + 1).saturating_sub(suffix));
 
     let mut split = Split::default();
+    let longer = SliceShape::Variable { prefix, suffix };
     let lengths = (0..prefix + suffix).map(SliceShape::Fixed);
-    for length in lengths.chain([variable(prefix, suffix)]) {
+    for length in lengths.chain([longer]) {
+        let ctor = Ctor::Slice(length);
         if shapes.iter().any(|shape| shape.covers(length)) {
-            split.alphabet.push(Ctor::Slice(length));
-        } else if has_elements || length.arity() == 0 {
-            split.rest.push(witness(length));
+            split.alphabet.push(Case::new(cx, ctor, col));
+        } else {
+            split.rest.extend(witness_of(cx, ctor, col));
         }
     }
     split
 }
 
 /// The constructors that together hold every value of a type with these
-/// `members`, other than a list; `None` when its values cannot be listed.
+/// `members`; `None` when its values cannot be listed. A list is one case, which
+/// [`split_list`] splits by the slices in a column.
 fn alphabet(cx: &dyn PatCtx, members: &[Ty]) -> Option<Vec<Ctor>> {
     let [col] = members else {
         return Some(members.iter().cloned().map(Ctor::Member).collect());
@@ -558,6 +561,10 @@ fn alphabet(cx: &dyn PatCtx, members: &[Ty]) -> Option<Vec<Ctor>> {
         }
         InferTy::Class(..) => vec![Ctor::Class(col.clone())],
         InferTy::Tuple(elements) => vec![Ctor::Tuple(elements.len())],
+        InferTy::List(_) => vec![Ctor::Slice(SliceShape::Variable {
+            prefix: 0,
+            suffix: 0,
+        })],
         _ => return None,
     })
 }
@@ -613,47 +620,35 @@ fn witness_of(cx: &dyn PatCtx, ctor: Ctor, col: &Ty) -> Option<Witness> {
         })
 }
 
-/// The patterns `head` puts on the `arity` fields of `ctor`; `None` when
-/// `head` does not provably match some value of `ctor`.
-fn specialize<'p>(
-    cx: &dyn PatCtx,
-    head: &'p DPat,
-    ctor: &Ctor,
-    arity: usize,
-) -> Option<Vec<&'p DPat>> {
+/// The patterns `head` puts on the fields of `case`; `None` when `head` does
+/// not provably match some value of it.
+fn specialize<'p>(cx: &dyn PatCtx, head: &'p DPat, case: &Case) -> Option<Vec<&'p DPat>> {
+    let arity = case.fields.len();
     let mut pats = vec![&DPat::Wildcard; arity];
     let DPat::Ctor(tested, fields) = head else {
         return Some(pats);
     };
-    match (tested, ctor) {
-        (Ctor::Member(a), Ctor::Member(b)) if same_type(cx, a, b) => place(&mut pats, fields, 0),
+    match (tested, &case.ctor) {
+        (Ctor::Class(a), Ctor::Class(b))
+        | (Ctor::Interface(a), Ctor::Interface(b))
+        | (Ctor::Member(a), Ctor::Member(b))
+            if same_type(cx, a, b) =>
+        {
+            place(&mut pats, fields, 0);
+        }
         (
             Ctor::Type(tested),
             Ctor::Type(ty) | Ctor::Class(ty) | Ctor::Interface(ty) | Ctor::Member(ty),
         ) if covers(cx, tested, ty) => {}
-        (Ctor::Type(tested), Ctor::Member(member)) => {
-            if !covers(cx, member, tested) {
-                return None;
-            }
+        // The test applies to the value that the member holds.
+        (Ctor::Type(ty) | Ctor::Class(ty), Ctor::Member(member)) if covers(cx, member, ty) => {
             pats[0] = head;
         }
-        (Ctor::Class(class), Ctor::Member(member)) => {
-            if !covers(cx, member, class) {
-                return None;
-            }
+        (Ctor::Interface(interface), Ctor::Member(member))
+            if same_type(cx, interface, member)
+                || cx.implemented_fields(interface, member).is_some() =>
+        {
             pats[0] = head;
-        }
-        (Ctor::Interface(interface), Ctor::Member(member)) => {
-            if !same_type(cx, interface, member)
-                && cx.implemented_fields(interface, member).is_none()
-            {
-                return None;
-            }
-            pats[0] = head;
-        }
-        (Ctor::Class(a), Ctor::Class(b)) if same_type(cx, a, b) => place(&mut pats, fields, 0),
-        (Ctor::Interface(a), Ctor::Interface(b)) if same_type(cx, a, b) => {
-            place(&mut pats, fields, 0);
         }
         (Ctor::Interface(interface), Ctor::Class(class)) => {
             for (index, field) in cx
@@ -695,13 +690,11 @@ fn by_fields(ctor: &Ctor) -> Ctor {
     }
 }
 
-/// Whether `head` matches every value of `ctor`, a constructor of `col`.
-fn takes_all(cx: &dyn PatCtx, head: &DPat, ctor: &Ctor, col: &Ty) -> bool {
-    let types = ctor_fields(cx, ctor, col);
-    specialize(cx, head, ctor, types.len()).is_some_and(|pats| {
-        pats.iter()
-            .zip(&types)
-            .all(|(pat, ty)| matches_all(cx, pat, ty))
+/// Whether `head` matches every value of `case`.
+fn takes_all(cx: &dyn PatCtx, head: &DPat, case: &Case) -> bool {
+    specialize(cx, head, case).is_some_and(|pats| {
+        let mut pairs = pats.iter().zip(&case.fields);
+        pairs.all(|(pat, ty)| matches_all(cx, pat, ty))
     })
 }
 

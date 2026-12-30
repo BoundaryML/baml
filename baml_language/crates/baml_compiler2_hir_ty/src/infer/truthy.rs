@@ -23,34 +23,11 @@ use super::{
 };
 use crate::diagnostics::{DiagnosticLocation, DiagnosticSeverity, TirDiagnostic, TirTypeError};
 
-/// What a value's static type says about its runtime truthiness.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Truthiness {
-    /// Every value of the type is truthy.
-    AlwaysTruthy,
-    /// Every value of the type is falsy.
-    AlwaysFalsy,
-    /// Decided per value at runtime.
-    Runtime,
-}
-
-impl Truthiness {
-    /// The truthiness that every value of the type has, if there is one.
-    pub(super) fn decided(self) -> Option<bool> {
-        match self {
-            Truthiness::AlwaysTruthy => Some(true),
-            Truthiness::AlwaysFalsy => Some(false),
-            Truthiness::Runtime => None,
-        }
-    }
-}
-
-/// Truthiness of a resolved type.
-pub(crate) fn truthiness(ty: &Ty) -> Truthiness {
+/// The truthiness that every value of a resolved type has, if there is one.
+pub(super) fn truthiness(ty: &Ty) -> Option<bool> {
     match ty.kind() {
-        InferTy::Null => Truthiness::AlwaysFalsy,
-        InferTy::Literal(literal, _) if literal.is_truthy() => Truthiness::AlwaysTruthy,
-        InferTy::Literal(..) => Truthiness::AlwaysFalsy,
+        InferTy::Null => Some(false),
+        InferTy::Literal(literal, _) => Some(literal.is_truthy()),
         InferTy::Class(..)
         | InferTy::Enum(..)
         | InferTy::EnumVariant(..)
@@ -60,14 +37,12 @@ pub(crate) fn truthiness(ty: &Ty) -> Truthiness {
         | InferTy::Type
         | InferTy::Resource
         | InferTy::PromptAst
-        | InferTy::Tuple(..) => Truthiness::AlwaysTruthy,
+        | InferTy::Tuple(..) => Some(true),
         // What all members agree on.
         InferTy::Union(members) => {
             let mut verdicts = members.iter().map(truthiness);
-            match verdicts.next() {
-                Some(first) if verdicts.all(|verdict| verdict == first) => first,
-                _ => Truthiness::Runtime,
-            }
+            let first = verdicts.next()?;
+            first.filter(|_| verdicts.all(|verdict| verdict == first))
         }
         // Types with both truthy and falsy values. An interface is one: a
         // primitive can implement it.
@@ -88,7 +63,7 @@ pub(crate) fn truthiness(ty: &Ty) -> Truthiness {
         | InferTy::GenericTypeAlias(..)
         | InferTy::Never
         | InferTy::Error
-        | InferTy::InferVar { .. } => Truthiness::Runtime,
+        | InferTy::InferVar { .. } => None,
     }
 }
 
@@ -195,7 +170,7 @@ impl<'db> InferenceContext<'db> {
         ) {
             return None;
         }
-        if !is_literal && let Some(always_true) = truthiness(&ty).decided() {
+        if !is_literal && let Some(always_true) = truthiness(&ty) {
             self.report(PendingDiag::ConditionAlwaysConst {
                 expr: condition.expr,
                 ty,

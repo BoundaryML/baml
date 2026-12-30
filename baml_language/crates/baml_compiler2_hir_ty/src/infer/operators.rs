@@ -21,12 +21,8 @@ impl<'db> InferenceContext<'db> {
     ) -> Ty {
         use baml_compiler2_ast::BinaryOp;
         match op {
-            BinaryOp::And => {
-                self.infer_short_circuit(body, ShortCircuit::And, lhs, rhs, TestPosition::Value)
-                    .0
-            }
-            BinaryOp::Or => {
-                self.infer_short_circuit(body, ShortCircuit::Or, lhs, rhs, TestPosition::Value)
+            BinaryOp::And | BinaryOp::Or => {
+                self.infer_short_circuit(body, op, lhs, rhs, TestPosition::Value)
                     .0
             }
             BinaryOp::Eq | BinaryOp::Ne => {
@@ -411,12 +407,10 @@ impl<'db> InferenceContext<'db> {
         // literals truthiness admits), freshness preserved.
         let resolved = self.table.resolve_completely(&ty);
         if let InferTy::Literal(_, freshness) = resolved.kind() {
-            let negated = match crate::infer::truthy::truthiness(&resolved) {
-                crate::infer::truthy::Truthiness::AlwaysTruthy => false,
-                crate::infer::truthy::Truthiness::AlwaysFalsy => true,
-                crate::infer::truthy::Truthiness::Runtime => return (Ty::bool(), facts),
+            let Some(truthy) = crate::infer::truthy::truthiness(&resolved) else {
+                return (Ty::bool(), facts);
             };
-            let folded = Ty::intern(InferTy::Literal(Literal::Bool(negated), *freshness));
+            let folded = Ty::intern(InferTy::Literal(Literal::Bool(!truthy), *freshness));
             return (folded, facts);
         }
         (Ty::bool(), facts)
