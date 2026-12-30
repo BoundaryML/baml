@@ -2264,78 +2264,17 @@ pub struct SignatureParam {
 /// sentinel — its rejection diagnostic is the position's own (E0147),
 /// not this fold's — with the closed spine around it preserved.
 pub fn reject_holes(ty: &LoweringTy) -> baml_type::Ty {
-    baml_type::Ty::try_from(ty).unwrap_or_else(|_| fill_holes_as_errors(ty))
+    baml_type::Ty::try_from(ty).unwrap_or_else(|_| {
+        baml_type::Ty::try_from(fill_holes_as_errors(ty))
+            .expect("a hole is all that narrowing to `Ty` refuses")
+    })
 }
 
-/// The slow path of [`reject_holes`], reached only for genuinely
-/// hole-carrying trees (the fast path is the family's generated narrowing):
-/// rebuild with every `Infer` replaced by `Error`. A hand-written walk until
-/// the `ty_family!` macro grows per-member child rebuilds.
-fn fill_holes_as_errors(ty: &LoweringTy) -> baml_type::Ty {
-    let fill_all = |tys: &[LoweringTy]| -> Box<[baml_type::Ty]> {
-        tys.iter().map(fill_holes_as_errors).collect()
-    };
+/// `ty` with every `Infer` replaced by `Error`.
+fn fill_holes_as_errors(ty: &LoweringTy) -> LoweringTy {
     match ty {
-        LoweringTy::Infer => baml_type::Ty::Error,
-        LoweringTy::List(inner) => baml_type::Ty::List(Box::new(fill_holes_as_errors(inner))),
-        LoweringTy::Map { key, value } => baml_type::Ty::Map {
-            key: Box::new(fill_holes_as_errors(key)),
-            value: Box::new(fill_holes_as_errors(value)),
-        },
-        LoweringTy::Union(members) => baml_type::Ty::Union(fill_all(members)),
-        LoweringTy::Tuple(elements) => baml_type::Ty::Tuple(fill_all(elements)),
-        LoweringTy::Class(name, args) => baml_type::Ty::Class(name.clone(), fill_all(args)),
-        LoweringTy::GenericTypeAlias(name, args) => {
-            baml_type::Ty::GenericTypeAlias(name.clone(), fill_all(args))
-        }
-        LoweringTy::Interface(name, args, assoc) => baml_type::Ty::Interface(
-            name.clone(),
-            fill_all(args),
-            assoc
-                .iter()
-                .map(|(name, ty)| (name.clone(), fill_holes_as_errors(ty)))
-                .collect(),
-        ),
-        LoweringTy::Function {
-            params,
-            ret,
-            throws,
-        } => baml_type::Ty::Function {
-            params: params
-                .iter()
-                .map(|param| baml_type::FunctionParamTy {
-                    name: param.name.clone(),
-                    ty: fill_holes_as_errors(&param.ty),
-                    mode: param.mode,
-                })
-                .collect(),
-            ret: Box::new(fill_holes_as_errors(ret)),
-            throws: Box::new(fill_holes_as_errors(throws)),
-        },
-        LoweringTy::Future(value, error) => baml_type::Ty::Future(
-            Box::new(fill_holes_as_errors(value)),
-            Box::new(fill_holes_as_errors(error)),
-        ),
-        LoweringTy::AssociatedTypeProjection {
-            base,
-            interface,
-            member,
-        } => baml_type::Ty::AssociatedTypeProjection {
-            base: Box::new(fill_holes_as_errors(base)),
-            interface: Box::new(baml_type::Interface::new(
-                interface.name.clone(),
-                fill_all(&interface.generics),
-                interface
-                    .associated_types
-                    .iter()
-                    .map(|(name, ty)| (name.clone(), fill_holes_as_errors(ty)))
-                    .collect(),
-            )),
-            member: member.clone(),
-        },
-        // Hole-free leaves: the generated narrowing is total on them.
-        other => baml_type::Ty::try_from(other)
-            .unwrap_or_else(|_| unreachable!("every hole-carrying shape is matched above")),
+        LoweringTy::Infer => LoweringTy::Error,
+        _ => ty.map_children(&mut fill_holes_as_errors),
     }
 }
 
@@ -4622,6 +4561,61 @@ type Ok = app.Wrap<Ok>
                 .iter()
                 .any(|members| members.iter().any(|n| n.name().as_str() == "Node")),
             "expected `class Node {{ next: app.Id<Node> }}` to be flagged as cyclic, got {cycles:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod reject_holes_tests {
+    use baml_type::{FunctionParamTy, Interface, Ty as PlainTy};
+
+    use super::*;
+
+    /// `$leaf` in every position of a type, beside a type that is kept. The
+    /// union repeats it: members stay as written.
+    macro_rules! everywhere {
+        ($ty:ident, $param:ident, $interface:ident, $leaf:expr) => {{
+            let head = || crate::test_heads::local(Name::new("Head"));
+            let some = || Box::new([$leaf, $ty::Int]);
+            let one = || Box::new($leaf);
+            let pin = || Box::new([(Name::new("Item"), $leaf)]);
+            $ty::Union(Box::new([
+                $leaf,
+                $leaf,
+                $ty::Tuple(some()),
+                $ty::Class(head(), some()),
+                $ty::GenericTypeAlias(head(), some()),
+                $ty::Interface(head(), some(), pin()),
+                $ty::List(one()),
+                $ty::Map {
+                    key: one(),
+                    value: one(),
+                },
+                $ty::Future(one(), one()),
+                $ty::Function {
+                    params: Box::new([$param::optional(Some(Name::new("x")), $leaf)]),
+                    ret: one(),
+                    throws: one(),
+                },
+                $ty::AssociatedTypeProjection {
+                    base: one(),
+                    interface: Box::new($interface::new(head(), some(), pin())),
+                    member: Name::new("Out"),
+                },
+            ]))
+        }};
+    }
+
+    #[test]
+    fn every_hole_becomes_an_error_and_the_rest_is_kept() {
+        assert_eq!(
+            reject_holes(&everywhere!(
+                LoweringTy,
+                LoweringFunctionParamTy,
+                LoweringInterface,
+                LoweringTy::Infer
+            )),
+            everywhere!(PlainTy, FunctionParamTy, Interface, PlainTy::Error)
         );
     }
 }

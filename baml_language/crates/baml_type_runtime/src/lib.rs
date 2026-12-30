@@ -24,7 +24,7 @@
 
 #[cfg(test)]
 use baml_type::Name;
-use baml_type::{FunctionParamTy, Head, HeadDisplay, ParamTy, Ty, normalize::TypeContext};
+use baml_type::{Head, HeadDisplay, ParamTy, Ty, normalize::TypeContext};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 // ── Inference options ─────────────────────────────────────────────────────────
@@ -809,49 +809,7 @@ pub fn erase_typevars_matching<N: Head>(
 
     match ty {
         Ty::TypeVar(name) if should_erase(name) => Ty::Unknown,
-        Ty::Class(qtn, args) => Ty::Class(
-            qtn.clone(),
-            args.iter()
-                .map(|arg| erase_typevars_matching(arg, should_erase))
-                .collect(),
-        ),
-        Ty::GenericTypeAlias(qtn, args) => Ty::GenericTypeAlias(
-            qtn.clone(),
-            args.iter()
-                .map(|arg| erase_typevars_matching(arg, should_erase))
-                .collect(),
-        ),
-        Ty::Interface(qtn, args, associated_bindings) => Ty::Interface(
-            qtn.clone(),
-            args.iter()
-                .map(|arg| erase_typevars_matching(arg, should_erase))
-                .collect(),
-            associated_bindings
-                .iter()
-                .map(|(name, ty)| (name.clone(), erase_typevars_matching(ty, should_erase)))
-                .collect(),
-        ),
-        Ty::List(inner) => Ty::List(Box::new(erase_typevars_matching(inner, should_erase))),
-        Ty::Map { key, value } => Ty::Map {
-            key: Box::new(erase_typevars_matching(key, should_erase)),
-            value: Box::new(erase_typevars_matching(value, should_erase)),
-        },
-        Ty::Union(members) => Ty::Union(
-            members
-                .iter()
-                .map(|member| erase_typevars_matching(member, should_erase))
-                .collect(),
-        ),
-        Ty::Tuple(elements) => Ty::Tuple(
-            elements
-                .iter()
-                .map(|element| erase_typevars_matching(element, should_erase))
-                .collect(),
-        ),
-        Ty::Future(value, error) => Ty::Future(
-            Box::new(erase_typevars_matching(value, should_erase)),
-            Box::new(erase_typevars_matching(error, should_erase)),
-        ),
+        // Not left to `map_children`: `map_tys` also puts the pins in name order.
         Ty::AssociatedTypeProjection {
             base,
             interface,
@@ -861,23 +819,8 @@ pub fn erase_typevars_matching<N: Head>(
             interface: Box::new(interface.map_tys(|t| erase_typevars_matching(t, should_erase))),
             member: member.clone(),
         },
-        Ty::Function {
-            params,
-            ret,
-            throws,
-        } => Ty::Function {
-            params: params
-                .iter()
-                .map(|param| FunctionParamTy {
-                    name: param.name.clone(),
-                    ty: erase_typevars_matching(&param.ty, should_erase),
-                    mode: param.mode,
-                })
-                .collect(),
-            ret: Box::new(erase_typevars_matching(ret, should_erase)),
-            throws: Box::new(erase_typevars_matching(throws, should_erase)),
-        },
-        _ => ty.clone(),
+        // A union keeps its members as written, `unknown` beside the rest.
+        _ => ty.map_children(&mut |child| erase_typevars_matching(child, should_erase)),
     }
 }
 
@@ -1373,5 +1316,47 @@ mod tests {
         assert_eq!(get(&res, "A"), Some(&int()));
         assert_eq!(get(&res, "B"), Some(&string()));
         assert_eq!(get(&res, "C"), Some(&boolt()));
+    }
+
+    #[test]
+    fn erasure_reaches_every_position() {
+        let head = || TypeName::local(Name::new("Head"));
+        // `t` beside a type variable that stays, in a union that is not
+        // flattened, deduplicated or absorbed.
+        let everywhere = |t: Ty<TypeName>, pins: [&str; 2]| {
+            let child = || Ty::Union(Box::new([t.clone(), Ty::Never, tv("U"), t.clone()]));
+            let one = || Box::new([child()]);
+            let boxed = || Box::new(child());
+            Ty::Tuple(Box::new([
+                Ty::Class(head(), one()),
+                Ty::GenericTypeAlias(head(), one()),
+                Ty::Interface(head(), one(), Box::new([(Name::new("Item"), child())])),
+                list(child()),
+                Ty::Map {
+                    key: boxed(),
+                    value: boxed(),
+                },
+                Ty::Future(boxed(), boxed()),
+                Ty::Function {
+                    params: Box::new([FunctionParamTy::optional(Some(Name::new("x")), child())]),
+                    ret: boxed(),
+                    throws: boxed(),
+                },
+                Ty::AssociatedTypeProjection {
+                    base: boxed(),
+                    interface: Box::new(baml_type::Interface {
+                        name: head(),
+                        generics: one(),
+                        associated_types: Box::new(pins.map(|pin| (Name::new(pin), child()))),
+                    }),
+                    member: Name::new("Out"),
+                },
+            ]))
+        };
+        // Rebuilding puts a projection's pins in name order.
+        assert_eq!(
+            erase_typevars_matching(&everywhere(tv("T"), ["B", "A"]), &|p| *p == param("T")),
+            everywhere(Ty::Unknown, ["A", "B"])
+        );
     }
 }
