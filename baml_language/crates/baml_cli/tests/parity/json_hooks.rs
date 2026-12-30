@@ -1,7 +1,7 @@
 //! Results whose classes write their own JSON. A program like this always gets
 //! the full codec, so both wasm builds run the same code.
 
-use crate::{Program, WASM_FULL, json, prints, throws};
+use crate::{Program, json, prints, throws};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
