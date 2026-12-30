@@ -618,15 +618,6 @@ impl<'a> MirParser<'a> {
                     kind: StatementKind::Nop,
                     span: None,
                 });
-            } else if self.eat_keyword("drop") {
-                self.expect_char('(')?;
-                let place = self.parse_place()?;
-                self.expect_char(')')?;
-                self.expect_char(';')?;
-                bb.statements.push(Statement {
-                    kind: StatementKind::Drop(place),
-                    span: None,
-                });
             } else if self.eat_keyword("fresh_cell") {
                 self.expect_char('(')?;
                 let local = self.parse_local()?;

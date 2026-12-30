@@ -216,7 +216,6 @@ fn rotate(body: &mut MirFunctionBody, arity: usize, rotation: &Rotation) {
             // A store through a projection defines no local of its own; the
             // count below can then never match, which keeps its base shared.
             StatementKind::Assign { .. }
-            | StatementKind::Drop(_)
             | StatementKind::FreshCell { .. }
             | StatementKind::Intrinsic { .. }
             | StatementKind::VirtualFieldStore { .. }

@@ -269,7 +269,6 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
                 write!(self.f, "store_global {} = ", self.names.global(*global))?;
                 self.operand(value)?;
             }
-            StatementKind::Drop(place) => write!(self.f, "drop({place})")?,
             StatementKind::FreshCell {
                 local,
                 carry_value: false,

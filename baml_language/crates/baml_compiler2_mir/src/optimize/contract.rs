@@ -1285,7 +1285,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                 }
             }
             StatementKind::VirtualFieldStore { .. }
-            | StatementKind::Drop(_)
             | StatementKind::FreshCell { .. }
             | StatementKind::Nop => {}
         }
@@ -1320,9 +1319,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                     }
                     _ => {}
                 }
-            }
-            StatementKind::Drop(place) if flagged(place) => {
-                uses.push(format!("{place} is dropped"));
             }
             StatementKind::FreshCell { local, .. } if body.local(*local).maybe_omitted => {
                 uses.push(format!("{local} is celled"));

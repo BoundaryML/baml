@@ -44,8 +44,6 @@ pub enum PlaceUse {
     Read,
     /// Written: an assignment or call destination, or a spawned future.
     Write,
-    /// Dropped by [`StatementKind::Drop`].
-    Drop,
 }
 
 /// Where a [`Local`] is mentioned.
@@ -533,7 +531,6 @@ macro_rules! make_mir_visitor {
                         flow!($mode, self.visit_place(destination, PlaceUse::Write));
                         flow!($mode, self.visit_rvalue(value));
                     }
-                    StatementKind::Drop(place) => flow!($mode, self.visit_place(place, PlaceUse::Drop)),
                     StatementKind::FreshCell { local, .. } => {
                         flow!($mode, self.visit_local(local, LocalUse::FreshCell));
                     }

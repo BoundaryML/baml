@@ -658,9 +658,6 @@ pub enum StatementKind {
     /// Assign a value to a place: `_1 = <rvalue>`.
     Assign { destination: Place, value: Rvalue },
 
-    /// Drop a value (run destructor if any).
-    Drop(Place),
-
     /// Give a captured local a new cell.
     FreshCell { local: Local, carry_value: bool },
 
@@ -1215,18 +1212,18 @@ impl Rvalue {
     }
 
     /// Whether an unused evaluation can be erased, including its operand reads.
-    /// `in_bounds` decides whether an indexed place is known to be in bounds.
-    pub fn can_discard_with(&self, in_bounds: impl Fn(&Place) -> bool) -> bool {
-        fn read(place: &Place, in_bounds: &impl Fn(&Place) -> bool) -> bool {
+    pub fn can_discard(&self) -> bool {
+        // An index can be out of bounds.
+        fn read(place: &Place) -> bool {
             match place {
                 Place::Local(_) | Place::Capture(_) | Place::Deref(_) => true,
-                Place::Field { base, .. } => read(base, in_bounds),
-                Place::Index { base, .. } => read(base, in_bounds) && in_bounds(place),
+                Place::Field { base, .. } => read(base),
+                Place::Index { .. } => false,
             }
         }
         let operand = |op: &Operand| match op {
             Operand::Constant(_) => true,
-            Operand::Copy(place) | Operand::Move(place) => read(place, &in_bounds),
+            Operand::Copy(place) | Operand::Move(place) => read(place),
         };
         match self {
             Self::Use(op) | Self::Narrow(op) | Self::Widen(op) => operand(op),
@@ -1236,29 +1233,12 @@ impl Rvalue {
                 left,
                 right,
             } => !op.can_trap(*kind) && operand(left) && operand(right),
-            Self::UnaryOp { op, operand: arg } => {
-                matches!(
-                    op,
-                    UnaryOp::Not
-                        | UnaryOp::Truthy
-                        | UnaryOp::FloatAbs
-                        | UnaryOp::FloatSqrt
-                        | UnaryOp::FloatFloor
-                        | UnaryOp::FloatCeil
-                        | UnaryOp::FloatTrunc
-                        | UnaryOp::FloatTruncToInt
-                        | UnaryOp::IntClz
-                        | UnaryOp::IntCtz
-                        | UnaryOp::IntPopcnt
-                ) && operand(arg)
-            }
-            Self::Convert { operand: arg, .. }
+            Self::UnaryOp { operand: arg, .. }
+            | Self::Convert { operand: arg, .. }
             | Self::IsType { operand: arg, .. }
             | Self::IsTypeTag { operand: arg, .. } => operand(arg),
             Self::SatisfiesBound { ty, .. } => operand(ty),
-            Self::TypeTag(place) | Self::Discriminant(place) | Self::Len(place) => {
-                read(place, &in_bounds)
-            }
+            Self::TypeTag(place) | Self::Discriminant(place) | Self::Len(place) => read(place),
             Self::TraceHookSettings { .. } => false,
             Self::LoadType { .. }
             | Self::Site(_)
