@@ -170,6 +170,8 @@ struct TestMeta {
     ty_iface: *const TypeObject,
     ty_lit_fast: *const TypeObject,
     ty_timing: *const TypeObject,
+    ty_shared_keys: *const TypeObject,
+    ty_shared_keys_hooked: *const TypeObject,
     // Static Strings
     static_hello_long: *const StringObject,
 }
@@ -202,6 +204,9 @@ fn meta() -> &'static TestMeta {
         const TY_LIT_FAST: u32 = 17;
         const TY_BIGINT: u32 = 18;
         const TY_TIMING: u32 = 19;
+        const TY_REST_MAP: u32 = 20;
+        const TY_SHARED_KEYS: u32 = 21;
+        const TY_SHARED_KEYS_HOOKED: u32 = 22;
 
         // Indices into `classes`:
         const CLS_NODE: u32 = 0;
@@ -213,6 +218,8 @@ fn meta() -> &'static TestMeta {
         const CLS_SER_ERR: u32 = 6;
         const CLS_RUST_BOX: u32 = 7;
         const CLS_TIMING: u32 = 8;
+        const CLS_SHARED_KEYS: u32 = 9;
+        const CLS_SHARED_KEYS_HOOKED: u32 = 10;
 
         // Indices into `fn_ptrs` and `functions`:
         const FN_CLEANUP: u32 = 0;
@@ -221,6 +228,46 @@ fn meta() -> &'static TestMeta {
         const FN_THROWING_FROM_JSON: u32 = 3;
         const FN_THROWING_TO_STRING: u32 = 4;
         const FN_NODE_DESCRIBE: u32 = 5;
+
+        let shared_keys_class = |name: &str, type_tag, tail_ty| {
+            let field = |name: &str, ty_idx| StaticFieldDesc {
+                name: name.to_owned(),
+                ty_idx,
+                ..Default::default()
+            };
+            let id = || Some("id".to_owned());
+            StaticClassDesc {
+                pkg_idx: 0,
+                name: name.to_owned(),
+                type_tag,
+                fields: vec![
+                    field("id", TY_INT),
+                    StaticFieldDesc {
+                        json_rename: id(),
+                        ..field("renamed", TY_INT)
+                    },
+                    StaticFieldDesc {
+                        alias: id(),
+                        ..field("aliased", TY_UNKNOWN)
+                    },
+                    StaticFieldDesc {
+                        json_flatten: true,
+                        ..field("rest", TY_REST_MAP)
+                    },
+                    StaticFieldDesc {
+                        json_rename: id(),
+                        ..field("last", TY_UNKNOWN)
+                    },
+                    StaticFieldDesc {
+                        json_rename: id(),
+                        skip: true,
+                        ..field("skipped", TY_UNKNOWN)
+                    },
+                    field("tail", tail_ty),
+                ],
+                ..Default::default()
+            }
+        };
 
         let fn_ptrs: [*const u8; 6] = [
             test_instance_cleanup as *const u8,
@@ -396,6 +443,9 @@ fn meta() -> &'static TestMeta {
                     ],
                     ..Default::default()
                 },
+                // 9, 10: fields that share the JSON key `id`, without and with a from_json hook
+                shared_keys_class("SharedKeys", 109, TY_UNKNOWN),
+                shared_keys_class("SharedKeysHooked", 110, TY_CUSTOM),
             ],
             enums: vec![StaticEnumDesc {
                 pkg_idx: 0,
@@ -426,26 +476,29 @@ fn meta() -> &'static TestMeta {
             }],
             type_aliases: vec![],
             types: vec![
-                StaticTypeDesc::Null,                                 // 0
-                StaticTypeDesc::Bool,                                 // 1
-                StaticTypeDesc::Int,                                  // 2
-                StaticTypeDesc::Float,                                // 3
-                StaticTypeDesc::String,                               // 4
-                StaticTypeDesc::Unknown,                              // 5
-                StaticTypeDesc::Array(TY_INT),                        // 6
-                StaticTypeDesc::Optional(TY_STRING),                  // 7
-                StaticTypeDesc::Optional(TY_BOOL),                    // 8
-                StaticTypeDesc::Class(CLS_NODE, vec![]),              // 9
-                StaticTypeDesc::Class(CLS_CUSTOM, vec![]),            // 10
-                StaticTypeDesc::Array(TY_CUSTOM),                     // 11
-                StaticTypeDesc::Enum(0),                              // 12
-                StaticTypeDesc::Map(TY_ENUM, TY_INT),                 // 13
-                StaticTypeDesc::Class(CLS_THROWING_ERR, vec![]),      // 14
-                StaticTypeDesc::Union(vec![TY_THROWING_ERR, TY_INT]), // 15
-                StaticTypeDesc::Interface(0, vec![], vec![]),         // 16
-                StaticTypeDesc::LiteralString("fast".to_owned()),     // 17
-                StaticTypeDesc::BigInt,                               // 18
-                StaticTypeDesc::Class(CLS_TIMING, vec![]),            // 19
+                StaticTypeDesc::Null,                                  // 0
+                StaticTypeDesc::Bool,                                  // 1
+                StaticTypeDesc::Int,                                   // 2
+                StaticTypeDesc::Float,                                 // 3
+                StaticTypeDesc::String,                                // 4
+                StaticTypeDesc::Unknown,                               // 5
+                StaticTypeDesc::Array(TY_INT),                         // 6
+                StaticTypeDesc::Optional(TY_STRING),                   // 7
+                StaticTypeDesc::Optional(TY_BOOL),                     // 8
+                StaticTypeDesc::Class(CLS_NODE, vec![]),               // 9
+                StaticTypeDesc::Class(CLS_CUSTOM, vec![]),             // 10
+                StaticTypeDesc::Array(TY_CUSTOM),                      // 11
+                StaticTypeDesc::Enum(0),                               // 12
+                StaticTypeDesc::Map(TY_ENUM, TY_INT),                  // 13
+                StaticTypeDesc::Class(CLS_THROWING_ERR, vec![]),       // 14
+                StaticTypeDesc::Union(vec![TY_THROWING_ERR, TY_INT]),  // 15
+                StaticTypeDesc::Interface(0, vec![], vec![]),          // 16
+                StaticTypeDesc::LiteralString("fast".to_owned()),      // 17
+                StaticTypeDesc::BigInt,                                // 18
+                StaticTypeDesc::Class(CLS_TIMING, vec![]),             // 19
+                StaticTypeDesc::Map(TY_STRING, TY_UNKNOWN),            // 20
+                StaticTypeDesc::Class(CLS_SHARED_KEYS, vec![]),        // 21
+                StaticTypeDesc::Class(CLS_SHARED_KEYS_HOOKED, vec![]), // 22
             ],
             functions: vec![
                 StaticFuncDesc {
@@ -595,6 +648,8 @@ fn meta() -> &'static TestMeta {
             ty_iface: type_slots[TY_IFACE as usize],
             ty_lit_fast: type_slots[TY_LIT_FAST as usize],
             ty_timing: type_slots[TY_TIMING as usize],
+            ty_shared_keys: type_slots[TY_SHARED_KEYS as usize],
+            ty_shared_keys_hooked: type_slots[TY_SHARED_KEYS_HOOKED as usize],
             static_hello_long: string_slots[0],
         }
     })
@@ -1446,6 +1501,63 @@ fn json_parse_and_stringify_with_gc_in_custom_from_json() {
     let node_json =
         unsafe { stringify_json_value(w.as_mut(), node, m.ty_node) }.expect("node stringify");
     assert_eq!(node_json, r#"{"val":42,"node_label":"root"}"#);
+}
+
+/// A field whose type has a custom `from_json` moves its class from the fast decoder to the
+/// resumable one. Both must give every field that reads a JSON key that key's value.
+#[test]
+fn json_fields_sharing_a_key_decode_alike_with_and_without_from_json_hook() {
+    let m = meta();
+    // Slots: id, renamed, aliased, rest, last, skipped.
+    let cases = [
+        (
+            r#"{"id":7,"x":1,"tail":{"raw":"t"}}"#,
+            0,
+            ["7", "7", "null", r#"{"x":1}"#, "7", "7"],
+        ),
+        (
+            r#"{"id":7,"x":1,"tail":{"raw":"t"}}"#,
+            1,
+            ["7", "7", "7", r#"{"x":1}"#, "7", "null"],
+        ),
+        // The last of a repeated key wins, for every field that reads it.
+        (
+            r#"{"id":1,"id":7,"tail":{"raw":"t"}}"#,
+            0,
+            ["7", "7", "null", "{}", "7", "7"],
+        ),
+    ];
+    for (json, aliased, expected) in cases {
+        for (decoder, ty) in [
+            ("fast", m.ty_shared_keys),
+            ("resumable", m.ty_shared_keys_hooked),
+        ] {
+            let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 8192);
+            let json_in = w.alloc_string_val(json);
+            let (jh, jp) = value_to_parts(json_in);
+            let val = unsafe {
+                drive_resumable_test(w.as_mut(), |w, step| {
+                    baml_rt_json_parse_start(w, jh, jp, aliased, ty, step)
+                })
+            };
+            assert!(
+                !w.has_exception(),
+                "{decoder} decode of {json} (aliased = {aliased}) should succeed"
+            );
+            let r_val = w.push_root(val);
+            let decoded: Vec<String> = (0..expected.len())
+                .map(|i| unsafe {
+                    let inst = value_as_raw_ptr(w.get_root(r_val));
+                    let slot = (*instance_slots_ptr(inst).add(i)).get_relaxed();
+                    stringify_json_value(w.as_mut(), slot, ptr::null()).expect("slot stringify")
+                })
+                .collect();
+            assert_eq!(
+                decoded, expected,
+                "{decoder} decode of {json} (aliased = {aliased})"
+            );
+        }
+    }
 }
 
 #[test]

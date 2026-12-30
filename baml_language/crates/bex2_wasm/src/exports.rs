@@ -36,8 +36,8 @@ use bex2_abi::{
     ProgramDescriptor, StaticRuntimeTables, TrampolineFn,
 };
 use bex2_runtime::embed::{
-    self, CallId, CallOutcome, EmbedConfig, EmbedError, Embedding, Failure, FailureKind, JsonVal,
-    ProgramDesc, StaticMetadataDesc, parse_json, parse_json_bytes, write_escaped_str,
+    self, CallId, CallOutcome, EmbedConfig, EmbedError, Embedding, Failure, FailureKind,
+    ProgramDesc, StaticMetadataDesc, parse_json, write_escaped_str,
 };
 use bex2_scheduler::{DriverStatus, StacklessConfig};
 use bex2_tokio_compat as _;
@@ -335,7 +335,10 @@ fn parse_config(text: &[u8]) -> Result<Config, String> {
     if text.iter().all(u8::is_ascii_whitespace) {
         return Ok(Config::default());
     }
-    let value = parse_json_bytes(text).map_err(|e| format!("invalid configuration JSON: {e}"))?;
+    let value = std::str::from_utf8(text)
+        .map_err(|e| e.to_string())
+        .and_then(parse_json)
+        .map_err(|e| format!("invalid configuration JSON: {e}"))?;
     let Some(entries) = value.as_object() else {
         return Err("configuration must be a JSON object".into());
     };
@@ -835,15 +838,10 @@ unsafe fn resolve_packed(dispatch: usize, table: usize, prog: &str, argv: &[Stri
 
 fn parse_string_array(raw: &str) -> Result<Vec<String>, String> {
     let val = parse_json(raw)?;
-    let JsonVal::Array(items) = val else {
-        return Err("expected a JSON array".into());
-    };
-    items
-        .into_iter()
-        .map(|item| match item {
-            JsonVal::String(s) => Ok(s),
-            _ => Err("expected string element".into()),
-        })
+    val.as_array()
+        .ok_or("expected a JSON array")?
+        .iter()
+        .map(|item| Ok(item.as_str().ok_or("expected string element")?.to_owned()))
         .collect()
 }
 

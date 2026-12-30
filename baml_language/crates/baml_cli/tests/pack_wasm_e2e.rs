@@ -15,6 +15,9 @@ use std::{
     process::Command,
 };
 
+#[path = "common/json_args_cases.rs"]
+mod json_args_cases;
+
 fn baml_cli_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_baml-cli"))
 }
@@ -240,6 +243,132 @@ console.log("ESM_OK");
     assert_eq!(
         String::from_utf8_lossy(&embed_run.stdout).trim(),
         "hello embedded!"
+    );
+}
+
+/// Builds `functions` of `source` with `baml build --wasm` and returns the
+/// `.mjs` launcher.
+fn build_json_args_wasm(dir: &Path, source: &str, functions: &[&str]) -> PathBuf {
+    let src = dir.join("app.baml");
+    std::fs::write(&src, source).unwrap();
+    let out = baml_cli_cmd()
+        .args(["build", "--wasm", "--file"])
+        .arg(&src)
+        .args(functions.iter().flat_map(|f| ["-f", *f]))
+        .arg("-o")
+        .arg(dir.join("app"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    dir.join("app.mjs")
+}
+
+/// The same table as `pack_native_e2e::pack_native_json_args_cases`.
+#[test]
+fn json_args_match_native() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mjs = build_json_args_wasm(
+        tmp.path(),
+        json_args_cases::SOURCE,
+        json_args_cases::FUNCTIONS,
+    );
+    let run = |function: &str, json: &str| {
+        Command::new("node")
+            .arg(&mjs)
+            .args([function, "--json-args", json])
+            .output()
+            .expect("run app.mjs")
+    };
+    // Only the full decoder raises a `DecodeError`: without this check the
+    // table could silently stop covering the lean one.
+    let refused = run("big_lit", r#"{"v":6}"#);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !stderr.contains("DecodeError"),
+        "the program linked the full JSON decoder: {stderr}"
+    );
+    json_args_cases::check_all(run);
+}
+
+/// The same table as `pack_native_e2e::pack_native_json_args_hooks`.
+#[test]
+fn json_args_hooks_match_native() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mjs = build_json_args_wasm(
+        tmp.path(),
+        json_args_cases::HOOKS_SOURCE,
+        json_args_cases::HOOKS_FUNCTIONS,
+    );
+    json_args_cases::check_hooks(|function, json| {
+        Command::new("node")
+            .arg(&mjs)
+            .args([function, "--json-args", json])
+            .output()
+            .expect("run app.mjs")
+    });
+}
+
+/// A bigint argument with more digits than any bigint can have is refused at
+/// once. Converting it first would take days, so the call runs in a worker
+/// that is stopped after a deadline.
+#[test]
+fn json_args_bigint_over_size_limit_is_refused() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mjs = build_json_args_wasm(
+        tmp.path(),
+        "function positive(v: bigint) -> bool { v > 0n }",
+        &["positive"],
+    );
+    let harness = tmp.path().join("limit.mjs");
+    std::fs::write(
+        &harness,
+        format!(
+            r#"
+import {{ pathToFileURL }} from "node:url";
+import {{ Worker, isMainThread, parentPort }} from "node:worker_threads";
+
+if (isMainThread) {{
+  const worker = new Worker(new URL(import.meta.url));
+  const timer = setTimeout(() => {{
+    console.log("still converting after 60s");
+    worker.terminate();
+  }}, 60_000);
+  worker.on("message", (text) => {{
+    clearTimeout(timer);
+    console.log(text);
+  }});
+}} else {{
+  const mod = await import(pathToFileURL({mjs}).href);
+  const rt = await mod.instantiate();
+  try {{
+    const result = await rt.call("positive", {{ v: "9".repeat({digits}) }});
+    parentPort.postMessage(`returned ${{result}}`);
+  }} catch (err) {{
+    parentPort.postMessage(err.message);
+  }} finally {{
+    rt.close();
+  }}
+}}
+"#,
+            mjs = serde_json::to_string(mjs.to_str().unwrap()).unwrap(),
+            digits = 89_478_488, // `baml_type::MAX_BIGINT_DECIMAL_DIGITS` + 1
+        ),
+    )
+    .unwrap();
+    let out = Command::new("node").arg(&harness).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "invalid value for parameter `v`: integer exceeds bigint limit",
+        "{out:?}"
     );
 }
 
@@ -2677,6 +2806,107 @@ fn bridge_add_and_build_package_selector_e2e() {
         .output()
         .expect("baml bridge build -p other_pkg");
     assert_eq!(wrong_pkg.status.code(), Some(2));
+}
+
+/// A JSON argument whose class has a field typed by an associated type
+/// (`(T as Source).Item`) decodes as the type that `T` picks: the class
+/// instance is built, and a value of another type is rejected. Covers the
+/// projection as the whole field and nested in a list, a map, and a union.
+///
+/// The programs avoid `match` and `is`: those link the type algebra on their
+/// own, which would hide a projection that fails to ask for it.
+#[test]
+fn build_wasm_decodes_associated_type_fields_e2e() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let user = r#"{"name":"Ada"}"#;
+    // (field type, body of `show`, how the JSON wraps a value)
+    let cases: [(&str, &str, &str, &str); 4] = [
+        ("(T as Source).Item", "page.first.name", "", ""),
+        ("((T as Source).Item)[]", "page.first[0].name", "[", "]"),
+        (
+            "map<string, (T as Source).Item>",
+            r#"page.first["k"].name"#,
+            r#"{"k":"#,
+            "}",
+        ),
+        (
+            "(T as Source).Item | null",
+            r#"page.first?.name ?? "none""#,
+            "",
+            "",
+        ),
+    ];
+    let tmp = tempfile::tempdir().expect("tempdir");
+    for (i, (field_ty, show_body, open, close)) in cases.into_iter().enumerate() {
+        let src = tmp.path().join(format!("app{i}.baml"));
+        let program = r#"
+interface Source {
+    type Item;
+    function tag(self) -> string throws never;
+}
+
+class User {
+    name: string,
+}
+
+class Users {
+    implements Source {
+        type Item = User;
+        function tag(self) -> string { "users" }
+    }
+}
+
+class Page<T extends Source> {
+    first: FIELD_TY,
+}
+
+function show(page: Page<Users>) -> string {
+    SHOW
+}
+"#
+        .replace("FIELD_TY", field_ty)
+        .replace("SHOW", show_body);
+        std::fs::write(&src, program).expect("write app.baml");
+        let out_base = tmp.path().join(format!("app{i}"));
+        let built = baml_cli_cmd()
+            .args(["build", "--wasm", "--file"])
+            .arg(&src)
+            .args(["-f", "show", "-o"])
+            .arg(&out_base)
+            .output()
+            .expect("run baml build --wasm");
+        assert!(
+            built.status.success(),
+            "`{field_ty}`: build failed:\n{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let show = |item: &str| {
+            Command::new("node")
+                .arg(out_base.with_extension("mjs"))
+                .args(["show", "--page"])
+                .arg(format!(r#"{{"first":{open}{item}{close}}}"#))
+                .output()
+                .expect("run node")
+        };
+
+        let good = show(user);
+        assert_eq!(
+            String::from_utf8_lossy(&good.stdout).trim(),
+            "Ada",
+            "`{field_ty}`: stderr: {}",
+            String::from_utf8_lossy(&good.stderr)
+        );
+
+        let bad = show("42");
+        let bad_stderr = String::from_utf8_lossy(&bad.stderr);
+        assert!(
+            !bad.status.success() && bad_stderr.contains(": .first"),
+            "`{field_ty}`: 42 is not a User, but got stdout {:?}, stderr {bad_stderr:?}",
+            String::from_utf8_lossy(&bad.stdout)
+        );
+    }
 }
 
 fn wasm_archives_dir() -> PathBuf {

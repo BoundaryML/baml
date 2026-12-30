@@ -23,7 +23,7 @@ use bex2_heap_types::{
 
 use crate::{
     json::{JsonNode, enum_variant_json_key, field_json_key},
-    ops::{HookKind, bigint_to_num, instance_class_ref, read_str, unwrap_cells},
+    ops::{HookKind, bigint_limbs, instance_class_ref, read_str, unwrap_cells},
     value_walk::{
         ActiveContainers, HookLookup, Roots, WorkerRoots, array_element, instance_field,
         tuple_element,
@@ -571,10 +571,10 @@ impl JsonSink for JsonTree {
     }
 
     unsafe fn bigint(&mut self, val: Value) {
-        let num = unsafe { bigint_to_num(val) };
-        // Over three bits make a digit.
-        self.bytes += usize::try_from(num.bits() / 4).unwrap_or(usize::MAX);
-        self.put(JsonNode::BigInt(num));
+        let limbs = unsafe { bigint_limbs(val) };
+        // Over three bits make a digit; the top limb may hold just the sign.
+        self.bytes += (limbs.len() - 1) * 16;
+        self.put(JsonNode::BigInt(limbs));
     }
 
     fn string(&mut self, s: &str) {
