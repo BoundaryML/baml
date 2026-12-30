@@ -108,7 +108,7 @@ pub(crate) fn build_runtime_signature<'db>(
     let cache = RuntimeLowering::of(db, func_loc.file(db).source_root(db));
     let parameter_defaults =
         baml_compiler2_hir::signature::function_parameter_defaults(db, func_loc);
-    compute_function_metadata(db, func_loc, &parameter_defaults, &cache, interner)
+    compute_function_metadata(db, func_loc, parameter_defaults, &cache, interner)
 }
 
 /// The function's throws type at the runtime boundary: the types its

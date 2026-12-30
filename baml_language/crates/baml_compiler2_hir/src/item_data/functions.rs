@@ -277,10 +277,14 @@ fn lower_elaborated<'db>(
 }
 
 fn fresh_effect_param_name(used_names: &mut FxHashSet<Name>) -> Name {
-    (0..)
-        .map(|index| Name::new(format!("__effect_param_{index}")))
-        .find(|candidate| used_names.insert(candidate.clone()))
-        .expect("infinitely many candidates")
+    let mut index = 0;
+    loop {
+        let candidate = Name::new(format!("__effect_param_{index}"));
+        if used_names.insert(candidate.clone()) {
+            return candidate;
+        }
+        index += 1;
+    }
 }
 
 /// Give one parameter's callback root the error type that `omitted_throws`

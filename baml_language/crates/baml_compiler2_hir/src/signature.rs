@@ -11,16 +11,13 @@ use text_size::TextRange;
 
 use crate::loc::FunctionLoc;
 
-/// A function's signature as written: param names and unresolved types.
+/// What a function takes and returns as written: names and unresolved types.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionSignature {
-    pub name: baml_base::Name,
     /// Parameter names paired with their unresolved type expressions.
     pub params: Vec<SignatureParam>,
     /// Return type (None if omitted).
     pub return_type: Option<SignatureTypeExpr>,
-    /// Declared throws contract type (None if omitted).
-    pub throws: Option<SignatureTypeExpr>,
 }
 
 /// A signature's written type, compared **including its spans**.
@@ -82,7 +79,6 @@ pub fn function_signature<'db>(
 ) -> Arc<FunctionSignature> {
     let data = function.def(db);
     Arc::new(FunctionSignature {
-        name: data.name.clone(),
         params: data
             .params
             .iter()
@@ -98,7 +94,6 @@ pub fn function_signature<'db>(
             })
             .collect(),
         return_type: data.return_type.clone().map(SignatureTypeExpr),
-        throws: data.throws.clone().map(SignatureTypeExpr),
     })
 }
 
