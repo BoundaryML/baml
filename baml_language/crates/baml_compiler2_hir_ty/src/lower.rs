@@ -2488,6 +2488,15 @@ impl DeclCheck<'_, '_> {
         }
     }
 
+    /// The interface head of a constraint, lowered: what it writes between its
+    /// angle brackets must satisfy the interface's declared bounds.
+    fn check_interface_args(&mut self, head: TypeRefId, lowered: &LoweringTy) {
+        self.check_generic_args(head, lowered);
+        for error in bound_binding_violations(self.ctx.db, &reject_holes(lowered)) {
+            self.report(head, error);
+        }
+    }
+
     /// Judge one constraint head (`T extends B`, `type A extends B`): report
     /// unresolved names and wrong type-argument counts, then apply the shape
     /// rules a bound must satisfy. Every bound position in the language routes
@@ -2509,11 +2518,7 @@ impl DeclCheck<'_, '_> {
                     },
                 );
             }
-            LoweringTy::Interface(..) => {
-                for error in bound_binding_violations(self.ctx.db, &reject_holes(&lowered)) {
-                    self.report(bound, error);
-                }
-            }
+            LoweringTy::Interface(..) => self.check_interface_args(bound, &lowered),
             // The lowering above already reported why the head is an error;
             // a shape complaint on top would name the same mistake twice.
             _ if lowered.contains_error() => {}
@@ -2788,7 +2793,9 @@ pub fn interface_lowering_diagnostics<'db>(
     }
     for &target in &data.requires {
         let lowered = check.lower(target, TypePosition::ConstraintHead);
-        if !lowered.contains_error() && !matches!(lowered, LoweringTy::Interface(..)) {
+        if matches!(lowered, LoweringTy::Interface(..)) {
+            check.check_interface_args(target, &lowered);
+        } else if !lowered.contains_error() {
             check.report(
                 target,
                 TirTypeError::InterfaceRequiresNonInterface {
@@ -2842,7 +2849,7 @@ fn check_associated_default<'db>(
     let Some(default_ref) = assoc.default else {
         return;
     };
-    let default = reject_holes(&check.lower(default_ref, TypePosition::Existential));
+    let default = reject_holes(&check.annotation(default_ref));
     if assoc.bound.is_none() {
         return;
     }
