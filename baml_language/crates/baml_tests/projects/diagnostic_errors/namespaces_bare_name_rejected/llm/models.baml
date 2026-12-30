@@ -1,5 +1,5 @@
 class Response {
-    text string
+    text: string
 }
 
 // This bare reference to Config should fail — it's in root namespace,

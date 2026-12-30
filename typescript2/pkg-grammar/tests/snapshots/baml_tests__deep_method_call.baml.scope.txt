@@ -5,7 +5,8 @@
 5:7-8        "B"                source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 5:9-10       "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 6:3-8        "label"            source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-6:9-15       "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+6:8-9        ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+6:10-16      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 8:3-11       "function"         source.baml meta.class.baml meta.class.body.baml meta.function.baml keyword.declaration.function.baml
 8:12-17      "greet"            source.baml meta.class.baml meta.class.body.baml meta.function.baml entity.name.function.baml
 8:17-18      "("                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.parameters.baml punctuation.definition.parameters.begin.baml
@@ -23,7 +24,8 @@
 13:7-8       "A"                source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 13:9-10      "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 14:3-4       "b"                source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-14:5-6       "B"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-reference.baml entity.name.type.baml
+14:4-5       ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+14:6-7       "B"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-reference.baml entity.name.type.baml
 15:1-2       "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 17:1-70      "// Two-segment method call: a.b is the receiver, greet is the method." source.baml comment.line.double-slash.baml
 18:1-57      "// call_target_name should produce \"B.greet\", not \"A.b\"." source.baml comment.line.double-slash.baml

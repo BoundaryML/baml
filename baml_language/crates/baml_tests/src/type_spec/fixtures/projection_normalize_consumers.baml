@@ -11,7 +11,7 @@ interface PnSource {
 }
 
 class PnText {
-    text string
+    text: string
 
     implements PnSource {
         type Item = string

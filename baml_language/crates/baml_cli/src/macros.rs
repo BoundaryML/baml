@@ -120,7 +120,11 @@ impl Host for Processes<'_> {
         // process sees half a program.
         let kept = self.path(key);
         let is_whole = || std::fs::File::open(&path).and_then(|file| file.sync_all());
-        if !has_rust && is_whole().and_then(|()| std::fs::rename(&path, &kept)).is_ok() {
+        if !has_rust
+            && is_whole()
+                .and_then(|()| std::fs::rename(&path, &kept))
+                .is_ok()
+        {
             remove_unused(&self.cache);
             remove_unused(&self.cache.join(PACKAGES));
             return Ok(Program {
@@ -134,12 +138,7 @@ impl Host for Processes<'_> {
         })
     }
 
-    fn run(
-        &mut self,
-        program: &Program,
-        folder: &Path,
-        requests: &str,
-    ) -> Result<Answers, String> {
+    fn run(&mut self, program: &Program, folder: &Path, requests: &str) -> Result<Answers, String> {
         let mut child = process::start(&program.path, folder).map_err(|error| {
             // The next command builds it again.
             let _ = std::fs::remove_file(&program.path);

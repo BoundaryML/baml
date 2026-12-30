@@ -27,9 +27,9 @@ use std::{
 };
 
 use bex2_abi::{
-    CompilerRequest, DiagnosticSeverity, DynamicCompileRequest, MacroRuns, MountedPackageNode, OSWorker, ProgramDescriptor,
-    ProgramInitFn, Scion, ScionCode, ScionCompileResponse, UnitDiagnostic, rust_instance_to_value,
-    value_as_raw_ptr, value_layout,
+    CompilerRequest, DiagnosticSeverity, DynamicCompileRequest, MacroRuns, MountedPackageNode,
+    OSWorker, ProgramDescriptor, ProgramInitFn, Scion, ScionCode, ScionCompileResponse,
+    UnitDiagnostic, rust_instance_to_value, value_as_raw_ptr, value_layout,
 };
 use bex2_heap_types::{
     Object, ObjectLayout, PackageKind, PackageObject, RustInstanceData, RustInstanceObject,
@@ -1116,10 +1116,7 @@ pub unsafe extern "C" fn reflect_package_macro_step(
 
 /// `baml.ast._code_tree(question) -> string? throws never`. Completes synchronously.
 #[unsafe(export_name = "__baml_rust_F_4_baml_1_3_ast_12__ucode_utree")]
-pub unsafe extern "C" fn ast_code_tree(
-    worker: *mut OSWorker,
-    argv: *const Value,
-) -> *mut c_void {
+pub unsafe extern "C" fn ast_code_tree(worker: *mut OSWorker, argv: *const Value) -> *mut c_void {
     let w = unsafe { &mut *worker };
     let question = unsafe { read_str(arg_at(argv, 0)) }.map(str::to_owned);
     let hooks = *lock(&COMPILER);
@@ -1129,7 +1126,9 @@ pub unsafe extern "C" fn ast_code_tree(
             ScionCompileResponse::Tree(answer) => tree = Some(answer),
             // A web page can leave the compiler out.
             ScionCompileResponse::Err(errors)
-                if errors.iter().any(|error| error.code == "E_RUNTIME_COMPILER_UNAVAILABLE") => {}
+                if errors
+                    .iter()
+                    .any(|error| error.code == "E_RUNTIME_COMPILER_UNAVAILABLE") => {}
             _ => {
                 throw_user_panic(w, "baml.ast: the compiler failed to read the code");
                 return ptr::null_mut();
@@ -1450,12 +1449,7 @@ unsafe extern "C" fn finish_poll(
                             reserve_wasm_scion_code(&host, &committed, table_len, site_table)
                         };
                         let prepared = match unsafe {
-                            prepare_scion(
-                                w,
-                                &op.scion,
-                                &direct_mounts,
-                                Some(&mut reserve_cb),
-                            )
+                            prepare_scion(w, &op.scion, &direct_mounts, Some(&mut reserve_cb))
                         } {
                             Ok(p) => p,
                             Err(e) => {

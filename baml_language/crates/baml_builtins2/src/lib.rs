@@ -38,12 +38,8 @@ impl BuiltinFile {
     }
 }
 
-/// Package name for the main std package (baml types and namespaces).
-pub const PACKAGE_BAML: &str = "baml";
 /// Absolute path to the `baml_std/` source tree, captured at compile time via
-/// `CARGO_MANIFEST_DIR`. Used by `baml_builtins2_codegen` to produce clickable
-/// file paths in build-script diagnostic messages (stderr only, never in
-/// generated code or committed artifacts).
+/// `CARGO_MANIFEST_DIR`.
 pub const BAML_STD_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/baml_std");
 
 /// YAML documentation for BAML language-reference topics, embedded at compile time.

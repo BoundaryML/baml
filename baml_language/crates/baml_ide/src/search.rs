@@ -505,7 +505,7 @@ function load_file(path: string) -> string {
 /// A zoned instant in time.
 class ZonedDateTime {
     /// Seconds since the epoch.
-    seconds int
+    seconds: int
 }
 
 enum Mood {

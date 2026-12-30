@@ -1,13 +1,13 @@
 ==================
-class with fields, both colon forms, attributes
+class with fields, separators, attributes
 ==================
 
 @dynamic
 class Resume {
   @description("Candidate name")
   @alias("full_name")
-  name string
-  email string?
+  name: string
+  email: string?
   level: Level,
   score: int;
 }
@@ -54,7 +54,7 @@ class with method and generic parameters
 ==================
 
 class Box<T> {
-  value T
+  value: T
 
   function get(self) -> T {
     self.value

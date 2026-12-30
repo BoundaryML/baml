@@ -106,7 +106,7 @@ function token_fired(t: baml.spawn.CancelToken) -> bool throws never {
 }
 
 class Counter {
-  n int
+  n: int
 
   function zero() -> Counter {
     Counter { n: 0 }

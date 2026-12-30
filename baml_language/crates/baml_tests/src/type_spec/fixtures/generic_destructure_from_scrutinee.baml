@@ -5,7 +5,7 @@
 // implements for interface heads but not classes, so it demands
 // explicit `Pack<int> { ... }` here.
 class Pack<T> {
-    value T
+    value: T
 }
 
 function f() -> int {

@@ -24,7 +24,7 @@ interface Pairable {
 }
 
 class P {
-    v int
+    v: int
 
     implements Pairable {
         function pair(x: P, y: int) -> int throws never { x.v + y }

@@ -27,7 +27,7 @@ function ProjectDiagnostics(
 ) -> reflect.Diagnostic[] throws never {
     root.compiler
         .CompileDiagnostics(
-            { "app/local.baml": `class Type<T> { value T }`, "main.baml": source },
+            { "app/local.baml": `class Type<T> { value: T }`, "main.baml": source },
             packages = { "app": app },
         )
         .filter((diagnostic) -> bool {
@@ -55,7 +55,7 @@ test "mounted_type_validation_is_fail_closed_and_a_namespace_does_not_shadow_a_p
     let app = AppPackage();
     root.compiler.AssertCompiles(
         {
-            "app/local.baml": `class Type<T> { value T }`,
+            "app/local.baml": `class Type<T> { value: T }`,
             "main.baml": `
                 function ok(
                     local: root.app.Type<int>,
@@ -72,7 +72,7 @@ test "mounted_type_validation_is_fail_closed_and_a_namespace_does_not_shadow_a_p
     // the mounted package.
     root.compiler.AssertCompiles(
         {
-            "app/local.baml": `class Type<T> { value T }`,
+            "app/local.baml": `class Type<T> { value: T }`,
             "main.baml": `function unshadowed(s: app.Status) -> int throws never { 0 }`,
         },
         packages = { "app": app },

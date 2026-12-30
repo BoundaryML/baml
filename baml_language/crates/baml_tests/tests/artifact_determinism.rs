@@ -18,8 +18,9 @@ use baml_compiler2_mir::{OptLevel, lower_package};
 use baml_db::{ProjectDatabase, SourceRootKind, SourceRootSpec};
 use baml_tests::engine::TestDbExt;
 
-/// The package under test: two files in two directories, a `test` block, and
-/// types and calls that cross both of its dependency edges.
+/// The package under test: two files in two directories, a `test` block, an
+/// impl in each file, and types and calls that cross both of its dependency
+/// edges.
 const LIB_FILES: [(&str, &str); 2] = [
     (
         "model.baml",
@@ -35,6 +36,14 @@ enum Mode {
 }
 
 type Anything = labels.Label | shapes.Rect | shapes.Circle | string
+
+interface Named {
+    function title(self) -> string throws never
+}
+
+implement Named for Mode {
+    function title(self) -> string throws never { "mode" }
+}
 "#,
     ),
     (
@@ -53,6 +62,10 @@ function pick(a: Anything, mode: Mode) -> Anything throws never {
         Mode.Draft => a,
         Mode.Final => "final",
     }
+}
+
+implement Named for Drawing {
+    function title(self) -> string throws never { self.name }
 }
 
 // No `throws` clause: the set is inferred, and it names a package of each
@@ -317,6 +330,22 @@ fn assert_same_artifacts(what: &str, varied: Load) {
 #[test]
 fn the_same_load_builds_the_same_artifacts() {
     assert_same_artifacts("nothing: the two loads are the same", BASELINE);
+}
+
+/// The stdlib's interfaces too, whose rows use every shape an export has.
+#[test]
+fn stdlib_interfaces_are_the_same_in_every_database() {
+    let interfaces = || {
+        let mut db = ProjectDatabase::new();
+        db.workspace(Path::new("/app"));
+        baml_base::LangPackage::ALL.map(|package| {
+            let root = baml_compiler2_hir::package::lang_roots(&db)
+                .get(package)
+                .unwrap_or_else(|| panic!("{} is installed", package.manifest_name()));
+            borsh::to_vec(&export_interface(&db, root)).expect("encode the interface")
+        })
+    };
+    assert!(interfaces() == interfaces());
 }
 
 #[test]

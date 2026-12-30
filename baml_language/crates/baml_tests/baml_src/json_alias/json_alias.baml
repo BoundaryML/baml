@@ -7,7 +7,7 @@
 // VM bug (reading an Instance field from a local throws `expected Instance, got Any`).
 // The helper returns the `data` field (null); we compare via assert.equal since it's optional.
 
-class Foo { data json }
+class Foo { data: json }
 
 // Helper: returns the `data` field from a freshly-constructed Foo.
 function foo_data() -> json {
@@ -72,7 +72,7 @@ test "let_json_map" {
 }
 
 class OptionalJsonField {
-    data json?
+    data: json?
 }
 
 function nested_map_in_optional_json_field() -> bool {
@@ -121,7 +121,7 @@ interface JsonTagged {
 }
 
 class JsonWrap<T> {
-    data T
+    data: T
 }
 
 implements JsonTagged for JsonWrap<json> {

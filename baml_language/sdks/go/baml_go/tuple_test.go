@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/boundaryml/baml-go/internal/cffi"
-	"google.golang.org/protobuf/proto"
 )
 
 func intStringTuple() BAMLType {
@@ -205,27 +204,5 @@ func TestUnregisteredDynamicTuplesDecodeAsTheListOfTheirSlotJoin(t *testing.T) {
 	got, err = DecodeAs[any](carriedTuple(optional, outboundInt(1), &cffi.BamlOutboundValue{}))
 	if err != nil || !reflect.DeepEqual(got, []any{int64(1), nil}) {
 		t.Fatalf("(int?, int?) = %#v, %v", got, err)
-	}
-}
-
-func TestReceivedTuplesRestateTheirCarriedType(t *testing.T) {
-	value := carriedTuple(intStringTuple(), outboundInt(1), outboundString("one"))
-	encoded, err := outboundToInbound(value.value, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := encoded.GetValueType(); !proto.Equal(got, intStringTuple().value) {
-		t.Fatalf("restated tuple states %v", got)
-	}
-	slots := encoded.GetListValue().GetValues()
-	if len(slots) != 2 || slots[0].GetIntValue() != 1 || slots[1].GetStringValue() != "one" {
-		t.Fatalf("restated slots %#v", slots)
-	}
-	if _, err := outboundToInbound(outboundTuple(outboundInt(1)).value, nil); err == nil {
-		t.Fatal("a tuple without its carried type was restated")
-	}
-	short := carriedTuple(intStringTuple(), outboundInt(1))
-	if _, err := outboundToInbound(short.value, nil); err == nil || !strings.Contains(err.Error(), "arity") {
-		t.Fatalf("an arity mismatch restated: %v", err)
 	}
 }

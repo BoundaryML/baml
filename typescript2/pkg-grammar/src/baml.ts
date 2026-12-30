@@ -1748,9 +1748,9 @@ backtickInterpolation.patterns = [
 const fieldTypeArguments: Rule = typeArgumentsRule('field-type-arguments', '');
 fieldTypeArguments.patterns = [comments, fieldTypeArguments, typeExpression];
 
-// `<name> <type>` inside a class body. The colon is optional: the parser accepts
-// both `name string` and `name: string` (parse_field eats an optional Colon), so
-// scope it only when present. Inline classes (`class E { code int }`) need the
+// `<name>: <type>` inside a class body. The language requires the colon, but it
+// may sit on a later line than the name and rules match one line at a time, so
+// it stays optional here. Inline classes (`class E { code: int }`) need the
 // `{` branch in addition to the normal start-of-line branch, and fields that
 // share a line (`{ a: int, b: string }`) start after and end before a `,`.
 const field: Rule = {

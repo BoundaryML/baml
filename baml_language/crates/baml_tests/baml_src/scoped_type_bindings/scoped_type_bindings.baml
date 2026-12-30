@@ -3,9 +3,9 @@
 // frame for the rest of its block. These tests pin that the bound name works
 // in every type position, and that the programs it produces run.
 
-class Holder<T> { label string }
+class Holder<T> { label: string }
 
-class Wrapper<T> { inner T }
+class Wrapper<T> { inner: T }
 
 function wrap<T>(v: T) -> Wrapper<T> throws never { Wrapper<T> { inner: v } }
 
@@ -87,7 +87,7 @@ test "every transport of a result keeps the runtime type" {
 
 // The error channel: a callee whose `throws` names the parameter compiles and
 // runs with a caller that declares no clause of its own.
-class Boom<T> { payload T }
+class Boom<T> { payload: T }
 
 function risky<T>(v: T, fail: bool) -> int throws Boom<T> {
     if (fail) { throw Boom<T> { payload: v } }
@@ -350,7 +350,7 @@ test "a partial clause publishes a scoped throw through the name it wrote" {
 // A runtime type cannot be written in a DECLARATION; the remedy is to bind it
 // inside a body and reach the declaration through an ordinary type
 // parameter. Pinned so the advice stays followable.
-class ParameterizedField<T> { value Wrapper<T> }
+class ParameterizedField<T> { value: Wrapper<T> }
 
 function takes_a_parameterized_field<T>(v: Wrapper<T>) -> reflect.Type throws never {
     reflect.Type.of_value(v.inner)

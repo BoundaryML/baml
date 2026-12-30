@@ -13,17 +13,17 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0151
 
   × function type must declare an explicit `throws` clause; add `throws never` if calling it cannot throw
-   ╭─[negative.baml:4:6]
- 4 │   cb (value: int) -> int
-   ·      ───────────────────
+   ╭─[negative.baml:4:7]
+ 4 │   cb: (value: int) -> int
+   ·       ───────────────────
    ╰────
 
   [type] E0151
 
   × function type must declare an explicit `throws` clause; add `throws never` if calling it cannot throw
-   ╭─[negative.baml:5:11]
- 5 │   opt_cb ((value: int) -> int)?
-   ·           ───────────────────
+   ╭─[negative.baml:5:12]
+ 5 │   opt_cb: ((value: int) -> int)?
+   ·            ───────────────────
    ╰────
 
   [type] E0151

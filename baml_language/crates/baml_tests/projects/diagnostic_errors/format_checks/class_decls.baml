@@ -6,26 +6,20 @@ class EmptyClass {
 
 // ===== Single field =====
 class SingleField {
-    name string
+    name: string
 }
 
 // ===== Multiple fields =====
 class MultiField {
-    name string
-    age int
-    active bool
-}
-
-// ===== Fields with colons =====
-class ColonFields {
     name: string
     age: int
+    active: bool
 }
 
 // ===== Field with single attribute =====
 class SingleAttrField {
     @sap.Description(text = "The user's name")
-    name string
+    name: string
 }
 
 // ===== Field with multiple attributes =====
@@ -37,46 +31,46 @@ class MultiAttrField {
     @sap.Alias(name = "sum")
     @sap.stream.Done
     @stream.not_null
-    summary string?
+    summary: string?
 }
 
 // ===== Field type + attr exceeding limit =====
 class LongAttrField {
     @sap.Description(text = "This is an extremely long description attribute value that should push the field definition well past the default line width limit of one hundred columns")
-    name string
+    name: string
     @sap.Description(text = "complex data")
     @sap.Alias(name = "payload")
     @sap.stream.Done
-    data map<string, int | string | bool>
+    data: map<string, int | string | bool>
     @sap.Description(text = "deeply nested config structure for testing wrapping")
-    config map<string, map<string, int | string | bool | null>>
+    config: map<string, map<string, int | string | bool | null>>
 }
 
 // ===== Field name + long union type exceeding limit =====
 class LongFieldTypes {
-    very_long_field_name_that_takes_up_space int | string | bool | float | null | int[] | string[]
-    another_long_field map<string, map<string, map<string, int | string | bool | float | null>>>
+    very_long_field_name_that_takes_up_space: int | string | bool | float | null | int[] | string[]
+    another_long_field: map<string, map<string, map<string, int | string | bool | float | null>>>
     callback_field: (first_param: int, second_param: string, third_param: bool) -> map<string, int> throws never
-    deeply_nested (int | (string | (bool | (float | null))))[]?
+    deeply_nested: (int | (string | (bool | (float | null))))[]?
 }
 
 // ===== Various type expressions on fields =====
 class TypeVariety {
-    simple string
-    optional string?
-    array int[]
+    simple: string
+    optional: string?
+    array: int[]
     nested_array: 
     int[][]
     union_type: int | string
     optional_union: (int | string)?
-    union_array (int | string)[]
-    generic map<string, int>
-    complex_generic map<string, int | string | bool>
+    union_array: (int | string)[]
+    generic: map<string, int>
+    complex_generic: map<string, int | string | bool>
     deep_generic:
  map<string, map<string, int[]>>
-    fn_type (x: int, y: int) -> string throws never
-    paren_union_array (int | string | bool)[]
-    triple_nested map<string, map<string, map<string, int>>>
+    fn_type: (x: int, y: int) -> string throws never
+    paren_union_array: (int | string | bool)[]
+    triple_nested: map<string, map<string, map<string, int>>>
 }
 
 // ===== Block attribute =====
@@ -89,7 +83,7 @@ class BlockAttributedClass {
 @first
 @streaming
 class MultiBlockAttr {
-    name string
+    name: string
 }
 
 // ===== Trivia on class declaration (line comments) =====
@@ -284,68 +278,68 @@ class TriviaMultiAttrBlock {
 
 // ===== Short class name =====
 class A {
-    x int
+    x: int
 }
 
 // ===== Long class name exceeding limit =====
 class ThisIsAnExtremelyLongClassNameThatDefinitelyExceedsTheOneHundredCharacterLineLimitAllByItself {
-    x int
+    x: int
 }
 
 // ===== Fields with various attribute types =====
 class AttributeVariety {
     @sap.Skip
-    a string
+    a: string
     @sap.Alias(name = "alt_name")
     b: string
     
     @sap.Description(text = "desc")
-    c string
+    c: string
     @sap.stream.Done
-    d string
+    d: string
     @stream.not_null
-    e string
+    e: string
     @stream.with_state
-    f string
+    f: string
 }
 
 // ===== Extraneous whitespace =====
 class    ExtraWhitespace    {
     @sap.Description(  text = "name"  )
     @sap.Alias(  name = "n"  )
-    name     string
-    age     int
+    name:     string
+    age:     int
 }
 
 // ===== Many fields =====
 class ManyFields {
-    field1 int
-    field2 int
-    field3 int
-    field4 int
-    field5 int
-    field6 int
-    field7 int
-    field8 int
-    field9 int
-    field10 int
+    field1: int
+    field2: int
+    field3: int
+    field4: int
+    field5: int
+    field6: int
+    field7: int
+    field8: int
+    field9: int
+    field10: int
 }
 
 // ===== Nested class types =====
 class Outer {
-    inner InnerNested
-    list InnerNested[]
+    inner: InnerNested
+    list: InnerNested[]
     optional: InnerNested?
-    mapping map<string, InnerNested>
+    mapping: map<string, InnerNested>
 }
 
 class InnerNested {
-    value int
+    value: int
 }
 
 // ===== Class with function member =====
 class WithMethod {
-    name string
+    name: string
 
     function greet() -> string {
         "hello"
@@ -354,7 +348,7 @@ class WithMethod {
 
 // ===== Class with function member that has wrapping signature =====
 class WithLongMethod {
-    name string
+    name: string
 
     function processData(first_input: map<string, int>, second_input: (int | string | bool)[], third_input: string) -> map<string, int | string | bool> {
         {"result": 1}
@@ -363,23 +357,23 @@ class WithLongMethod {
 
 // ===== Deeply nested class structure =====
 class DeepOuter {
-    level1 DeepLevel1
+    level1: DeepLevel1
 }
 
 class DeepLevel1 {
-    level2 DeepLevel2
+    level2: DeepLevel2
     items: DeepLevel2[]
-    mapping map<string, DeepLevel2>
+    mapping: map<string, DeepLevel2>
 }
 
 class DeepLevel2 {
-    level3 DeepLevel3
-    value int | string | bool | float | null
+    level3: DeepLevel3
+    value: int | string | bool | float | null
 }
 
 class DeepLevel3 {
     data: string
-    nested map<string, map<string, int>>
+    nested: map<string, map<string, int>>
 }
 
 // ===== Fields with trailing commas (Rust-style) =====
@@ -400,14 +394,14 @@ class TrailingSemicolons {
 class MixedDelimiters {
     a: string,
     b: int;
-    c bool
+    c: bool
     d: float,
 }
 
 // ===== Fields and methods mixed - fields get commas, methods don't =====
 class FieldsAndMethods {
     name: string
-    age int
+    age: int
 
     function greet() -> string {
         "hello"
@@ -426,13 +420,6 @@ class SingleFieldSemicolon {
     name: string;
 }
 
-// ===== No-colon fields with delimiters =====
-class NoColonDelimiters {
-    name string,
-    age int;
-    active bool
-}
-
 // ===== Fields with attributes and delimiters =====
 class AttrsWithDelimiters {
     @sap.Description(text = "name")
@@ -440,7 +427,7 @@ class AttrsWithDelimiters {
     @sap.Alias(name = "user_age")
     age: int;
     @sap.stream.Done
-    active bool
+    active: bool
 }
 
 // ===== Semicolon delimiter with trailing comment (trivia preservation) =====

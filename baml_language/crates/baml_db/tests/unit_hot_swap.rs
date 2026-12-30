@@ -13,7 +13,7 @@ use baml_db::{
 /// Calls within the package that pass allocations along, which is what hot
 /// swapping changes the treatment of where it changes anything.
 const SOURCE: &str = "\
-class Point { x int }
+class Point { x: int }
 function make(x: int) -> Point { Point { x: x } }
 function read(p: Point) -> int { p.x }
 function keep(ps: Point[], p: Point) -> Point[] { ps.push(p); ps }

@@ -363,7 +363,7 @@ interface PSource {
 }
 
 class PText {
-  text string
+  text: string
 
   implements PSource {
     type Item = string

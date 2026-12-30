@@ -806,7 +806,8 @@ const _: fn() = || {
     send_sync::<SpanRecord<btel_snapshot::Snapshot, btel_snapshot::Snapshot>>();
 };
 
-/// Borrowed semantic view for inspection; the hot processor dispatches directly.
+/// Borrowed semantic view for inspection; the hot consumers match
+/// the variants and read the payload through `SpanRecord::completion_as`.
 #[derive(Debug)]
 pub struct FunctionCompletionRef<'a, V> {
     pub id: TelemetryId,
@@ -823,518 +824,141 @@ pub struct FunctionCompletionRef<'a, V> {
 }
 impl<I, V> SpanRecord<I, V> {
     pub fn completion(&self) -> Option<FunctionCompletionRef<'_, V>> {
+        use InvocationOutcome::{Cancelled, Errored, Ok, Panicked};
+        // Outcome, reentry, requires announcement, late.
+        let completed = |outcome, reentry, requires_announcement, late| {
+            self.completion_as(outcome, reentry, requires_announcement, late)
+        };
         match self {
-            Self::FunctionSpanCompletionOk {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Ok,
-                reentry: false,
-                requires_announcement: false,
-                late: false,
-            }),
-            Self::FunctionSpanCompletionOkNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Ok,
-                reentry: false,
-                requires_announcement: true,
-                late: false,
-            }),
-            Self::FunctionSpanCompletionOkReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Ok,
-                reentry: true,
-                requires_announcement: false,
-                late: false,
-            }),
-            Self::FunctionSpanCompletionOkReentryNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Ok,
-                reentry: true,
-                requires_announcement: true,
-                late: false,
-            }),
-            Self::FunctionSpanCompletionErrored {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Errored,
-                reentry: false,
-                requires_announcement: false,
-                late: false,
-            }),
-            Self::FunctionSpanCompletionErroredNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Errored,
-                reentry: false,
-                requires_announcement: true,
-                late: false,
-            }),
-            Self::FunctionSpanCompletionErroredReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Errored,
-                reentry: true,
-                requires_announcement: false,
-                late: false,
-            }),
-            Self::FunctionSpanCompletionErroredReentryNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Errored,
-                reentry: true,
-                requires_announcement: true,
-                late: false,
-            }),
-            Self::FunctionSpanCompletionCancelled {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Cancelled,
-                reentry: false,
-                requires_announcement: false,
-                late: false,
-            }),
-
-            Self::FunctionSpanCompletionPanicked {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Panicked,
-                reentry: false,
-                requires_announcement: false,
-                late: false,
-            }),
-            Self::FunctionSpanCompletionCancelledNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Cancelled,
-                reentry: false,
-                requires_announcement: true,
-                late: false,
-            }),
-
-            Self::FunctionSpanCompletionPanickedNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Panicked,
-                reentry: false,
-                requires_announcement: true,
-                late: false,
-            }),
-            Self::FunctionSpanCompletionCancelledReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Cancelled,
-                reentry: true,
-                requires_announcement: false,
-                late: false,
-            }),
-
-            Self::FunctionSpanCompletionPanickedReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Panicked,
-                reentry: true,
-                requires_announcement: false,
-                late: false,
-            }),
-            Self::FunctionSpanCompletionCancelledReentryNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Cancelled,
-                reentry: true,
-                requires_announcement: true,
-                late: false,
-            }),
-
-            Self::FunctionSpanCompletionPanickedReentryNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Panicked,
-                reentry: true,
-                requires_announcement: true,
-                late: false,
-            }),
-            Self::LateFunctionSpanCompletionOk {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Ok,
-                reentry: false,
-                requires_announcement: false,
-                late: true,
-            }),
-            Self::LateFunctionSpanCompletionOkReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Ok,
-                reentry: true,
-                requires_announcement: false,
-                late: true,
-            }),
-            Self::LateFunctionSpanCompletionErrored {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Errored,
-                reentry: false,
-                requires_announcement: false,
-                late: true,
-            }),
-            Self::LateFunctionSpanCompletionErroredReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Errored,
-                reentry: true,
-                requires_announcement: false,
-                late: true,
-            }),
-            Self::LateFunctionSpanCompletionCancelled {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Cancelled,
-                reentry: false,
-                requires_announcement: false,
-                late: true,
-            }),
-
-            Self::LateFunctionSpanCompletionPanicked {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Panicked,
-                reentry: false,
-                requires_announcement: false,
-                late: true,
-            }),
-            Self::LateFunctionSpanCompletionCancelledReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Cancelled,
-                reentry: true,
-                requires_announcement: false,
-                late: true,
-            }),
-
-            Self::LateFunctionSpanCompletionPanickedReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => Some(FunctionCompletionRef {
-                id: *id,
-                parent_id: *parent_id,
-                call_path: *call_path,
-                entered_at: *entered_at,
-                exited_at: *exited_at,
-                await_time: *await_time,
-                captured_value: captured_value.as_ref(),
-                outcome: InvocationOutcome::Panicked,
-                reentry: true,
-                requires_announcement: false,
-                late: true,
-            }),
+            Self::FunctionSpanCompletionOk { .. } => completed(Ok, false, false, false),
+            Self::FunctionSpanCompletionOkNeedsAnnouncement { .. } => {
+                completed(Ok, false, true, false)
+            }
+            Self::FunctionSpanCompletionOkReentry { .. } => completed(Ok, true, false, false),
+            Self::FunctionSpanCompletionOkReentryNeedsAnnouncement { .. } => {
+                completed(Ok, true, true, false)
+            }
+            Self::FunctionSpanCompletionErrored { .. } => completed(Errored, false, false, false),
+            Self::FunctionSpanCompletionErroredNeedsAnnouncement { .. } => {
+                completed(Errored, false, true, false)
+            }
+            Self::FunctionSpanCompletionErroredReentry { .. } => {
+                completed(Errored, true, false, false)
+            }
+            Self::FunctionSpanCompletionErroredReentryNeedsAnnouncement { .. } => {
+                completed(Errored, true, true, false)
+            }
+            Self::FunctionSpanCompletionCancelled { .. } => {
+                completed(Cancelled, false, false, false)
+            }
+            Self::FunctionSpanCompletionCancelledNeedsAnnouncement { .. } => {
+                completed(Cancelled, false, true, false)
+            }
+            Self::FunctionSpanCompletionCancelledReentry { .. } => {
+                completed(Cancelled, true, false, false)
+            }
+            Self::FunctionSpanCompletionCancelledReentryNeedsAnnouncement { .. } => {
+                completed(Cancelled, true, true, false)
+            }
+            Self::FunctionSpanCompletionPanicked { .. } => completed(Panicked, false, false, false),
+            Self::FunctionSpanCompletionPanickedNeedsAnnouncement { .. } => {
+                completed(Panicked, false, true, false)
+            }
+            Self::FunctionSpanCompletionPanickedReentry { .. } => {
+                completed(Panicked, true, false, false)
+            }
+            Self::FunctionSpanCompletionPanickedReentryNeedsAnnouncement { .. } => {
+                completed(Panicked, true, true, false)
+            }
+            Self::LateFunctionSpanCompletionOk { .. } => completed(Ok, false, false, true),
+            Self::LateFunctionSpanCompletionOkReentry { .. } => completed(Ok, true, false, true),
+            Self::LateFunctionSpanCompletionErrored { .. } => {
+                completed(Errored, false, false, true)
+            }
+            Self::LateFunctionSpanCompletionErroredReentry { .. } => {
+                completed(Errored, true, false, true)
+            }
+            Self::LateFunctionSpanCompletionCancelled { .. } => {
+                completed(Cancelled, false, false, true)
+            }
+            Self::LateFunctionSpanCompletionCancelledReentry { .. } => {
+                completed(Cancelled, true, false, true)
+            }
+            Self::LateFunctionSpanCompletionPanicked { .. } => {
+                completed(Panicked, false, false, true)
+            }
+            Self::LateFunctionSpanCompletionPanickedReentry { .. } => {
+                completed(Panicked, true, false, true)
+            }
             _ => None,
+        }
+    }
+
+    /// A function completion's payload with the outcome, reentry and form its
+    /// variant stands for, which the caller has already matched. Passing them
+    /// as constants keeps the hot consumers free of a second dispatch. Every
+    /// completion variant has the same fields, so reading them needs none.
+    #[inline(always)]
+    pub fn completion_as(
+        &self,
+        outcome: InvocationOutcome,
+        reentry: bool,
+        requires_announcement: bool,
+        late: bool,
+    ) -> Option<FunctionCompletionRef<'_, V>> {
+        macro_rules! payload {
+            ($($variant:ident)|+) => {
+                match self {
+                    $(Self::$variant {
+                        id,
+                        parent_id,
+                        call_path,
+                        entered_at,
+                        exited_at,
+                        await_time,
+                        captured_value,
+                    })|+ => Some(FunctionCompletionRef {
+                        id: *id,
+                        parent_id: *parent_id,
+                        call_path: *call_path,
+                        entered_at: *entered_at,
+                        exited_at: *exited_at,
+                        await_time: *await_time,
+                        outcome,
+                        reentry,
+                        requires_announcement,
+                        late,
+                        captured_value: captured_value.as_ref(),
+                    }),
+                    _ => None,
+                }
+            };
+        }
+        payload! {
+            FunctionSpanCompletionOk
+            | FunctionSpanCompletionOkNeedsAnnouncement
+            | FunctionSpanCompletionOkReentry
+            | FunctionSpanCompletionOkReentryNeedsAnnouncement
+            | FunctionSpanCompletionErrored
+            | FunctionSpanCompletionErroredNeedsAnnouncement
+            | FunctionSpanCompletionErroredReentry
+            | FunctionSpanCompletionErroredReentryNeedsAnnouncement
+            | FunctionSpanCompletionCancelled
+            | FunctionSpanCompletionCancelledNeedsAnnouncement
+            | FunctionSpanCompletionCancelledReentry
+            | FunctionSpanCompletionCancelledReentryNeedsAnnouncement
+            | FunctionSpanCompletionPanicked
+            | FunctionSpanCompletionPanickedNeedsAnnouncement
+            | FunctionSpanCompletionPanickedReentry
+            | FunctionSpanCompletionPanickedReentryNeedsAnnouncement
+            | LateFunctionSpanCompletionOk
+            | LateFunctionSpanCompletionOkReentry
+            | LateFunctionSpanCompletionErrored
+            | LateFunctionSpanCompletionErroredReentry
+            | LateFunctionSpanCompletionCancelled
+            | LateFunctionSpanCompletionCancelledReentry
+            | LateFunctionSpanCompletionPanicked
+            | LateFunctionSpanCompletionPanickedReentry
         }
     }
 }

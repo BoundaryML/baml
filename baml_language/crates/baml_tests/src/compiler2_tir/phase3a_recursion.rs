@@ -75,19 +75,19 @@ fn class_required_cycle_matrix() {
     insta::assert_snapshot!(render_labeled_cases(&[
         (
             "class_field_self_reference + class_required_field_self_cycle (duplicate self-cycle)",
-            "class Node { next Node }",
+            "class Node { next: Node }",
         ),
         (
             "class_field_mutual_reference + class_required_field_mutual_cycle (duplicate two-node cycle)",
-            "class Husband { wife Wife }\nclass Wife { husband Husband }",
+            "class Husband { wife: Wife }\nclass Wife { husband: Husband }",
         ),
         (
             "class_required_field_three_way_cycle",
-            "class A { b B }\nclass B { c C }\nclass C { a A }",
+            "class A { b: B }\nclass B { c: C }\nclass C { a: A }",
         ),
         (
             "class_required_tuple_element_cycle",
-            "class Knot { next (int, Knot) }",
+            "class Knot { next: (int, Knot) }",
         ),
     ]));
 }
@@ -97,19 +97,19 @@ fn class_structural_guard_matrix() {
     insta::assert_snapshot!(render_labeled_cases(&[
         (
             "class_optional_field_breaks_cycle",
-            "class A { b B? }\nclass B { a A }",
+            "class A { b: B? }\nclass B { a: A }",
         ),
         (
             "class_optional_tuple_element_breaks_cycle",
-            "class Link { next (int, Link?) }",
+            "class Link { next: (int, Link?) }",
         ),
         (
             "class_list_field_breaks_cycle",
-            "class A { bs B[] }\nclass B { a A }",
+            "class A { bs: B[] }\nclass B { a: A }",
         ),
         (
             "class_map_field_breaks_cycle",
-            "class A { bm map<string, B> }\nclass B { a A }",
+            "class A { bm: map<string, B> }\nclass B { a: A }",
         ),
     ]));
 }
@@ -119,11 +119,11 @@ fn class_cycle_alias_transparency_matrix() {
     insta::assert_snapshot!(render_labeled_cases(&[
         (
             "class_cycle_through_type_alias",
-            "class A { b AliasB }\ntype AliasB = B\nclass B { a A }",
+            "class A { b: AliasB }\ntype AliasB = B\nclass B { a: A }",
         ),
         (
             "class_cycle_broken_by_alias_to_optional",
-            "class A { b AliasB }\ntype AliasB = B?\nclass B { a A }",
+            "class A { b: AliasB }\ntype AliasB = B?\nclass B { a: A }",
         ),
     ]));
 }
@@ -133,11 +133,11 @@ fn class_union_cycle_matrix() {
     insta::assert_snapshot!(render_labeled_cases(&[
         (
             "class_union_field_all_variants_same_class",
-            "class A { b B | B }\nclass B { a A }",
+            "class A { b: B | B }\nclass B { a: A }",
         ),
         (
             "class_union_field_different_variants_breaks_cycle",
-            "class A { b B | string }\nclass B { a A }",
+            "class A { b: B | string }\nclass B { a: A }",
         ),
     ]));
 }

@@ -36,22 +36,16 @@ Image references use upstream tags without digest pins so builds can receive upd
 
 | Upstream repository:tag | Consumers | Image selection |
 | --- | --- | --- |
-| `rust-cross/manylinux_2_28-cross:aarch64` | GNU ARM64 toolchain, wrapper, Node SDK | [Platform contract](../release/platforms.json), [Node workflow](../.github/workflows/build2-nodejs-sdk.reusable.yaml) |
+| `rust-cross/manylinux_2_28-cross:aarch64` | GNU ARM64 toolchain and wrapper | [Platform contract](../release/platforms.json) |
 | `rust-cross/manylinux2014-cross:x86_64` | GNU x86_64 toolchain and wrapper | [Platform contract](../release/platforms.json) |
-| `rust-cross/rust-musl-cross:aarch64-musl` | ARM64 Python musl wheel | Python `container` in the platform contract, forwarded by the [Python workflow](../.github/workflows/build2-python-sdk.reusable.yaml) |
-| `rust-cross/rust-musl-cross:x86_64-musl` | x86_64 Python musl wheel | Python `container` in the platform contract, forwarded by the Python workflow |
-| `cross-rs/aarch64-unknown-linux-gnu:0.2.5` | ARM64 CFFI | [Cross.toml](../baml_language/Cross.toml) |
-| `cross-rs/x86_64-unknown-linux-gnu:0.2.5` | x86_64 CFFI | Cross.toml |
-| `cross-rs/aarch64-unknown-linux-musl:0.2.5` | ARM64 CFFI and Java musl | Cross.toml |
-| `cross-rs/x86_64-unknown-linux-musl:0.2.5` | x86_64 CFFI and Java musl | Cross.toml |
 
-The authoritative entry point is [release-baml-language.yml](../.github/workflows/release-baml-language.yml). Its [toolchain](../.github/workflows/build2-toolchain.reusable.yaml) and [wrapper](../.github/workflows/build2-wrapper.reusable.yaml) workflows consume platform-contract images; their temporary `CROSS_CONFIG` takes precedence over workspace defaults. The [CFFI](../.github/workflows/build2-bridge-cffi.reusable.yaml) and [Java](../.github/workflows/build2-java-sdk.reusable.yaml) workflows run from `baml_language` and use its `Cross.toml`, preserving environment passthrough. Local `cross` builds from that workspace use the same cache.
+The authoritative entry point is [release-baml-language.yml](../.github/workflows/release-baml-language.yml). Its [toolchain](../.github/workflows/build2-toolchain.reusable.yaml) and [wrapper](../.github/workflows/build2-wrapper.reusable.yaml) workflows consume platform-contract images through a temporary `CROSS_CONFIG`.
 
-The explicit Python override is necessary because [maturin-action](https://github.com/PyO3/maturin-action#inputs) otherwise constructs its own GHCR musl reference. [Cross target image overrides](https://github.com/cross-rs/cross/wiki/Configuration#targettargetimage) similarly bypass cross 0.2.5's implicit GHCR defaults. Merely replacing literal `ghcr.io` strings in workflow YAML misses these paths.
+[Cross target image overrides](https://github.com/cross-rs/cross/wiki/Configuration#targettargetimage) bypass cross 0.2.5's implicit GHCR defaults. Merely replacing literal `ghcr.io` strings in workflow YAML misses this path.
 
-This changes image delivery while preserving the existing image tags, entrypoints, mounts, runners, compilers, and artifact policies. Python keeps `musllinux_1_1`, its existing GNU manylinux policies, and the Python 3.10 abi3 floor. The rust-cross index exposes both Linux amd64 and arm64 host variants; cross-rs 0.2.5 uses amd64 hosts even when cross-compiling to aarch64. Existing native ARM versus cross-compilation choices are unchanged.
+This changes image delivery while preserving the existing image tags, entrypoints, mounts, runners, compilers, and artifact policies. The rust-cross index exposes both Linux amd64 and arm64 host variants; cross-rs 0.2.5 uses amd64 hosts even when cross-compiling to aarch64. Existing native ARM versus cross-compilation choices are unchanged.
 
-Alpine, Microsoft, Quay, and Docker Hub images are unchanged. The PyPI publishing action's own `ghcr.io/pypa/gh-action-pypi-publish` image is outside this rust-cross/cross-rs migration. Legacy `engine` release workflows and integration-test Dockerfiles are also outside the BAML Language release graph and are not migrated here. This does not eliminate every repository dependency on GHCR or GitHub.
+Alpine, Microsoft, Quay, and Docker Hub images are unchanged. Legacy `engine` release workflows and integration-test Dockerfiles are also outside the BAML Language release graph and are not migrated here. This does not eliminate every repository dependency on GHCR or GitHub.
 
 ## Administrative setup and inspection
 

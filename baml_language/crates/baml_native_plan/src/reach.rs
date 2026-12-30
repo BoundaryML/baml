@@ -631,9 +631,7 @@ fn classify_builtin(
             Bep092Dispatch::NotBep092
         }
         (_, Some(Some(name))) => Bep092Dispatch::ExternalCrate(name),
-        _ if is_trace || is_ai_internal_sanitize || is_code_tree => {
-            Bep092Dispatch::RuntimeBuiltin
-        }
+        _ if is_trace || is_ai_internal_sanitize || is_code_tree => Bep092Dispatch::RuntimeBuiltin,
         _ if reflect_free(&["signature"]) => Bep092Dispatch::RuntimeBuiltin,
         _ if is_reflect
             && matches!(&lf.key, FuncKey::Method { class, name } if {

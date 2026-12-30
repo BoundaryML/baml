@@ -9,7 +9,7 @@ interface Sound {
 //# class comment
 class Dog {
     //# field comment
-    name string
+    name: string
     //# implements comment
     implements Sound {
         //# method comment

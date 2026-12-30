@@ -134,9 +134,9 @@ fn file_uri(path: &Path) -> Url {
     Url::from_file_path(path).expect("absolute path")
 }
 
-const VALID: &str = "class Point {\n    x int\n    y int\n}\n";
-const BROKEN: &str = "class Broken {\n    v NoSuchType\n}\n";
-const FIXED: &str = "class Broken {\n    v int\n}\n";
+const VALID: &str = "class Point {\n    x: int\n    y: int\n}\n";
+const BROKEN: &str = "class Broken {\n    v: NoSuchType\n}\n";
+const FIXED: &str = "class Broken {\n    v: int\n}\n";
 
 #[test]
 fn stdio_transcript_end_to_end() {

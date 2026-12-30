@@ -20,8 +20,8 @@ test "parse_quoted_cells" {
 // ─── Typed decode ───────────────────────────────────────────────────────────
 
 class CsvSmokeLead {
-    company string
-    score float?
+    company: string
+    score: float?
 }
 
 /// Typed decode into a user class, with an optional null cell.
@@ -48,8 +48,8 @@ enum CsvSmokeColor {
 }
 
 class CsvSmokeEnumRow {
-    name string
-    color CsvSmokeColor
+    name: string
+    color: CsvSmokeColor
 }
 
 /// Regression: a user-package enum field must resolve when decoding typed rows.
@@ -95,8 +95,8 @@ test "reader_streaming_get" {
 // ─── Round-trip ─────────────────────────────────────────────────────────────
 
 class CsvSmokeVerdict {
-    id int
-    label string
+    id: int
+    label: string
 }
 
 /// Round-trip: stringify rows of a class, then decode them back.
@@ -163,8 +163,8 @@ test "on_error_skip" {
 // ─── Markdown rendering ─────────────────────────────────────────────────────
 
 class CsvSmokeKpi {
-    metric string
-    q1 float
+    metric: string
+    q1: float
 }
 
 /// Markdown rendering for prompt context.
@@ -182,7 +182,7 @@ test "to_markdown_table" {
 // ─── Generic method returns ─────────────────────────────────────────────────
 
 class CsvSmokeIntRow {
-    n int
+    n: int
 }
 
 /// Static typing probe: generic method returns must substitute at user sites.

@@ -3,11 +3,11 @@
 // typed `e` as the whole caught union, so `e.m` was a field-on-union
 // error).
 class Boom {
-    m string
+    m: string
 }
 
 class Kapow {
-    n int
+    n: int
 }
 
 function risky() -> string throws root.Boom | root.Kapow {

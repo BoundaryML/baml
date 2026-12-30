@@ -30,8 +30,9 @@ pub fn respond<S>(
 ) -> CompilerResponse<S> {
     match request {
         CompilerRequest::Tree(question) => CompilerResponse::Tree(tree::answer(question)),
-        CompilerRequest::Compile(request) => compile(request, opt, &emit)
-            .unwrap_or_else(CompilerResponse::Err),
+        CompilerRequest::Compile(request) => {
+            compile(request, opt, &emit).unwrap_or_else(CompilerResponse::Err)
+        }
     }
 }
 
@@ -81,10 +82,14 @@ impl<S> Host for Replay<'_, S> {
     }
 
     fn kept(&mut self, key: &str) -> Option<Self::Program> {
-        self.runs.loaded.iter().any(|loaded| loaded == key).then(|| Program {
-            key: key.to_string(),
-            package: std::cell::Cell::new(None),
-        })
+        self.runs
+            .loaded
+            .iter()
+            .any(|loaded| loaded == key)
+            .then(|| Program {
+                key: key.to_string(),
+                package: std::cell::Cell::new(None),
+            })
     }
 
     fn build(

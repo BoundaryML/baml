@@ -1,6 +1,6 @@
 // Native coverage for the associated-type `baml.iter` stdlib.
 
-class IterLoopBox { value int }
+class IterLoopBox { value: int }
 
 class IterShadow {
   function iter(self) -> string {

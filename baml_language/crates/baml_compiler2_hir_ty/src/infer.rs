@@ -18303,7 +18303,7 @@ type A<T extends Marker> = I<T>
         assert!(has_marker_mismatch(&errors), "top-level: got {errors:?}");
 
         let nested_bad = format!(
-            "{preamble}class Box<T> {{ value T }}\nfunction check_fn(v: Box<I<int, Item = string>>) -> int {{ let x: Box<A<_, Item = string>> = v\n 1 }}"
+            "{preamble}class Box<T> {{ value: T }}\nfunction check_fn(v: Box<I<int, Item = string>>) -> int {{ let x: Box<A<_, Item = string>> = v\n 1 }}"
         );
         let nested_errors = infer_function_errors(&nested_bad, "check_fn");
         assert!(

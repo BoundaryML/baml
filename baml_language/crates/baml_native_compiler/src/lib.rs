@@ -42,7 +42,7 @@ pub fn compile_scion(request: &CompilerRequest) -> ScionCompileResponse {
             &TargetTriple::host(),
             &opts,
         )
-            .map_err(|error| UnitDiagnostic::error("E_NATIVE_EMIT", error.to_string()))?;
+        .map_err(|error| UnitDiagnostic::error("E_NATIVE_EMIT", error.to_string()))?;
         scion.diagnostics = compiled.warnings;
         Ok(Box::new(scion))
     })

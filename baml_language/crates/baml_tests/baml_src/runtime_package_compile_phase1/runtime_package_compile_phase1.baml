@@ -44,7 +44,7 @@ function rpc_compile_method_plugin() -> reflect.Package {
                 }
 
                 class Host {
-                    name string
+                    name: string
                     function greet(self, punct: string) -> string throws never {
                         "hi " + self.name + punct
                     }
@@ -58,7 +58,7 @@ function rpc_compile_method_plugin() -> reflect.Package {
                     }
                 }
 
-                class Other { id int }
+                class Other { id: int }
                 implement Describable for Other {
                     function describe(self) -> string throws never {
                         "other#" + self.id.to_string()
@@ -76,7 +76,7 @@ function rpc_compile_method_plugin() -> reflect.Package {
     reflect.Package.compile(
         {
             "plugin.baml": `
-                class Widget { name string }
+                class Widget { name: string }
 
                 implement app.Describable for Widget {
                     function describe(self) -> string throws never {
@@ -283,8 +283,8 @@ function rpc_schema_package() -> reflect.Package {
         {
             "schema.baml": `
                 class ExtractedRecord {
-                    account string
-                    amount int
+                    account: string
+                    amount: int
                 }
             `,
         },
@@ -358,7 +358,7 @@ test "render prompt uses the runtime package schema" {
 }
 
 test "runtime package declarations are stable per package and generative per compile" {
-    let files = { "schema.baml": `class ExtractedRecord { account string amount int }` };
+    let files = { "schema.baml": `class ExtractedRecord { account: string amount: int }` };
     let first = reflect.Package.compile(files);
     let second = reflect.Package.compile(files);
     let a = first.get_class("root.ExtractedRecord");
@@ -377,9 +377,9 @@ test "runtime package and declarations survive major collection" {
 }
 
 test "runtime compile honors namespaces and mounted dependencies" {
-    let base = reflect.Package.compile({ "models/base.baml": `class Base { id string }` });
+    let base = reflect.Package.compile({ "models/base.baml": `class Base { id: string }` });
     let child = reflect.Package.compile(
-        { "child.baml": `class Child { base dep.models.Base }` },
+        { "child.baml": `class Child { base: dep.models.Base }` },
         packages = { "dep": base },
     );
     assert.is_true(base.find_class("root.models.Base") != null);
@@ -396,7 +396,7 @@ test "mounted runtime types do not leak into phantom stub diagnostics" {
         {
             "dependency.baml": `
                 interface CarriesRuntimeMint {
-                    item app.RpcRuntimeMinted
+                    item: app.RpcRuntimeMinted
                 }
                 function make_runtime_minted() -> app.RpcRuntimeMinted {
                     app.RpcRuntimeMinted { value: "ok" }
@@ -518,7 +518,7 @@ test "alias maps are order-independent and cannot shadow stdlib" {
     let root_package = reflect.Package.compile(
         {
             "app.baml": `
-                class AgentState { goal string history string[] }
+                class AgentState { goal: string history: string[] }
                 function Plan(state: AgentState) -> string {
                     "planned " + state.goal
                 }
@@ -572,7 +572,7 @@ test "package tests enumerate invocable zero-argument functions" {
 }
 
 test "one package under two aliases is one package" {
-    let root_package = reflect.Package.compile({ "twin.baml": `class Twin { x int }` });
+    let root_package = reflect.Package.compile({ "twin.baml": `class Twin { x: int }` });
     let generated = reflect.Package.compile(
         {
             "main.baml": `

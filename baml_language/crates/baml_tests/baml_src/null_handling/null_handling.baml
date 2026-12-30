@@ -7,22 +7,22 @@
 // Results are declared as optional types.
 
 class NhProfile {
-    name string
-    address string?
-    scores int[]?
-    settings map<string, string>?
+    name: string
+    address: string?
+    scores: int[]?
+    settings: map<string, string>?
 }
 
 class NhUser {
-    id int
-    profile NhProfile?
+    id: int
+    profile: NhProfile?
 }
 
 class NhNode {
-    value int
-    next NhNode?
-    children NhNode[]?
-    labels map<string, NhNode>?
+    value: int
+    next: NhNode?
+    children: NhNode[]?
+    labels: map<string, NhNode>?
 }
 
 // ============================================================================
@@ -206,15 +206,15 @@ test "combined_compound_assign_lhs_null_skips" {
 // the union (not a single class).
 // A shared member accessed on a union (`(NhCat | NhDog).sound`) is reachable
 // only through an interface both arms implement.
-interface NhHasSound { sound string }
+interface NhHasSound { sound: string }
 
 class NhCat {
-    sound string
+    sound: string
     implements NhHasSound {}
 }
 
 class NhDog {
-    sound string
+    sound: string
     implements NhHasSound {}
 }
 

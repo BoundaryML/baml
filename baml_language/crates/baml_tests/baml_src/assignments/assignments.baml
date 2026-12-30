@@ -15,32 +15,32 @@
 // COMMENTED OUT below — they hit a compiler2 bug (`TypeError: expected Instance/Array, got Any`).
 
 class Counter {
-  value int
+  value: int
 }
 
 class Data {
-  value int
-  active bool
+  value: int
+  active: bool
 }
 
 class Stats {
-  score int
+  score: int
 }
 
 class Inner {
-  value int
+  value: int
 }
 
 class Outer {
-  inner Inner
+  inner: Inner
 }
 
 class Item {
-  count int
+  count: int
 }
 
 class Factory {
-  counter Counter
+  counter: Counter
 
   function get_counter(self) -> Counter {
     self.counter
@@ -245,7 +245,7 @@ test "method_call_field_assignment_with_copy" {
 // store target instead of the actual instance returned by the method.
 //
 // class AssData {
-//     value int
+//     value: int
 //
 //     function get_self(self) -> AssData {
 //         self
@@ -253,7 +253,7 @@ test "method_call_field_assignment_with_copy" {
 // }
 //
 // class AssContainer {
-//     data AssData
+//     data: AssData
 //
 //     function get_data(self) -> AssData {
 //         self.data
@@ -286,11 +286,11 @@ test "method_call_field_assignment_with_copy" {
 // the concrete array type, making the index load fail.
 //
 // class MtaaItem {
-//     value int
+//     value: int
 // }
 //
 // class MtaaContainer {
-//     data MtaaItem[]
+//     data: MtaaItem[]
 //
 //     function get_nested(self) -> MtaaItem[] {
 //         self.data
@@ -316,11 +316,11 @@ test "method_call_field_assignment_with_copy" {
 // at runtime with TypeError: the compiler emits Any as the store target.
 //
 // class MfaCounter {
-//     value int
+//     value: int
 // }
 //
 // class MfaFactory {
-//     counter MfaCounter
+//     counter: MfaCounter
 //
 //     function get_counter(self) -> MfaCounter {
 //         self.counter

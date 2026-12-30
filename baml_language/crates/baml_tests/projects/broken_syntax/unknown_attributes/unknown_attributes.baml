@@ -4,7 +4,7 @@
 @vendor.tag
 class Person {
   @custom("field-extra")
-  name string
+  name: string
 }
 
 @custom("enum-extra")
@@ -28,9 +28,9 @@ function helper(value: string) -> string {
 // A known attribute with the wrong argument shape stores nothing.
 class Malformed {
   @description
-  a string
+  a: string
   @description(unquoted)
-  b string
+  b: string
   @skip("why")
-  c string
+  c: string
 }

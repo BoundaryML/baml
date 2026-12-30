@@ -17,12 +17,12 @@ function squares(c: reflect.Package) -> reflect.Package {
     reflect.Package.compile(
         { "b.baml": `
             class Square {
-                side int
+                side: int
                 implements c.Shape {
                     function area(self) -> int throws never { self.side * self.side }
                 }
             }
-            class Circle { r int }
+            class Circle { r: int }
             implement c.Shape for Circle {
                 function area(self) -> int throws never { 3 * self.r * self.r }
                 function describe(self) -> string throws never { "circle" }
@@ -67,7 +67,7 @@ function without_the_third_package() -> int {
 function through_a_standard_library_interface() -> string {
     let app = reflect.Package.compile({ "w.baml": `
         class Widget {
-            n int
+            n: int
             implements baml.ToString {
                 function to_string(self) -> string throws never { "widget" }
             }

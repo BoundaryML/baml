@@ -43,7 +43,7 @@ test "AnyClass blanket bound does not expose members on nonclasses" {
                 interface Wrapped {
                     function tag(self) -> string throws never
                 }
-                class Box<T> { value T }
+                class Box<T> { value: T }
                 implements<T extends reflect.AnyClass> Wrapped for Box<T> {
                     function tag(self) -> string { "wrapped:" + self.value.type().to_string() }
                 }
@@ -78,9 +78,9 @@ test "an in-body implements block belongs to its own class, not a namesake" {
         {
             "main.baml": `
                 interface Sized { function size(self) -> int }
-                class A { n int }
+                class A { n: int }
                 class A {
-                    size int
+                    size: int
                     implements Sized { function size(self) -> int { self.size } }
                 }
             `,

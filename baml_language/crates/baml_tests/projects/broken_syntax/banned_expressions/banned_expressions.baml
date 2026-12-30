@@ -40,22 +40,22 @@ function ParenAssignInLet() -> int {
 // ============================================================================
 
 class Profile {
-  name string
-  address string?
-  scores int[]?
-  settings map<string, string>?
+  name: string
+  address: string?
+  scores: int[]?
+  settings: map<string, string>?
 }
 
 class User {
-  id int
-  profile Profile?
+  id: int
+  profile: Profile?
 }
 
 class Node {
-  value int
-  next Node?
-  children Node[]?
-  labels map<string, Node>?
+  value: int
+  next: Node?
+  children: Node[]?
+  labels: map<string, Node>?
 }
 
 // Parenthesized safe-assign on optional field chain used as a value.

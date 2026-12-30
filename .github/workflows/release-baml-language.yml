@@ -25,7 +25,7 @@ run-name: "${{ inputs.channel }} release${{ inputs.dry_run && ' (dry run)' || ''
 #
 # That is deliberately not a `workflow_run` trigger -- crates.io refuses to mint
 # a Trusted Publishing token for `workflow_run` (and `pull_request_target`)
-# runs, so a `workflow_run` release can never publish baml_bridge. Dispatching
+# runs, so a `workflow_run` release can never publish baml_native. Dispatching
 # from CI keeps the same "CI must be green" gate while tightening the trust
 # chain: `workflow_run` fires for *every* CI run including fork pull requests,
 # whereas a fork's CI has a read-only token and cannot dispatch at all.
@@ -95,12 +95,7 @@ jobs:
     outputs:
       channel: ${{ steps.plan.outputs.channel }}
       version: ${{ steps.plan.outputs.version }}
-      pypi_version: ${{ steps.plan.outputs.pypi_version }}
       crates_io_version: ${{ steps.plan.outputs.crates_io_version }}
-      nuget_version: ${{ steps.plan.outputs.nuget_version }}
-      maven_version: ${{ steps.plan.outputs.maven_version }}
-      gradle_plugin_version: ${{ steps.plan.outputs.gradle_plugin_version }}
-      swiftpm_version: ${{ steps.plan.outputs.swiftpm_version }}
       go_version: ${{ steps.plan.outputs.go_version }}
       released_at: ${{ steps.plan.outputs.released_at }}
       git_tag: ${{ steps.plan.outputs.git_tag }}
@@ -237,25 +232,14 @@ jobs:
           if [[ -n "$INPUT_VERSION" ]]; then
             echo "Verified requested release version: $version"
           fi
-          pypi_version="$(jq -r .registry_versions.pypi release-plan.json)"
           crates_io_version="$(jq -r .registry_versions.crates_io release-plan.json)"
-          nuget_version="$(jq -r .registry_versions.nuget release-plan.json)"
-          maven_version="$(jq -r .registry_versions.maven release-plan.json)"
-          gradle_plugin_version="$(jq -r \
-            .registry_versions.gradle_plugin release-plan.json)"
-          swiftpm_version="$(jq -r .registry_versions.swiftpm release-plan.json)"
           go_version="$(jq -r .registry_versions.go release-plan.json)"
           released_at="$(jq -r .released_at release-plan.json)"
           git_tag="$(jq -r .git_tag release-plan.json)"
           {
             echo "channel=$channel"
             echo "version=$version"
-            echo "pypi_version=$pypi_version"
             echo "crates_io_version=$crates_io_version"
-            echo "nuget_version=$nuget_version"
-            echo "maven_version=$maven_version"
-            echo "gradle_plugin_version=$gradle_plugin_version"
-            echo "swiftpm_version=$swiftpm_version"
             echo "go_version=$go_version"
             echo "released_at=$released_at"
             echo "git_tag=$git_tag"
@@ -293,23 +277,22 @@ jobs:
           name: release-plan
           path: release-plan.json
 
-  # The toolchain and C# build matrices are generated from the repository's
+  # The toolchain build matrix is generated from the repository's
   # platform contract (`release/platforms.json`) so the target set + per-target
   # runners live in one machine-readable place. The reusable toolchain-selector
   # workflow owns its wrapper matrix generation alongside its build.
   build-matrix:
-    name: Compute build matrices
+    name: Compute build matrix
     needs: [plan]
     runs-on: ubuntu-latest
     outputs:
       toolchain: ${{ steps.gen.outputs.toolchain }}
-      csharp: ${{ steps.gen.outputs.csharp }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.source_sha }}
           persist-credentials: false
-      - name: Generate build matrices from the platform contract
+      - name: Generate the build matrix from the platform contract
         id: gen
         run: |
           set -euo pipefail
@@ -327,9 +310,6 @@ jobs:
               + (if $toolchain.cross_image then {cross_image: $toolchain.cross_image} else {} end)]' release/platforms.json)"
           echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
           jq . <<<"$toolchain"
-          csharp="$(scripts/baml-csharp-release-contract matrix)"
-          echo "csharp=$csharp" >> "$GITHUB_OUTPUT"
-          jq . <<<"$csharp"
 
   build-toolchain:
     name: Build BAML toolchain
@@ -426,57 +406,6 @@ jobs:
       release_candidates: true
       wrapper_version: ${{ needs.plan.outputs.wrapper_version }}
 
-  build-python-sdk:
-    name: Build Python SDK
-    needs: [plan]
-    uses: ./.github/workflows/build2-python-sdk.reusable.yaml
-    permissions:
-      contents: read
-    with:
-      release_plan_json: ${{ needs.plan.outputs.release_plan_json }}
-      source_sha: ${{ needs.plan.outputs.source_sha }}
-
-  build-nodejs-sdk:
-    name: Build Node.js SDK
-    needs: [plan]
-    uses: ./.github/workflows/build2-nodejs-sdk.reusable.yaml
-    permissions:
-      contents: read
-    with:
-      release_plan_json: ${{ needs.plan.outputs.release_plan_json }}
-      source_sha: ${{ needs.plan.outputs.source_sha }}
-
-  build-java-sdk:
-    name: Build Java SDK
-    needs: [plan]
-    uses: ./.github/workflows/build2-java-sdk.reusable.yaml
-    permissions:
-      contents: read
-    with:
-      release_plan_json: ${{ needs.plan.outputs.release_plan_json }}
-      source_sha: ${{ needs.plan.outputs.source_sha }}
-
-  build-web-sdk:
-    name: Build Web SDK
-    needs: [plan]
-    uses: ./.github/workflows/build2-web-sdk.reusable.yaml
-    permissions:
-      contents: read
-    with:
-      release_plan_json: ${{ needs.plan.outputs.release_plan_json }}
-      source_sha: ${{ needs.plan.outputs.source_sha }}
-
-  # Language-neutral engine cdylib, shared by every dylib-loader SDK.
-  build-bridge-cffi:
-    name: Build bridge_cffi cdylib
-    needs: [plan]
-    uses: ./.github/workflows/build2-bridge-cffi.reusable.yaml
-    permissions:
-      contents: read
-    with:
-      release_plan_json: ${{ needs.plan.outputs.release_plan_json }}
-      source_sha: ${{ needs.plan.outputs.source_sha }}
-
   build-go-sdk:
     name: Build Go SDK mirror
     needs: [plan]
@@ -518,75 +447,6 @@ jobs:
           path: ${{ runner.temp }}/go-sdk-mirror
           if-no-files-found: error
 
-  build-swift-sdk:
-    name: Build Swift SDK (XCFramework + mirror)
-    needs: [plan]
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.plan.outputs.source_sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: release-plan
-      - name: Stamp version
-        run: scripts/baml-language-version stamp --plan release-plan.json
-      - name: Install Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-        working-directory: baml_language
-      - name: Build XCFramework (all 5 Apple slices, bitcode-stripped)
-        # build-xcframework.sh --all self-provisions the pinned toolchain's
-        # Apple targets + deployment-target pins. No `swift` invocation on
-        # this path, so the runner's Swift version is irrelevant here.
-        run: baml_language/sdks/swift/scripts/build-xcframework.sh --all
-      - name: Zip + checksum (SwiftPM checksum == sha256 of the zip)
-        id: pack
-        env:
-          VERSION: ${{ needs.plan.outputs.swiftpm_version }}
-        run: |
-          set -euo pipefail
-          ZIP="BamlBridgeFFI-${VERSION}.xcframework.zip"
-          (cd baml_language/sdks/swift/Binaries \
-            && ditto -c -k --keepParent BamlBridgeFFI.xcframework "$RUNNER_TEMP/$ZIP")
-          CHECKSUM="$(shasum -a 256 "$RUNNER_TEMP/$ZIP" | awk '{print $1}')"
-          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
-          echo "checksum=$CHECKSUM" >> "$GITHUB_OUTPUT"
-      - name: Assemble baml-swift mirror
-        env:
-          TAG: ${{ needs.plan.outputs.git_tag }}
-          VERSION: ${{ needs.plan.outputs.swiftpm_version }}
-          SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
-          CHECKSUM: ${{ steps.pack.outputs.checksum }}
-          ZIP: ${{ steps.pack.outputs.zip }}
-        run: |
-          set -euo pipefail
-          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${ZIP}"
-          scripts/assemble-swift-sdk-mirror \
-            --out "$RUNNER_TEMP/swift-sdk-mirror" \
-            --version "$VERSION" --source-sha "$SOURCE_SHA" \
-            --zip-url "$url" --checksum "$CHECKSUM"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: swift-xcframework
-          path: ${{ runner.temp }}/BamlBridgeFFI-*.xcframework.zip
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        with:
-          name: swift-sdk-mirror
-          path: ${{ runner.temp }}/swift-sdk-mirror
-          if-no-files-found: error
-
-  build-csharp-sdk:
-    name: Assemble C# SDK product package
-    needs: [plan, build-bridge-cffi]
-    uses: ./.github/workflows/build2-csharp-sdk.reusable.yaml
-    permissions:
-      contents: read
-    with:
-      release_plan_json: ${{ needs.plan.outputs.release_plan_json }}
-      source_sha: ${{ needs.plan.outputs.source_sha }}
-
   build-rust-sdk:
     name: Build Rust SDK
     needs: [plan]
@@ -608,16 +468,7 @@ jobs:
       - wrapper-tests
       # `--native` must work from a clean install before anything publishes.
       - verify-native-toolchain
-      - build-python-sdk
-      - build-nodejs-sdk
-      - build-web-sdk
-      - build-java-sdk
-      # The engine cdylib is required — it is the shared artifact every
-      # dylib-loader SDK depends on.
-      - build-bridge-cffi
       - build-go-sdk
-      - build-swift-sdk
-      - build-csharp-sdk
       # The Rust SDK is production-ready (crates.io publisher live), so its
       # build gates the release: a failure here blocks
       # publishing rather than shipping a release the Rust SDK isn't part of.
@@ -645,382 +496,6 @@ jobs:
           tar -xzf artifacts/toolchain-x86_64-unknown-linux-gnu/*.tar.gz -C "$toolchain"
           args=(--artifacts "$PWD/artifacts" --commit "$SOURCE_SHA")
           "$toolchain/bin/baml-cli" run --project-dir tools/release-fingerprints check -- "${args[@]}"
-
-  publish-pypi:
-    name: Publish Python PyPI
-    needs: [plan, all-builds]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
-    # Registry OIDC jobs stay in this top-level workflow because PyPI trusted
-    # publishing is bound to the workflow identity that performs the upload.
-    runs-on: ubuntu-latest
-    permissions:
-      id-token: write
-      contents: read
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: python-sdk-*
-          path: dist
-          merge-multiple: true
-      - name: Verify wheel count
-        run: |
-          set -euo pipefail
-          find dist -maxdepth 1 -type f -print
-          wheel_count=$(find dist -maxdepth 1 -type f -name '*.whl' | wc -l | tr -d ' ')
-          if [ "$wheel_count" -lt 8 ]; then
-            echo "::error::Expected at least 8 wheels, found $wheel_count"
-            exit 1
-          fi
-          echo "Found $wheel_count wheels"
-      - name: Publish package to PyPI
-        # Configure PyPI trusted publishing for this workflow filename:
-        # release-baml-language.yml. Leave the PyPI environment blank unless
-        # this job grows an explicit GitHub Actions environment.
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: dist/
-          skip-existing: true
-
-  publish-nodejs-sdk:
-    name: Publish Node.js npm
-    needs: [plan, build-nodejs-sdk, all-builds]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
-    # npm OIDC is pinned to release-baml-language.yml
-    uses: ./.github/workflows/publish2-nodejs-sdk.yaml
-    permissions:
-      id-token: write
-      contents: read
-    with:
-      release_plan_json: ${{ needs.plan.outputs.release_plan_json }}
-      source_sha: ${{ needs.plan.outputs.source_sha }}
-      channel: ${{ needs.plan.outputs.channel }}
-
-  publish-web-sdk:
-    name: Publish Web npm
-    needs: [plan, build-web-sdk, all-builds]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
-    # npm OIDC is pinned to release-baml-language.yml
-    uses: ./.github/workflows/publish2-web-sdk.yaml
-    permissions:
-      id-token: write
-      contents: read
-    with:
-      release_plan_json: ${{ needs.plan.outputs.release_plan_json }}
-      source_sha: ${{ needs.plan.outputs.source_sha }}
-      channel: ${{ needs.plan.outputs.channel }}
-
-  publish-csharp-sdk:
-    name: Publish C# NuGet
-    needs: [plan, all-builds]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
-    uses: ./.github/workflows/publish2-csharp-sdk.yaml
-    permissions:
-      id-token: write
-      contents: read
-    with:
-      release_plan_json: ${{ needs.plan.outputs.release_plan_json }}
-      source_sha: ${{ needs.plan.outputs.source_sha }}
-
-  publish-maven:
-    name: Publish Java Maven Central
-    needs: [plan, build-java-sdk, all-builds]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
-    # Maven Central is its own registry (like PyPI/npm/crates.io): a leaf
-    # publisher that does not feed the pkg.boundaryml.com manifest, so it is not
-    # in that aggregator's needs. It gates on all-builds like every sibling
-    # publisher — a failure anywhere in the release build blocks the Maven push.
-    #
-    # This job ships THREE artifact families in one Central bundle:
-    #   - com.boundaryml:baml-bridge (the runtime + its per-platform native jars);
-    #   - com.boundaryml:baml-gradle-plugin (+ its plugin-marker POM
-    #     com.boundaryml.baml:com.boundaryml.baml.gradle.plugin);
-    #   - com.boundaryml:baml-bridge-kotlin (the Kotlin ergonomics layer over the
-    #     runtime; depends on baml-bridge at the same family version).
-    # The plugin rides Central on EVERY channel (canary + nightly) because the
-    # Gradle Plugin Portal is stable-channels-only — nightlies can only reach
-    # Gradle consumers via Central (add mavenCentral() to pluginManagement). The
-    # dedicated publish-gradle-plugin job additionally pushes canary/stable cuts
-    # to the Portal. Per-coordinate idempotency lets either family be (re)published
-    # independently when only one is missing from Central.
-    #
-    # The MAVEN_CENTRAL_* secrets (Central Portal user token + the CI signing
-    # key/passphrase) live in Infisical (boundary-tools →
-    # gh-baml-language-release) and are synced into this GitHub Environment —
-    # they are not repository secrets, so the job must bind to it to see them.
-    runs-on: ubuntu-latest
-    environment: infisical-github-baml-language-release
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.plan.outputs.source_sha }}
-          persist-credentials: false
-      - name: Stamp release plan
-        env:
-          RELEASE_PLAN_JSON: ${{ needs.plan.outputs.release_plan_json }}
-        run: |
-          set -euo pipefail
-          printf '%s\n' "$RELEASE_PLAN_JSON" > release-plan.json
-          scripts/baml-language-version stamp --plan release-plan.json
-      - name: Resolve Maven version
-        id: ver
-        run: |
-          set -euo pipefail
-          # Maven's registry encoding is the canonical SemVer identity today,
-          # but the frozen plan remains the authority for that relationship.
-          version="$(jq -r .registry_versions.maven release-plan.json)"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Decide what to publish (per-coordinate Central idempotency)
-        id: exists
-        env:
-          VERSION: ${{ steps.ver.outputs.version }}
-        run: |
-          set -euo pipefail
-          # IDEMPOTENCY: a published Central version is immutable. Check each
-          # coordinate independently so a re-run publishes only the family that is
-          # still missing (skip only if BOTH already exist). Checking the main
-          # artifact dir is sufficient — sources/javadoc/natives/marker publish
-          # atomically alongside it.
-          check() {
-            local url="https://repo1.maven.org/maven2/com/boundaryml/$1/${VERSION}/"
-            curl -s -o /dev/null -w '%{http_code}' -I "$url" || echo 000
-          }
-          bridge_code="$(check baml-bridge)"
-          plugin_code="$(check baml-gradle-plugin)"
-          kotlin_code="$(check baml-bridge-kotlin)"
-          bridge_publish=$([[ "$bridge_code" == "200" ]] && echo false || echo true)
-          plugin_publish=$([[ "$plugin_code" == "200" ]] && echo false || echo true)
-          kotlin_publish=$([[ "$kotlin_code" == "200" ]] && echo false || echo true)
-          any_publish=$([[ "$bridge_publish" == "true" || "$plugin_publish" == "true" || "$kotlin_publish" == "true" ]] && echo true || echo false)
-          {
-            echo "bridge_publish=$bridge_publish"
-            echo "plugin_publish=$plugin_publish"
-            echo "kotlin_publish=$kotlin_publish"
-            echo "any_publish=$any_publish"
-          } >> "$GITHUB_OUTPUT"
-          echo "baml-bridge ${VERSION}: HTTP ${bridge_code} → publish=${bridge_publish}"
-          echo "baml-gradle-plugin ${VERSION}: HTTP ${plugin_code} → publish=${plugin_publish}"
-          echo "baml-bridge-kotlin ${VERSION}: HTTP ${kotlin_code} → publish=${kotlin_publish}"
-      - name: Setup mise (JDK + gradle)
-        if: ${{ steps.exists.outputs.any_publish == 'true' }}
-        uses: ./.github/actions/setup-mise
-        with:
-          install_args: java gradle
-      - name: Download native jars
-        if: ${{ steps.exists.outputs.bridge_publish == 'true' }}
-        uses: actions/download-artifact@v8
-        with:
-          # The 8 per-target natives-<platform> jars (fewer if an experimental
-          # target's build failed — continue-on-error — which never blocks).
-          pattern: java-sdk-natives-*
-          path: dist/natives
-          merge-multiple: true
-      - name: Stage the signed baml-bridge Central layout
-        if: ${{ steps.exists.outputs.bridge_publish == 'true' }}
-        working-directory: baml_language/sdks/java/baml_bridge
-        env:
-          VERSION: ${{ steps.ver.outputs.version }}
-          # In-memory PGP signing path in build.gradle.kts keys on GPG_PRIVATE_KEY.
-          GPG_PRIVATE_KEY: ${{ secrets.MAVEN_CENTRAL_GPG_PRIVATE_KEY }}
-          GPG_PASSPHRASE: ${{ secrets.MAVEN_CENTRAL_GPG_PASSPHRASE }}
-        run: |
-          set -euo pipefail
-          if [[ -z "${GPG_PRIVATE_KEY:-}" ]]; then
-            echo "::error::MAVEN_CENTRAL_GPG_PRIVATE_KEY secret is empty; Central rejects unsigned bundles"
-            exit 1
-          fi
-          # One staging run produces the full main+sources+javadoc+pom+module
-          # layout, attaches every downloaded natives-<platform> jar as a
-          # classifier artifact (bamlNativeJarsDir), and signs + checksums all of
-          # them with the in-memory key.
-          gradle --no-daemon publishMavenPublicationToStagingRepository \
-            -PbamlVersion="$VERSION" \
-            -PbamlNativeJarsDir="$GITHUB_WORKSPACE/dist/natives"
-      - name: Stage the signed gradle-plugin into the same Central layout
-        if: ${{ steps.exists.outputs.plugin_publish == 'true' }}
-        working-directory: baml_language/sdks/java/gradle-plugin
-        env:
-          VERSION: ${{ steps.ver.outputs.version }}
-          GPG_PRIVATE_KEY: ${{ secrets.MAVEN_CENTRAL_GPG_PRIVATE_KEY }}
-          GPG_PASSPHRASE: ${{ secrets.MAVEN_CENTRAL_GPG_PASSPHRASE }}
-        run: |
-          set -euo pipefail
-          if [[ -z "${GPG_PRIVATE_KEY:-}" ]]; then
-            echo "::error::MAVEN_CENTRAL_GPG_PRIVATE_KEY secret is empty; Central rejects unsigned bundles"
-            exit 1
-          fi
-          # Stage the plugin jar+sources+javadoc AND the plugin-marker POM
-          # (com.boundaryml.baml:com.boundaryml.baml.gradle.plugin) into
-          # baml-bridge's staging-deploy tree via -PbamlStagingDir, so the single
-          # Central bundle below carries both families. publishAllPublications*
-          # covers pluginMaven + the marker; both are signed with the in-memory
-          # key. The dir is created if baml-bridge was skipped (already on Central).
-          gradle --no-daemon publishAllPublicationsToStagingRepository \
-            -PbamlVersion="$VERSION" \
-            -PbamlStagingDir="$GITHUB_WORKSPACE/baml_language/sdks/java/baml_bridge/build/staging-deploy"
-      - name: Stage the signed baml-bridge-kotlin into the same Central layout
-        if: ${{ steps.exists.outputs.kotlin_publish == 'true' }}
-        working-directory: baml_language/sdks/java/baml-bridge-kotlin
-        env:
-          VERSION: ${{ steps.ver.outputs.version }}
-          GPG_PRIVATE_KEY: ${{ secrets.MAVEN_CENTRAL_GPG_PRIVATE_KEY }}
-          GPG_PASSPHRASE: ${{ secrets.MAVEN_CENTRAL_GPG_PASSPHRASE }}
-        run: |
-          set -euo pipefail
-          if [[ -z "${GPG_PRIVATE_KEY:-}" ]]; then
-            echo "::error::MAVEN_CENTRAL_GPG_PRIVATE_KEY secret is empty; Central rejects unsigned bundles"
-            exit 1
-          fi
-          # Stage the kotlin jar+sources+javadoc+POM into baml-bridge's
-          # staging-deploy tree via -PbamlStagingDir, so the single Central bundle
-          # below carries all three families; signed with the in-memory key. The
-          # dir is created if baml-bridge was skipped (already on Central). The
-          # composite build (includeBuild ../baml_bridge) resolves the api dep
-          # locally while the POM carries com.boundaryml:baml-bridge at $VERSION.
-          # Direct `gradle` (mise puts it on PATH); no `mise exec --` wrapper.
-          gradle --no-daemon publishMavenPublicationToStagingRepository \
-            -PbamlVersion="$VERSION" \
-            -PbamlStagingDir="$GITHUB_WORKSPACE/baml_language/sdks/java/baml_bridge/build/staging-deploy"
-      - name: Upload the Central bundle to the portal (publish automatically)
-        if: ${{ steps.exists.outputs.any_publish == 'true' }}
-        env:
-          VERSION: ${{ steps.ver.outputs.version }}
-          BRIDGE_PUBLISH: ${{ steps.exists.outputs.bridge_publish }}
-          PLUGIN_PUBLISH: ${{ steps.exists.outputs.plugin_publish }}
-          KOTLIN_PUBLISH: ${{ steps.exists.outputs.kotlin_publish }}
-          CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
-          CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
-        run: |
-          set -euo pipefail
-          staging="baml_language/sdks/java/baml_bridge/build/staging-deploy"
-          # Central rejects a maven-metadata.xml inside the bundle (it owns that);
-          # strip it and its checksum/signature sidecars.
-          find "$staging" -name 'maven-metadata.xml*' -delete
-          # Sanity: whichever family we staged must be present in the layout.
-          if [[ "$BRIDGE_PUBLISH" == "true" && ! -d "$staging/com/boundaryml/baml-bridge/$VERSION" ]]; then
-            echo "::error::staging layout missing com/boundaryml/baml-bridge/$VERSION"
-            find "$staging" -maxdepth 4 -type d || true
-            exit 1
-          fi
-          if [[ "$PLUGIN_PUBLISH" == "true" && ! -d "$staging/com/boundaryml/baml-gradle-plugin/$VERSION" ]]; then
-            echo "::error::staging layout missing com/boundaryml/baml-gradle-plugin/$VERSION"
-            find "$staging" -maxdepth 4 -type d || true
-            exit 1
-          fi
-          if [[ "$KOTLIN_PUBLISH" == "true" && ! -d "$staging/com/boundaryml/baml-bridge-kotlin/$VERSION" ]]; then
-            echo "::error::staging layout missing com/boundaryml/baml-bridge-kotlin/$VERSION"
-            find "$staging" -maxdepth 4 -type d || true
-            exit 1
-          fi
-          ( cd "$staging" && zip -q -r "$GITHUB_WORKSPACE/central-bundle.zip" com )
-          echo "bundle contents:"
-          unzip -l "$GITHUB_WORKSPACE/central-bundle.zip"
-
-          if [[ -z "$CENTRAL_USERNAME" || -z "$CENTRAL_PASSWORD" ]]; then
-            echo "::error::MAVEN_CENTRAL_USERNAME / MAVEN_CENTRAL_PASSWORD secrets are not set — cannot publish to Maven Central"
-            exit 1
-          fi
-          # Portal auth: Bearer <base64(username:password)> (env → shell var, never
-          # interpolated into this script body).
-          token="$(printf '%s:%s' "$CENTRAL_USERNAME" "$CENTRAL_PASSWORD" | base64 | tr -d '\n')"
-
-          # publishingType=AUTOMATIC: Central validates then publishes to Maven
-          # Central with no Portal-UI click. The response body is the deployment
-          # UUID. The bundle carries whichever of baml-bridge / baml-gradle-plugin
-          # were staged above.
-          deployment_id="$(curl -fsS -X POST \
-            -H "Authorization: Bearer $token" \
-            -F "bundle=@$GITHUB_WORKSPACE/central-bundle.zip" \
-            "https://central.sonatype.com/api/v1/publisher/upload?publishingType=AUTOMATIC&name=baml-java-$VERSION")"
-          echo "central deployment id: $deployment_id"
-
-          # Poll the deployment until it validates + starts publishing (AUTOMATIC),
-          # or fails.
-          for attempt in $(seq 1 80); do
-            body="$(curl -fsS -X POST -H "Authorization: Bearer $token" \
-              "https://central.sonatype.com/api/v1/publisher/status?id=$deployment_id")"
-            state="$(printf '%s' "$body" | jq -r '.deploymentState // empty')"
-            echo "attempt ${attempt}: deploymentState=${state:-<none>}"
-            case "$state" in
-              PUBLISHED|PUBLISHING)
-                echo "baml-bridge $VERSION accepted by Maven Central (state: $state)"
-                exit 0
-                ;;
-              FAILED)
-                echo "::error::Central deployment $deployment_id FAILED"
-                printf '%s\n' "$body" | jq . 2>/dev/null || printf '%s\n' "$body"
-                exit 1
-                ;;
-            esac
-            sleep 20
-          done
-          echo "::error::timed out waiting for deployment $deployment_id (last state: ${state:-<none>})"
-          exit 1
-
-  publish-gradle-plugin:
-    name: Publish Gradle Plugin Portal
-    # Builds the plugin from source (no java-sdk artifacts consumed), but gates on
-    # all-builds like every sibling publisher so a failure anywhere blocks it.
-    needs: [plan, all-builds]
-    # The Gradle Plugin Portal is STABLE-CHANNELS-ONLY: publish for canary/stable
-    # cuts, never nightlies. `channel != 'nightly'` covers canary today and any
-    # future stable channel while excluding nightly. Nightlies still reach Gradle
-    # consumers — they ride Maven Central via the publish-maven bundle above (add
-    # mavenCentral() to pluginManagement to resolve the plugin from there).
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' && needs.plan.outputs.channel != 'nightly' }}
-    runs-on: ubuntu-latest
-    # GRADLE_PUBLISH_KEY / GRADLE_PUBLISH_SECRET are Infisical-synced Environment
-    # secrets (see publish-maven), not repository secrets.
-    environment: infisical-github-baml-language-release
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.plan.outputs.source_sha }}
-          persist-credentials: false
-      - name: Skip if this version is already on the Gradle Plugin Portal
-        id: exists
-        env:
-          VERSION: ${{ needs.plan.outputs.gradle_plugin_version }}
-        run: |
-          set -euo pipefail
-          # IDEMPOTENCY: the Portal rejects republishing an existing version. Its
-          # public m2 mirror exposes the plugin-marker POM, so a HEAD on that path
-          # tells us whether this version is already live (a re-run → skip).
-          url="https://plugins.gradle.org/m2/com/boundaryml/baml/com.boundaryml.baml.gradle.plugin/${VERSION}/"
-          code="$(curl -s -o /dev/null -w '%{http_code}' -I "$url" || echo 000)"
-          if [[ "$code" == "200" ]]; then
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-            echo "com.boundaryml.baml ${VERSION} already on the Portal; skipping"
-          else
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            echo "com.boundaryml.baml ${VERSION} not on the Portal (HTTP ${code}); will publish"
-          fi
-      - name: Setup mise (JDK + gradle)
-        if: ${{ steps.exists.outputs.publish == 'true' }}
-        uses: ./.github/actions/setup-mise
-        with:
-          install_args: java gradle
-      - name: Publish to the Gradle Plugin Portal
-        if: ${{ steps.exists.outputs.publish == 'true' }}
-        working-directory: baml_language/sdks/java/gradle-plugin
-        env:
-          VERSION: ${{ needs.plan.outputs.gradle_plugin_version }}
-          # com.gradle.plugin-publish reads these env vars natively (verified: it
-          # falls back to GRADLE_PUBLISH_KEY/SECRET when the gradle.publish.*
-          # properties are unset). The Portal does not require GPG signatures, so
-          # no signing key is passed here.
-          GRADLE_PUBLISH_KEY: ${{ secrets.GRADLE_PUBLISH_KEY }}
-          GRADLE_PUBLISH_SECRET: ${{ secrets.GRADLE_PUBLISH_SECRET }}
-        run: |
-          set -euo pipefail
-          if [[ -z "${GRADLE_PUBLISH_KEY:-}" || -z "${GRADLE_PUBLISH_SECRET:-}" ]]; then
-            echo "::error::GRADLE_PUBLISH_KEY / GRADLE_PUBLISH_SECRET secret is empty"
-            exit 1
-          fi
-          gradle --no-daemon publishPlugins -PbamlVersion="$VERSION"
 
   publish-toolchain-release:
     name: Publish toolchain release assets
@@ -1140,73 +615,10 @@ jobs:
           )"
           echo "sha256=$source_sha" >> "$GITHUB_OUTPUT"
 
-  publish-bridge-cffi-release:
-    name: Publish bridge_cffi release assets
-    # After the toolchain publisher so the shared `baml-language-<version>`
-    # release already exists (both add assets to the same tag).
-    needs: [plan, all-builds, publish-toolchain-release]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
-    runs-on: ubuntu-latest
-    env:
-      GH_REPO: ${{ github.repository }}
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: bridge-cffi-*
-          path: dist/cffi
-          merge-multiple: true
-      - name: Publish bridge_cffi release assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.plan.outputs.git_tag }}
-          VERSION: ${{ needs.plan.outputs.version }}
-          SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          assets=(dist/cffi/*)
-          if [[ ${#assets[@]} -eq 0 ]]; then
-            echo "::error::no bridge_cffi assets downloaded"
-            exit 1
-          fi
-          # The toolchain publisher created the shared release; create it only if
-          # a cffi-only rerun somehow got here first. `--target` for the same
-          # reason it is there: whoever wins the race must tag the source commit.
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --target "$SOURCE_SHA" \
-              --title "BAML Language $VERSION" \
-              --notes "BAML language $VERSION"
-          fi
-          # Immutable upload: add missing assets, verify identical bytes for any
-          # that already exist, and fail on mismatch. Never overwrite (unlike the
-          # toolchain job's --clobber): a published release asset is immutable, and
-          # the loader downloads these by URL.
-          existing="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
-          for f in "${assets[@]}"; do
-            name="$(basename "$f")"
-            if grep -qxF "$name" <<<"$existing"; then
-              tmp="$(mktemp)"
-              gh release download "$TAG" --pattern "$name" --output "$tmp" --clobber
-              if cmp -s "$f" "$tmp"; then
-                echo "asset already present and identical: $name"
-              else
-                echo "::error::release asset $name exists with different content"
-                exit 1
-              fi
-              rm -f "$tmp"
-            else
-              gh release upload "$TAG" "$f"
-              echo "uploaded: $name"
-            fi
-          done
-
   publish-go-sdk:
     name: Publish Go SDK mirror
-    # The exact-version runtime manifest must exist before the public Go tag:
-    # once a tag reaches proxy.golang.org it is immutable, while baml-go needs
-    # that manifest to resolve its native runtime on first use.
+    # The exact-version release manifest must exist before the public Go tag:
+    # once a tag reaches proxy.golang.org it is immutable.
     needs: [plan, build-go-sdk, all-builds, publish-pkg-boundaryml-com]
     if: >-
       ${{
@@ -1271,7 +683,6 @@ jobs:
                 "module": $module,
                 "version": $go_version
               }
-              and (.cffi | type == "object" and length > 0)
             ' "$manifest" >/dev/null
           rm -f "$manifest"
 
@@ -1346,98 +757,13 @@ jobs:
           fi
           git push --atomic origin "${push_refs[@]}"
 
-  publish-swift-sdk:
-    name: Publish Swift SDK (release asset + mirror)
-    # After the toolchain publisher so the shared baml-language-<version>
-    # release exists (we add the XCFramework asset to that tag), then push
-    # the passive baml-swift mirror pinned at that asset.
-    needs: [plan, build-swift-sdk, all-builds, publish-toolchain-release]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
-    runs-on: ubuntu-latest
-    environment: infisical-github-baml-language-release
-    env:
-      GH_REPO: ${{ github.repository }}
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: swift-xcframework
-          path: /tmp/swift-xcframework
-      - uses: actions/download-artifact@v8
-        with:
-          name: swift-sdk-mirror
-          path: /tmp/swift-sdk-mirror
-      - name: Upload XCFramework asset to the release (immutable)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.plan.outputs.git_tag }}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          assets=(/tmp/swift-xcframework/*.zip)
-          [[ ${#assets[@]} -eq 1 ]] || { echo "::error::expected one xcframework zip"; exit 1; }
-          f="${assets[0]}"; name="$(basename "$f")"
-          existing="$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null || true)"
-          if grep -qxF "$name" <<<"$existing"; then
-            tmp="$(mktemp)"
-            gh release download "$TAG" --pattern "$name" --output "$tmp" --clobber
-            cmp -s "$f" "$tmp" || { echo "::error::asset $name exists with different content"; exit 1; }
-            echo "asset already present and identical: $name"
-          else
-            gh release upload "$TAG" "$f"
-            echo "uploaded: $name"
-          fi
-      - name: Clone BoundaryML/baml-swift
-        env:
-          GH_TOKEN: ${{ secrets.SAM_GITHUB_BOUNDARYML_READWRITE2 }}
-        run: |
-          set -euo pipefail
-          test -n "$GH_TOKEN"
-          gh auth setup-git
-          git clone https://github.com/BoundaryML/baml-swift.git /tmp/baml-swift
-          if ! git -C /tmp/baml-swift rev-parse --verify HEAD >/dev/null 2>&1; then
-            git -C /tmp/baml-swift switch --orphan main
-          fi
-      - name: Publish immutable package tag
-        env:
-          GH_TOKEN: ${{ secrets.SAM_GITHUB_BOUNDARYML_READWRITE2 }}
-          SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
-          VERSION: ${{ needs.plan.outputs.swiftpm_version }}
-        run: |
-          set -euo pipefail
-          tag="v$VERSION"
-          rsync -a --delete --exclude .git /tmp/swift-sdk-mirror/ /tmp/baml-swift/
-          cd /tmp/baml-swift
-          git add -A
-          if git rev-parse --verify "refs/tags/$tag" >/dev/null 2>&1; then
-            if git diff --cached --quiet "$tag" --; then
-              echo "$tag already exists with identical content"
-              exit 0
-            fi
-            echo "::error::$tag already exists with different content"
-            exit 1
-          fi
-          if ! git diff --cached --quiet; then
-            git -c user.name="github-actions[bot]" \
-                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-                commit -m "Sync BoundaryML/baml@$SOURCE_SHA for v$VERSION"
-          fi
-          git -c user.name="github-actions[bot]" \
-              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              tag -a "$tag" -m "$tag"
-          git push --atomic origin main "$tag"
-
   publish-crates-io:
     name: Publish Rust crates.io
-    # After the cffi asset publisher: the loader downloads the engine cdylib
-    # from the `baml-language-<version>` GitHub release on first call, so those
-    # assets must be live before the crate that fetches them lands on crates.io.
-    needs: [plan, all-builds, build-rust-sdk, publish-bridge-cffi-release]
-    # Publishes on every real release from main, like PyPI/npm above.
+    needs: [plan, all-builds, build-rust-sdk]
+    # Publishes on every real release from main.
     if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
-    # crates.io trusted publishing is bound to this top-level workflow identity,
-    # like PyPI/npm above. Match the builder's runner + toolchain so the
+    # crates.io trusted publishing is bound to this top-level workflow identity.
+    # Match the builder's runner + toolchain so the
     # repackaged `.crate` is byte-reproducible.
     runs-on: ubuntu-22.04
     environment: boundary-tools-prod
@@ -1467,7 +793,7 @@ jobs:
         working-directory: baml_language
         run: |
           set -euo pipefail
-          for pkg in baml_bridge baml_native; do
+          for pkg in baml_native; do
             verified="$(find "$GITHUB_WORKSPACE/dist/rust" -name "${pkg}-*.crate" | head -n1)"
             if [[ -z "$verified" ]]; then
               echo "::error::verified ${pkg} crate not found under dist/rust"
@@ -1496,7 +822,6 @@ jobs:
         id: exists
         env:
           VERSION: ${{ needs.plan.outputs.crates_io_version }}
-          BRIDGE_CKSUM: ${{ steps.crate.outputs.baml_bridge_sha256 }}
           NATIVE_CKSUM: ${{ steps.crate.outputs.baml_native_sha256 }}
         run: |
           set -euo pipefail
@@ -1521,45 +846,29 @@ jobs:
               fi
             fi
           }
-          check_crate baml_bridge "$BRIDGE_CKSUM"
           check_crate baml_native "$NATIVE_CKSUM"
       - name: Mint crates.io trusted-publishing token
-        if: ${{ steps.exists.outputs.publish_baml_bridge == 'true' || steps.exists.outputs.publish_baml_native == 'true' }}
+        if: ${{ steps.exists.outputs.publish_baml_native == 'true' }}
         id: auth
         uses: rust-lang/crates-io-auth-action@v1
       - name: Publish Rust SDK crates to crates.io
-        if: ${{ steps.exists.outputs.publish_baml_bridge == 'true' || steps.exists.outputs.publish_baml_native == 'true' }}
+        if: ${{ steps.exists.outputs.publish_baml_native == 'true' }}
         working-directory: baml_language
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-          PUBLISH_BRIDGE: ${{ steps.exists.outputs.publish_baml_bridge }}
-          PUBLISH_NATIVE: ${{ steps.exists.outputs.publish_baml_native }}
         run: |
           set -euo pipefail
           # Publish the already-verified crates; --no-verify skips a rebuild (the
           # verifier already smoked them). No cargo-release, no git tags.
-          if [[ "$PUBLISH_BRIDGE" == "true" ]]; then
-            cargo publish -p baml_bridge --no-verify --allow-dirty
-          fi
-          if [[ "$PUBLISH_NATIVE" == "true" ]]; then
-            cargo publish -p baml_native --no-verify --allow-dirty
-          fi
+          cargo publish -p baml_native --no-verify --allow-dirty
 
   release-prerequisites-complete:
     name: All pre-manifest publishers complete
     needs:
       - plan
       - all-builds
-      - publish-pypi
-      - publish-nodejs-sdk
-      - publish-web-sdk
-      - publish-csharp-sdk
-      - publish-maven
-      - publish-gradle-plugin
       - publish-toolchain-release
       - publish-wrapper-release
-      - publish-bridge-cffi-release
-      - publish-swift-sdk
       - publish-crates-io
       - publish-homebrew
       - publish-aur
@@ -1569,20 +878,11 @@ jobs:
       - name: Require every enabled immutable publisher
         env:
           ALL_BUILDS: ${{ needs.all-builds.result }}
-          PYPI: ${{ needs.publish-pypi.result }}
-          NPM_NODE: ${{ needs.publish-nodejs-sdk.result }}
-          NPM_WEB: ${{ needs.publish-web-sdk.result }}
-          NUGET: ${{ needs.publish-csharp-sdk.result }}
-          MAVEN: ${{ needs.publish-maven.result }}
-          GRADLE_PLUGIN: ${{ needs.publish-gradle-plugin.result }}
           TOOLCHAIN: ${{ needs.publish-toolchain-release.result }}
           WRAPPER: ${{ needs.publish-wrapper-release.result }}
-          CFFI: ${{ needs.publish-bridge-cffi-release.result }}
-          SWIFTPM: ${{ needs.publish-swift-sdk.result }}
           CRATES_IO: ${{ needs.publish-crates-io.result }}
           HOMEBREW: ${{ needs.publish-homebrew.result }}
           AUR: ${{ needs.publish-aur.result }}
-          CHANNEL: ${{ needs.plan.outputs.channel }}
           WRAPPER_CHANGED: ${{ needs.plan.outputs.wrapper_changed }}
         run: |
           set -euo pipefail
@@ -1604,21 +904,8 @@ jobs:
           }
 
           require_success all-builds "$ALL_BUILDS"
-          require_success PyPI "$PYPI"
-          require_success node-npm "$NPM_NODE"
-          require_success web-npm "$NPM_WEB"
-          require_success NuGet "$NUGET"
-          require_success Maven-Central "$MAVEN"
           require_success toolchain-assets "$TOOLCHAIN"
-          require_success bridge-cffi-assets "$CFFI"
-          require_success SwiftPM "$SWIFTPM"
           require_success crates.io "$CRATES_IO"
-
-          if [[ "$CHANNEL" == "nightly" ]]; then
-            require_skipped Gradle-Plugin-Portal "$GRADLE_PLUGIN"
-          else
-            require_success Gradle-Plugin-Portal "$GRADLE_PLUGIN"
-          fi
 
           if [[ "$WRAPPER_CHANGED" == "true" ]]; then
             require_success wrapper-assets "$WRAPPER"
@@ -1632,10 +919,9 @@ jobs:
 
   publish-pkg-boundaryml-com:
     name: Publish pkg.boundaryml.com manifests
-    # The exact-version manifest is a Go publishing precondition: the public
-    # module resolves bridge_cffi through it. Every other enabled publisher is
-    # complete before the manifest is made immutable; Go closes the final gate
-    # afterward without creating a dependency cycle.
+    # The exact-version manifest is a Go publishing precondition. Every other
+    # enabled publisher is complete before the manifest is made immutable; Go
+    # closes the final gate afterward without creating a dependency cycle.
     needs: [plan, release-prerequisites-complete]
     if: >-
       ${{
@@ -1664,25 +950,12 @@ jobs:
           merge-multiple: true
       - uses: actions/download-artifact@v8
         with:
-          pattern: bridge-cffi-*
-          path: dist/cffi
-          merge-multiple: true
-      - uses: actions/download-artifact@v8
-        with:
           name: wrapper-baml
           path: dist/wrapper
       - uses: actions/download-artifact@v8
         with:
           name: baml-vscode-vsix
           path: dist/vsix
-      - uses: actions/download-artifact@v8
-        with:
-          name: csharp-product-package
-          path: dist/csharp
-      - uses: actions/download-artifact@v8
-        with:
-          name: swift-xcframework
-          path: dist/swift
       - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ env.AWS_ROLE_ARN }}
@@ -1692,12 +965,9 @@ jobs:
         env:
           WRAPPER_CHANGED: ${{ needs.plan.outputs.wrapper_changed }}
           CRATES_IO_VERSION: ${{ needs.plan.outputs.crates_io_version }}
-          NUGET_VERSION: ${{ needs.plan.outputs.nuget_version }}
-          SWIFTPM_VERSION: ${{ needs.plan.outputs.swiftpm_version }}
           CHANNEL: ${{ needs.plan.outputs.channel }}
           VERSION: ${{ needs.plan.outputs.version }}
           RELEASED_AT: ${{ needs.plan.outputs.released_at }}
-          PYPI_VERSION: ${{ needs.plan.outputs.pypi_version }}
           WRAPPER_VERSION: ${{ needs.plan.outputs.wrapper_version }}
         run: |
           set -euo pipefail
@@ -1705,38 +975,15 @@ jobs:
           if [[ "$WRAPPER_CHANGED" == "true" ]]; then
             args+=(--wrapper-changed)
           fi
-          (
-            cd dist/csharp
-            sha256sum -c product-package.sha256
-          )
-          csharp_digest="$(cut -d ' ' -f 1 \
-            dist/csharp/product-package.sha256)"
-          mapfile -t swift_packages < <(
-            find dist/swift -maxdepth 1 -type f \
-              -name 'BamlBridgeFFI-*.xcframework.zip' -print
-          )
-          if [[ "${#swift_packages[@]}" -ne 1 ]]; then
-            echo "::error::expected exactly one verified Swift XCFramework zip"
-            exit 1
-          fi
-          swift_digest="$(sha256sum "${swift_packages[0]}" | cut -d ' ' -f 1)"
-          args+=(
-            --crates-io-version "$CRATES_IO_VERSION"
-            --nuget-version "$NUGET_VERSION"
-            --nuget-package-sha256 "$csharp_digest"
-            --swiftpm-version "$SWIFTPM_VERSION"
-            --swift-package-sha256 "$swift_digest"
-          )
+          args+=(--crates-io-version "$CRATES_IO_VERSION")
           scripts/baml-release-manifests \
             --toolchain-dir dist/toolchain \
-            --cffi-dir dist/cffi \
             --wrapper-dir dist/wrapper \
             --vsix-dir dist/vsix \
             --out manifests \
             --channel "$CHANNEL" \
             --version "$VERSION" \
             --released-at "$RELEASED_AT" \
-            --pypi-version "$PYPI_VERSION" \
             --wrapper-version "$WRAPPER_VERSION" \
             "${args[@]}"
       - uses: actions/upload-artifact@v7
@@ -1808,7 +1055,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+        # Native Go SDKs support macOS and Linux.
+        os: [ubuntu-latest, macos-15]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1826,50 +1074,6 @@ jobs:
           python scripts/smoke-go-release.py \
             --version "${{ needs.plan.outputs.version }}" \
             --work-dir "$RUNNER_TEMP/baml-go-release-smoke"
-
-  smoke-swift-release:
-    name: Smoke published Swift package
-    # Consume the ACTUAL published baml-swift package (release asset by
-    # URL + checksum, mirror sources at the v<version> tag) from a clean
-    # project — proves the whole publish chain, not just the built artifact.
-    needs: [plan, publish-swift-sdk]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
-    runs-on: macos-15
-    steps:
-      - name: Resolve, link, and run the published package
-        env:
-          VERSION: ${{ needs.plan.outputs.swiftpm_version }}
-          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          set -euo pipefail
-          work="$RUNNER_TEMP/baml-swift-release-smoke"
-          mkdir -p "$work/Sources/Smoke"
-          cat > "$work/Package.swift" <<EOF
-          // swift-tools-version: 6.1
-          import PackageDescription
-          let package = Package(
-              name: "Smoke",
-              platforms: [.macOS(.v13)],
-              dependencies: [.package(url: "https://github.com/BoundaryML/baml-swift", exact: "$VERSION")],
-              targets: [.executableTarget(name: "Smoke",
-                  dependencies: [.product(name: "BamlBridge", package: "baml-swift")])]
-          )
-          EOF
-          cat > "$work/Sources/Smoke/main.swift" <<'EOF'
-          import BamlBridge
-          import Foundation
-          let expected = ProcessInfo.processInfo.environment["BAML_EXPECTED_VERSION"]!
-          let actual = BamlRuntime.nativeVersion()
-          guard actual == expected else {
-              fatalError("native BAML version \(actual) != planned \(expected)")
-          }
-          print("executed published BamlBridge \(actual)")
-          EOF
-          cd "$work"
-          swift build -c release
-          bin=.build/release/Smoke
-          codesign --force --sign - "$bin"
-          BAML_EXPECTED_VERSION="$EXPECTED_VERSION" "$bin"
 
   release-complete:
     name: All enabled publishers complete
@@ -1895,11 +1099,11 @@ jobs:
   publish-pkg-channel:
     name: Promote verified release channel manifest
     # Keep the mutable canary/nightly pointer on the preceding known-good
-    # release until every publisher completes and the public Go and Swift
-    # packages execute their native runtimes successfully, and until the
+    # release until every publisher completes and the public Go package runs a
+    # BAML function from a clean project, and until the
     # matching developer reference is published, verified through the live SSR
     # deployment, and promoted.
-    needs: [plan, publish-pkg-boundaryml-com, release-complete, smoke-go-release, smoke-swift-release, publish-developer-docs]
+    needs: [plan, publish-pkg-boundaryml-com, release-complete, smoke-go-release, publish-developer-docs]
     if: >-
       ${{
         !cancelled() &&
@@ -1907,7 +1111,6 @@ jobs:
         needs.publish-pkg-boundaryml-com.result == 'success' &&
         needs.release-complete.result == 'success' &&
         needs.smoke-go-release.result == 'success' &&
-        needs.smoke-swift-release.result == 'success' &&
         needs.publish-developer-docs.result == 'success' &&
         needs.plan.outputs.dry_run == 'false' &&
         needs.plan.outputs.source_branch == 'main'
@@ -1942,7 +1145,7 @@ jobs:
     # every release smoke test. Publish the immutable release first, verify it
     # through the read-only runtime path and public SSR deployment, and only
     # then advance the mutable channel pointer.
-    needs: [plan, publish-pkg-boundaryml-com, release-complete, smoke-go-release, smoke-swift-release]
+    needs: [plan, publish-pkg-boundaryml-com, release-complete, smoke-go-release]
     if: >-
       ${{
         !cancelled() &&
@@ -1950,7 +1153,6 @@ jobs:
         needs.publish-pkg-boundaryml-com.result == 'success' &&
         needs.release-complete.result == 'success' &&
         needs.smoke-go-release.result == 'success' &&
-        needs.smoke-swift-release.result == 'success' &&
         needs.plan.outputs.dry_run == 'false' &&
         needs.plan.outputs.source_branch == 'main'
       }}
@@ -2240,36 +1442,20 @@ jobs:
           merge-multiple: true
       - uses: actions/download-artifact@v8
         with:
-          pattern: bridge-cffi-*
-          path: dist/cffi
-          merge-multiple: true
-      - uses: actions/download-artifact@v8
-        with:
           name: wrapper-baml
           path: dist/wrapper
       - uses: actions/download-artifact@v8
         with:
           name: baml-vscode-vsix
           path: dist/vsix
-      - uses: actions/download-artifact@v8
-        with:
-          name: csharp-product-package
-          path: dist/csharp
-      - uses: actions/download-artifact@v8
-        with:
-          name: swift-xcframework
-          path: dist/swift
       - name: Generate dry-run files
         env:
           SOURCE_COMMIT: ${{ needs.plan.outputs.source_sha }}
           WRAPPER_CHANGED: ${{ needs.plan.outputs.wrapper_changed }}
           CRATES_IO_VERSION: ${{ needs.plan.outputs.crates_io_version }}
-          NUGET_VERSION: ${{ needs.plan.outputs.nuget_version }}
-          SWIFTPM_VERSION: ${{ needs.plan.outputs.swiftpm_version }}
           CHANNEL: ${{ needs.plan.outputs.channel }}
           VERSION: ${{ needs.plan.outputs.version }}
           RELEASED_AT: ${{ needs.plan.outputs.released_at }}
-          PYPI_VERSION: ${{ needs.plan.outputs.pypi_version }}
           WRAPPER_VERSION: ${{ needs.plan.outputs.wrapper_version }}
         run: |
           set -euo pipefail
@@ -2277,40 +1463,15 @@ jobs:
           if [[ "$WRAPPER_CHANGED" == "true" ]]; then
             args+=(--wrapper-changed)
           fi
-          # Dry-run rehearses the real manifest shape and binds it to the exact
-          # verified native packages even though no registry mutation occurs.
-          (
-            cd dist/csharp
-            sha256sum -c product-package.sha256
-          )
-          csharp_digest="$(cut -d ' ' -f 1 \
-            dist/csharp/product-package.sha256)"
-          mapfile -t swift_packages < <(
-            find dist/swift -maxdepth 1 -type f \
-              -name 'BamlBridgeFFI-*.xcframework.zip' -print
-          )
-          if [[ "${#swift_packages[@]}" -ne 1 ]]; then
-            echo "::error::expected exactly one verified Swift XCFramework zip"
-            exit 1
-          fi
-          swift_digest="$(sha256sum "${swift_packages[0]}" | cut -d ' ' -f 1)"
-          args+=(
-            --crates-io-version "$CRATES_IO_VERSION"
-            --nuget-version "$NUGET_VERSION"
-            --nuget-package-sha256 "$csharp_digest"
-            --swiftpm-version "$SWIFTPM_VERSION"
-            --swift-package-sha256 "$swift_digest"
-          )
+          args+=(--crates-io-version "$CRATES_IO_VERSION")
           scripts/baml-release-manifests \
             --toolchain-dir dist/toolchain \
-            --cffi-dir dist/cffi \
             --wrapper-dir dist/wrapper \
             --vsix-dir dist/vsix \
             --out dry-run/manifest/v1 \
             --channel "$CHANNEL" \
             --version "$VERSION" \
             --released-at "$RELEASED_AT" \
-            --pypi-version "$PYPI_VERSION" \
             --wrapper-version "$WRAPPER_VERSION" \
             "${args[@]}"
           scripts/baml-package-manager-artifacts \
@@ -2478,20 +1639,6 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  verify-release:
-    name: Verify release artifacts
-    needs: [plan, build-matrix, all-builds, publish-pkg-channel, dry-run-summary]
-    # Production and dry-run completion are mutually exclusive. Explicitly
-    # allow the skipped branch, while requiring the active branch to succeed.
-    if: ${{ !cancelled() && needs.all-builds.result == 'success' && (needs.publish-pkg-channel.result == 'success' || needs.dry-run-summary.result == 'success') }}
-    uses: ./.github/workflows/verify-baml-language-release.reusable.yaml
-    permissions:
-      contents: read
-    with:
-      release_plan_json: ${{ needs.plan.outputs.release_plan_json }}
-      source_sha: ${{ needs.plan.outputs.source_sha }}
-      csharp_platform_matrix_json: ${{ needs.build-matrix.outputs.csharp }}
-
   notify-slack:
     name: Notify Slack
     needs:
@@ -2499,22 +1646,11 @@ jobs:
       - build-matrix
       - build-toolchain
       - build-vsix
-      - build-python-sdk
-      - build-nodejs-sdk
-      - build-java-sdk
-      - build-web-sdk
-      - build-bridge-cffi
       - build-go-sdk
       - build-rust-sdk
       - all-builds
-      - publish-pypi
-      - publish-nodejs-sdk
-      - publish-web-sdk
-      - publish-maven
-      - publish-gradle-plugin
       - publish-toolchain-release
       - publish-wrapper-release
-      - publish-bridge-cffi-release
       - publish-go-sdk
       - publish-crates-io
       - publish-pkg-boundaryml-com
@@ -2524,15 +1660,10 @@ jobs:
       - publish-winget
       - dry-run-artifacts
       - dry-run-summary
-      - build-swift-sdk
-      - build-csharp-sdk
-      - publish-csharp-sdk
       - release-prerequisites-complete
       - release-complete
       - publish-pkg-channel
       - publish-developer-docs
-      - smoke-swift-release
-      - verify-release
     # Use the dispatch input so a failure in plan itself is still reportable.
     # This job must run after failed dependencies. Every production release result notifies Slack, including successful nightlies.
     if: ${{ always() && inputs.dry_run == false && (needs.plan.outputs.source_branch == 'main' || (needs.plan.result == 'failure' && github.ref_type == 'tag' && github.ref_name == format('baml-language-source-{0}', inputs.source_sha))) }}

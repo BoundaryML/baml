@@ -204,25 +204,19 @@ module.exports = grammar({
         $.empty_statement,
       ),
 
-    // `name string`, `name: string`, trailing `,`/`;`, attributes before it.
+    // `name: string`, trailing `,`/`;`, attributes before it.
     field_declaration: ($) =>
       prec.right(
-        choice(
-          seq(
-            repeat($.attribute),
-            field('name', $.identifier),
-            optional(':'),
-            field('type', $._type),
-            optional(choice(',', ';')),
+        seq(
+          repeat($.attribute),
+          // Contextual keywords are names here, since the colon follows.
+          field(
+            'name',
+            choice($.identifier, alias(choice('throws', 'implements'), $.identifier)),
           ),
-          // Contextual keywords: names when the colon follows.
-          seq(
-            repeat($.attribute),
-            field('name', alias(choice('throws', 'implements'), $.identifier)),
-            ':',
-            field('type', $._type),
-            optional(choice(',', ';')),
-          ),
+          ':',
+          field('type', $._type),
+          optional(choice(',', ';')),
         ),
       ),
 

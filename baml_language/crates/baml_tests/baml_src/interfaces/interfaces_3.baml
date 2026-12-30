@@ -582,16 +582,16 @@ test "virtual_dispatch_cache_distinguishes_generic_interface_instantiations" {
 }
 
 interface UfwNamed {
-    name string
+    name: string
 }
 
 class UfwA {
-    name string
+    name: string
     implements UfwNamed {}
 }
 
 class UfwB {
-    name string
+    name: string
     implements UfwNamed {}
 }
 

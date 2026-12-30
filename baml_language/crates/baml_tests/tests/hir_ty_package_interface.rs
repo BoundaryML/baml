@@ -19,6 +19,7 @@ use baml_compiler2_hir_ty::{
         exported_takes_self, import_interface, interface_digest, package_interface,
         package_resolution_context, reduce_ground_projections,
     },
+    render::Viewpoint,
 };
 use baml_db::{
     ProjectDatabase, SourceRootError, collect_diagnostics, testing::assert_no_diagnostic_errors,
@@ -41,7 +42,7 @@ interface Parent {
 interface View<T> requires Parent {
     type Item = T
     /// The view's label.
-    label string
+    label: string
 
     function get(self) -> Self.Item throws never
     function twice(self) -> Self.Item[] throws never {
@@ -52,7 +53,7 @@ interface View<T> requires Parent {
 class Box<T extends View<int>> {
     @sap.Description(text = "payload")
     @sap.Alias(name = "val")
-    value T
+    value: T
 
     function get_value(self) -> T throws never {
         self.value
@@ -60,8 +61,8 @@ class Box<T extends View<int>> {
 }
 
 class Entry {
-    label string
-    value int
+    label: string
+    value: int
 
     implements Parent {}
     implements View<int> {
@@ -660,7 +661,7 @@ fn an_impl_row_of_a_visible_dependency_interface_is_judged_against_it() {
         "<builtin>/app/lib.baml",
         r#"
 class Widget {
-    n int
+    n: int
 
     implements baml.ToString {
         function to_string(self) -> string throws never {
@@ -727,7 +728,7 @@ interface Marker {
 }
 
 class Entry {
-    value int
+    value: int
 
     implements Marker {
         function mark(self) -> int throws never {
@@ -788,7 +789,7 @@ interface Marker {
 }
 
 class Bar<T> {
-    value T
+    value: T
 }
 
 implement Marker for Bar<int | string> {
@@ -1137,7 +1138,7 @@ fn error_messages(source: &str) -> Vec<String> {
     let mut db = ProjectDatabase::new();
     db.workspace(std::path::Path::new("/hir-ty-package-interface-errors"));
     db.mount("app", library_blob());
-    db.file("app/local.baml", "class Type<T> { value T }");
+    db.file("app/local.baml", "class Type<T> { value: T }");
     db.file("main.baml", source);
     collect_diagnostics(&db)
         .iter()
@@ -1454,8 +1455,8 @@ interface Marker<T> {
 }
 
 class Pair<A, B> {
-    first A
-    second B
+    first: A
+    second: B
 }
 
 implement<L, R extends Marker<int>> Marker<int> for Pair<L, R> {
@@ -1741,8 +1742,8 @@ interface Other {
 }
 
 class Pair<A, B> {
-    first A
-    second B
+    first: A
+    second: B
 }
 
 implement<L, R extends Marker<int> & Other> Marker<int> for Pair<L, R> {
@@ -1790,7 +1791,7 @@ fn impl_identity_ignores_written_parameter_names_but_not_bounds() {
 
 #[test]
 fn structural_defaults_export_no_generated_impl_rows() {
-    let db = dependency_db("class Bare { value int }");
+    let db = dependency_db("class Bare { value: int }");
     assert!(package_interface(&db, app_root(&db)).impls.is_empty());
     let root = baml_compiler2_hir::package::lang_roots(&db)
         .get(baml_base::LangPackage::Baml)
@@ -1804,6 +1805,225 @@ fn structural_defaults_export_no_generated_impl_rows() {
                 "default implements must live on ExportedType::Interface, not as blanket impl rows"
             );
         }
+    }
+}
+
+// ── What an exported row spells ──────────────────────────────────────────────
+
+/// `Self` and its associated types stay symbolic everywhere an interface
+/// row can mention them, `requires` arguments and pins included, and the
+/// closure carries the child's own parameters.
+#[test]
+fn exported_interface_rows_keep_self_symbolic() {
+    let db = dependency_db(
+        r#"
+interface Anchor {}
+interface Source {
+    type Item extends Anchor
+    type Items = Self.Item[]
+    function next(self) -> Self.Item throws never
+}
+interface Feed requires Source<Item = Self.Item> { type Item extends Anchor }
+
+interface Pair<A, B> {}
+interface Swapped<A, B> requires Pair<B, A> {}
+interface Deep<X> requires Swapped<X, int> {}
+
+interface Parent<P> {}
+interface Crtp requires Parent<Self> {}
+interface Projected requires Parent<Self.Item> { type Item }
+interface Recur<T extends Parent<Self>> {}
+interface Method {
+    function f<U extends Parent<Self>>(self, u: U) -> int throws never
+}
+"#,
+    );
+    let viewpoint = Viewpoint::canonical(&db);
+    let row = |name: &str| {
+        package_interface(&db, app_root(&db))
+            .lookup_type(&[], &Name::new(name))
+            .unwrap_or_else(|| panic!("{name} is exported"))
+    };
+    let requires = |name: &str| -> Vec<String> {
+        let ExportedType::Interface { requires, .. } = row(name) else {
+            panic!("{name} must export as an interface");
+        };
+        requires
+            .iter()
+            .map(|required| required.to_ty().render_with(&viewpoint))
+            .collect()
+    };
+
+    let ExportedType::Interface {
+        associated_types,
+        required_methods,
+        ..
+    } = row("Source")
+    else {
+        panic!("Source must export as an interface");
+    };
+    let [item, items] = associated_types.as_slice() else {
+        panic!("{associated_types:#?}");
+    };
+    assert_eq!(
+        item.bound.as_ref().unwrap().to_ty().render_with(&viewpoint),
+        "app.Anchor"
+    );
+    assert_eq!(item.default, None);
+    assert_eq!(items.bound, None);
+    assert_eq!(
+        items.default.as_ref().unwrap().render_with(&viewpoint),
+        "(Self as app.Source).Item[]"
+    );
+    assert_eq!(
+        required_methods[0].params[0].ty.render_with(&viewpoint),
+        "Self"
+    );
+    assert_eq!(
+        required_methods[0].return_type.render_with(&viewpoint),
+        "(Self as app.Source).Item"
+    );
+
+    assert_eq!(
+        requires("Feed"),
+        ["app.Source<Item = (Self as app.Feed).Item>"]
+    );
+    assert_eq!(requires("Swapped"), ["app.Pair<B, A>"]);
+    assert_eq!(
+        requires("Deep"),
+        ["app.Swapped<X, int>", "app.Pair<int, X>"]
+    );
+    assert_eq!(requires("Crtp"), ["app.Parent<Self>"]);
+    assert_eq!(
+        requires("Projected"),
+        ["app.Parent<(Self as app.Projected).Item>"]
+    );
+
+    let ExportedType::Interface { param_bounds, .. } = row("Recur") else {
+        panic!("Recur must export as an interface");
+    };
+    assert_eq!(
+        param_bounds[0][0].to_ty().render_with(&viewpoint),
+        "app.Parent<Self>"
+    );
+    let ExportedType::Interface {
+        required_methods, ..
+    } = row("Method")
+    else {
+        panic!("Method must export as an interface");
+    };
+    assert_eq!(
+        required_methods[0].generic_param_bounds[0][0]
+            .to_ty()
+            .render_with(&viewpoint),
+        "app.Parent<Self>"
+    );
+}
+
+/// `Self` is the for-type in every position of an impl row's methods, and the
+/// row carries the associated bindings and field links as written. (An omitted
+/// binding is the interface row's default, realized where it is read.)
+#[test]
+fn exported_impl_rows_realize_self_and_keep_written_bindings() {
+    let db = dependency_db(
+        r#"
+interface Mergeable { function merge(self, other: Self) -> Self throws never }
+enum Tone { Soft Loud }
+implement Mergeable for Tone {
+    function merge(self, other: Self) -> Self throws never { self }
+}
+
+class Box<T extends Mergeable> { item: T }
+implement<T extends Mergeable> Mergeable for Box<T> {
+    function merge(self, other: Self) -> Self throws never { self }
+}
+
+interface Labeled { tag: string }
+class Sticker {
+    kind: string
+    implements Labeled { tag as kind }
+}
+
+interface Source {
+    type Item
+    type Items = Self.Item[]
+}
+class Deck {
+    implements Source { type Item = Sticker }
+}
+"#,
+    );
+    let viewpoint = Viewpoint::canonical(&db);
+    let row = |for_ty: &str| {
+        package_interface(&db, app_root(&db))
+            .impls
+            .iter()
+            .find(|row| row.for_ty_pattern.render_with(&viewpoint) == for_ty)
+            .unwrap_or_else(|| panic!("an impl for {for_ty} is exported"))
+    };
+
+    for for_ty in ["app.Tone", "app.Box<T>"] {
+        let implementation = row(for_ty);
+        assert_eq!(implementation.origin, ExportedImplOrigin::OutOfBody);
+        let merge = &implementation.methods[0];
+        let spelled: Vec<String> = merge
+            .params
+            .iter()
+            .map(|param| &param.ty)
+            .chain([&merge.return_type])
+            .map(|ty| ty.render_with(&viewpoint))
+            .collect();
+        assert_eq!(spelled, [for_ty; 3]);
+        // The impl's parameters are the row's, not the method's.
+        assert!(merge.generic_params.is_empty());
+    }
+
+    let sticker = row("app.Sticker");
+    assert!(matches!(
+        &sticker.origin,
+        ExportedImplOrigin::InBodyClass { class_qtn } if class_qtn.name().as_str() == "Sticker"
+    ));
+    assert_eq!(sticker.field_links, [(Name::new("tag"), Name::new("kind"))]);
+
+    let bindings: Vec<(&str, String)> = row("app.Deck")
+        .associated_types
+        .iter()
+        .map(|(name, ty)| (name.as_str(), ty.render_with(&viewpoint)))
+        .collect();
+    assert_eq!(bindings, [("Item", "app.Sticker".to_owned())]);
+}
+
+/// A namespace holding nothing but an interface is still listed, so a
+/// source-less resolver can walk to it.
+#[test]
+fn an_interface_only_namespace_is_exported() {
+    let mut db = ProjectDatabase::new();
+    db.workspace(std::path::Path::new("/hir-ty-interface-only-namespace"));
+    db.file("shapes/marker.baml", "interface Marker {}");
+    let interface = package_interface(&db, db.workspace_root().unwrap());
+    let shapes = [Name::new("shapes")];
+    assert!(interface.namespaces.contains(shapes.as_slice()));
+    assert!(matches!(
+        interface.lookup_type(&shapes, &Name::new("Marker")),
+        Some(ExportedType::Interface { .. })
+    ));
+}
+
+/// A dependency's item is reached by the full path from its edge name, in a
+/// language package (`baml`) and a mounted one (`app`) alike.
+#[test]
+fn a_dependency_item_resolves_only_from_its_edge_name() {
+    let db = mounted_consumer();
+    let context = package_resolution_context(&db, db.workspace_root().unwrap());
+    let resolves = |path: &str| {
+        let path: Vec<Name> = path.split('.').map(Name::new).collect();
+        context.resolve_type(&db, &path, &[]).is_some()
+    };
+    for path in ["baml.iter.Iterator", "baml.iter.Range", "app.View"] {
+        assert!(resolves(path), "{path}");
+    }
+    for path in ["iter.Iterator", "iter.Range", "View"] {
+        assert!(!resolves(path), "{path}");
     }
 }
 
@@ -1965,7 +2185,7 @@ fn a_re_export_through_a_shadowed_edge_is_not_a_source_spelling() {
         .expect("a faithful view mounts");
     db.file(
         "/hir-ty-package-interface-view/main.baml",
-        "class view { x int }\n",
+        "class view { x: int }\n",
     );
     let view = db.dependency_named("view");
     let lib = baml_compiler2_hir::package::dependency_named(&db, view, &Name::new("app"))

@@ -914,7 +914,7 @@ mod tests {
 
     const LIB: &[(&str, &str)] = &[(
         "sub/point.baml",
-        "class Point { x int }\nfunction make_point(x: int) -> Point { Point { x: x } }",
+        "class Point { x: int }\nfunction make_point(x: int) -> Point { Point { x: x } }",
     )];
     const APP: &[(&str, &str)] = &[
         (
@@ -1155,7 +1155,7 @@ mod tests {
         );
     }
 
-    const D: &[(&str, &str)] = &[("d.baml", "class Foo { x int }")];
+    const D: &[(&str, &str)] = &[("d.baml", "class Foo { x: int }")];
     const B: &[(&str, &str)] = &[(
         "b.baml",
         "function make() -> d.Foo { d.Foo { x: 1 } }\nfunction quiet() -> int { 1 }",
@@ -1246,7 +1246,7 @@ mod tests {
     #[test]
     fn a_graph_holds_what_its_interfaces_were_compiled_against() {
         let (d, b, _) = diamond_sides();
-        let other_d = compiled("d", &[("d.baml", "class Foo { y string }")], &alone());
+        let other_d = compiled("d", &[("d.baml", "class Foo { y: string }")], &alone());
         assert!(matches!(
             sparse(&graph(
                 &[("b", 1)],

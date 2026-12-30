@@ -12,7 +12,8 @@ use baml_db::{
         type_ref::TypeRefKind,
     },
     baml_compiler2_hir_ty::package_interface::{
-        callback_param_names, exported_function_row, exported_type_row, exports_value, mounted_interface,
+        callback_param_names, exported_function_row, exported_type_row, exports_value,
+        mounted_interface,
     },
 };
 
@@ -40,9 +41,7 @@ impl Place {
                 exported_type_row(db, *root, namespace, name).is_some()
                     || exports_value(db, *root, namespace, name)
             }
-            (false, true) => {
-                (package_items(db, *root).lookup_type(namespace, name)).is_some()
-            }
+            (false, true) => (package_items(db, *root).lookup_type(namespace, name)).is_some(),
             (false, false) => namespace_declares(db, *root, namespace, name),
         }
     }
@@ -72,7 +71,8 @@ impl Place {
             let function = exported_function_row(db, root, namespace, name)?;
             return Some(callback_param_names(function));
         }
-        let Definition::Function(function) = package_items(db, root).lookup_value(namespace, name)?
+        let Definition::Function(function) =
+            package_items(db, root).lookup_value(namespace, name)?
         else {
             return None;
         };
@@ -81,6 +81,11 @@ impl Place {
         let TypeRefKind::Function { params, .. } = &function.type_refs[first].kind else {
             return None;
         };
-        Some(params.iter().filter_map(|param| param.name.clone()).collect())
+        Some(
+            params
+                .iter()
+                .filter_map(|param| param.name.clone())
+                .collect(),
+        )
     }
 }

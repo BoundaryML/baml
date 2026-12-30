@@ -2,8 +2,8 @@
 // a later compile mounts it: under another alias, or beside another package
 // that already took the name.
 
-class MsvLeft { text string }
-class MsvOther { text string }
+class MsvLeft { text: string }
+class MsvOther { text: string }
 
 function msv_view(t: reflect.Type) -> reflect.Package throws unknown {
     reflect.Package.compile({ "empty.baml": "" }).with_types({ "Item": t })

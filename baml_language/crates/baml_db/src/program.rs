@@ -680,8 +680,8 @@ mod tests {
             db.add_or_update_file_in(root, std::path::Path::new(path), code)
                 .unwrap();
         };
-        let dep_code = "class Key { id int }";
-        let app_code = "class Box { size int }\n\
+        let dep_code = "class Key { id: int }";
+        let app_code = "class Box { size: int }\n\
                         rust function open(box: Box, key: dep.Key) -> string";
         write(&mut db, "/dep/main.baml", dep_code);
         write(&mut db, "/app/main.baml", app_code);
@@ -764,8 +764,8 @@ mod tests {
 
         // Everything else that Rust is compiled against.
         for (from, to) in [
-            ("size int", "size string"),
-            ("size int", "size int\n color int"),
+            ("size: int", "size: string"),
+            ("size: int", "size: int\n color: int"),
             ("box: Box", "box: Box?"),
             ("-> string", "-> int"),
             ("function open", "function shut"),
@@ -777,7 +777,7 @@ mod tests {
         }
         write(&mut db, "/app/main.baml", &with_test);
         assert_eq!(digests(&db), before);
-        write(&mut db, "/dep/main.baml", "class Key { id string }");
+        write(&mut db, "/dep/main.baml", "class Key { id: string }");
         let [dep_digest, app_digest] = digests(&db);
         assert_ne!(dep_digest, before[0]);
         assert_ne!(app_digest, before[1], "a type of a dependency");

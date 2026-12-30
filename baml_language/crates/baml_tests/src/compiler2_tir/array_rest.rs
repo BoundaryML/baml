@@ -267,7 +267,7 @@ fn rest_class_destructure_is_rejected() {
         "test.baml",
         r#"
 class Box {
-    value int
+    value: int
 }
 
 function f(boxes: Box[]) -> int {

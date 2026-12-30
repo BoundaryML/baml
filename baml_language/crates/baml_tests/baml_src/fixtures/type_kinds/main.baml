@@ -1,5 +1,5 @@
 class Foo {
-  value int
+  value: int
 }
 
 enum Color {

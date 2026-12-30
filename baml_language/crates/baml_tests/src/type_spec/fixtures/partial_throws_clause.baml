@@ -6,7 +6,7 @@
 // thrown literal - the standing thrown-literal divergence - so it
 // reads int | AppError.)
 class AppError {
-    message string
+    message: string
 }
 
 function f(c: bool) -> int {

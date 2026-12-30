@@ -4,11 +4,11 @@
 // R/E-from-pins typing with an exhaustive wildcard-free catch.
 
 class ToolError {
-    message string
+    message: string
 }
 
 class Doc {
-    title string
+    title: string
 }
 
 function web_search(q: string) -> Doc[] throws ToolError {

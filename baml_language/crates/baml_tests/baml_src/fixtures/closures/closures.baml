@@ -1,42 +1,42 @@
 class Formatter {
-  prefix string
+  prefix: string
   function format(self, text: string) -> string { self.prefix + text }
 }
 
 class RangeCheck {
-  min int
-  max int
+  min: int
+  max: int
   function is_valid(self, n: int) -> bool { n >= self.min && n <= self.max }
 }
 
 class Counter {
-  value int
+  value: int
   function increment(self) -> int { self.value += 1; self.value }
 }
 
 class Employee {
-  first string
-  last string
+  first: string
+  last: string
   function full_name(self) -> string { self.first + " " + self.last }
   function greet(self, greeting: string) -> string { greeting + ", " + self.first }
 }
 
 class Config {
-  encoder Encoder
+  encoder: Encoder
 }
 
 class Encoder {
-  charset string
+  charset: string
   function encode(self, data: string) -> string { "[" + self.charset + "]" + data }
 }
 
 class Box<T> {
-  value T
+  value: T
   function unwrap(self) -> T { self.value }
 }
 
 class Calculator {
-  op string
+  op: string
   function compute(self, a: int, b: int) -> int {
     if self.op == "add" { a + b } else { a * b }
   }

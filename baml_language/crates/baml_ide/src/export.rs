@@ -1553,7 +1553,7 @@ mod tests {
             },
         )
         .expect("the workspace depends on it as `lib`");
-        db.file("/lib/main.baml", "class Point { x int }\n");
+        db.file("/lib/main.baml", "class Point { x: int }\n");
         let ids = |viewer: SourceRoot| -> Vec<String> {
             serde_json::to_value(export_package(&db, viewer, lib)).unwrap()["items"]
                 .as_array()

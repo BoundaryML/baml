@@ -15,8 +15,6 @@ skills/**/SKILL.md text eol=lf
 # on Windows) turns every "\n\n" into "\r\n\r\n", so the whole body streams
 # as one chunk and the streaming e2e tests observe zero partials (B-315).
 *.snap.sse text eol=lf
-# The C# union generator emits and byte-checks LF deterministically.
-baml_language/sdks/csharp/bridge_csharp/src/Values/BamlUnion.cs text eol=lf
 typescript2/app-website/**/*.avif filter=lfs diff=lfs merge=lfs -text
 typescript2/app-website/**/*.eot filter=lfs diff=lfs merge=lfs -text
 typescript2/app-website/**/*.gif filter=lfs diff=lfs merge=lfs -text

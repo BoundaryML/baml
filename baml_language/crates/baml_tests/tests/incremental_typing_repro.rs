@@ -72,8 +72,8 @@ const GPT4o = openai.ResponsesClient.new(
 );
 
 class GuessResponse {
-  game_won bool
-  text string
+  game_won: bool
+  text: string
 }
 
 function GenerateFamousPersonName(previous_names: string[]) -> string {

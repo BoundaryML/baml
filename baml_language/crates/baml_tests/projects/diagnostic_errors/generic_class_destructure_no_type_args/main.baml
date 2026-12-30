@@ -3,7 +3,7 @@
 // at compile time; the diagnostics snapshot is the assertion.
 
 class Box<T> {
-    value T
+    value: T
 }
 
 function main() -> int {

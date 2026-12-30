@@ -50,16 +50,16 @@ use baml_syntax::{
 use sha2::{Digest as _, Sha256};
 use text_size::{TextRange, TextSize};
 
-pub use crate::{
-    run::{Answer, Answers, Entry, Host, MAIN, Output},
-    tree::answer as answer_question,
-};
 use crate::{
     place::Place,
     read::{Annotated, Reader},
     run::{BuildError, Call, Request},
     slice::{ItemPath, Macros, Stage},
     text::{Edit, FileText, Fragment, Quoted},
+};
+pub use crate::{
+    run::{Answer, Answers, Entry, Host, MAIN, Output},
+    tree::answer as answer_question,
 };
 
 /// How often the result of a macro can have another macro on it.
@@ -635,10 +635,15 @@ impl<H: Host> Expander<'_, H> {
                             let own: Vec<&Use> = (uses.iter().copied())
                                 .filter(|one| one.call.path == *name)
                                 .collect();
-                            results.insert(*name, self.run_macros_of(db, package, &own).into_iter());
+                            results
+                                .insert(*name, self.run_macros_of(db, package, &own).into_iter());
                         }
                         return (uses.iter())
-                            .map(|one| results.get_mut(one.call.path.as_str()).and_then(Iterator::next))
+                            .map(|one| {
+                                results
+                                    .get_mut(one.call.path.as_str())
+                                    .and_then(Iterator::next)
+                            })
                             .map(|result| result.unwrap_or(Err(None)))
                             .collect();
                     }
@@ -693,7 +698,9 @@ impl<H: Host> Expander<'_, H> {
             .unwrap_or_else(|_| unreachable!("it has only text and numbers"));
         let error = match self.host.run(program, folder, &input) {
             Ok(Answers::Each(answers)) if answers.len() == requests.len() => return answers,
-            Ok(Answers::All { error }) => return requests.iter().map(|_| Err(error.clone())).collect(),
+            Ok(Answers::All { error }) => {
+                return requests.iter().map(|_| Err(error.clone())).collect();
+            }
             Ok(_) => "its answer is broken".to_string(),
             Err(error) => error,
         };

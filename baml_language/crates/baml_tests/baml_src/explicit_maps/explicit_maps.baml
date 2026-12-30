@@ -46,7 +46,7 @@ function blockValue() -> int {
 }
 
 class Box {
-    value int
+    value: int
 }
 
 test "explicit_maps_do_not_change_blocks_or_classes" {

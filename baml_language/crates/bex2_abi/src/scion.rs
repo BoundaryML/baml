@@ -7,8 +7,9 @@
 //! machine code + stack maps or a dynamic `.wasm` module + site table.
 
 pub use baml_type::dynamic_compile::{
-    CompilerRequest, CompilerResponse, DiagnosticAnnotation, DiagnosticHighlight, DiagnosticRelatedInfo, DiagnosticSeverity,
-    DynamicCompileRequest, MacroRuns, MacroStep, MountedPackageNode, UnitDiagnostic,
+    CompilerRequest, CompilerResponse, DiagnosticAnnotation, DiagnosticHighlight,
+    DiagnosticRelatedInfo, DiagnosticSeverity, DynamicCompileRequest, MacroRuns, MacroStep,
+    MountedPackageNode, UnitDiagnostic,
 };
 use bex2_heap_types::ImageTypeId;
 use borsh::{BorshDeserialize, BorshSerialize};

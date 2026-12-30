@@ -1388,8 +1388,6 @@ pub(crate) fn lower_params(
         let param = *v.node(id);
         let default = param.default.and_then(|default| v.node(default).value.ok());
         let index = lowered.len();
-        // A missing name was reported by the parser.
-        let name = param.name.ok();
         if let Some(default) = default {
             if !defaults_allowed {
                 diags.push(LoweringDiagnostic::UnsupportedParameterDefault {
@@ -1397,9 +1395,9 @@ pub(crate) fn lower_params(
                     span: v.range_any(&default),
                 });
             }
-            defaults.push((if name.is_some() { index } else { usize::MAX }, default));
+            defaults.push((index, default));
         }
-        let Some(name) = name else { continue };
+        let name = param.name;
         let param_name = v.name(name);
         let type_expr = param
             .ascription

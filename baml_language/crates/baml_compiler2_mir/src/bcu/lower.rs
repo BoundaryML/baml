@@ -30,23 +30,107 @@ use crate::{
     native_key_for,
 };
 
-/// Auto-generated `PanicClass` and `ErrorClass` enums extracted from `baml_std`.
+/// Every class of `baml.panics` and `baml.errors`, with the [`WellKnownType`]
+/// it is recorded as, or `None` for a class the runtime never reaches by
+/// identity.
 ///
-/// Exhaustive matches over these enums guarantee that any class rename, move,
-/// addition, or deletion in `baml_std/baml/` becomes a compile error here.
-#[allow(dead_code, unreachable_pub, clippy::all, clippy::pedantic)]
-mod std_items {
-    include!(concat!(env!("OUT_DIR"), "/panics_generated.rs"));
-    include!(concat!(env!("OUT_DIR"), "/errors_generated.rs"));
-}
+/// A class added to, renamed in, or removed from either namespace must be
+/// changed here too; `every_stdlib_panic_and_error_class_is_in_the_table`
+/// fails and names the class otherwise.
+pub(super) const PANIC_AND_ERROR_CLASSES: &[(LangItem, Option<WellKnownType>)] = &[
+    (
+        lang_item!(Baml: panics.DivisionByZero),
+        Some(WellKnownType::DivisionByZero),
+    ),
+    (
+        lang_item!(Baml: panics.IndexOutOfBounds),
+        Some(WellKnownType::IndexOutOfBounds),
+    ),
+    (
+        lang_item!(Baml: panics.InvalidFieldAccess),
+        Some(WellKnownType::InvalidFieldAccess),
+    ),
+    (
+        lang_item!(Baml: panics.MapKeyNotFound),
+        Some(WellKnownType::MapKeyNotFound),
+    ),
+    (
+        lang_item!(Baml: panics.StackOverflow),
+        Some(WellKnownType::StackOverflow),
+    ),
+    (
+        lang_item!(Baml: panics.AssertionFailed),
+        Some(WellKnownType::AssertionFailed),
+    ),
+    (
+        lang_item!(Baml: panics.Unreachable),
+        Some(WellKnownType::Unreachable),
+    ),
+    (
+        lang_item!(Baml: panics.Cancelled),
+        Some(WellKnownType::Cancelled),
+    ),
+    (
+        lang_item!(Baml: panics.UserPanic),
+        Some(WellKnownType::UserPanic),
+    ),
+    (lang_item!(Baml: panics.Exit), Some(WellKnownType::Exit)),
+    (
+        lang_item!(Baml: panics.AllocFailure),
+        Some(WellKnownType::AllocFailure),
+    ),
+    (
+        lang_item!(Baml: panics.HostUnavailable),
+        Some(WellKnownType::HostUnavailable),
+    ),
+    (
+        lang_item!(Baml: panics.NegativeBitShift),
+        Some(WellKnownType::NegativeBitShift),
+    ),
+    (lang_item!(Baml: panics.Todo), Some(WellKnownType::Todo)),
+    (
+        lang_item!(Baml: panics.SdkPanic),
+        Some(WellKnownType::SdkPanic),
+    ),
+    (
+        lang_item!(Baml: panics.HostContractViolation),
+        Some(WellKnownType::HostContractViolation),
+    ),
+    (
+        lang_item!(Baml: errors.InvalidArgument),
+        Some(WellKnownType::InvalidArgument),
+    ),
+    (
+        lang_item!(Baml: errors.Context),
+        Some(WellKnownType::ErrorContext),
+    ),
+    (
+        lang_item!(Baml: errors.StackTrace),
+        Some(WellKnownType::StackTrace),
+    ),
+    (
+        lang_item!(Baml: errors.StackFrame),
+        Some(WellKnownType::StackFrame),
+    ),
+    (lang_item!(Baml: errors.ParseError), None),
+    (lang_item!(Baml: errors.Io), None),
+    (lang_item!(Baml: errors.Timeout), None),
+    (lang_item!(Baml: errors.Unsupported), None),
+    (lang_item!(Baml: errors.AccessError), None),
+    (lang_item!(Baml: errors.RenderPrompt), None),
+    (lang_item!(Baml: errors.LlmClient), None),
+    (lang_item!(Baml: errors.HostCallable), None),
+    (lang_item!(Baml: errors.GenericSdkError), None),
+    (lang_item!(Baml: errors.CompilationError), None),
+    (lang_item!(Baml: errors.TypeMismatch), None),
+    (lang_item!(Baml: errors.UnknownError), None),
+];
 
 /// Resolves and field-validates every well-known `baml.*` type when lowering
 /// [`LangPackage::Baml`], recording exact local [`TypeDefId`]s in the `.bcu`.
 fn collect_baml_well_known_types(
     local_type_defs: &[LocalTypeDef],
 ) -> Vec<(WellKnownType, TypeDefId)> {
-    use std_items::{ErrorClass, PanicClass};
-
     let resolve_and_validate = |item: LangItem, wk: WellKnownType| -> (WellKnownType, TypeDefId) {
         let (idx, td) = local_type_defs
             .iter()
@@ -80,51 +164,9 @@ fn collect_baml_well_known_types(
 
     let mut out = Vec::with_capacity(24);
 
-    // Exhaustive match over every `baml.panics.*` class generated from `panics.baml`.
-    for &pc in PanicClass::ALL {
-        let wk = match pc {
-            PanicClass::DivisionByZero => WellKnownType::DivisionByZero,
-            PanicClass::IndexOutOfBounds => WellKnownType::IndexOutOfBounds,
-            PanicClass::InvalidFieldAccess => WellKnownType::InvalidFieldAccess,
-            PanicClass::MapKeyNotFound => WellKnownType::MapKeyNotFound,
-            PanicClass::StackOverflow => WellKnownType::StackOverflow,
-            PanicClass::AssertionFailed => WellKnownType::AssertionFailed,
-            PanicClass::Unreachable => WellKnownType::Unreachable,
-            PanicClass::Cancelled => WellKnownType::Cancelled,
-            PanicClass::UserPanic => WellKnownType::UserPanic,
-            PanicClass::Exit => WellKnownType::Exit,
-            PanicClass::AllocFailure => WellKnownType::AllocFailure,
-            PanicClass::HostUnavailable => WellKnownType::HostUnavailable,
-            PanicClass::NegativeBitShift => WellKnownType::NegativeBitShift,
-            PanicClass::Todo => WellKnownType::Todo,
-            PanicClass::SdkPanic => WellKnownType::SdkPanic,
-            PanicClass::HostContractViolation => WellKnownType::HostContractViolation,
-        };
-        out.push(resolve_and_validate(pc.item(), wk));
-    }
-
-    // Exhaustive match over every `baml.errors.*` class generated from `errors.baml`.
-    for &ec in ErrorClass::ALL {
-        let wk_opt = match ec {
-            ErrorClass::InvalidArgument => Some(WellKnownType::InvalidArgument),
-            ErrorClass::Context => Some(WellKnownType::ErrorContext),
-            ErrorClass::StackTrace => Some(WellKnownType::StackTrace),
-            ErrorClass::StackFrame => Some(WellKnownType::StackFrame),
-            ErrorClass::ParseError
-            | ErrorClass::Io
-            | ErrorClass::Timeout
-            | ErrorClass::Unsupported
-            | ErrorClass::AccessError
-            | ErrorClass::RenderPrompt
-            | ErrorClass::LlmClient
-            | ErrorClass::HostCallable
-            | ErrorClass::GenericSdkError
-            | ErrorClass::CompilationError
-            | ErrorClass::TypeMismatch
-            | ErrorClass::UnknownError => None,
-        };
-        if let Some(wk) = wk_opt {
-            out.push(resolve_and_validate(ec.item(), wk));
+    for &(item, wk) in PANIC_AND_ERROR_CLASSES {
+        if let Some(wk) = wk {
+            out.push(resolve_and_validate(item, wk));
         }
     }
 

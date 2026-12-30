@@ -476,8 +476,8 @@ mod tests {
             "types.baml",
             r#"
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 "#,
         );
@@ -485,8 +485,8 @@ class Point {
             "llm/models.baml",
             r#"
 class Config {
-    model string
-    temperature float
+    model: string
+    temperature: float
 }
 
 function llm_identity(input: string) -> string {
@@ -498,7 +498,7 @@ function llm_identity(input: string) -> string {
             "lorem/types.baml",
             r#"
 class Resume {
-    name string
+    name: string
 }
 "#,
         );
@@ -511,7 +511,7 @@ class Resume {
             "foo/bar/types.baml",
             r#"
 class Baz {
-    field int
+    field: int
 }
 "#,
         );
@@ -583,7 +583,7 @@ class Baz {
                 SourceRootSpec::new("/named", SourceRootKind::Workspace).named(Name::new("app")),
             )
             .expect("a named root");
-        db.file("/named/main.baml", "class Point { x int }\n");
+        db.file("/named/main.baml", "class Point { x: int }\n");
         let entries = list_package_items(&db, root, root, Internals::Hide);
         let fqns: Vec<String> = entries.iter().map(ListingEntry::fqn).collect();
         assert!(fqns.iter().any(|fqn| fqn == "Point"), "{fqns:?}");
@@ -611,7 +611,7 @@ class Baz {
             },
         )
         .expect("the workspace depends on `foo` as `bar`");
-        db.file("/foo/main.baml", "class Point { x int }\n");
+        db.file("/foo/main.baml", "class Point { x: int }\n");
         let entries = list_package_items(&db, workspace, dependency, Internals::Hide);
         let fqns: Vec<String> = entries.iter().map(ListingEntry::fqn).collect();
         assert!(fqns.iter().any(|fqn| fqn == "bar.Point"), "{fqns:?}");

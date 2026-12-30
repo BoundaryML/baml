@@ -59,7 +59,7 @@ test "pair_two_type_args_value_runs" {
     assert.equal(pair_value_fn(), "hello")
 }
 
-class User { name string }
+class User { name: string }
 
 function describe<T>() -> string {
     reflect.Type.of<T>().to_string()
@@ -135,7 +135,7 @@ test "qualified_namespaced_value_runs" {
 // passed through with the receiver intact (type args erased — correct for a body
 // that does not reify T). (Previously: a runtime crash.)
 class GenBox {
-    v int
+    v: int
     function pick<T>(self, x: T) -> T { x }
 }
 

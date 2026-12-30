@@ -3,7 +3,7 @@
 // returns.
 
 class Answer {
-  text string
+  text: string
 }
 
 /// Doubles a number.

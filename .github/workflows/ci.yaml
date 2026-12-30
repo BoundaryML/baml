@@ -50,10 +50,6 @@ jobs:
       grammar: ${{ steps.check_grammar.outputs.changed }}
       # Flag for unsafe code changes (bex_heap) - triggers Miri tests
       unsafe: ${{ steps.check_unsafe.outputs.changed }}
-      # Flag for proto codegen changes - triggers generated file sync check
-      proto: ${{ steps.check_proto.outputs.changed }}
-      # Flag for inputs that can change the shipping bridge_cffi binaries
-      bridge_cffi_release: ${{ steps.check_bridge_cffi_release.outputs.changed }}
       # Flag for SDK test changes - triggers the SDK parity analysis pipeline
       sdk_tests: ${{ steps.check_sdk_tests.outputs.changed }}
     steps:
@@ -130,12 +126,6 @@ jobs:
             ':.github/workflows/release-baml-language.yml' \
             ':.github/workflows/build2-baml-wrapper.reusable.yaml' \
             ':.github/workflows/nightly-release.yml' \
-            ':.github/workflows/build2-bridge-cffi.reusable.yaml' \
-            ':.github/workflows/build2-python-sdk.reusable.yaml' \
-            ':.github/workflows/build2-nodejs-sdk.reusable.yaml' \
-            ':.github/workflows/build2-web-sdk.reusable.yaml' \
-            ':.github/workflows/publish2-nodejs-sdk.yaml' \
-            ':.github/workflows/publish2-web-sdk.yaml' \
             ':.github/workflows/cargo-tests.reusable.yaml' \
             ':.github/workflows/compiler-tests.reusable.yaml' \
             ':.github/workflows/size-gate.reusable.yaml' \
@@ -326,44 +316,6 @@ jobs:
         run: |
           if git diff --quiet "${MERGE_BASE}...HEAD" -- \
             ':baml_language/crates/bex_heap/**' \
-          ; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Check if proto sources changed
-        id: check_proto
-        env:
-          MERGE_BASE: ${{ steps.merge_base.outputs.sha }}
-        run: |
-          if git diff --quiet "${MERGE_BASE}...HEAD" -- \
-            ':baml_language/crates/bridge_ctypes/**/*.proto' \
-            ':baml_language/crates/bridge_cffi/include/**' \
-            ':baml_language/sdks/swift/Sources/BamlBridge/Proto/**' \
-            ':baml_language/sdks/swift/Sources/CBamlBridge/include/**' \
-          ; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Check if bridge_cffi release inputs changed
-        id: check_bridge_cffi_release
-        env:
-          MERGE_BASE: ${{ steps.merge_base.outputs.sha }}
-        run: |
-          if git diff --quiet "${MERGE_BASE}...HEAD" -- \
-            ':.github/workflows/ci.yaml' \
-            ':.github/workflows/build2-bridge-cffi.reusable.yaml' \
-            ':.github/actions/setup-rust/**' \
-            ':scripts/tests/**' \
-            ':release/platforms.json' \
-            ':baml_language/Cargo.toml' \
-            ':baml_language/Cargo.lock' \
-            ':baml_language/Cross.toml' \
-            ':baml_language/rust-toolchain.toml' \
-            ':baml_language/crates/**' \
           ; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
@@ -835,7 +787,7 @@ jobs:
   # The release deliberately has no `workflow_run` trigger -- crates.io refuses
   # to mint a Trusted Publishing token for `workflow_run` (and
   # `pull_request_target`) runs, so a `workflow_run` release can never publish
-  # baml_bridge.
+  # baml_native.
   #
   # Same required-gate set as ci-failure-alert above; keep the two lists in sync.
   dispatch-release:

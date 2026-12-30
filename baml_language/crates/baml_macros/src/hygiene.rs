@@ -168,7 +168,9 @@ pub(crate) fn resolve_names(db: &ProjectDatabase, text: &mut FileText) {
             continue;
         }
         match resolve(db, text.file, &types, &used) {
-            Ok(Some(new)) => edits.push((used.range, used.spelled(&new), Some(used.quoted.clone()))),
+            Ok(Some(new)) => {
+                edits.push((used.range, used.spelled(&new), Some(used.quoted.clone())))
+            }
             Ok(None) => {}
             Err(message) => {
                 text.fail(
@@ -206,11 +208,8 @@ fn resolve(
     };
     let is_here = |name: &Name| here.declares(db, name, used.is_type);
     let is_captured = |name: &Name| is_variable(name) || type_named(name.as_str()).is_some();
-    let edge_to = |to: SourceRoot| {
-        edge_to(db, here.root, to, |edge| {
-            is_captured(edge) || is_here(edge)
-        })
-    };
+    let edge_to =
+        |to: SourceRoot| edge_to(db, here.root, to, |edge| is_captured(edge) || is_here(edge));
 
     let written = &used.path[0];
     // `T` of a `function f<T>` that the quote itself makes.

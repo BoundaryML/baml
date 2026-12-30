@@ -1,16 +1,13 @@
 package baml_go
 
 import (
-	"context"
 	"errors"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/boundaryml/baml-go/internal/cffi"
-	"google.golang.org/protobuf/proto"
 )
 
 var _ = map[Input]struct{}{}
@@ -95,54 +92,6 @@ func TestMediaInputDoesNotCloneBeforeTransactionalEncoding(t *testing.T) {
 	}
 }
 
-func TestCallPreDispatchFailuresNeverCloneMediaHandles(t *testing.T) {
-	lifecycle := installInputHandleLifecycle(t)
-	input := fakeImageInput()
-
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	tests := []struct {
-		name     string
-		ctx      context.Context
-		function string
-	}{
-		{name: "nil context", ctx: nil, function: "user.media.round_trip_image"},
-		{name: "already cancelled", ctx: cancelled, function: "user.media.round_trip_image"},
-		{name: "NUL function", ctx: context.Background(), function: "user.media.\x00bad"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if _, err := Call(test.ctx, test.function, map[string]Input{"x": input}); err == nil {
-				t.Fatal("Call unexpectedly succeeded")
-			}
-		})
-	}
-	if cloned, released := lifecycle.snapshot(); len(cloned) != 0 || len(released) != 0 {
-		t.Fatalf("pre-dispatch failure cloned/released handles: %v / %v", cloned, released)
-	}
-}
-
-func TestCallRuntimeAcquisitionFailureNeverClonesMediaHandles(t *testing.T) {
-	lifecycle := installInputHandleLifecycle(t)
-	blocked := newNativeRuntimeState()
-	<-blocked.initialization
-	previousRuntime := nativeRuntime
-	nativeRuntime = blocked
-	t.Cleanup(func() {
-		blocked.release()
-		nativeRuntime = previousRuntime
-	})
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
-	if _, err := Call(ctx, "user.media.round_trip_image", map[string]Input{"x": fakeImageInput()}); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Call error = %v, want deadline exceeded", err)
-	}
-	if cloned, released := lifecycle.snapshot(); len(cloned) != 0 || len(released) != 0 {
-		t.Fatalf("runtime acquisition failure cloned/released handles: %v / %v", cloned, released)
-	}
-}
-
 func TestTransactionalEncodingRollsBackTopLevelAndNestedPartialFailures(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -174,7 +123,7 @@ func TestTransactionalEncodingRollsBackTopLevelAndNestedPartialFailures(t *testi
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			lifecycle := installInputHandleLifecycle(t)
-			if _, transaction, err := encodeCallForDispatch(42, map[string]Input{"x": test.input}); err == nil || transaction != nil {
+			if _, transaction, err := encodeInputs(map[string]Input{"x": test.input}); err == nil || transaction != nil {
 				t.Fatalf("encode = transaction %#v, error %v; want rolled-back failure", transaction, err)
 			}
 			cloned, released := lifecycle.snapshot()
@@ -187,7 +136,7 @@ func TestTransactionalEncodingRollsBackTopLevelAndNestedPartialFailures(t *testi
 
 func TestTransactionalEncodingRollsBackEarlierArgumentsAndCloneFailures(t *testing.T) {
 	lifecycle := installInputHandleLifecycle(t)
-	if _, transaction, err := encodeCallForDispatch(42, map[string]Input{
+	if _, transaction, err := encodeInputs(map[string]Input{
 		"a_media": fakeImageInput(),
 		"z_bad":   InvalidInput("bad sibling"),
 	}); err == nil || transaction != nil {
@@ -200,7 +149,7 @@ func TestTransactionalEncodingRollsBackEarlierArgumentsAndCloneFailures(t *testi
 
 	lifecycle = installInputHandleLifecycle(t)
 	lifecycle.failAt = 2
-	if _, transaction, err := encodeCallForDispatch(42, map[string]Input{
+	if _, transaction, err := encodeInputs(map[string]Input{
 		"a": fakeOpaqueInput(),
 		"b": fakeOpaqueInput(),
 	}); err == nil || transaction != nil || !strings.Contains(err.Error(), "injected clone failure") {
@@ -215,7 +164,7 @@ func TestTransactionalEncodingRollsBackEarlierArgumentsAndCloneFailures(t *testi
 func TestRepeatedMediaInputUsesPortablePayloadWithoutHandleClones(t *testing.T) {
 	lifecycle := installInputHandleLifecycle(t)
 	input := fakeImageInput()
-	payload, transaction, err := encodeCallForDispatch(42, map[string]Input{
+	encoded, transaction, err := encodeInputs(map[string]Input{
 		"a": input,
 		"b": input,
 	})
@@ -224,17 +173,13 @@ func TestRepeatedMediaInputUsesPortablePayloadWithoutHandleClones(t *testing.T) 
 	}
 	defer transaction.rollback()
 
-	var call cffi.CallFunctionArgs
-	if err := proto.Unmarshal(payload, &call); err != nil {
-		t.Fatal(err)
-	}
-	for _, argument := range call.Kwargs {
-		media := argument.Value.GetMediaValue()
+	for _, argument := range encoded {
+		media := argument.GetMediaValue()
 		if media == nil || media.GetUrl() != "https://example.test/image.png" || media.GetMimeType() != "image/png" {
 			t.Fatalf("wire media = %#v, want portable URL payload", media)
 		}
-		if argument.Value.GetHandle() != nil {
-			t.Fatalf("portable media encoded as handle: %#v", argument.Value.GetHandle())
+		if argument.GetHandle() != nil {
+			t.Fatalf("portable media encoded as handle: %#v", argument.GetHandle())
 		}
 	}
 	transaction.rollback()
@@ -251,7 +196,7 @@ func TestDeferredClassCapturesFieldInputsBeforeCallerMutatesMap(t *testing.T) {
 	fields["media"] = InvalidInput("mutated after Class returned")
 	delete(fields, "media")
 
-	_, transaction, err := encodeCallForDispatch(42, map[string]Input{"x": input})
+	_, transaction, err := encodeInputs(map[string]Input{"x": input})
 	if err != nil {
 		t.Fatalf("deferred Class observed caller mutation: %v", err)
 	}
@@ -264,7 +209,7 @@ func TestDeferredClassCapturesFieldInputsBeforeCallerMutatesMap(t *testing.T) {
 
 func TestRollbackReleasesEveryCloneOfAnUnsentRequest(t *testing.T) {
 	lifecycle := installInputHandleLifecycle(t)
-	_, transaction, err := encodeCallForDispatch(42, map[string]Input{
+	_, transaction, err := encodeInputs(map[string]Input{
 		"a": fakeOpaqueInput(),
 		"z": fakeOpaqueInput(),
 	})
@@ -281,7 +226,7 @@ func TestRollbackReleasesEveryCloneOfAnUnsentRequest(t *testing.T) {
 
 func TestCommittedRequestReleasesNothing(t *testing.T) {
 	lifecycle := installInputHandleLifecycle(t)
-	_, transaction, err := encodeCallForDispatch(42, map[string]Input{
+	_, transaction, err := encodeInputs(map[string]Input{
 		"a": fakeOpaqueInput(),
 		"z": fakeOpaqueInput(),
 	})

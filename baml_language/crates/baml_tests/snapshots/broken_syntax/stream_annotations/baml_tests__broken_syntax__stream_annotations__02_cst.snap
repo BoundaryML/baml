@@ -2,710 +2,750 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === main.baml ===
-SourceFile@242..2938
-  items: ClassDef@242..292
+SourceFile@242..2978
+  items: ClassDef@242..294
     kw: Class "class" @242..247
     name: Name@248..257
       token: Word "Education" @248..257
     l: LBrace "{" @258..259
-    members: Field@264..277
+    members: Field@264..278
       name: Name@264..270
         token: Word "school" @264..270
-      ty: PathType@271..277
-        head: Name@271..277
-          token: Word "string" @271..277
-    members: Field@282..290
-      name: Name@282..286
-        token: Word "year" @282..286
-      ty: PathType@287..290
-        head: Name@287..290
-          token: Word "int" @287..290
-    r: RBrace "}" @291..292
-  items: ClassDef@294..338
-    kw: Class "class" @294..299
-    name: Name@300..306
-      token: Word "Person" @300..306
-    l: LBrace "{" @307..308
-    members: Field@313..324
-      name: Name@313..317
-        token: Word "name" @313..317
-      ty: PathType@318..324
-        head: Name@318..324
-          token: Word "string" @318..324
-    members: Field@329..336
-      name: Name@329..332
-        token: Word "age" @329..332
-      ty: PathType@333..336
-        head: Name@333..336
-          token: Word "int" @333..336
-    r: RBrace "}" @337..338
-  items: ClassDef@340..372
-    kw: Class "class" @340..345
-    name: Name@346..351
-      token: Word "Inner" @346..351
-    l: LBrace "{" @352..353
-    members: Field@358..370
-      name: Name@358..363
-        token: Word "value" @358..363
-      ty: PathType@364..370
-        head: Name@364..370
-          token: Word "string" @364..370
-    r: RBrace "}" @371..372
-  items: ClassDef@505..726
-    kw: Class "class" @505..510
-    name: Name@511..530
-      token: Word "ExplicitAnnotations" @511..530
-    l: LBrace "{" @531..532
-    members: Field@537..584
-      docs: Attribute@537..568
-        at: At "@" @537..538
-        path: DottedName@538..554
-          head: Name@538..544
-            token: Word "stream" @538..544
-          dot: Dot "." @544..545
-          name: Name@545..554
-            token: Word "starts_as" @545..554
-        args: ArgList@554..568
-          l: LParen "(" @554..555
-          args: Arg@555..567
-            value: StringLit@555..567
-              token: String "\"Loading...\"" @555..567
-          r: RParen ")" @567..568
-      name: Name@573..577
-        token: Word "name" @573..577
-      ty: PathType@578..584
-        head: Name@578..584
-          token: Word "string" @578..584
-    members: Field@589..619
-      docs: Attribute@589..605
-        at: At "@" @589..590
-        path: DottedName@590..605
-          head: Name@590..596
-            token: Word "stream" @590..596
-          dot: Dot "." @596..597
-          name: Name@597..605
-            token: Word "not_null" @597..605
-      name: Name@610..613
-        token: Word "gpa" @610..613
-      ty: PathType@614..619
-        head: Name@614..619
-          token: Word "float" @614..619
-    members: Field@624..680
-      docs: Attribute@624..649
-        at: At "@" @624..625
-        path: DottedName@625..636
-          head: Name@625..631
-            token: Word "stream" @625..631
-          dot: Dot "." @631..632
-          name: Name@632..636
-            token: Type "type" @632..636
-        args: ArgList@636..649
-          l: LParen "(" @636..637
-          args: Arg@637..648
-            value: IndexExpr@637..648
-              base: PathExpr@637..646
-                head: Name@637..646
-                  token: Word "Education" @637..646
-              l: LBracket "[" @646..647
-              index: <missing @647>
-              r: RBracket "]" @647..648
-          r: RParen ")" @648..649
-      name: Name@654..668
-        token: Word "certifications" @654..668
-      ty: ArrayType@669..680
-        inner: PathType@669..678
-          head: Name@669..678
-            token: Word "Education" @669..678
-        l: LBracket "[" @678..679
-        r: RBracket "]" @679..680
-    members: Field@685..724
-      docs: Attribute@685..704
-        at: At "@" @685..686
-        path: DottedName@686..697
-          head: Name@686..692
-            token: Word "stream" @686..692
-          dot: Dot "." @692..693
-          name: Name@693..697
-            token: Type "type" @693..697
-        args: ArgList@697..704
-          l: LParen "(" @697..698
-          args: Arg@698..703
-            value: PathExpr@698..703
-              head: Name@698..703
-                token: Word "never" @698..703
-          r: RParen ")" @703..704
-      name: Name@709..717
-        token: Word "internal" @709..717
-      ty: PathType@718..724
-        head: Name@718..724
-          token: Word "string" @718..724
-    r: RBrace "}" @725..726
-  items: ClassDef@826..964
-    kw: Class "class" @826..831
-    name: Name@832..840
-      token: Word "WithDone" @832..840
-    l: LBrace "{" @841..842
-    members: Field@847..877
-      docs: Attribute@847..859
-        at: At "@" @847..848
-        path: DottedName@848..859
-          head: Name@848..854
-            token: Word "stream" @848..854
-          dot: Dot "." @854..855
-          name: Name@855..859
-            token: Word "done" @855..859
-      name: Name@864..868
-        token: Type "type" @864..868
-      ty: LiteralType@869..877
-        value: String "\"resume\"" @869..877
-    members: Field@882..910
-      docs: Attribute@882..894
-        at: At "@" @882..883
-        path: DottedName@883..894
-          head: Name@883..889
-            token: Word "stream" @883..889
-          dot: Dot "." @889..890
-          name: Name@890..894
-            token: Word "done" @890..894
-      name: Name@899..903
-        token: Word "name" @899..903
-      ty: PathType@904..910
-        head: Name@904..910
-          token: Word "string" @904..910
-    members: Field@915..962
-      docs: Attribute@915..927
-        at: At "@" @915..916
-        path: DottedName@916..927
-          head: Name@916..922
-            token: Word "stream" @916..922
-          dot: Dot "." @922..923
-          name: Name@923..927
-            token: Word "done" @923..927
-      docs: Attribute@932..948
-        at: At "@" @932..933
-        path: DottedName@933..948
-          head: Name@933..939
-            token: Word "stream" @933..939
-          dot: Dot "." @939..940
-          name: Name@940..948
-            token: Word "not_null" @940..948
-      name: Name@953..955
-        token: Word "id" @953..955
-      ty: PathType@956..962
-        head: Name@956..962
-          token: Word "string" @956..962
-    r: RBrace "}" @963..964
-  items: ClassDef@966..1024
-    docs: Attribute@966..978
-      at: At "@" @966..967
-      path: DottedName@967..978
-        head: Name@967..973
-          token: Word "stream" @967..973
-        dot: Dot "." @973..974
-        name: Name@974..978
-          token: Word "done" @974..978
-    kw: Class "class" @979..984
-    name: Name@985..996
-      token: Word "AtomicPoint" @985..996
-    l: LBrace "{" @997..998
-    members: Field@1003..1010
-      name: Name@1003..1004
-        token: Word "x" @1003..1004
-      ty: PathType@1005..1010
-        head: Name@1005..1010
-          token: Word "float" @1005..1010
-    members: Field@1015..1022
+      colon: Colon ":" @270..271
+      ty: PathType@272..278
+        head: Name@272..278
+          token: Word "string" @272..278
+    members: Field@283..292
+      name: Name@283..287
+        token: Word "year" @283..287
+      colon: Colon ":" @287..288
+      ty: PathType@289..292
+        head: Name@289..292
+          token: Word "int" @289..292
+    r: RBrace "}" @293..294
+  items: ClassDef@296..342
+    kw: Class "class" @296..301
+    name: Name@302..308
+      token: Word "Person" @302..308
+    l: LBrace "{" @309..310
+    members: Field@315..327
+      name: Name@315..319
+        token: Word "name" @315..319
+      colon: Colon ":" @319..320
+      ty: PathType@321..327
+        head: Name@321..327
+          token: Word "string" @321..327
+    members: Field@332..340
+      name: Name@332..335
+        token: Word "age" @332..335
+      colon: Colon ":" @335..336
+      ty: PathType@337..340
+        head: Name@337..340
+          token: Word "int" @337..340
+    r: RBrace "}" @341..342
+  items: ClassDef@344..377
+    kw: Class "class" @344..349
+    name: Name@350..355
+      token: Word "Inner" @350..355
+    l: LBrace "{" @356..357
+    members: Field@362..375
+      name: Name@362..367
+        token: Word "value" @362..367
+      colon: Colon ":" @367..368
+      ty: PathType@369..375
+        head: Name@369..375
+          token: Word "string" @369..375
+    r: RBrace "}" @376..377
+  items: ClassDef@510..735
+    kw: Class "class" @510..515
+    name: Name@516..535
+      token: Word "ExplicitAnnotations" @516..535
+    l: LBrace "{" @536..537
+    members: Field@542..590
+      docs: Attribute@542..573
+        at: At "@" @542..543
+        path: DottedName@543..559
+          head: Name@543..549
+            token: Word "stream" @543..549
+          dot: Dot "." @549..550
+          name: Name@550..559
+            token: Word "starts_as" @550..559
+        args: ArgList@559..573
+          l: LParen "(" @559..560
+          args: Arg@560..572
+            value: StringLit@560..572
+              token: String "\"Loading...\"" @560..572
+          r: RParen ")" @572..573
+      name: Name@578..582
+        token: Word "name" @578..582
+      colon: Colon ":" @582..583
+      ty: PathType@584..590
+        head: Name@584..590
+          token: Word "string" @584..590
+    members: Field@595..626
+      docs: Attribute@595..611
+        at: At "@" @595..596
+        path: DottedName@596..611
+          head: Name@596..602
+            token: Word "stream" @596..602
+          dot: Dot "." @602..603
+          name: Name@603..611
+            token: Word "not_null" @603..611
+      name: Name@616..619
+        token: Word "gpa" @616..619
+      colon: Colon ":" @619..620
+      ty: PathType@621..626
+        head: Name@621..626
+          token: Word "float" @621..626
+    members: Field@631..688
+      docs: Attribute@631..656
+        at: At "@" @631..632
+        path: DottedName@632..643
+          head: Name@632..638
+            token: Word "stream" @632..638
+          dot: Dot "." @638..639
+          name: Name@639..643
+            token: Type "type" @639..643
+        args: ArgList@643..656
+          l: LParen "(" @643..644
+          args: Arg@644..655
+            value: IndexExpr@644..655
+              base: PathExpr@644..653
+                head: Name@644..653
+                  token: Word "Education" @644..653
+              l: LBracket "[" @653..654
+              index: <missing @654>
+              r: RBracket "]" @654..655
+          r: RParen ")" @655..656
+      name: Name@661..675
+        token: Word "certifications" @661..675
+      colon: Colon ":" @675..676
+      ty: ArrayType@677..688
+        inner: PathType@677..686
+          head: Name@677..686
+            token: Word "Education" @677..686
+        l: LBracket "[" @686..687
+        r: RBracket "]" @687..688
+    members: Field@693..733
+      docs: Attribute@693..712
+        at: At "@" @693..694
+        path: DottedName@694..705
+          head: Name@694..700
+            token: Word "stream" @694..700
+          dot: Dot "." @700..701
+          name: Name@701..705
+            token: Type "type" @701..705
+        args: ArgList@705..712
+          l: LParen "(" @705..706
+          args: Arg@706..711
+            value: PathExpr@706..711
+              head: Name@706..711
+                token: Word "never" @706..711
+          r: RParen ")" @711..712
+      name: Name@717..725
+        token: Word "internal" @717..725
+      colon: Colon ":" @725..726
+      ty: PathType@727..733
+        head: Name@727..733
+          token: Word "string" @727..733
+    r: RBrace "}" @734..735
+  items: ClassDef@835..976
+    kw: Class "class" @835..840
+    name: Name@841..849
+      token: Word "WithDone" @841..849
+    l: LBrace "{" @850..851
+    members: Field@856..887
+      docs: Attribute@856..868
+        at: At "@" @856..857
+        path: DottedName@857..868
+          head: Name@857..863
+            token: Word "stream" @857..863
+          dot: Dot "." @863..864
+          name: Name@864..868
+            token: Word "done" @864..868
+      name: Name@873..877
+        token: Type "type" @873..877
+      colon: Colon ":" @877..878
+      ty: LiteralType@879..887
+        value: String "\"resume\"" @879..887
+    members: Field@892..921
+      docs: Attribute@892..904
+        at: At "@" @892..893
+        path: DottedName@893..904
+          head: Name@893..899
+            token: Word "stream" @893..899
+          dot: Dot "." @899..900
+          name: Name@900..904
+            token: Word "done" @900..904
+      name: Name@909..913
+        token: Word "name" @909..913
+      colon: Colon ":" @913..914
+      ty: PathType@915..921
+        head: Name@915..921
+          token: Word "string" @915..921
+    members: Field@926..974
+      docs: Attribute@926..938
+        at: At "@" @926..927
+        path: DottedName@927..938
+          head: Name@927..933
+            token: Word "stream" @927..933
+          dot: Dot "." @933..934
+          name: Name@934..938
+            token: Word "done" @934..938
+      docs: Attribute@943..959
+        at: At "@" @943..944
+        path: DottedName@944..959
+          head: Name@944..950
+            token: Word "stream" @944..950
+          dot: Dot "." @950..951
+          name: Name@951..959
+            token: Word "not_null" @951..959
+      name: Name@964..966
+        token: Word "id" @964..966
+      colon: Colon ":" @966..967
+      ty: PathType@968..974
+        head: Name@968..974
+          token: Word "string" @968..974
+    r: RBrace "}" @975..976
+  items: ClassDef@978..1038
+    docs: Attribute@978..990
+      at: At "@" @978..979
+      path: DottedName@979..990
+        head: Name@979..985
+          token: Word "stream" @979..985
+        dot: Dot "." @985..986
+        name: Name@986..990
+          token: Word "done" @986..990
+    kw: Class "class" @991..996
+    name: Name@997..1008
+      token: Word "AtomicPoint" @997..1008
+    l: LBrace "{" @1009..1010
+    members: Field@1015..1023
       name: Name@1015..1016
-        token: Word "y" @1015..1016
-      ty: PathType@1017..1022
-        head: Name@1017..1022
-          token: Word "float" @1017..1022
-    r: RBrace "}" @1023..1024
-  items: ClassDef@1026..1119
-    docs: Attribute@1026..1038
-      at: At "@" @1026..1027
-      path: DottedName@1027..1038
-        head: Name@1027..1033
-          token: Word "stream" @1027..1033
-        dot: Dot "." @1033..1034
-        name: Name@1034..1038
-          token: Word "done" @1034..1038
-    kw: Class "class" @1039..1044
-    name: Name@1045..1063
-      token: Word "AtomicWithOverride" @1045..1063
-    l: LBrace "{" @1064..1065
-    members: Field@1070..1077
-      name: Name@1070..1071
-        token: Word "x" @1070..1071
-      ty: PathType@1072..1077
-        head: Name@1072..1077
-          token: Word "float" @1072..1077
-    members: Field@1082..1117
-      docs: Attribute@1082..1105
-        at: At "@" @1082..1083
-        path: DottedName@1083..1099
-          head: Name@1083..1089
-            token: Word "stream" @1083..1089
-          dot: Dot "." @1089..1090
-          name: Name@1090..1099
-            token: Word "starts_as" @1090..1099
-        args: ArgList@1099..1105
-          l: LParen "(" @1099..1100
-          args: Arg@1100..1104
-            value: LiteralExpr@1100..1104
-              token: Null "null" @1100..1104
-          r: RParen ")" @1104..1105
-      name: Name@1110..1111
-        token: Word "y" @1110..1111
-      ty: PathType@1112..1117
-        head: Name@1112..1117
-          token: Word "float" @1112..1117
-    r: RBrace "}" @1118..1119
-  items: ClassDef@1249..1323
-    docs: Attribute@1249..1265
-      at: At "@" @1249..1250
-      path: DottedName@1250..1265
-        head: Name@1250..1256
-          token: Word "stream" @1250..1256
-        dot: Dot "." @1256..1257
-        name: Name@1257..1265
-          token: Word "not_null" @1257..1265
-    kw: Class "class" @1266..1271
-    name: Name@1272..1288
-      token: Word "NotNullEducation" @1272..1288
-    l: LBrace "{" @1289..1290
-    members: Field@1295..1308
-      name: Name@1295..1301
-        token: Word "school" @1295..1301
-      ty: PathType@1302..1308
-        head: Name@1302..1308
-          token: Word "string" @1302..1308
-    members: Field@1313..1321
-      name: Name@1313..1317
-        token: Word "year" @1313..1317
-      ty: PathType@1318..1321
-        head: Name@1318..1321
-          token: Word "int" @1318..1321
-    r: RBrace "}" @1322..1323
-  items: EnumDef@1325..1388
-    docs: Attribute@1325..1341
-      at: At "@" @1325..1326
-      path: DottedName@1326..1341
-        head: Name@1326..1332
-          token: Word "stream" @1326..1332
-        dot: Dot "." @1332..1333
-        name: Name@1333..1341
-          token: Word "not_null" @1333..1341
-    kw: Enum "enum" @1342..1346
-    name: Name@1347..1360
-      token: Word "NotNullStatus" @1347..1360
-    l: LBrace "{" @1361..1362
-    members: EnumVariant@1367..1373
-      name: Name@1367..1373
-        token: Word "Active" @1367..1373
-    members: EnumVariant@1378..1386
-      name: Name@1378..1386
-        token: Word "Inactive" @1378..1386
-    r: RBrace "}" @1387..1388
-  items: ClassDef@1390..1564
-    kw: Class "class" @1390..1395
-    name: Name@1396..1413
-      token: Word "ReferencesNotNull" @1396..1413
-    l: LBrace "{" @1414..1415
-    members: Field@1420..1431
-      name: Name@1420..1424
-        token: Word "name" @1420..1424
-      ty: PathType@1425..1431
-        head: Name@1425..1431
-          token: Word "string" @1425..1431
-    members: Field@1436..1462
-      name: Name@1436..1445
-        token: Word "education" @1436..1445
-      ty: PathType@1446..1462
-        head: Name@1446..1462
-          token: Word "NotNullEducation" @1446..1462
-    members: Field@1467..1487
-      name: Name@1467..1473
-        token: Word "status" @1467..1473
-      ty: PathType@1474..1487
-        head: Name@1474..1487
-          token: Word "NotNullStatus" @1474..1487
-    members: Field@1492..1521
-      name: Name@1492..1502
-        token: Word "educations" @1492..1502
-      ty: ArrayType@1503..1521
-        inner: PathType@1503..1519
-          head: Name@1503..1519
-            token: Word "NotNullEducation" @1503..1519
-        l: LBracket "[" @1519..1520
-        r: RBracket "]" @1520..1521
-    members: Field@1526..1562
-      name: Name@1526..1544
-        token: Word "optional_education" @1526..1544
-      ty: OptionalType@1545..1562
-        inner: PathType@1545..1561
-          head: Name@1545..1561
-            token: Word "NotNullEducation" @1545..1561
-        q: Question "?" @1561..1562
-    r: RBrace "}" @1563..1564
-  items: ClassDef@1665..1913
-    kw: Class "class" @1665..1670
-    name: Name@1671..1686
-      token: Word "AnnotatedResume" @1671..1686
-    l: LBrace "{" @1687..1688
-    members: Field@1693..1721
-      docs: Attribute@1693..1705
-        at: At "@" @1693..1694
-        path: DottedName@1694..1705
-          head: Name@1694..1700
-            token: Word "stream" @1694..1700
-          dot: Dot "." @1700..1701
-          name: Name@1701..1705
-            token: Word "done" @1701..1705
-      name: Name@1710..1714
-        token: Word "name" @1710..1714
-      ty: PathType@1715..1721
-        head: Name@1715..1721
-          token: Word "string" @1715..1721
-    members: Field@1726..1756
-      docs: Attribute@1726..1742
-        at: At "@" @1726..1727
-        path: DottedName@1727..1742
-          head: Name@1727..1733
-            token: Word "stream" @1727..1733
-          dot: Dot "." @1733..1734
-          name: Name@1734..1742
-            token: Word "not_null" @1734..1742
-      name: Name@1747..1750
-        token: Word "gpa" @1747..1750
-      ty: PathType@1751..1756
-        head: Name@1751..1756
-          token: Word "float" @1751..1756
-    members: Field@1761..1809
-      docs: Attribute@1761..1792
-        at: At "@" @1761..1762
-        path: DottedName@1762..1778
-          head: Name@1762..1768
-            token: Word "stream" @1762..1768
-          dot: Dot "." @1768..1769
-          name: Name@1769..1778
-            token: Word "starts_as" @1769..1778
-        args: ArgList@1778..1792
-          l: LParen "(" @1778..1779
-          args: Arg@1779..1791
-            value: StringLit@1779..1791
-              token: String "\"Loading...\"" @1779..1791
-          r: RParen ")" @1791..1792
-      name: Name@1797..1802
-        token: Word "title" @1797..1802
-      ty: PathType@1803..1809
-        head: Name@1803..1809
-          token: Word "string" @1803..1809
-    members: Field@1814..1856
-      docs: Attribute@1814..1833
-        at: At "@" @1814..1815
-        path: DottedName@1815..1826
-          head: Name@1815..1821
-            token: Word "stream" @1815..1821
-          dot: Dot "." @1821..1822
-          name: Name@1822..1826
-            token: Type "type" @1822..1826
-        args: ArgList@1826..1833
-          l: LParen "(" @1826..1827
-          args: Arg@1827..1832
-            value: PathExpr@1827..1832
-              head: Name@1827..1832
-                token: Word "never" @1827..1832
-          r: RParen ")" @1832..1833
-      name: Name@1838..1849
-        token: Word "internal_id" @1838..1849
-      ty: PathType@1850..1856
-        head: Name@1850..1856
-          token: Word "string" @1850..1856
-    members: Field@1861..1911
-      docs: Attribute@1861..1873
-        at: At "@" @1861..1862
-        path: DottedName@1862..1873
-          head: Name@1862..1868
-            token: Word "stream" @1862..1868
-          dot: Dot "." @1868..1869
-          name: Name@1869..1873
-            token: Word "done" @1869..1873
-      docs: Attribute@1878..1894
-        at: At "@" @1878..1879
-        path: DottedName@1879..1894
-          head: Name@1879..1885
-            token: Word "stream" @1879..1885
-          dot: Dot "." @1885..1886
-          name: Name@1886..1894
-            token: Word "not_null" @1886..1894
-      name: Name@1899..1904
-        token: Word "token" @1899..1904
-      ty: PathType@1905..1911
-        head: Name@1905..1911
-          token: Word "string" @1905..1911
-    r: RBrace "}" @1912..1913
-  items: EnumDef@2006..2053
-    kw: Enum "enum" @2006..2010
-    name: Name@2011..2017
-      token: Word "Status" @2011..2017
-    l: LBrace "{" @2018..2019
-    members: EnumVariant@2024..2031
-      name: Name@2024..2031
-        token: Word "Loading" @2024..2031
-    members: EnumVariant@2036..2041
-      name: Name@2036..2041
-        token: Word "Ready" @2036..2041
-    members: EnumVariant@2046..2051
-      name: Name@2046..2051
-        token: Word "Error" @2046..2051
-    r: RBrace "}" @2052..2053
-  items: ClassDef@2055..2156
-    kw: Class "class" @2055..2060
-    name: Name@2061..2075
-      token: Word "StatusResponse" @2061..2075
-    l: LBrace "{" @2076..2077
-    members: Field@2082..2135
-      docs: Attribute@2082..2117
-        at: At "@" @2082..2083
-        path: DottedName@2083..2099
-          head: Name@2083..2089
-            token: Word "stream" @2083..2089
-          dot: Dot "." @2089..2090
-          name: Name@2090..2099
-            token: Word "starts_as" @2090..2099
-        args: ArgList@2099..2117
-          l: LParen "(" @2099..2100
-          args: Arg@2100..2116
-            value: StringLit@2100..2116
-              token: String "\"Status.Loading\"" @2100..2116
-          r: RParen ")" @2116..2117
-      name: Name@2122..2128
-        token: Word "status" @2122..2128
-      ty: PathType@2129..2135
-        head: Name@2129..2135
-          token: Word "Status" @2129..2135
-    members: Field@2140..2154
-      name: Name@2140..2147
-        token: Word "message" @2140..2147
-      ty: PathType@2148..2154
-        head: Name@2148..2154
-          token: Word "string" @2148..2154
-    r: RBrace "}" @2155..2156
-  items: ClassDef@2297..2506
-    kw: Class "class" @2297..2302
-    name: Name@2303..2324
-      token: Word "TypeCategoryOverrides" @2303..2324
-    l: LBrace "{" @2325..2326
-    members: Field@2331..2370
-      docs: Attribute@2331..2351
-        at: At "@" @2331..2332
-        path: DottedName@2332..2343
-          head: Name@2332..2338
-            token: Word "stream" @2332..2338
-          dot: Dot "." @2338..2339
-          name: Name@2339..2343
-            token: Type "type" @2339..2343
-        args: ArgList@2343..2351
-          l: LParen "(" @2343..2344
-          args: Arg@2344..2350
-            value: PathExpr@2344..2350
-              head: Name@2344..2350
-                token: Word "string" @2344..2350
-          r: RParen ")" @2350..2351
-      name: Name@2356..2361
-        token: Word "items" @2356..2361
-      ty: ArrayType@2362..2370
-        inner: PathType@2362..2368
+        token: Word "x" @1015..1016
+      colon: Colon ":" @1016..1017
+      ty: PathType@1018..1023
+        head: Name@1018..1023
+          token: Word "float" @1018..1023
+    members: Field@1028..1036
+      name: Name@1028..1029
+        token: Word "y" @1028..1029
+      colon: Colon ":" @1029..1030
+      ty: PathType@1031..1036
+        head: Name@1031..1036
+          token: Word "float" @1031..1036
+    r: RBrace "}" @1037..1038
+  items: ClassDef@1040..1135
+    docs: Attribute@1040..1052
+      at: At "@" @1040..1041
+      path: DottedName@1041..1052
+        head: Name@1041..1047
+          token: Word "stream" @1041..1047
+        dot: Dot "." @1047..1048
+        name: Name@1048..1052
+          token: Word "done" @1048..1052
+    kw: Class "class" @1053..1058
+    name: Name@1059..1077
+      token: Word "AtomicWithOverride" @1059..1077
+    l: LBrace "{" @1078..1079
+    members: Field@1084..1092
+      name: Name@1084..1085
+        token: Word "x" @1084..1085
+      colon: Colon ":" @1085..1086
+      ty: PathType@1087..1092
+        head: Name@1087..1092
+          token: Word "float" @1087..1092
+    members: Field@1097..1133
+      docs: Attribute@1097..1120
+        at: At "@" @1097..1098
+        path: DottedName@1098..1114
+          head: Name@1098..1104
+            token: Word "stream" @1098..1104
+          dot: Dot "." @1104..1105
+          name: Name@1105..1114
+            token: Word "starts_as" @1105..1114
+        args: ArgList@1114..1120
+          l: LParen "(" @1114..1115
+          args: Arg@1115..1119
+            value: LiteralExpr@1115..1119
+              token: Null "null" @1115..1119
+          r: RParen ")" @1119..1120
+      name: Name@1125..1126
+        token: Word "y" @1125..1126
+      colon: Colon ":" @1126..1127
+      ty: PathType@1128..1133
+        head: Name@1128..1133
+          token: Word "float" @1128..1133
+    r: RBrace "}" @1134..1135
+  items: ClassDef@1265..1341
+    docs: Attribute@1265..1281
+      at: At "@" @1265..1266
+      path: DottedName@1266..1281
+        head: Name@1266..1272
+          token: Word "stream" @1266..1272
+        dot: Dot "." @1272..1273
+        name: Name@1273..1281
+          token: Word "not_null" @1273..1281
+    kw: Class "class" @1282..1287
+    name: Name@1288..1304
+      token: Word "NotNullEducation" @1288..1304
+    l: LBrace "{" @1305..1306
+    members: Field@1311..1325
+      name: Name@1311..1317
+        token: Word "school" @1311..1317
+      colon: Colon ":" @1317..1318
+      ty: PathType@1319..1325
+        head: Name@1319..1325
+          token: Word "string" @1319..1325
+    members: Field@1330..1339
+      name: Name@1330..1334
+        token: Word "year" @1330..1334
+      colon: Colon ":" @1334..1335
+      ty: PathType@1336..1339
+        head: Name@1336..1339
+          token: Word "int" @1336..1339
+    r: RBrace "}" @1340..1341
+  items: EnumDef@1343..1406
+    docs: Attribute@1343..1359
+      at: At "@" @1343..1344
+      path: DottedName@1344..1359
+        head: Name@1344..1350
+          token: Word "stream" @1344..1350
+        dot: Dot "." @1350..1351
+        name: Name@1351..1359
+          token: Word "not_null" @1351..1359
+    kw: Enum "enum" @1360..1364
+    name: Name@1365..1378
+      token: Word "NotNullStatus" @1365..1378
+    l: LBrace "{" @1379..1380
+    members: EnumVariant@1385..1391
+      name: Name@1385..1391
+        token: Word "Active" @1385..1391
+    members: EnumVariant@1396..1404
+      name: Name@1396..1404
+        token: Word "Inactive" @1396..1404
+    r: RBrace "}" @1405..1406
+  items: ClassDef@1408..1587
+    kw: Class "class" @1408..1413
+    name: Name@1414..1431
+      token: Word "ReferencesNotNull" @1414..1431
+    l: LBrace "{" @1432..1433
+    members: Field@1438..1450
+      name: Name@1438..1442
+        token: Word "name" @1438..1442
+      colon: Colon ":" @1442..1443
+      ty: PathType@1444..1450
+        head: Name@1444..1450
+          token: Word "string" @1444..1450
+    members: Field@1455..1482
+      name: Name@1455..1464
+        token: Word "education" @1455..1464
+      colon: Colon ":" @1464..1465
+      ty: PathType@1466..1482
+        head: Name@1466..1482
+          token: Word "NotNullEducation" @1466..1482
+    members: Field@1487..1508
+      name: Name@1487..1493
+        token: Word "status" @1487..1493
+      colon: Colon ":" @1493..1494
+      ty: PathType@1495..1508
+        head: Name@1495..1508
+          token: Word "NotNullStatus" @1495..1508
+    members: Field@1513..1543
+      name: Name@1513..1523
+        token: Word "educations" @1513..1523
+      colon: Colon ":" @1523..1524
+      ty: ArrayType@1525..1543
+        inner: PathType@1525..1541
+          head: Name@1525..1541
+            token: Word "NotNullEducation" @1525..1541
+        l: LBracket "[" @1541..1542
+        r: RBracket "]" @1542..1543
+    members: Field@1548..1585
+      name: Name@1548..1566
+        token: Word "optional_education" @1548..1566
+      colon: Colon ":" @1566..1567
+      ty: OptionalType@1568..1585
+        inner: PathType@1568..1584
+          head: Name@1568..1584
+            token: Word "NotNullEducation" @1568..1584
+        q: Question "?" @1584..1585
+    r: RBrace "}" @1586..1587
+  items: ClassDef@1688..1941
+    kw: Class "class" @1688..1693
+    name: Name@1694..1709
+      token: Word "AnnotatedResume" @1694..1709
+    l: LBrace "{" @1710..1711
+    members: Field@1716..1745
+      docs: Attribute@1716..1728
+        at: At "@" @1716..1717
+        path: DottedName@1717..1728
+          head: Name@1717..1723
+            token: Word "stream" @1717..1723
+          dot: Dot "." @1723..1724
+          name: Name@1724..1728
+            token: Word "done" @1724..1728
+      name: Name@1733..1737
+        token: Word "name" @1733..1737
+      colon: Colon ":" @1737..1738
+      ty: PathType@1739..1745
+        head: Name@1739..1745
+          token: Word "string" @1739..1745
+    members: Field@1750..1781
+      docs: Attribute@1750..1766
+        at: At "@" @1750..1751
+        path: DottedName@1751..1766
+          head: Name@1751..1757
+            token: Word "stream" @1751..1757
+          dot: Dot "." @1757..1758
+          name: Name@1758..1766
+            token: Word "not_null" @1758..1766
+      name: Name@1771..1774
+        token: Word "gpa" @1771..1774
+      colon: Colon ":" @1774..1775
+      ty: PathType@1776..1781
+        head: Name@1776..1781
+          token: Word "float" @1776..1781
+    members: Field@1786..1835
+      docs: Attribute@1786..1817
+        at: At "@" @1786..1787
+        path: DottedName@1787..1803
+          head: Name@1787..1793
+            token: Word "stream" @1787..1793
+          dot: Dot "." @1793..1794
+          name: Name@1794..1803
+            token: Word "starts_as" @1794..1803
+        args: ArgList@1803..1817
+          l: LParen "(" @1803..1804
+          args: Arg@1804..1816
+            value: StringLit@1804..1816
+              token: String "\"Loading...\"" @1804..1816
+          r: RParen ")" @1816..1817
+      name: Name@1822..1827
+        token: Word "title" @1822..1827
+      colon: Colon ":" @1827..1828
+      ty: PathType@1829..1835
+        head: Name@1829..1835
+          token: Word "string" @1829..1835
+    members: Field@1840..1883
+      docs: Attribute@1840..1859
+        at: At "@" @1840..1841
+        path: DottedName@1841..1852
+          head: Name@1841..1847
+            token: Word "stream" @1841..1847
+          dot: Dot "." @1847..1848
+          name: Name@1848..1852
+            token: Type "type" @1848..1852
+        args: ArgList@1852..1859
+          l: LParen "(" @1852..1853
+          args: Arg@1853..1858
+            value: PathExpr@1853..1858
+              head: Name@1853..1858
+                token: Word "never" @1853..1858
+          r: RParen ")" @1858..1859
+      name: Name@1864..1875
+        token: Word "internal_id" @1864..1875
+      colon: Colon ":" @1875..1876
+      ty: PathType@1877..1883
+        head: Name@1877..1883
+          token: Word "string" @1877..1883
+    members: Field@1888..1939
+      docs: Attribute@1888..1900
+        at: At "@" @1888..1889
+        path: DottedName@1889..1900
+          head: Name@1889..1895
+            token: Word "stream" @1889..1895
+          dot: Dot "." @1895..1896
+          name: Name@1896..1900
+            token: Word "done" @1896..1900
+      docs: Attribute@1905..1921
+        at: At "@" @1905..1906
+        path: DottedName@1906..1921
+          head: Name@1906..1912
+            token: Word "stream" @1906..1912
+          dot: Dot "." @1912..1913
+          name: Name@1913..1921
+            token: Word "not_null" @1913..1921
+      name: Name@1926..1931
+        token: Word "token" @1926..1931
+      colon: Colon ":" @1931..1932
+      ty: PathType@1933..1939
+        head: Name@1933..1939
+          token: Word "string" @1933..1939
+    r: RBrace "}" @1940..1941
+  items: EnumDef@2034..2081
+    kw: Enum "enum" @2034..2038
+    name: Name@2039..2045
+      token: Word "Status" @2039..2045
+    l: LBrace "{" @2046..2047
+    members: EnumVariant@2052..2059
+      name: Name@2052..2059
+        token: Word "Loading" @2052..2059
+    members: EnumVariant@2064..2069
+      name: Name@2064..2069
+        token: Word "Ready" @2064..2069
+    members: EnumVariant@2074..2079
+      name: Name@2074..2079
+        token: Word "Error" @2074..2079
+    r: RBrace "}" @2080..2081
+  items: ClassDef@2083..2186
+    kw: Class "class" @2083..2088
+    name: Name@2089..2103
+      token: Word "StatusResponse" @2089..2103
+    l: LBrace "{" @2104..2105
+    members: Field@2110..2164
+      docs: Attribute@2110..2145
+        at: At "@" @2110..2111
+        path: DottedName@2111..2127
+          head: Name@2111..2117
+            token: Word "stream" @2111..2117
+          dot: Dot "." @2117..2118
+          name: Name@2118..2127
+            token: Word "starts_as" @2118..2127
+        args: ArgList@2127..2145
+          l: LParen "(" @2127..2128
+          args: Arg@2128..2144
+            value: StringLit@2128..2144
+              token: String "\"Status.Loading\"" @2128..2144
+          r: RParen ")" @2144..2145
+      name: Name@2150..2156
+        token: Word "status" @2150..2156
+      colon: Colon ":" @2156..2157
+      ty: PathType@2158..2164
+        head: Name@2158..2164
+          token: Word "Status" @2158..2164
+    members: Field@2169..2184
+      name: Name@2169..2176
+        token: Word "message" @2169..2176
+      colon: Colon ":" @2176..2177
+      ty: PathType@2178..2184
+        head: Name@2178..2184
+          token: Word "string" @2178..2184
+    r: RBrace "}" @2185..2186
+  items: ClassDef@2327..2540
+    kw: Class "class" @2327..2332
+    name: Name@2333..2354
+      token: Word "TypeCategoryOverrides" @2333..2354
+    l: LBrace "{" @2355..2356
+    members: Field@2361..2401
+      docs: Attribute@2361..2381
+        at: At "@" @2361..2362
+        path: DottedName@2362..2373
           head: Name@2362..2368
-            token: Word "Person" @2362..2368
-        l: LBracket "[" @2368..2369
-        r: RBracket "]" @2369..2370
-    members: Field@2375..2410
-      docs: Attribute@2375..2392
-        at: At "@" @2375..2376
-        path: DottedName@2376..2387
-          head: Name@2376..2382
-            token: Word "stream" @2376..2382
-          dot: Dot "." @2382..2383
-          name: Name@2383..2387
-            token: Type "type" @2383..2387
-        args: ArgList@2387..2392
-          l: LParen "(" @2387..2388
-          args: Arg@2388..2391
-            value: PathExpr@2388..2391
-              head: Name@2388..2391
-                token: Word "int" @2388..2391
-          r: RParen ")" @2391..2392
-      name: Name@2397..2402
-        token: Word "maybe" @2397..2402
-      ty: OptionalType@2403..2410
-        inner: PathType@2403..2409
-          head: Name@2403..2409
-            token: Word "string" @2403..2409
-        q: Question "?" @2409..2410
-    members: Field@2415..2454
-      docs: Attribute@2415..2434
-        at: At "@" @2415..2416
-        path: DottedName@2416..2427
-          head: Name@2416..2422
-            token: Word "stream" @2416..2422
-          dot: Dot "." @2422..2423
-          name: Name@2423..2427
-            token: Type "type" @2423..2427
-        args: ArgList@2427..2434
-          l: LParen "(" @2427..2428
-          args: Arg@2428..2433
-            value: PathExpr@2428..2433
-              head: Name@2428..2433
-                token: Word "never" @2428..2433
-          r: RParen ")" @2433..2434
-      name: Name@2439..2447
-        token: Word "internal" @2439..2447
-      ty: PathType@2448..2454
-        head: Name@2448..2454
-          token: Word "string" @2448..2454
-    members: Field@2459..2504
-      docs: Attribute@2459..2478
-        at: At "@" @2459..2460
-        path: DottedName@2460..2471
-          head: Name@2460..2466
-            token: Word "stream" @2460..2466
-          dot: Dot "." @2466..2467
-          name: Name@2467..2471
-            token: Type "type" @2467..2471
-        args: ArgList@2471..2478
-          l: LParen "(" @2471..2472
-          args: Arg@2472..2477
-            value: PathExpr@2472..2477
-              head: Name@2472..2477
-                token: Word "never" @2472..2477
-          r: RParen ")" @2477..2478
-      name: Name@2483..2487
-        token: Word "data" @2483..2487
-      ty: PathType@2488..2504
-        head: Name@2488..2491
-          token: Map "map" @2488..2491
-        args: TypeArgs@2491..2504
-          l: Less "<" @2491..2492
-          args: PathType@2492..2498
-            head: Name@2492..2498
-              token: Word "string" @2492..2498
-          args: Comma "," @2498..2499
-          args: PathType@2500..2503
-            head: Name@2500..2503
-              token: Word "int" @2500..2503
-          r: Greater ">" @2503..2504
-    r: RBrace "}" @2505..2506
-  items: ClassDef@2611..2938
-    kw: Class "class" @2611..2616
-    name: Name@2617..2631
-      token: Word "WithDesugaring" @2617..2631
-    l: LBrace "{" @2632..2633
-    members: Field@2638..2673
-      docs: Attribute@2638..2650
-        at: At "@" @2638..2639
-        path: DottedName@2639..2650
-          head: Name@2639..2645
-            token: Word "stream" @2639..2645
-          dot: Dot "." @2645..2646
-          name: Name@2646..2650
-            token: Word "done" @2646..2650
-      name: Name@2655..2666
-        token: Word "done_string" @2655..2666
-      ty: PathType@2667..2673
-        head: Name@2667..2673
-          token: Word "string" @2667..2673
-    members: Field@2678..2721
-      docs: Attribute@2678..2694
-        at: At "@" @2678..2679
-        path: DottedName@2679..2694
-          head: Name@2679..2685
-            token: Word "stream" @2679..2685
-          dot: Dot "." @2685..2686
-          name: Name@2686..2694
-            token: Word "not_null" @2686..2694
-      name: Name@2699..2714
-        token: Word "not_null_string" @2699..2714
-      ty: PathType@2715..2721
-        head: Name@2715..2721
-          token: Word "string" @2715..2721
-    members: Field@2726..2767
-      docs: Attribute@2726..2742
-        at: At "@" @2726..2727
-        path: DottedName@2727..2742
-          head: Name@2727..2733
-            token: Word "stream" @2727..2733
-          dot: Dot "." @2733..2734
-          name: Name@2734..2742
-            token: Word "not_null" @2734..2742
-      name: Name@2747..2761
-        token: Word "not_null_class" @2747..2761
-      ty: PathType@2762..2767
-        head: Name@2762..2767
-          token: Word "Inner" @2762..2767
-    members: Field@2772..2834
-      docs: Attribute@2772..2784
-        at: At "@" @2772..2773
-        path: DottedName@2773..2784
-          head: Name@2773..2779
-            token: Word "stream" @2773..2779
-          dot: Dot "." @2779..2780
-          name: Name@2780..2784
-            token: Word "done" @2780..2784
-      docs: Attribute@2789..2805
-        at: At "@" @2789..2790
-        path: DottedName@2790..2805
-          head: Name@2790..2796
-            token: Word "stream" @2790..2796
-          dot: Dot "." @2796..2797
-          name: Name@2797..2805
-            token: Word "not_null" @2797..2805
-      name: Name@2810..2827
-        token: Word "done_and_not_null" @2810..2827
-      ty: PathType@2828..2834
-        head: Name@2828..2834
-          token: Word "string" @2828..2834
-    members: Field@2839..2880
-      docs: Attribute@2839..2858
-        at: At "@" @2839..2840
-        path: DottedName@2840..2851
-          head: Name@2840..2846
-            token: Word "stream" @2840..2846
-          dot: Dot "." @2846..2847
-          name: Name@2847..2851
-            token: Type "type" @2847..2851
-        args: ArgList@2851..2858
-          l: LParen "(" @2851..2852
-          args: Arg@2852..2857
-            value: PathExpr@2852..2857
-              head: Name@2852..2857
-                token: Word "never" @2852..2857
-          r: RParen ")" @2857..2858
-      name: Name@2863..2873
-        token: Word "type_never" @2863..2873
-      ty: PathType@2874..2880
-        head: Name@2874..2880
-          token: Word "string" @2874..2880
-    members: Field@2885..2936
-      docs: Attribute@2885..2904
-        at: At "@" @2885..2886
-        path: DottedName@2886..2897
-          head: Name@2886..2892
-            token: Word "stream" @2886..2892
-          dot: Dot "." @2892..2893
-          name: Name@2893..2897
-            token: Type "type" @2893..2897
-        args: ArgList@2897..2904
-          l: LParen "(" @2897..2898
-          args: Arg@2898..2903
-            value: PathExpr@2898..2903
-              head: Name@2898..2903
-                token: Word "never" @2898..2903
-          r: RParen ")" @2903..2904
-      name: Name@2909..2927
-        token: Word "type_never_literal" @2909..2927
-      ty: LiteralType@2928..2936
-        value: String "\"resume\"" @2928..2936
-    r: RBrace "}" @2937..2938
-error @647..648: expected expression, found ']'
+            token: Word "stream" @2362..2368
+          dot: Dot "." @2368..2369
+          name: Name@2369..2373
+            token: Type "type" @2369..2373
+        args: ArgList@2373..2381
+          l: LParen "(" @2373..2374
+          args: Arg@2374..2380
+            value: PathExpr@2374..2380
+              head: Name@2374..2380
+                token: Word "string" @2374..2380
+          r: RParen ")" @2380..2381
+      name: Name@2386..2391
+        token: Word "items" @2386..2391
+      colon: Colon ":" @2391..2392
+      ty: ArrayType@2393..2401
+        inner: PathType@2393..2399
+          head: Name@2393..2399
+            token: Word "Person" @2393..2399
+        l: LBracket "[" @2399..2400
+        r: RBracket "]" @2400..2401
+    members: Field@2406..2442
+      docs: Attribute@2406..2423
+        at: At "@" @2406..2407
+        path: DottedName@2407..2418
+          head: Name@2407..2413
+            token: Word "stream" @2407..2413
+          dot: Dot "." @2413..2414
+          name: Name@2414..2418
+            token: Type "type" @2414..2418
+        args: ArgList@2418..2423
+          l: LParen "(" @2418..2419
+          args: Arg@2419..2422
+            value: PathExpr@2419..2422
+              head: Name@2419..2422
+                token: Word "int" @2419..2422
+          r: RParen ")" @2422..2423
+      name: Name@2428..2433
+        token: Word "maybe" @2428..2433
+      colon: Colon ":" @2433..2434
+      ty: OptionalType@2435..2442
+        inner: PathType@2435..2441
+          head: Name@2435..2441
+            token: Word "string" @2435..2441
+        q: Question "?" @2441..2442
+    members: Field@2447..2487
+      docs: Attribute@2447..2466
+        at: At "@" @2447..2448
+        path: DottedName@2448..2459
+          head: Name@2448..2454
+            token: Word "stream" @2448..2454
+          dot: Dot "." @2454..2455
+          name: Name@2455..2459
+            token: Type "type" @2455..2459
+        args: ArgList@2459..2466
+          l: LParen "(" @2459..2460
+          args: Arg@2460..2465
+            value: PathExpr@2460..2465
+              head: Name@2460..2465
+                token: Word "never" @2460..2465
+          r: RParen ")" @2465..2466
+      name: Name@2471..2479
+        token: Word "internal" @2471..2479
+      colon: Colon ":" @2479..2480
+      ty: PathType@2481..2487
+        head: Name@2481..2487
+          token: Word "string" @2481..2487
+    members: Field@2492..2538
+      docs: Attribute@2492..2511
+        at: At "@" @2492..2493
+        path: DottedName@2493..2504
+          head: Name@2493..2499
+            token: Word "stream" @2493..2499
+          dot: Dot "." @2499..2500
+          name: Name@2500..2504
+            token: Type "type" @2500..2504
+        args: ArgList@2504..2511
+          l: LParen "(" @2504..2505
+          args: Arg@2505..2510
+            value: PathExpr@2505..2510
+              head: Name@2505..2510
+                token: Word "never" @2505..2510
+          r: RParen ")" @2510..2511
+      name: Name@2516..2520
+        token: Word "data" @2516..2520
+      colon: Colon ":" @2520..2521
+      ty: PathType@2522..2538
+        head: Name@2522..2525
+          token: Map "map" @2522..2525
+        args: TypeArgs@2525..2538
+          l: Less "<" @2525..2526
+          args: PathType@2526..2532
+            head: Name@2526..2532
+              token: Word "string" @2526..2532
+          args: Comma "," @2532..2533
+          args: PathType@2534..2537
+            head: Name@2534..2537
+              token: Word "int" @2534..2537
+          r: Greater ">" @2537..2538
+    r: RBrace "}" @2539..2540
+  items: ClassDef@2645..2978
+    kw: Class "class" @2645..2650
+    name: Name@2651..2665
+      token: Word "WithDesugaring" @2651..2665
+    l: LBrace "{" @2666..2667
+    members: Field@2672..2708
+      docs: Attribute@2672..2684
+        at: At "@" @2672..2673
+        path: DottedName@2673..2684
+          head: Name@2673..2679
+            token: Word "stream" @2673..2679
+          dot: Dot "." @2679..2680
+          name: Name@2680..2684
+            token: Word "done" @2680..2684
+      name: Name@2689..2700
+        token: Word "done_string" @2689..2700
+      colon: Colon ":" @2700..2701
+      ty: PathType@2702..2708
+        head: Name@2702..2708
+          token: Word "string" @2702..2708
+    members: Field@2713..2757
+      docs: Attribute@2713..2729
+        at: At "@" @2713..2714
+        path: DottedName@2714..2729
+          head: Name@2714..2720
+            token: Word "stream" @2714..2720
+          dot: Dot "." @2720..2721
+          name: Name@2721..2729
+            token: Word "not_null" @2721..2729
+      name: Name@2734..2749
+        token: Word "not_null_string" @2734..2749
+      colon: Colon ":" @2749..2750
+      ty: PathType@2751..2757
+        head: Name@2751..2757
+          token: Word "string" @2751..2757
+    members: Field@2762..2804
+      docs: Attribute@2762..2778
+        at: At "@" @2762..2763
+        path: DottedName@2763..2778
+          head: Name@2763..2769
+            token: Word "stream" @2763..2769
+          dot: Dot "." @2769..2770
+          name: Name@2770..2778
+            token: Word "not_null" @2770..2778
+      name: Name@2783..2797
+        token: Word "not_null_class" @2783..2797
+      colon: Colon ":" @2797..2798
+      ty: PathType@2799..2804
+        head: Name@2799..2804
+          token: Word "Inner" @2799..2804
+    members: Field@2809..2872
+      docs: Attribute@2809..2821
+        at: At "@" @2809..2810
+        path: DottedName@2810..2821
+          head: Name@2810..2816
+            token: Word "stream" @2810..2816
+          dot: Dot "." @2816..2817
+          name: Name@2817..2821
+            token: Word "done" @2817..2821
+      docs: Attribute@2826..2842
+        at: At "@" @2826..2827
+        path: DottedName@2827..2842
+          head: Name@2827..2833
+            token: Word "stream" @2827..2833
+          dot: Dot "." @2833..2834
+          name: Name@2834..2842
+            token: Word "not_null" @2834..2842
+      name: Name@2847..2864
+        token: Word "done_and_not_null" @2847..2864
+      colon: Colon ":" @2864..2865
+      ty: PathType@2866..2872
+        head: Name@2866..2872
+          token: Word "string" @2866..2872
+    members: Field@2877..2919
+      docs: Attribute@2877..2896
+        at: At "@" @2877..2878
+        path: DottedName@2878..2889
+          head: Name@2878..2884
+            token: Word "stream" @2878..2884
+          dot: Dot "." @2884..2885
+          name: Name@2885..2889
+            token: Type "type" @2885..2889
+        args: ArgList@2889..2896
+          l: LParen "(" @2889..2890
+          args: Arg@2890..2895
+            value: PathExpr@2890..2895
+              head: Name@2890..2895
+                token: Word "never" @2890..2895
+          r: RParen ")" @2895..2896
+      name: Name@2901..2911
+        token: Word "type_never" @2901..2911
+      colon: Colon ":" @2911..2912
+      ty: PathType@2913..2919
+        head: Name@2913..2919
+          token: Word "string" @2913..2919
+    members: Field@2924..2976
+      docs: Attribute@2924..2943
+        at: At "@" @2924..2925
+        path: DottedName@2925..2936
+          head: Name@2925..2931
+            token: Word "stream" @2925..2931
+          dot: Dot "." @2931..2932
+          name: Name@2932..2936
+            token: Type "type" @2932..2936
+        args: ArgList@2936..2943
+          l: LParen "(" @2936..2937
+          args: Arg@2937..2942
+            value: PathExpr@2937..2942
+              head: Name@2937..2942
+                token: Word "never" @2937..2942
+          r: RParen ")" @2942..2943
+      name: Name@2948..2966
+        token: Word "type_never_literal" @2948..2966
+      colon: Colon ":" @2966..2967
+      ty: LiteralType@2968..2976
+        value: String "\"resume\"" @2968..2976
+    r: RBrace "}" @2977..2978
+error @654..655: expected expression, found ']'

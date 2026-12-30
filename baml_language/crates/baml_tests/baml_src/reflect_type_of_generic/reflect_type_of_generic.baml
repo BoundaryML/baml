@@ -10,7 +10,7 @@
 // Each body is lifted into a top-level helper function to avoid the
 // test-block local-boxing VM bug (especially for closures and instances).
 
-class User { name string }
+class User { name: string }
 
 // ─── Bare-T tests ─────────────────────────────────────────────────────────────
 
@@ -203,7 +203,7 @@ test "closure_captures_type_arg_optional_of_int" {
 // ─── Depth-3 method-call paths ────────────────────────────────────────────────
 
 class Box<T> {
-    value T
+    value: T
 
     function describe(self) -> string {
         reflect.Type.of<T>().to_string()
@@ -211,7 +211,7 @@ class Box<T> {
 }
 
 class Holder {
-    box Box<int>
+    box: Box<int>
 }
 
 function type_of_depth3_path_in_method_fn() -> string {
@@ -224,7 +224,7 @@ test "type_of_depth3_path_in_method" {
 }
 
 class Inner<U> {
-    v U
+    v: U
 
     function name(self) -> string {
         reflect.Type.of<U>().to_string()
@@ -232,7 +232,7 @@ class Inner<U> {
 }
 
 class Outer<T> {
-    inner Inner<T>
+    inner: Inner<T>
 
     function outer_describe(self) -> string {
         self.inner.name()
@@ -249,7 +249,7 @@ test "type_of_depth3_picks_inner_type_param" {
 }
 
 class InnerShow<U> {
-    v U
+    v: U
 
     function show(self) -> string {
         reflect.Type.of<U>().to_string()
@@ -257,7 +257,7 @@ class InnerShow<U> {
 }
 
 class HolderStr<T> {
-    inner InnerShow<T>
+    inner: InnerShow<T>
 
     function delegate(self) -> string {
         self.inner.show()
@@ -274,7 +274,7 @@ test "type_of_self_field_method_depth3" {
 }
 
 class Leaf<T> {
-    v T
+    v: T
 
     function describe(self) -> string {
         reflect.Type.of<T>().to_string()
@@ -282,11 +282,11 @@ class Leaf<T> {
 }
 
 class Mid {
-    leaf Leaf<int>
+    leaf: Leaf<int>
 }
 
 class Root {
-    mid Mid
+    mid: Mid
 }
 
 function type_of_depth4_path_picks_prefix_class_args_fn() -> string {

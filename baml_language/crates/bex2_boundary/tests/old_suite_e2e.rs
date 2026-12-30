@@ -989,6 +989,15 @@ function spin(n: int) -> int throws never {
     }
     s
 }
+// Computes until `t` is cancelled. It never waits, so a sync call of it holds
+// its guest until then.
+function spin_until(t: baml.spawn.CancelToken) -> int throws never {
+    let i = 0;
+    while (!t.is_cancelled()) {
+        i += 1;
+    }
+    i
+}
 function dur(ms: int) -> baml.time.Duration throws never {
     baml.time.Duration.from_milliseconds(ms)
 }
@@ -2404,28 +2413,37 @@ fn shared_cancel_before_start_with_a_busy_worker() {
 #[test]
 fn shared_sync_calls_beyond_the_guest_pool() {
     let h = Host::load_with(&pack_shared("boundary_guests", MAIN_SRC), true, 4, 0);
-    let before = h.stats()["sync_submitted"].as_u64().unwrap();
-    let barrier = Arc::new(std::sync::Barrier::new(24));
+    let token = handle_of(&h.returned("make_token", h.sync("make_token", &[])));
+    let token_arg = W::new().arg().u64(token).bytes();
+    let submitted = |h: &Host| h.stats()["sync_submitted"].as_u64().unwrap();
+    let before = submitted(&h);
     let threads: Vec<_> = (0..24)
         .map(|_| {
-            let (h, b) = (Arc::clone(&h), Arc::clone(&barrier));
+            let (h, arg) = (Arc::clone(&h), token_arg.clone());
             thread::spawn(move || {
-                b.wait();
-                // Long enough that all 24 overlap; it never waits, so it holds its guest.
-                let (st, _) = h.sync("spin", &W::new().arg().i64(20_000_000).bytes());
+                let (st, _) = h.sync("spin_until", &arg);
                 assert_eq!(st, RETURNED);
             })
         })
         .collect();
+    // No call ends before the token is cancelled, so 16 hold every guest and
+    // the other 8 go to the workers. Once those 8 are counted, no call is still
+    // asking for a guest (which raises `guests` for a moment).
+    let all_started = h.wait_for(Duration::from_secs(60), |h| submitted(h) >= before + 8);
+    // Read before the cancel, which is a sync call too.
+    let stats = h.stats();
+    // Cancel before any assertion: the calls would compute forever.
+    assert_eq!(h.sync("cancel_token", &token_arg).0, RETURNED);
     for t in threads {
         t.join().unwrap();
     }
-    let stats = h.stats();
     assert!(stats["guests"].as_u64().unwrap() <= 16, "{stats}");
     assert!(
         stats["sync_submitted"].as_u64().unwrap() > before,
         "{stats}"
     );
+    assert!(all_started, "{stats}");
+    assert_eq!(h.release(token), OK);
 }
 
 /// M2: a cap on calls in flight; the call over the cap is refused, not crashed.
