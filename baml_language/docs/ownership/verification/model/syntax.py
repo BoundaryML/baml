@@ -197,9 +197,9 @@ class P:
             if self.acc(':'): ty = self.type()
             self.exp('='); e = self.expr(); self.acc(';')
             return N('own', line, x=n, ty=ty, e=e)
-        if t in ('immortal', 'const'):
+        if t == 'const':
             self.adv(); n = self.adv(); self.exp('='); e = self.expr(); self.acc(';')
-            return N('immortal', line, x=n, e=e, const=t == 'const')
+            return N('const', line, x=n, e=e)
         if t == 'borrow':
             self.adv(); m = self.acc('mut'); pt = self.pat()
             self.exp('='); e = self.expr(); self.acc(';')

@@ -1,4 +1,4 @@
-"""Corner cases of the newer rules: await, copies, unnamed values, const and immortal, defer. (program, accepted?)"""
+"""Corner cases of the newer rules: await, copies, unnamed values, const, defer. (program, accepted?)"""
 import sys
 from fuzz import *
 P={
@@ -21,13 +21,13 @@ P={
 'array owns, own mark':('borrow z = [own xs];\nprint(z);',1),
 'array owns, view':('borrow z = Zip { first: [cars[0]], second: ys, curr: 0 };',0),
 'array of ints':('borrow z = [n, n];',1),
-'const with a lock inside':('const K = [Mutex.new(1)];',0),
+'const with a lock inside':('const K = [Mutex.new(1)];',1),
 'const array changed':('const K = [1];\nK.push(1);',0),
 'const mut captured':('const K = [1];\nscope { spawn |mut K| { K.push(1); }; }',0),
 'const owned capture':('const K = [1];\nprocess_spawn |own K| { print(K); };',0),
 'const copied into an owned value':('const K = [1];\nown a = K.copy();\na.push(1);',1),
-'immortal passed as mut':('immortal K = [1];\nreset(mut K);',0),
-'immortal in a function':('function f() -> void { immortal K = [1]; }',0),
+'const passed as mut':('const K = [1];\nreset(mut K);',0),
+'const in a function':('function f() -> void { const K = [1]; }',0),
 'lends without mut, changed':('function f(mut p: int[]) -> int[] lends { mut p } { lend p }\nborrow mut a = f(mut xs);',0),
 'lends without mut, other look':('function f(mut p: int[]) -> int[] lends { mut p } { lend p }\nborrow a = f(mut xs);\nprint(xs);\nprint(a);',0),
 'lends mut of a look':('function f(p: int[]) -> int[] lends mut { p } { lend p }',0),

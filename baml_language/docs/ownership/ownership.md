@@ -12,7 +12,7 @@ Each part leans on the one before it. Each ends with what you **can't** do, and 
 2. **Closures.** A closure uses values from around it. So it either borrows them or owns them.
 3. **Structured concurrency.** A task is a closure that runs alongside you. A `scope` promises it finishes before you move on, so it may borrow.
 4. **The process scope.** Some work should outlive the function that started it. It belongs to the program itself, so it can't borrow from you.
-5. **`const` and `immortal`.** Some values live as long as the program. Those are the ones everyone may share, background work included.
+5. **`const`.** Some values live as long as the program. Those are the ones everyone may share, background work included.
 
 | You write | It means | Others, meanwhile |
 | --- | --- | --- |
@@ -25,8 +25,7 @@ Each part leans on the one before it. Each ends with what you **can't** do, and 
 | `scope { ... }` | wait here for every task started inside | |
 | `spawn { ... }` | start a task in this scope | |
 | `process_spawn { ... }` | start a task in the background | |
-| `const X = ...` | a value that never changes | may look |
-| `immortal x = ...` | lives as long as the program | may look |
+| `const X = ...` | lives as long as the program, and is only looked at | may look |
 
 Six rules carry everything below.
 
@@ -1296,20 +1295,13 @@ process_spawn |mut fuel| { fuel.push(1); };  // error: a background task cannot 
 
 ---
 
-## Part 5. `const` and `immortal`
+## Part 5. `const`
 
 **The idea.** A background task can't borrow from a function, because the function ends first. But something that lives as long as the program never ends first. So **anyone may borrow it, from anywhere, background tasks included.**
 
-There are two kinds, and you can tell them apart by reading them.
+The word for that is `const`. It lives as long as the program, and everyone may only look.
 
-| | `const` | `immortal` |
-| --- | --- | --- |
-| It says | this never changes | this is always there |
-| Lives | as long as the program | as long as the program |
-| You may | look | look |
-| May hold a `Mutex` or a channel | no | yes |
-
-**Simplest form.** `const` is for plain values.
+**Simplest form.** Put it at the top of a file.
 
 ```baml
 const MAX_CREW = 7;
@@ -1318,10 +1310,10 @@ const SNACKS = ["hay", "clover"];
 process_spawn { print(MAX_CREW, SNACKS); };  // ok
 ```
 
-**You want something shared that changes.** Put a `Mutex` in an `immortal`. The global itself is only looked at. The lock is what lets you change what's inside.
+**You want something shared that changes.** Put it in a `Mutex`. The `const` itself never changes. The lock is what lets you change what's inside.
 
 ```baml
-immortal launches = Mutex.new(0);
+const launches = Mutex.new(0);
 
 function launch() -> void {
   borrow mut count = launches.lock();
@@ -1349,14 +1341,14 @@ function menu() -> string[] lends { } {
 **Change one.** Not even from a single task. A function you call could be changing it too, and its signature wouldn't tell you.
 
 ```baml
-immortal table = [[1]];
+const table = [[1]];
 borrow mut t = table;             // error: `table` is only a look
 ```
 
 If that were allowed, this would go wrong:
 
 ```baml
-immortal table = [[1]];
+const table = [[1]];
 
 function reset() -> void {
   borrow mut t = table;           // error: `table` is only a look
@@ -1371,20 +1363,14 @@ print(row);
 **Give one away, or drop it.** Everyone else still counts on it.
 
 ```baml
-immortal table = [1, 2];
+const table = [1, 2];
 own mine = table;                 // error: `table` is borrowed, not owned
 own copy = table.copy();          // ok
 ```
 
-**Put a lock in a `const`.** It could change, and `const` says it doesn't.
+**Make one inside a function.** It has to be there before anything runs. It goes at the top of a file. A plain `own` can't go there, because no block would ever end it.
 
-```baml
-const LAUNCHES = Mutex.new(0);    // error: `LAUNCHES` can change, make it `immortal`
-```
-
-**Make one inside a function.** It has to be there before anything runs. Both go at the top of a file. A plain `own` can't go there, because no block would ever end it.
-
-**Expect its `drop` to run.** Nothing drops an `immortal`, even when the program ends. If it holds something that must be flushed, do that in `main`.
+**Expect its `drop` to run.** Nothing drops a `const`, even when the program ends. If it holds something that must be flushed, do that in `main`.
 
 ---
 
@@ -1441,9 +1427,8 @@ const LAUNCHES = Mutex.new(0);    // error: `LAUNCHES` can change, make it `immo
 | touch what a task is using | wait for the scope to end |
 | change one thing from two tasks | use a `Mutex` |
 | borrow a scope's local in a task | give it with `own` |
-| borrow in a background task | give it `own` values, or use an `immortal` |
-| change, give away or drop a `const` or `immortal` | copy it, or put a `Mutex` inside an `immortal` |
-| put a `Mutex` in a `const` | make it `immortal` |
+| borrow in a background task | give it `own` values, or use a `const` |
+| change, give away or drop a `const` | copy it, or put a `Mutex` in it |
 
 ## What the runtime has to do
 
@@ -1455,7 +1440,7 @@ The compiler can't deliver these promises alone. This list is what the parts abo
 4. **Waiting pauses the task, never its worker.** Otherwise a program that runs fine on many workers can freeze on one.
 5. **A `Mutex` belongs to one task at a time,** and an error or a cancel opens it.
 6. **A cancel never interrupts a `defer`.** Every `defer` runs exactly once.
-7. **The program waits for background tasks,** and only then lets go of anything `immortal`.
+7. **The program waits for background tasks,** and only then lets go of any `const`.
 8. **The runtime knows what every task is waiting for,** so it can tell stuck from slow.
 9. **An error nobody awaited is reported,** never dropped.
 
@@ -1465,13 +1450,13 @@ The rules hold up in a model of the language. There is no compiler support yet, 
 
 | Check | Result |
 | --- | --- |
-| Every snippet here, through a checker written from the rules | 118 snippets. All 70 error lines are rejected, and nothing else is. |
+| Every snippet here, through a checker written from the rules | 117 snippets. All 69 error lines are rejected, and nothing else is. |
 | Every program of up to 4 statements, built from 64 kinds of statement | 1,348,352 tried and 339,116 accepted. None went wrong when run. |
 | Random larger programs | 25,315 accepted, about 269,000 statements. None went wrong when run. |
 | Small and random programs with tasks, in **every order** the tasks could run, with and without a cancel | 31,594 accepted. None went wrong. The 4,871 without locks, channels, errors or background tasks each gave one result, whatever the order. |
 | Each rule switched off in turn | For 24 of 27 rules, some accepted program then goes wrong. Two of the others are there for the reader: writing `mut` and `own` at a call, and not taking values silently into a borrowed array. The last, not copying a future, rests on the proof below. |
 | 175 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
-| Every snippet rewritten in Rust | All 118 compile once the error lines are taken out or fixed. Rust rejects 59 of the 70 error lines for the same reason. In 8 this design is stricter, and 3 have no Rust equivalent. |
+| Every snippet rewritten in Rust | All 117 compile once the error lines are taken out or fixed. Rust rejects 59 of the 69 error lines for the same reason. In 7 this design is stricter, and 3 have no Rust equivalent. |
 | Five machine-checked proofs, in Lean | See below. |
 
 "Went wrong" means a separate interpreter saw a dead value used, a value with two owners, something changed while another name held it, or a data race.
@@ -1500,7 +1485,7 @@ Everything is in `verification/`, next to this file in the repo.
 - **A dead name stays dead,** and a `defer` holds the names it uses.
 - **`await` uses up the future.**
 - **`spawn` needs a `scope`.** Background work belongs to the process scope, through `process_spawn`.
-- **`const` never changes, `immortal` never goes away.**
+- **One word for globals: `const`.** It never goes away, and it may hold a `Mutex`.
 - **Stuck tasks are cancelled,** but only when we can prove they're stuck.
 - **Ending borrows early.** No. Every borrow lasts to `drop` or the end of the block, whether it is direct or lent by a function. Ending all of them after the last use would run cleanup early, so a lock you take but never mention again would open straight away. Direct borrows have no cleanup, so ending only those early can be added later without changing what any working program does.
 - **A `defer` that throws after a loan.** Allowed. The error surfaces in the caller, on the line where the borrow ends: at `drop`, or at the closing `}` by default. To catch it, put the borrow in a block and catch on the block: `{ borrow x = f(); … } catch (e) { … }`.
@@ -1513,7 +1498,7 @@ These came up while writing the rules down. Each has an answer in this doc so th
 1. **Closures can't be copied.** The alternative is for the type to say what a closure holds.
 2. **Keeping a piece needs a name.** `zip(a, b).first` could keep the whole loan open by itself. Naming it is stricter, and can be relaxed later.
 3. **A failing task doesn't cancel the others right away.** They stop when the error leaves the scope. Cancelling at once would finish sooner.
-4. **What `immortal` does at the start and the end.** Here they're made before `main`, and their `drop` never runs. The order they're made in isn't settled.
+4. **What a `const` does at the start and the end.** Here they're made before `main`, and their `drop` never runs. The order they're made in isn't settled.
 5. **Whether a host app embedding BAML** should get the exit messages and the wait, or handle both itself.
 6. **`own` inside literals.** `Rocket { crew: [lamb] }` takes `lamb` without a mark, while a call needs one. Requiring `[own lamb]` would be consistent, and noisier.
 7. **Working out the `lends` clause.** Possible for private functions. Public ones should keep it, or editing a body could break callers.
