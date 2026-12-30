@@ -26,8 +26,8 @@
 //! re-ran the compiler pipeline per project *and* per phase, each in its own
 //! process with no shared Salsa cache — ~23 CPU-minutes, almost all of it
 //! redundant stdlib recompilation. This pass pays for the pipeline once and
-//! reads every phase out of the same database; emit shares the `OptLevel::Two`
-//! MIR memos with the MIR snapshots.
+//! reads every phase out of the same database, and the MIR snapshots out of the
+//! one optimized program, the code a build compiles.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -37,11 +37,9 @@ use std::{
 
 use baml_base::SourceFile;
 use baml_compiler2_hir::item_data::{file_functions, function_source_map};
-use baml_compiler2_mir::{
-    BcuResolver, InlineCallee, OptLevel, func_id_for_function, lower_package,
-    pretty::display_function,
-};
-use baml_db::ProjectDatabase;
+use baml_compiler2_mir::{InlineCallee, OptLevel, pretty::display_function};
+use baml_db::{LinkedNames, ProjectDatabase};
+use baml_mir_linker::LinkedMirProgram;
 
 use crate::engine::TestDbExt;
 
@@ -169,14 +167,20 @@ fn validate_snapshot_policy(files: &[(String, String)]) {
     }
 }
 
-/// MIR for selected functions in source order. Everything else is still
-/// lowered by full-corpus bytecode emission, but does not get a textual dump.
-fn render_selected_mir(db: &ProjectDatabase, file: SourceFile, names: &[&str], out: &mut String) {
-    let root = file.source_root(db);
-    let module = lower_package(db, root, OptLevel::Two)
-        .as_ref()
-        .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
-    let resolver = BcuResolver::new(db, root, module).expect("resolver binds");
+/// Optimized MIR for selected functions in source order. Everything else is
+/// still compiled with the whole corpus, but does not get a textual dump.
+fn render_selected_mir<'db>(
+    db: &'db ProjectDatabase,
+    program: &LinkedMirProgram,
+    linked: &LinkedNames<'_, 'db>,
+    file: SourceFile,
+    names: &[&str],
+    out: &mut String,
+) {
+    let package = linked
+        .package_of(file.source_root(db))
+        .expect("the corpus is in its program");
+    let lookup = linked.in_package(package);
     let mut functions = file_functions(db, file).to_vec();
     functions.sort_by_key(|loc| function_source_map(db, *loc).span.start());
     let mut found = std::collections::BTreeSet::new();
@@ -185,17 +189,14 @@ fn render_selected_mir(db: &ProjectDatabase, file: SourceFile, names: &[&str], o
         let name = &file.text(db)[name_span];
         if names.contains(&name) {
             found.insert(name.to_owned());
-            let func_id = func_id_for_function(db, root, func_loc)
+            let func_id = linked
+                .func_id(func_loc)
                 .unwrap_or_else(|| panic!("MIR snapshot function {name} has no FuncId"));
-            let mir = &module
-                .funcs
-                .get_local(func_id)
-                .expect("local function exists")
-                .body;
+            let mir = &program.func(func_id).1.body;
             writeln!(
                 out,
                 "{}",
-                display_function(&resolver, &InlineCallee::Func(func_id), mir)
+                display_function(&lookup, &InlineCallee::Func(func_id), mir)
             )
             .unwrap();
         }
@@ -383,22 +384,25 @@ fn corpus_snapshots() {
         );
         snap(&source_dir(example.path), "hir", &out);
     }
+
+    // Linking and optimizing the full corpus must succeed too.
+    let program = baml_db::CheckedWorld::collect(&db, package)
+        .expect("the world checks")
+        .compile_linked_mir(OptLevel::Two)
+        .expect("MIR linking should succeed for an error-free corpus");
+    let linked = LinkedNames::new(&db, package, &program).expect("the program's names bind");
     for example in snapshot_policy::MIR {
         let mut out = String::from("=== MIR2 ===\n");
         render_selected_mir(
             &db,
+            &program,
+            &linked,
             selected_file(example.path),
             example.functions,
             &mut out,
         );
         snap(&source_dir(example.path), "mir", &out);
     }
-
-    // Verify full-corpus MIR linking succeeds cleanly.
-    let _linked = baml_db::CheckedWorld::collect(&db, package)
-        .expect("the world checks")
-        .compile_linked_mir(OptLevel::Two)
-        .expect("MIR linking should succeed for an error-free corpus");
 }
 
 /// Formatter coverage for the corpus: selected files get an output snapshot;

@@ -1,5 +1,9 @@
 //! `baml mir`: print the MIR of a project, a file, a package or a snippet.
 //!
+//! At `O0` it prints each package as it is lowered. At `O1` and `O2` it prints
+//! the linked program after the optimizer, the code a build compiles: the
+//! optimizer runs on whole programs, never on one package.
+//!
 //! A debugging aid for compiler work, hidden from `--help`. Its text is not a
 //! stable format: it changes whenever MIR or its printer does.
 
@@ -12,9 +16,12 @@ use std::{
 };
 
 use anyhow::Result;
-use baml_bcu::mir::visit::MirVisitor;
+use baml_bcu::{
+    FuncId, LocalFunc,
+    mir::{SyntheticKind, visit::MirVisitor},
+};
 use baml_db::{
-    CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRoot, SourceRootKind,
+    CheckedWorld, LinkedNames, ProjectDatabase, ProjectDiagnostics, SourceRoot, SourceRootKind,
     baml_compiler2_hir::{contributions::Definition, loc::DeclRef, package::world_roots},
     baml_compiler2_hir_ty::render::Viewpoint,
     baml_compiler2_mir::{
@@ -24,6 +31,7 @@ use baml_db::{
         definition_display_name, lower_package, pretty::display_function,
     },
 };
+use baml_mir_linker::LinkedMirProgram;
 use clap::{Args, ValueEnum};
 
 use crate::{
@@ -35,6 +43,10 @@ use crate::{
 #[derive(Args, Debug)]
 #[command(after_long_help = "\
 The output is a debugging aid, not a stable format.
+
+O0 is each package as it is lowered. O1 and O2 are the linked program after
+the optimizer, the code a build compiles, and include the functions a build
+leaves out because nothing reaches them.
 
 Examples:
   Print the MIR of one file:
@@ -69,7 +81,7 @@ pub struct MirArgs {
     #[arg(long)]
     pub all_packages: bool,
 
-    /// The optimization level to lower at.
+    /// The optimization level.
     #[arg(long, value_enum, default_value_t = MirOpt::O2)]
     pub opt: MirOpt,
 
@@ -170,22 +182,31 @@ impl MirArgs {
         baml_env::set_unsafe_compilation();
         let (db, package) = self.load(project_dir)?;
         let diagnostics = ProjectDiagnostics::collect(&db);
-        if let Err(refused) = CheckedWorld::check(&diagnostics, package) {
-            return Ok(Dump::Refused(
-                crate::check_command::render_project_diagnostics(&db, refused.errors()),
-            ));
-        }
+        let world = match CheckedWorld::check(&diagnostics, package) {
+            Ok(world) => world,
+            Err(refused) => {
+                return Ok(Dump::Refused(
+                    crate::check_command::render_project_diagnostics(&db, refused.errors()),
+                ));
+            }
+        };
 
         let roots = self.roots(&db, package)?;
-        let opt = OptLevel::from(self.opt);
         let mut printer = Printer {
             db: &db,
-            opt,
             text: String::new(),
             compiler_bugs: Vec::new(),
             stats: self.stats.then(Stats::default),
             verification: self.verify.then(Verification::default),
             matched: 0,
+        };
+        let program = match OptLevel::from(self.opt) {
+            OptLevel::Zero => None,
+            opt @ (OptLevel::One | OptLevel::Two) => Some(printer.link(&world, package, opt)),
+        };
+        let names = match &program {
+            Some(Some(program)) => Some(LinkedNames::new(&db, package, program)?),
+            Some(None) | None => None,
         };
         for &root in &roots {
             if roots.len() > 1 && !self.stats && !self.verify {
@@ -195,7 +216,14 @@ impl MirArgs {
                     Viewpoint::canonical(&db).display_package(root)
                 );
             }
-            printer.package(root, &|name| self.selects(name));
+            match (&program, &names) {
+                (None, _) => printer.package(root, &|name| self.selects(name)),
+                (Some(Some(program)), Some(names)) => {
+                    printer.linked_package(program, names, root, &|name| self.selects(name));
+                }
+                // Not linked, which is reported.
+                (Some(_), _) => {}
+            }
         }
         if !self.functions.is_empty() && printer.matched == 0 && printer.compiler_bugs.is_empty() {
             crate::usage_bail!(
@@ -316,7 +344,6 @@ impl MirArgs {
 
 struct Printer<'a> {
     db: &'a ProjectDatabase,
-    opt: OptLevel,
     text: String,
     compiler_bugs: Vec<String>,
     stats: Option<Stats>,
@@ -325,34 +352,80 @@ struct Printer<'a> {
 }
 
 impl Printer<'_> {
+    /// Prints `root`'s package as it is lowered.
     fn package(&mut self, root: SourceRoot, selects: &dyn Fn(&str) -> bool) {
         let db = self.db;
-        let opt = self.opt;
-        let lowered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            lower_package(db, root, opt)
+        let what = || {
+            let viewpoint = Viewpoint::canonical(db);
+            format!("lowering `{}` to MIR", viewpoint.display_package(root))
+        };
+        let lowered = caught(|| {
+            lower_package(db, root, OptLevel::Zero)
                 .as_ref()
                 .cloned()
                 .map_err(|error| error.to_string())
-        }));
+        });
         let module = match lowered {
-            Ok(Ok(module)) => module,
-            failed => {
-                let pkg = Viewpoint::canonical(db).display_package(root).into_owned();
-                let failed = failed.map(|res| res.map(|_| ()));
-                self.report(&pkg, failed);
-                return;
-            }
+            Ok(module) => module,
+            Err(message) => return self.report(&what(), &message),
         };
-        let resolver = match BcuResolver::new(db, root, &module) {
-            Ok(resolver) => resolver,
-            Err(error) => {
-                let pkg = Viewpoint::canonical(db).display_package(root).into_owned();
-                self.report(&pkg, Ok(Err(error.to_string())));
-                return;
-            }
-        };
+        match BcuResolver::new(db, root, &module) {
+            Ok(resolver) => self.functions(&resolver, module.funcs.iter_locals(), selects),
+            Err(error) => self.report(&what(), &error.to_string()),
+        }
+    }
 
-        for (func_id, local_func) in module.funcs.iter_locals() {
+    /// Links `package`'s world and optimizes it at `opt`, as a build does.
+    /// `None` when that fails, which it reports.
+    fn link(
+        &mut self,
+        world: &CheckedWorld<'_>,
+        package: SourceRoot,
+        opt: OptLevel,
+    ) -> Option<LinkedMirProgram> {
+        caught(|| {
+            world
+                .compile_linked_mir(opt)
+                .map_err(|error| error.to_string())
+        })
+        .map_err(|message| {
+            let viewpoint = Viewpoint::canonical(self.db);
+            let package = viewpoint.display_package(package).to_string();
+            self.report(
+                &format!("compiling the program of `{package}` to MIR"),
+                &message,
+            );
+        })
+        .ok()
+    }
+
+    /// Prints the functions of `root`'s package in the linked `program`.
+    fn linked_package(
+        &mut self,
+        program: &LinkedMirProgram,
+        names: &LinkedNames<'_, '_>,
+        root: SourceRoot,
+        selects: &dyn Fn(&str) -> bool,
+    ) {
+        // A package without files has no code in a program.
+        let Some(package) = names.package_of(root) else {
+            return;
+        };
+        let functions = program.package(package).func_range.clone().map(|id| {
+            let id = FuncId::new(id);
+            (id, &program.func(id).1)
+        });
+        self.functions(&names.in_package(package), functions, selects);
+    }
+
+    fn functions<'m, 'db>(
+        &mut self,
+        lookup: &dyn BcuLookup<'db>,
+        functions: impl Iterator<Item = (FuncId, &'m LocalFunc)>,
+        selects: &dyn Fn(&str) -> bool,
+    ) {
+        let db = self.db;
+        for (func_id, local_func) in functions {
             let mir = &local_func.body;
             let callee = InlineCallee::Func(func_id);
             let (name, kind) = match &local_func.key {
@@ -361,34 +434,32 @@ impl Printer<'_> {
                 | FuncKey::InterfaceDefault { .. }
                 | FuncKey::DefaultImplMethod { .. }
                 | FuncKey::ImplMethod { .. } => {
-                    (resolver.func_display_name(func_id), ItemKind::Function)
+                    (lookup.func_display_name(func_id), ItemKind::Function)
                 }
                 FuncKey::GlobalInit(global_id) => {
-                    let name = match resolver.resolve_global(*global_id) {
+                    let name = match lookup.resolve_global(*global_id) {
                         Some(DeclRef::Source(binding)) => {
                             definition_display_name(db, Definition::Let(binding))
                         }
-                        _ => resolver.func_display_name(func_id),
+                        _ => lookup.func_display_name(func_id),
                     };
                     (name, ItemKind::GlobalInit)
                 }
-                FuncKey::PackageInit => {
-                    (resolver.func_display_name(func_id), ItemKind::PackageInit)
-                }
+                FuncKey::PackageInit => (lookup.func_display_name(func_id), ItemKind::PackageInit),
                 FuncKey::TestInit | FuncKey::TagThunk { .. } | FuncKey::FunctionTagThunk { .. } => {
                     continue;
                 }
             };
             let selected = selects(&name)
                 || (matches!(kind, ItemKind::GlobalInit)
-                    && selects(&resolver.func_display_name(func_id)));
+                    && selects(&lookup.func_display_name(func_id)));
             if !selected {
                 continue;
             }
             self.matched += 1;
             let processed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(verification) = &mut self.verification {
-                    verification.function_tree(&resolver, &callee, mir);
+                    verification.function_tree(lookup, &callee, mir);
                 } else if let Some(stats) = &mut self.stats {
                     match kind {
                         ItemKind::Function => stats.functions += 1,
@@ -397,8 +468,7 @@ impl Printer<'_> {
                     }
                     stats.function_tree(mir, false);
                 } else {
-                    self.text
-                        .push_str(&display_function(&resolver, &callee, mir));
+                    self.text.push_str(&display_function(lookup, &callee, mir));
                     self.text.push('\n');
                 }
             }));
@@ -423,26 +493,17 @@ impl Printer<'_> {
         }
     }
 
-    /// Records a package lowering failure or panic. Lowering runs only
-    /// on checked code, so either is a compiler bug.
-    fn report(&mut self, name: &str, lowered: std::thread::Result<Result<(), String>>) {
-        let message = match lowered {
-            Ok(Ok(())) => return,
-            Ok(Err(message)) => message,
-            Err(panic) => panic_message(&*panic).map_or_else(
-                || "panicked".to_string(),
-                |message| format!("panicked: {message}"),
-            ),
-        };
+    /// Records that `what` failed. Only checked code gets this far, so it is
+    /// a compiler bug.
+    fn report(&mut self, what: &str, message: &str) {
         if let Some(stats) = &mut self.stats {
             stats.lowering_failures += 1;
         }
         if let Some(verification) = &mut self.verification {
             verification.lowering_failures += 1;
         }
-        self.compiler_bugs.push(format!(
-            "internal compiler error: lowering `{name}` to MIR failed: {message}"
-        ));
+        self.compiler_bugs
+            .push(format!("internal compiler error: {what} failed: {message}"));
     }
 }
 
@@ -450,6 +511,16 @@ enum ItemKind {
     Function,
     GlobalInit,
     PackageInit,
+}
+
+/// `run`, with a panic as its error.
+fn caught<T>(run: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|panic| {
+        Err(panic_message(&*panic).map_or_else(
+            || "panicked".to_string(),
+            |message| format!("panicked: {message}"),
+        ))
+    })
 }
 
 /// A caught panic's message.
@@ -484,10 +555,14 @@ impl Verification {
         function: &MirFunction,
     ) {
         self.check(lookup, Subject::Function { callee, function });
-        for lambda in &function.lambdas {
-            let (kind, ordinal) = lambda
-                .synthetic
-                .expect("lambda MirFunction carries synthetic identity metadata");
+        for (index, lambda) in function.lambdas.iter().enumerate() {
+            // The linker adds one without an identity to each function
+            // written in Rust, for its use as a value. It is named by its
+            // position, as the MIR printer names it.
+            let (kind, ordinal) = lambda.synthetic.unwrap_or((
+                SyntheticKind::Lambda,
+                u32::try_from(index).expect("a lambda index fits"),
+            ));
             let lambda_callee = InlineCallee::synthetic(callee.clone(), kind, ordinal);
             self.function_tree(lookup, &lambda_callee, lambda);
         }
@@ -1036,6 +1111,81 @@ mod tests {
             }),
             "{text}"
         );
+    }
+
+    /// What `functions` print of `source` at `opt`.
+    fn at(opt: MirOpt, source: &str, functions: &[&str]) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("probe.baml");
+        std::fs::write(&file, source).unwrap();
+        let mut args = args(&file, functions, false);
+        args.opt = opt;
+        printed(args.dump(None).unwrap())
+    }
+
+    /// O1 and O2 are the program a build compiles: only the optimizer that
+    /// runs on it inlines, from the standard library too.
+    #[test]
+    fn o2_prints_the_linked_program() {
+        let source = "function double(x: int) -> int { x * 2 }\n\
+                      function main() -> int { double(21) + [1, 2].length() }\n";
+        for opt in [MirOpt::O0, MirOpt::O1] {
+            let text = at(opt, source, &["main"]);
+            assert!(text.contains("call const fn user.double("), "{text}");
+        }
+        insta::assert_snapshot!(at(MirOpt::O2, source, &["main"]), @"
+        fn user.main() -> int {
+            // Locals:
+            let _0: int // _0 // return
+            let _1: int
+            let _2: int[]
+
+            bb0: {
+                _2 = [const 1_i64, const 2_i64]: int[];
+                _1 = len(_2);
+                _0 = int_add const 42_i64, copy _1;
+                return;
+            }
+        }
+        ");
+    }
+
+    #[test]
+    fn a_linked_program_is_selected_counted_and_verified_by_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("probe.baml");
+        std::fs::write(&file, "function main() -> int { [1].length() }\n").unwrap();
+        for opt in [MirOpt::O1, MirOpt::O2] {
+            let args = |functions: &[&str]| {
+                let mut args = args(&file, functions, false);
+                args.opt = opt;
+                args
+            };
+            let mut push = args(&["Array.push"]);
+            push.package = Some("baml".to_owned());
+            let text = printed(push.dump(None).unwrap());
+            assert!(text.starts_with("fn baml.Array.push("), "{text}");
+            assert_eq!(text.matches("\nfn ").count(), 0, "{text}");
+
+            let mut stats = args(&[]);
+            stats.stats = true;
+            let text = printed(stats.dump(None).unwrap());
+            let row = text.lines().next().unwrap();
+            assert_eq!(
+                row.split_whitespace().collect::<Vec<_>>(),
+                ["functions", "1"]
+            );
+
+            let mut verify = args(&[]);
+            verify.verify = true;
+            let text = printed(verify.dump(None).unwrap());
+            assert!(
+                text.lines().any(|line| {
+                    line.split_whitespace().collect::<Vec<_>>() == ["bodies", "verified", "1"]
+                }),
+                "{text}"
+            );
+        }
     }
 
     #[test]

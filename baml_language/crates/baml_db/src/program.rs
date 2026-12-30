@@ -444,6 +444,26 @@ fn compile_program_linked_mir(
     )
 }
 
+/// The packages of `root`'s world that a program of it holds, in program order.
+pub(crate) fn program_roots(
+    db: &ProjectDatabase,
+    root: SourceRoot,
+) -> Result<Vec<SourceRoot>, CompileProgramError> {
+    let mut roots = Vec::new();
+    for &package in world_roots(db, root) {
+        if package != root && package.files(db).is_empty() {
+            if package.interface(db).is_some() {
+                return Err(CompileProgramError::ServedWithoutOutput {
+                    package: Viewpoint::user_facing(db, root).display_label(package),
+                });
+            }
+            continue;
+        }
+        roots.push(package);
+    }
+    Ok(baml_compiler2_hir::package::program_order(db, root, &roots))
+}
+
 /// `root`'s world in program order, `artifacts` turning each package's root,
 /// interface (`.bmeta` shape) and O0 module (`.bcu` shape) into its
 /// artifacts.
@@ -457,20 +477,7 @@ fn program_packages<'db, A>(
     ) -> Result<A, CompileProgramError>,
 ) -> Result<ProgramPackages<A>, CompileProgramError> {
     let viewpoint = Viewpoint::user_facing(db, root);
-    let mut raw_roots = Vec::new();
-    for &package in world_roots(db, root) {
-        if package != root && package.files(db).is_empty() {
-            if package.interface(db).is_some() {
-                return Err(CompileProgramError::ServedWithoutOutput {
-                    package: viewpoint.display_label(package),
-                });
-            }
-            continue;
-        }
-        raw_roots.push(package);
-    }
-
-    let ordered_roots = baml_compiler2_hir::package::program_order(db, root, &raw_roots);
+    let ordered_roots = program_roots(db, root)?;
     let lang = baml_compiler2_hir::package::lang_roots(db);
     let positions: HashMap<SourceRoot, PackageIdx> = ordered_roots
         .iter()
