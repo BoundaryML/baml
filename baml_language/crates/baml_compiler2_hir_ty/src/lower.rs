@@ -970,7 +970,10 @@ impl Lowering<'_, '_> {
                 .or_else(|| self.env.lexical_generic(&segments[0]))
         {
             let param = LoweringTy::TypeVar(param.clone());
-            if !members.is_empty() {
+            if members.is_empty() {
+                self.report_arity(short, args.len(), 0);
+                self.reject_non_interface_bindings(&bindings);
+            } else {
                 self.report_arity(short, args.len() + bindings.len(), 0);
             }
             return self.project_path(param, members);
@@ -1069,12 +1072,12 @@ impl Lowering<'_, '_> {
                 match def {
                     Definition::Class(class) => {
                         let arity = class_data(db, class).generic_params.len();
-                        self.lower_class_use(qtn, short, arity, args)
+                        self.lower_class_use(qtn, short, arity, args, &bindings)
                     }
                     Definition::Interface(_) => {
                         self.lower_interface_use(qtn, short, args, bindings, position)
                     }
-                    Definition::Enum(_) => LoweringTy::Enum(qtn),
+                    Definition::Enum(_) => self.lower_enum_use(qtn, short, &args, &bindings),
                     Definition::TypeAlias(alias) => {
                         let params = type_alias_generic_frame(db, alias);
                         self.lower_type_alias_use(qtn, short, &params, args, bindings, position)
@@ -1088,7 +1091,9 @@ impl Lowering<'_, '_> {
                     qtn,
                     generic_params,
                     ..
-                } => self.lower_class_use(qtn.clone(), short, generic_params.len(), args),
+                } => {
+                    self.lower_class_use(qtn.clone(), short, generic_params.len(), args, &bindings)
+                }
                 ExportedType::Interface { qtn, .. } => {
                     self.lower_interface_use(qtn.clone(), short, args, bindings, position)
                 }
@@ -1111,14 +1116,17 @@ impl Lowering<'_, '_> {
         }
     }
 
+    /// A class applied to its arguments. It declares no associated types.
     fn lower_class_use(
         &mut self,
         qtn: DeclName,
         short: &Name,
         arity: usize,
         mut args: Vec<LoweringTy>,
+        bindings: &[(Name, LoweringTy)],
     ) -> LoweringTy {
         self.fit_arity(short, &mut args, arity);
+        self.reject_non_interface_bindings(bindings);
         class_lowering_ty(lang_roots(self.env.db), qtn, args)
     }
 
