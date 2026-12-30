@@ -151,8 +151,8 @@ struct DeferredAnnotationWf {
 /// them exactly once.
 struct CachedAnnotation<'db> {
     ty: Ty,
+    /// Not reported yet.
     diags: Vec<PendingDiag<'db>>,
-    diags_emitted: bool,
 }
 
 /// The generic parameters, bounds, and body of a resolved type alias.
@@ -1277,6 +1277,11 @@ struct InferenceContext<'db> {
     /// Per-body memoization of ground canonical forms. Inference-bearing types
     /// bypass it because their meaning changes as the table solves variables.
     canonical_cache: baml_type::normalize::InternedCanonicalCache,
+    /// The union nodes [`Self::canonicalize_unions`] has rebuilt in this
+    /// body, whose facts never change.
+    canonical_unions: std::cell::RefCell<FxHashMap<ClosedTy, ClosedTy>>,
+    /// The verdicts [`Self::cached_subtype`] has reached in this body.
+    subtype_verdicts: std::cell::RefCell<FxHashMap<(ClosedTy, ClosedTy), bool>>,
     /// The reports held quiet at the current point; see [`Suppress`].
     suppressions: Suppressions,
     table: InferenceTable,
@@ -1329,14 +1334,9 @@ struct InferenceContext<'db> {
     /// dependency closure).
     owner_file: baml_base::SourceFile,
     /// The enclosing scope's PLAIN bound env for the written-type
-    /// well-formedness judgment on body annotations, built lazily like
-    /// the overlap aliases.
+    /// well-formedness judgment on body annotations, built on first use.
     wf_scope_env:
         std::cell::OnceCell<rustc_hash::FxHashMap<baml_type::ParamTy, Vec<baml_type::Interface>>>,
-    /// The pattern-reachability oracle's pre-folded alias map, built once
-    /// per inference on first use (TIR's `normalized_overlap_aliases`).
-    overlap_aliases:
-        std::cell::OnceCell<std::collections::HashMap<baml_type::DeclName, baml_type::Ty>>,
     /// A binding's runtime operand can be reached by more than one inference
     /// road (for example the claim and body passes over a catch arm). Its
     /// expression effects and diagnostics must still be inferred once.
@@ -1389,6 +1389,8 @@ impl<'db> InferenceContext<'db> {
             silent_probe_depth: 0,
             deferred_annotation_wf: Vec::new(),
             canonical_cache: baml_type::normalize::InternedCanonicalCache::default(),
+            canonical_unions: std::cell::RefCell::default(),
+            subtype_verdicts: std::cell::RefCell::default(),
             suppressions: Suppressions::default(),
             table: InferenceTable::new(),
             journals: Journals::default(),
@@ -1403,7 +1405,6 @@ impl<'db> InferenceContext<'db> {
             spread_sites: FxHashMap::default(),
             unjudged_units: FxHashMap::default(),
             owner_file,
-            overlap_aliases: std::cell::OnceCell::new(),
             wf_scope_env: std::cell::OnceCell::new(),
             validated_runtime_operands: rustc_hash::FxHashSet::default(),
             result: WorkingResult::default(),
@@ -1531,33 +1532,6 @@ fn collect_infer_vars(ty: &Ty, out: &mut Vec<baml_type::interned::InferVar>) {
         out.push(*var);
     }
     baml_type::interned::for_each_child(ty.kind(), |child| collect_infer_vars(child, out));
-}
-
-/// Whether `source` and `target` share a head CONSTRUCTOR - the gate
-/// for recursing into a union target's single structured constituent
-/// (only pairs plain unification could relate member-wise).
-fn same_head_constructor(source: &Ty, target: &Ty) -> bool {
-    match (source.kind(), target.kind()) {
-        (InferTy::List(..), InferTy::List(..))
-        | (InferTy::Map { .. }, InferTy::Map { .. })
-        | (InferTy::Future(..), InferTy::Future(..)) => true,
-        (InferTy::Class(a, a_args), InferTy::Class(b, b_args)) => {
-            a == b && a_args.len() == b_args.len()
-        }
-        (InferTy::Tuple(a), InferTy::Tuple(b)) => a.len() == b.len(),
-        (InferTy::Interface(a, a_args, _), InferTy::Interface(b, b_args, _)) => {
-            a == b && a_args.len() == b_args.len()
-        }
-        (
-            InferTy::Function {
-                params: a_params, ..
-            },
-            InferTy::Function {
-                params: b_params, ..
-            },
-        ) => a_params.len() == b_params.len(),
-        _ => false,
-    }
 }
 
 /// The parameter pairs `(expected, actual)` a function subtyping judgement
@@ -2288,76 +2262,6 @@ pub fn operand_members(lang: baml_base::LangRoots, ty: &Ty) -> Vec<Ty> {
     match ty.kind() {
         InferTy::Union(members) => members.iter().map(|member| widen(lang, member)).collect(),
         _ => vec![widen(lang, ty)],
-    }
-}
-
-/// Converts a (possibly still open) interned type back into a `LoweringTy`
-/// for deferred annotation well-formedness checks: closed subtrees take the
-/// total `ClosedTy` path, and any still-unsolved `InferVar` becomes
-/// `LoweringTy::Infer` so bound checking skips unsolved holes without
-/// cascading.
-fn ty_to_lowering_ty(ty: &Ty) -> baml_type::LoweringTy {
-    if let Ok(closed) = ClosedTy::try_from(ty) {
-        return closed.to_plain().as_lowering_ty().clone();
-    }
-    let convert_all = |tys: &[Ty]| -> Box<[baml_type::LoweringTy]> {
-        tys.iter().map(ty_to_lowering_ty).collect()
-    };
-    let convert_pins = |pins: &[(Name, Ty)]| -> Box<[(Name, baml_type::LoweringTy)]> {
-        pins.iter()
-            .map(|(n, ty)| (n.clone(), ty_to_lowering_ty(ty)))
-            .collect()
-    };
-    match ty.kind() {
-        InferTy::InferVar { .. } => baml_type::LoweringTy::Infer,
-        InferTy::List(inner) => baml_type::LoweringTy::List(Box::new(ty_to_lowering_ty(inner))),
-        InferTy::Map { key, value } => baml_type::LoweringTy::Map {
-            key: Box::new(ty_to_lowering_ty(key)),
-            value: Box::new(ty_to_lowering_ty(value)),
-        },
-        InferTy::Union(members) => baml_type::LoweringTy::Union(convert_all(members)),
-        InferTy::Tuple(elements) => baml_type::LoweringTy::Tuple(convert_all(elements)),
-        InferTy::Class(name, args) => baml_type::LoweringTy::Class(name.clone(), convert_all(args)),
-        InferTy::GenericTypeAlias(name, args) => {
-            baml_type::LoweringTy::GenericTypeAlias(name.clone(), convert_all(args))
-        }
-        InferTy::Interface(name, args, pins) => {
-            baml_type::LoweringTy::Interface(name.clone(), convert_all(args), convert_pins(pins))
-        }
-        InferTy::Function {
-            params,
-            ret,
-            throws,
-        } => baml_type::LoweringTy::Function {
-            params: params
-                .iter()
-                .map(|param| baml_type::LoweringFunctionParamTy {
-                    name: param.name.clone(),
-                    ty: ty_to_lowering_ty(&param.ty),
-                    mode: param.mode,
-                })
-                .collect(),
-            ret: Box::new(ty_to_lowering_ty(ret)),
-            throws: Box::new(ty_to_lowering_ty(throws)),
-        },
-        InferTy::Future(value, error) => baml_type::LoweringTy::Future(
-            Box::new(ty_to_lowering_ty(value)),
-            Box::new(ty_to_lowering_ty(error)),
-        ),
-        InferTy::AssociatedTypeProjection {
-            base,
-            interface,
-            member,
-        } => baml_type::LoweringTy::AssociatedTypeProjection {
-            base: Box::new(ty_to_lowering_ty(base)),
-            interface: Box::new(baml_type::LoweringInterface::new(
-                interface.name.clone(),
-                convert_all(&interface.generics),
-                convert_pins(&interface.associated_types),
-            )),
-            member: member.clone(),
-        },
-        _ => unreachable!("closed leaves take the ClosedTy fast path"),
     }
 }
 

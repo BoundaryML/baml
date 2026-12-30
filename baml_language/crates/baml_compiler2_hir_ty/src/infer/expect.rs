@@ -13,26 +13,18 @@ impl<'db> InferenceContext<'db> {
 
     /// The type an alias head denotes, for the tiers that need a type's
     /// SHAPE - the recursive `baml.json.json` union answers structurally.
+    /// A generic alias on a cycle is an error at its declaration (E0068) and
+    /// stays a name: unfolding `Tree<T> = T | Tree<T>[]` against another of
+    /// its instantiations has no end.
     pub(super) fn expand_alias_ty(&self, ty: &Ty) -> Ty {
-        crate::impls::expand_alias_head(ty, &self.facts)
-    }
-
-    /// Recursively expands `GenericTypeAlias` occurrences (bounded by `fuel`)
-    /// so structural unification in `eq_piece` sees through transparent
-    /// generic aliases without touching non-generic (potentially recursive)
-    /// `TypeAlias` heads.
-    pub(super) fn expand_generic_aliases_deep(&self, ty: &Ty, fuel: u8) -> Ty {
-        if fuel == 0 {
+        if let InferTy::GenericTypeAlias(name, _) = ty.kind()
+            && crate::lower::package_alias_cycles(self.db, name.root())
+                .binary_search(name)
+                .is_ok()
+        {
             return ty.clone();
         }
-        if matches!(ty.kind(), InferTy::GenericTypeAlias(..)) {
-            let expanded = self.expand_alias_ty(ty);
-            if expanded == *ty {
-                return expanded;
-            }
-            return self.expand_generic_aliases_deep(&expanded, fuel - 1);
-        }
-        ty.map_children(|child| self.expand_generic_aliases_deep(child, fuel))
+        crate::impls::expand_alias_head(ty, &self.facts)
     }
 
     /// The sole concrete function type at a callback root: `ty` itself, or
