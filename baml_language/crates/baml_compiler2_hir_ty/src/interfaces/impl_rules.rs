@@ -950,7 +950,7 @@ fn missing_required_interfaces(
                 ctx,
                 &concrete,
                 &InferInterface::from_constraint(&required),
-            ) == crate::impls::BoundCheck::Holds;
+            ) == Ok(true);
             (!holds).then(|| {
                 (
                     TirTypeError::MissingRequiredInterface {
@@ -1159,7 +1159,7 @@ implement DeepMarker for {boxes20} {{}}
                 &boxes20,
                 &deep
             ),
-            crate::impls::ImplResolution::Exhausted
+            Err(crate::impls::Exhausted)
         ));
     }
 }

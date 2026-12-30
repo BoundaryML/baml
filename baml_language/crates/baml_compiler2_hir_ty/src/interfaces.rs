@@ -42,10 +42,8 @@ fn interface_decl_ctx<'db>(
         .with_bounds(crate::lower::interface_scope_bounds(db, interface))
 }
 
-/// Collapse `Self.X` projections through the pins resolved so far — the
-/// projection-only counterpart of the old associated frame-slot
-/// substitution (associated types are not frame slots; a sibling reference
-/// in a binding value or realized default is a projection over `Self`).
+/// Collapse `Self.X` projections through the pins resolved so far: a sibling
+/// reference in a binding value or realized default is a projection over `Self`.
 /// Only projections whose base IS this interface's `Self` — the symbolic
 /// param or the realized receiver — collapse; foreign bases keep theirs.
 /// The qualifier must match at its GENERICS too, not just its name: `Self`
@@ -991,7 +989,7 @@ pub fn determine_member_interface(
     ns: MemberNamespace,
 ) -> (Determination, Vec<TirTypeError>) {
     let facts = crate::facts::Facts::with_bounds(db, viewer, scope_bounds.clone());
-    determine_member_interface_with_facts(db, viewer, &facts, base, explicit_interface, member, ns)
+    determine_member_interface_with_facts(viewer, &facts, base, explicit_interface, member, ns)
 }
 
 /// [`determine_member_interface`] against an ALREADY-BUILT fact oracle. A
@@ -999,7 +997,6 @@ pub fn determine_member_interface(
 /// the param env per projection. `viewer` is the asking package: the impls
 /// that can declare the member are the ones it can see.
 pub fn determine_member_interface_with_facts(
-    db: &dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
     facts: &crate::facts::Facts<'_>,
     base: &Ty,
@@ -1028,7 +1025,7 @@ pub fn determine_member_interface_with_facts(
         }
     };
     (
-        determine_interface(db, viewer, facts, base, explicit, member, ns),
+        determine_interface(viewer, facts, base, explicit, member, ns),
         Vec::new(),
     )
 }
@@ -1113,7 +1110,6 @@ pub fn lower_projection(
 }
 
 fn determine_interface<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
     facts: &crate::facts::Facts<'db>,
     base: &Ty,
@@ -1121,6 +1117,7 @@ fn determine_interface<'db>(
     member: &Name,
     ns: MemberNamespace,
 ) -> Determination {
+    let db = facts.db;
     use crate::diagnostics::AssocContainer;
     // An explicit qualifier must declare `member` DIRECTLY: `requires` is a
     // bound, not inheritance.
@@ -1138,7 +1135,7 @@ fn determine_interface<'db>(
             let undeclared = AssocContainer::Interface(root.name.clone());
             let mut roots = vec![root];
             append_default_roots(db, viewer, &mut roots);
-            resolve_via_roots(db, facts, roots, explicit, member, undeclared, &base, ns)
+            resolve_via_roots(facts, roots, explicit, member, undeclared, &base, ns)
         }
         Ty::TypeVar(param) => {
             use baml_type::normalize::TypeContext as _;
@@ -1148,7 +1145,7 @@ fn determine_interface<'db>(
                 |bound| AssocContainer::Interface(bound.name.clone()),
             );
             append_default_roots(db, viewer, &mut bounds);
-            resolve_via_roots(db, facts, bounds, explicit, member, undeclared, &base, ns)
+            resolve_via_roots(facts, bounds, explicit, member, undeclared, &base, ns)
         }
         Ty::Class(..)
         | Ty::Enum(..)
@@ -1173,8 +1170,8 @@ fn determine_interface<'db>(
         | Ty::Resource
         | Ty::PromptAst
         | Ty::EnumVariant(..) => match explicit {
-            None => determine_concrete(db, viewer, facts, &base, member, ns),
-            Some(qualifier) => match concrete_realized_interface(db, facts, &base, &qualifier) {
+            None => determine_concrete(viewer, facts, &base, member, ns),
+            Some(qualifier) => match concrete_realized_interface(facts, &base, &qualifier) {
                 Some(realized) => Determination::Determined(realized),
                 None => Determination::SubjectDoesNotImplementQualifier {
                     subject: base.clone(),
@@ -1201,7 +1198,7 @@ fn determine_interface<'db>(
             );
             let mut roots = root.into_iter().collect();
             append_default_roots(db, viewer, &mut roots);
-            resolve_via_roots(db, facts, roots, explicit, member, container, &base, ns)
+            resolve_via_roots(facts, roots, explicit, member, container, &base, ns)
         }
         Ty::Error => Determination::Poisoned,
         Ty::Never => match explicit {
@@ -1230,7 +1227,6 @@ fn append_default_roots(
 
 #[allow(clippy::too_many_arguments)]
 fn resolve_via_roots<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
     facts: &crate::facts::Facts<'db>,
     roots: Vec<baml_type::Interface>,
     explicit: Option<baml_type::Interface>,
@@ -1239,10 +1235,11 @@ fn resolve_via_roots<'db>(
     subject: &Ty,
     ns: MemberNamespace,
 ) -> Determination {
+    let db = facts.db;
     match explicit {
-        None => resolve_through_roots(db, facts, roots, member, undeclared, subject, ns),
+        None => resolve_through_roots(facts, roots, member, undeclared, subject, ns),
         Some(qualifier) => {
-            match realize_qualifier_through_roots(db, facts, &roots, &qualifier, subject) {
+            match realize_qualifier_through_roots(facts, &roots, &qualifier, subject) {
                 Some(realized) => Determination::Determined(realized),
                 None if crate::impls::has_unconditional_default(
                     db,
@@ -1265,12 +1262,12 @@ fn resolve_via_roots<'db>(
 /// present. The written generics ride; the proof supplies the pins the
 /// qualifier left out.
 fn realize_qualifier_through_roots(
-    db: &dyn baml_compiler2_hir::Db,
     facts: &crate::facts::Facts<'_>,
     roots: &[baml_type::Interface],
     qualifier: &baml_type::Interface,
     subject: &Ty,
 ) -> Option<baml_type::Interface> {
+    let db = facts.db;
     let proof = roots
         .iter()
         .flat_map(|root| {
@@ -1289,7 +1286,6 @@ fn realize_qualifier_through_roots(
 /// Iterable<Item = Self.Item>` pinning idiom depends on it); declarers
 /// dedupe by realized identity across the pool.
 fn resolve_through_roots(
-    db: &dyn baml_compiler2_hir::Db,
     facts: &crate::facts::Facts<'_>,
     roots: Vec<baml_type::Interface>,
     member: &Name,
@@ -1297,6 +1293,7 @@ fn resolve_through_roots(
     subject: &Ty,
     ns: MemberNamespace,
 ) -> Determination {
+    let db = facts.db;
     let mut declarers: Vec<baml_type::Interface> = Vec::new();
     let push = |declarers: &mut Vec<baml_type::Interface>, interface: baml_type::Interface| {
         if !declarers.contains(&interface) {
@@ -1315,7 +1312,7 @@ fn resolve_through_roots(
             }
         }
     }
-    choose_declarer(db, facts, declarers, member, undeclared, subject)
+    choose_declarer(facts, declarers, member, undeclared, subject)
 }
 
 /// The interface `member` belongs to among those declaring it for `subject`:
@@ -1323,13 +1320,13 @@ fn resolve_through_roots(
 /// `type` yields to any other (`Kinded.type()` on an implementor stays
 /// `Kinded`'s).
 fn choose_declarer(
-    db: &dyn baml_compiler2_hir::Db,
     facts: &crate::facts::Facts<'_>,
     mut declarers: Vec<baml_type::Interface>,
     member: &Name,
     undeclared: crate::diagnostics::AssocContainer,
     subject: &Ty,
 ) -> Determination {
+    let db = facts.db;
     let concrete = |declarer: &baml_type::Interface| {
         crate::impls::is_concrete_type_member(facts.lang(), &declarer.name, member)
     };
@@ -1367,13 +1364,13 @@ fn choose_declarer(
 
 /// A concrete base's projection through its visible impls.
 fn determine_concrete(
-    db: &dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
     facts: &crate::facts::Facts<'_>,
     base: &Ty,
     member: &Name,
     ns: MemberNamespace,
 ) -> Determination {
+    let db = facts.db;
     use crate::diagnostics::AssocContainer;
     if crate::impls::try_interned_ty(base).is_none() {
         return Determination::Poisoned;
@@ -1393,7 +1390,7 @@ fn determine_concrete(
         Ty::Enum(name, ..) => AssocContainer::Enum(name.clone()),
         _ => AssocContainer::Ty(base.clone()),
     };
-    choose_declarer(db, facts, declarers, member, undeclared, base)
+    choose_declarer(facts, declarers, member, undeclared, base)
 }
 
 /// A concrete base's view of the WRITTEN qualifier, proven — not selected.
@@ -1412,11 +1409,11 @@ fn determine_concrete(
 /// does — plus the impl's realization of the associated types the qualifier
 /// left unwritten.
 fn concrete_realized_interface(
-    db: &dyn baml_compiler2_hir::Db,
     facts: &crate::facts::Facts<'_>,
     base: &Ty,
     qualifier: &baml_type::Interface,
 ) -> Option<baml_type::Interface> {
+    let db = facts.db;
     let interned = crate::impls::try_interned_ty(base)?;
     let goal = baml_type::interned::InferInterface::from_constraint(qualifier);
     let resolved = match crate::impls::resolve_implementation(

@@ -971,19 +971,9 @@ fn source_required_heads<'db>(
     interface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
 ) -> Vec<Option<DeclName>> {
     let data = baml_compiler2_hir::item_data::interface_data(db, interface);
-    let package = baml_compiler2_hir::file_package::file_package(db, interface.file(db));
-    let items = baml_compiler2_hir::package::package_items(db, package.root);
     data.requires
         .iter()
-        .map(|&target| {
-            crate::interfaces::resolve_ref_to_interface_name(
-                db,
-                &data.type_refs,
-                target,
-                items,
-                &package.namespace_path,
-            )
-        })
+        .map(|&target| written_interface_head(db, interface.file(db), &data.type_refs, target))
         .collect()
 }
 

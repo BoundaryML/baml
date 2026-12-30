@@ -11,7 +11,7 @@ use baml_type::{
     interned::{InferInterface, Ty},
 };
 
-use crate::impls::{ImplResolution, RigidBounds, resolve_impl, resolve_impl_checked, resolved_pin};
+use crate::impls::{RigidBounds, resolve_impl, resolve_impl_checked, resolved_pin};
 
 /// One operator's dispatch contract: the `baml.ops` interface the operator
 /// desugars to and the interface method the dispatch invokes. The single
@@ -106,14 +106,13 @@ pub fn operator_output<'db>(
     lhs: &Ty,
     rhs: Option<&Ty>,
 ) -> Option<Ty> {
-    let ImplResolution::Resolved(resolved) = resolve_impl_checked(
+    let resolved = resolve_impl_checked(
         db,
         RigidBounds::Judge(scope),
         lhs,
         &operator_goal(db, interface, rhs)?,
-    ) else {
-        return None;
-    };
+    )
+    .ok()??;
     // Binding-else-default through the shared `leaf_def` read, so an
     // operator interface with a defaulted `Output` resolves like any
     // other associated member.
