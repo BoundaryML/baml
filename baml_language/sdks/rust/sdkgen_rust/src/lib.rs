@@ -80,15 +80,6 @@ pub struct RustGenOptions {
     pub edition: String,
 }
 
-/// The name of the Cargo package of `backend`'s runtime crate. The generated
-/// manifest always names the dependency `baml_bridge`, so generated code and
-/// user code reach the runtime by the same path.
-pub fn runtime_package(backend: Backend) -> &'static str {
-    match backend {
-        Backend::Native => "baml_native",
-    }
-}
-
 /// Library name of a generated SDK whose generator sets no `package_name`.
 pub const DEFAULT_LIB_NAME: &str = baml_sdkgen_types::DEFAULT_PACKAGE_NAME;
 
@@ -202,40 +193,6 @@ pub fn render_rust_file(header: &str, tokens: proc_macro2::TokenStream) -> Strin
     let file: syn::File = syn::parse2(tokens)
         .unwrap_or_else(|e| panic!("generated tokens do not parse as a Rust file: {e}"));
     format!("{header}{}", prettyplease::unparse(&file))
-}
-
-/// Generate the SDK crate for `pool`, embedding `baml_bytecode` (the
-/// borsh-encoded `Program` the runtime boots from).
-pub fn to_source_code_with_bytecode(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    options: &RustGenOptions,
-) -> Generated {
-    to_source_code_with_optional_metadata(pool, baml_bytecode, None, options)
-}
-
-pub fn to_source_code_with_bytecode_and_metadata(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    embedded_baml_toml: &str,
-    options: &RustGenOptions,
-) -> Generated {
-    to_source_code_with_optional_metadata(pool, baml_bytecode, Some(embedded_baml_toml), options)
-}
-
-fn to_source_code_with_optional_metadata(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    embedded_baml_toml: Option<&str>,
-    options: &RustGenOptions,
-) -> Generated {
-    to_source_code_for_backend(
-        pool,
-        baml_bytecode,
-        embedded_baml_toml,
-        options,
-        Backend::Native,
-    )
 }
 
 /// Generate the SDK crate for `pool` with the given back end. The bytecode

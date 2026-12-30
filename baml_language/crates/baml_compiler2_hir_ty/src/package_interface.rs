@@ -1875,9 +1875,9 @@ fn exported_impl_row<'db>(
             db,
             baml_compiler2_hir::loc::DeclRef::Source(block),
         )
-            .iter()
-            .map(|(name, ty)| (name.clone(), ty.to_plain()))
-            .collect(),
+        .iter()
+        .map(|(name, ty)| (name.clone(), ty.to_plain()))
+        .collect(),
         field_links: data
             .field_links
             .iter()

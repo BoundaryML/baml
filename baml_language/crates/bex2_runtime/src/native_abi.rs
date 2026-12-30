@@ -1181,7 +1181,7 @@ pub unsafe extern "C" fn baml_native_rt_should_yield(worker: *mut OSWorker) -> u
 // Generic Direct-Poll Async Bridge (`//rust:async` & `//rust:allow_object_writes + //rust:async`)
 // ============================================================================
 
-/// Return codes matching `bex2_io_core` and Cranelift's BEP-092 async poll loop.
+/// Return codes matching Cranelift's BEP-092 async poll loop.
 pub const NATIVE_ASYNC_DONE: u64 = 0;
 pub const NATIVE_ASYNC_WAIT: u64 = 1;
 pub const NATIVE_ASYNC_THREW: u64 = 2;

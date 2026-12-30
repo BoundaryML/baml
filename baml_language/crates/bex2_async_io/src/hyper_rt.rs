@@ -455,18 +455,6 @@ impl BexSleep {
         Self::new_with_gate(duration, None)
     }
 
-    /// Creates a [`BexSleep`] completing at `deadline`.
-    pub fn until(deadline: Instant) -> Self {
-        let dur = deadline.saturating_duration_since(Instant::now());
-        Self::for_duration(dur)
-    }
-
-    /// Returns the monotonic nanosecond deadline of this timer.
-    #[inline]
-    pub fn deadline_ns(&self) -> u64 {
-        self.state.deadline_ns
-    }
-
     fn ensure_armed(&self) {
         if self.armed.swap(true, Ordering::AcqRel) {
             return;
@@ -604,12 +592,6 @@ impl hyper::rt::Timer for BexHyperTimer {
 #[inline]
 pub fn sleep(duration: Duration) -> BexSleep {
     BexSleep::for_duration(duration)
-}
-
-/// Zero-Tokio async sleep until an [`Instant`] deadline.
-#[inline]
-pub fn sleep_until(deadline: Instant) -> BexSleep {
-    BexSleep::until(deadline)
 }
 
 /// Error returned by [`timeout`] when the deadline expires before the inner future resolves.

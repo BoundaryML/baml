@@ -462,10 +462,7 @@ impl InferenceContext<'_> {
         // recursive aliases expose their root while keeping back-edges named.
         // Recorded types retain their written names; only structure demands
         // use this spelling. Open/error types stay on the structural path.
-        if matches!(
-            resolved.kind(),
-            InferTy::TypeAlias(..) | InferTy::Union(..)
-        ) {
+        if matches!(resolved.kind(), InferTy::TypeAlias(..) | InferTy::Union(..)) {
             if !resolved.has_error()
                 && let Ok(closed) = ClosedTy::try_from(&resolved)
             {

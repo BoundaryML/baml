@@ -591,9 +591,8 @@ impl<'db> InferenceContext<'db> {
         }
         self.cleanup_reference_diagnostics(&result, &mut diags);
         // By anchor for determinism; the check layer re-sorts globally by
-        // span. The finish fixpoint may re-attempt a failing obligation once
-        // per round - identical findings collapse to one.
-        diags.sort_by_key(|d| match d.primary {
+        // span.
+        let place = |d: &TirDiagnostic| match d.primary {
             DiagnosticLocation::Expr(id)
             | DiagnosticLocation::ExprMember(id)
             | DiagnosticLocation::LambdaParameter(id, _)
@@ -604,9 +603,22 @@ impl<'db> InferenceContext<'db> {
             DiagnosticLocation::BodyTypeRef(id) => {
                 (5, u32::from(self.type_refs.raw_id(id).into_raw()))
             }
-        });
-        diags.dedup();
-        result.diagnostics = diags;
+        };
+        diags.sort_by_key(place);
+        // The finish fixpoint may re-attempt a failing obligation once per
+        // round, and a pattern may be lowered once per scrutinee member:
+        // identical findings at one place collapse to one.
+        let mut distinct: Vec<TirDiagnostic> = Vec::with_capacity(diags.len());
+        for diag in diags {
+            let mut same_place = distinct
+                .iter()
+                .rev()
+                .take_while(|kept| place(kept) == place(&diag));
+            if !same_place.any(|kept| *kept == diag) {
+                distinct.push(diag);
+            }
+        }
+        result.diagnostics = distinct;
 
         for ty in result
             .member_resolutions
@@ -786,9 +798,11 @@ impl<'db> InferenceContext<'db> {
             }
             self.throws_contracts.push(ThrowsContract {
                 declared,
-                aliases: self.owner_function().map_or_else(Default::default, |function| {
-                    crate::lower::declared_throws_aliases(self.db, function).clone()
-                }),
+                aliases: self
+                    .owner_function()
+                    .map_or_else(Default::default, |function| {
+                        crate::lower::declared_throws_aliases(self.db, function).clone()
+                    }),
                 contributions,
                 at: root,
             });

@@ -131,10 +131,6 @@ impl Index {
         &self.layout
     }
 
-    pub fn source_missing(&self) -> bool {
-        self.source_missing
-    }
-
     /// Reconcile newly completed files. Holds the process-safe writer lock
     /// for the duration; waits up to `RefreshOptions::lock_timeout`.
     pub fn refresh(&mut self) -> Result<RefreshMetrics, Error> {

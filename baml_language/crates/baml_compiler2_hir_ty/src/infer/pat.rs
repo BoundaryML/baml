@@ -425,13 +425,13 @@ impl<'db> InferenceContext<'db> {
                 let Some(PatternHead::Class(class)) = self.pattern_head(path) else {
                     return None;
                 };
-                let args = if self.type_refs.pattern_class_args.contains_key(&pat) {
-                    self.written_pattern_args(pat)
-                } else {
-                    let generics = layout::class_generic_params(self.db, class);
-                    generics.iter().map(|_| self.table.new_var_ty()).collect()
-                };
                 let name = layout::class_head(self.db, class);
+                let arity = layout::class_generic_params(self.db, class).len();
+                let args = if self.type_refs.pattern_class_args.contains_key(&pat) {
+                    self.written_pattern_args(pat, name.name(), arity)
+                } else {
+                    (0..arity).map(|_| self.table.new_var_ty()).collect()
+                };
                 Some(crate::lower::class_ty(self.lang(), name, args))
             }
             Pattern::Or(alternatives) => {
@@ -786,19 +786,32 @@ impl<'db> InferenceContext<'db> {
         })
     }
 
-    /// The type arguments written on a destructure; empty when there are
-    /// none.
-    fn written_pattern_args(&mut self, pat: PatId) -> Vec<Ty> {
+    /// The type arguments written on a destructure of `name`; empty when
+    /// there are none. A count other than `arity` is reported, and the list
+    /// then fits it.
+    fn written_pattern_args(&mut self, pat: PatId, name: &Name, arity: usize) -> Vec<Ty> {
         let written = self
             .type_refs
             .pattern_class_args
             .get(&pat)
             .cloned()
             .unwrap_or_default();
-        written
+        let mut args: Vec<Ty> = written
             .iter()
             .map(|&type_ref| self.lower_body_annotation(type_ref))
-            .collect()
+            .collect();
+        if !args.is_empty() && args.len() != arity {
+            self.report_error(
+                pat,
+                TirTypeError::WrongNumberOfTypeArgs {
+                    type_name: name.clone(),
+                    expected: arity,
+                    got: args.len(),
+                },
+            );
+            args.resize_with(arity, Ty::error);
+        }
+        args
     }
 
     /// `Head { field: pattern, .. }` for a class or an interface.
@@ -926,8 +939,8 @@ impl<'db> InferenceContext<'db> {
 
     /// The type that an alias at the head of a class pattern stands for.
     fn aliased_head(&mut self, pat: PatId, alias: AliasRef<'db>, name: &DeclName) -> Option<Ty> {
-        let args = self.written_pattern_args(pat);
         let params = layout::alias_generic_params(self.db, alias);
+        let args = self.written_pattern_args(pat, name.name(), params.len());
         if !params.is_empty() && args.is_empty() {
             self.report_error(
                 pat,
@@ -968,7 +981,20 @@ impl<'db> InferenceContext<'db> {
                 },
             );
         }
-        let written = self.written_pattern_args(pat);
+        let written = self.written_pattern_args(pat, name.name(), generic_count);
+        // A class declares no associated types, so every written pin is an
+        // error, as in a type position. Its type is lowered for its own errors.
+        let pins = self.type_refs.pattern_assoc_bindings.get(&pat).cloned();
+        for (pin, type_ref) in pins.iter().flatten() {
+            self.report_error(
+                pat,
+                TirTypeError::UnresolvedType {
+                    name: pin.clone(),
+                    suggestions: Box::new([]),
+                },
+            );
+            self.lower_body_annotation(*type_ref);
+        }
         if !written.is_empty() || generic_count == 0 {
             return written;
         }
@@ -995,7 +1021,7 @@ impl<'db> InferenceContext<'db> {
         scrut: &Ty,
     ) -> Ty {
         let declared = layout::interface_assoc_decls(self.db, interface);
-        let written_args = self.written_pattern_args(pat);
+        let written_args = self.written_pattern_args(pat, name.name(), declared.params.len());
         let written_pins = self
             .type_refs
             .pattern_assoc_bindings

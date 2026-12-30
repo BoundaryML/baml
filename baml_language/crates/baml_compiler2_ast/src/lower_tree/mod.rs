@@ -19,7 +19,7 @@ pub mod templates;
 pub mod types;
 
 pub use body::lower_body;
-pub use items::{TestDecl, lower_file, lower_file_with_stdlib, test_decls};
+pub use items::{lower_file, lower_file_with_stdlib};
 
 /// Whether the file has a `quote`.
 pub fn has_quotes(tree: &FileTree) -> bool {

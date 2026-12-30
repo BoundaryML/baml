@@ -217,7 +217,10 @@ pub(crate) fn lower_impl_associated_binding<'db>(
     let interface = interface?;
     let declared = crate::layout::interface_ref_of(db, &interface.name)?;
     let decls = crate::layout::interface_assoc_decls(db, declared);
-    let (_, default) = decls.members.iter().find(|(declared, _)| declared == name)?;
+    let (_, default) = decls
+        .members
+        .iter()
+        .find(|(declared, _)| declared == name)?;
     let data = baml_compiler2_hir::item_data::impl_block_data(db, block);
     let Some(type_ref) = data
         .associated_type_bindings
@@ -535,11 +538,8 @@ pub fn resolve_ref_to_interface_name(
     // A right-hand side names another alias only where that one is recursive.
     let mut read: Vec<DeclName> = Vec::new();
     while !read.contains(&alias) {
-        let template = crate::alias::alias_template(
-            db,
-            &alias,
-            crate::lower::ConcreteProjections::default(),
-        )?;
+        let template =
+            crate::alias::alias_template(db, &alias, crate::lower::ConcreteProjections::default())?;
         match template.body {
             Ty::Interface(name, ..) => return Some(name),
             // `type Id<T> = T` names what its argument does.

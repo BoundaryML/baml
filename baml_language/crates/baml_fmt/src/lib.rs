@@ -10,7 +10,6 @@ pub mod format;
 pub mod ir;
 mod newline_style;
 pub mod oracle;
-pub mod package_source;
 
 use baml_db::{ProjectDatabase, SourceRootSpec};
 use baml_parser::ParseError;

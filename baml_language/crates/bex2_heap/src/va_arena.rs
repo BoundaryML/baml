@@ -24,10 +24,6 @@ use crate::{
 /// size and all host OS page sizes up to 64 KiB).
 pub const HEAP_BASE_ALIGN: usize = 64 * 1024;
 
-/// Region boundary alignment (8 MiB = 16 KiB macOS page × 512B card size) so
-/// Nursery, Old-Gen, and LOS never share a card-table OS page.
-pub const REGION_ALIGN: usize = 8 * 1024 * 1024;
-
 /// Byte size of a wasm linear-memory page.
 pub const WASM_PAGE_SIZE: usize = 64 * 1024;
 
@@ -38,9 +34,6 @@ pub const WASM_PAGE_SIZE: usize = 64 * 1024;
 /// and LOS extents on demand up to [`max_heap_bytes`], reusing released regions
 /// through [`GrowOnlyRegions`]. Callers needing more can pass `maxHeapBytes`.
 pub const DEFAULT_WASM_MAX_HEAP_BYTES: usize = 64 * 1024 * 1024;
-
-/// Smallest accepted heap budget for native region-aligned splits (32 MiB).
-pub const MIN_MAX_HEAP_BYTES: usize = 4 * REGION_ALIGN;
 
 /// Smallest accepted heap budget on wasm32 (4 MiB).
 ///
@@ -85,29 +78,6 @@ pub fn heap_exhausted_with_limit(
         }
         None => panic!("out of memory: the {space} is full ({detail})"),
     }
-}
-
-/// Splits a total heap budget into `(nursery, old, large_object)` region sizes
-/// (used for sizing policies and tests).
-pub const fn split_heap_budget(max_total: usize) -> (usize, usize, usize) {
-    let total = if max_total < 4 * REGION_ALIGN {
-        4 * REGION_ALIGN
-    } else {
-        max_total & !(REGION_ALIGN - 1)
-    };
-    let pair = 2 * REGION_ALIGN;
-    let mut nursery = (total / 8) & !(pair - 1);
-    if nursery < pair {
-        nursery = pair;
-    }
-    if nursery > 8 * REGION_ALIGN {
-        nursery = 8 * REGION_ALIGN;
-    }
-    let mut large_object = (total / 4) & !(REGION_ALIGN - 1);
-    if large_object < REGION_ALIGN {
-        large_object = REGION_ALIGN;
-    }
-    (nursery, total - nursery - large_object, large_object)
 }
 
 // ============================================================================
@@ -795,15 +765,6 @@ mod platform {
             }
         }
 
-        #[inline]
-        pub fn contains(
-            &self,
-            addr: HeapAddr,
-            _has_live_entry: impl FnOnce(HeapAddr) -> bool,
-        ) -> bool {
-            self.range.contains(addr)
-        }
-
         pub fn try_grow_extent(
             &mut self,
             mapped_len: usize,
@@ -1203,16 +1164,6 @@ mod platform {
             Self { chunks: Vec::new() }
         }
 
-        #[inline]
-        #[allow(clippy::unused_self)]
-        pub fn contains(
-            &self,
-            addr: HeapAddr,
-            has_live_entry: impl FnOnce(HeapAddr) -> bool,
-        ) -> bool {
-            has_live_entry(addr)
-        }
-
         pub fn try_grow_extent(
             &mut self,
             mapped_len: usize,
@@ -1388,14 +1339,6 @@ mod tests {
     use super::*;
 
     const MIB: usize = 1024 * 1024;
-
-    #[test]
-    fn default_budget_split() {
-        assert_eq!(
-            split_heap_budget(DEFAULT_WASM_MAX_HEAP_BYTES),
-            (16 * MIB, 32 * MIB, 16 * MIB)
-        );
-    }
 
     #[test]
     fn wasm_initial_nursery_sizing_fits_small_isolates() {

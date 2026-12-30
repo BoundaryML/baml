@@ -2152,15 +2152,16 @@ pub(crate) fn type_impls<'db>(
                 &resolved.facts.for_ty_pattern,
             );
             let label = type_impl_label(reader, &self_ty, &resolved);
-            let associated_types = baml_compiler2_hir_ty::impls::associated_types(db, resolved.block)
-                .iter()
-                .map(|(name, ty)| {
-                    (
-                        name.as_str().to_string(),
-                        reader.display_addressable_ty(&ty.to_plain()),
-                    )
-                })
-                .collect();
+            let associated_types =
+                baml_compiler2_hir_ty::impls::associated_types(db, resolved.block)
+                    .iter()
+                    .map(|(name, ty)| {
+                        (
+                            name.as_str().to_string(),
+                            reader.display_addressable_ty(&ty.to_plain()),
+                        )
+                    })
+                    .collect();
             let (block, field_links, methods) = match resolved.block {
                 DeclRef::Source(block) => {
                     let methods = item_data::impl_block_data(db, block)

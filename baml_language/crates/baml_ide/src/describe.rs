@@ -1369,15 +1369,18 @@ fn collect_interface_impls(
                     block,
                     ClaimedMention::InterfaceHead,
                 )),
-                associated_types: baml_compiler2_hir_ty::impls::associated_types(db, baml_compiler2_hir::loc::DeclRef::Source(block))
-                    .iter()
-                    .map(|(name, ty)| {
-                        (
-                            name.as_str().to_string(),
-                            render::display_addressable_ty(db, viewer, &ty.to_plain()),
-                        )
-                    })
-                    .collect(),
+                associated_types: baml_compiler2_hir_ty::impls::associated_types(
+                    db,
+                    baml_compiler2_hir::loc::DeclRef::Source(block),
+                )
+                .iter()
+                .map(|(name, ty)| {
+                    (
+                        name.as_str().to_string(),
+                        render::display_addressable_ty(db, viewer, &ty.to_plain()),
+                    )
+                })
+                .collect(),
                 field_links: crate::info::impl_field_links(db, block),
                 methods: Vec::new(),
             })

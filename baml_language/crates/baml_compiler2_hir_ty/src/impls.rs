@@ -42,8 +42,8 @@ use baml_type::{
 use rustc_hash::FxHashMap;
 
 use crate::extern_loc::{
-    FunctionRef, ImplRef, InterfaceRef, exported_impl_identity, extern_impl_block,
-    extern_impl_associated_types, extern_impl_facts, extern_impl_method,
+    FunctionRef, ImplRef, InterfaceRef, exported_impl_identity, extern_impl_associated_types,
+    extern_impl_block, extern_impl_facts, extern_impl_method,
 };
 
 /// Recursion budget for verifying blanket bounds: a bounded blanket can
@@ -476,9 +476,7 @@ impl<'db> ResolvedImpl<'db> {
         };
         let associated_types = crate::layout::interface_assoc_names(db, interface)
             .into_iter()
-            .filter_map(|member| {
-                resolved_pin(db, self, self_ty, &member).map(|pin| (member, pin))
-            })
+            .filter_map(|member| resolved_pin(db, self, self_ty, &member).map(|pin| (member, pin)))
             .collect();
         InferInterface::new(header.name, header.generics, associated_types)
     }
@@ -1980,8 +1978,7 @@ pub(crate) fn first_failing_bound(
             if facts.interface.name != interface.name {
                 continue;
             }
-            let Some(bindings) =
-                match_impl_subject(db, facts, concrete, &interface.generics, &eq)
+            let Some(bindings) = match_impl_subject(db, facts, concrete, &interface.generics, &eq)
             else {
                 continue;
             };
@@ -2250,10 +2247,7 @@ impl<C: TypeContext> PatternMatcher<'_, C> {
         }
     }
 
-    fn all<'t>(
-        &mut self,
-        pairs: impl IntoIterator<Item = (&'t Ty, &'t Ty)>,
-    ) -> bool {
+    fn all<'t>(&mut self, pairs: impl IntoIterator<Item = (&'t Ty, &'t Ty)>) -> bool {
         for (pattern, target) in pairs {
             if !self.matches(pattern, target) {
                 return false;
@@ -2264,12 +2258,7 @@ impl<C: TypeContext> PatternMatcher<'_, C> {
 
     /// Order-insensitive union cover: every pattern member must claim a
     /// target member of its own (backtracking search; unions are small).
-    fn union_members(
-        &mut self,
-        patterns: &[Ty],
-        targets: &[Ty],
-        used: &mut [bool],
-    ) -> bool {
+    fn union_members(&mut self, patterns: &[Ty], targets: &[Ty], used: &mut [bool]) -> bool {
         let Some((pattern, rest)) = patterns.split_first() else {
             return true;
         };

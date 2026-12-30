@@ -242,8 +242,7 @@ impl InferenceContext<'_> {
         {
             let written = unsolved_as_holes(&self.table.resolve_completely(&ty));
             let env = self.wf_env(scoped_bounds);
-            let errors =
-                crate::lower::unreported_bound_errors(self.db, &env, &written, &reported);
+            let errors = crate::lower::unreported_bound_errors(self.db, &env, &written, &reported);
             for error in errors {
                 self.report_error(type_ref, error);
             }

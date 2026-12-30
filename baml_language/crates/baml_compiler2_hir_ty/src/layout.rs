@@ -535,7 +535,12 @@ pub fn collect_panic_members(
                     .any(|bound| interface_head_is_panic(db, &bound.name))
             }),
             Ty::Union(members) => {
-                stack.extend(members.iter().rev().map(|member| (member.clone(), in_alias)));
+                stack.extend(
+                    members
+                        .iter()
+                        .rev()
+                        .map(|member| (member.clone(), in_alias)),
+                );
                 false
             }
             Ty::TypeAlias(name) => {
@@ -867,9 +872,11 @@ fn source_required<'db>(
     let ctx = crate::lower::interface_lower_ctx(db, interface);
     // A binding that leads back to itself is the error type.
     let cyclic = &crate::interfaces::cyclic_self_references(db, interface).requires;
-    let type_refs = data.type_refs.with_binding_errors(data.requires[position], |name| {
-        cyclic.contains(&(position, name.clone()))
-    });
+    let type_refs = data
+        .type_refs
+        .with_binding_errors(data.requires[position], |name| {
+            cyclic.contains(&(position, name.clone()))
+        });
     crate::lower::reject_holes(&ctx.lower_type_ref_at(
         &type_refs,
         data.requires[position],

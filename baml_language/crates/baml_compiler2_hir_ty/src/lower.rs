@@ -1151,8 +1151,7 @@ impl Lowering<'_, '_> {
             let param = LoweringTy::TypeVar(param.clone());
             if !members.is_empty() {
                 self.report_arity(short, args.len() + bindings.len(), 0);
-            } else if short.as_str() != "Self" {
-                // `Self<..>` is not judged, as under a concrete owner below.
+            } else {
                 self.report_arity(short, args.len(), 0);
                 self.reject_non_interface_bindings(&bindings);
             }
@@ -1179,6 +1178,8 @@ impl Lowering<'_, '_> {
             && (members.is_empty() || !applied)
             && let Some(self_ty) = &self.env.self_ty
         {
+            self.report_arity(short, args.len(), 0);
+            self.reject_non_interface_bindings(&bindings);
             return self.project_path(self_ty.clone(), members);
         }
 
@@ -1442,8 +1443,9 @@ impl Lowering<'_, '_> {
             }
             AliasStanding::Acyclic => {}
         }
-        let template_of =
-            |alias: &DeclName| crate::alias::alias_template(db, alias, self.env.concrete_projections);
+        let template_of = |alias: &DeclName| {
+            crate::alias::alias_template(db, alias, self.env.concrete_projections)
+        };
         let Some(template) = template_of(&qtn) else {
             return LoweringTy::error();
         };
@@ -3260,9 +3262,9 @@ pub fn package_class_cycles(
         }
     }
     baml_type::decl_cycles::find_invalid_class_cycles(&fields, &own_alias_values(db, root))
-    .into_iter()
-    .map(|cycle| cycle.members)
-    .collect()
+        .into_iter()
+        .map(|cycle| cycle.members)
+        .collect()
 }
 
 // -- Aliases ------------------------------------------------------------------
@@ -3335,12 +3337,7 @@ fn type_alias_body_with_projections<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     alias: TypeAliasLoc<'db>,
 ) -> baml_type::Ty {
-    lower_type_alias_rhs(
-        db,
-        alias,
-        ConcreteProjections::Keep,
-        TypePosition::AliasRhs,
-    )
+    lower_type_alias_rhs(db, alias, ConcreteProjections::Keep, TypePosition::AliasRhs)
 }
 
 /// Where the right-hand side of `alias` is lowered to get the type that a

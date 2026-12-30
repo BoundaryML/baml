@@ -566,14 +566,6 @@ impl<K, V> ArenaMap<K, V> {
         Self(list)
     }
 
-    pub const fn as_list(&self) -> &ArenaList<MapEntry<K, V>> {
-        &self.0
-    }
-
-    pub const fn len(&self) -> u64 {
-        self.0.len()
-    }
-
     pub const fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

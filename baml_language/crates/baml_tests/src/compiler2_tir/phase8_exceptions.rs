@@ -2,7 +2,8 @@
 
 // Native exceptions, lambdas, and defer suites cover successful panic
 // field access, inferred throwing lambdas, and throwing defer bodies.
-use super::support::tir_of;
+use super::support::{make_db, tir_of};
+use crate::engine::TestDbExt;
 
 #[test]
 fn chained_catches_render_each_handlers_typed_body() {
@@ -1300,4 +1301,59 @@ function callback(cb: () -> int) -> int {
 }"#,
     );
     assert!(!output.contains("unreachable arm"), "got:\n{output}");
+}
+
+/// A parameter default runs in the callee, so what it throws is part of what
+/// the function throws: judged by a closed clause, and inferred without one.
+#[test]
+fn a_parameter_default_throws_from_its_function() {
+    let throws = |declaration: &str, caller: &str| -> Vec<String> {
+        let mut db = make_db();
+        db.file(
+            "test.baml",
+            &format!(
+                "class Boom {{ m: string }}\n\
+                 function bad() -> int throws Boom {{ throw Boom {{ m: \"x\" }} }}\n\
+                 {declaration}\n\
+                 function caller() -> int throws never {{ {caller} }}\n"
+            ),
+        );
+        baml_db::collect_compiler2_diagnostics(&db)
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect()
+    };
+    let may_throw = |thrown: &str| {
+        vec![format!(
+            "declared throws is `never`, but this function may also throw `{thrown}`"
+        )]
+    };
+
+    for refused in [
+        "function f(a: int = bad()) -> int throws never { a }",
+        "class C { function f(self, a: int = bad()) -> int throws never { a } }",
+        "interface I { function f(self, a: int = bad()) -> int throws never }",
+    ] {
+        assert_eq!(throws(refused, "0"), may_throw("Boom"), "{refused}");
+    }
+    for allowed in [
+        "function f(a: int = bad()) -> int throws Boom { a }",
+        "function f(a: int = bad() catch (e) { _ => 0 }) -> int throws never { a }",
+    ] {
+        assert_eq!(throws(allowed, "0"), [] as [String; 0], "{allowed}");
+    }
+
+    // The caller sees what an open clause infers.
+    let inferred = "function f(a: int = bad()) -> int { a }";
+    assert_eq!(throws(inferred, "f()"), may_throw("Boom"));
+    let partial = "function f(a: int = bad()) -> int throws string | _ { a }";
+    assert_eq!(throws(partial, "f()"), may_throw("string | Boom"));
+    let generic = "function f<E>(g: () -> int throws E, a: int = g()) -> int throws E { a }";
+    assert_eq!(
+        throws(generic, "f(() -> int throws never { 1 })"),
+        [] as [String; 0]
+    );
+    // A default that calls its own function settles.
+    let recursive = "function f(a: int = f(1)) -> int { if (a > 1) { throw \"big\" } a }";
+    assert_eq!(throws(recursive, "f()"), may_throw("string"));
 }

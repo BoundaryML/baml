@@ -1,0 +1,91 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0001
+
+  × type `Status` expects 0 type argument(s), got 1
+    ╭─[main.baml:15:13]
+ 15 │     status: Status<int>
+    ·             ───────────
+    ╰────
+
+  [type] E0001
+
+  × type `Status` expects 0 type argument(s), got 1
+    ╭─[main.baml:18:20]
+ 18 │ type StatusAlias = Status<int>
+    ·                    ───────────
+    ╰────
+
+  [type] E0001
+
+  × type `Status` expects 0 type argument(s), got 1
+    ╭─[main.baml:20:19]
+ 20 │ function param(s: Status<int>) -> int {
+    ·                   ───────────
+    ╰────
+
+  [type] E0001
+
+  × type `Status` expects 0 type argument(s), got 1
+    ╭─[main.baml:24:24]
+ 24 │ function returned() -> Status<int> {
+    ·                        ───────────
+    ╰────
+
+  [type] E0001
+
+  × type `Status` expects 0 type argument(s), got 1
+    ╭─[main.baml:28:34]
+ 28 │ function generic_argument(s: Box<Status<int>>) -> int {
+    ·                                  ───────────
+    ╰────
+
+  [type] E0001
+
+  × type `Status` expects 0 type argument(s), got 1
+    ╭─[main.baml:32:26]
+ 32 │ function union_member(s: Status<int> | string) -> int {
+    ·                          ───────────
+    ╰────
+
+  [type] E0001
+
+  × type `Status` expects 0 type argument(s), got 1
+    ╭─[main.baml:37:12]
+ 37 │     let s: Status<int> = Status.Active
+    ·            ───────────
+    ╰────
+
+  [type] E0001
+
+  × type `Status` expects 0 type argument(s), got 1
+    ╭─[main.baml:43:21]
+ 43 │         let status: Status<int> => 0,
+    ·                     ───────────
+    ╰────
+
+  [type] E0001
+
+  × type `Status` expects 0 type argument(s), got 2
+    ╭─[main.baml:48:27]
+ 48 │ function two_arguments(s: Status<int, string>) -> int {
+    ·                           ───────────────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:52:17]
+ 52 │ function pin(s: Status<Item = int>) -> int {
+    ·                 ──────────────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: Status.Active
+    ╭─[main.baml:57:26]
+ 57 │ function variant_type(s: Status.Active<int>) -> int {
+    ·                          ──────────────────
+    ╰────
