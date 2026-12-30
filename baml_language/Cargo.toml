@@ -166,7 +166,6 @@ flate2 = { version = "1" }
 fs2 = "0.4"
 futures = { version = "0.3.30", features = [ "executor" ] }
 h2 = { version = "0.4" }
-graphviz-rust = { version = "0.9" }
 glob = "0.3"
 hex = "0.4"
 hmac = "0.12"
