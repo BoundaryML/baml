@@ -557,8 +557,6 @@ impl Groups {
                 body.locals.push(LocalDecl {
                     name: None,
                     ty: types.slot_ty(ty),
-                    span: body.locals[root].span,
-                    scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown,

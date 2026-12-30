@@ -634,7 +634,7 @@ fn starter(types: &Types<'_>, traits: &Traits, types_name: &str) -> String {
 mod tests {
     use baml_base::{RustDirectives, RustPayloadKind};
     use baml_bcu::{
-        ExportedClassBody, ExportedFieldAttrs, ExternalCallTarget, ExternalLinkability,
+        ExportedClassBody, ExportedFieldAttrs,
         mir::{RuntimeSignature, TyTemplate},
     };
 
@@ -701,10 +701,6 @@ mod tests {
             generic_params: Vec::new(),
             generic_param_bounds: Vec::new(),
             builtin_kind: None,
-            target: ExternalCallTarget::Free {
-                function: head(name),
-            },
-            linkability: ExternalLinkability::Linkable,
             is_language_internal: false,
             is_tagged_template_tag: false,
             inline: None,

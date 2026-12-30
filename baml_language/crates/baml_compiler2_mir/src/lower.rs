@@ -17219,8 +17219,6 @@ pub(crate) fn lower_package_init_direct<'db>(
             checked_unknown,
             ty: bcu_ty,
             is_captured: false,
-            span: None,
-            scope_span: None,
             maybe_omitted: false,
         }
     };
@@ -17423,8 +17421,6 @@ fn lower_let_body_impl<'db>(
                     name: Some(Name::new("_0")),
                     ty: crate::RuntimeTy::Null,
                     is_captured: false,
-                    span: None,
-                    scope_span: None,
                     maybe_omitted: false,
                     checked_unknown: false,
                 }],
@@ -17545,7 +17541,6 @@ pub(crate) fn lower_function_direct<'db>(
                         id: BlockId(0),
                         statements: vec![],
                         terminator: Some(Terminator::Unreachable),
-                        span: None,
                         terminator_span: None,
                         unwind: None,
                         handling: None,
@@ -17567,8 +17562,6 @@ pub(crate) fn lower_function_direct<'db>(
                                 layout.0.get(param).is_some_and(Option::is_some)
                             }),
                             checked_unknown: false,
-                            span: None,
-                            scope_span: None,
                         })
                         .collect(),
                 }),

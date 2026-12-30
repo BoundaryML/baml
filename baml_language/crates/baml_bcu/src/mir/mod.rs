@@ -116,11 +116,30 @@ impl OptLevel {
 // Identifiers
 // ============================================================================
 
+/// Borsh for a `usize` index that is stored as a `u32`.
+macro_rules! borsh_index_as_u32 {
+    ($index:ident) => {
+        impl BorshSerialize for $index {
+            fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+                let index = u32::try_from(self.0)
+                    .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+                index.serialize(writer)
+            }
+        }
+
+        impl BorshDeserialize for $index {
+            fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+                Ok(Self(u32::deserialize_reader(reader)? as usize))
+            }
+        }
+    };
+}
+
 /// Unique identifier for a basic block within a function.
-#[derive(
-    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, BorshSerialize, BorshDeserialize,
-)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockId(pub usize);
+
+borsh_index_as_u32!(BlockId);
 
 impl fmt::Display for BlockId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -129,10 +148,10 @@ impl fmt::Display for BlockId {
 }
 
 /// Unique identifier for a local variable or temporary.
-#[derive(
-    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, BorshSerialize, BorshDeserialize,
-)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Local(pub usize);
+
+borsh_index_as_u32!(Local);
 
 impl fmt::Display for Local {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -226,6 +245,7 @@ pub struct Landing {
 #[derive(Debug, Clone, PartialEq, BorshSerialize, BorshDeserialize)]
 pub struct MirFunctionBody {
     /// All basic blocks in the function.
+    #[borsh(deserialize_with = "numbered_blocks")]
     pub blocks: Vec<BasicBlock>,
     /// Entry block index (always `BlockId(0)` by convention).
     pub entry: BlockId,
@@ -234,6 +254,15 @@ pub struct MirFunctionBody {
     /// The declared type of the value behind each capture (`*capture[i]`) a
     /// lambda's body reads or writes, by capture index.
     pub captures: Vec<Option<RuntimeTy>>,
+}
+
+/// Decodes a body's blocks, giving each the id of its position.
+fn numbered_blocks<R: std::io::Read>(reader: &mut R) -> std::io::Result<Vec<BasicBlock>> {
+    let mut blocks = Vec::<BasicBlock>::deserialize_reader(reader)?;
+    for (index, block) in blocks.iter_mut().enumerate() {
+        block.id = BlockId(index);
+    }
+    Ok(blocks)
 }
 
 /// The declarations a body's places are typed by: its locals and the values
@@ -494,10 +523,6 @@ pub struct LocalDecl {
     pub name: Option<Name>,
     /// Type of this local.
     pub ty: RuntimeTy,
-    /// Source span where this local is declared.
-    pub span: Option<BcuSpan>,
-    /// Source span where this local is in scope (debugger metadata).
-    pub scope_span: Option<BcuSpan>,
     /// Whether a nested closure captures this local.
     pub is_captured: bool,
     /// Whether the caller may have passed nothing here (defaulted parameter).
@@ -514,14 +539,14 @@ pub struct LocalDecl {
 /// A basic block: a sequence of statements ending with a terminator.
 #[derive(Debug, Clone, PartialEq, BorshSerialize, BorshDeserialize)]
 pub struct BasicBlock {
-    /// Unique identifier.
+    /// The block's index in [`MirFunctionBody::blocks`]. It is not stored:
+    /// decoding a body numbers its blocks.
+    #[borsh(skip)]
     pub id: BlockId,
     /// Statements executed in order.
     pub statements: Vec<Statement>,
     /// How this block exits (required after construction).
     pub terminator: Option<Terminator>,
-    /// Source span covering this block.
-    pub span: Option<BcuSpan>,
     /// Source span for the terminator.
     pub terminator_span: Option<BcuSpan>,
     /// Handler a throw or panic raised anywhere in this block unwinds to.
@@ -544,7 +569,6 @@ impl BasicBlock {
             id,
             statements: Vec::new(),
             terminator: None,
-            span: None,
             terminator_span: None,
             unwind: None,
             handling: None,

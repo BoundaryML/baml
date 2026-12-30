@@ -723,14 +723,12 @@ impl crate::BcuModuleTables {
                     foreign(self.globals.is_local(*global), &ctx)?;
                 }
                 FuncKey::PackageInit
-                | FuncKey::TestInit
                 | FuncKey::TagThunk { .. }
                 | FuncKey::FunctionTagThunk { .. } => {
                     return Err(BcuValidationError::InvalidImportedFuncKey {
                         context: ctx,
                         kind: match key {
                             FuncKey::PackageInit => "PackageInit",
-                            FuncKey::TestInit => "TestInit",
                             FuncKey::TagThunk { .. } => "TagThunk",
                             FuncKey::FunctionTagThunk { .. } => "FunctionTagThunk",
                             _ => unreachable!(),
@@ -744,16 +742,8 @@ impl crate::BcuModuleTables {
             v.check(format!("impl_rule {idx}"), |v| v.visit_impl_rule(rule))?;
         }
 
-        for (idx, &(init_fn, global)) in self.global_init_order.iter().enumerate() {
-            v.check(format!("global_init_order[{idx}]"), |v| {
-                v.func(init_fn, Locality::Local)?;
-                v.global(global, Locality::Local)
-            })?;
-        }
-        for (name, func) in [("init_func", self.init_func), ("test_init", self.test_init)] {
-            if let Some(func) = func {
-                v.check(name, |v| v.func(func, Locality::Local))?;
-            }
+        if let Some(func) = self.init_func {
+            v.check("init_func", |v| v.func(func, Locality::Local))?;
         }
         for &(wk, id) in &self.well_known_types {
             v.check(format!("well_known_types[{wk:?}]"), |v| v.type_def(id))?;

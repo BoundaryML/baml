@@ -13,16 +13,13 @@ use crate::{
         BcuFileId, BcuSpan, Func, FuncId, Global, GlobalId, GlobalRef, SymbolTable, TypeDef,
         TypeDefId, TypeDefRef,
     },
-    mir::{
-        ImplKey, ImplRule, MirFunction, RealizedTy, RuntimeInterface, RuntimeTy,
-        TyTemplate,
-    },
+    mir::{ImplKey, ImplRule, MirFunction, RealizedTy, RuntimeInterface, RuntimeTy, TyTemplate},
 };
 
 /// A compiled BAML package (or `Session.eval` submission) in `.bcu` wire form.
 ///
 /// Paired with `.bmeta` ([`crate::BcuMeta`]), a [`BcuModule`] carries all O0
-/// MIR bodies, package-local `implements` rules, global initializer order, and
+/// MIR bodies, package-local `implements` rules, and
 /// runtime declaration metadata omitted from `.bmeta` — self-contained for both
 /// static linking and single-unit grafting with zero Salsa dependencies.
 ///
@@ -147,13 +144,8 @@ pub struct BcuModuleTables {
     // ── Package-local rules & init hooks ───────────────────────────────────
     /// Strictly local `implements` rules for this package (pooled at link/graft time).
     pub impl_rules: Vec<ImplRule>,
-    /// Ordered global initializers `(init_func, target_global)` in dependency order
-    /// (used directly by `Session` step-by-step commits and `$init`).
-    pub global_init_order: Vec<(FuncId, GlobalId)>,
     /// This package's `$init` function, if any (`None` for Session submissions).
     pub init_func: Option<FuncId>,
-    /// This package's test initializer (`pkg.tests()`), if any.
-    pub test_init: Option<FuncId>,
     /// Well-known `baml.*` builtin type identities recorded by the compiler when
     /// lowering `LangPackage::Baml` (empty for all other packages).
     pub well_known_types: Vec<(WellKnownType, TypeDefId)>,
@@ -262,8 +254,6 @@ pub enum FuncKey {
     GlobalInit(GlobalId),
     /// This package's `$init`.
     PackageInit,
-    /// This package's test initializer (`pkg.tests()`).
-    TestInit,
     /// Zero-arg pure thunk synthesizing a fresh typed tag instance attached to
     /// `owner` (a local class or enum), optional member index (field/variant),
     /// and tag index in declaration order.
@@ -324,10 +314,7 @@ pub struct RustClassMeta {
 pub struct LocalClassDecl {
     /// Runtime fields in slot order.
     pub fields: Vec<LocalClassField>,
-    pub description: Option<String>,
-    pub alias: Option<String>,
     pub docstring: Option<String>,
-    pub stream_done: bool,
     pub redact: bool,
     /// True iff the class declares an in-body `implements baml.panics.Panic {}`.
     pub is_panic: bool,
@@ -355,12 +342,9 @@ pub struct LocalClassField {
     pub ty: RuntimeTy,
     /// Templated type over the class's generic parameters.
     pub template: TyTemplate,
-    pub description: Option<String>,
     pub alias: Option<String>,
     pub docstring: Option<String>,
     pub skip: bool,
-    pub stream_done: bool,
-    pub must_exist: bool,
     pub json_rename: Option<String>,
     pub json_flatten: bool,
     pub json_fallback: bool,
@@ -375,8 +359,6 @@ pub struct LocalClassField {
 pub struct LocalEnumDecl {
     /// Variants in declaration (= discriminant) order.
     pub variants: Vec<LocalEnumVariant>,
-    pub description: Option<String>,
-    pub alias: Option<String>,
     pub docstring: Option<String>,
     /// Typed `@` tags attached to this enum, in declaration order.
     pub tags: Vec<LocalTagEntry>,
@@ -386,7 +368,6 @@ pub struct LocalEnumDecl {
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct LocalEnumVariant {
     pub name: Name,
-    pub description: Option<String>,
     pub alias: Option<String>,
     pub docstring: Option<String>,
     pub skip: bool,
@@ -462,10 +443,6 @@ pub struct LocalInterfaceField {
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct LocalInterfaceMethod {
     pub name: Name,
-    pub args: Vec<RuntimeTy>,
-    pub kwargs: Vec<(Name, RuntimeTy)>,
-    pub returns: RuntimeTy,
-    pub errors: RuntimeTy,
     /// Default body [`FuncId`], if the interface supplies a default.
     pub default: Option<FuncId>,
 }

@@ -1,7 +1,5 @@
 //! Round-trip and digest tests for [`BcuMeta`].
 
-use std::collections::BTreeSet;
-
 use baml_base::{ClaimedIdentity, LangPackage, Name};
 use baml_type::{
     BuiltinKind, FunctionParamMode, FunctionParamTy, Interface, ParamTy, Ty, WireName,
@@ -11,9 +9,7 @@ use indexmap::IndexMap;
 
 use crate::{
     BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedFieldAttrs,
-    ExportedFunction, ExportedImpl, ExportedImplOrigin, ExportedType, ExportedValue,
-    ExternalCallTarget, ExternalLinkability, FunctionThrowSets, PackageInterface, QuoteFile,
-    ReExport,
+    ExportedFunction, ExportedImpl, ExportedType, ExportedValue, PackageInterface, ReExport,
 };
 
 fn sample_meta() -> BcuMeta {
@@ -41,8 +37,7 @@ fn sample_meta() -> BcuMeta {
     let self_param = ParamTy::new(0, Name::new("Self"));
     let show_iface = Interface::new(own_show.clone(), Box::new([]), Box::new([]));
 
-    let mut types: IndexMap<Vec<Name>, IndexMap<Name, ExportedType<WireName>>> =
-        IndexMap::new();
+    let mut types: IndexMap<Vec<Name>, IndexMap<Name, ExportedType<WireName>>> = IndexMap::new();
     let root_types = types.entry(Vec::new()).or_default();
     root_types.insert(
         Name::new("Show"),
@@ -72,11 +67,6 @@ fn sample_meta() -> BcuMeta {
                 generic_params: Vec::new(),
                 generic_param_bounds: Vec::new(),
                 builtin_kind: None,
-                target: ExternalCallTarget::Interface {
-                    interface: own_show.clone(),
-                    method: Name::new("show"),
-                },
-                linkability: ExternalLinkability::Linkable,
                 is_language_internal: false,
                 is_tagged_template_tag: false,
                 origin: crate::mir::FunctionOrigin::UserDefined,
@@ -123,11 +113,6 @@ fn sample_meta() -> BcuMeta {
                 generic_params: Vec::new(),
                 generic_param_bounds: Vec::new(),
                 builtin_kind: None,
-                target: ExternalCallTarget::Method {
-                    class: own_user,
-                    name: Name::new("id"),
-                },
-                linkability: ExternalLinkability::Linkable,
                 is_language_internal: false,
                 is_tagged_template_tag: false,
                 origin: crate::mir::FunctionOrigin::UserDefined,
@@ -162,8 +147,7 @@ fn sample_meta() -> BcuMeta {
         },
     );
 
-    let mut values: IndexMap<Vec<Name>, IndexMap<Name, ExportedValue<WireName>>> =
-        IndexMap::new();
+    let mut values: IndexMap<Vec<Name>, IndexMap<Name, ExportedValue<WireName>>> = IndexMap::new();
     values.entry(Vec::new()).or_default().insert(
         Name::new("DEFAULT_PORT"),
         ExportedValue {
@@ -174,7 +158,6 @@ fn sample_meta() -> BcuMeta {
 
     let mut functions: IndexMap<Vec<Name>, IndexMap<Name, ExportedFunction<WireName>>> =
         IndexMap::new();
-    let parse_fn = WireName::own(Vec::new(), Name::new("parse"));
     functions.entry(Vec::new()).or_default().insert(
         Name::new("parse"),
         ExportedFunction {
@@ -197,8 +180,6 @@ fn sample_meta() -> BcuMeta {
             generic_params: Vec::new(),
             generic_param_bounds: Vec::new(),
             builtin_kind: Some(BuiltinKind::Vm),
-            target: ExternalCallTarget::Free { function: parse_fn },
-            linkability: ExternalLinkability::ReservedBuiltin,
             is_language_internal: false,
             is_tagged_template_tag: false,
             origin: crate::mir::FunctionOrigin::UserDefined,
@@ -206,8 +187,7 @@ fn sample_meta() -> BcuMeta {
         },
     );
 
-    let mut reexports: IndexMap<Vec<Name>, IndexMap<Name, ReExport<WireName>>> =
-        IndexMap::new();
+    let mut reexports: IndexMap<Vec<Name>, IndexMap<Name, ReExport<WireName>>> = IndexMap::new();
     reexports
         .entry(Vec::new())
         .or_default()
@@ -220,7 +200,6 @@ fn sample_meta() -> BcuMeta {
         param_bounds: Vec::new(),
         associated_types: vec![(Name::new("Output"), Ty::String)],
         field_links: Vec::new(),
-        origin: ExportedImplOrigin::OutOfBody,
         methods: vec![ExportedFunction {
             name: Name::new("show"),
             docstring: None,
@@ -234,11 +213,6 @@ fn sample_meta() -> BcuMeta {
             generic_params: Vec::new(),
             generic_param_bounds: Vec::new(),
             builtin_kind: None,
-            target: ExternalCallTarget::Interface {
-                interface: own_show,
-                method: Name::new("show"),
-            },
-            linkability: ExternalLinkability::Linkable,
             is_language_internal: false,
             is_tagged_template_tag: false,
             origin: crate::mir::FunctionOrigin::UserDefined,
@@ -264,8 +238,6 @@ fn sample_meta() -> BcuMeta {
             types,
             functions,
             values,
-            throw_sets: FunctionThrowSets::default(),
-            namespaces: BTreeSet::from([Vec::new(), vec![Name::new("ui")]]),
             impls,
             reexports,
         },
@@ -286,8 +258,7 @@ fn borsh_and_artifact_round_trip() {
     let artifact = meta
         .encode_artifact()
         .expect("BcuMeta encodes into artifact");
-    let from_artifact =
-        BcuMeta::decode_artifact(&artifact).expect("BcuMeta decodes from artifact");
+    let from_artifact = BcuMeta::decode_artifact(&artifact).expect("BcuMeta decodes from artifact");
     assert_eq!(meta, from_artifact);
 
     let artifact_digest =

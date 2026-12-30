@@ -5,14 +5,12 @@ use std::collections::BTreeSet;
 use baml_compiler2_ast::Literal;
 use baml_type::Ty;
 
-use crate::package_interface::ThrowFact;
-
 /// Flatten a DECLARED `throws` clause into its leaf facts. Unlike
 /// `package_interface::flatten_ty_to_facts` (which preserves the surface as
 /// written for the caller-facing `callable_throws` sets), the extraction
 /// facts widen literal members to their primitives and drop `void` alongside
 /// `never` — the shape TIR's solver seeded its nodes with.
-pub fn flatten_declared_ty_to_facts(ty: &Ty) -> BTreeSet<ThrowFact> {
+pub fn flatten_declared_ty_to_facts(ty: &Ty) -> BTreeSet<Ty> {
     let mut out = BTreeSet::new();
     collect_widened_leaf_types(ty, &mut out);
     out

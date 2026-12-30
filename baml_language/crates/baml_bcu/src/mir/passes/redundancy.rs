@@ -737,8 +737,6 @@ mod tests {
         LocalDecl {
             name: None,
             ty,
-            span: None,
-            scope_span: None,
             is_captured: false,
             maybe_omitted: false,
             checked_unknown: false,

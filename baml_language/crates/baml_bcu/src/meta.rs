@@ -660,11 +660,6 @@ pub struct PackageInterface<N: Head = DefaultCompilerHead> {
     /// namespace path -> name -> `ExportedValue`. A consumer reads one by the
     /// slot its package's `$init` filled.
     pub values: IndexMap<Vec<Name>, IndexMap<Name, ExportedValue<N>>>,
-    /// Throw sets for all functions in this package (transitive, fully inferred).
-    pub throw_sets: FunctionThrowSets<N>,
-    /// Complete namespace set, including namespaces whose only declaration is
-    /// an interface. A source-less resolver cannot reconstruct this from HIR.
-    pub namespaces: BTreeSet<Vec<Name>>,
     /// Every implementation block in this package, normalized to its free,
     /// location-free matching shape. Mounted consumers use these rows in the
     /// same impl registry as source-backed blocks.
@@ -685,8 +680,6 @@ impl<N: Head> Default for PackageInterface<N> {
             types: IndexMap::new(),
             functions: IndexMap::new(),
             values: IndexMap::new(),
-            throw_sets: FunctionThrowSets::default(),
-            namespaces: BTreeSet::new(),
             impls: Vec::new(),
             reexports: IndexMap::new(),
         }
@@ -816,19 +809,18 @@ macro_rules! map_heads_by_fields {
     };
 }
 
-map_heads_by_fields!(PackageInterface { types, functions, values, throw_sets, impls, reexports; namespaces });
+map_heads_by_fields!(PackageInterface { types, functions, values, impls, reexports; });
 map_heads_by_fields!(ExportedAssociatedType { bound, default; name });
 map_heads_by_fields!(ExportedImpl {
-    interface, for_ty_pattern, param_bounds, associated_types, origin, methods;
+    interface, for_ty_pattern, param_bounds, associated_types, methods;
     generic_params, field_links
 });
 map_heads_by_fields!(ExportedValue { ty; name });
 map_heads_by_fields!(ExportedFunction {
-    params, return_type, callable_throws, generic_param_bounds, target;
-    name, docstring, generic_params, builtin_kind, linkability, is_language_internal,
+    params, return_type, callable_throws, generic_param_bounds;
+    name, docstring, generic_params, builtin_kind, is_language_internal,
     is_tagged_template_tag, origin, inline
 });
-map_heads_by_fields!(FunctionThrowSets { direct, transitive; });
 
 impl<N: Head, M: Head, T: MapHeads<N, M>> MapHeads<N, M> for Vec<T> {
     type Out = Vec<T::Out>;
@@ -1139,7 +1131,6 @@ pub struct ExportedImpl<N: Head = DefaultCompilerHead> {
     pub param_bounds: Vec<Vec<Interface<N>>>,
     pub associated_types: Vec<(Name, Ty<N>)>,
     pub field_links: Vec<(Name, Name)>,
-    pub origin: ExportedImplOrigin<N>,
     pub methods: Vec<ExportedFunction<N>>,
 }
 
@@ -1149,26 +1140,6 @@ impl<N: Head> ExportedImpl<N> {
         f: &mut impl FnMut(&N) -> Result<M, E>,
     ) -> Result<ExportedImpl<M>, E> {
         MapHeads::try_map_heads(self, f)
-    }
-}
-
-/// Source provenance is retained only for diagnostics. Resolution and
-/// dispatch deliberately treat both forms identically.
-#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub enum ExportedImplOrigin<N: Head = DefaultCompilerHead> {
-    InBodyClass { class_qtn: N },
-    OutOfBody,
-}
-
-impl<N: Head, M: Head> MapHeads<N, M> for ExportedImplOrigin<N> {
-    type Out = ExportedImplOrigin<M>;
-    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
-        Ok(match self {
-            Self::InBodyClass { class_qtn } => ExportedImplOrigin::InBodyClass {
-                class_qtn: f(class_qtn)?,
-            },
-            Self::OutOfBody => ExportedImplOrigin::OutOfBody,
-        })
     }
 }
 
@@ -1196,8 +1167,6 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub generic_params: Vec<ParamTy>,
     pub generic_param_bounds: Vec<Vec<Interface<N>>>,
     pub builtin_kind: Option<BuiltinKind>,
-    pub target: ExternalCallTarget<N>,
-    pub linkability: ExternalLinkability,
     /// True for compiler/runtime-internal plumbing omitted from host SDKs.
     pub is_language_internal: bool,
     /// True for a function marked `//baml:tagged_string`: it can be the tag of a template.
@@ -1219,87 +1188,5 @@ impl<N: Head> ExportedFunction<N> {
         f: &mut impl FnMut(&N) -> Result<M, E>,
     ) -> Result<ExportedFunction<M>, E> {
         MapHeads::try_map_heads(self, f)
-    }
-}
-
-/// The stable, source-location-free identity of a callable exported across a
-/// package boundary. These names are exactly the material MIR needs to build
-/// its linked item reference; consumers must never fabricate a `FunctionLoc`
-/// for a source-less package.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub enum ExternalCallTarget<N: Head = DefaultCompilerHead> {
-    /// A free function, named as an item: its package (the head's root at
-    /// compile time, a slot on the wire), namespace, and name.
-    Free { function: N },
-    /// A class-inherent method: the owning class as a head, and the method.
-    Method { class: N, name: Name },
-    /// An interface method: the interface as a head, and the method.
-    Interface { interface: N, method: Name },
-}
-
-impl<N: Head, M: Head> MapHeads<N, M> for ExternalCallTarget<N> {
-    type Out = ExternalCallTarget<M>;
-    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
-        Ok(match self {
-            Self::Free { function } => ExternalCallTarget::Free {
-                function: f(function)?,
-            },
-            Self::Method { class, name } => ExternalCallTarget::Method {
-                class: f(class)?,
-                name: name.clone(),
-            },
-            Self::Interface { interface, method } => ExternalCallTarget::Interface {
-                interface: f(interface)?,
-                method: method.clone(),
-            },
-        })
-    }
-}
-
-/// Whether an exported callable has a symbol that a source-less consumer may
-/// link. Builtin bodies currently require source-owned lowering and therefore
-/// remain deliberately reserved until a builtin supplies an explicit ABI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub enum ExternalLinkability {
-    Linkable,
-    ReservedBuiltin,
-}
-
-/// One throw fact: a single (leaf) thrown type.
-pub type ThrowFact<N = DefaultCompilerHead> = Ty<N>;
-
-/// Per-package throw sets, keyed by the dotted function key
-/// ([`throw_set_key`]). Derived from `callable_throws` — the transitive
-/// caller-facing surface — so `direct` and `transitive` coincide here.
-#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub struct FunctionThrowSets<N: Head = DefaultCompilerHead> {
-    pub direct: BTreeMap<Name, BTreeSet<ThrowFact<N>>>,
-    pub transitive: BTreeMap<Name, BTreeSet<ThrowFact<N>>>,
-}
-
-impl<N: Head> Default for FunctionThrowSets<N> {
-    fn default() -> Self {
-        Self {
-            direct: BTreeMap::new(),
-            transitive: BTreeMap::new(),
-        }
-    }
-}
-
-impl<N: Head> FunctionThrowSets<N> {
-    pub fn transitive_for(&self, key: &Name) -> Option<&BTreeSet<ThrowFact<N>>> {
-        self.transitive.get(key)
-    }
-}
-
-/// Build the throw-set lookup key for a function given its namespace path
-/// and short name: the short name alone at top level, dotted otherwise.
-pub fn throw_set_key(namespace_path: &[Name], short_name: &Name) -> Name {
-    if namespace_path.is_empty() {
-        short_name.clone()
-    } else {
-        let mut parts: Vec<&str> = namespace_path.iter().map(Name::as_str).collect();
-        parts.push(short_name.as_str());
-        Name::new(parts.join("."))
     }
 }

@@ -205,8 +205,6 @@ pub fn tmp(ty: RuntimeTy) -> LocalDecl {
     LocalDecl {
         name: None,
         ty,
-        span: None,
-        scope_span: None,
         is_captured: false,
         maybe_omitted: false,
         checked_unknown: false,
@@ -372,12 +370,9 @@ pub fn class_field(name: &str, ty: RuntimeTy, template: TyTemplate) -> LocalClas
         name: Name::new(name),
         ty,
         template,
-        description: None,
         alias: None,
         docstring: None,
         skip: false,
-        stream_done: false,
-        must_exist: false,
         json_rename: None,
         json_flatten: false,
         json_fallback: false,
@@ -399,10 +394,7 @@ pub fn class_fields(fields: &[(&str, RuntimeTy, TyTemplate)]) -> Vec<LocalClassF
 pub fn class_decl(fields: Vec<LocalClassField>) -> LocalClassDecl {
     LocalClassDecl {
         fields,
-        description: None,
-        alias: None,
         docstring: None,
-        stream_done: false,
         redact: false,
         is_panic: false,
         declared_crossing: ClassCrossing::Fields,
@@ -422,10 +414,10 @@ pub fn class(fields: &[(&str, RuntimeTy, TyTemplate)]) -> LocalTypeDecl {
 }
 
 /// A non-generic interface with `(name, ty)` fields and
-/// `(name, args, returns, default)` methods.
+/// `(name, default)` methods.
 pub fn interface(
     fields: Vec<(&str, RuntimeTy)>,
-    methods: Vec<(&str, Vec<RuntimeTy>, RuntimeTy, Option<FuncId>)>,
+    methods: Vec<(&str, Option<FuncId>)>,
 ) -> LocalTypeDecl {
     LocalTypeDecl::Interface(LocalInterfaceDecl {
         args: Vec::new(),
@@ -442,12 +434,8 @@ pub fn interface(
             .collect(),
         methods: methods
             .into_iter()
-            .map(|(n, args, returns, default)| LocalInterfaceMethod {
+            .map(|(n, default)| LocalInterfaceMethod {
                 name: Name::new(n),
-                args,
-                kwargs: Vec::new(),
-                returns,
-                errors: RuntimeTy::Never,
                 default,
             })
             .collect(),
@@ -463,7 +451,6 @@ pub fn enumeration(variants: &[&str]) -> LocalTypeDecl {
             .iter()
             .map(|v| LocalEnumVariant {
                 name: Name::new(*v),
-                description: None,
                 alias: None,
                 docstring: None,
                 skip: false,
@@ -471,8 +458,6 @@ pub fn enumeration(variants: &[&str]) -> LocalTypeDecl {
                 tags: Vec::new(),
             })
             .collect(),
-        description: None,
-        alias: None,
         docstring: None,
         tags: Vec::new(),
     })
@@ -517,9 +502,7 @@ pub fn module(meta: &BcuMeta, files: &[&str]) -> BcuModuleTables {
         globals: SymbolTable::new(),
         funcs: SymbolTable::new(),
         impl_rules: Vec::new(),
-        global_init_order: Vec::new(),
         init_func: None,
-        test_init: None,
         well_known_types: Vec::new(),
     }
 }
@@ -614,9 +597,7 @@ pub fn linked_program(
             type_def_range: len(type_defs.len()),
             global_range: len(globals.len()),
             func_range: len(funcs.len()),
-            global_init_order: Vec::new(),
             init_func: None,
-            test_init: None,
         }],
         init_order: Vec::new(),
         root_package: pkg,

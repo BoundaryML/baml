@@ -90,9 +90,7 @@ pub struct LinkedPackage {
     pub type_def_range: Range<u32>,
     pub global_range: Range<u32>,
     pub func_range: Range<u32>,
-    pub global_init_order: Vec<(FuncId, GlobalId)>,
     pub init_func: Option<FuncId>,
-    pub test_init: Option<FuncId>,
 }
 
 /// One source file in a [`LinkedMirProgram`], pairing its owning package,

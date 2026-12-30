@@ -741,8 +741,6 @@ mod tests {
                 .map(|index| LocalDecl {
                     name: None,
                     ty: RuntimeTy::int(),
-                    span: None,
-                    scope_span: None,
                     is_captured: index == 1,
                     maybe_omitted: false,
                     checked_unknown: false,

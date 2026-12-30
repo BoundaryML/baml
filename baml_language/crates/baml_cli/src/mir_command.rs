@@ -375,7 +375,7 @@ impl Printer<'_> {
                 FuncKey::PackageInit => {
                     (resolver.func_display_name(func_id), ItemKind::PackageInit)
                 }
-                FuncKey::TestInit | FuncKey::TagThunk { .. } | FuncKey::FunctionTagThunk { .. } => {
+                FuncKey::TagThunk { .. } | FuncKey::FunctionTagThunk { .. } => {
                     continue;
                 }
             };

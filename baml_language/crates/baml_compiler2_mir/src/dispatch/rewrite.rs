@@ -586,8 +586,6 @@ fn push_local(body: &mut MirFunctionBody, ty: RuntimeTy) -> Local {
     body.locals.push(LocalDecl {
         name: None,
         ty,
-        span: None,
-        scope_span: None,
         is_captured: false,
         maybe_omitted: false,
         checked_unknown: false,
@@ -600,7 +598,6 @@ fn push_block_like(body: &mut MirFunctionBody, like: BlockId) -> BlockId {
     let id = BlockId(body.blocks.len());
     let model = &body.blocks[like.0];
     let mut block = BasicBlock::new(id);
-    block.span = model.span;
     block.terminator_span = model.terminator_span;
     block.unwind = model.unwind;
     block.handling = model.handling;

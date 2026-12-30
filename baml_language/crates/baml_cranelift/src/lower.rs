@@ -1952,7 +1952,7 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             let mir_bb = &self.body.blocks[bb_idx];
             self.builder.switch_to_block(self.blocks[bb_idx]);
-            self.set_mir_srcloc(mir_bb.inline, mir_bb.span);
+            self.set_mir_srcloc(mir_bb.inline, None);
             self.current_block_shielded = mir_bb.shielded;
             self.emit_sync_shielded_state(mir_bb.shielded);
             self.emit_sync_handling_ctx(mir_bb.handling);
@@ -1992,11 +1992,11 @@ impl<'a> FuncLowerer<'a, '_> {
                 {
                     continue;
                 }
-                self.set_mir_srcloc(mir_bb.inline, stmt.span.or(mir_bb.span));
+                self.set_mir_srcloc(mir_bb.inline, stmt.span);
                 self.lower_statement(&stmt.kind, unwind)?;
             }
 
-            self.set_mir_srcloc(mir_bb.inline, mir_bb.terminator_span.or(mir_bb.span));
+            self.set_mir_srcloc(mir_bb.inline, mir_bb.terminator_span);
             if let Some(chain) = ta_chain {
                 self.lower_type_arg_switch_chain(bb_idx, chain)?;
             } else {

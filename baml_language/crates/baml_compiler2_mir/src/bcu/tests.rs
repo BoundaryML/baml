@@ -265,12 +265,7 @@ fn check_fn_spans(func: &bcu_mir::MirFunction, check: &dyn Fn(Option<BcuSpan>, &
         check(scope.call_span, "inline_scope");
     }
     if let bcu_mir::MirFunctionKind::Bytecode(body) = &func.kind {
-        for local in &body.locals {
-            check(local.span, "local");
-            check(local.scope_span, "local scope");
-        }
         for block in &body.blocks {
-            check(block.span, "block");
             check(block.terminator_span, "terminator");
             for stmt in &block.statements {
                 check(stmt.span, "statement");
@@ -283,12 +278,7 @@ fn check_fn_spans(func: &bcu_mir::MirFunction, check: &dyn Fn(Option<BcuSpan>, &
 }
 
 /// Run all parity & round-trip assertions on a single lowered `BcuModule`.
-fn verify_bcu_module(
-    db: &BridgeTestDb,
-    root: SourceRoot,
-    pkg_label: &str,
-    module: &BcuModule,
-) {
+fn verify_bcu_module(db: &BridgeTestDb, root: SourceRoot, pkg_label: &str, module: &BcuModule) {
     // 1. Structural validation (package mode: no DepSlot::SELF imports).
     module
         .validate(false)
@@ -405,9 +395,6 @@ fn verify_bcu_module(
             FuncKey::PackageInit => {
                 assert_eq!(resolved, ResolvedFunc::PackageInit(root));
             }
-            FuncKey::TestInit => {
-                assert_eq!(resolved, ResolvedFunc::TestInit(root));
-            }
             FuncKey::TagThunk { .. } => {
                 assert!(matches!(resolved, ResolvedFunc::TagThunk { .. }));
             }
@@ -472,14 +459,16 @@ fn verify_bcu_module(
                 }
             }
         }
+        // The initializers are local functions in dependency order.
         let expected: Vec<FuncId> = module
-            .global_init_order
-            .iter()
-            .map(|(init_fn, _)| *init_fn)
+            .funcs
+            .iter_locals()
+            .filter(|(_, func)| matches!(func.key, FuncKey::GlobalInit(_)))
+            .map(|(id, _)| id)
             .collect();
         assert_eq!(
             init_calls, expected,
-            "[{pkg_label}] $init GlobalInitializer calls must match global_init_order"
+            "[{pkg_label}] $init must call each global initializer once, in dependency order"
         );
     }
 }
@@ -707,19 +696,20 @@ test "smoke_test" {
             let module = lower_package(&db, root, opt)
                 .as_ref()
                 .unwrap_or_else(|e| panic!("lowering `{label}` at {opt:?} failed: {e}"));
-            verify_bcu_module(
-                &db,
-                root,
-                &format!("{label}@{opt:?}"),
-                module,
-            );
+            verify_bcu_module(&db, root, &format!("{label}@{opt:?}"), module);
 
             if label == "app" {
                 // Spot-check rich metadata carried into `BcuModule`.
                 assert!(!module.files.is_empty());
                 assert!(module.init_func.is_some(), "app has globals -> needs $init");
                 assert!(
-                    module.global_init_order.len() >= 2,
+                    module
+                        .funcs
+                        .locals()
+                        .iter()
+                        .filter(|func| matches!(func.key, FuncKey::GlobalInit(_)))
+                        .count()
+                        >= 2,
                     "expected BASE_COUNT, DERIVED_COUNT, and test globals"
                 );
                 assert!(
@@ -727,7 +717,7 @@ test "smoke_test" {
                     "expected local implements rules"
                 );
 
-                // Verify Resource class metadata (`@description`, `@alias`, `@json.rename`, `@trace.redact`, `cleanup`).
+                // Verify Resource class metadata (`@alias`, `@json.rename`, `@trace.redact`, `cleanup`).
                 let resource = module
                     .type_defs
                     .locals()
@@ -739,7 +729,6 @@ test "smoke_test" {
                 };
                 assert_eq!(class.generic_param_count, 1);
                 assert!(class.cleanup.is_some(), "Resource has cleanup finalizer");
-                assert_eq!(class.fields[0].description.as_deref(), Some("Numeric ID"));
                 assert_eq!(class.fields[0].alias.as_deref(), Some("resource_id"));
                 assert_eq!(class.fields[0].json_rename.as_deref(), Some("resourceId"));
                 assert!(class.fields[1].redact, "secret has @trace.redact");
@@ -755,10 +744,6 @@ test "smoke_test" {
                     panic!("Status should be an enum");
                 };
                 assert_eq!(enm.variants.len(), 3);
-                assert_eq!(
-                    enm.variants[0].description.as_deref(),
-                    Some("Currently active")
-                );
                 assert_eq!(enm.variants[0].alias.as_deref(), Some("active"));
                 assert!(enm.variants[1].skip);
 

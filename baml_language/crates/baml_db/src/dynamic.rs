@@ -398,6 +398,25 @@ mod tests {
         *,
     };
 
+    /// Every string constant in a function's MIR.
+    fn string_constants(func: &baml_bcu::LocalFunc) -> std::collections::BTreeSet<&str> {
+        use std::{collections::BTreeSet, convert::Infallible, ops::ControlFlow};
+
+        use baml_bcu::mir::{Constant, MirVisitor};
+        struct Strings<'a>(BTreeSet<&'a str>);
+        impl<'a> MirVisitor<'a, Infallible> for Strings<'a> {
+            fn visit_constant(&mut self, constant: &'a Constant) -> ControlFlow<Infallible> {
+                if let Constant::String(text) = constant {
+                    self.0.insert(text);
+                }
+                self.super_constant(constant)
+            }
+        }
+        let mut strings = Strings(BTreeSet::new());
+        let ControlFlow::Continue(()) = strings.visit_local_func(func);
+        strings.0
+    }
+
     #[test]
     fn a_package_mounts_cross_namespace_and_transitive_interfaces() {
         let leaf = request(
@@ -498,9 +517,17 @@ class Tag { x: int }";
 
         // The quote of an inline function is in the file of the function.
         let app = package.compile(OptLevel::One).expect("app compiles");
-        let code = app.root_bcu.to_string();
-        let (_, run) = code.split_once("  fn root.run()").expect("run is emitted");
-        assert!(run.contains("\"sub/m.baml\""), "{code}");
-        assert!(!run.contains("\"main.baml\""), "{code}");
+        let run = app
+            .root_bcu
+            .funcs
+            .locals()
+            .iter()
+            .find(|func| {
+                matches!(&func.key, baml_bcu::FuncKey::Free(name) if name.name().as_str() == "run")
+            })
+            .expect("run is emitted");
+        let strings = string_constants(run);
+        assert!(strings.contains("sub/m.baml"), "{strings:?}");
+        assert!(!strings.contains("main.baml"), "{strings:?}");
     }
 }

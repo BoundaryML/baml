@@ -16,7 +16,7 @@
 //! read off that one query — there are no per-field accessors to drift.
 //!
 //! The lane is keyed on the ROOT, never on a root kind: trust facts (a row's
-//! `linkability`, `builtin_kind`) stay row data read by the existing gates,
+//! `builtin_kind`) stay row data read by the existing gates,
 //! so a cached external dependency served from its interface rides the same
 //! lane as a runtime mount. Nothing here consults `is_served_from_interface`
 //! either — that gate belongs to the resolution LADDER that decides which
@@ -114,10 +114,10 @@ impl<'db> ExternDefinition<'db> {
             Self::Enum(loc) => loc.head(db).clone(),
             Self::Interface(loc) => loc.head(db).clone(),
             Self::TypeAlias(loc) => loc.head(db).clone(),
-            Self::Function(loc) => match &extern_function_row(db, loc).target {
-                ExternalCallTarget::Free { function } => function.clone(),
-                ExternalCallTarget::Method { class, .. } => class.clone(),
-                ExternalCallTarget::Interface { interface, .. } => interface.clone(),
+            Self::Function(loc) => match loc.slot(db) {
+                ExternalCallTarget::Free { function } => function,
+                ExternalCallTarget::Method { class, .. } => class,
+                ExternalCallTarget::Interface { interface, .. } => interface,
             },
         }
     }
@@ -668,8 +668,7 @@ pub struct ExternImplLoc<'db> {
 }
 
 /// WHERE an exported function row lives. Built ONLY by the mint fns below,
-/// from the key the row was found under — never from the row's own
-/// `target`, which is blob-controlled data.
+/// from the key the row was found under.
 ///
 /// Lifetime-free on purpose: salsa 0.26 stores interned fields as
 /// `'static`, so an impl-provided row carries its block's KEY inline rather
@@ -685,8 +684,8 @@ pub enum ExternRowAddr {
     /// NEVER reaches into `impls`, whose rows share the `Interface { I, m }`
     /// slot with the interface's own row.
     Declared(ExternalCallTarget),
-    /// A row an `ExportedImpl` PROVIDES: its `target` is the interface's
-    /// dispatch slot (shared with every other implementor), so it is
+    /// A row an `ExportedImpl` PROVIDES: it fills the interface's dispatch
+    /// slot (shared with every other implementor), so it is
     /// addressed by its block's key instead.
     ImplProvided {
         package: SourceRoot,
@@ -706,8 +705,7 @@ pub struct ExternFunctionLoc<'db> {
 }
 
 impl<'db> ExternFunctionLoc<'db> {
-    /// The package the row lives in, from the ADDRESS — never from the
-    /// row's own `target`, whose heads a blob spells for itself.
+    /// The package the row lives in, from the ADDRESS.
     pub fn package(self, db: &'db dyn baml_compiler2_hir::Db) -> SourceRoot {
         match self.addr(db) {
             ExternRowAddr::Declared(ExternalCallTarget::Free { function }) => function.root(),
@@ -722,10 +720,7 @@ impl<'db> ExternFunctionLoc<'db> {
 
     /// The dispatch slot this row occupies, from the ADDRESS: a declared
     /// row's own target; the implemented interface's `{ I, m }` slot for an
-    /// impl-provided row. Equal to the row's `target` for every honest row
-    /// (the substrate's oracles pin it), and the HONEST answer when a blob's
-    /// `target` lies — which is why consumers link and trust through this,
-    /// never through `extern_function_row(..).target`.
+    /// impl-provided row.
     pub fn slot(self, db: &'db dyn baml_compiler2_hir::Db) -> ExternalCallTarget {
         match self.addr(db) {
             ExternRowAddr::Declared(target) => target.clone(),

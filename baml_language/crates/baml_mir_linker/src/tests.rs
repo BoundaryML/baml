@@ -83,12 +83,7 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
         "Show",
         interface(
             vec![("tag", RuntimeTy::Int)],
-            vec![(
-                "fmt",
-                vec![RuntimeTy::Unknown],
-                RuntimeTy::Int,
-                Some(FuncId::new(0)),
-            )],
+            vec![("fmt", Some(FuncId::new(0)))],
         ),
     ));
     let core_global_id = core_mod.globals.push_local(LocalGlobal {
@@ -105,14 +100,11 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
         method_returning(RuntimeTy::Unknown, Rvalue::Use(int(1))),
     ));
     assert_eq!(show_default_fn, FuncId::new(0));
-    let seed_init_fn = core_mod.funcs.push_local(func(
+    core_mod.funcs.push_local(func(
         FuncKey::GlobalInit(core_global_id),
         bytecode(0, returns(vec![tmp(RuntimeTy::Int)], Rvalue::Use(int(7)))),
     ));
     let core_init_fn = core_mod.funcs.push_local(empty_init());
-    core_mod
-        .global_init_order
-        .push((seed_init_fn, core_global_id));
     core_mod.init_func = Some(core_init_fn);
 
     // ── lib package ─────────────────────────────────────────────────────────
@@ -727,10 +719,7 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
     let mut a_mod = module(&a_meta, &["a/show.baml"]);
     a_mod.type_defs.push_local(type_def(
         "Show",
-        interface(
-            vec![("label", RuntimeTy::Int)],
-            vec![("value", vec![RuntimeTy::Unknown], RuntimeTy::Int, None)],
-        ),
+        interface(vec![("label", RuntimeTy::Int)], vec![("value", None)]),
     ));
 
     // Package B: defines `class Widget { pad: int, label_slot: int }` and
@@ -1049,15 +1038,7 @@ fn post_link_devirtualization_falls_back_to_interface_default_method() {
     // TypeDef 1: Class Person implementing Greet with NO provided `hi`
     let greet_id = module.type_defs.push_local(type_def(
         "Greet",
-        interface(
-            vec![],
-            vec![(
-                "hi",
-                vec![RuntimeTy::Unknown],
-                RuntimeTy::Int,
-                Some(FuncId::new(0)),
-            )],
-        ),
+        interface(vec![], vec![("hi", Some(FuncId::new(0)))]),
     ));
     let person_id = module.type_defs.push_local(type_def("Person", class(&[])));
 
@@ -1223,13 +1204,9 @@ fn p0_devirtualize_does_not_cross_landing_pad_or_unwind_edge() {
     let meta = meta("pkg");
     let mut module = module(&meta, &["main.baml"]);
 
-    let show_id = module.type_defs.push_local(type_def(
-        "Show",
-        interface(
-            vec![],
-            vec![("val", vec![RuntimeTy::Unknown], RuntimeTy::Int, None)],
-        ),
-    ));
+    let show_id = module
+        .type_defs
+        .push_local(type_def("Show", interface(vec![], vec![("val", None)])));
     let widget_id = module.type_defs.push_local(type_def("Widget", class(&[])));
     let widget_val = module.funcs.push_local(func(
         FuncKey::ImplMethod {

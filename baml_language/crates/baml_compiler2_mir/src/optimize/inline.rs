@@ -355,8 +355,6 @@ fn read_known_fields(
                 body.locals.push(LocalDecl {
                     name: None,
                     ty: RuntimeTy::Class(class.class, Box::new([])),
-                    span: None,
-                    scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown: false,
@@ -1142,9 +1140,6 @@ fn splice<'db>(
             // The return place is `_0` only in a function of its own.
             name: if index == 0 { None } else { decl.name.clone() },
             ty: local_types[index].clone(),
-            span: decl.span,
-            // The debugger resolves scopes in the enclosing function's source.
-            scope_span: None,
             is_captured: decl.is_captured,
             // The copy is told whether the argument was passed (below), so
             // its parameter holds only what was.

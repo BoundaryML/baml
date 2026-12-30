@@ -7,8 +7,10 @@ mod escape;
 
 use std::fmt::Write;
 
+use baml_base::Name;
+use baml_compiler2_ast::BuiltinKind;
 use baml_compiler2_hir::item_data::{file_functions, function_data, function_source_map};
-use baml_compiler2_hir_ty::{callable::ExternalLinkability, package_interface::export_interface};
+use baml_compiler2_hir_ty::package_interface::export_interface;
 use baml_compiler2_mir::{
     BcuResolver, InlineCallee, MirFunctionKind, OptLevel, StatementKind, Terminator,
     func_id_for_function, lower_package, pretty::display_function,
@@ -568,6 +570,20 @@ function map_key(value: map<Record, int>) -> string { value.to_string() }
     assert_eq!(output.matches("_to_string_default").count(), 6, "{output}");
 }
 
+/// The callees of the calls refused because a mounted package's builtin has no
+/// symbol to link. Panics on any other error.
+fn reserved_calls(db: &ProjectDatabase) -> Vec<String> {
+    baml_db::collect_diagnostics(db)
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == baml_compiler_diagnostics::Severity::Error)
+        .map(|diagnostic| {
+            assert_eq!(diagnostic.code(), "E0158", "{}", diagnostic.message);
+            let callee = diagnostic.message.split('`').nth(1);
+            callee.expect("the message names the callee").to_owned()
+        })
+        .collect()
+}
+
 #[test]
 fn mounted_spawn_kind_is_trusted_only_for_precompiled_packages() {
     let mut dependency = make_db();
@@ -581,17 +597,12 @@ function untrusted_spawn<T, E>(plan: baml.spawn.Plan<T, E>) -> baml.future.Futur
 "#,
     );
     assert_no_diagnostic_errors(&dependency);
-    let mut interface = export_interface(&dependency, dependency.dependency_named("dependency"));
+    let interface = export_interface(&dependency, dependency.dependency_named("dependency"));
     let exported = interface
         .rows
-        .functions
-        .values_mut()
-        .flat_map(|namespace| namespace.values_mut())
-        .find(|function| function.name.as_str() == "untrusted_spawn")
+        .lookup_function(&[], &Name::new("untrusted_spawn"))
         .expect("exported spawn builtin");
-    // Model a hostile/corrupt mounted blob that widens its own linkability.
-    // The builtin marker must still not grant compiler-owned lowering trust.
-    exported.linkability = ExternalLinkability::Linkable;
+    assert_eq!(exported.builtin_kind, Some(BuiltinKind::Spawn));
 
     let mut db = make_db();
     db.mount(
@@ -606,7 +617,9 @@ function main<T, E>(plan: baml.spawn.Plan<T, E>) -> baml.future.Future<T, E> thr
 }
 "#,
     );
-    assert_no_diagnostic_errors(&db);
+    // The checker refuses the call, and lowering does not trust the builtin
+    // marker either.
+    assert_eq!(reserved_calls(&db), ["dependency.untrusted_spawn"]);
     let main_loc = *file_functions(&db, file)
         .iter()
         .find(|&&loc| function_data(&db, loc).name.as_str() == "main")
@@ -652,28 +665,14 @@ builtin function forged_type_of<T>() -> reflect.Type
 "#,
     );
     assert_no_diagnostic_errors(&dependency);
-    let mut interface = export_interface(&dependency, dependency.dependency_named("dependency"));
-    // Model a hostile/corrupt mounted blob that widens its own linkability.
-    // (A row that also claimed a lang address — `log.info`, `reflect.Type.of`
-    // — cannot mount at all: import refuses a target other than the row's
-    // own key; see `hir_ty_package_interface`.)
-    let mut configured = 0;
-    for exported in interface
-        .rows
-        .functions
-        .values_mut()
-        .flat_map(|namespace| namespace.values_mut())
-    {
-        if !matches!(exported.name.as_str(), "forged_log" | "forged_type_of") {
-            continue;
-        }
-        exported.linkability = ExternalLinkability::Linkable;
-        configured += 1;
+    let interface = export_interface(&dependency, dependency.dependency_named("dependency"));
+    for name in ["forged_log", "forged_type_of"] {
+        let exported = interface.rows.lookup_function(&[], &Name::new(name));
+        assert_eq!(
+            exported.expect("exported intrinsic").builtin_kind,
+            Some(BuiltinKind::Intrinsic)
+        );
     }
-    assert_eq!(
-        configured, 2,
-        "both forged intrinsic exports were configured"
-    );
 
     let mut db = make_db();
     db.mount(
@@ -689,7 +688,12 @@ function main() -> reflect.Type {
 }
 "#,
     );
-    assert_no_diagnostic_errors(&db);
+    // The checker refuses both calls, and lowering does not trust the
+    // intrinsic markers either.
+    assert_eq!(
+        reserved_calls(&db),
+        ["dependency.forged_log", "dependency.forged_type_of"]
+    );
     let main_loc = *file_functions(&db, file)
         .iter()
         .find(|&&loc| function_data(&db, loc).name.as_str() == "main")

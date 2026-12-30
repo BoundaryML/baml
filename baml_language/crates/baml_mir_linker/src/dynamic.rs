@@ -171,12 +171,9 @@ pub fn stub_bcu_from_meta(
                                     name: fname.clone(),
                                     ty: RuntimeTy::Unknown,
                                     template: TyTemplate::Unknown,
-                                    description: attrs.description.clone(),
                                     alias: attrs.alias.clone(),
                                     docstring: attrs.docstring.clone(),
                                     skip: false,
-                                    stream_done: false,
-                                    must_exist: false,
                                     json_rename: None,
                                     json_flatten: false,
                                     json_fallback: false,
@@ -198,10 +195,7 @@ pub fn stub_bcu_from_meta(
                         name: name.clone(),
                         decl: LocalTypeDecl::Class(LocalClassDecl {
                             fields,
-                            description: None,
-                            alias: None,
                             docstring: None,
-                            stream_done: false,
                             redact: false,
                             is_panic: *is_panic,
                             declared_crossing: ClassCrossing::Fields,
@@ -224,7 +218,6 @@ pub fn stub_bcu_from_meta(
                         .iter()
                         .map(|v| LocalEnumVariant {
                             name: v.clone(),
-                            description: None,
                             alias: None,
                             docstring: None,
                             skip: false,
@@ -232,8 +225,6 @@ pub fn stub_bcu_from_meta(
                             tags: Vec::new(),
                         })
                         .collect(),
-                    description: None,
-                    alias: None,
                     docstring: None,
                     tags: Vec::new(),
                 }),
@@ -532,9 +523,7 @@ pub fn stub_bcu_from_meta(
         globals,
         funcs,
         impl_rules: Vec::new(),
-        global_init_order: Vec::new(),
         init_func: None,
-        test_init: None,
         well_known_types,
     }
     .finish()
@@ -546,10 +535,6 @@ pub fn stub_bcu_from_meta(
 fn stub_interface_method(m: &ExportedFunction<WireName>) -> LocalInterfaceMethod {
     LocalInterfaceMethod {
         name: m.name.clone(),
-        args: vec![RuntimeTy::Unknown; m.params.len()],
-        kwargs: Vec::new(),
-        returns: RuntimeTy::Unknown,
-        errors: RuntimeTy::Unknown,
         default: None,
     }
 }

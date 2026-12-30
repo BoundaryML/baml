@@ -8,18 +8,18 @@ use baml_type::{
 use num_bigint::BigInt;
 
 use crate::{
-    BcuFileId, BcuModule, BcuSpan, BcuValidationError, COMPILER_VERSION, FuncId, FuncKey,
-    GlobalId, GlobalRef, LocalClassDecl, LocalClassField, LocalEnumDecl, LocalEnumVariant,
-    LocalFunc, LocalGlobal, LocalInterfaceDecl, LocalInterfaceField, LocalInterfaceMethod,
-    LocalTypeDecl, LocalTypeDef, SymbolTable, TypeDefId, TypeDefRef,
+    BcuFileId, BcuModule, BcuSpan, BcuValidationError, COMPILER_VERSION, FuncId, FuncKey, GlobalId,
+    GlobalRef, LocalClassDecl, LocalClassField, LocalEnumDecl, LocalEnumVariant, LocalFunc,
+    LocalGlobal, LocalInterfaceDecl, LocalInterfaceField, LocalInterfaceMethod, LocalTypeDecl,
+    LocalTypeDef, SymbolTable, TypeDefId, TypeDefRef,
     mir::{
         AggregateKind, AllocHeapOp, BasicBlock, BinOp, BlockId, BuiltinTraceHook, CallHeapOp,
         CellId, Constant, FunctionOrigin, ImplKey, ImplRule, InlineCallee, InlineHeapOp,
         InlineScope, InlineScopeId, IntrinsicOp, Landing, Local, LocalDecl, MirFunction,
         MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place, RealizedTy,
-        RuntimeInterface, RuntimeInterfaceBound, RuntimeSignature, RuntimeTy, Rvalue,
-        Statement, StatementKind, SwitchKey, SyntheticKind, Terminator, TyTemplate,
-        TyTemplateInterface, TypeTest, UnaryOp,
+        RuntimeInterface, RuntimeInterfaceBound, RuntimeSignature, RuntimeTy, Rvalue, Statement,
+        StatementKind, SwitchKey, SyntheticKind, Terminator, TyTemplate, TyTemplateInterface,
+        TypeTest, UnaryOp,
     },
 };
 
@@ -27,8 +27,6 @@ fn empty_local(name: Option<&str>, ty: RuntimeTy) -> LocalDecl {
     LocalDecl {
         name: name.map(Name::new),
         ty,
-        span: Some(BcuSpan::new(BcuFileId::new(0), 0, 10)),
-        scope_span: Some(BcuSpan::new(BcuFileId::new(0), 0, 40)),
         is_captured: false,
         maybe_omitted: false,
         checked_unknown: false,
@@ -62,7 +60,7 @@ fn sample_module() -> crate::BcuModuleTables {
     //   5: impl(root, int as root.Show).show (local impl method)
     //   6: init_global.root.ANSWER (local global initializer)
     //   7: root.init (local PackageInit)
-    //   8: root.test_init (local TestInit)
+    //   8: root.helper (local free function)
     //   9: imported free function http.fetch (DepSlot(1))
     let main_fn = FuncId::new(0);
     let user_greet_fn = FuncId::new(1);
@@ -72,7 +70,7 @@ fn sample_module() -> crate::BcuModuleTables {
     let impl_show_fn = FuncId::new(5);
     let global_init_fn = FuncId::new(6);
     let pkg_init_fn = FuncId::new(7);
-    let test_init_fn = FuncId::new(8);
+    let helper_fn = FuncId::new(8);
     let http_fetch_fn = FuncId::new(9);
 
     // Globals:
@@ -91,12 +89,9 @@ fn sample_module() -> crate::BcuModuleTables {
                         name: Name::new("name"),
                         ty: RuntimeTy::String,
                         template: TyTemplate::String,
-                        description: Some("Display name".to_owned()),
                         alias: Some("user_name".to_owned()),
                         docstring: Some("User name field".to_owned()),
                         skip: false,
-                        stream_done: true,
-                        must_exist: true,
                         json_rename: Some("displayName".to_owned()),
                         json_flatten: false,
                         json_fallback: false,
@@ -108,12 +103,9 @@ fn sample_module() -> crate::BcuModuleTables {
                         name: Name::new("item"),
                         ty: RuntimeTy::TypeVar(baml_type::ParamTy::new(0, Name::new("T"))),
                         template: TyTemplate::TypeArgRef(0),
-                        description: None,
                         alias: None,
                         docstring: None,
                         skip: false,
-                        stream_done: false,
-                        must_exist: false,
                         json_rename: None,
                         json_flatten: false,
                         json_fallback: false,
@@ -122,10 +114,7 @@ fn sample_module() -> crate::BcuModuleTables {
                         tags: Vec::new(),
                     },
                 ],
-                description: Some("A user".to_owned()),
-                alias: None,
                 docstring: Some("User docstring".to_owned()),
-                stream_done: false,
                 redact: false,
                 is_panic: false,
                 declared_crossing: ClassCrossing::Fields,
@@ -152,7 +141,6 @@ fn sample_module() -> crate::BcuModuleTables {
                 variants: vec![
                     LocalEnumVariant {
                         name: Name::new("Red"),
-                        description: Some("Warm".to_owned()),
                         alias: Some("RED".to_owned()),
                         docstring: None,
                         skip: false,
@@ -161,7 +149,6 @@ fn sample_module() -> crate::BcuModuleTables {
                     },
                     LocalEnumVariant {
                         name: Name::new("Blue"),
-                        description: None,
                         alias: None,
                         docstring: None,
                         skip: true,
@@ -169,8 +156,6 @@ fn sample_module() -> crate::BcuModuleTables {
                         tags: Vec::new(),
                     },
                 ],
-                description: Some("Palette".to_owned()),
-                alias: None,
                 docstring: None,
                 tags: Vec::new(),
             }),
@@ -195,18 +180,10 @@ fn sample_module() -> crate::BcuModuleTables {
                 methods: vec![
                     LocalInterfaceMethod {
                         name: Name::new("show"),
-                        args: Vec::new(),
-                        kwargs: Vec::new(),
-                        returns: RuntimeTy::String,
-                        errors: RuntimeTy::Never,
                         default: None,
                     },
                     LocalInterfaceMethod {
                         name: Name::new("describe"),
-                        args: Vec::new(),
-                        kwargs: vec![(Name::new("verbose"), RuntimeTy::Bool)],
-                        returns: RuntimeTy::String,
-                        errors: RuntimeTy::String,
                         default: Some(show_default_fn),
                     },
                 ],
@@ -284,7 +261,6 @@ fn sample_module() -> crate::BcuModuleTables {
                     span: Some(BcuSpan::new(BcuFileId::new(0), 15, 22)),
                 }],
                 terminator: Some(Terminator::Return),
-                span: None,
                 terminator_span: None,
                 unwind: None,
                 handling: None,
@@ -409,9 +385,7 @@ fn sample_module() -> crate::BcuModuleTables {
                                 destination: Place::Local(Local(7)),
                                 value: Rvalue::UnaryOp {
                                     op: UnaryOp::Neg(OperandKind::Int),
-                                    operand: Operand::Constant(Constant::GlobalItem(
-                                        answer_global,
-                                    )),
+                                    operand: Operand::Constant(Constant::GlobalItem(answer_global)),
                                 },
                             },
                             span: None,
@@ -449,7 +423,6 @@ fn sample_module() -> crate::BcuModuleTables {
                         target: BlockId(1),
                         unwind: Some(BlockId(2)),
                     }),
-                    span: None,
                     terminator_span: None,
                     unwind: Some(BlockId(2)),
                     handling: None,
@@ -470,7 +443,6 @@ fn sample_module() -> crate::BcuModuleTables {
                         then_block: BlockId(3),
                         else_block: BlockId(3),
                     }),
-                    span: None,
                     terminator_span: None,
                     unwind: None,
                     handling: None,
@@ -485,7 +457,6 @@ fn sample_module() -> crate::BcuModuleTables {
                         value: Operand::Copy(Place::Local(Local(9))),
                         context: Operand::Copy(Place::Local(Local(10))),
                     }),
-                    span: None,
                     terminator_span: None,
                     unwind: None,
                     handling: Some(BlockId(2)),
@@ -500,7 +471,6 @@ fn sample_module() -> crate::BcuModuleTables {
                     id: BlockId(3),
                     statements: Vec::new(),
                     terminator: Some(Terminator::Return),
-                    span: None,
                     terminator_span: None,
                     unwind: None,
                     handling: None,
@@ -564,7 +534,6 @@ fn sample_module() -> crate::BcuModuleTables {
                 id: BlockId(0),
                 statements: Vec::new(),
                 terminator: Some(Terminator::Return),
-                span: None,
                 terminator_span: None,
                 unwind: None,
                 handling: None,
@@ -699,7 +668,6 @@ fn sample_module() -> crate::BcuModuleTables {
                             span: None,
                         }],
                         terminator: Some(Terminator::Return),
-                        span: None,
                         terminator_span: None,
                         unwind: None,
                         handling: None,
@@ -749,7 +717,6 @@ fn sample_module() -> crate::BcuModuleTables {
                                 target: BlockId(1),
                                 unwind: None,
                             }),
-                            span: None,
                             terminator_span: None,
                             unwind: None,
                             handling: None,
@@ -767,7 +734,6 @@ fn sample_module() -> crate::BcuModuleTables {
                                 span: None,
                             }],
                             terminator: Some(Terminator::Return),
-                            span: None,
                             terminator_span: None,
                             unwind: None,
                             handling: None,
@@ -800,12 +766,12 @@ fn sample_module() -> crate::BcuModuleTables {
     );
     assert_eq!(
         funcs.push_local(LocalFunc {
-            key: FuncKey::TestInit,
+            key: FuncKey::Free(WireName::own(Vec::new(), Name::new("helper"))),
             file: None,
             body: trivial_return(RuntimeTy::Null),
             tags: Vec::new(),
         }),
-        test_init_fn
+        helper_fn
     );
 
     // Push imported function 9.
@@ -847,9 +813,7 @@ fn sample_module() -> crate::BcuModuleTables {
         globals,
         funcs,
         impl_rules,
-        global_init_order: vec![(global_init_fn, answer_global)],
         init_func: Some(pkg_init_fn),
-        test_init: Some(test_init_fn),
         well_known_types: Vec::new(),
     }
 }
@@ -861,8 +825,7 @@ fn borsh_and_artifact_round_trip() {
     let module = module.finish().unwrap();
 
     let raw = borsh::to_vec(&module).expect("BcuModule serializes with borsh");
-    let from_raw =
-        borsh::from_slice::<BcuModule>(&raw).expect("BcuModule deserializes from borsh");
+    let from_raw = borsh::from_slice::<BcuModule>(&raw).expect("BcuModule deserializes from borsh");
     assert_eq!(module, from_raw);
 
     let artifact = module
@@ -898,10 +861,7 @@ fn payload_digest_is_deterministic_sensitive_and_canonicalizes_nan() {
     }
     assert_ne!(
         digest_a,
-        modified_transitive
-            .finish()
-            .unwrap()
-            .payload_digest()
+        modified_transitive.finish().unwrap().payload_digest()
     );
 
     // Different NaN bit patterns must serialize and digest identically.
@@ -952,9 +912,9 @@ fn validate_enforces_bounds_and_self_import_policy() {
         Err(BcuValidationError::TypeDefOutOfBounds { id: 999, .. })
     ));
 
-    // 2. Out-of-bounds GlobalId in global_init_order.
+    // 2. Out-of-bounds GlobalId in a global initializer's key.
     let mut bad_global = sample_module();
-    bad_global.global_init_order[0].1 = GlobalId::new(77);
+    bad_global.funcs.locals_mut()[6].key = FuncKey::GlobalInit(GlobalId::new(77));
     assert!(matches!(
         bad_global.validate(false),
         Err(BcuValidationError::GlobalOutOfBounds { id: 77, .. })
@@ -1050,7 +1010,7 @@ fn validate_enforces_bounds_and_self_import_policy() {
         .validate(true)
         .expect("Session submission may import DepSlot::SELF");
 
-    // 8. PackageInit / TestInit cannot appear in imports even for sessions.
+    // 8. PackageInit cannot appear in imports even for sessions.
     let mut bad_import_key = session_mod;
     bad_import_key.funcs.push_import(FuncKey::PackageInit);
     assert!(matches!(
@@ -1063,7 +1023,7 @@ fn validate_enforces_bounds_and_self_import_policy() {
 
     // 9. Constant::Function rejects GlobalInit keys; Constant::GlobalInitializer requires GlobalInit.
     let mut bad_fn_const = sample_module();
-    let init_fn_id = bad_fn_const.global_init_order[0].0;
+    let init_fn_id = FuncId::new(6);
     let pkg_init_id = bad_fn_const.init_func.expect("sample has init_func");
     if let MirFunctionKind::Bytecode(body) = &mut bad_fn_const.funcs.locals_mut()
         [pkg_init_id.as_usize()]
@@ -1124,16 +1084,14 @@ fn heap_arity_is_checked_for_linked_programs_only() {
         ("Terminator::HeapCall", wrong_call),
     ] {
         let mut module = sample_module();
-        let MirFunctionKind::Bytecode(body) = &mut module.funcs.locals_mut()[0].body.kind
-        else {
+        let MirFunctionKind::Bytecode(body) = &mut module.funcs.locals_mut()[0].body.kind else {
             panic!("expected bytecode");
         };
         corrupt(body);
         module
             .validate(false)
             .unwrap_or_else(|err| panic!("{name}: module validation checks no arity: {err}"));
-        let linked =
-            crate::validate_local_tables(&module, [], [], [&module.funcs.locals()[0]], []);
+        let linked = crate::validate_local_tables(&module, [], [], [&module.funcs.locals()[0]], []);
         assert!(
             matches!(linked, Err(BcuValidationError::HeapArity { .. })),
             "{name}: {linked:?}"
@@ -1216,9 +1174,7 @@ fn rust_native_metadata_round_trips() {
         globals: SymbolTable::new(),
         funcs: SymbolTable::new(),
         impl_rules: Vec::new(),
-        global_init_order: Vec::new(),
         init_func: None,
-        test_init: None,
         well_known_types: Vec::new(),
     };
 
@@ -1227,10 +1183,7 @@ fn rust_native_metadata_round_trips() {
         name: Name::new("HttpResponse"),
         decl: LocalTypeDecl::Class(LocalClassDecl {
             fields: Vec::new(),
-            description: None,
-            alias: None,
             docstring: None,
-            stream_done: false,
             redact: false,
             is_panic: false,
             declared_crossing: ClassCrossing::Opaque,
@@ -1250,10 +1203,7 @@ fn rust_native_metadata_round_trips() {
         name: Name::new("BareRustClass"),
         decl: LocalTypeDecl::Class(LocalClassDecl {
             fields: Vec::new(),
-            description: None,
-            alias: None,
             docstring: None,
-            stream_done: false,
             redact: false,
             is_panic: false,
             declared_crossing: ClassCrossing::Opaque,

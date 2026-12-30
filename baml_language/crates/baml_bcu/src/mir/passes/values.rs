@@ -655,8 +655,6 @@ pub fn materialize_operand_prefixes(body: &mut MirFunctionBody) {
                 body.locals.push(LocalDecl {
                     name: None,
                     ty,
-                    span: None,
-                    scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown: false,

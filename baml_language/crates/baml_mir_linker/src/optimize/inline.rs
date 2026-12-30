@@ -693,8 +693,6 @@ fn splice(
         body.locals.push(LocalDecl {
             name: if index == 0 { None } else { decl.name.clone() },
             ty: local_types[index].clone(),
-            span: decl.span,
-            scope_span: None,
             is_captured: decl.is_captured,
             maybe_omitted: false,
             checked_unknown: matches!(local_types[index], RuntimeTy::Unknown)

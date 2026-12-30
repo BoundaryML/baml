@@ -47,7 +47,6 @@ enum CanonicalFuncKey {
     },
     GlobalInit(GlobalId),
     PackageInit(PackageIdx),
-    TestInit(PackageIdx),
     TagThunk {
         owner: TypeDefId,
         member: Option<u32>,
@@ -657,7 +656,6 @@ fn canonicalize_func_key(
             CanonicalFuncKey::GlobalInit(global_map[global_id.as_usize()])
         }
         FuncKey::PackageInit => CanonicalFuncKey::PackageInit(owner),
-        FuncKey::TestInit => CanonicalFuncKey::TestInit(owner),
         FuncKey::TagThunk {
             owner: type_owner,
             member,
@@ -788,13 +786,7 @@ fn relocate_package(
         .map(|r| (pkg, ctx.relocated(r, Relocator::visit_impl_rule)))
         .collect();
 
-    let global_init_order = m
-        .global_init_order
-        .iter()
-        .map(|&(f, g)| (ctx.func(f), ctx.global(g)))
-        .collect();
     let init_func = m.init_func.map(|f| ctx.func(f));
-    let test_init = m.test_init.map(|f| ctx.func(f));
     let well_known_types = m
         .well_known_types
         .iter()
@@ -815,9 +807,7 @@ fn relocate_package(
         type_def_range: layout.type_defs.clone(),
         global_range: layout.globals.clone(),
         func_range: layout.funcs.clone(),
-        global_init_order,
         init_func,
-        test_init,
     };
 
     Ok(RelocatedPackage {

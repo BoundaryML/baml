@@ -62,8 +62,7 @@
 //! - **Local types, globals and functions** keep their positions. Their order
 //!   is the package's own: its files in path order, and each file's items in
 //!   source order.
-//! - **The file table**, impl rules and the global initializer order keep the
-//!   order lowering gave them.
+//! - **The file table** and impl rules keep the order lowering gave them.
 //! - **Every type** keeps its shape, and a union its members' order.
 //!
 //! So the form is necessary for a module's bytes to be deterministic,
@@ -133,9 +132,6 @@ impl BcuModuleTables {
             types: &types,
             globals: &globals,
         });
-        for (_, global) in &mut self.global_init_order {
-            *global = globals[global.as_usize()];
-        }
         for (_, type_def) in &mut self.well_known_types {
             *type_def = types[type_def.as_usize()];
         }
@@ -144,10 +140,7 @@ impl BcuModuleTables {
         // ids, which are final only now.
         let funcs = reorder_imports(&mut self.funcs, |import| encoded(import));
         self.visit_all(&mut RenumberFuncs(&funcs));
-        for (func, _) in &mut self.global_init_order {
-            *func = funcs[func.as_usize()];
-        }
-        for func in self.init_func.iter_mut().chain(&mut self.test_init) {
+        if let Some(func) = &mut self.init_func {
             *func = funcs[func.as_usize()];
         }
     }
@@ -385,7 +378,6 @@ impl MirVisitorMut for InlineRenumber<'_> {
             | FuncKey::DefaultImplMethod { .. }
             | FuncKey::GlobalInit(_)
             | FuncKey::PackageInit
-            | FuncKey::TestInit
             | FuncKey::TagThunk { .. }
             | FuncKey::FunctionTagThunk { .. } => {}
         }
@@ -478,7 +470,6 @@ impl MirVisitorMut for Renumber<'_> {
             | FuncKey::DefaultImplMethod { .. }
             | FuncKey::GlobalInit(_)
             | FuncKey::PackageInit
-            | FuncKey::TestInit
             | FuncKey::TagThunk { .. }
             | FuncKey::FunctionTagThunk { .. } => {}
         }
@@ -552,9 +543,7 @@ mod tests {
                 ],
             ),
             impl_rules: Vec::new(),
-            global_init_order: Vec::new(),
             init_func: None,
-            test_init: None,
             well_known_types: Vec::new(),
         }
     }
@@ -675,19 +664,22 @@ mod tests {
         }
     }
 
-    /// An interface whose one throw set names a type of each of `diamond`'s
-    /// packages, by the slots `diamond` issued them.
+    /// An interface whose one value has a type that names a type of two of
+    /// `diamond`'s packages, by the slots `diamond` issued them.
     fn interface() -> crate::BcuMeta {
-        let thrown = |slot: u32, name: &str| {
+        let class = |slot: u32, name: &str| {
             baml_type::Ty::Class(
                 WireName::qualified(DepSlot(slot), Vec::new(), Name::new(name)),
                 Box::new([]),
             )
         };
         let mut rows = crate::PackageInterface::<WireName>::default();
-        rows.throw_sets.direct.insert(
-            Name::new("run"),
-            [thrown(1, "Refused"), thrown(3, "Denied")].into(),
+        rows.values.entry(Vec::new()).or_default().insert(
+            Name::new("last"),
+            crate::ExportedValue {
+                name: Name::new("last"),
+                ty: baml_type::Ty::Union(Box::new([class(1, "Refused"), class(3, "Denied")])),
+            },
         );
         crate::BcuMeta {
             claimed: baml_base::ClaimedIdentity::default(),
@@ -707,14 +699,18 @@ mod tests {
             diamond().finish().unwrap().dependencies
         );
         // `net` was slot 1 and is slot 4; `auth` was slot 3 and is slot 2.
-        let thrown: Vec<String> = arranged.rows.throw_sets.direct[&Name::new("run")]
+        let value = arranged.rows.lookup_value(&[], &Name::new("last")).unwrap();
+        let baml_type::Ty::Union(members) = &value.ty else {
+            panic!("a union, not {:?}", value.ty)
+        };
+        let named: Vec<String> = members
             .iter()
             .map(|ty| match ty {
                 baml_type::Ty::Class(name, _) => format!("{}.{}", name.key().0, name.name()),
-                other => panic!("a class was thrown, not {other:?}"),
+                other => panic!("a class, not {other:?}"),
             })
             .collect();
-        assert_eq!(thrown, ["2.Denied", "4.Refused"]);
+        assert_eq!(named, ["4.Refused", "2.Denied"]);
         // Arranged already: nothing moves again.
         assert_eq!(arranged.clone().in_deterministic_form(), arranged);
     }

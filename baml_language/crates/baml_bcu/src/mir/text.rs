@@ -103,12 +103,7 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
             write!(self.f, " -> {}", self.names.ty(&ret.ty))?;
         }
         writeln!(self.f, " {{")?;
-        self.body(
-            body,
-            &func.inline_scopes,
-            func.arity,
-            indent + INDENT,
-        )?;
+        self.body(body, &func.inline_scopes, func.arity, indent + INDENT)?;
         self.pad(indent)?;
         writeln!(self.f, "}}")?;
 

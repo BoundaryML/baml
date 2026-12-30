@@ -21,7 +21,7 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// accepts its own version alone, so there is nothing to migrate and no number
 /// to reuse. Git has the history: `git log -G'FORMAT_VERSION: u32'` on this
 /// file lists each bump with the change that made it.
-pub const FORMAT_VERSION: u32 = 62;
+pub const FORMAT_VERSION: u32 = 63;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

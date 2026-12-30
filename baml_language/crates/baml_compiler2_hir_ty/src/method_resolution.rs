@@ -620,7 +620,7 @@ fn lookup_impl_member<'db>(
                         // CALL SITE to finish, as on the class-method road.
                         // The same discipline whichever lane the method comes
                         // from: an exported row supplies its OWN refined
-                        // signature, `linkability` and `builtin_kind` (a
+                        // signature and `builtin_kind` (a
                         // mounted `rust function` impl method stays reserved
                         // through this row, not the interface's).
                         let frame_type_args = resolved.realized_frame();

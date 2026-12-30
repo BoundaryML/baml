@@ -1002,20 +1002,6 @@ pub fn analyze_with(
     // 3. Fixed-point reachability traversal.
     state.run_worklist();
 
-    // 3b. If any package had its exports seeded for reflection (`reflect.Package.root()`
-    //     or `reflect.Package.current()`), include its `test_init` (if any) in `init_funcs`
-    //     so `$tests` globals are populated before `testing.registry()` / `Package.globals()`.
-    for &pkg_idx in &program.init_order {
-        if state.seeded_packages.contains(&pkg_idx)
-            && let Some(test_init) = program.package(pkg_idx).test_init
-            && !init_funcs.contains(&test_init)
-        {
-            init_funcs.push(test_init);
-            state.enqueue_func(test_init);
-        }
-    }
-    state.run_worklist();
-
     // 4. Finalize deterministic sorted tables.
     state.finish(init_funcs)
 }
@@ -2918,7 +2904,6 @@ pub fn format_func_display_name(
             format!("{pkg_name}.$global_init.{}", lg.name)
         }
         FuncKey::PackageInit => format!("{pkg_name}.$init"),
-        FuncKey::TestInit => format!("{pkg_name}.$test_init"),
         FuncKey::TagThunk {
             owner,
             member,
@@ -2938,16 +2923,13 @@ pub fn format_func_display_name(
 }
 
 /// Returns `true` iff [`format_func_display_name`] already prefixes the
-/// returned display name with `{pkg_name}.` (synthetic package/global/test
+/// returned display name with `{pkg_name}.` (synthetic package/global
 /// initializer keys). User functions in a namespace whose leading segment
 /// happens to equal `pkg_name` (e.g. `namespace app { function foo() }` inside
 /// package `app`) return `false` so their package prefix is preserved.
 #[inline]
 pub const fn func_display_name_includes_pkg(key: &FuncKey) -> bool {
-    matches!(
-        key,
-        FuncKey::GlobalInit(_) | FuncKey::PackageInit | FuncKey::TestInit
-    )
+    matches!(key, FuncKey::GlobalInit(_) | FuncKey::PackageInit)
 }
 
 /// Formats the human-readable package-qualified BAML function name
@@ -3128,8 +3110,6 @@ mod tests {
             locals: vec![LocalDecl {
                 name: None,
                 ty: local_ty,
-                span: None,
-                scope_span: None,
                 is_captured: false,
                 maybe_omitted: false,
                 checked_unknown: false,
@@ -3196,10 +3176,7 @@ mod tests {
             name: Name::new(name),
             decl: LocalTypeDecl::Class(LocalClassDecl {
                 fields: Vec::new(),
-                description: None,
-                alias: None,
                 docstring: None,
-                stream_done: false,
                 redact: false,
                 is_panic: false,
                 declared_crossing: ClassCrossing::Fields,
@@ -3242,9 +3219,7 @@ mod tests {
             type_def_range,
             global_range: 0..0,
             func_range,
-            global_init_order: Vec::new(),
             init_func: None,
-            test_init: None,
         }
     }
 
@@ -3476,15 +3451,12 @@ mod tests {
             decl: LocalTypeDecl::Enum(LocalEnumDecl {
                 variants: vec![LocalEnumVariant {
                     name: Name::new("Ok"),
-                    description: None,
                     alias: None,
                     docstring: None,
                     skip: false,
                     json_rename: None,
                     tags: Vec::new(),
                 }],
-                description: None,
-                alias: None,
                 docstring: None,
                 tags: Vec::new(),
             }),

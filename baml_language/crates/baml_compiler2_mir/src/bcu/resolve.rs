@@ -244,7 +244,6 @@ pub(super) fn resolve_func_key_with<'db>(
             Some(ResolvedFunc::GlobalInit(global))
         }
         FuncKey::PackageInit => Some(ResolvedFunc::PackageInit(lookup.root())),
-        FuncKey::TestInit => Some(ResolvedFunc::TestInit(lookup.root())),
         FuncKey::TagThunk {
             owner,
             member,
@@ -539,9 +538,6 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                     match &local.key {
                         FuncKey::PackageInit => {
                             return Some(ResolvedFunc::PackageInit(self.root));
-                        }
-                        FuncKey::TestInit => {
-                            return Some(ResolvedFunc::TestInit(self.root));
                         }
                         FuncKey::TagThunk {
                             owner,

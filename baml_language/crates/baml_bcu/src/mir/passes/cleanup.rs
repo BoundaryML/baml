@@ -609,8 +609,6 @@ mod tests {
                     .map(|name| LocalDecl {
                         name: name.map(Name::new),
                         ty: RuntimeTy::int(),
-                        span: None,
-                        scope_span: None,
                         is_captured: false,
                         maybe_omitted: false,
                         checked_unknown: false,

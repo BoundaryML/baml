@@ -7095,18 +7095,16 @@ impl<'db> InferenceContext<'db> {
         else {
             return;
         };
-        let row = extern_function_row(self.db, function);
-        // Trust is decided by the package the row's ADDRESS lives in, never
-        // by the heads the row's own `target` spells.
-        let trusted_callsite_lowering = row
+        // A builtin has no symbol a source-less consumer may link, except in
+        // the stdlib this compiler built. The package is the one the row's
+        // ADDRESS lives in.
+        if extern_function_row(self.db, function)
             .builtin_kind
-            .is_some_and(baml_compiler2_ast::BuiltinKind::lowers_at_call_site)
-            && baml_compiler2_hir::package::is_precompiled_stdlib(
+            .is_some()
+            && !baml_compiler2_hir::package::is_precompiled_stdlib(
                 self.db,
                 function.package(self.db),
-            );
-        if row.linkability == crate::callable::ExternalLinkability::ReservedBuiltin
-            && !trusted_callsite_lowering
+            )
         {
             self.report(PendingDiag::MountedPackageCallUnsupported {
                 expr: call,

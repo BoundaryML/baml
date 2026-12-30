@@ -992,6 +992,31 @@ pub(crate) mod support {
         parts.join(".")
     }
 
+    /// What each free function of a package may throw, by its dotted name.
+    fn package_throw_facts(
+        db: &ProjectDatabase,
+        root: baml_base::SourceRoot,
+    ) -> std::collections::BTreeMap<baml_base::Name, std::collections::BTreeSet<baml_type::Ty>>
+    {
+        let items = baml_compiler2_hir::package::package_items(db, root);
+        let mut facts = std::collections::BTreeMap::new();
+        for (namespace, names) in &items.namespaces {
+            for definition in names.values.values() {
+                let baml_compiler2_hir::contributions::Definition::Function(function) = definition
+                else {
+                    continue;
+                };
+                let name = &baml_compiler2_hir::item_data::function_data(db, *function).name;
+                let path: Vec<&str> = namespace.iter().chain([name]).map(|s| s.as_str()).collect();
+                facts.insert(
+                    baml_base::Name::new(path.join(".")),
+                    baml_compiler2_hir_ty::package_interface::runtime_throw_facts(db, *function),
+                );
+            }
+        }
+        facts
+    }
+
     /// Render a file's TIR output in the same format as the onion skin tool.
     pub fn render_tir(db: &ProjectDatabase, file: baml_base::SourceFile) -> String {
         let vp = baml_compiler2_hir_ty::render::Viewpoint::canonical(db);
@@ -1002,7 +1027,7 @@ pub(crate) mod support {
         let pkg_id = pkg_info.root;
 
         // Pre-compute throw sets for the package
-        let throw_sets = baml_compiler2_hir_ty::package_interface::function_throw_sets(db, pkg_id);
+        let throw_sets = package_throw_facts(db, pkg_id);
 
         let mut class_cycle_map = std::collections::HashMap::new();
         for members in &baml_compiler2_hir_ty::lower::package_decl_cycles(db, pkg_id).class_cycles {
@@ -1194,7 +1219,7 @@ pub(crate) mod support {
                     let inferred_throws: Option<String> = {
                         let key = baml_base::Name::new(&*fqn);
                         throw_sets
-                            .transitive_for(&key)
+                            .get(&key)
                             .filter(|facts| !facts.is_empty())
                             .map(|facts| {
                                 let types: Vec<String> =

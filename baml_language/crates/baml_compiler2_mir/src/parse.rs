@@ -356,8 +356,6 @@ impl<'a> MirParser<'a> {
             self.locals.push(LocalDecl {
                 name: None,
                 ty: RuntimeTy::Unknown,
-                span: None,
-                scope_span: None,
                 is_captured: false,
                 maybe_omitted: false,
                 checked_unknown: false,
@@ -1726,8 +1724,6 @@ mod tests {
         LocalDecl {
             name: name.map(Name::new),
             ty,
-            span: None,
-            scope_span: None,
             is_captured: false,
             maybe_omitted: false,
             checked_unknown: false,

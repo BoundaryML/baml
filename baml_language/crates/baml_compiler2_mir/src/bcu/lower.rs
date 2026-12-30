@@ -478,9 +478,7 @@ fn build_package_local_inner(
         globals: SymbolTable::from_parts(local_globals, interner.global_imports),
         funcs: SymbolTable::from_parts(local_funcs, interner.func_imports),
         impl_rules,
-        global_init_order: interner.global_init_order,
         init_func: interner.init_func,
-        test_init: None,
         well_known_types,
     }
     .finish()
@@ -1152,9 +1150,7 @@ fn finalize_inlined_module(
         ),
         funcs: SymbolTable::from_parts(local_funcs, interner.func_imports),
         impl_rules: local_module.impl_rules.clone(),
-        global_init_order: local_module.global_init_order.clone(),
         init_func: local_module.init_func,
-        test_init: local_module.test_init,
         well_known_types: local_module.well_known_types.clone(),
     }
     .finish()

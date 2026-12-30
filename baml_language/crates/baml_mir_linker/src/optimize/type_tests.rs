@@ -311,8 +311,6 @@ fn bool_temp(body: &mut MirFunctionBody) -> Local {
     body.locals.push(LocalDecl {
         name: None,
         ty: RuntimeTy::Bool,
-        span: None,
-        scope_span: None,
         is_captured: false,
         maybe_omitted: false,
         checked_unknown: false,
@@ -355,7 +353,6 @@ fn split_narrow_bind(
         else_block: bind,
     });
     let mut bind_block = BasicBlock::new(bind);
-    bind_block.span = block.span;
     bind_block.terminator_span = span;
     bind_block.unwind = block.unwind;
     bind_block.handling = block.handling;
@@ -418,8 +415,6 @@ mod tests {
         LocalDecl {
             name: None,
             ty,
-            span: None,
-            scope_span: None,
             is_captured: false,
             maybe_omitted: false,
             checked_unknown: false,
