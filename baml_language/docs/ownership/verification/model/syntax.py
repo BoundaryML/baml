@@ -27,6 +27,7 @@ class Fn:
     line: int
     static: bool = True
     cls: str = None
+    drops: bool = False     # the `drop` of `implements baml.Drop`
 
 
 @dataclass
@@ -127,11 +128,11 @@ class P:
         while not self.acc('}'):
             if self.p() == 'function':
                 f = self.fn(name); c.methods[f.name] = f
-            elif self.acc('implements'):            # `implements baml.Drop { function drop(mut self) ... }`
+            elif self.acc('implements'):            # `implements baml.Drop { function drop(own self) ... }`
                 self.adv()
                 while self.acc('.'): self.adv()
                 self.exp('{')
-                while not self.acc('}'): f = self.fn(name); c.methods[f.name] = f
+                while not self.acc('}'): f = self.fn(name); f.drops = f.name == 'drop'; c.methods[f.name] = f
             else:
                 m = self.acc('mut'); n = self.adv(); self.exp(':')
                 c.fields[n] = (m, self.type()); self.acc(',')

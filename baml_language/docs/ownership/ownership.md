@@ -576,7 +576,7 @@ class Log {
   mut lines: int[]
 
   implements baml.Drop {
-    function drop(mut self) -> void throws never {
+    function drop(own self) -> void throws never {
       print("writing", self.lines);
     }
   }
@@ -584,6 +584,23 @@ class Log {
 
 own log = Log { lines: [1, 2] };
 drop log;                         // its `drop` runs here
+```
+
+It takes `own self`, because by then nobody else owns the object. When `self` ends there, its fields go away and its `drop` doesn't run again. An object made of borrows can have a `drop` too. It owns itself, but not what it borrowed.
+
+**You want `drop` to keep the object alive.** **Not possible.** It can't give `self` away, or the object would outlive its own cleanup.
+
+```baml
+class Report {
+  mut lines: int[]
+
+  implements baml.Drop {
+    function drop(own self) -> void throws never {
+      own kept = self;            // error: `self` ends with its `drop`
+      print(kept.lines);
+    }
+  }
+}
 ```
 
 `drop x` always means "`x` is finished". If `x` owned the value, the value goes away. If `x` was a borrow, only the borrow ends. If a view's `drop` touches something it borrowed, a function that lends the view lists that in `lends`, just like a `defer`.
@@ -1443,6 +1460,7 @@ own copy = table.copy();          // ok
 | fill a name whose value was given away | declare a new `own` |
 | pass to an `own` parameter without `own` | write `own` at the call |
 | give away something you only borrowed | ask for `own` in the signature |
+| give away `self` in its `drop` | copy what you want to keep |
 | change something through a look | ask for `mut` |
 | change a field not marked `mut` | mark it, or replace the object |
 | look at something lent for change | `drop` the borrow first |
@@ -1497,13 +1515,13 @@ The rules hold up in a model of the language. There is no compiler support yet, 
 
 | Check | Result |
 | --- | --- |
-| Every snippet here, through a checker written from the rules | 121 snippets. All 73 error lines are rejected, and nothing else is. |
+| Every snippet here, through a checker written from the rules | 122 snippets. All 74 error lines are rejected, and nothing else is. |
 | Every program of up to 4 statements, built from 77 kinds of statement | 2,341,108 tried and 535,092 accepted. None went wrong when run. |
 | Random larger programs | 25,091 accepted, about 268,000 statements. None went wrong when run. |
 | Small and random programs with tasks, in **every order** the tasks could run, with and without a cancel | 33,187 accepted. None went wrong. The 3,635 without locks, channels, errors or background tasks each gave one result, whatever the order. |
 | Each rule switched off in turn | For 25 of 27 rules, some accepted program then goes wrong. Writing `mut` and `own` at a call is there for the reader. Not copying a future rests on the proof below. |
-| 210 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
-| Every snippet rewritten in Rust | All 121 compile once the error lines are taken out or fixed. Rust rejects 62 of the 73 error lines for the same reason. In 8 this design is stricter, and 3 have no Rust equivalent. |
+| 222 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
+| Every snippet rewritten in Rust | All 122 compile once the error lines are taken out or fixed. Rust rejects 63 of the 74 error lines for the same reason. In 8 this design is stricter, and 3 have no Rust equivalent. |
 | Five machine-checked proofs, in Lean | See below. |
 
 "Went wrong" means a separate interpreter saw a dead value used, a value with two owners, something changed while another name held it, or a data race.
@@ -1522,13 +1540,14 @@ Each proof covers its own small language:
 - No proof covers lists built from borrows. That rule rests on the programs above.
 - No proof covers full types, or cleanup together with a `Mutex` or a channel. The programs above do combine them.
 - Finding stuck tasks, the exit messages and Ctrl-C are designs. They were only tried in a small experiment that isn't kept here.
-- A class's own `drop`, wider types, and the section on types and the host were mostly checked by hand.
+- The interpreter never runs a class's own `drop`, so its rule was checked only on small examples.
+- Wider types, and the section on types and the host were mostly checked by hand.
 
 Everything is in `verification/`, next to this file in the repo.
 
 ## Decided
 
-- **Words.** `own`, `borrow`, `lend`, `drop`. `baml.Cleanup` becomes `baml.Drop`.
+- **Words.** `own`, `borrow`, `lend`, `drop`. `baml.Cleanup` becomes `baml.Drop`, and its function takes `own self`.
 - **`mut` on the clause,** not on the return type.
 - **A dead name stays dead,** and a `defer` holds the names it uses.
 - **`await` uses up the future.**

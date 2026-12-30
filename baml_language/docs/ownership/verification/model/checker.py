@@ -76,7 +76,7 @@ class Val:
 
 class Checker:
     def __init__(self, src='', prelude='', off=(), second=False):
-        self.held, self.seen = [], set()
+        self.held, self.seen, self.dying = [], set(), None
         self.cls, self.fns, self.main = {}, {}, []
         self.off, self.errs, self.uid = set(off) | set(() if second else DOC), [], 0; self.imm = {}
         self.quiet = False; self.nodefer = False; self.exits = 0
@@ -118,6 +118,9 @@ class Checker:
         self.start(); self.fn = f
         for mode, n, t in f.params:
             v = self.declare(n, mode, t); v.param = True
+            if f.drops and n == 'self':                          # like a name a `defer` uses: `self` stays to the end
+                if mode != 'own': self.errs.append((f.line, 'type', '`drop` takes `own self`'))
+                self.held.append({v.uid}); self.dying = v.uid
         if f.loans is not None:
             for m, r, fs in f.loans:
                 v = self.look(r)
@@ -127,6 +130,7 @@ class Checker:
         self.push()
         t = self.stmts(f.body.ss, want=f)
         self.pop(f.body.end)
+        if f.drops: self.held.pop()
 
     # ---------------------------------------------------------------- names
     def declare(self, n, mode, ty, line=0):
@@ -218,7 +222,7 @@ class Checker:
     def keep_for_defer(self, v, line):
         """True if a pending `defer` uses this name, so it stays alive"""
         if not self.on('defer-needs') or not any(v.uid in h for h in self.held): return False
-        self.err(line, 'defer-needs', f'a `defer` above still needs `{v.name}`'); return True
+        self.err(line, 'defer-needs', '`self` ends with its `drop`' if v.uid == self.dying else f'a `defer` above still needs `{v.name}`'); return True
 
     def snap(self): return ({u: (v.status, v.why) for u, v in self.vars.items()}, list(self.loans))
 
