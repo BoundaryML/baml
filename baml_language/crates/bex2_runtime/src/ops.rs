@@ -22,7 +22,7 @@ use bex2_abi::{
     bigint_limbs_ptr, enum_variant_to_value, fnv1a_32, instance_slots_ptr, lookup_class_hook_ptr,
     map_entries_hashes_ptr_raw, map_entries_records_ptr, map_index_slots_ptr, small_string_as_str,
     string_object_as_str, string_slice_as_str, tuple_data_ptr, value_as_raw_ptr, value_from_parts,
-    value_layout, value_raw_payload,
+    value_layout, value_raw_payload, write_out,
 };
 use bex2_heap::ImmediateValue;
 use bex2_heap_types::{
@@ -5749,9 +5749,7 @@ unsafe fn write_realized_frame_type_args(
         unsafe { *out_type_args.add(i) = tv };
     }
     w.pop_roots_to(root_mark);
-    if !out_n_frame.is_null() {
-        unsafe { *out_n_frame = n_frame };
-    }
+    unsafe { write_out(out_n_frame, n_frame) };
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5780,9 +5778,7 @@ unsafe fn fill_default_method_frame_args(
         for i in 1..n_frame {
             unsafe { *out_type_args.add(i) = *iface_type_args.add(i - 1) };
         }
-        if !out_n_frame.is_null() {
-            unsafe { *out_n_frame = n_frame };
-        }
+        unsafe { write_out(out_n_frame, n_frame) };
         return;
     }
     let root_mark = w.root_mark();
@@ -5795,9 +5791,7 @@ unsafe fn fill_default_method_frame_args(
         unsafe { *out_type_args.add(i) = w.get_root(root_mark + (i - 1)) };
     }
     w.pop_roots_to(root_mark);
-    if !out_n_frame.is_null() {
-        unsafe { *out_n_frame = n_frame };
-    }
+    unsafe { write_out(out_n_frame, n_frame) };
 }
 
 /// Attempts the zero-allocation direct `TypeObject` binding path for an impl
@@ -5863,9 +5857,7 @@ unsafe fn try_fill_direct_impl_frame_args(
         };
         unsafe { *out_type_args.add(i) = tv };
     }
-    if !out_n_frame.is_null() {
-        unsafe { *out_n_frame = n_frame };
-    }
+    unsafe { write_out(out_n_frame, n_frame) };
     true
 }
 
@@ -6114,9 +6106,7 @@ unsafe fn resolve_virtual_uncached(
     type_arg_cap: usize,
     out_n_frame: *mut usize,
 ) -> *const c_void {
-    if !out_n_frame.is_null() {
-        unsafe { *out_n_frame = 0 };
-    }
+    unsafe { write_out(out_n_frame, 0) };
     let Some(iface_ptr) = iface else {
         w.throw_panic(RtPanic::UserPanic(&format!(
             "VirtualCallError: no implementation of `<null>` method #{method_idx}"
@@ -6379,9 +6369,7 @@ pub unsafe extern "C" fn baml_rt_string_concat(
             value_from_parts(b_hdr, b_pay),
         )
     };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Concatenates `count` string `Value`s from `parts` in a single allocation, writing the result to `out`.
@@ -6422,9 +6410,7 @@ pub unsafe extern "C" fn baml_rt_string_concat_many(
         }
         w.alloc_string_val(&combined)
     };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Returns the UTF-8 character count of a BAML string.
@@ -6450,9 +6436,7 @@ pub unsafe extern "C" fn baml_rt_string_slice(
     out: *mut Value,
 ) {
     let val = unsafe { string_slice(&mut *worker, value_from_parts(val_hdr, val_pay), start, end) };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Splits a BAML string into an array of single-character strings into `out`.
@@ -6464,9 +6448,7 @@ pub unsafe extern "C" fn baml_rt_string_chars(
     out: *mut Value,
 ) {
     let val = unsafe { string_chars(&mut *worker, value_from_parts(val_hdr, val_pay)) };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Compares two BAML strings for UTF-8 byte equality.
@@ -6508,9 +6490,7 @@ pub unsafe extern "C" fn baml_rt_array_get(
     out: *mut Value,
 ) {
     let val = unsafe { array_get(&mut *worker, value_from_parts(arr_hdr, arr_pay), index) };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Bounds-checked array write.
@@ -6616,9 +6596,7 @@ pub unsafe extern "C" fn baml_rt_task_report(
         String::new()
     };
     let val = w.alloc_string_val(&report);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Answers `baml.future._task_stack(future_id) -> baml.errors.StackTrace?`:
@@ -6642,9 +6620,7 @@ pub unsafe extern "C" fn baml_rt_task_stack(
         Some(f) => w.alloc_stack_trace_val(&f),
         None => Value::NULL,
     };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Pops the last element of an array into `out`.
@@ -6656,9 +6632,7 @@ pub unsafe extern "C" fn baml_rt_array_pop(
     out: *mut Value,
 ) {
     let val = unsafe { array_pop(&mut *worker, value_from_parts(arr_hdr, arr_pay)) };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Clears all elements from an array (`len = 0`).
@@ -6680,9 +6654,7 @@ pub unsafe extern "C" fn baml_rt_array_slice(
     out: *mut Value,
 ) {
     let val = unsafe { array_slice(&mut *worker, value_from_parts(arr_hdr, arr_pay), start, end) };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Reverses an array into `out`.
@@ -6694,9 +6666,7 @@ pub unsafe extern "C" fn baml_rt_array_reverse(
     out: *mut Value,
 ) {
     let val = unsafe { array_reverse(&mut *worker, value_from_parts(arr_hdr, arr_pay)) };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Concatenates two arrays into `out`.
@@ -6716,9 +6686,7 @@ pub unsafe extern "C" fn baml_rt_array_concat(
             value_from_parts(b_hdr, b_pay),
         )
     };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Full BAML truthiness matching `bex_vm::BexVm::is_truthy`:
@@ -6849,9 +6817,7 @@ pub unsafe extern "C" fn baml_rt_virtual_field_get(
             field_idx,
         )
     };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Writes an interface field on `receiver`.
@@ -6998,9 +6964,7 @@ pub unsafe extern "C" fn baml_rt_stack_trace_to_string(
     let w = unsafe { &mut *worker };
     let text = unsafe { format_stack_trace_value(value_from_parts(hdr, pay)) };
     let res = w.alloc_string_val(&text);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// IEEE-754 floating-point remainder (`a % b`).
@@ -7289,9 +7253,7 @@ pub(crate) unsafe fn bigint_eq(a: Value, b: Value) -> bool {
 pub unsafe extern "C" fn baml_rt_bigint_from_i64(worker: *mut OSWorker, n: i64, out: *mut Value) {
     let w = unsafe { &mut *worker };
     let val = w.alloc_bigint_i128_val(i128::from(n));
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Allocates a `BigIntObject` from signed two's-complement little-endian bytes.
@@ -7309,9 +7271,7 @@ pub unsafe extern "C" fn baml_rt_bigint_from_le_bytes(
         unsafe { std::slice::from_raw_parts(bytes_ptr, bytes_len) }
     };
     let val = alloc_num_bigint(w, &BigInt::from_signed_bytes_le(bytes));
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Evaluates a `BigInt` binary arithmetic/bitwise op via [`BigintOp`].
@@ -7328,17 +7288,13 @@ pub unsafe extern "C" fn baml_rt_bigint_binop(
     let w = unsafe { &mut *worker };
     let Some(op) = u8::try_from(op).ok().and_then(BigintOp::from_u8) else {
         w.throw_panic(RtPanic::Unreachable("invalid BigintOp tag"));
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let lhs_val = value_from_parts(lhs_hdr, lhs_pay);
     let rhs_val = value_from_parts(rhs_hdr, rhs_pay);
     let val = unsafe { eval_bigint_op(w, op, lhs_val, rhs_val) };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Compares two `BigInt` values without allocating, returning `-1` (`lhs < rhs`), `0` (`==`), or `1` (`>`).
@@ -7388,9 +7344,7 @@ pub unsafe extern "C" fn baml_rt_bigint_neg(
         let v = -unsafe { bigint_to_num(val) };
         alloc_num_bigint(w, &v)
     };
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 // ============================================================================
@@ -7412,9 +7366,7 @@ pub unsafe extern "C" fn baml_rt_bytes_from_raw(
         unsafe { std::slice::from_raw_parts(ptr, len) }
     };
     let res = w.alloc_bytes_val(data);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// Allocates a zero-filled non-moving [`BytesObject`] of `size` bytes (`uint8array.zeroes`).
@@ -7423,9 +7375,7 @@ pub unsafe extern "C" fn baml_rt_bytes_zeroes(worker: *mut OSWorker, size: i64, 
     let w = unsafe { &mut *worker };
     let Ok(n) = usize::try_from(size) else {
         w.throw_error(RtError::InvalidArgument("uint8array.zeroes: negative size"));
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let mut buf = Vec::new();
@@ -7433,17 +7383,13 @@ pub unsafe extern "C" fn baml_rt_bytes_zeroes(worker: *mut OSWorker, size: i64, 
         w.throw_panic(RtPanic::AllocFailure(
             "uint8array.zeroes: allocation failed",
         ));
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     }
     buf.resize(n, 0);
     let arc = ThinArc::<[u8]>::from(buf.as_slice());
     let res = w.alloc_bytes_arc_val(arc);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// Concatenates two [`BytesObject`]s (`a.concat(b)`), returning a new non-moving [`BytesObject`].
@@ -7466,9 +7412,7 @@ pub unsafe extern "C" fn baml_rt_bytes_concat(
     buf.extend(sb.iter().map(|x| x.load(Ordering::Acquire)));
     let arc = ThinArc::<[u8]>::from(buf.as_slice());
     let res = w.alloc_bytes_arc_val(arc);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// Clamps a signed slice index against `len` (Python/JS/BAML negative-index semantics).
@@ -7508,9 +7452,7 @@ pub unsafe extern "C" fn baml_rt_bytes_slice(
     };
     let arc = ThinArc::<[u8]>::from(owned.as_slice());
     let res = w.alloc_bytes_arc_val(arc);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// Converts a BAML `string` (`SMOL_STRING | STRING | STRING_SLICE`) into a [`BytesObject`].
@@ -7526,9 +7468,7 @@ pub unsafe extern "C" fn baml_rt_string_to_utf8(
     // Copy into ThinArc<[u8]> BEFORE allocating the BytesObject shell so GC cannot move `val`.
     let arc = ThinArc::<[u8]>::from(unsafe { read_string_bytes(val).unwrap_or(&[]) });
     let res = w.alloc_bytes_arc_val(arc);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// Decodes a [`BytesObject`] into a BAML `string`, throwing if the bytes are not valid UTF-8.
@@ -7546,15 +7486,11 @@ pub unsafe extern "C" fn baml_rt_string_from_utf8(
         w.throw_error(RtError::InvalidArgument(
             "string.from_utf8: invalid UTF-8 sequence",
         ));
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let res = w.alloc_string_val(&valid_str);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// Lossily decodes a [`BytesObject`] into a BAML `string` (`Uint8Array.to_string`),
@@ -7571,9 +7507,7 @@ pub unsafe extern "C" fn baml_rt_bytes_to_string_lossy(
     let bytes = copy_atomic_bytes(unsafe { read_bytes_slice(val).unwrap_or(&[]) });
     let decoded = String::from_utf8_lossy(&bytes).into_owned();
     let res = w.alloc_string_val(&decoded);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 // ============================================================================
@@ -9003,9 +8937,7 @@ pub unsafe extern "C" fn baml_rt_array_filled(
     let w = unsafe { &mut *worker };
     let ty = elem_ty.unwrap_or_else(|| w.sentinels().unknown_type);
     let res = unsafe { array_filled(w, len, value_from_parts(val_hdr, val_pay), ty) };
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// Removes and returns the element at `index` (or `null` if OOB) into `out`.
@@ -9018,9 +8950,7 @@ pub unsafe extern "C" fn baml_rt_array_remove_at(
     out: *mut Value,
 ) {
     let res = unsafe { array_remove_at(&mut *worker, value_from_parts(arr_hdr, arr_pay), index) };
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// Inserts `item` at `index` in `arr`, returning the new length (or throwing
@@ -9521,18 +9451,14 @@ pub unsafe extern "C" fn baml_rt_map_get_prim(
     let map = value_from_parts(map_hdr, map_pay);
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         w.throw_panic(RtPanic::UserPanic("TypeError: expected map"));
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     }
     let key = value_from_parts(key_hdr, key_pay);
     let hash = hash_prim_key(key);
     let missing_key = match unsafe { map_lookup_prim(w, map, key, hash) } {
         PrimLookupOutcome::Found(found) => {
-            if !out.is_null() {
-                unsafe { *out = found };
-            }
+            unsafe { write_out(out, found) };
             return;
         }
         PrimLookupOutcome::Missing(relocated_key) => relocated_key,
@@ -9544,9 +9470,7 @@ pub unsafe extern "C" fn baml_rt_map_get_prim(
         .unwrap_or_else(|_| "<key>".to_owned());
     w.pop_roots_to(mark);
     w.throw_panic(RtPanic::MapKeyNotFound { key: &k_str });
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
 }
 
 /// Attempts an allocation-free in-place update or capacity-available insert on a
@@ -9668,9 +9592,7 @@ pub unsafe extern "C" fn baml_rt_map_set_prim(
     let map = value_from_parts(map_hdr, map_pay);
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         w.throw_panic(RtPanic::UserPanic("TypeError: expected map for set"));
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     }
     let key = value_from_parts(key_hdr, key_pay);
@@ -9681,17 +9603,13 @@ pub unsafe extern "C" fn baml_rt_map_set_prim(
     if let Some(guard) = unsafe { map_sync::MapWriteGuard::try_lock(value_as_raw_ptr(map)) }
         && let Some(prev) = unsafe { map_set_prim_locked_no_alloc(w, guard, key, val, hash) }
     {
-        if !out.is_null() {
-            unsafe { *out = prev };
-        }
+        unsafe { write_out(out, prev) };
         return;
     }
 
     // Cold path: empty init, rehash, or lock contention (roots across GC).
     let prev = unsafe { map_set_fast(w, map, key, val) }.unwrap_or(Value::NULL);
-    if !out.is_null() {
-        unsafe { *out = prev };
-    }
+    unsafe { write_out(out, prev) };
 }
 
 /// Writes a flat `[key0, val0, key1, val1, ...]` array snapshot of `map` to `out`.
@@ -9703,9 +9621,7 @@ pub unsafe extern "C" fn baml_rt_map_entries(
     out: *mut Value,
 ) {
     let res = unsafe { map_entries(&mut *worker, value_from_parts(map_hdr, map_pay)) };
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// Writes the `index`-th `(key, value)` tuple (or `null` past the end) to `out`.
@@ -9718,9 +9634,7 @@ pub unsafe extern "C" fn baml_rt_map_entry_at(
     out: *mut Value,
 ) {
     let res = unsafe { map_entry_at(&mut *worker, value_from_parts(map_hdr, map_pay), index) };
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// Sorts a [`BytesObject`] (`uint8array`) in place, ascending.
@@ -9738,9 +9652,7 @@ pub unsafe extern "C" fn baml_rt_deep_copy(
     out: *mut Value,
 ) {
     let res = unsafe { deep_copy(&mut *worker, value_from_parts(val_hdr, val_pay)) };
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// Atomically test-and-sets [`ObjectHeaderFlags::CLEANED_UP`] on `obj` and
@@ -9859,9 +9771,7 @@ pub unsafe extern "C" fn baml_rt_array_primitive_sort(
         w.throw_error(RtError::InvalidArgument(
             "array_primitive_sort expected an array",
         ));
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     }
 
@@ -9877,9 +9787,7 @@ pub unsafe extern "C" fn baml_rt_array_primitive_sort(
         unsafe { unlock_container(obj) };
         let res = w.get_root(r_arr);
         w.pop_roots_to(mark);
-        if !out.is_null() {
-            unsafe { *out = res };
-        }
+        unsafe { write_out(out, res) };
         return;
     }
 
@@ -9956,9 +9864,7 @@ pub unsafe extern "C" fn baml_rt_array_primitive_sort(
         w.throw_error(RtError::InvalidArgument(
             err_msg.unwrap_or("invalid array for primitive sort"),
         ));
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
 
@@ -10016,9 +9922,7 @@ pub unsafe extern "C" fn baml_rt_array_primitive_sort(
     unsafe { unlock_container(obj) };
     let res = w.get_root(r_arr);
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// Dereferences any `CellObject` indirections on `val` (up to `MAX_RECURSION_DEPTH`).

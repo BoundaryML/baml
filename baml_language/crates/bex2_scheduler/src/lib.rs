@@ -53,7 +53,7 @@ use std::{ffi::c_void, ptr::NonNull, sync::Arc};
 
 use bex2_abi::{
     FUTURE_PENDING, OSWorker, RtError, RtPanic, array_storage_data_ptr, enum_variant_to_value,
-    value_as_raw_ptr, value_from_parts, value_layout,
+    value_as_raw_ptr, value_from_parts, value_layout, write_out,
 };
 use bex2_heap_types::{
     ArrayObject, ClassObject, EnumObject, FUTURE_CANCELLED, FUTURE_ERROR, FUTURE_READY,
@@ -412,9 +412,7 @@ pub unsafe extern "C" fn baml_rt_future_state(
     } else {
         Value::int(status as i64)
     };
-    if !out.is_null() {
-        unsafe { *out = result };
-    }
+    unsafe { write_out(out, result) };
 }
 
 /// `Future._id(self) -> int`.
@@ -441,9 +439,7 @@ pub unsafe extern "C" fn baml_rt_cancel_token_new(
 ) {
     let w = unsafe { &mut *worker };
     let inst = w.alloc_rust_arc(raw_class_ptr(token_cls), CancelTokenInner::new());
-    if !out.is_null() {
-        unsafe { *out = inst };
-    }
+    unsafe { write_out(out, inst) };
 }
 
 /// `CancelToken.any(tokens: CancelToken[]) -> CancelToken`.
@@ -474,9 +470,7 @@ pub unsafe extern "C" fn baml_rt_cancel_token_any(
     }
     let combined = CancelTokenInner::any(&parents);
     let inst = w.alloc_rust_arc(raw_class_ptr(token_cls), combined);
-    if !out.is_null() {
-        unsafe { *out = inst };
-    }
+    unsafe { write_out(out, inst) };
 }
 
 /// `CancelToken.cancel(self) -> int` (`1` if transitioned, `0` if already cancelled).
@@ -525,9 +519,7 @@ pub unsafe extern "C" fn baml_rt_semaphore_new(
         w.throw_error(RtError::InvalidArgument(
             "Semaphore capacity must be positive",
         ));
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     }
 
@@ -538,9 +530,7 @@ pub unsafe extern "C" fn baml_rt_semaphore_new(
         SemaphoreInner::new(1, cap)
     };
     let inst = w.alloc_rust_arc(raw_class_ptr(sem_cls), sem);
-    if !out.is_null() {
-        unsafe { *out = inst };
-    }
+    unsafe { write_out(out, inst) };
 }
 
 /// `Semaphore.capacity(self) -> int`.
@@ -575,22 +565,16 @@ pub unsafe extern "C" fn baml_rt_semaphore_admit(
     let w = unsafe { &mut *worker };
     let val = value_from_parts(sem_hdr, sem_pay);
     let Some(sem) = extract_rust_handle_arc::<SemaphoreInner>(val) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let Some(sched) = Scheduler::from_worker(w) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let hold = sched.semaphores.admit_single(&sem);
     let handle = w.alloc_rust_handle(None, PermitHandle::Raw(hold));
-    if !out.is_null() {
-        unsafe { *out = handle };
-    }
+    unsafe { write_out(out, handle) };
 }
 
 /// `Semaphore._admit(self) -> Permit` (admits or queues on `sem`, returning a `Permit`
@@ -606,15 +590,11 @@ pub unsafe extern "C" fn baml_rt_semaphore_admit_permit(
     let w = unsafe { &mut *worker };
     let val = value_from_parts(sem_hdr, sem_pay);
     let Some(sem) = extract_rust_handle_arc::<SemaphoreInner>(val) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let Some(sched) = Scheduler::from_worker(w) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let hold = sched.semaphores.admit_single(&sem);
@@ -624,9 +604,7 @@ pub unsafe extern "C" fn baml_rt_semaphore_admit_permit(
         wake_gate: sched.wake_gate(),
     };
     let inst = w.alloc_rust_handle(raw_class_ptr(permit_cls), PermitHandle::Guarded(guard));
-    if !out.is_null() {
-        unsafe { *out = inst };
-    }
+    unsafe { write_out(out, inst) };
 }
 
 /// `baml.sync._admitted(permit: Permit) -> bool`.
@@ -734,9 +712,7 @@ pub unsafe extern "C" fn baml_rt_sync_held(
     } else {
         key
     };
-    if !out.is_null() {
-        unsafe { *out = result };
-    }
+    unsafe { write_out(out, result) };
 }
 
 /// `baml.sync._enter(held) -> $rust_type?` (returns `Value::NULL` if acquired immediately,
@@ -752,15 +728,11 @@ pub unsafe extern "C" fn baml_rt_sync_enter(
     let key = value_from_parts(key_hdr, key_pay);
     let task_ptr = w.ext.current_task.cast::<BexTask>();
     let Some(sched) = Scheduler::from_worker(w) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     if task_ptr.is_null() {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     }
     let task_gen = unsafe { (*task_ptr).generation(std::sync::atomic::Ordering::Acquire) };
@@ -784,9 +756,7 @@ pub unsafe extern "C" fn baml_rt_sync_enter(
         None => Value::NULL,
         Some(ticket) => w.alloc_rust_arc(None, ticket),
     };
-    if !out.is_null() {
-        unsafe { *out = result };
-    }
+    unsafe { write_out(out, result) };
 }
 
 /// `baml.sync._exit(held) -> void`.
@@ -874,9 +844,7 @@ pub unsafe extern "C" fn baml_rt_channel_new(
         ChannelInner::bounded(usize::try_from(capacity).unwrap_or(usize::MAX))
     };
     let inst = w.alloc_rust_arc_traced(raw_class_ptr(channel_cls), ch, &type_args);
-    if !out.is_null() {
-        unsafe { *out = inst };
-    }
+    unsafe { write_out(out, inst) };
 }
 
 #[inline]
@@ -928,18 +896,14 @@ pub unsafe extern "C" fn baml_rt_channel_try_recv_fast(
 ) -> i64 {
     let w = unsafe { &*worker };
     let Some(ch) = (unsafe { borrow_channel(ch_hdr, ch_pay) }) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return i64::from(CHANNEL_WAIT_CLOSED);
     };
     let mut skipped = Vec::new();
     let (status, val, wake) =
         Scheduler::apply_try_recv_outcome(w.heap(), ch, ch.try_recv(&mut skipped));
     wake_channel_peers(w, wake, skipped);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
     i64::from(status)
 }
 
@@ -977,9 +941,7 @@ pub unsafe extern "C" fn baml_rt_channel_capacity(ch_hdr: u64, ch_pay: u64, out:
         Some(cap) => Value::int(cap as i64),
         None => Value::NULL,
     };
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// Computes the monotonic deadline (ns) from an optional `bigint` nanosecond timeout:
@@ -1089,9 +1051,7 @@ pub unsafe extern "C" fn baml_rt_task_id_current(
         w.direct_task_id()
     };
     let inst = w.alloc_rust_handle_cloneable(raw_class_ptr(task_id_cls), TaskIdInner(id));
-    if !out.is_null() {
-        unsafe { *out = inst };
-    }
+    unsafe { write_out(out, inst) };
 }
 
 /// `TaskId.eq(self, other: TaskId) -> bool throws never`.
@@ -1119,9 +1079,7 @@ pub unsafe extern "C" fn baml_rt_task_id_hash(
     buf[..8].copy_from_slice(b"TaskId\0\0");
     buf[8..].copy_from_slice(&id.to_le_bytes());
     let bytes_val = w.alloc_bytes_val(&buf);
-    if !out.is_null() {
-        unsafe { *out = bytes_val };
-    }
+    unsafe { write_out(out, bytes_val) };
 }
 
 /// `TaskId.to_string(self) -> string throws never` (renders `"TaskId(<n>)"`).
@@ -1136,9 +1094,7 @@ pub unsafe extern "C" fn baml_rt_task_id_to_string(
     let id = unsafe { borrow_task_id(id_hdr, id_pay) }.map_or(0, |t| t.0);
     let text = format!("TaskId({id})");
     let s = w.alloc_string_val(&text);
-    if !out.is_null() {
-        unsafe { *out = s };
-    }
+    unsafe { write_out(out, s) };
 }
 
 // ── baml.sys.OsThread methods ───────────────────────────────────────────────
@@ -1166,9 +1122,7 @@ pub unsafe extern "C" fn baml_rt_os_thread_baml_spawn(
         w.throw_error(RtError::InvalidArgument(
             "OsThread.spawn: name must be a string or null",
         ));
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
 
@@ -1179,9 +1133,7 @@ pub unsafe extern "C" fn baml_rt_os_thread_baml_spawn(
             w.throw_error(RtError::InvalidArgument(
                 "OsThread.spawn: stack_size must be positive",
             ));
-            if !out.is_null() {
-                unsafe { *out = Value::NULL };
-            }
+            unsafe { write_out(out, Value::NULL) };
             return;
         }
         Some(usize::try_from(sz).unwrap_or(usize::MAX))
@@ -1189,25 +1141,19 @@ pub unsafe extern "C" fn baml_rt_os_thread_baml_spawn(
         w.throw_error(RtError::InvalidArgument(
             "OsThread.spawn: stack_size must be an int or null",
         ));
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
 
     match w.in_native(|| os_thread::spawn_os_thread(name_opt.as_deref(), stack_opt)) {
         Ok(handle) => {
             let inst = w.alloc_rust_arc(raw_class_ptr(os_thread_cls), handle);
-            if !out.is_null() {
-                unsafe { *out = inst };
-            }
+            unsafe { write_out(out, inst) };
         }
         Err(err) => {
             let msg = format!("OsThread.spawn failed: {err}");
             w.throw_error(RtError::InvalidArgument(&msg));
-            if !out.is_null() {
-                unsafe { *out = Value::NULL };
-            }
+            unsafe { write_out(out, Value::NULL) };
         }
     }
 }
@@ -1223,17 +1169,13 @@ pub unsafe extern "C" fn baml_rt_os_thread_baml_main(
     match os_thread::main_thread() {
         Some(handle) => {
             let inst = w.alloc_rust_arc(raw_class_ptr(os_thread_cls), handle);
-            if !out.is_null() {
-                unsafe { *out = inst };
-            }
+            unsafe { write_out(out, inst) };
         }
         None => {
             w.throw_error(RtError::InvalidArgument(
                 "OsThread.main is unavailable in this host environment",
             ));
-            if !out.is_null() {
-                unsafe { *out = Value::NULL };
-            }
+            unsafe { write_out(out, Value::NULL) };
         }
     }
 }
@@ -1277,7 +1219,5 @@ pub unsafe extern "C" fn baml_rt_os_thread_baml_hash(
     buf[..8].copy_from_slice(b"OsThread");
     buf[8..].copy_from_slice(&addr.to_le_bytes());
     let bytes_val = w.alloc_bytes_val(&buf);
-    if !out.is_null() {
-        unsafe { *out = bytes_val };
-    }
+    unsafe { write_out(out, bytes_val) };
 }
