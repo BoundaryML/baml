@@ -1046,6 +1046,8 @@ impl<'db> LowerCtx<'db> {
         if segments.len() == 1
             && let Some(param) = generic_head
         {
+            self.record_arity(short, args.len(), 0);
+            self.reject_non_interface_bindings(bindings);
             return LoweringTy::TypeVar(param.clone());
         }
         if segments.len() > 1
@@ -1097,6 +1099,8 @@ impl<'db> LowerCtx<'db> {
             && segments[0].as_str() == "Self"
             && let Some(self_ty) = &self.self_ty
         {
+            self.record_arity(short, args.len(), 0);
+            self.reject_non_interface_bindings(bindings);
             return self_ty.clone();
         }
 
@@ -1338,6 +1342,7 @@ impl<'db> LowerCtx<'db> {
             Definition::Class(class_loc) => {
                 let data = baml_compiler2_hir::item_data::class_data(self.db, class_loc);
                 self.record_arity(short, args.len(), data.generic_params.len());
+                self.reject_non_interface_bindings(bindings);
                 enforce_arity(&mut args, data.generic_params.len());
                 let qtn = self.qualify(def, short);
                 class_lowering_ty(baml_compiler2_hir::package::lang_roots(self.db), qtn, args)
@@ -1376,7 +1381,9 @@ impl<'db> LowerCtx<'db> {
                     });
                 LoweringTy::Interface(qtn, args.into(), bindings.into())
             }
-            Definition::Enum(_) => LoweringTy::Enum(self.qualify(def, short)),
+            Definition::Enum(_) => {
+                self.lower_enum_use(self.qualify(def, short), short, &args, bindings)
+            }
             // Aliases stay nominal at lowering (unfolding interface aliases so
             // `implements`, `extends`, and `Iter<Item = int>` forward cleanly).
             Definition::TypeAlias(alias_loc) => {
@@ -1405,6 +1412,7 @@ impl<'db> LowerCtx<'db> {
                 ..
             } => {
                 self.record_arity(short, args.len(), generic_params.len());
+                self.reject_non_interface_bindings(bindings);
                 enforce_arity(&mut args, generic_params.len());
                 // Through `class_lowering_ty`, exactly like the source-backed
                 // lane: the builtin bridgings (B-1080 carriers,
@@ -1413,11 +1421,7 @@ impl<'db> LowerCtx<'db> {
                 // one.
                 class_lowering_ty(baml_compiler2_hir::package::lang_roots(self.db), qtn, args)
             }
-            ExportedType::Enum { qtn, .. } => {
-                self.record_arity(short, args.len(), 0);
-                self.reject_non_interface_bindings(bindings);
-                LoweringTy::Enum(qtn)
-            }
+            ExportedType::Enum { qtn, .. } => self.lower_enum_use(qtn, short, &args, bindings),
             ExportedType::TypeAlias {
                 qtn,
                 generic_params,
@@ -1447,6 +1451,21 @@ impl<'db> LowerCtx<'db> {
                 LoweringTy::Interface(qtn, args.into_boxed_slice(), checked.into_boxed_slice())
             }
         }
+    }
+
+    /// Lowers a use of an enum, from source or a mounted package. An enum
+    /// declares no type parameters and no associated types, so any written
+    /// argument or pin is an error.
+    fn lower_enum_use(
+        &self,
+        qtn: DeclName,
+        short: &Name,
+        args: &[LoweringTy],
+        bindings: Vec<(Name, LoweringTy)>,
+    ) -> LoweringTy {
+        self.record_arity(short, args.len(), 0);
+        self.reject_non_interface_bindings(bindings);
+        LoweringTy::Enum(qtn)
     }
 
     /// Validates written associated-type pins and, in existential position,

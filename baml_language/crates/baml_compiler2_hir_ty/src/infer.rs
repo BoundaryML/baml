@@ -1622,6 +1622,14 @@ enum PendingDiag<'db> {
         pat: PatId,
         class_name: baml_type::Name,
     },
+    /// A destructure head written with a number of type arguments its
+    /// declaration does not take.
+    PatternTypeArgCount {
+        pat: PatId,
+        name: baml_type::Name,
+        expected: usize,
+        got: usize,
+    },
     RestNotBinding {
         pat: PatId,
     },
@@ -15932,6 +15940,24 @@ impl<'db> InferenceContext<'db> {
                         });
                         continue;
                     }
+                    PendingDiag::PatternTypeArgCount {
+                        pat,
+                        name,
+                        expected,
+                        got,
+                    } => {
+                        diags.push(TirDiagnostic {
+                            error: TirTypeError::WrongNumberOfTypeArgs {
+                                type_name: name,
+                                expected,
+                                got,
+                            },
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
+                            primary: DiagnosticLocation::Pat(pat),
+                            related: Vec::new(),
+                        });
+                        continue;
+                    }
                     PendingDiag::GenericDestructureNoArgs { pat, class_name } => {
                         diags.push(TirDiagnostic {
                             error: TirTypeError::GenericClassDestructureRequiresTypeArgs {
@@ -16019,8 +16045,11 @@ impl<'db> InferenceContext<'db> {
                 });
             }
             // The finish fixpoint may re-attempt a failing obligation
-            // once per round - identical findings collapse to one.
-            diags.sort_by_key(|d| match d.primary {
+            // once per round, and a pattern may be lowered once per scrutinee
+            // member - identical findings collapse to one. Repeats at one
+            // place can interleave (`A, B, A, B`), so each finding is compared
+            // with every one kept there, not only with its neighbor.
+            let place = |d: &TirDiagnostic| match d.primary {
                 DiagnosticLocation::Expr(id)
                 | DiagnosticLocation::ExprMember(id)
                 | DiagnosticLocation::ExprSegment(id, _)
@@ -16033,9 +16062,20 @@ impl<'db> InferenceContext<'db> {
                     (5, u32::from(self.type_refs.raw_id(id).into_raw()))
                 }
                 DiagnosticLocation::Span(range) => (3, u32::from(range.start())),
-            });
-            diags.dedup();
-            result.diagnostics = diags;
+            };
+            diags.sort_by_key(place);
+            let mut distinct: Vec<TirDiagnostic> = Vec::with_capacity(diags.len());
+            for diag in diags {
+                let repeated = distinct
+                    .iter()
+                    .rev()
+                    .take_while(|kept| place(kept) == place(&diag))
+                    .any(|kept| *kept == diag);
+                if !repeated {
+                    distinct.push(diag);
+                }
+            }
+            result.diagnostics = distinct;
         }
         // The writeback pass covers every recorded table (rustc's
         // `resolve_type_vars_in_body`): the virtual-field VIEW and the

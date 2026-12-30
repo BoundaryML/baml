@@ -777,6 +777,36 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
+    /// The type arguments written on a destructure head (`Box<int> { value }`),
+    /// none when it writes none. A count the declaration does not take is
+    /// reported, and the list is then cut or filled with errors to fit it.
+    fn lower_pattern_type_args(
+        &mut self,
+        pat: PatId,
+        name: &baml_type::Name,
+        expected: usize,
+    ) -> Vec<Ty> {
+        let mut written: Vec<Ty> = self
+            .type_refs
+            .pattern_class_args
+            .get(&pat)
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|&type_ref| self.lower_body_annotation(type_ref))
+            .collect();
+        if !written.is_empty() && written.len() != expected {
+            self.report(super::PendingDiag::PatternTypeArgCount {
+                pat,
+                name: name.clone(),
+                expected,
+                got: written.len(),
+            });
+            written.resize_with(expected, Ty::error);
+        }
+        written
+    }
+
     /// A destructure pattern spelled with an INTERFACE name
     /// (`MdidAnimal { name }` over an existential scrutinee): the
     /// interface's declared FIELDS destructure like a class's, each
@@ -795,15 +825,7 @@ impl<'db> InferenceContext<'db> {
         let frame = layout::interface_assoc_decls(self.db, interface);
         let qtn = layout::interface_head(self.db, interface);
 
-        let written_args: Vec<Ty> = self
-            .type_refs
-            .pattern_class_args
-            .get(&pat)
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .map(|&type_ref| self.lower_body_annotation(type_ref))
-            .collect();
+        let written_args = self.lower_pattern_type_args(pat, qtn.name(), frame.params.len());
         let written_pins: Vec<(baml_type::Name, Ty)> = self
             .type_refs
             .pattern_assoc_bindings
@@ -1388,15 +1410,18 @@ impl<'db> InferenceContext<'db> {
             });
         }
 
-        let written: Vec<Ty> = self
-            .type_refs
-            .pattern_class_args
-            .get(&pat)
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .map(|&type_ref| self.lower_body_annotation(type_ref))
-            .collect();
+        let written = self.lower_pattern_type_args(pat, qtn.name(), generic_count);
+        // A class declares no associated types, so every written pin is an
+        // error, as in a type position. Its type is lowered for its own errors.
+        let pins = self.type_refs.pattern_assoc_bindings.get(&pat).cloned();
+        for (name, type_ref) in pins.iter().flatten() {
+            self.report(super::PendingDiag::UnresolvedPatternName {
+                pat,
+                name: name.clone(),
+                suggestions: Box::new([]),
+            });
+            self.lower_body_annotation(*type_ref);
+        }
         let args: Vec<Ty> = if !written.is_empty() || generic_count == 0 {
             written
         } else {

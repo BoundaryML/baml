@@ -1,0 +1,35 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0001
+
+  × type `Plain` expects 0 type argument(s), got 1
+    ╭─[main.baml:22:9]
+ 22 │         Plain<int> { x } => x,
+    ·         ────────────────
+    ╰────
+
+  [type] E0001
+
+  × type `Box` expects 1 type argument(s), got 2
+    ╭─[main.baml:29:9]
+ 29 │         Box<int, string> { value } => value,
+    ·         ──────────────────────────
+    ╰────
+
+  [type] E0001
+
+  × type `Named` expects 0 type argument(s), got 1
+    ╭─[main.baml:37:9]
+ 37 │         Named<int> { name } => name,
+    ·         ───────────────────
+    ╰────
+
+  [type] E0001
+
+  × type `Holds` expects 1 type argument(s), got 2
+    ╭─[main.baml:44:9]
+ 44 │         Holds<int, string> { held } => held,
+    ·         ───────────────────────────
+    ╰────

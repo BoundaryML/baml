@@ -1,0 +1,67 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0001
+
+  × type `T` expects 0 type argument(s), got 1
+   ╭─[main.baml:4:22]
+ 4 │ function param<T>(t: T<int>) -> int {
+   ·                      ──────
+   ╰────
+
+  [type] E0001
+
+  × type `T` expects 0 type argument(s), got 1
+   ╭─[main.baml:8:31]
+ 8 │ function returned<T>(t: T) -> T<int> {
+   ·                               ──────
+   ╰────
+
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:12:20]
+ 12 │ function pin<T>(t: T<Item = int>) -> int {
+    ·                    ─────────────
+    ╰────
+
+  [type] E0001
+
+  × type `T` expects 0 type argument(s), got 1
+    ╭─[main.baml:17:15]
+ 17 │     let same: T<int> = t
+    ·               ──────
+    ╰────
+
+  [type] E0001
+
+  × type `T` expects 0 type argument(s), got 1
+    ╭─[main.baml:22:12]
+ 22 │     value: T<int>
+    ·            ──────
+    ╰────
+
+  [type] E0001
+
+  × type `Self` expects 0 type argument(s), got 1
+    ╭─[main.baml:24:37]
+ 24 │     function self_argument(self) -> Self<int> {
+    ·                                     ─────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:28:32]
+ 28 │     function self_pin(self) -> Self<Item = int> {
+    ·                                ────────────────
+    ╰────
+
+  [type] E0001
+
+  × type `Self` expects 0 type argument(s), got 1
+    ╭─[main.baml:34:28]
+ 34 │     function copy(self) -> Self<int> throws never
+    ·                            ─────────
+    ╰────
