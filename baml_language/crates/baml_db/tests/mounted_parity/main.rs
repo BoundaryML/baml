@@ -27,6 +27,8 @@ use baml_db::{
     testing::TestDbExt,
 };
 
+mod methods;
+
 static STDLIB: LazyLock<BTreeMap<String, Vec<u8>>> = LazyLock::new(|| {
     let mut db = ProjectDatabase::new();
     db.ensure_stdlib_sources();

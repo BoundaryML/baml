@@ -168,7 +168,7 @@ pub fn members_for_receiver<'db>(
 pub fn members_for_type<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
-    definition: baml_compiler2_hir::contributions::Definition<'db>,
+    definition: crate::extern_loc::DefinitionRef<'db>,
 ) -> Vec<crate::method_resolution::MemberCandidate<'db>> {
     crate::method_resolution::type_member_candidates(db, viewer, definition)
 }

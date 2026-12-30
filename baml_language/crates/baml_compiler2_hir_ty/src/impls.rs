@@ -1817,16 +1817,14 @@ pub(crate) fn impl_candidates<'db>(
 /// filter applies - every visible package, the same walk the ground
 /// registry (`impls_for_type`) does, over source blocks and exported rows
 /// alike.
-pub(crate) fn all_impl_headers(
+pub(crate) fn all_impls(
     db: &dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
-) -> Vec<&ImplHeader> {
+) -> Vec<ResolvedImplFacts<'_>> {
     let mut out = Vec::new();
     for &package in baml_compiler2_hir::package::visible_packages(db, viewer) {
         for &block in &package_impl_index(db, package).all {
-            if let Some(facts) = rehydrate_indexed_impl(db, block) {
-                out.push(facts.header());
-            }
+            out.extend(rehydrate_indexed_impl(db, block));
         }
     }
     out

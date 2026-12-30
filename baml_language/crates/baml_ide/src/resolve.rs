@@ -210,7 +210,8 @@ fn qualified_item_at<'db>(
         }
         ResolvedName::Local { .. } => None,
         // A source package's items resolve above; a SERVED package's are rows.
-        ResolvedName::Unknown => served_item_at(db, file, &chain),
+        ResolvedName::Unknown => served_definition_at(db, file, &chain)
+            .map(|definition| SymbolTarget::Item(DeclRef::External(definition))),
     }
 }
 
@@ -220,11 +221,11 @@ fn qualified_item_at<'db>(
 /// defining identity. `None` for anything the served lane does not export —
 /// a source package's items resolve through
 /// [`baml_compiler2_hir::resolve::resolve_path_at`].
-fn served_item_at<'db>(
+fn served_definition_at<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     file: SourceFile,
     chain: &[Name],
-) -> Option<SymbolTarget<'db>> {
+) -> Option<ExternDefinition<'db>> {
     let namespace = &baml_compiler2_hir::file_package::file_package(db, file).namespace_path;
     let (baml_compiler2_hir::package::PathHead::Package(root)
     | baml_compiler2_hir::package::PathHead::Lang(root)) =
@@ -233,8 +234,7 @@ fn served_item_at<'db>(
         return None;
     };
     let (name, namespace) = chain[1..].split_last()?;
-    let definition = extern_definition_named(db, root, namespace, name)?;
-    Some(SymbolTarget::Item(DeclRef::External(definition)))
+    extern_definition_named(db, root, namespace, name)
 }
 
 /// The verdict for a token that occupies a recorded member span.
@@ -398,7 +398,8 @@ fn member_position_at(
                             Some(SymbolTarget::Item(DeclRef::Source(def)))
                         }
                         ResolvedName::Local { .. } => None,
-                        ResolvedName::Unknown => served_item_at(db, file, &segments[..=idx]),
+                        ResolvedName::Unknown => served_definition_at(db, file, &segments[..=idx])
+                            .map(|definition| SymbolTarget::Item(DeclRef::External(definition))),
                     }
                 }
             }
@@ -677,7 +678,7 @@ pub fn type_qualifier_at<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     file: SourceFile,
     segments: &[Name],
-) -> Option<Definition<'db>> {
+) -> Option<DefinitionRef<'db>> {
     // A lowercase alias is the SOURCE spelling of a companion class; the
     // language's own table says which (`PrimitiveType::builtin_class_path`).
     if let [only] = segments
@@ -693,13 +694,23 @@ pub fn type_qualifier_at<'db>(
             .collect();
         let (name, namespace) = path.split_last()?;
         let baml = baml_compiler2_hir::package::lang_roots(db).get(baml_base::LangPackage::Baml)?;
-        return baml_compiler2_hir::package::package_items(db, baml).lookup_type(namespace, name);
+        return baml_compiler2_hir::package::package_items(db, baml)
+            .lookup_type(namespace, name)
+            .map(DeclRef::Source)
+            .or_else(|| extern_definition_named(db, baml, namespace, name).map(DeclRef::External));
     }
 
-    let definition = baml_compiler2_hir::resolve::qualified_type_at(db, file, segments)?;
+    let definition = baml_compiler2_hir::resolve::qualified_type_at(db, file, segments)
+        .map(DeclRef::Source)
+        .or_else(|| served_definition_at(db, file, segments).map(DeclRef::External))?;
     matches!(
         definition,
-        Definition::Class(_) | Definition::Enum(_) | Definition::Interface(_)
+        DeclRef::Source(Definition::Class(_) | Definition::Enum(_) | Definition::Interface(_))
+            | DeclRef::External(
+                ExternDefinition::Class(_)
+                    | ExternDefinition::Enum(_)
+                    | ExternDefinition::Interface(_)
+            )
     )
     .then_some(definition)
 }

@@ -1124,10 +1124,10 @@ fn mint_declared(
 //
 // A package's rows are minted for CONSUMERS only when the package is served
 // from its interface; a source-backed package's declarations are its items,
-// and its rows exist only for export. The `mounted_*` twins of the three
-// declared mints apply that gate (the same one `mounted_type_row` applies to
-// type rows), so a resolution ladder that consults them cannot answer a
-// source item with an extern loc. The ungated mints below are for callers
+// and its rows exist only for export. The `mounted_*` twins of the
+// mints apply that gate (the same one `mounted_type_row` applies to type
+// rows), so a resolution ladder that consults them cannot answer a source
+// item with an extern loc. The ungated mints below are for callers
 // that hold a served-root head already — every caller today sits behind a
 // served gate of its own.
 
@@ -1143,25 +1143,6 @@ pub fn mounted_function_named<'db>(
     name: &Name,
 ) -> Option<ExternFunctionLoc<'db>> {
     served(db, root).then(|| extern_function_named(db, root, namespace, name))?
-}
-
-/// [`extern_class_method`] for a class of a package served from its interface.
-pub fn mounted_class_method<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    class: &DeclName,
-    name: &Name,
-) -> Option<ExternFunctionLoc<'db>> {
-    served(db, class.root()).then(|| extern_class_method(db, class, name))?
-}
-
-/// [`extern_interface_method`] for an interface of a package served from its
-/// interface.
-pub fn mounted_interface_method<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    interface: &DeclName,
-    name: &Name,
-) -> Option<ExternFunctionLoc<'db>> {
-    served(db, interface.root()).then(|| extern_interface_method(db, interface, name))?
 }
 
 /// The free function `namespace.name` of `root`, if exported — by the
