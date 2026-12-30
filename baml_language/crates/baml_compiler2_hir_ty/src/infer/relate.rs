@@ -212,21 +212,14 @@ impl<'db> InferenceContext<'db> {
     /// One side of a `Sub` pair, spelled so that structure can relate.
     fn normalized_operand(&self, ty: &Ty, other: &Ty) -> Ty {
         let ty = match (ty.kind(), other.kind()) {
-            // A function-type alias used as contextual type information must
-            // expose its parameter/return slots so they can determine a
-            // generic function value's instantiation
-            // (`let f: StringCallback = identity`). Shape-directed: expanding
-            // every alias here would erase nominal alias identity from
-            // unrelated diagnostics.
-            (InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..), InferTy::Function { .. }) => {
-                self.expand_alias_ty(ty)
-            }
-            // Generic type aliases are always acyclic and transparent, so in
-            // a pair with variables they unfold for the structural rules to
-            // infer through them. A bare variable opposite keeps the alias
-            // name as its bound.
-            (InferTy::GenericTypeAlias(..), _)
-                if !is_infer_var(other) && (ty.has_infer() || other.has_infer()) =>
+            // An alias is the type it names, so it unfolds where the
+            // structural rules must see through it: against a function type
+            // (`let f: StringCallback = identity`), and in a pair with
+            // variables to infer. A bare variable opposite keeps the alias
+            // name as its bound, and a ground pair keeps it for diagnostics.
+            (InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..), against)
+                if matches!(against, InferTy::Function { .. })
+                    || !is_infer_var(other) && (ty.has_infer() || other.has_infer()) =>
             {
                 self.expand_alias_ty(ty)
             }
@@ -338,12 +331,9 @@ impl<'db> InferenceContext<'db> {
             match remainder.as_slice() {
                 [] => return true,
                 [source] => {
-                    let unfold = |ty: &Ty| match ty.kind() {
-                        InferTy::GenericTypeAlias(..) => self.expand_alias_ty(ty),
-                        _ => ty.clone(),
-                    };
-                    let source = unfold(source);
-                    if let Some(home) = unique_home(&source, open.iter().map(unfold)) {
+                    let source = self.expand_alias_ty(source);
+                    let targets = open.iter().map(|target| self.expand_alias_ty(target));
+                    if let Some(home) = unique_home(&source, targets) {
                         return self.sub(&source, &home);
                     }
                 }
