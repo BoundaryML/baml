@@ -11,12 +11,18 @@ use baml_bcu::{
         FuncUse, GlobalUse, ImplKey, ImplRule, MirVisitorMut, RuntimeInterfaceBound, TyTemplate,
     },
 };
-use baml_type::wire::{DepSlot, Digest};
+use baml_type::{
+    WireName,
+    wire::{DepSlot, Digest},
+};
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::types::{
-    LinkedFile, LinkedMirProgram, LinkedPackage, MirLinkError, MirPackageInput, PackageIdx,
+use crate::{
+    dynamic::extern_func,
+    types::{
+        LinkedFile, LinkedMirProgram, LinkedPackage, MirLinkError, MirPackageInput, PackageIdx,
+    },
 };
 
 /// Prefix-sum global ID ranges for one package.
@@ -51,6 +57,10 @@ struct ResolvedPackage<'a, 'm> {
     layout: PackageLayout,
     type_map: Vec<TypeDefId>,
     global_map: Vec<GlobalId>,
+    /// What other packages import from this one and its module lacks, already
+    /// relocated, by [`Relocator::lookup_key`]. Their ids follow its own
+    /// functions'.
+    externs: Vec<(FuncKey, LocalFunc)>,
 }
 
 impl ResolvedPackage<'_, '_> {
@@ -74,6 +84,7 @@ pub(crate) fn link_and_relocate(
     meta_digests: &[Digest],
     bound_deps: &[Vec<PackageIdx>],
     init_order: Vec<PackageIdx>,
+    has_stub_packages: bool,
 ) -> Result<LinkedMirProgram, MirLinkError> {
     // 1. Prefix sums over files, local type_defs, local globals, local funcs.
     let layouts = compute_prefix_sums(inputs)?;
@@ -147,12 +158,16 @@ pub(crate) fn link_and_relocate(
                 layout,
                 type_map,
                 global_map,
+                externs: Vec::new(),
             })
         })
         .collect();
-    let resolved: Vec<ResolvedPackage<'_, '_>> = resolved_results
+    let mut resolved: Vec<ResolvedPackage<'_, '_>> = resolved_results
         .into_iter()
         .collect::<Result<Vec<_>, MirLinkError>>()?;
+    if has_stub_packages {
+        add_externs(&mut resolved, &type_exports, root_package)?;
+    }
 
     // 4. Populate `func_exports` using global `TypeDefId`s / `GlobalId`s.
     let func_exports = build_func_exports(&resolved)?;
@@ -197,7 +212,7 @@ pub(crate) fn link_and_relocate(
         funcs,
         impl_rules,
         well_known_types,
-        has_stub_packages: false,
+        has_stub_packages,
     })
 }
 
@@ -379,6 +394,59 @@ fn canonicalize_relocated_impl_rule(rule: &mut ImplRule) {
     sort_by_name(&mut rule.interface_assoc);
 }
 
+/// Give the mounted packages of a dynamic link, which come without code, the
+/// functions that `root` imports from them. One that no package offers is left
+/// to fail as an unresolved import.
+fn add_externs(
+    packages: &mut [ResolvedPackage<'_, '_>],
+    type_exports: &FxHashMap<ExportKey, TypeDefId>,
+    root: PackageIdx,
+) -> Result<(), MirLinkError> {
+    let mut externs: Vec<Vec<(FuncKey, LocalFunc)>> = vec![Vec::new(); packages.len()];
+    let mut seen = FxHashSet::default();
+    let importer = &packages[root.as_usize()];
+    let relocator = importer.relocator(&[], &[]);
+    let owner_of = |id: TypeDefId| {
+        packages.partition_point(|package| package.layout.type_defs.end <= id.raw())
+    };
+    let path_of = |id: TypeDefId| {
+        let owner = &packages[owner_of(id)];
+        let local = (id.raw() - owner.layout.type_defs.start) as usize;
+        let decl = &owner.input.module.type_defs.locals()[local];
+        (&decl.namespace[..], &decl.name)
+    };
+    for import in importer.input.module.funcs.imports() {
+        let key = relocator.lookup_key(import);
+        let owner = match &key {
+            FuncKey::Free(name) => name.slot().0 as usize,
+            FuncKey::ImplMethod { slot, .. } => slot.0 as usize,
+            FuncKey::Method { class, .. } => owner_of(*class),
+            _ => continue,
+        };
+        let package = &packages[owner];
+        let type_named = |name: &WireName| {
+            let owner = *package.bound.get(name.slot().0 as usize)?;
+            let path = (owner, name.namespace().clone(), name.name().clone());
+            type_exports.get(&path).copied()
+        };
+        if package.pkg != root
+            && !seen.contains(&key)
+            && let Some(func) = extern_func(package.input.meta, &key, path_of, type_named)
+        {
+            seen.insert(key.clone());
+            externs[owner].push((key, func));
+        }
+    }
+
+    let mut cursor = 0;
+    for (package, externs) in packages.iter_mut().zip(externs) {
+        let count = package.input.module.funcs.local_len() + externs.len();
+        package.layout.funcs = add_u32(&mut cursor, count, "funcs")?;
+        package.externs = externs;
+    }
+    Ok(())
+}
+
 /// Every function of the link another package may import, by its
 /// [`Relocator::lookup_key`].
 fn build_func_exports(
@@ -402,6 +470,11 @@ fn build_func_exports(
                     detail: format!("{:?} (also {first:?})", local_func.key),
                 });
             }
+        }
+        let first_extern =
+            package.layout.funcs.end - u32::try_from(package.externs.len()).expect("fits u32");
+        for (id, (key, _)) in (first_extern..).zip(&package.externs) {
+            func_exports.insert(key.clone(), FuncId::new(id));
         }
     }
 
@@ -434,12 +507,14 @@ fn relocate_package(
     }
     for import_key in m.funcs.imports() {
         let key = package.relocator(&[], &[]).lookup_key(import_key);
-        let global_id = func_exports.get(&key).copied().ok_or_else(|| {
-            MirLinkError::UnresolvedFuncImport {
-                package: input.display_name.clone(),
-                detail: format!("{key:?}"),
-            }
-        })?;
+        let global_id =
+            func_exports
+                .get(&key)
+                .copied()
+                .ok_or_else(|| MirLinkError::UnresolvedFuncImport {
+                    package: input.display_name.clone(),
+                    detail: format!("{key:?}"),
+                })?;
         func_map.push(global_id);
     }
 
@@ -473,6 +548,7 @@ fn relocate_package(
         .locals()
         .iter()
         .map(|f| (pkg, ctx.relocated(f, Relocator::visit_local_func)))
+        .chain(package.externs.iter().map(|(_, f)| (pkg, f.clone())))
         .collect();
     let impl_rules = m
         .impl_rules

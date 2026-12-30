@@ -2026,11 +2026,12 @@ mod tests {
                 },
             );
 
-        // Newly compiled package `app` with a local class `Local`, global `G`, and free function `main`.
+        // Newly compiled package `app` with a local class `Local`, global `G`, and free function `main`,
+        // which imports `dep.sub.make`.
         let mut app_meta = testing::meta("app");
         testing::direct(&mut app_meta.dependencies, "dep", &dep_meta);
         let mut root_module = testing::module(&app_meta, &["main.baml"]);
-        testing::direct(&mut root_module.dependencies, "dep", &dep_meta);
+        let dep = testing::direct(&mut root_module.dependencies, "dep", &dep_meta);
         root_module.type_defs.push_local(testing::type_def(
             "Local",
             LocalTypeDecl::Class(testing::class_decl(vec![testing::class_field(
@@ -2052,6 +2053,8 @@ mod tests {
                 testing::body(vec![testing::tmp(RuntimeTy::Null)], vec![testing::ret(0)]),
             ),
         ));
+        let make = WireName::qualified(dep, vec![Name::new("sub")], Name::new("make"));
+        root_module.funcs.push_import(FuncKey::Free(make));
         let root_module = root_module
             .finish()
             .expect("test root module is deterministic");
@@ -2102,6 +2105,10 @@ mod tests {
         // Intern a foreign pointer slot for `dep.sub.Item` and `dep.sub.make`.
         let dep_item_tid = TypeDefId::new(0);
         let dep_make_fid = FuncId::new(0);
+        assert_eq!(
+            linked.program.func(dep_make_fid).1.key,
+            FuncKey::Free(WireName::own(vec![Name::new("sub")], Name::new("make")))
+        );
         let item_sym = plan.foreign_type_symbol(&mut arena, dep_item_tid);
         let make_sym = plan.foreign_func_symbol(&mut arena, dep_make_fid, true);
         let _item_slot = baked.intern_foreign_ptr(&mut arena, item_sym);

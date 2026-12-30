@@ -5,7 +5,7 @@
 //! previously loaded user/dynamic packages) is converted into a lightweight stub
 //! [`BcuModule`] synthesized solely from its [`BcuMeta`], then linked with the
 //! newly compiled root package's [`BcuModule`] through the standard
-//! [`crate::link`] pipeline.
+//! [`crate::link`] pipeline, which adds the functions the root imports.
 
 use baml_base::{LangPackage, Name};
 use baml_bcu::{
@@ -13,15 +13,11 @@ use baml_bcu::{
     ExportedType, FuncId, FuncKey, LocalClassDecl, LocalClassField, LocalEnumDecl,
     LocalEnumVariant, LocalFunc, LocalGlobal, LocalInterfaceDecl, LocalInterfaceField,
     LocalInterfaceMethod, LocalTypeDecl, LocalTypeDef, RustClassMeta, SymbolTable, TypeDefId,
-    WellKnownType, WireRef,
-    mir::{
-        FunctionOrigin, ImplKey, MirFunction, MirFunctionKind, RealizedTy, RuntimeInterfaceBound,
-        RuntimeTy, TyTemplate, TyTemplateInterface,
-    },
+    WellKnownType,
+    mir::{FunctionOrigin, MirFunction, MirFunctionKind, RealizedTy, RuntimeTy, TyTemplate},
 };
 use baml_type::{
-    BuiltinKind, CallLayout, ClassCrossing, Interface, ParamTy, Ty, TyTemplateFunctionParamTy,
-    WireName, wire::DepSlot,
+    BuiltinKind, CallLayout, ClassCrossing, FunctionParamMode, WireName, wire::DepSlot,
 };
 use rustc_hash::FxHashMap;
 
@@ -53,14 +49,10 @@ pub struct MountedPackageInput<'a> {
 }
 
 /// Output of [`link_dynamic`]: a [`LinkedMirProgram`] where `root_package`
-/// carries real MIR bodies and all other packages are interface-only stubs,
-/// plus side maps for resolving external `implements`-block method calls.
+/// carries real MIR bodies and all other packages are interface-only stubs.
 #[derive(Clone, Debug)]
 pub struct LinkedDynamicProgram {
     pub program: LinkedMirProgram,
-    /// For each stub `FuncId` corresponding to an `ExportedImpl` method on a
-    /// mounted package: `(owning_pkg_idx, impl_idx_in_meta, method_name)`.
-    pub external_impl_methods: FxHashMap<FuncId, (PackageIdx, u32, String)>,
 }
 
 /// Links a single newly compiled package (`root_meta`, `root_bcu`) against
@@ -73,14 +65,10 @@ pub fn link_dynamic(
     root_meta: &BcuMeta,
     root_bcu: &BcuModule,
 ) -> Result<LinkedDynamicProgram, MirLinkError> {
-    let mut stub_modules: Vec<BcuModule> = Vec::with_capacity(mounted.len());
-    let mut per_pkg_impl_methods: Vec<Vec<(u32, u32, String)>> = Vec::with_capacity(mounted.len());
-
-    for pkg in mounted {
-        let (stub, impl_methods) = stub_bcu_from_meta(pkg.meta, pkg.kind);
-        stub_modules.push(stub);
-        per_pkg_impl_methods.push(impl_methods);
-    }
+    let stub_modules: Vec<BcuModule> = mounted
+        .iter()
+        .map(|pkg| stub_bcu_from_meta(pkg.meta, pkg.kind))
+        .collect();
 
     let mut inputs: Vec<MirPackageInput<'_>> = Vec::with_capacity(mounted.len() + 1);
     for (pkg, stub) in mounted.iter().zip(&stub_modules) {
@@ -106,35 +94,15 @@ pub fn link_dynamic(
         module: root_bcu,
     });
 
-    let mut program = crate::link(&inputs, root_package)?;
-    program.has_stub_packages = true;
-
-    let mut external_impl_methods = FxHashMap::default();
-    for (pkg_idx_usize, impl_methods) in per_pkg_impl_methods.into_iter().enumerate() {
-        let pkg_idx = PackageIdx::of(pkg_idx_usize);
-        let func_base = program.package(pkg_idx).func_range.start;
-        for (local_func_idx, impl_idx, method_name) in impl_methods {
-            let global_fid = FuncId::new(func_base + local_func_idx);
-            external_impl_methods.insert(global_fid, (pkg_idx, impl_idx, method_name));
-        }
-    }
-
-    Ok(LinkedDynamicProgram {
-        program,
-        external_impl_methods,
-    })
+    let program = crate::link_packages(&inputs, root_package, true)?;
+    Ok(LinkedDynamicProgram { program })
 }
 
-/// Synthesizes a minimal, valid stub [`BcuModule`] from a [`BcuMeta`] so the
-/// standard MIR linker can bind imports from a consumer package without ever
-/// compiling or carrying the dependency's MIR bodies.
-///
-/// Returns `(stub_module, impl_methods)` where each `impl_methods` entry is
-/// `(local_func_index, impl_index_in_meta, method_name)`.
-pub fn stub_bcu_from_meta(
-    meta: &BcuMeta,
-    kind: PackageKind,
-) -> (BcuModule, Vec<(u32, u32, String)>) {
+/// Synthesizes a stub [`BcuModule`] from a [`BcuMeta`]: the package's types and
+/// globals, and the default methods of its interfaces, which dispatch can reach
+/// without the consumer importing them. Every other function a consumer uses is
+/// added by [`extern_func`].
+fn stub_bcu_from_meta(meta: &BcuMeta, kind: PackageKind) -> BcuModule {
     type IfaceDefaultWork<'a> = (
         TypeDefId,
         &'a [ExportedFunction<WireName>],
@@ -144,11 +112,8 @@ pub fn stub_bcu_from_meta(
     let mut globals = SymbolTable::new();
     let mut funcs = SymbolTable::new();
     let mut local_type_index: FxHashMap<(Vec<Name>, Name), TypeDefId> = FxHashMap::default();
-    let mut import_type_index: FxHashMap<WireName, TypeDefId> = FxHashMap::default();
-    let mut impl_methods: Vec<(u32, u32, String)> = Vec::new();
 
     // 1. Pre-populate all local nominal type definitions in deterministic `meta.rows.types` order.
-    let mut class_method_work: Vec<(TypeDefId, &[ExportedFunction<WireName>])> = Vec::new();
     let mut iface_default_work: Vec<IfaceDefaultWork<'_>> = Vec::new();
 
     for (ns, items) in &meta.rows.types {
@@ -156,7 +121,6 @@ pub fn stub_bcu_from_meta(
             let decl = match exp_ty {
                 ExportedType::Class {
                     body,
-                    methods,
                     generic_params,
                     is_panic,
                     ..
@@ -214,7 +178,6 @@ pub fn stub_bcu_from_meta(
                         }),
                     });
                     local_type_index.insert((ns.clone(), name.clone()), tid);
-                    class_method_work.push((tid, methods.as_slice()));
                     continue;
                 }
                 ExportedType::Enum { variants, .. } => LocalTypeDecl::Enum(LocalEnumDecl {
@@ -313,98 +276,7 @@ pub fn stub_bcu_from_meta(
         }
     }
 
-    // 3. Free functions (`meta.rows.functions`).
-    // Call-site-sensitive `inline` functions (`uses_call_site == true`) have
-    // no standalone `.bcu` slot in their defining package (BEP-105), so omit
-    // them from the stub table too.
-    let mut existing_free_keys: rustc_hash::FxHashSet<(Vec<Name>, Name)> =
-        rustc_hash::FxHashSet::default();
-    for (ns, items) in &meta.rows.functions {
-        for (name, func) in items {
-            if func.inline.as_ref().is_some_and(|i| i.uses_call_site) {
-                continue;
-            }
-            existing_free_keys.insert((ns.clone(), name.clone()));
-            let key = FuncKey::Free(WireName::qualified(DepSlot::SELF, ns.clone(), name.clone()));
-            funcs.push_local(stub_local_func(key, func));
-        }
-    }
-    // Also stub any package-private free helper referenced by `meta.inline_mir`
-    // that isn't already in `meta.rows.functions` so a dynamically compiled
-    // scion that expands an inline function can resolve the private helper with
-    // its exact call arity.
-    let inline_call_arities = infer_inline_helper_arities(&meta.inline_mir);
-    for (idx, key) in meta.inline_mir.funcs.iter().enumerate() {
-        let arity = inline_call_arities.get(&idx).copied().unwrap_or(0);
-        if let FuncKey::Free(wire) = key
-            && wire.slot() == DepSlot::SELF
-            && existing_free_keys.insert((wire.namespace().clone(), wire.name().clone()))
-        {
-            funcs.push_local(stub_local_func_private(key.clone(), arity));
-        }
-    }
-
-    // 4. Class inherent methods (and attach FuncIds onto each stub `LocalClassDecl::methods`).
-    let mut existing_class_methods: FxHashMap<TypeDefId, rustc_hash::FxHashSet<Name>> =
-        FxHashMap::default();
-    for (class_tid, methods) in class_method_work {
-        let mut method_ids = Vec::with_capacity(methods.len());
-        let seen = existing_class_methods.entry(class_tid).or_default();
-        for m in methods {
-            if m.inline.as_ref().is_some_and(|i| i.uses_call_site) {
-                continue;
-            }
-            seen.insert(m.name.clone());
-            let fid = funcs.push_local(stub_local_func(
-                FuncKey::Method {
-                    class: class_tid,
-                    name: m.name.clone(),
-                },
-                m,
-            ));
-            method_ids.push((m.name.clone(), fid));
-        }
-        if let Some(LocalTypeDef {
-            decl: LocalTypeDecl::Class(cls),
-            ..
-        }) = type_defs.locals_mut().get_mut(class_tid.as_usize())
-        {
-            cls.methods = method_ids;
-        }
-    }
-    // Also stub any package-private class methods referenced by `meta.inline_mir`.
-    for (idx, key) in meta.inline_mir.funcs.iter().enumerate() {
-        if let FuncKey::Method { class, name } = key
-            && let Some(td_ref) = meta.inline_mir.type_defs.get(class.as_usize())
-            && td_ref.wire_name().slot() == DepSlot::SELF
-            && let Some(&stub_class_tid) = local_type_index.get(&(
-                td_ref.wire_name().namespace().clone(),
-                td_ref.wire_name().name().clone(),
-            ))
-            && existing_class_methods
-                .entry(stub_class_tid)
-                .or_default()
-                .insert(name.clone())
-        {
-            let arity = inline_call_arities.get(&idx).copied().unwrap_or(0);
-            let fid = funcs.push_local(stub_local_func_private(
-                FuncKey::Method {
-                    class: stub_class_tid,
-                    name: name.clone(),
-                },
-                arity,
-            ));
-            if let Some(LocalTypeDef {
-                decl: LocalTypeDecl::Class(cls),
-                ..
-            }) = type_defs.locals_mut().get_mut(stub_class_tid.as_usize())
-            {
-                cls.methods.push((name.clone(), fid));
-            }
-        }
-    }
-
-    // 5. Interface default methods + `default implements` methods (BEP-104).
+    // 3. Interface default methods + `default implements` methods (BEP-104).
     for (iface_tid, defaults, default_impl_methods) in iface_default_work {
         let mut default_ids: Vec<(Name, FuncId)> = Vec::with_capacity(defaults.len());
         for m in defaults {
@@ -413,7 +285,7 @@ pub fn stub_bcu_from_meta(
                     interface: iface_tid,
                     name: m.name.clone(),
                 },
-                m,
+                Some(m),
             ));
             default_ids.push((m.name.clone(), fid));
         }
@@ -426,7 +298,7 @@ pub fn stub_bcu_from_meta(
                             interface: iface_tid,
                             name: m.name.clone(),
                         },
-                        m,
+                        Some(m),
                     ));
                     (m.name.clone(), fid)
                 })
@@ -446,79 +318,14 @@ pub fn stub_bcu_from_meta(
         }
     }
 
-    // 6. Exported `implements`-block methods (so consumers calling e.g. `dep.Maker.make(5)`
-    //    bind cleanly to the stub `FuncKey::ImplMethod`).
-    let mut intern_wire_type = |wn: &WireName| -> TypeDefId {
-        if wn.slot() == DepSlot::SELF
-            && let Some(&tid) = local_type_index.get(&(wn.namespace().clone(), wn.name().clone()))
-        {
-            return tid;
-        }
-        if let Some(&tid) = import_type_index.get(wn) {
-            return tid;
-        }
-        let tid = type_defs.push_import(WireRef::new(wn.clone()));
-        import_type_index.insert(wn.clone(), tid);
-        tid
-    };
-
-    let mut per_iface_rule_count: FxHashMap<TypeDefId, u32> = FxHashMap::default();
-    for exp_impl in &meta.rows.impls {
-        let iface_tid = intern_wire_type(&exp_impl.interface.name);
-        let rule_idx_slot = per_iface_rule_count.entry(iface_tid).or_insert(0);
-        let rule_index_for_iface = *rule_idx_slot;
-        *rule_idx_slot += 1;
-        let for_ty_pattern = wire_ty_to_template(
-            &exp_impl.for_ty_pattern,
-            &exp_impl.generic_params,
-            &mut intern_wire_type,
-        );
-        let interface_args: Vec<TyTemplate> = exp_impl
-            .interface
-            .generics
-            .iter()
-            .map(|t| wire_ty_to_template(t, &exp_impl.generic_params, &mut intern_wire_type))
-            .collect();
-        let generic_param_bounds: Vec<Vec<RuntimeInterfaceBound>> = exp_impl
-            .param_bounds
-            .iter()
-            .map(|bounds| {
-                bounds
-                    .iter()
-                    .map(|b| {
-                        wire_iface_to_bound(b, &exp_impl.generic_params, &mut intern_wire_type)
-                    })
-                    .collect()
-            })
-            .collect();
-        let impl_key = ImplKey {
-            interface: iface_tid,
-            for_ty_pattern,
-            interface_args,
-            generic_param_bounds,
-        };
-        for m in &exp_impl.methods {
-            let local_idx = u32::try_from(funcs.local_len()).expect("func count fits u32");
-            funcs.push_local(stub_local_func(
-                FuncKey::ImplMethod {
-                    slot: DepSlot::SELF,
-                    impl_key: Box::new(impl_key.clone()),
-                    name: m.name.clone(),
-                },
-                m,
-            ));
-            impl_methods.push((local_idx, rule_index_for_iface, m.name.as_str().to_owned()));
-        }
-    }
-
-    // 7. Well-known types for `LangPackage::Baml`.
+    // 4. Well-known types for `LangPackage::Baml`.
     let well_known_types = if kind == PackageKind::Language(LangPackage::Baml) {
         collect_stub_well_known_types(&local_type_index)
     } else {
         Vec::new()
     };
 
-    let module = BcuModuleTables {
+    BcuModuleTables {
         meta_digest: meta.payload_digest(),
         compiler_version: COMPILER_VERSION.to_owned(),
         claimed_version: None,
@@ -536,9 +343,7 @@ pub fn stub_bcu_from_meta(
         well_known_types,
     }
     .finish()
-    .expect("stub BcuModuleTables is in deterministic form");
-
-    (module, impl_methods)
+    .expect("stub BcuModuleTables is in deterministic form")
 }
 
 fn stub_interface_method(m: &ExportedFunction<WireName>) -> LocalInterfaceMethod {
@@ -552,53 +357,105 @@ fn stub_interface_method(m: &ExportedFunction<WireName>) -> LocalInterfaceMethod
     }
 }
 
-fn infer_inline_helper_arities(section: &baml_bcu::InlineMirSection) -> FxHashMap<usize, usize> {
-    fn scan_func(func: &MirFunction, out: &mut FxHashMap<usize, usize>) {
-        if let MirFunctionKind::Bytecode(body) = &func.kind {
-            for block in &body.blocks {
-                if let Some(baml_bcu::mir::Terminator::Call {
-                    callee: baml_bcu::mir::Operand::Constant(baml_bcu::mir::Constant::Function(fid)),
-                    args,
-                    ntypeargs,
-                    has_trace,
-                    ..
-                }) = &block.terminator
-                {
-                    let val_arity = args
-                        .len()
-                        .saturating_sub(*ntypeargs)
-                        .saturating_sub(usize::from(*has_trace));
-                    out.entry(fid.as_usize()).or_insert(val_arity);
-                }
+/// The function `key` that a consumer imports from the mounted package of
+/// `meta`, without its body. `None` if the package has no such function.
+///
+/// `key` is as the whole link spells it. `path_of` gives the namespace and name
+/// of a type of the link, and `type_named` the type that `meta` calls a name.
+pub(crate) fn extern_func<'a>(
+    meta: &BcuMeta,
+    key: &FuncKey,
+    path_of: impl Fn(TypeDefId) -> (&'a [Name], &'a Name),
+    type_named: impl Fn(&WireName) -> Option<TypeDefId>,
+) -> Option<LocalFunc> {
+    let mut own_key = key.clone();
+    let exported = match &mut own_key {
+        FuncKey::Free(wire) => {
+            *wire = WireName::own(wire.namespace().clone(), wire.name().clone());
+            meta.rows
+                .functions
+                .get(wire.namespace())
+                .and_then(|items| items.get(wire.name()))
+        }
+        FuncKey::Method { class, name } => {
+            let (namespace, class) = path_of(*class);
+            match meta.rows.types.get(namespace)?.get(class)? {
+                ExportedType::Class { methods, .. } => methods.iter().find(|m| m.name == *name),
+                _ => None,
             }
         }
-        for lam in &func.lambdas {
-            scan_func(lam, out);
+        FuncKey::ImplMethod {
+            slot,
+            impl_key,
+            name,
+        } => {
+            *slot = DepSlot::SELF;
+            meta.rows
+                .impls
+                .iter()
+                .filter(|exp| type_named(&exp.interface.name) == Some(impl_key.interface))
+                .flat_map(|exp| &exp.methods)
+                .find(|m| m.name == *name)
         }
+        _ => None,
     }
-    let mut out = FxHashMap::default();
-    for body in &section.bodies {
-        scan_func(body, &mut out);
-    }
-    out
+    // Such a function is only ever expanded in place (BEP-105).
+    .filter(|func| !func.inline.as_ref().is_some_and(|i| i.uses_call_site));
+
+    // An inline function that the consumer expanded can call private functions
+    // of its package.
+    let inline = &meta.inline_mir;
+    let called_inline = || {
+        inline.funcs.iter().any(|called| match (called, &own_key) {
+            (FuncKey::Free(called), FuncKey::Free(wanted)) => called == wanted,
+            (
+                FuncKey::Method { class, name },
+                FuncKey::Method {
+                    class: wanted,
+                    name: wanted_name,
+                },
+            ) => {
+                name == wanted_name
+                    && inline
+                        .type_defs
+                        .get(class.as_usize())
+                        .is_some_and(|ty| type_named(ty.wire_name()) == Some(*wanted))
+            }
+            _ => false,
+        })
+    };
+    (exported.is_some() || called_inline()).then(|| stub_local_func(own_key.clone(), exported))
 }
 
-fn stub_local_func_private(key: FuncKey, arity: usize) -> LocalFunc {
+/// `func` is `None` for a private function, of which only the name is known.
+fn stub_local_func(key: FuncKey, func: Option<&ExportedFunction<WireName>>) -> LocalFunc {
+    let params = func.map_or(&[][..], |func| &func.params[..]);
     LocalFunc {
         key,
         file: None,
         body: MirFunction {
-            arity,
+            arity: params.len(),
             span: None,
             kind: MirFunctionKind::Builtin {
-                kind: BuiltinKind::Vm,
+                kind: func
+                    .and_then(|func| func.builtin_kind)
+                    .unwrap_or(BuiltinKind::Vm),
                 native_key__vm_only: None,
                 rust: None,
             },
             lambdas: Vec::new(),
             synthetic: None,
             scoped_type_params: Vec::new(),
-            layout: CallLayout::default(),
+            layout: CallLayout(
+                params
+                    .iter()
+                    .map(|p| {
+                        p.name
+                            .clone()
+                            .filter(|_| p.mode == FunctionParamMode::Optional)
+                    })
+                    .collect(),
+            ),
             signature: None,
             origin: FunctionOrigin::UserDefined,
             body_meta: None,
@@ -607,185 +464,6 @@ fn stub_local_func_private(key: FuncKey, arity: usize) -> LocalFunc {
             inline_scopes: Vec::new(),
         },
         tags: Vec::new(),
-    }
-}
-
-fn stub_local_func(key: FuncKey, func: &ExportedFunction<WireName>) -> LocalFunc {
-    let arity = func.params.len();
-    let layout = CallLayout(
-        func.params
-            .iter()
-            .map(|p| {
-                if matches!(p.mode, baml_type::FunctionParamMode::Optional) {
-                    p.name.clone()
-                } else {
-                    None
-                }
-            })
-            .collect(),
-    );
-    LocalFunc {
-        key,
-        file: None,
-        body: MirFunction {
-            arity,
-            span: None,
-            kind: MirFunctionKind::Builtin {
-                kind: func.builtin_kind.unwrap_or(BuiltinKind::Vm),
-                native_key__vm_only: None,
-                rust: None,
-            },
-            lambdas: Vec::new(),
-            synthetic: None,
-            scoped_type_params: Vec::new(),
-            layout,
-            signature: None,
-            origin: FunctionOrigin::UserDefined,
-            body_meta: None,
-            trace_passthrough: false,
-            has_trace_hook: false,
-            inline_scopes: Vec::new(),
-        },
-        tags: Vec::new(),
-    }
-}
-
-fn wire_iface_to_bound(
-    iface: &Interface<WireName>,
-    generic_params: &[ParamTy],
-    intern: &mut impl FnMut(&WireName) -> TypeDefId,
-) -> RuntimeInterfaceBound {
-    RuntimeInterfaceBound {
-        interface: intern(&iface.name),
-        args: iface
-            .generics
-            .iter()
-            .map(|t| wire_ty_to_template(t, generic_params, intern))
-            .collect(),
-        assoc: iface
-            .associated_types
-            .iter()
-            .map(|(n, t)| (n.clone(), wire_ty_to_template(t, generic_params, intern)))
-            .collect(),
-    }
-}
-
-fn wire_ty_to_template(
-    ty: &Ty<WireName>,
-    generic_params: &[ParamTy],
-    intern: &mut impl FnMut(&WireName) -> TypeDefId,
-) -> TyTemplate {
-    match ty {
-        Ty::Null => TyTemplate::Null,
-        Ty::Bool => TyTemplate::Bool,
-        Ty::Int => TyTemplate::Int,
-        Ty::Float => TyTemplate::Float,
-        Ty::String => TyTemplate::String,
-        Ty::Uint8Array => TyTemplate::Uint8Array,
-        Ty::Bigint => TyTemplate::Bigint,
-        Ty::Class(wn, args) => {
-            let tid = intern(wn);
-            let args: Box<[TyTemplate]> = args
-                .iter()
-                .map(|a| wire_ty_to_template(a, generic_params, intern))
-                .collect::<Vec<_>>()
-                .into_boxed_slice();
-            TyTemplate::Class(tid, args)
-        }
-        Ty::Enum(wn) => TyTemplate::Enum(intern(wn)),
-        Ty::EnumVariant(wn, v) => TyTemplate::EnumVariant(intern(wn), v.clone()),
-        Ty::Interface(wn, generics, associated_types) => {
-            let tid = intern(wn);
-            let args = generics
-                .iter()
-                .map(|a| wire_ty_to_template(a, generic_params, intern))
-                .collect::<Vec<_>>()
-                .into_boxed_slice();
-            let assoc = associated_types
-                .iter()
-                .map(|(n, t)| (n.clone(), wire_ty_to_template(t, generic_params, intern)))
-                .collect::<Vec<_>>()
-                .into_boxed_slice();
-            TyTemplate::Interface(tid, args, assoc)
-        }
-        Ty::TypeAlias(wn) => TyTemplate::TypeAlias(intern(wn)),
-        Ty::List(e) => TyTemplate::List(Box::new(wire_ty_to_template(e, generic_params, intern))),
-        Ty::Map { key, value } => TyTemplate::Map {
-            key: Box::new(wire_ty_to_template(key, generic_params, intern)),
-            value: Box::new(wire_ty_to_template(value, generic_params, intern)),
-        },
-        Ty::Tuple(elems) => TyTemplate::Tuple(
-            elems
-                .iter()
-                .map(|e| wire_ty_to_template(e, generic_params, intern))
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        ),
-        Ty::Union(members) => TyTemplate::Union(
-            members
-                .iter()
-                .map(|m| wire_ty_to_template(m, generic_params, intern))
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        ),
-        Ty::Literal(lit, fresh) => TyTemplate::Literal(lit.clone(), *fresh),
-        Ty::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => TyTemplate::Function {
-            params: params
-                .iter()
-                .map(|p| TyTemplateFunctionParamTy {
-                    name: p.name.clone(),
-                    ty: wire_ty_to_template(&p.ty, generic_params, intern),
-                    mode: p.mode,
-                })
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-            ret: Box::new(wire_ty_to_template(ret, generic_params, intern)),
-            throws: Box::new(wire_ty_to_template(throws, generic_params, intern)),
-        },
-        Ty::Future(ok, throws) => TyTemplate::Future(
-            Box::new(wire_ty_to_template(ok, generic_params, intern)),
-            Box::new(wire_ty_to_template(throws, generic_params, intern)),
-        ),
-        Ty::Resource => TyTemplate::Resource,
-        Ty::PromptAst => TyTemplate::PromptAst,
-        Ty::Type => TyTemplate::Type,
-        Ty::Never => TyTemplate::Never,
-        Ty::TypeVar(p) => {
-            let slot = generic_params
-                .iter()
-                .position(|gp| gp.name() == p.name())
-                .unwrap_or(0);
-            TyTemplate::TypeArgRef(u32::try_from(slot).expect("type param index fits u32"))
-        }
-        Ty::AssociatedTypeProjection {
-            base,
-            interface,
-            member,
-        } => TyTemplate::AssociatedTypeProjection {
-            base: Box::new(wire_ty_to_template(base, generic_params, intern)),
-            interface: Box::new(TyTemplateInterface {
-                name: intern(&interface.name),
-                generics: interface
-                    .generics
-                    .iter()
-                    .map(|g| wire_ty_to_template(g, generic_params, intern))
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-                associated_types: interface
-                    .associated_types
-                    .iter()
-                    .map(|(n, t)| (n.clone(), wire_ty_to_template(t, generic_params, intern)))
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-            }),
-            member: member.clone(),
-        },
-        _ => TyTemplate::Unknown,
     }
 }
 
@@ -861,4 +539,152 @@ fn collect_stub_well_known_types(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use baml_bcu::{ExternalCallTarget, ExternalLinkability};
+    use baml_type::Ty;
+
+    use super::*;
+    use crate::testing::*;
+
+    /// A signature-only row of `name() -> int`.
+    fn exported_int_fn(name: &str) -> ExportedFunction<WireName> {
+        ExportedFunction {
+            name: Name::new(name),
+            docstring: None,
+            generic_params: Vec::new(),
+            generic_param_bounds: Vec::new(),
+            params: Vec::new(),
+            return_type: Ty::Int,
+            callable_throws: Ty::Never,
+            builtin_kind: None,
+            target: ExternalCallTarget::Free {
+                function: WireName::own(Vec::new(), Name::new(name)),
+            },
+            linkability: ExternalLinkability::Linkable,
+            is_language_internal: false,
+            is_tagged_template_tag: false,
+            inline: None,
+            origin: FunctionOrigin::UserDefined,
+        }
+    }
+
+    /// Link `app`, whose `main` calls the functions `imports` of the mounted
+    /// package `dep`, which offers `used`, `unused` and the class `C` with the
+    /// methods `get` and `skip`.
+    fn link_against_mounted_dep(
+        imports: impl FnOnce(&mut BcuModuleTables, DepSlot) -> Vec<FuncKey>,
+    ) -> Result<LinkedMirProgram, MirLinkError> {
+        let mut dep_meta = meta("dep");
+        dep_meta.rows.functions.insert(
+            Vec::new(),
+            ["used", "unused"]
+                .map(|name| (Name::new(name), exported_int_fn(name)))
+                .into_iter()
+                .collect(),
+        );
+        dep_meta.rows.types.insert(
+            Vec::new(),
+            [(
+                Name::new("C"),
+                ExportedType::Class {
+                    qtn: WireName::own(Vec::new(), Name::new("C")),
+                    docstring: None,
+                    generic_params: Vec::new(),
+                    generic_param_bounds: Vec::new(),
+                    body: ExportedClassBody::Fields(Vec::new()),
+                    methods: ["get", "skip"].map(exported_int_fn).to_vec(),
+                    is_panic: false,
+                    crossing: ClassCrossing::Fields,
+                    json_omit_nulls: false,
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+
+        let mut app_meta = meta("app");
+        direct(&mut app_meta.dependencies, "dep", &dep_meta);
+        let mut app = module(&app_meta, &["main.baml"]);
+        let slot = direct(&mut app.dependencies, "dep", &dep_meta);
+        let keys = imports(&mut app, slot);
+        let blocks = (0..keys.len())
+            .map(|i| {
+                let callee = FuncId::new(u32::try_from(i).unwrap() + 1);
+                block(i, vec![], call(callee, vec![], 0, i + 1))
+            })
+            .chain([ret(keys.len())])
+            .collect();
+        app.funcs.push_local(func(
+            free("main"),
+            bytecode(0, body(vec![tmp(RuntimeTy::Int)], blocks)),
+        ));
+        for key in keys {
+            app.funcs.push_import(key);
+        }
+        let app = app.finish().unwrap();
+        link_dynamic(
+            &[MountedPackageInput {
+                display_name: Name::new("dep"),
+                kind: PackageKind::Ordinary,
+                edges: Vec::new(),
+                meta: &dep_meta,
+            }],
+            Name::new("app"),
+            vec![PackageEdge {
+                name: Name::new("dep"),
+                target: PackageIdx::new(0),
+            }],
+            &app_meta,
+            &app,
+        )
+        .map(|linked| linked.program)
+    }
+
+    #[test]
+    fn dynamic_link_declares_only_the_functions_the_root_imports() {
+        let program = link_against_mounted_dep(|app, slot| {
+            let class = app.type_defs.push_import(dep_type(slot.0, "C"));
+            vec![
+                dep_free(slot.0, "used"),
+                FuncKey::Method {
+                    class,
+                    name: Name::new("get"),
+                },
+            ]
+        })
+        .unwrap();
+
+        let keys: Vec<&FuncKey> = program.funcs.iter().map(|(_, func)| &func.key).collect();
+        assert_eq!(
+            keys,
+            [
+                &free("used"),
+                &FuncKey::Method {
+                    class: TypeDefId::new(0),
+                    name: Name::new("get"),
+                },
+                &free("main"),
+            ]
+        );
+        let callees: Vec<_> = func_body(&program, 2)
+            .blocks
+            .iter()
+            .filter_map(|block| called_func(block.terminator.as_ref()))
+            .collect();
+        assert_eq!(callees, [FuncId::new(0), FuncId::new(1)]);
+    }
+
+    #[test]
+    fn dynamic_link_names_a_function_the_mounted_package_lacks() {
+        let error = link_against_mounted_dep(|_, slot| vec![dep_free(slot.0, "gone")]).unwrap_err();
+        assert!(matches!(error, MirLinkError::UnresolvedFuncImport { .. }));
+        let message = error.to_string();
+        assert!(
+            message.contains("package `app`") && message.contains("gone"),
+            "{message}"
+        );
+    }
 }
