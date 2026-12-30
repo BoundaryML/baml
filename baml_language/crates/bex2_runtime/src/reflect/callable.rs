@@ -472,6 +472,7 @@ pub unsafe extern "C" fn reflect_signature(
         .expect("reflect.Signature class missing from static metadata");
 
     let mark = w.root_mark();
+    let r_func = w.push_root(f_val);
     let arg_ty_val = {
         let acls_ref = unsafe { arg_cls.as_ref() };
         let head = unsafe { TypeHead::new(*acls_ref.type_tag(), arg_cls.cast::<Object>()) };
@@ -555,6 +556,7 @@ pub unsafe extern "C" fn reflect_signature(
         w.get_root(r_ret),
         w.get_root(r_err),
         w.get_root(r_doc),
+        w.get_root(r_func),
     ];
     let sig_inst = alloc_instance_with_fields(w, sig_cls, &[], &sig_fields);
     w.pop_roots_to(mark);

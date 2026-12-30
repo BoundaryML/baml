@@ -546,6 +546,10 @@ fn lower_one_local_func<'db>(
             member: Option<u32>,
             index: u32,
         },
+        FunctionTagThunk {
+            function: FunctionLoc<'db>,
+            index: u32,
+        },
     }
     let step = match interner.local_func_specs[idx] {
         LocalFuncSpec::Declared(loc) => Step::Declared(loc),
@@ -562,6 +566,9 @@ fn lower_one_local_func<'db>(
             member,
             index,
         },
+        LocalFuncSpec::FunctionTagThunk { function, index } => {
+            Step::FunctionTagThunk { function, index }
+        }
     };
     let func_id = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
 
@@ -622,6 +629,7 @@ fn lower_one_local_func<'db>(
                 key,
                 file: Some(bcu_file),
                 body: mir,
+                tags: interner.build_function_tags(func_loc),
             })
         }
         Step::GlobalInit(binding, global_id) => {
@@ -632,6 +640,7 @@ fn lower_one_local_func<'db>(
                 key: FuncKey::GlobalInit(global_id),
                 file: Some(bcu_file),
                 body: mir,
+                tags: Vec::new(),
             })
         }
         Step::PackageInit => {
@@ -640,6 +649,7 @@ fn lower_one_local_func<'db>(
                 key: FuncKey::PackageInit,
                 file: None,
                 body: mir,
+                tags: Vec::new(),
             })
         }
         Step::TagThunk {
@@ -678,6 +688,22 @@ fn lower_one_local_func<'db>(
                 },
                 file: Some(bcu_file),
                 body: mir,
+                tags: Vec::new(),
+            })
+        }
+        Step::FunctionTagThunk { function, index } => {
+            let checked = baml_compiler2_hir_ty::tags::checked_function_tags(db, function);
+            let resolved = &checked.tags[index as usize];
+            let mir = crate::lower::lower_tag_thunk_direct(db, interner, func_id, resolved, opt)?;
+            let bcu_file = interner.intern_file(function.file(db));
+            Ok(LocalFunc {
+                key: FuncKey::FunctionTagThunk {
+                    function: Box::new(interner.source_func_key(function)),
+                    index,
+                },
+                file: Some(bcu_file),
+                body: mir,
+                tags: Vec::new(),
             })
         }
     }
@@ -1078,6 +1104,7 @@ fn inline_package_parallel(
                     key: orig.key.clone(),
                     file: orig.file,
                     body,
+                    tags: orig.tags.clone(),
                 });
                 continue;
             }

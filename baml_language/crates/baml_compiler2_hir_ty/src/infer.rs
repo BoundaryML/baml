@@ -2267,6 +2267,21 @@ fn infer_enum_tags<'db>(
     infer_body_impl(db, BodyOwnerId::EnumTags(enm))
 }
 
+/// TRACKED: a function's typed-tag argument expressions as its own inference root.
+#[salsa::tracked(returns(ref))]
+fn infer_function_tags<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
+) -> InferenceResult<'db> {
+    if crate::tags::checked_function_tags(db, function)
+        .arg_checks
+        .is_empty()
+    {
+        return InferenceResult::empty(baml_type::Ty::Never);
+    }
+    infer_body_impl(db, BodyOwnerId::FunctionTags(function))
+}
+
 /// The bounds the owner declared — the param env a body owner's inference
 /// runs in (each rigid type variable's declared bound conjunction), in the
 /// declaration side's own plain vocabulary (the lowering ctx and the fact
@@ -2279,9 +2294,10 @@ pub(crate) fn owner_declared_bounds<'db>(
         BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
             crate::lower::function_generic_bounds(db, function)
         }
-        BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
-            FxHashMap::default()
-        }
+        BodyOwnerId::Let(_)
+        | BodyOwnerId::ClassTags(_)
+        | BodyOwnerId::EnumTags(_)
+        | BodyOwnerId::FunctionTags(_) => FxHashMap::default(),
     }
 }
 
@@ -2301,6 +2317,7 @@ pub fn infer_body<'db>(
         BodyOwnerId::ParameterDefaults(function) => infer_parameter_defaults(db, function),
         BodyOwnerId::ClassTags(class) => infer_class_tags(db, class),
         BodyOwnerId::EnumTags(enm) => infer_enum_tags(db, enm),
+        BodyOwnerId::FunctionTags(function) => infer_function_tags(db, function),
     }
 }
 
@@ -2359,6 +2376,7 @@ pub fn checked_body<'db>(
         BodyOwnerId::ParameterDefaults(function) => checked_parameter_defaults(db, function),
         BodyOwnerId::ClassTags(class) => checked_class_tags_body(db, class),
         BodyOwnerId::EnumTags(enm) => checked_enum_tags_body(db, enm),
+        BodyOwnerId::FunctionTags(function) => checked_function_tags_body(db, function),
     }
     .as_ref()
 }
@@ -2401,6 +2419,14 @@ fn checked_enum_tags_body<'db>(
     enm: baml_compiler2_hir::loc::EnumLoc<'db>,
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
     checked_body_impl(db, infer_enum_tags(db, enm))
+}
+
+#[salsa::tracked(returns(ref))]
+fn checked_function_tags_body<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
+) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    checked_body_impl(db, infer_function_tags(db, function))
 }
 
 fn checked_body_impl<'db>(
@@ -2485,7 +2511,7 @@ fn infer_body_impl<'db>(
                 .map(crate::impls::interned_ty),
             None,
         ),
-        BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
+        BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) | BodyOwnerId::FunctionTags(_) => {
             (Vec::new(), Vec::new(), None, None)
         }
     };
@@ -2509,13 +2535,19 @@ fn infer_body_impl<'db>(
                 _ => crate::lower::owner_self_ty(db, function),
             }
         }
-        BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => None,
+        BodyOwnerId::Let(_)
+        | BodyOwnerId::ClassTags(_)
+        | BodyOwnerId::EnumTags(_)
+        | BodyOwnerId::FunctionTags(_) => None,
     };
     let impl_target = match owner {
         BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
             crate::lower::owner_impl_target(db, function, &frame)
         }
-        BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => None,
+        BodyOwnerId::Let(_)
+        | BodyOwnerId::ClassTags(_)
+        | BodyOwnerId::EnumTags(_)
+        | BodyOwnerId::FunctionTags(_) => None,
     };
     let lower = lower_ctx_for_file(db, owner.file(db))
         .with_frame(frame)
@@ -2554,13 +2586,16 @@ fn infer_body_impl<'db>(
             ctx.check_tag_values(arena);
             ctx.backfill_untyped_patterns(arena);
         }
-    } else if matches!(owner, BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_)) {
+    } else if owner.is_tags() {
         // The tag arena has no single root: each matched tag argument checks
         // against its `build_tag` parameter's declared type and must satisfy
         // the compile-time constant expression gate.
         let arg_checks: &[(ExprId, Option<baml_type::Ty>)] = match owner {
             BodyOwnerId::ClassTags(class) => &crate::tags::checked_class_tags(db, class).arg_checks,
             BodyOwnerId::EnumTags(enm) => &crate::tags::checked_enum_tags(db, enm).arg_checks,
+            BodyOwnerId::FunctionTags(function) => {
+                &crate::tags::checked_function_tags(db, function).arg_checks
+            }
             _ => unreachable!(),
         };
         if let Some(arena) = body.expr_body() {
@@ -3010,9 +3045,9 @@ impl<'db> InferenceContext<'db> {
         let metadata_scope = if Some(scope) == self.owner_scope {
             match self.owner {
                 BodyOwnerId::ParameterDefaults(_) => ExprMetadataScope::ParameterDefault(scope),
-                BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
-                    ExprMetadataScope::TagArg(scope)
-                }
+                BodyOwnerId::ClassTags(_)
+                | BodyOwnerId::EnumTags(_)
+                | BodyOwnerId::FunctionTags(_) => ExprMetadataScope::TagArg(scope),
                 BodyOwnerId::Function(_) | BodyOwnerId::Let(_) => ExprMetadataScope::Body(scope),
             }
         } else {
@@ -3531,7 +3566,10 @@ impl<'db> InferenceContext<'db> {
             BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
                 Some(function)
             }
-            BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => None,
+            BodyOwnerId::Let(_)
+            | BodyOwnerId::ClassTags(_)
+            | BodyOwnerId::EnumTags(_)
+            | BodyOwnerId::FunctionTags(_) => None,
         }
     }
 

@@ -7,7 +7,8 @@ use crate::{
     arena::{ArenaList, ArenaMap, ArenaOption},
 };
 
-/// One baked typed tag attached to a class, field, enum, or variant.
+/// One baked typed tag attached to a class, field, enum, variant, or
+/// function.
 #[derive(crate::Bake)]
 #[repr(C)]
 pub struct TagEntry {

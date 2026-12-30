@@ -453,6 +453,7 @@ impl Runtime {
             type_args,
             ArenaList::empty(),
             None,
+            ArenaList::empty(),
             capture_count,
             0,
         ));

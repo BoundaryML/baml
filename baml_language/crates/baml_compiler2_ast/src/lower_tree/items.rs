@@ -579,6 +579,11 @@ impl<'t> Items<'t> {
         let is_language_internal =
             self.is_stdlib && self.has_directive(func.docs, DirectiveKind::Internal);
         let is_inline = func.inline_kw.is_some();
+        let mut tag_ctx = LoweringContext::new();
+        let attributes = self.attributes(func.docs, &mut tag_ctx);
+        let (tag_expr_body, tag_source_map, tag_diags, tag_env_refs) = tag_ctx.finish(None);
+        self.diags.extend(tag_diags);
+        self.env_var_refs.extend(tag_env_refs);
 
         Some(ast::FunctionDef {
             name,
@@ -602,6 +607,11 @@ impl<'t> Items<'t> {
             rust_crate,
             rust_crate_span,
             trace_hook,
+            attributes,
+            tag_exprs: TagExprs {
+                exprs: tag_expr_body,
+                source_map: tag_source_map,
+            },
             span,
             name_span,
         })

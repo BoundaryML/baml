@@ -245,7 +245,9 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// Version 59: AI functions removed — `FunctionMeta::Llm`,
 /// `FunctionOrigin::Companion` and `ExportedFunction::is_llm` are gone, so
 /// the discriminants after the two variants move down.
-pub const FORMAT_VERSION: u32 = 59;
+/// Version 60: functions take typed `@` tags — `LocalFunc` gained `tags`,
+/// `FuncKey` gained `FunctionTagThunk`, and `StaticFuncDesc` gained `tags`.
+pub const FORMAT_VERSION: u32 = 60;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

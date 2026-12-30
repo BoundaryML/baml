@@ -298,6 +298,7 @@ mod tests {
                 has_trace_hook: false,
                 inline_scopes: Vec::new(),
             },
+            tags: Vec::new(),
         }
     }
 

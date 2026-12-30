@@ -214,6 +214,7 @@ mod tests {
             key,
             file: None,
             body,
+            tags: Vec::new(),
         }
     }
 

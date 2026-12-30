@@ -428,8 +428,8 @@ pub(crate) enum DocProblem {
 /// What a run of docs belongs to: decides what its directives may be.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum DocOwner<'a> {
-    /// A function definition, named once its name has parsed: directives are
-    /// its attributes, with one trace hook at most.
+    /// A function definition, named once its name has parsed: attributes and
+    /// directives, with one trace hook at most.
     Function { name: Option<&'a str> },
     /// An interface definition: accepts `//baml:in_class_only`; function
     /// directives are rejected. Its attributes are rejected by name later.
@@ -632,11 +632,11 @@ fn alloc_attribute(
     owner: DocOwner<'_>,
 ) -> Id<Attribute> {
     match owner {
-        DocOwner::Interface | DocOwner::Data => {}
-        DocOwner::Function { .. } | DocOwner::Other => {
+        DocOwner::Function { .. } | DocOwner::Interface | DocOwner::Data => {}
+        DocOwner::Other => {
             let range = p.cur.text_range(tokens);
             p.error(
-                "attributes can only be attached to classes, enums, class fields and enum variants",
+                "attributes can only be attached to functions, classes, enums, class fields and enum variants",
                 range,
             );
         }
@@ -660,7 +660,7 @@ fn reject_docs(p: &mut Parser<'_, '_>, docs: &[DocPart]) -> Option<Id<Bogus>> {
     let error = if docs.iter().any(|doc| matches!(doc, DocPart::Attribute(_))) {
         ParseError::InvalidSyntax {
             message:
-                "attributes must directly precede the class, enum, field or variant they annotate"
+                "attributes must directly precede the function, class, enum, field or variant they annotate"
                     .to_string(),
             range,
         }

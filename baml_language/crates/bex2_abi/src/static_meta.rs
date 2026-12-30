@@ -488,6 +488,8 @@ pub struct StaticFuncDesc {
     /// Optional return & throws type indices (materialized as `FunctionSignatureMeta` when both `Some`).
     pub ret_ty_idx: Option<u32>,
     pub throws_ty_idx: Option<u32>,
+    /// Typed `@` tags attached to the declaration, in declaration order.
+    pub tags: Vec<StaticTagDesc>,
 }
 
 /// Relocates a `*const TypeObject` field inside a writable [`crate::ExportTable`]

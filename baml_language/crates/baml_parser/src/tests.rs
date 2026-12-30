@@ -466,8 +466,24 @@ fn attributes_precede_the_declaration_they_annotate() {
 #[test]
 fn an_attribute_before_what_takes_none_is_an_error() {
     insta::assert_snapshot!(tree(
-        "@a\nfunction f() -> int { 1 }\n@b\ntype T = int\nclass C {\n  @c\n  function m(self) -> int { 1 }\n  x: int\n  @orphan\n}\n@d\nlet g = 1;\n@end\n"
+        "@b\ntype T = int\ninterface I {\n  @c\n  function m(self) -> int\n}\nclass C {\n  x: int\n  @orphan\n}\n@d\nlet g = 1;\n@end\n"
     ));
+}
+
+#[test]
+fn functions_and_methods_take_attributes() {
+    let parse = parse(
+        "@a\n/// doc\n@b(1)\nfunction f() -> int { 1 }\nclass C {\n  @c\n  function m(self) -> int { 1 }\n  implements I {\n    @d\n    function n(self) -> int { 1 }\n  }\n}\ninterface I {\n  @e\n  function o(self) -> int { 1 }\n}\nimplements I for int {\n  @f\n  function n(self) -> int { 1 }\n}\n",
+    );
+    assert!(parse.errors.is_empty(), "{:?}", parse.errors);
+    assert_eq!(
+        parse
+            .tree
+            .arenas()
+            .ids::<baml_syntax::nodes::Attribute>()
+            .count(),
+        6
+    );
 }
 
 #[test]
