@@ -6409,7 +6409,10 @@ impl LoweringContext<'_, '_> {
             }
 
             AstExpr::OptionalChain { expr } => {
-                self.lower_optional_chain(expr_id, expr, dest)?;
+                self.in_optional_chain(
+                    |this| this.lower_expr(expr, dest.clone()),
+                    |this| this.assign_constant(dest.clone(), Constant::Null),
+                )?;
             }
 
             AstExpr::Missing => {
@@ -7824,23 +7827,19 @@ impl LoweringContext<'_, '_> {
         first_branch_depth.get_or_insert(self.temp_keep_alives.len());
         Some(*bb_null)
     }
-
-    /// Lower `OptionalChain { expr }` — set up shared null exit for the entire chain.
-    fn lower_optional_chain(
+    /// Lower the inside of an `OptionalChain` with `inner`, then `on_null` on
+    /// the path every `?.` in it that finds null jumps to. A read, a store and
+    /// a compound assignment differ only in what those two do.
+    fn in_optional_chain(
         &mut self,
-        _expr_id: AstExprId,
-        inner: AstExprId,
-        dest: Place,
+        inner: impl FnOnce(&mut Self) -> Lowered<()>,
+        on_null: impl FnOnce(&mut Self),
     ) -> Lowered<()> {
         let bb_null = self.builder.create_block();
         let bb_join = self.builder.create_block();
 
-        // Push shared null exit
         self.chain_null_exits.push((bb_null, None));
-
-        // Lower inner expression — Optional* nodes will jump to bb_null on null
-        self.lower_expr(inner, dest.clone())?;
-
+        inner(self)?;
         let (_, first_branch_depth) = self
             .chain_null_exits
             .pop()
@@ -7856,91 +7855,55 @@ impl LoweringContext<'_, '_> {
             self.builder.goto(bb_join);
         }
 
-        // Null path: assign null, goto join
         self.builder.set_current_block(bb_null);
-        self.assign_constant(dest, Constant::Null);
+        on_null(self);
         self.builder.goto(bb_join);
 
         self.builder.set_current_block(bb_join);
         Ok(())
     }
 
-    /// Lower an assignment whose target is wrapped in `OptionalChain`.
-    /// Sets up null guards, then emits the assignment only on the non-null path.
-    fn lower_assign_optional_chain(
-        &mut self,
-        inner_target: AstExprId,
-        value: AstExprId,
-    ) -> Lowered<()> {
-        let bb_null = self.builder.create_block();
-        let bb_join = self.builder.create_block();
-
-        // Push shared null exit — Optional* nodes inside will jump here on null
-        self.chain_null_exits.push((bb_null, None));
-
-        // Lower the target (this will trigger null checks at each ?. node),
-        // then the value, and assign. An interface field has no `Place`; see
-        // `AstStmt::Assign`.
-        if !self.try_lower_virtual_field_assign(inner_target, value)? {
-            let place = self.lower_lvalue(inner_target)?;
+    /// `target = value` for a target without a `?.` of its own. An interface
+    /// field has no `Place`; see `AstStmt::Assign`.
+    fn lower_chain_assign(&mut self, target: AstExprId, value: AstExprId) -> Lowered<()> {
+        if !self.try_lower_virtual_field_assign(target, value)? {
+            let place = self.lower_lvalue(target)?;
             self.lower_expr(value, place)?;
         }
-
-        let (_, first_branch_depth) = self
-            .chain_null_exits
-            .pop()
-            .expect("optional chain null exit pushed above");
-
-        // Non-null path: drain conditional chain temps before joining with null path.
-        if let Some(depth) = first_branch_depth {
-            self.pop_temp_keep_alives_to_depth(depth);
-        }
-        if !self.builder.is_current_terminated() {
-            self.builder.goto(bb_join);
-        }
-
-        // Null path: skip assignment, goto join
-        self.builder.set_current_block(bb_null);
-        self.builder.goto(bb_join);
-
-        self.builder.set_current_block(bb_join);
         Ok(())
     }
 
-    /// Lower a compound assignment (+=, etc.) whose target is wrapped in `OptionalChain`.
-    fn lower_assign_op_optional_chain(
+    /// `target op= value`, inside a chain or not.
+    fn lower_assign_op(
         &mut self,
-        inner_target: AstExprId,
+        target: AstExprId,
         op: AstAssignOp,
         value: AstExprId,
     ) -> Lowered<()> {
-        let bb_null = self.builder.create_block();
-        let bb_join = self.builder.create_block();
-
-        self.chain_null_exits.push((bb_null, None));
-
-        if !self.try_lower_virtual_field_assign_op(inner_target, op, value)? {
-            let place = self.lower_lvalue(inner_target)?;
-            self.emit_assign_op(place, inner_target, op, value)?;
+        if !self.try_lower_virtual_field_assign_op(target, op, value)? {
+            let place = self.lower_lvalue(target)?;
+            self.emit_assign_op(place, target, op, value)?;
         }
-
-        let (_, first_branch_depth) = self
-            .chain_null_exits
-            .pop()
-            .expect("optional chain null exit pushed above");
-
-        if let Some(depth) = first_branch_depth {
-            self.pop_temp_keep_alives_to_depth(depth);
-        }
-        if !self.builder.is_current_terminated() {
-            self.builder.goto(bb_join);
-        }
-
-        self.builder.set_current_block(bb_null);
-        self.builder.goto(bb_join);
-
-        self.builder.set_current_block(bb_join);
         Ok(())
+    }
+
+    /// The subscript of `base?.[index]`, evaluated once. `?.[]` is null-safe in
+    /// the subscript too: a null one leaves for `bb_null`, whether the element
+    /// is read or stored.
+    fn lower_null_safe_index(
+        &mut self,
+        index: AstExprId,
+        bb_null: BlockId,
+    ) -> Lowered<(Local, RuntimeTy)> {
+        let index_ty = self.expr_ty(index)?;
+        let index_op = self.lower_index_operand(index)?;
+        let index_local = self.operand_to_local(index_op, index_ty.clone());
+        if index_ty != index_ty.strip_null() {
+            let bb_real = self.builder.create_block();
+            self.emit_null_test(index_local, bb_null, bb_real);
+            self.builder.set_current_block(bb_real);
+        }
+        Ok((index_local, index_ty))
     }
 
     /// Emit `place = place OP value` — the shared body of both `AssignOp`
@@ -8093,10 +8056,7 @@ impl LoweringContext<'_, '_> {
     }
 
     /// Lower the access half of `base?.[index]`, with the base already known
-    /// non-null. `?.[]` is the null-safe index operator, so a null *subscript*
-    /// must short-circuit the whole expression to null (via `bb_null`) rather
-    /// than abort the VM — mirroring the base guard. Only a nullable-typed index
-    /// needs the extra check; a non-null index lowers straight to the access.
+    /// non-null. A null subscript is null as well, through `bb_null`.
     fn lower_optional_index_access(
         &mut self,
         base: Place,
@@ -8106,18 +8066,8 @@ impl LoweringContext<'_, '_> {
         bb_null: BlockId,
     ) -> Lowered<()> {
         let base_op = Operand::Copy(base);
-        let index_ty = self.expr_ty(index)?;
-        // Lower the index once and reuse it for both the null check and the
-        // access, so a side-effectful subscript isn't evaluated twice.
-        let index_op = self.lower_index_operand(index)?;
-        if index_ty != index_ty.strip_null() {
-            let test_local = self.temp(RuntimeTy::Bool);
-            self.assign_null_test(Place::local(test_local), index_op.clone(), false);
-            let bb_real = self.builder.create_block();
-            self.builder
-                .branch(Operand::Copy(Place::Local(test_local)), bb_null, bb_real);
-            self.builder.set_current_block(bb_real);
-        }
+        let (index_local, index_ty) = self.lower_null_safe_index(index, bb_null)?;
+        let index_op = Operand::Copy(Place::local(index_local));
         self.emit_index_access(base_op, base_ty, index_op, index_ty, dest)?;
         Ok(())
     }
@@ -12244,7 +12194,7 @@ impl LoweringContext<'_, '_> {
                 let target_expr = &self.body.exprs[target];
                 if let AstExpr::OptionalChain { expr: inner } = target_expr {
                     let inner = *inner;
-                    self.lower_assign_optional_chain(inner, value)?;
+                    self.in_optional_chain(|this| this.lower_chain_assign(inner, value), |_| ())?;
                 } else if self.try_lower_virtual_field_assign(target, value)? {
                     // Handled: the destination slot is only known once the
                     // receiver's impl is resolved, so there is no `Place` to
@@ -12276,12 +12226,9 @@ impl LoweringContext<'_, '_> {
                 let target_expr = &self.body.exprs[target];
                 if let AstExpr::OptionalChain { expr: inner } = target_expr {
                     let inner = *inner;
-                    self.lower_assign_op_optional_chain(inner, op, value)?;
-                } else if self.try_lower_virtual_field_assign_op(target, op, value)? {
-                    // Handled — see `AstStmt::Assign`.
+                    self.in_optional_chain(|this| this.lower_assign_op(inner, op, value), |_| ())?;
                 } else {
-                    let place = self.lower_lvalue(target)?;
-                    self.emit_assign_op(place, target, op, value)?;
+                    self.lower_assign_op(target, op, value)?;
                 }
             }
 
@@ -12501,9 +12448,13 @@ impl LoweringContext<'_, '_> {
                     base_id,
                     "an optional index in assignment position outside an optional chain",
                 )?;
-                let index_op = self.lower_index_operand(index_id)?;
-                let index_ty = self.expr_ty(index_id)?;
-                let index_local = self.operand_to_local(index_op, index_ty);
+                let bb_null = self.active_chain_null_exit().ok_or_else(|| {
+                    self.internal_error(
+                        "an optional index in assignment position outside an optional chain",
+                        expr_id,
+                    )
+                })?;
+                let (index_local, _) = self.lower_null_safe_index(index_id, bb_null)?;
                 Ok(Place::Index {
                     base: Box::new(present),
                     index: index_local,

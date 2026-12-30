@@ -24,9 +24,8 @@ use baml_type::{DeclName, Interface, ParamTy, Ty};
 
 use crate::extern_loc::{
     AliasRef, ClassRef, ClassRowBody, EnumRef, ImplRef, InterfaceRef, extern_alias_loc,
-    extern_alias_row, extern_class_row, extern_enum_row, extern_impl_row,
-    extern_interface_row, mounted_alias_loc, mounted_class_loc, mounted_enum_loc,
-    mounted_interface_loc,
+    extern_alias_row, extern_class_row, extern_enum_row, extern_impl_row, extern_interface_row,
+    mounted_alias_loc, mounted_class_loc, mounted_enum_loc, mounted_interface_loc,
 };
 
 // ── Head → ref ───────────────────────────────────────────────────────────────
