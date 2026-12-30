@@ -7,9 +7,11 @@
 
 pub mod cleanup;
 pub mod effects;
+pub mod inline;
 pub mod keep_alive;
 pub mod loops;
 pub mod redundancy;
+pub mod scalar_replace;
 pub mod values;
 
 use std::{convert::Infallible, ops::ControlFlow};
