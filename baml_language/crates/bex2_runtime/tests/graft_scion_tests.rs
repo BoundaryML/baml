@@ -10,22 +10,24 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use baml_type::TyTemplate;
 use bex2_abi::{
-    ArenaDefinition, ArenaImage, DependencyItemKind, HostSymbol, ImageDependency,
-    ImageDependencyId, ImageLayout, OSWorker, Runtime, RuntimeAbi, Scion, ScionArch, ScionCode,
-    StaticClassDesc, StaticEnumDesc, StaticEnumVariantDesc, StaticFuncDesc, StaticGlobalDesc,
-    StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc, StaticPackageKind,
-    StaticProgramMetadata, StaticRuntimeTables, StaticTypeAliasDesc, StaticTypeDesc,
-    StaticWellKnown,
+    ArenaDefinition, ArenaImage, CLASS_HOOK_TO_STRING, DependencyItemKind, HostSymbol,
+    ImageDependency, ImageDependencyId, ImageLayout, OSWorker, Runtime, RuntimeAbi, Scion,
+    ScionArch, ScionCode, StaticClassDesc, StaticEnumDesc, StaticEnumVariantDesc, StaticFuncDesc,
+    StaticGlobalDesc, StaticImplRuleDesc, StaticInterfaceDesc, StaticLangPackage,
+    StaticPackageDesc, StaticPackageKind, StaticProgramMetadata, StaticRuntimeTables,
+    StaticTypeAliasDesc, StaticTypeDesc, StaticWellKnown,
 };
 use bex2_heap::StackMaps;
 use bex2_heap_types::{
     AbiMutPtr, AbiPtr, BakedGlobalSlotRecipe, BakedPtr, BakedTag, CalleeLayout, ClassKind,
     ClassObject, ClassObjectRecipe, Definition, EdgeKind, EdgeRecipe, EnumObject, FixupValue,
-    FunctionIdentityRecipe, ImplRuleObjectRecipe, InterfaceObject, LocalNameRecipe, MapEntry,
-    MapEntryRecipe, MethodImplRecipe, Object, OwnArena, PackageKindRecipe, PackageObject,
-    PackageObjectRecipe, Place, RawFunctionObject, RawFunctionObjectRecipe, RustPayloadKind,
-    StringObject, Symbol, ThinPtr, TypeDesc, TypeObject, Value,
+    FunctionIdentityRecipe, ImplRuleObjectRecipe, InterfaceMethodRecipe, InterfaceObject,
+    InterfaceObjectRecipe, LocalNameRecipe, MapEntry, MapEntryRecipe, MethodImplRecipe, Object,
+    OwnArena, PackageKindRecipe, PackageObject, PackageObjectRecipe, Place, Pointer,
+    RawFunctionObject, RawFunctionObjectRecipe, RustPayloadKind, SharedStr, StringObject, Symbol,
+    ThinPtr, TypeDesc, TypeObject, Value,
 };
 use bex2_runtime::{
     graft::{
@@ -122,7 +124,8 @@ struct TestHost {
 ///   method `sub::Point::score`, free fn `sub::helper`, alias `sub::Alias`, global `sub::G` (slot 1)
 /// - pkg 2: `leaf` (right leaf, SAME `claimed_name` as pkg 1!) — declares `sub::Point` (tag 201), global `sub::G` (slot 2)
 /// - pkg 3: `mid` — edges `("left", 1)` and `("right", 2)`
-/// - pkg 4: `app` (root) — declares `Target` (tag 202) and interface `Describe` (tag 203)
+/// - pkg 4: `app` (root) — declares `Target` (tag 202) and interface `Describe` (tag 203),
+///   which the left leaf's `sub::Point` implements
 fn setup_host() -> TestHost {
     let meta = StaticProgramMetadata {
         root_package_idx: 4,
@@ -204,6 +207,12 @@ fn setup_host() -> TestHost {
             type_tag: 203,
             method_names: vec!["describe".to_owned()],
             default_fn_indices: vec![None],
+            impl_rules: vec![StaticImplRuleDesc {
+                owner_pkg_idx: 4,
+                for_ty_idx: 1,
+                method_fn_indices: vec![Some(1)],
+                ..Default::default()
+            }],
             ..Default::default()
         }],
         type_aliases: vec![StaticTypeAliasDesc {
@@ -213,7 +222,7 @@ fn setup_host() -> TestHost {
             type_tag: 205,
             def_ty_idx: 0,
         }],
-        types: vec![StaticTypeDesc::Int],
+        types: vec![StaticTypeDesc::Int, StaticTypeDesc::Class(0, vec![])],
         functions: vec![
             StaticFuncDesc {
                 pkg_idx: 1,
@@ -898,4 +907,572 @@ fn graft_scion_rejects_mismatched_runtime_abi() {
 
     let err = unsafe { graft_scion(&mut host.worker, &scion, &[], false, None) }.unwrap_err();
     assert!(matches!(err, GraftError::RuntimeAbiMismatch { .. }));
+}
+
+fn program(worker: &OSWorker) -> &'static MaterializedProgram {
+    unsafe {
+        &*worker
+            .runtime()
+            .static_program()
+            .cast::<MaterializedProgram>()
+    }
+}
+
+fn new_instance(worker: &mut OSWorker, class: ThinPtr<ClassObject>) -> Value {
+    let mut out = Value::NULL;
+    unsafe {
+        bex2_runtime::alloc_abi::baml_rt_alloc_instance(
+            ptr::from_mut(worker).cast(),
+            class.addr().as_ptr().cast(),
+            &raw mut out,
+        );
+    }
+    out
+}
+
+fn class_entries(pkg: ThinPtr<PackageObject>) -> Vec<(String, ThinPtr<ClassObject>)> {
+    let pkg = unsafe { pkg.as_ref() };
+    unsafe { pkg.classes.as_slice_unchecked() }
+        .iter()
+        .map(|MapEntry { key, value }| (key.name.to_string(), *value))
+        .collect()
+}
+
+fn local_name(name: &str) -> LocalNameRecipe<HostSymbol> {
+    LocalNameRecipe {
+        name: name.to_owned(),
+        namespace: String::new(),
+    }
+}
+
+fn function_recipe(
+    name: &str,
+    entry: HostSymbol,
+    owner: Pointer<PackageObject>,
+) -> RawFunctionObjectRecipe<HostSymbol> {
+    RawFunctionObjectRecipe {
+        layout: CalleeLayout::EMPTY,
+        entry: Symbol::External(entry),
+        identity: FunctionIdentityRecipe::Free(local_name(name)),
+        owner: owner.into(),
+        namespace: None,
+        docstring: None,
+        type_args: vec![],
+        value_args: vec![],
+        signature: None,
+        capture_count: 0,
+        body_required_type_args: 0,
+    }
+}
+
+fn class_recipe(
+    name: &str,
+    package: Pointer<PackageObject>,
+    methods: Vec<MapEntryRecipe<SharedStr, ThinPtr<RawFunctionObject>, HostSymbol>>,
+) -> ClassObjectRecipe<HostSymbol> {
+    ClassObjectRecipe {
+        field_count: 0,
+        type_args: 0,
+        kind: ClassKind::empty(),
+        type_tag: BakedTag::Own { offset: 0 },
+        name: name.to_owned(),
+        package: Some(package.into()),
+        namespace_path: None,
+        docstring: None,
+        methods,
+        cleanup: None,
+        tags: Vec::new(),
+        rust_payload: RustPayloadKind::None,
+        fields: vec![],
+    }
+}
+
+fn package_recipe(name: &str, mount: &str) -> PackageObjectRecipe<HostSymbol> {
+    PackageObjectRecipe {
+        kind: PackageKindRecipe::Ordinary,
+        claimed_name: name.to_owned(),
+        claimed_version: "0.1.0".to_owned(),
+        arena: OwnArena,
+        dependencies: vec![EdgeRecipe {
+            name: mount.to_owned(),
+            target: BakedPtr::Outside(HostSymbol::Dependency(ImageDependencyId(0))),
+            kind: EdgeKind::Dependency,
+        }],
+        classes: vec![],
+        enums: vec![],
+        free_functions: vec![],
+        interfaces: vec![],
+        impl_rules: vec![],
+        type_aliases: vec![],
+        global_consts: vec![],
+        global_slots: vec![],
+        surface: None,
+        metadata: None,
+    }
+}
+
+fn finish_scion(
+    arena: ArenaDefinition<Infallible, HostSymbol>,
+    dependencies: Vec<ImageDependency>,
+    own_globals: u32,
+) -> Scion {
+    let (contents, _layout) = ImageLayout::lay_out(arena).expect("layout scion");
+    Scion {
+        image: ArenaImage {
+            contents,
+            dependencies,
+        },
+        runtime_abi: RuntimeAbi::CURRENT,
+        own_globals,
+        init_fn: None,
+        interface_meta: Vec::new(),
+        diagnostics: Vec::new(),
+        code: ScionCode::Native {
+            arch: host_arch(),
+            stack_maps: vec![],
+        },
+    }
+}
+
+/// `dyn_a`, mounting the host's `app`: class `NewA` with a `to_string` hook,
+/// a rule `Describe for NewA`, a new interface `Greet` with a rule for the host
+/// class `Target`, and global `total`. Its only types are `NewA` and `Target`,
+/// in that order.
+fn build_dyn_a_scion() -> Scion {
+    let mut arena = ArenaDefinition::<Infallible, HostSymbol>::default();
+    let ns_empty = arena.text("");
+    let ns_sub = arena.text("sub");
+    let app_item = |kind, name| HostSymbol::DependencyItem {
+        dep: ImageDependencyId(0),
+        kind,
+        namespace: ns_empty,
+        name,
+        member: None,
+    };
+    let t_describe = arena.text("Describe");
+    let describe = app_item(DependencyItemKind::Interface, t_describe);
+    let describe_tag = app_item(DependencyItemKind::InterfaceTag, t_describe);
+    let target = app_item(DependencyItemKind::Class, arena.text("Target"));
+    let score_entry = HostSymbol::DependencyItem {
+        dep: ImageDependencyId(2),
+        kind: DependencyItemKind::ClassMethodEntry,
+        namespace: ns_sub,
+        name: arena.text("Point"),
+        member: Some(arena.text("score")),
+    };
+
+    let pkg_place = Place::<PackageObject>::new(&mut arena);
+    let cls_place = Place::<ClassObject>::new(&mut arena);
+    let iface_place = Place::<InterfaceObject>::new(&mut arena);
+    let fn_place = Place::<RawFunctionObject>::new(&mut arena);
+    let (pkg, cls, iface, func) = (
+        pkg_place.pointer(),
+        cls_place.pointer(),
+        iface_place.pointer(),
+        fn_place.pointer(),
+    );
+    let new_a_ty = arena.type_desc(TypeDesc::Class {
+        class: Symbol::Defined(cls.allocation()),
+        type_args: vec![],
+    });
+    let target_ty = arena.type_desc(TypeDesc::Class {
+        class: Symbol::External(target),
+        type_args: vec![],
+    });
+    let rule = |interface, interface_type_tag, for_ty_pattern| ImplRuleObjectRecipe {
+        interface_type_tag,
+        interface,
+        owner: pkg.into(),
+        for_ty_pattern,
+        generic_param_bounds: vec![],
+        interface_args: vec![],
+        interface_assoc: vec![],
+        methods: vec![Some(MethodImplRecipe {
+            function: func.into(),
+            frame: vec![],
+        })],
+        field_links: vec![],
+    };
+
+    fn_place.fill(
+        function_recipe("implementation", score_entry, pkg),
+        &mut arena,
+    );
+    cls_place.fill_tailed(
+        class_recipe(
+            "NewA",
+            pkg,
+            vec![MapEntryRecipe {
+                key: CLASS_HOOK_TO_STRING.to_owned(),
+                value: func.into(),
+            }],
+        ),
+        &mut arena,
+    );
+    iface_place.fill_tailed(
+        InterfaceObjectRecipe {
+            type_args: 0,
+            field_count: 0,
+            associated_types: 0,
+            type_tag: BakedTag::Own { offset: 1 },
+            name: "Greet".to_owned(),
+            package: pkg.into(),
+            namespace_path: None,
+            static_rules: vec![rule(iface.into(), BakedTag::Own { offset: 1 }, target_ty)],
+            dynamic_rules: (),
+            method_count: 1,
+            is_tuple_compare: 0,
+            has_default_impl: 0,
+            default_impl_methods: vec![],
+            methods: vec![InterfaceMethodRecipe {
+                name: "greet".to_owned(),
+                default_fn: None,
+            }],
+        },
+        &mut arena,
+    );
+    pkg_place.fill(
+        PackageObjectRecipe {
+            classes: vec![MapEntryRecipe {
+                key: local_name("NewA"),
+                value: cls.into(),
+            }],
+            interfaces: vec![MapEntryRecipe {
+                key: local_name("Greet"),
+                value: iface.into(),
+            }],
+            impl_rules: vec![MapEntryRecipe {
+                key: BakedPtr::Outside(describe),
+                value: vec![rule(
+                    BakedPtr::Outside(describe),
+                    BakedTag::Outside(describe_tag),
+                    new_a_ty,
+                )],
+            }],
+            global_slots: vec![MapEntryRecipe {
+                key: local_name("total"),
+                value: BakedGlobalSlotRecipe::Own { offset: 0 },
+            }],
+            ..package_recipe("dyn_a", "app")
+        },
+        &mut arena,
+    );
+    arena.packages.push(pkg.allocation());
+    finish_scion(
+        arena,
+        vec![
+            ImageDependency::Direct {
+                package: 0,
+                edge: "app".to_owned(),
+            },
+            ImageDependency::Transitive {
+                parent: ImageDependencyId(0),
+                edge: "mid".to_owned(),
+            },
+            ImageDependency::Transitive {
+                parent: ImageDependencyId(1),
+                edge: "left".to_owned(),
+            },
+        ],
+        1,
+    )
+}
+
+/// Package `name` with class `Thing`, function `make`, and the type `Thing`.
+/// With `uses_mounted_thing`, its data starts with the addresses of the
+/// `Thing` and `make` of the package it mounts as `mount`.
+fn build_thing_scion(name: &str, mount: &str, uses_mounted_thing: bool) -> Scion {
+    let mut arena = ArenaDefinition::<Infallible, HostSymbol>::default();
+    if uses_mounted_thing {
+        let namespace = arena.text("");
+        let mut fixups = Vec::new();
+        for (at, kind, item) in [
+            (0, DependencyItemKind::Class, "Thing"),
+            (8, DependencyItemKind::Function, "make"),
+        ] {
+            let target = Symbol::External(HostSymbol::DependencyItem {
+                dep: ImageDependencyId(0),
+                kind,
+                namespace,
+                name: arena.text(item),
+                member: None,
+            });
+            fixups.push((at, FixupValue::Address { target, addend: 0 }));
+        }
+        arena.data.push(Definition {
+            align: 8,
+            contents: bex2_abi::DataContents::Bytes(vec![0u8; 16]),
+            fixups,
+        });
+    }
+    let pkg_place = Place::<PackageObject>::new(&mut arena);
+    let cls_place = Place::<ClassObject>::new(&mut arena);
+    let fn_place = Place::<RawFunctionObject>::new(&mut arena);
+    let (pkg, cls, func) = (pkg_place.pointer(), cls_place.pointer(), fn_place.pointer());
+    arena.type_desc(TypeDesc::Class {
+        class: Symbol::Defined(cls.allocation()),
+        type_args: vec![],
+    });
+    // Never called: any address will do.
+    let entry = HostSymbol::Dependency(ImageDependencyId(0));
+    fn_place.fill(function_recipe("make", entry, pkg), &mut arena);
+    cls_place.fill_tailed(class_recipe("Thing", pkg, vec![]), &mut arena);
+    pkg_place.fill(
+        PackageObjectRecipe {
+            classes: vec![MapEntryRecipe {
+                key: local_name("Thing"),
+                value: cls.into(),
+            }],
+            free_functions: vec![MapEntryRecipe {
+                key: local_name("make"),
+                value: func.into(),
+            }],
+            ..package_recipe(name, mount)
+        },
+        &mut arena,
+    );
+    arena.packages.push(pkg.allocation());
+    finish_scion(
+        arena,
+        vec![ImageDependency::Direct {
+            package: 0,
+            edge: mount.to_owned(),
+        }],
+        0,
+    )
+}
+
+/// The tag of the class that runtime type index `ty_idx` names, if it is known.
+fn class_tag_at(prog: &MaterializedProgram, ty_idx: usize) -> Option<u64> {
+    prog.type_template(ty_idx).map(|template| match template {
+        TyTemplate::Class(head, _) => head.type_tag().raw(),
+        other => panic!("expected a class type, found {other:?}"),
+    })
+}
+
+fn class_tag(class: ThinPtr<ClassObject>) -> u64 {
+    unsafe { class.as_ref() }.type_tag().raw()
+}
+
+#[test]
+fn grafted_declarations_are_new_and_dispatch_crosses_the_host_boundary() {
+    let mut host = setup_host();
+    let app_mount = vec![("app".to_owned(), unsafe { host.root_pkg.cast::<Object>() })];
+    let w = &mut *host.worker;
+    let prog = program(w);
+    w.set_global(0, Value::int(7));
+    let initial_globals = w.runtime().globals_raw_parts().1;
+    let host_types = prog.types().len();
+
+    let grafted = unsafe { graft_scion(w, &build_dyn_a_scion(), &app_mount, false, None) }
+        .expect("dyn_a grafts");
+    let pkg = grafted.packages[0];
+
+    // The new class belongs to the new package, and the host package is unchanged.
+    let [(name, new_a)] = class_entries(pkg).try_into().expect("one class");
+    assert_eq!(name, "NewA");
+    assert_eq!(*unsafe { new_a.as_ref() }.package(), Some(pkg));
+    assert_eq!(
+        class_entries(host.root_pkg),
+        vec![("Target".to_owned(), host.host_target_class)]
+    );
+
+    // Packages by runtime id.
+    assert_eq!(prog.package_by_runtime_id(4), Some(host.root_pkg));
+    assert_eq!(prog.package_by_runtime_id(grafted.package_id), Some(pkg));
+    assert_eq!(prog.package_by_runtime_id(grafted.package_id + 1), None);
+
+    // Dispatch in both directions: the new class implements the host's
+    // interface, and the host's class implements the new interface.
+    let describe = host.host_describe_iface;
+    let pkg_ref = unsafe { pkg.as_ref() };
+    let greet = unsafe { pkg_ref.interfaces.as_slice_unchecked() }[0].value;
+    let new_a_val = new_instance(w, new_a);
+    let rule = unsafe { resolve_interface_rule(w, new_a_val, describe) }
+        .expect("NewA implements the host interface Describe");
+    assert_eq!(unsafe { (&*rule).owner }, pkg);
+    let target_val = new_instance(w, host.host_target_class);
+    assert!(unsafe { resolve_interface_rule(w, target_val, greet) }.is_some());
+    assert!(unsafe { resolve_interface_rule(w, new_a_val, greet) }.is_none());
+    assert!(unsafe { resolve_interface_rule(w, target_val, describe) }.is_none());
+
+    // A rule the host declared itself still resolves.
+    let (_, point) = class_entries(host.left_leaf)[0];
+    let point_val = new_instance(w, point);
+    let rule = unsafe { resolve_interface_rule(w, point_val, describe) }
+        .expect("the host's own Describe rule is kept");
+    assert_eq!(unsafe { (&*rule).owner }, host.root_pkg);
+
+    // Hooks of the new class are found by tag.
+    let hooks = prog.class_hooks(*unsafe { new_a.as_ref() }.type_tag());
+    assert_eq!(hooks.to_string, Some(dummy_method_fn as *const u8));
+
+    // Globals grew, and kept their values.
+    let total = grafted.global_base as usize;
+    assert_eq!(total, initial_globals);
+    assert_eq!(w.runtime().globals_raw_parts().1, initial_globals + 1);
+    assert_eq!(w.get_global(0).as_int(), Some(7));
+    w.set_global(total, Value::int(9));
+    assert_eq!(w.get_global(total).as_int(), Some(9));
+    assert_eq!(w.get_global(0).as_int(), Some(7));
+
+    // Type indices past the host's are the new package's types.
+    assert_eq!(class_tag_at(prog, host_types), Some(class_tag(new_a)));
+    assert_eq!(
+        class_tag_at(prog, host_types + 1),
+        Some(class_tag(host.host_target_class))
+    );
+    assert_eq!(class_tag_at(prog, host_types + 2), None);
+}
+
+#[test]
+fn independent_grafts_do_not_collide_and_a_third_mounts_one() {
+    let mut host = setup_host();
+    let app_mount = vec![("app".to_owned(), unsafe { host.root_pkg.cast::<Object>() })];
+    let w = &mut *host.worker;
+    let prog = program(w);
+    let host_types = prog.types().len();
+
+    // Two packages with the same declarations.
+    let b = unsafe {
+        graft_scion(
+            w,
+            &build_thing_scion("dyn_b", "app", false),
+            &app_mount,
+            false,
+            None,
+        )
+    }
+    .expect("b grafts");
+    let c = unsafe {
+        graft_scion(
+            w,
+            &build_thing_scion("dyn_c", "app", false),
+            &app_mount,
+            false,
+            None,
+        )
+    }
+    .expect("c grafts");
+    let (pkg_b, pkg_c) = (b.packages[0], c.packages[0]);
+    assert_ne!(pkg_b, pkg_c);
+    assert_ne!(b.package_id, c.package_id);
+    let (_, thing_b) = class_entries(pkg_b)[0];
+    let (_, thing_c) = class_entries(pkg_c)[0];
+    assert_ne!(thing_b, thing_c);
+    assert_ne!(class_tag(thing_b), class_tag(thing_c));
+    assert_eq!(class_tag_at(prog, host_types), Some(class_tag(thing_b)));
+    assert_eq!(class_tag_at(prog, host_types + 1), Some(class_tag(thing_c)));
+    let make_of = |pkg: ThinPtr<PackageObject>| {
+        let pkg = unsafe { pkg.as_ref() };
+        let functions = unsafe { pkg.free_functions.as_slice_unchecked() };
+        functions[0].value
+    };
+    let (make_b, make_c) = (make_of(pkg_b), make_of(pkg_c));
+    assert_ne!(make_b, make_c);
+    assert_eq!(
+        prog.dynamic_packages().loaded_packages(),
+        vec![(b.package_id, pkg_b), (c.package_id, pkg_c)]
+    );
+
+    // `d` mounts `b` and uses its class and function.
+    let b_mount = vec![("b".to_owned(), unsafe { pkg_b.cast::<Object>() })];
+    let d = unsafe {
+        graft_scion(
+            w,
+            &build_thing_scion("dyn_d", "b", true),
+            &b_mount,
+            false,
+            None,
+        )
+    }
+    .expect("d grafts");
+    let data = unsafe { d.arena.as_ref() }
+        .sections()
+        .data
+        .range_in(d.arena)
+        .start as *const u64;
+    assert_eq!(
+        unsafe { data.read_unaligned() },
+        thing_b.addr().as_ptr().addr() as u64
+    );
+    assert_eq!(
+        unsafe { data.add(1).read_unaligned() },
+        make_b.addr().as_ptr().addr() as u64
+    );
+    assert_ne!(class_entries(d.packages[0])[0].1, thing_b);
+    assert_eq!(class_entries(pkg_b), vec![("Thing".to_owned(), thing_b)]);
+}
+
+#[test]
+fn graft_scion_rejects_a_dependency_that_is_not_mounted() {
+    let mut host = setup_host();
+    let app_mount = vec![("app".to_owned(), unsafe { host.root_pkg.cast::<Object>() })];
+    let w = &mut *host.worker;
+    let scion = build_thing_scion("dyn_b", "app", false);
+
+    let err = unsafe { graft_scion(w, &scion, &[], false, None) }.unwrap_err();
+    assert!(matches!(err, GraftError::MissingDirectMount { edge } if edge == "app"));
+    assert!(program(w).dynamic_packages().loaded_packages().is_empty());
+
+    unsafe { graft_scion(w, &scion, &app_mount, false, None) }
+        .expect("the same scion grafts once its dependency is mounted");
+}
+
+#[test]
+fn staged_graft_is_hidden_until_published_and_rollback_keeps_lexical_lookup() {
+    let mut host = setup_host();
+    let app_mount = vec![("app".to_owned(), unsafe { host.root_pkg.cast::<Object>() })];
+    let w = &mut *host.worker;
+    let prog = program(w);
+    let registry = prog.dynamic_packages();
+
+    // Staged, as while `$init` runs: hidden, but found by its own code.
+    let failed = unsafe {
+        graft_scion(
+            w,
+            &build_thing_scion("dyn_failed", "app", false),
+            &app_mount,
+            true,
+            None,
+        )
+    }
+    .expect("staged graft");
+    let failed_pkg = failed.packages[0];
+    assert!(registry.loaded_packages().is_empty());
+    assert_eq!(registry.package(failed.package_id), None);
+    assert_eq!(
+        prog.package_by_runtime_id(failed.package_id),
+        Some(failed_pkg)
+    );
+
+    // `$init` failed: still hidden, and still found by callables that escaped.
+    registry.rollback_package(failed.package_id);
+    assert!(registry.loaded_packages().is_empty());
+    assert_eq!(registry.package(failed.package_id), None);
+    assert_eq!(
+        prog.package_by_runtime_id(failed.package_id),
+        Some(failed_pkg)
+    );
+
+    // `$init` succeeded: visible once published, and not before.
+    let ok = unsafe {
+        graft_scion(
+            w,
+            &build_thing_scion("dyn_ok", "app", false),
+            &app_mount,
+            true,
+            None,
+        )
+    }
+    .expect("second staged graft");
+    assert_ne!(ok.package_id, failed.package_id);
+    assert_eq!(registry.package(ok.package_id), None);
+    assert!(registry.loaded_packages().is_empty());
+    registry.publish_package(ok.package_id, ok.packages[0]);
+    assert_eq!(registry.package(ok.package_id), Some(ok.packages[0]));
+    assert_eq!(
+        registry.loaded_packages(),
+        vec![(ok.package_id, ok.packages[0])]
+    );
 }

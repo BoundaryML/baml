@@ -315,12 +315,9 @@ Do not interpret post-failure latency as successful telemetry performance, or
 uploads deferred until shutdown as concurrent-upload overhead. Paced calls are
 closed-loop measurements, not an independent arrival stream.
 
-This per-call probe's mock server shares the process. For whole-runtime CPU/RSS
-measurement with a separate server process, use the
-[native resource workload runner](../bex_engine/examples/resource_workloads/README.md).
-Both probes use loopback HTTP, not deployed BCS/S3. Keep machine-specific results
-and generated reports under ignored `target/` output rather than in the source
-tree.
+This per-call probe's mock server shares the process. It uses loopback HTTP, not
+deployed BCS/S3. Keep machine-specific results under ignored `target/` output
+rather than in the source tree.
 
 ## Golden contract fixtures
 
