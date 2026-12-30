@@ -109,6 +109,42 @@ impl borsh::BorshDeserialize for BcuMeta {
     }
 }
 
+impl BcuMeta {
+    /// The rows an `inline function` can be: free functions and class methods.
+    pub(crate) fn inline_candidates(&self) -> impl Iterator<Item = &ExportedFunction<WireName>> {
+        let functions = self.rows.functions.values().flat_map(|rows| rows.values());
+        let types = self.rows.types.values().flat_map(|rows| rows.values());
+        let methods = types.flat_map(|row| match row {
+            ExportedType::Class { methods, .. } => methods.as_slice(),
+            _ => &[],
+        });
+        functions.chain(methods)
+    }
+
+    /// Whether `key` names one of this package's own inline functions.
+    pub(crate) fn is_own_inline(&self, key: &crate::FuncKey) -> bool {
+        let row = match key {
+            crate::FuncKey::Free(name) if name.slot().is_self() => {
+                (self.rows.functions.get(name.namespace())).and_then(|rows| rows.get(name.name()))
+            }
+            crate::FuncKey::Method { class, name } => {
+                (self.inline_mir.type_defs.get(class.as_usize()))
+                    .map(TypeDefRef::wire_name)
+                    .filter(|class| class.slot().is_self())
+                    .and_then(|class| self.rows.types.get(class.namespace())?.get(class.name()))
+                    .and_then(|row| match row {
+                        ExportedType::Class { methods, .. } => {
+                            methods.iter().find(|method| method.name == *name)
+                        }
+                        _ => None,
+                    })
+            }
+            _ => None,
+        };
+        row.is_some_and(|row| row.inline.is_some())
+    }
+}
+
 /// Index into [`InlineMirSection::bodies`].
 #[derive(
     Debug,

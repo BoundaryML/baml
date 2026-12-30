@@ -4,10 +4,10 @@
 
 use std::{fmt::Write as _, ops::ControlFlow};
 
-use baml_type::{WireName, wire::DepSlot};
+use baml_type::wire::DepSlot;
 
 use crate::{
-    BcuMeta, ExportedType, InlineMirSection, TableEntry,
+    BcuMeta, InlineMirSection, TableEntry,
     ids::{BcuFileId, BcuSpan, FuncId, GlobalId, TypeDefId},
     mir::{
         BlockId, BlockUse, Constant, FuncUse, GlobalUse, InlineScopeId, Local, LocalUse,
@@ -800,38 +800,6 @@ impl BcuMeta {
             v.check(format!("inline body {idx}"), |v| v.visit_function(body))?;
         }
         Ok(())
-    }
-
-    /// The rows an `inline function` can be: free functions and class methods.
-    fn inline_candidates(&self) -> impl Iterator<Item = &crate::ExportedFunction<WireName>> {
-        let functions = self.rows.functions.values().flat_map(|rows| rows.values());
-        let types = self.rows.types.values().flat_map(|rows| rows.values());
-        let methods = types.flat_map(|row| match row {
-            ExportedType::Class { methods, .. } => methods.as_slice(),
-            _ => &[],
-        });
-        functions.chain(methods)
-    }
-
-    /// Whether `key` names one of this package's own inline functions.
-    fn is_own_inline(&self, key: &FuncKey) -> bool {
-        let row = match key {
-            FuncKey::Free(name) if name.slot().is_self() => {
-                (self.rows.functions.get(name.namespace())).and_then(|rows| rows.get(name.name()))
-            }
-            FuncKey::Method { class, name } => (self.inline_mir.type_defs.get(class.as_usize()))
-                .map(crate::TypeDefRef::wire_name)
-                .filter(|class| class.slot().is_self())
-                .and_then(|class| self.rows.types.get(class.namespace())?.get(class.name()))
-                .and_then(|row| match row {
-                    ExportedType::Class { methods, .. } => {
-                        methods.iter().find(|method| method.name == *name)
-                    }
-                    _ => None,
-                }),
-            _ => None,
-        };
-        row.is_some_and(|row| row.inline.is_some())
     }
 }
 
