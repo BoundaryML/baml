@@ -1618,6 +1618,14 @@ enum PendingDiag<'db> {
         pat: PatId,
         class_name: baml_type::Name,
     },
+    /// An interface destructure writes the wrong number of type arguments
+    /// (`Src<int, int> { value }`).
+    WrongPatternTypeArgCount {
+        pat: PatId,
+        name: baml_type::Name,
+        expected: usize,
+        got: usize,
+    },
     RestNotBinding {
         pat: PatId,
     },
@@ -11304,8 +11312,10 @@ impl<'db> InferenceContext<'db> {
     /// If `name` is a FIELD declared by an interface this class
     /// implements, the class field backing it (`field as class_field`
     /// link, else the same name). `None` when no implemented interface
-    /// declares it. The class's impls are enumerated like every other
-    /// receiver's, through the impl registry.
+    /// declares it. Several implementations may declare it (two interfaces,
+    /// or one at two instantiations); the backing field the class declares
+    /// first answers, because the registry's order differs between a source
+    /// package and a mounted one.
     fn constructor_interface_field_link(
         &self,
         class: ClassRef<'db>,
@@ -11316,13 +11326,18 @@ impl<'db> InferenceContext<'db> {
         let self_ty = crate::layout::class_self_ty(db, class);
         crate::impls::impls_for_type(db, viewer, &self_ty)
             .into_iter()
-            .find_map(|resolved| {
+            .filter_map(|resolved| {
                 let interface =
                     crate::layout::interface_ref_of(db, &resolved.facts.header().interface.name)?;
                 crate::layout::impl_field_links(db, resolved.facts.block(), interface)
                     .into_iter()
                     .find(|(interface_field, _)| interface_field == name)
                     .map(|(_, class_field)| class_field)
+            })
+            // A link to a field the class does not declare sorts last.
+            .min_by_key(|class_field| {
+                let index = crate::layout::class_field_index(db, class, class_field);
+                (index.is_none(), index, class_field.clone())
             })
     }
 
@@ -15930,6 +15945,24 @@ impl<'db> InferenceContext<'db> {
                         diags.push(TirDiagnostic {
                             error: TirTypeError::GenericClassDestructureRequiresTypeArgs {
                                 class_name,
+                            },
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
+                            primary: DiagnosticLocation::Pat(pat),
+                            related: Vec::new(),
+                        });
+                        continue;
+                    }
+                    PendingDiag::WrongPatternTypeArgCount {
+                        pat,
+                        name,
+                        expected,
+                        got,
+                    } => {
+                        diags.push(TirDiagnostic {
+                            error: TirTypeError::WrongNumberOfTypeArgs {
+                                type_name: name,
+                                expected,
+                                got,
                             },
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),

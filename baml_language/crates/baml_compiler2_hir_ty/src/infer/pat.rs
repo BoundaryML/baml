@@ -789,7 +789,7 @@ impl<'db> InferenceContext<'db> {
         let qtn = crate::layout::interface_head(self.db, interface);
         let decls = crate::layout::interface_assoc_decls(self.db, interface);
 
-        let written_args: Vec<Ty> = self
+        let mut written_args: Vec<Ty> = self
             .type_refs
             .pattern_class_args
             .get(&pat)
@@ -798,6 +798,17 @@ impl<'db> InferenceContext<'db> {
             .iter()
             .map(|&type_ref| self.lower_body_annotation(type_ref))
             .collect();
+        // The rest reads the interface's declaration through these arguments,
+        // so they take its declared arity, as a written type's do.
+        if !written_args.is_empty() && written_args.len() != decls.params.len() {
+            self.report(super::PendingDiag::WrongPatternTypeArgCount {
+                pat,
+                name: qtn.name().clone(),
+                expected: decls.params.len(),
+                got: written_args.len(),
+            });
+            written_args.resize(decls.params.len(), Ty::error());
+        }
         let written_pins: Vec<(baml_type::Name, Ty)> = self
             .type_refs
             .pattern_assoc_bindings

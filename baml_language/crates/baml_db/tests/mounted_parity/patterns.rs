@@ -209,6 +209,64 @@ function o() -> unknown { baml.media.Image { } }
     );
 }
 
+#[test]
+fn a_constructor_hint_does_not_depend_on_the_order_of_implementations() {
+    // Each class reaches one interface field name through two class fields;
+    // the hint names the one declared first, and the value is checked against
+    // that one alone.
+    for (first, second) in [
+        (
+            "implements Named { name as a }",
+            "implements Aged { name as b }",
+        ),
+        (
+            "implements Src<bool> { name as a }",
+            "implements Src<int> { name as b }",
+        ),
+    ] {
+        for (one, two) in [(first, second), (second, first)] {
+            let library = format!(
+                "interface Named {{ name: bool }}\n\
+                 interface Aged {{ name: int }}\n\
+                 interface Src<T> {{ name: T }}\n\
+                 class Two {{ a: bool, b: int\n{one}\n{two} }}"
+            );
+            let consumer = "function f() -> unknown { app.Two { name: true } }";
+            // The missing fields and the hint; no mismatch for `true`.
+            rejects(&library, consumer, &["E0001", "E0007"]);
+            let hint = format!("{:?}", shapes(&library, consumer).source);
+            assert!(hint.contains("use class field `a`"), "{hint}");
+        }
+    }
+}
+
+#[test]
+fn an_interface_destructure_counts_its_type_arguments() {
+    rejects(
+        r#"
+interface Src<T> { value: T }
+interface Duo<A, B> { a: A
+  b: B }
+interface N0 { a: int }
+interface It<T> { type Item
+  item: Self.Item }
+"#,
+        r#"
+interface Local<T> { value: T }
+function a(x: unknown) -> int { match (x) { app.Src<int, int> { value } => value, _ => 2 } }
+function b(x: app.Src<int>) -> int { match (x) { app.Src<int, int> { } => 1, _ => 2 } }
+function c(x: unknown) -> int { match (x) { app.N0<int> { a } => a, _ => 2 } }
+function d(x: unknown) -> int { match (x) { app.Duo<int> { a, b } => a, _ => 2 } }
+function e(x: unknown) -> int { match (x) { app.It<int, int, Item = string> { item } => 1, _ => 2 } }
+function f(x: unknown) -> int { match (x) { Local<int, int> { value } => value, _ => 2 } }
+"#,
+        // `b`'s head reads as `app.Src<int>`, so its fallback is unreachable.
+        &[
+            "E0001", "E0001", "E0063", "E0001", "E0001", "E0001", "E0001",
+        ],
+    );
+}
+
 /// An enum or alias at a destructure's head has no meaning, and the program
 /// compiles nowhere. The checker says so only for a served declaration.
 #[test]
