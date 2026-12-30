@@ -1207,6 +1207,52 @@ fn interface_default_method_throws_oversized_witness_omits_unbound_template_para
     }
 }
 
+/// A recursive generic alias is refused where it is declared, and inferring
+/// through it ends: unfolding one instantiation against another never would.
+#[test]
+fn inference_does_not_unfold_a_recursive_generic_alias() {
+    let output = tir_of(
+        r#"class Box<T> { v: T }
+type Tree<T> = T | Tree<T>[]
+type Callback<T> = () -> Callback<T> | T throws never
+
+function leaf<T>(b: Box<Tree<T>>) -> T throws never { leaf(b) }
+function of_tree(b: Box<Tree<int>>) -> int throws never { leaf(b) }
+
+function last<T>(f: Callback<T>) -> T throws never { last(f) }
+function of_callback(f: Callback<int>) -> int throws never { last(f) }"#,
+    );
+    let errors: Vec<&str> = output.lines().filter(|line| line.contains("!!")).collect();
+    assert_eq!(errors.len(), 2, "got:\n{output}");
+    assert!(
+        errors
+            .iter()
+            .all(|line| line.contains("recursive type alias cycle")),
+        "got:\n{output}"
+    );
+}
+
+/// A template refuses a value that may be null, however its type is spelled.
+#[test]
+fn untagged_template_refuses_an_alias_of_a_nullable_type() {
+    let output = tir_of(
+        r#"type MaybeName = string?
+
+function direct(name: string?) -> string { `hello ${name}` }
+
+function aliased(name: MaybeName) -> string { `hello ${name}` }
+
+function plain(name: string) -> string { `hello ${name}` }"#,
+    );
+    let refused: Vec<&str> = output
+        .lines()
+        .filter(|line| line.contains("it may be null"))
+        .collect();
+    assert_eq!(refused.len(), 2, "got:\n{output}");
+    assert!(refused[0].contains("`string | null`"), "got:\n{output}");
+    assert!(refused[1].contains("`MaybeName`"), "got:\n{output}");
+}
+
 /// A declared error is thrown when something narrower is: a variant of a
 /// declared enum, a function the declared function type admits, an implementor
 /// of a declared interface named through an alias.
