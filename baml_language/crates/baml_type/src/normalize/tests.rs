@@ -891,6 +891,35 @@ fn alpha_equivalent_recursive_aliases() {
     assert!(equivalent(&alias("R"), &alias("S"), &ctx));
 }
 
+/// `normalize` spells `A` and `B` by their own names, so its output cannot
+/// stand in for this.
+#[test]
+fn equivalent_types_hash_alike() {
+    let hash = |ty: &Ty, ctx: &Ctx| {
+        let mut hasher = std::hash::DefaultHasher::new();
+        ctx.hash_canonical(ty, &mut hasher);
+        std::hash::Hasher::finish(&hasher)
+    };
+    let mut ctx = Ctx::default();
+    int_list_alias(&mut ctx, "A");
+    int_list_alias(&mut ctx, "B");
+    let (a, b) = (alias("A"), alias("B"));
+    assert_ne!(ctx.normalize(&a), ctx.normalize(&b));
+    let unfolded = Ty::Union(Box::new([Ty::Int, Ty::List(Box::new(a.clone()))]));
+    for (x, y) in [
+        (a.clone(), b),
+        (a.clone(), unfolded),
+        (
+            Ty::Union(Box::new([Ty::Int, Ty::String])),
+            Ty::Union(Box::new([Ty::String, Ty::Int])),
+        ),
+    ] {
+        assert!(ctx.equivalent(&x, &y));
+        assert_eq!(hash(&x, &ctx), hash(&y, &ctx), "{x:?} and {y:?}");
+    }
+    assert_ne!(hash(&a, &ctx), hash(&Ty::Int, &ctx));
+}
+
 #[test]
 fn recursive_alias_spelling_invariance() {
     // Every finite unfolding of a recursive alias spells the same regular tree.

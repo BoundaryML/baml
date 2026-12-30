@@ -4,7 +4,7 @@
 //! | build        | command             | JSON codec at the program's boundary   |
 //! |--------------|---------------------|----------------------------------------|
 //! | `Native`     | `baml build`        | the full one                           |
-//! | `WasmSmall`  | `baml build --wasm` | the small one (`embed_json.rs`)        |
+//! | `WasmSmall`  | `baml build --wasm` | the small one                          |
 //! | `WasmFull`   | `baml build --wasm` | the full one, forced by a custom hook  |
 //!
 //! A wasm program links the full codec as soon as anything in it has a custom
@@ -99,13 +99,13 @@ batches! {
     /// How uncaught values are shown, one of them a type.
     display: WASM { display }
 
-    /// Alone, because `is` checks and `baml.reflect` anywhere in the build make
-    /// wasm link the canonical type comparison, which hides bugs.
+    /// Alone, so that wasm has to link the type comparison for equality, not for
+    /// `is` checks or `baml.reflect` elsewhere in the build.
     types: WASM { type_equality }
 
     /// Programs that link the full codec by themselves: they have custom JSON
     /// hooks, or use library types that do, such as those of `baml.fs`.
-    host: WASM_FULL { archives, files, json_hooks, process_io }
+    host: WASM_FULL { archives, files, json_hooks, process_io, type_values }
 }
 
 /// Batches of the programs in `tests/parity/saved_output/`. Each has one

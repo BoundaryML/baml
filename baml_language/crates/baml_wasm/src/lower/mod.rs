@@ -780,42 +780,26 @@ fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
     false
 }
 
-/// Returns `true` when the program uses runtime type-algebra operations
-/// (`baml_rt_is_type`, `baml.reflect`, or associated-type projections) that
-/// need canonical `baml_type::normalize` hashing, equivalence, or projection.
-fn needs_type_algebra(cx: &ModCx<'_>) -> bool {
-    if cx.rt_imports.contains_key(&RtImport::IsType) {
-        return true;
-    }
-    if cx
-        .reach
-        .rust_fns()
-        .any(|f| f.symbol_name.contains("reflect"))
-    {
-        return true;
-    }
-    for &tid in &cx.reach.types {
-        if let LocalTypeDecl::Class(cls) = &cx.program.type_def(tid).1.decl
-            && cls.fields.iter().any(|f| {
-                baml_type::contains_ty_where(f.ty.as_ty(), &|t| {
-                    matches!(t, baml_type::Ty::AssociatedTypeProjection { .. })
-                })
-            })
-        {
-            return true;
-        }
-    }
-    false
+/// Returns `true` when a reachable class has a field whose type names an
+/// associated type. The host-boundary decoder needs impl lookup to reduce one,
+/// and has no other use for it.
+fn needs_field_projections(cx: &ModCx<'_>) -> bool {
+    cx.reach.types.iter().any(|&tid| {
+        matches!(
+            &cx.program.type_def(tid).1.decl,
+            LocalTypeDecl::Class(cls) if cls.fields.iter().any(|f| f.template.has_projection())
+        )
+    })
 }
 
 /// Emits the link-time `baml_wasm_register_hooks(descriptor: i32) -> i32`
 /// function in `program.o`. Calling `baml_wasm_enable_full_embed_codec`,
-/// `baml_wasm_enable_type_algebra`, and `baml_wasm_enable_runtime_compile` only
-/// when actually needed lets `wasm-ld --gc-sections` dead-strip all three
+/// `baml_wasm_enable_field_projections`, and `baml_wasm_enable_runtime_compile`
+/// only when actually needed lets `wasm-ld --gc-sections` dead-strip all three
 /// subsystems from ordinary programs.
 fn emit_register_hooks(cx: &mut ModCx<'_>, stubs: &stubs::Stubs) -> Result<(), CompileError> {
     let want_full_codec = needs_full_embed_codec(cx, stubs);
-    let want_type_algebra = !want_full_codec && needs_type_algebra(cx);
+    let want_field_projections = !want_full_codec && needs_field_projections(cx);
     let want_rt_compile = matches!(cx.target, Target::StaticWithImage(_));
 
     let debug_info_hook = if !cx.debug.is_empty() && !cx.mb.site_debug_chains().is_empty() {
@@ -842,8 +826,8 @@ fn emit_register_hooks(cx: &mut ModCx<'_>, stubs: &stubs::Stubs) -> Result<(), C
 
     let full_codec_fn =
         want_full_codec.then(|| cx.import_named("baml_wasm_enable_full_embed_codec", &[], &[]));
-    let type_algebra_fn =
-        want_type_algebra.then(|| cx.import_named("baml_wasm_enable_type_algebra", &[], &[]));
+    let field_projections_fn = want_field_projections
+        .then(|| cx.import_named("baml_wasm_enable_field_projections", &[], &[]));
     let rt_compile_fn = want_rt_compile.then(|| {
         cx.import_named(
             "baml_wasm_enable_runtime_compile",
@@ -881,8 +865,8 @@ fn emit_register_hooks(cx: &mut ModCx<'_>, stubs: &stubs::Stubs) -> Result<(), C
     if let Some(enable_codec) = full_codec_fn {
         f.push(b0, Inst::Call(enable_codec));
     }
-    if let Some(enable_ta) = type_algebra_fn {
-        f.push(b0, Inst::Call(enable_ta));
+    if let Some(enable_projections) = field_projections_fn {
+        f.push(b0, Inst::Call(enable_projections));
     }
     if let Some(enable_rt) = rt_compile_fn {
         let rc = f.new_local(ValType::I32, crate::ir::LocalClass::Scalar);
