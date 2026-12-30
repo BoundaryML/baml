@@ -1,22 +1,16 @@
 //! Span-free type references — the HIR's own type-expression representation.
 //!
-//! `ast::TypeExpr` carries a `TextRange` on every node. That is correct for the
-//! AST (spans are the syntax layer's job) but fatal for anything the HIR stores:
-//! Salsa only overwrites a memoized value when it compares unequal, so a value
-//! whose `PartialEq` ignores spans keeps the *old* spans forever after a
-//! whitespace-only edit. A value cannot simultaneously be span-carrying,
-//! compared semantically, and span-fresh.
-//!
-//! So the HIR stores `TypeRef` instead: the same tree, flattened into a
-//! per-owner arena, with no spans anywhere. Spans live in a parallel
-//! [`TypeRefSourceMap`] keyed by [`TypeRefId`], and are only reachable through
-//! it.
+//! `ast::TypeExpr` carries a `TextRange` on every node, which its equality
+//! ignores. Salsa cuts off on equality, so what the HIR stored that way would
+//! keep its old spans after a whitespace-only edit. The HIR stores `TypeRef`
+//! instead: the same tree in a per-owner arena, with the spans in a parallel
+//! [`TypeRefSourceMap`] keyed by [`TypeRefId`].
 //!
 //! The arena is scoped to **one item**. A file-wide arena would renumber every
 //! later item's ids whenever an item was added, which would defeat the per-item
 //! early cutoff this representation exists to enable.
 
-use std::ops::Index;
+use std::{fmt, ops::Index};
 
 use baml_base::{Literal, Name, Path};
 use la_arena::{Arena, Idx};
@@ -129,61 +123,57 @@ impl TypeRefStore {
         &self.types[id]
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (TypeRefId, &TypeRef)> {
-        self.types.iter()
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.types.len()
-    }
-
-    /// A [`Display`](std::fmt::Display) view of `id`, rendering BAML source-like text.
-    ///
-    /// Byte-identical to [`ast::TypeExpr`](baml_compiler2_ast::ast::TypeExpr)'s
-    /// `Display`. The arena split moved impl/interface *targets* from spanned
-    /// `TypeExpr`s (which formatted directly) to [`TypeRefId`]s, but the mangled
-    /// `Interface$for$Target` / `Target.method` names built from those targets
-    /// are a cross-module contract — MIR, emit, and the runtime must agree on the
-    /// exact string. Rendering the target here, rather than re-deriving it from
-    /// resolved types, keeps those names identical to the pre-split output.
+    /// A [`Display`](std::fmt::Display) view of `id`, rendering BAML source-like
+    /// text, byte-identical to `ast::TypeExpr`'s `Display`: the mangled
+    /// `Interface$for$Target` / `Target.method` names built from it are a
+    /// contract between MIR, emit, and the runtime.
     pub fn display(&self, id: TypeRefId) -> TypeRefDisplay<'_> {
         TypeRefDisplay { store: self, id }
     }
 }
 
-/// A [`Display`](std::fmt::Display) view of one [`TypeRef`] node, resolving child ids through its
-/// owning [`TypeRefStore`]. Built by [`TypeRefStore::display`].
-///
-/// The formatting mirrors `ast::TypeExprKind`'s `Display` arm-for-arm; the two
-/// must stay in lockstep so mangled names survive the arena split unchanged.
+/// One [`TypeRef`] node and the store its children live in. Built by
+/// [`TypeRefStore::display`].
 pub struct TypeRefDisplay<'a> {
     store: &'a TypeRefStore,
     id: TypeRefId,
 }
 
-impl std::fmt::Display for TypeRefDisplay<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        fn needs_parens(store: &TypeRefStore, id: TypeRefId) -> bool {
-            matches!(
-                store[id].kind,
-                TypeRefKind::Union { .. } | TypeRefKind::Function { .. }
-            )
+/// Writes `items` with `separator` between them, each by `write_item`.
+fn write_separated<T>(
+    f: &mut fmt::Formatter<'_>,
+    separator: &str,
+    items: impl IntoIterator<Item = T>,
+    write_item: impl Fn(&mut fmt::Formatter<'_>, T) -> fmt::Result,
+) -> fmt::Result {
+    for (i, item) in items.into_iter().enumerate() {
+        if i > 0 {
+            f.write_str(separator)?;
         }
+        write_item(f, item)?;
+    }
+    Ok(())
+}
 
-        fn write_postfix_base(
-            store: &TypeRefStore,
-            id: TypeRefId,
-            f: &mut std::fmt::Formatter<'_>,
-        ) -> std::fmt::Result {
-            if needs_parens(store, id) {
-                write!(f, "({})", store.display(id))
-            } else {
-                write!(f, "{}", store.display(id))
-            }
-        }
-
+impl fmt::Display for TypeRefDisplay<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let store = self.store;
+        let show = |id: &TypeRefId| store.display(*id);
+        // A function type inside another type is parenthesized; a union only as
+        // the operand of a postfix `?`, `[]` or `.Item`.
+        let write_nested = |f: &mut fmt::Formatter<'_>, id: &TypeRefId, is_operand: bool| {
+            let parens = match store[*id].kind {
+                TypeRefKind::Function { .. } => true,
+                TypeRefKind::Union { .. } => is_operand,
+                _ => false,
+            };
+            if parens {
+                write!(f, "({})", show(id))
+            } else {
+                show(id).fmt(f)
+            }
+        };
+
         match &store[self.id].kind {
             TypeRefKind::Path {
                 path,
@@ -191,26 +181,21 @@ impl std::fmt::Display for TypeRefDisplay<'_> {
                 associated_type_bindings,
             } => {
                 write!(f, "{path}")?;
-                if !generic_args.is_empty() || !associated_type_bindings.is_empty() {
-                    write!(f, "<")?;
-                    let mut first = true;
-                    for &arg in generic_args {
-                        if !first {
-                            write!(f, ", ")?;
-                        }
-                        first = false;
-                        write!(f, "{}", store.display(arg))?;
-                    }
-                    for binding in associated_type_bindings {
-                        if !first {
-                            write!(f, ", ")?;
-                        }
-                        first = false;
-                        write!(f, "{} = {}", binding.name, store.display(binding.ty))?;
-                    }
-                    write!(f, ">")?;
+                if generic_args.is_empty() && associated_type_bindings.is_empty() {
+                    return Ok(());
                 }
-                Ok(())
+                let args = generic_args.iter().map(|ty| (None, ty));
+                let bindings = associated_type_bindings
+                    .iter()
+                    .map(|b| (Some(&b.name), &b.ty));
+                f.write_str("<")?;
+                write_separated(f, ", ", args.chain(bindings), |f, (name, ty)| {
+                    if let Some(name) = name {
+                        write!(f, "{name} = ")?;
+                    }
+                    show(ty).fmt(f)
+                })?;
+                f.write_str(">")
             }
             TypeRefKind::AssociatedTypeProjection {
                 base,
@@ -218,61 +203,36 @@ impl std::fmt::Display for TypeRefDisplay<'_> {
                 member,
             } => {
                 if let Some(interface) = interface {
-                    write!(
-                        f,
-                        "({} as {}).{member}",
-                        store.display(*base),
-                        store.display(*interface)
-                    )
+                    write!(f, "({} as {}).{member}", show(base), show(interface))
                 } else {
-                    write_postfix_base(store, *base, f)?;
+                    write_nested(f, base, true)?;
                     write!(f, ".{member}")
                 }
             }
-            TypeRefKind::Int => write!(f, "int"),
-            TypeRefKind::Bigint => write!(f, "bigint"),
-            TypeRefKind::Float => write!(f, "float"),
-            TypeRefKind::String => write!(f, "string"),
-            TypeRefKind::Bool => write!(f, "bool"),
-            TypeRefKind::Null => write!(f, "null"),
-            TypeRefKind::Never => write!(f, "never"),
-            TypeRefKind::Uint8Array => write!(f, "uint8array"),
+            TypeRefKind::Int => f.write_str("int"),
+            TypeRefKind::Bigint => f.write_str("bigint"),
+            TypeRefKind::Float => f.write_str("float"),
+            TypeRefKind::String => f.write_str("string"),
+            TypeRefKind::Bool => f.write_str("bool"),
+            TypeRefKind::Null => f.write_str("null"),
+            TypeRefKind::Never => f.write_str("never"),
+            TypeRefKind::Uint8Array => f.write_str("uint8array"),
             TypeRefKind::Optional { inner } => {
-                write_postfix_base(store, *inner, f)?;
-                write!(f, "?")
+                write_nested(f, inner, true)?;
+                f.write_str("?")
             }
             TypeRefKind::List { inner } => {
-                write_postfix_base(store, *inner, f)?;
-                write!(f, "[]")
+                write_nested(f, inner, true)?;
+                f.write_str("[]")
             }
-            TypeRefKind::Map { key, value } => {
-                write!(f, "map<{}, {}>", store.display(*key), store.display(*value))
-            }
+            TypeRefKind::Map { key, value } => write!(f, "map<{}, {}>", show(key), show(value)),
             TypeRefKind::Union { variants } => {
-                for (i, &v) in variants.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, " | ")?;
-                    }
-                    if matches!(store[v].kind, TypeRefKind::Function { .. }) {
-                        write!(f, "({})", store.display(v))?;
-                    } else {
-                        write!(f, "{}", store.display(v))?;
-                    }
-                }
-                Ok(())
+                write_separated(f, " | ", variants, |f, ty| write_nested(f, ty, false))
             }
             TypeRefKind::Tuple { elements } => {
-                write!(f, "(")?;
-                for (i, &e) in elements.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{}", store.display(e))?;
-                }
-                if elements.len() == 1 {
-                    write!(f, ",")?;
-                }
-                write!(f, ")")
+                f.write_str("(")?;
+                write_separated(f, ", ", elements, |f, ty| show(ty).fmt(f))?;
+                f.write_str(if elements.len() == 1 { ",)" } else { ")" })
             }
             TypeRefKind::Literal { value } => write!(f, "{value}"),
             TypeRefKind::Function {
@@ -280,34 +240,25 @@ impl std::fmt::Display for TypeRefDisplay<'_> {
                 ret,
                 throws,
             } => {
-                write!(f, "(")?;
-                for (i, p) in params.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
+                f.write_str("(")?;
+                write_separated(f, ", ", params, |f, param| {
+                    if let Some(name) = &param.name {
+                        write!(f, "{name}{}: ", if param.optional { "?" } else { "" })?;
                     }
-                    if let Some(name) = &p.name {
-                        let optional = if p.optional { "?" } else { "" };
-                        write!(f, "{}{}: {}", name.as_str(), optional, store.display(p.ty))?;
-                    } else {
-                        write!(f, "{}", store.display(p.ty))?;
-                    }
-                }
-                write!(f, ") -> ")?;
-                if matches!(store[*ret].kind, TypeRefKind::Function { .. }) {
-                    write!(f, "({})", store.display(*ret))?;
-                } else {
-                    write!(f, "{}", store.display(*ret))?;
-                }
+                    show(&param.ty).fmt(f)
+                })?;
+                f.write_str(") -> ")?;
+                write_nested(f, ret, false)?;
                 if let Some(throws) = throws {
-                    write!(f, " throws {}", store.display(*throws))?;
+                    write!(f, " throws {}", show(throws))?;
                 }
                 Ok(())
             }
-            TypeRefKind::Unknown => write!(f, "unknown"),
-            TypeRefKind::Type => write!(f, "reflect.Type"),
-            TypeRefKind::Error => write!(f, "error"),
-            TypeRefKind::Missing => write!(f, "?"),
-            TypeRefKind::Infer => write!(f, "_"),
+            TypeRefKind::Unknown => f.write_str("unknown"),
+            TypeRefKind::Type => f.write_str("reflect.Type"),
+            TypeRefKind::Error => f.write_str("error"),
+            TypeRefKind::Missing => f.write_str("?"),
+            TypeRefKind::Infer => f.write_str("_"),
         }
     }
 }
@@ -507,11 +458,11 @@ mod tests {
         let (store, _, root) = lower(&map_of_string_to_int_list(0));
 
         // Post-order: the root is allocated last.
-        assert_eq!(root, store.iter().last().expect("non-empty store").0);
+        assert_eq!(root, store.types.iter().last().expect("non-empty store").0);
 
         // string, int, int[], map — post-order.
-        assert_eq!(store.len(), 4);
-        let kinds: Vec<_> = store.iter().map(|(_, t)| t.kind.clone()).collect();
+        assert_eq!(store.types.len(), 4);
+        let kinds: Vec<_> = store.types.iter().map(|(_, t)| t.kind.clone()).collect();
         assert!(matches!(kinds[0], TypeRefKind::String));
         assert!(matches!(kinds[1], TypeRefKind::Int));
         assert!(matches!(kinds[2], TypeRefKind::List { .. }));
@@ -560,12 +511,8 @@ mod tests {
         assert_ne!(int_keyed, bool_keyed);
     }
 
-    /// `TypeRefStore::display` exists so the mangled `Interface$for$Target` /
-    /// `Target.method` names built from impl/interface targets survive the arena
-    /// split unchanged. That only holds if it renders byte-for-byte the same text
-    /// as `ast::TypeExpr`'s `Display` — assert exactly that over the paren- and
-    /// recursion-sensitive shapes (the primitive/literal/media arms are verbatim
-    /// copies, so they need no separate guard).
+    /// The contract [`TypeRefStore::display`] documents, over the paren- and
+    /// recursion-sensitive shapes.
     #[test]
     fn display_is_byte_identical_to_ast() {
         use baml_compiler2_ast::ast::{AssociatedTypeBinding, FunctionTypeParam};

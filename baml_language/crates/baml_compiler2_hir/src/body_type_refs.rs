@@ -4,25 +4,20 @@
 //! (bodies own their type refs; consumers see ids, never syntax).
 //!
 //! The collection walks the body's arenas in allocation order, so ids are a
-//! pure function of body shape - stable under whitespace edits (`TypeExpr`
-//! equality already ignores spans; this makes the span-freedom structural).
-//! Spans stay in the lockstep [`BodyTypeRefSourceMap`] for future diagnostics.
-//!
-//! Collected today: pattern type ascriptions (`let x: T`, type patterns in
-//! match arms), array-pattern ascriptions, explicit expression-position type
-//! args (`f<int>(..)`, `Box<int> { .. }` turbofish), `.upcast<T>()` targets,
-//! match scrutinee annotations, lambda signature slots, and the bounds of a
-//! `let type T extends … = …` binding (its operand is an ordinary body
-//! expression, not a type reference).
-//! Class-destructure generic args join when pattern inference needs them.
+//! pure function of body shape, stable under whitespace edits. Spans stay in
+//! the lockstep [`BodyTypeRefSourceMap`].
 
 use std::sync::Arc;
 
 use baml_base::Name;
-use baml_compiler2_ast::{Expr, ExprBody, ExprId, PatId, Pattern, Stmt, StmtId};
+use baml_compiler2_ast::{Expr, ExprBody, ExprId, PatId, Pattern, Stmt, StmtId, TypeExpr};
 use rustc_hash::FxHashMap;
 
-use crate::type_ref::{TypeRefBuilder, TypeRefId, TypeRefSourceMap, TypeRefStore};
+use crate::{
+    body::{BodyOwnerId, body},
+    loc::{ClassLoc, EnumLoc, FunctionLoc, LetLoc},
+    type_ref::{TypeRefBuilder, TypeRefId, TypeRefSourceMap, TypeRefStore},
+};
 
 /// Identity of a type reference in a body-owned arena.
 ///
@@ -109,52 +104,38 @@ impl BodyTypeRefs {
     }
 }
 
-/// Lowers every type expression in `body` into one store. Pure; the queries
-/// below wrap it per body owner.
-pub fn collect_body_type_refs(body: &ExprBody) -> (BodyTypeRefs, BodyTypeRefSourceMap) {
+/// Lowers every type expression in `body` into one store.
+fn collect_body_type_refs(body: &ExprBody) -> (BodyTypeRefs, BodyTypeRefSourceMap) {
     let mut builder = TypeRefBuilder::new();
+    let mut lower = |ty: &TypeExpr| BodyTypeRefId(builder.lower(ty));
     let mut refs = BodyTypeRefs::default();
 
     for (pat_id, pattern) in body.patterns.iter() {
         match pattern {
-            Pattern::Type(type_expr) => {
-                refs.pattern_types
-                    .insert(pat_id, BodyTypeRefId(builder.lower(type_expr)));
+            Pattern::Type(ty) => {
+                refs.pattern_types.insert(pat_id, lower(ty));
             }
             Pattern::Array {
-                ascription: Some(type_expr),
+                ascription: Some(ty),
                 ..
             } => {
-                refs.array_ascriptions
-                    .insert(pat_id, BodyTypeRefId(builder.lower(type_expr)));
+                refs.array_ascriptions.insert(pat_id, lower(ty));
             }
             Pattern::Class {
                 generic_args,
                 associated_type_bindings,
                 ..
-            } if !generic_args.is_empty() || !associated_type_bindings.is_empty() => {
+            } => {
                 if !generic_args.is_empty() {
-                    refs.pattern_class_args.insert(
-                        pat_id,
-                        generic_args
-                            .iter()
-                            .map(|arg| BodyTypeRefId(builder.lower(arg)))
-                            .collect(),
-                    );
+                    let args = generic_args.iter().map(&mut lower).collect();
+                    refs.pattern_class_args.insert(pat_id, args);
                 }
                 if !associated_type_bindings.is_empty() {
-                    refs.pattern_assoc_bindings.insert(
-                        pat_id,
-                        associated_type_bindings
-                            .iter()
-                            .map(|binding| {
-                                (
-                                    binding.name.clone(),
-                                    BodyTypeRefId(builder.lower(&binding.ty)),
-                                )
-                            })
-                            .collect(),
-                    );
+                    let bindings = associated_type_bindings
+                        .iter()
+                        .map(|binding| (binding.name.clone(), lower(&binding.ty)))
+                        .collect();
+                    refs.pattern_assoc_bindings.insert(pat_id, bindings);
                 }
             }
             _ => {}
@@ -168,62 +149,39 @@ pub fn collect_body_type_refs(body: &ExprBody) -> (BodyTypeRefs, BodyTypeRefSour
             | Expr::Object { type_args, .. }
                 if !type_args.is_empty() =>
             {
-                refs.expr_type_args.insert(
-                    expr_id,
-                    type_args
-                        .iter()
-                        .map(|arg| BodyTypeRefId(builder.lower(arg)))
-                        .collect(),
-                );
+                let args = type_args.iter().map(&mut lower).collect();
+                refs.expr_type_args.insert(expr_id, args);
             }
             Expr::Upcast { target, .. } => {
-                refs.upcast_targets
-                    .insert(expr_id, BodyTypeRefId(builder.lower(target)));
+                refs.upcast_targets.insert(expr_id, lower(target));
             }
             Expr::QualifiedPath {
                 qself, interface, ..
             } => {
-                refs.qualified_path_anchors.insert(
-                    expr_id,
-                    QualifiedPathTypeRefs {
-                        qself: BodyTypeRefId(builder.lower(qself)),
-                        interface: BodyTypeRefId(builder.lower(interface)),
-                    },
-                );
+                let anchors = QualifiedPathTypeRefs {
+                    qself: lower(qself),
+                    interface: lower(interface),
+                };
+                refs.qualified_path_anchors.insert(expr_id, anchors);
             }
             Expr::Lambda(def) => {
-                refs.lambda_signatures.insert(
-                    expr_id,
-                    LambdaTypeRefs {
-                        params: def
-                            .params
-                            .iter()
-                            .map(|param| {
-                                param
-                                    .type_expr
-                                    .as_ref()
-                                    .map(|ty| BodyTypeRefId(builder.lower(ty)))
-                            })
-                            .collect(),
-                        return_type: def
-                            .return_type
-                            .as_ref()
-                            .map(|ty| BodyTypeRefId(builder.lower(ty))),
-                        throws: def
-                            .throws
-                            .as_ref()
-                            .map(|ty| BodyTypeRefId(builder.lower(ty))),
-                    },
-                );
+                let signature = LambdaTypeRefs {
+                    params: def
+                        .params
+                        .iter()
+                        .map(|param| param.type_expr.as_ref().map(&mut lower))
+                        .collect(),
+                    return_type: def.return_type.as_ref().map(&mut lower),
+                    throws: def.throws.as_ref().map(&mut lower),
+                };
+                refs.lambda_signatures.insert(expr_id, signature);
             }
             Expr::Match {
                 scrutinee_type: Some(type_id),
                 ..
             } => {
-                refs.match_scrutinee_types.insert(
-                    expr_id,
-                    BodyTypeRefId(builder.lower(&body.type_annotations[*type_id])),
-                );
+                let scrutinee = lower(&body.type_annotations[*type_id]);
+                refs.match_scrutinee_types.insert(expr_id, scrutinee);
             }
             _ => {}
         }
@@ -233,19 +191,79 @@ pub fn collect_body_type_refs(body: &ExprBody) -> (BodyTypeRefs, BodyTypeRefSour
         if let Stmt::TypeBinding { bounds, .. } = stmt
             && !bounds.is_empty()
         {
-            refs.stmt_type_binding_bounds.insert(
-                stmt_id,
-                bounds
-                    .iter()
-                    .map(|bound| BodyTypeRefId(builder.lower(bound)))
-                    .collect(),
-            );
+            let bounds = bounds.iter().map(&mut lower).collect();
+            refs.stmt_type_binding_bounds.insert(stmt_id, bounds);
         }
     }
 
     let (store, source_map) = builder.finish();
     refs.store = store;
     (refs, BodyTypeRefSourceMap(source_map))
+}
+
+/// The type references of any body owner. Memoized per owner, so downstream
+/// type queries depend on structure only.
+pub fn body_type_refs<'db>(db: &'db dyn crate::Db, owner: BodyOwnerId<'db>) -> Arc<BodyTypeRefs> {
+    match owner {
+        BodyOwnerId::Function(function) => function_type_refs(db, function),
+        BodyOwnerId::Let(let_binding) => let_type_refs(db, let_binding),
+        BodyOwnerId::ParameterDefaults(function) => parameter_defaults_type_refs(db, function),
+        BodyOwnerId::ClassTags(class) => class_tags_type_refs(db, class),
+        BodyOwnerId::EnumTags(enm) => enum_tags_type_refs(db, enm),
+    }
+}
+
+// One query per kind of owner: a tracked function is keyed by one salsa struct,
+// and `salsa::Supertype` cannot make `BodyOwnerId` one, because two of its
+// variants hold a `FunctionLoc`.
+
+#[salsa::tracked(returns(clone))]
+fn function_type_refs<'db>(db: &'db dyn crate::Db, loc: FunctionLoc<'db>) -> Arc<BodyTypeRefs> {
+    owner_type_refs(db, BodyOwnerId::Function(loc))
+}
+
+#[salsa::tracked(returns(clone))]
+fn let_type_refs<'db>(db: &'db dyn crate::Db, loc: LetLoc<'db>) -> Arc<BodyTypeRefs> {
+    owner_type_refs(db, BodyOwnerId::Let(loc))
+}
+
+#[salsa::tracked(returns(clone))]
+fn parameter_defaults_type_refs<'db>(
+    db: &'db dyn crate::Db,
+    loc: FunctionLoc<'db>,
+) -> Arc<BodyTypeRefs> {
+    owner_type_refs(db, BodyOwnerId::ParameterDefaults(loc))
+}
+
+#[salsa::tracked(returns(clone))]
+fn class_tags_type_refs<'db>(db: &'db dyn crate::Db, loc: ClassLoc<'db>) -> Arc<BodyTypeRefs> {
+    owner_type_refs(db, BodyOwnerId::ClassTags(loc))
+}
+
+#[salsa::tracked(returns(clone))]
+fn enum_tags_type_refs<'db>(db: &'db dyn crate::Db, loc: EnumLoc<'db>) -> Arc<BodyTypeRefs> {
+    owner_type_refs(db, BodyOwnerId::EnumTags(loc))
+}
+
+fn owner_type_refs(db: &dyn crate::Db, owner: BodyOwnerId<'_>) -> Arc<BodyTypeRefs> {
+    let body = body(db, owner);
+    Arc::new(
+        body.expr_body()
+            .map(|body| collect_body_type_refs(body).0)
+            .unwrap_or_default(),
+    )
+}
+
+/// The spans of [`body_type_refs`]; `None` when `owner` has no expression body.
+///
+/// Not a query: equality of the body it reads ignores the spans in it, so a
+/// memoized map would go stale on a whitespace edit.
+pub fn body_type_ref_spans(
+    db: &dyn crate::Db,
+    owner: BodyOwnerId<'_>,
+) -> Option<BodyTypeRefSourceMap> {
+    let body = body(db, owner);
+    body.expr_body().map(|body| collect_body_type_refs(body).1)
 }
 
 #[cfg(test)]
@@ -327,96 +345,4 @@ mod tests {
         assert_eq!(source_map.span(*first), first_span);
         assert_eq!(source_map.span(*second), second_span);
     }
-}
-
-/// The type references (`.0`) or their spans (`.1`) of `owner`'s expression
-/// body; `None` when it has none.
-fn collect_owner_body<'db, T>(
-    db: &'db dyn crate::Db,
-    owner: crate::body::BodyOwnerId<'db>,
-    half: impl FnOnce((BodyTypeRefs, BodyTypeRefSourceMap)) -> T,
-) -> Option<T> {
-    crate::body::body(db, owner)
-        .expr_body()
-        .map(|body| half(collect_body_type_refs(body)))
-}
-
-fn owner_body_type_refs<'db>(
-    db: &'db dyn crate::Db,
-    owner: crate::body::BodyOwnerId<'db>,
-) -> Arc<BodyTypeRefs> {
-    Arc::new(collect_owner_body(db, owner, |refs| refs.0).unwrap_or_default())
-}
-
-/// Per-body type references for a function (rust-analyzer's
-/// bodies-own-their-type-refs shape): every type expression written inside
-/// the body, lowered once into a span-free store. Salsa-tracked, so
-/// downstream type queries depend on structure only.
-#[salsa::tracked(returns(clone))]
-pub fn function_body_type_refs<'db>(
-    db: &'db dyn crate::Db,
-    function: crate::loc::FunctionLoc<'db>,
-) -> Arc<BodyTypeRefs> {
-    owner_body_type_refs(db, crate::body::BodyOwnerId::Function(function))
-}
-
-/// The span map for a body's collected type references (the `.1` the
-/// tracked ref query drops; recomputed on demand - the check layer's
-/// annotation-diagnostic anchors resolve through it).
-pub fn body_type_ref_spans(
-    db: &dyn crate::Db,
-    owner: crate::body::BodyOwnerId<'_>,
-) -> Option<BodyTypeRefSourceMap> {
-    collect_owner_body(db, owner, |refs| refs.1)
-}
-
-/// Per-body type references for a top-level let's initializer.
-#[salsa::tracked(returns(clone))]
-pub fn let_body_type_refs<'db>(
-    db: &'db dyn crate::Db,
-    let_binding: crate::loc::LetLoc<'db>,
-) -> Arc<BodyTypeRefs> {
-    owner_body_type_refs(db, crate::body::BodyOwnerId::Let(let_binding))
-}
-
-/// Per-body type references for any body owner.
-pub fn body_type_refs<'db>(
-    db: &'db dyn crate::Db,
-    owner: crate::body::BodyOwnerId<'db>,
-) -> Arc<BodyTypeRefs> {
-    use crate::body::BodyOwnerId;
-    match owner {
-        BodyOwnerId::Function(function) => function_body_type_refs(db, function),
-        BodyOwnerId::Let(let_binding) => let_body_type_refs(db, let_binding),
-        BodyOwnerId::ParameterDefaults(function) => parameter_defaults_type_refs(db, function),
-        BodyOwnerId::ClassTags(class) => class_tags_type_refs(db, class),
-        BodyOwnerId::EnumTags(enm) => enum_tags_type_refs(db, enm),
-    }
-}
-
-/// Per-body type references for a function's parameter-default arena.
-#[salsa::tracked(returns(clone))]
-pub fn parameter_defaults_type_refs<'db>(
-    db: &'db dyn crate::Db,
-    function: crate::loc::FunctionLoc<'db>,
-) -> Arc<BodyTypeRefs> {
-    owner_body_type_refs(db, crate::body::BodyOwnerId::ParameterDefaults(function))
-}
-
-/// Per-body type references for a class's typed-tag argument arena.
-#[salsa::tracked(returns(clone))]
-pub fn class_tags_type_refs<'db>(
-    db: &'db dyn crate::Db,
-    class: crate::loc::ClassLoc<'db>,
-) -> Arc<BodyTypeRefs> {
-    owner_body_type_refs(db, crate::body::BodyOwnerId::ClassTags(class))
-}
-
-/// Per-body type references for an enum's typed-tag argument arena.
-#[salsa::tracked(returns(clone))]
-pub fn enum_tags_type_refs<'db>(
-    db: &'db dyn crate::Db,
-    enm: crate::loc::EnumLoc<'db>,
-) -> Arc<BodyTypeRefs> {
-    owner_body_type_refs(db, crate::body::BodyOwnerId::EnumTags(enm))
 }

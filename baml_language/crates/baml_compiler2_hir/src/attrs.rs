@@ -16,11 +16,9 @@ pub(crate) fn reject_attributes(
     position: AttributePosition,
     diagnostics: &mut Vec<Hir2Diagnostic>,
 ) {
-    for attr in raw {
-        diagnostics.push(Hir2Diagnostic::UnknownAttribute {
-            attr_name: Name::new(attr.dotted_name()),
-            position,
-            span: attr.span,
-        });
-    }
+    diagnostics.extend(raw.iter().map(|attr| Hir2Diagnostic::UnknownAttribute {
+        attr_name: Name::new(attr.dotted_name()),
+        position,
+        span: attr.span,
+    }));
 }

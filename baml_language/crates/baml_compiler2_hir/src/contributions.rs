@@ -135,18 +135,3 @@ pub struct FileSymbolContributions<'db> {
     /// Value-namespace names (functions, template strings, clients, etc.).
     pub values: Vec<(Name, Contribution<'db>)>,
 }
-
-impl FileSymbolContributions<'_> {
-    pub fn new() -> Self {
-        Self {
-            types: Vec::new(),
-            values: Vec::new(),
-        }
-    }
-}
-
-impl Default for FileSymbolContributions<'_> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
