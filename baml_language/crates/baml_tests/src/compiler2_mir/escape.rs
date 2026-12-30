@@ -98,6 +98,14 @@ impl Program {
         Self::of(&db, file)
     }
 
+    /// The program as a release build optimizes it.
+    #[track_caller]
+    fn optimized(source: &str) -> Self {
+        let mut db = make_db();
+        let file = db.file("test.baml", source);
+        Self::at(OptLevel::Two, &db, file)
+    }
+
     /// The root package's top-level `function`.
     #[track_caller]
     fn function(&self, function: &str) -> (FuncId, &MirFunction) {
@@ -167,16 +175,12 @@ fn assert_locality(source: &str, function: &str, expected: &[(&str, bool)]) {
     assert_program_locality(&Program::of_source(source), function, expected);
 }
 
-/// [`assert_locality`] of the program optimized as a release build is, for
-/// what the analysis sees only once the call is replaced by its body: a map
-/// method's key type, which its generic body does not say, and which level of
-/// an array a method leaks, which a summary does not say.
+/// [`assert_locality`], and the same of the program optimized as a release
+/// build is, where the calls are replaced by their bodies.
 #[track_caller]
-fn assert_optimized_locality(source: &str, function: &str, expected: &[(&str, bool)]) {
-    let mut db = make_db();
-    let file = db.file("test.baml", source);
-    let program = Program::at(OptLevel::Two, &db, file);
-    assert_program_locality(&program, function, expected);
+fn assert_locality_at_every_level(source: &str, function: &str, expected: &[(&str, bool)]) {
+    assert_locality(source, function, expected);
+    assert_program_locality(&Program::optimized(source), function, expected);
 }
 
 #[track_caller]
@@ -460,7 +464,7 @@ function main() -> int {
 
 #[test]
 fn string_keyed_maps_stay_thread_local() {
-    assert_optimized_locality(
+    assert_locality_at_every_level(
         r#"
 function main() -> int {
   let m = {"a": 1};
@@ -475,7 +479,7 @@ function main() -> int {
 
 #[test]
 fn map_values_that_leak_share_the_map_contents() {
-    assert_optimized_locality(
+    assert_locality_at_every_level(
         &format!(
             r#"
 {LEAK}
@@ -763,10 +767,8 @@ function main() -> int {
         "main",
         &[
             ("xs", false),
-            // Known gap: both are local. The analysis has no effect for
-            // `map_entry_at`, so it assumes that the call leaks its map.
-            ("m", false),
-            ("pair", false),
+            ("m", true),
+            ("pair", true),
             ("extracted", false),
             ("from_get", false),
         ],
@@ -898,37 +900,34 @@ fn callers_keep_what_a_callee_only_reads() {
 }
 
 #[test]
-fn builtin_effects_match_native_signatures() {
-    use baml_bcu::mir::{HeapEscapeReturn, builtin_escape_effects};
-    use baml_compiler2_hir::{
-        package::{lang_roots, package_functions},
-        signature::function_signature,
-    };
+fn native_effects_match_functions_written_in_rust() {
+    use baml_bcu::mir::{BuiltinKind, HeapEscapeReturn, NATIVE_ESCAPE_EFFECTS};
 
-    let db = make_db();
-    let baml_root = lang_roots(&db)
-        .get(baml_base::LangPackage::Baml)
-        .expect("baml stdlib root installed");
-    let mut stdlib_arities: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::new();
-    for &loc in package_functions(&db, baml_root) {
-        let key = baml_compiler2_mir::native_key_for(&db, loc);
-        let sig = function_signature(&db, loc);
-        stdlib_arities.insert(key, sig.params.len());
-    }
-
-    for (path, effect) in builtin_escape_effects(&[]) {
-        let arity = stdlib_arities
-            .get(*path)
-            .copied()
-            .unwrap_or_else(|| panic!("missing {path}"));
-        assert_eq!(arity, effect.arity, "{path}");
+    let program = Program::of_source("function main() -> int { 0 }");
+    for (key, effect) in NATIVE_ESCAPE_EFFECTS {
+        let function = program
+            .linked
+            .funcs
+            .iter()
+            .map(|(_, func)| &func.body)
+            .find(|function| {
+                matches!(
+                    &function.kind,
+                    MirFunctionKind::Builtin {
+                        kind: BuiltinKind::Vm,
+                        native_key__vm_only: Some(native),
+                        ..
+                    } if native == key
+                )
+            })
+            .unwrap_or_else(|| panic!("no Rust function `{key}`"));
+        assert_eq!(function.arity, effect.arity, "{key}");
         for &index in effect.effect.keeps {
-            assert!(index < effect.arity, "{path}: keeps {index}");
+            assert!(index < effect.arity, "{key}: keeps {index}");
         }
         if let HeapEscapeReturn::Fresh(indices) = effect.effect.returns {
             for &index in indices {
-                assert!(index < effect.arity, "{path}: Fresh {index}");
+                assert!(index < effect.arity, "{key}: Fresh {index}");
             }
         }
     }
@@ -946,18 +945,62 @@ function main() -> int {
 }
 "#;
     // `map` does not know what its callback does with an element.
-    assert_locality(source, "main", &[("item", false)]);
-    // With the callback seen through, it keeps nothing.
-    assert_optimized_locality(
+    assert_locality(
         source,
+        "main",
+        &[("item", false), ("items", true), ("mapped", true)],
+    );
+    // With the callback seen through, it keeps nothing.
+    assert_program_locality(
+        &Program::optimized(source),
         "main",
         &[("item", true), ("items", true), ("mapped", true)],
     );
 }
 
+/// A callback nobody sees through may keep each element, never the array.
+#[test]
+fn an_unknown_callback_shares_the_elements_only() {
+    assert_locality_at_every_level(
+        r#"
+class Item { value: int }
+function main(f: (x: Item) -> Item) -> int {
+  let item = Item { value: 1 };
+  let items = [item];
+  let mapped = items.map(f);
+  mapped[0].value + items.length()
+}
+"#,
+        "main",
+        &[("item", false), ("items", true), ("mapped", true)],
+    );
+}
+
+/// Equality runs a class's own `eq`, but never against a value that cannot
+/// change.
+#[test]
+fn equality_shares_objects_only_with_objects() {
+    assert_locality_at_every_level(
+        r#"
+class Item { value: int }
+function main(other: unknown, text: string) -> bool {
+  let compared = Item { value: 1 };
+  let kept: unknown = compared;
+  let a = kept == other;
+  let plain = Item { value: 2 };
+  let unkept: unknown = plain;
+  let b = unkept == text;
+  a && b && compared.value == plain.value
+}
+"#,
+        "main",
+        &[("compared", false), ("plain", true)],
+    );
+}
+
 #[test]
 fn string_conversion_overrides_share_elements_without_sharing_the_receiver() {
-    assert_optimized_locality(
+    assert_locality_at_every_level(
         r#"
 class Item { value: int }
 function main() -> int {
@@ -1209,7 +1252,7 @@ function main() -> int {
 
 #[test]
 fn review_map_callback_returns_shared_array() {
-    assert_optimized_locality(
+    assert_locality_at_every_level(
         r#"
 function main(shared: int[]) -> int {
     let mapped = [1].map((n: int) -> int[] { shared });

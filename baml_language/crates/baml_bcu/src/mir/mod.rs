@@ -18,9 +18,9 @@ use baml_base::{Name, RustDirectives};
 pub use baml_type::{BuiltinKind, CallLayout, ClassCrossing, FunctionParamMode};
 use borsh::{BorshDeserialize, BorshSerialize};
 pub use heap_op::{
-    AllocHeapOp, BuiltinEscapeEffect, CallHeapOp, FallibleHeapOp, HeapEscapeEffect,
-    HeapEscapeReturn, InPlaceMutAllocHeapOp, InPlaceMutHeapOp, InlineHeapOp, PureHeapOp,
-    SuspendHeapOp, builtin_escape_effect, builtin_escape_effects,
+    AllocHeapOp, CallEscapeEffect, CallHeapOp, FallibleHeapOp, HeapEscapeEffect, HeapEscapeReturn,
+    InPlaceMutAllocHeapOp, InPlaceMutHeapOp, InlineHeapOp, NATIVE_ESCAPE_EFFECTS, PureHeapOp,
+    SuspendHeapOp,
 };
 pub use visit::{BlockUse, FuncUse, GlobalUse, LocalUse, MirVisitor, MirVisitorMut, PlaceUse};
 

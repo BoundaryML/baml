@@ -5,9 +5,10 @@ use baml_base::{LangPackage, MediaKind, Name};
 use baml_bcu::{
     FuncId, FuncKey, LocalClassDecl, LocalFunc, LocalTypeDecl, TypeDefId,
     mir::{
-        AggregateKind, BasicBlock, BinOp, BuiltinKind, Constant, Local, MirFunction,
-        MirFunctionBody, MirFunctionKind, Operand, OptLevel, Place, RuntimeInterface, RuntimeTy,
-        Rvalue, Statement, StatementKind, Terminator, TyTemplate, UnaryOp,
+        AggregateKind, BasicBlock, BinOp, BlockId, CallHeapOp, Constant, FallibleHeapOp,
+        InPlaceMutAllocHeapOp, InlineHeapOp, Local, MirFunctionBody, Operand, OptLevel, Place,
+        RuntimeInterface, RuntimeTy, Rvalue, Statement, StatementKind, Terminator, TyTemplate,
+        UnaryOp,
     },
 };
 use baml_type::{Freshness, Literal, WireName};
@@ -1282,27 +1283,53 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
     let baml_meta = meta("baml");
     let mut baml_mod = module(&baml_meta, &["main.baml"]);
 
-    let builtin_fn = |arity: usize, native_key: Option<&str>| MirFunction {
-        kind: MirFunctionKind::Builtin {
-            kind: BuiltinKind::Vm,
-            native_key__vm_only: native_key.map(str::to_owned),
-            rust: None,
+    // `_0 = op(_1, _2)`, as the stdlib writes both.
+    let equals_body = body(
+        vec![
+            tmp(RuntimeTy::Bool),
+            named("a", RuntimeTy::Unknown),
+            named("b", RuntimeTy::Unknown),
+        ],
+        vec![
+            block(
+                0,
+                Vec::new(),
+                Terminator::HeapCall {
+                    op: CallHeapOp::Fallible(FallibleHeapOp::EqualsEquals),
+                    type_args: Vec::new(),
+                    args: vec![copy(1), copy(2)],
+                    destination: Place::Local(Local(0)),
+                    target: BlockId(1),
+                    unwind: None,
+                },
+            ),
+            ret(1),
+        ],
+    );
+    let push_body = returns(
+        vec![
+            tmp(RuntimeTy::Int),
+            named("self", list(RuntimeTy::Int)),
+            named("item", RuntimeTy::Int),
+        ],
+        Rvalue::Heap {
+            op: InlineHeapOp::InPlaceMutAlloc(InPlaceMutAllocHeapOp::ArrayPush),
+            args: vec![copy(1), copy(2)],
         },
-        ..bytecode(arity, body(vec![], vec![]))
-    };
+    );
     let ops_equals_equals =
         |pkg| WireName::qualified(pkg, vec![Name::new("ops")], Name::new("equals_equals"));
     let array_push = |pkg| WireName::qualified(pkg, vec![Name::new("Array")], Name::new("push"));
     let own = baml_type::wire::DepSlot::SELF;
     let dep = baml_type::wire::DepSlot(1);
-    for (name, native_key) in [
-        (ops_equals_equals(own), None),
-        (array_push(own), Some("baml.Array.push")),
+    for (name, op_body) in [
+        (ops_equals_equals(own), equals_body),
+        (array_push(own), push_body),
     ] {
         baml_mod.funcs.push_local(LocalFunc {
             key: FuncKey::Free(name),
             file: None,
-            body: builtin_fn(2, native_key),
+            body: bytecode(2, op_body),
             tags: Vec::new(),
         });
     }
@@ -1383,7 +1410,7 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
         len_loop(fin_entry, 1, 3, 4, 5),
     );
 
-    // f_push() -> int: calls `baml.Array.push(xs, 1)` BEFORE the loop -> modeled builtin
+    // f_push() -> int: calls `baml.Array.push(xs, 1)` BEFORE the loop -> its one heap op
     // keeps `xs` thread-local (NOT leaked like an opaque call!), so `Len(xs)` IS hoisted!
     let push_entry = block(
         0,
@@ -1454,11 +1481,11 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
         2,
         "storing array in finalizable class must prevent thread-local hoisting"
     );
-    // 3. `baml.Array.push` before loop is a modeled VM builtin that keeps `xs` thread-local -> `Len(xs)` IS hoisted!
+    // 3. `baml.Array.push` before loop is one heap op that keeps `xs` thread-local -> `Len(xs)` IS hoisted!
     assert_eq!(
         lens_in("f_push"),
         1,
-        "baml.Array.push before loop must keep local array thread-local via EFFECTS table"
+        "baml.Array.push before loop must keep local array thread-local"
     );
 }
 
