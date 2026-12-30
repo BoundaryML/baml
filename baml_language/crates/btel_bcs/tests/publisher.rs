@@ -751,7 +751,9 @@ async fn strings_sent_with_one_plan_are_let_go_while_their_capture_waits_for_the
         .iter()
         .map(|text| match text {
             btel_snapshot::BexStr::Flat(flat) => Arc::downgrade(flat),
-            other => panic!("expected a heap-backed string, got {other:?}"),
+            other @ btel_snapshot::BexStr::Inline { .. } => {
+                panic!("expected a heap-backed string, got {other:?}")
+            }
         })
         .collect();
     let mut b = pool.try_acquire().unwrap();

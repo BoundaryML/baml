@@ -306,7 +306,7 @@ mod tests {
         let texts = texts();
         let backing = texts.each_ref().map(|text| match text {
             BexStr::Flat(flat) => Arc::downgrade(flat),
-            other => panic!("expected a heap-backed string, got {other:?}"),
+            other @ BexStr::Inline { .. } => panic!("expected a heap-backed string, got {other:?}"),
         });
         let Split { leaves, structure } = capture(&pool, &texts).split();
         drop(texts);

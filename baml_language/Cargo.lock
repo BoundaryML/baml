@@ -1249,9 +1249,7 @@ dependencies = [
 name = "bex_str"
 version = "0.1.0"
 dependencies = [
- "bytecount",
  "divan",
- "indexmap",
  "xxhash-rust",
 ]
 
@@ -1519,12 +1517,6 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 dependencies = [
  "allocator-api2",
 ]
-
-[[package]]
-name = "bytecount"
-version = "0.6.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "175812e0be2bccb6abe50bb8d566126198344f707e304f45c648fd8f2cc0365e"
 
 [[package]]
 name = "bytes"
