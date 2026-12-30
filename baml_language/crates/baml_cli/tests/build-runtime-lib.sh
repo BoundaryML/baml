@@ -77,5 +77,6 @@ if [[ "$built" -eq 0 ]]; then
   exit 0
 fi
 
-: "${NEXTEST_ENV:?nextest did not provide NEXTEST_ENV}"
-printf 'BAML_RUNTIME_LIB_PREBUILT=1\n' >> "$NEXTEST_ENV"
+if [[ -n "${NEXTEST_ENV:-}" ]]; then
+  printf 'BAML_RUNTIME_LIB_PREBUILT=1\n' >> "$NEXTEST_ENV"
+fi

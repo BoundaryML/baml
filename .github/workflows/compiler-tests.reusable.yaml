@@ -110,6 +110,11 @@ jobs:
         run: cargo build -p baml_cli --bin baml-cli --all-features --timings
         working-directory: baml_language
 
+      - name: "Build native runtime and stdlib archives for documentation-only changes"
+        if: ${{ !inputs.run-compiler-tests }}
+        run: ./crates/baml_cli/tests/build-runtime-lib.sh
+        working-directory: baml_language
+
       # This job owns glibc coverage of non-VM `baml_tests` (compiler snapshots
       # + Cranelift/BCU/compiler integration suites) and non-VM `baml_cli` tests,
       # executed in parallel in a single nextest invocation with `INSTA_UPDATE=no`.
