@@ -657,11 +657,8 @@ pub fn validate_impl_signatures<'db>(
     let current_package = impl_loc.file(db).source_root(db);
     let interface = layout::interface_head(db, data.interface);
     let for_ty = &data.for_ty_pattern;
-    let ctx = crate::facts::Facts::with_bounds(
-        db,
-        current_package,
-        data.generic_params.iter().cloned().collect(),
-    );
+    let scope: TypeVarBoundsMap = data.generic_params.iter().cloned().collect();
+    let ctx = crate::facts::Facts::with_bounds(db, current_package, scope.clone());
     // The interface's declarations are written over its own frame; the impl
     // reads them at its arguments, with the for-type for `Self`.
     let decls = layout::interface_assoc_decls(db, data.interface);
@@ -756,7 +753,6 @@ pub fn validate_impl_signatures<'db>(
     // ── A type parameter with a bound is filled by a type that meets it, in a
     // header as in any written type. An in-body block's for-target is the class
     // at its own parameters. ──
-    let scope: TypeVarBoundsMap = data.generic_params.iter().cloned().collect();
     diags.extend(
         super::implemented_interface_bound_errors(
             db,

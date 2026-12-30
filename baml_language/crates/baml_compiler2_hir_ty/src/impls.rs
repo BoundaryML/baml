@@ -949,23 +949,11 @@ fn impls_for_type_cached<'db>(
         // preserving full Salsa invalidation dependencies while narrowing the
         // candidate scan to matching concrete heads + wildcard/blanket impls.
         for (block, facts) in package_impl_candidates(db, package, None, concrete_head.as_ref()) {
-            let pattern = expand_alias_head(&facts.for_ty_pattern, &eq);
-            let params: Vec<ParamTy> = facts
-                .generic_params
-                .iter()
-                .map(|(param, _)| param.clone())
-                .collect();
-            // Bare-blanket guard, as in `match_impl_head`.
-            if let InferTy::TypeVar(param) = pattern.kind()
-                && params.contains(param)
-                && !concrete.kind().is_concrete()
-            {
+            // An impl whose parameters the receiver leaves undetermined is
+            // selected only by a goal that names the interface.
+            let Ok(Some(bindings)) = match_impl_params(db, facts, &concrete, &[], &eq) else {
                 continue;
-            }
-            let mut bindings = FxHashMap::default();
-            if match_pattern(&pattern, &concrete, &params, &mut bindings, &eq) != Ok(true) {
-                continue;
-            }
+            };
             if bounds_hold(
                 db,
                 RigidBounds::Assume,
@@ -975,11 +963,6 @@ fn impls_for_type_cached<'db>(
                 &mut Vec::new(),
             ) != Ok(true)
             {
-                continue;
-            }
-            // The receiver leaves a parameter undetermined, so only a goal that
-            // names the interface can select this impl.
-            if params.iter().any(|param| !bindings.contains_key(param)) {
                 continue;
             }
             out.push(CachedResolvedImpl { block, bindings });
@@ -1929,27 +1912,9 @@ fn match_impl_head(
     {
         return Ok(None);
     }
-    let pattern = expand_alias_head_checked(&facts.for_ty_pattern, eq, &mut { MAX_ALIAS_STEPS })?;
-    // Bare-blanket guard: `implement<T> I for T` applies only to
-    // concrete receivers - never existentials, unions, or vars.
-    if let InferTy::TypeVar(param) = pattern.kind()
-        && facts.generic_params.iter().any(|(p, _)| p == param)
-        && !concrete.kind().is_concrete()
-    {
-        return Ok(None);
-    }
-    let Some(bindings) = match_impl_subject(db, facts, concrete, interface, eq)? else {
+    let Some(bindings) = match_impl_params(db, facts, concrete, &interface.generics, eq)? else {
         return Ok(None);
     };
-    // An impl generic that was dropped during alias expansion (e.g. a phantom
-    // generic alias param) leaves a frame slot undetermined and cannot match.
-    if facts
-        .generic_params
-        .iter()
-        .any(|(param, _)| !bindings.contains_key(param))
-    {
-        return Ok(None);
-    }
     // Every pin the REQUEST carries must equal what this impl realizes
     // for that member: the impl's binding substituted through the match,
     // else the interface DEFAULT realized at this impl (rustc's
@@ -1971,13 +1936,47 @@ fn match_impl_head(
     Ok(Some(bindings))
 }
 
+/// What every parameter of an impl is when it is selected for `concrete` and the
+/// interface arguments `args`: [`match_impl_subject`] for a receiver the impl
+/// may apply to, with no parameter left undetermined.
+fn match_impl_params(
+    db: &dyn baml_compiler2_hir::Db,
+    facts: &ImplHeader,
+    concrete: &Ty,
+    args: &[Ty],
+    eq: &AliasOnlyFacts<'_>,
+) -> Result<Option<FxHashMap<ParamTy, Ty>>, Exhausted> {
+    let pattern = expand_alias_head_checked(&facts.for_ty_pattern, eq, &mut { MAX_ALIAS_STEPS })?;
+    // Bare-blanket guard: `implement<T> I for T` applies only to
+    // concrete receivers - never existentials, unions, or vars.
+    if let InferTy::TypeVar(param) = pattern.kind()
+        && facts.generic_params.iter().any(|(p, _)| p == param)
+        && !concrete.kind().is_concrete()
+    {
+        return Ok(None);
+    }
+    let Some(bindings) = match_impl_subject(db, facts, concrete, args, eq)? else {
+        return Ok(None);
+    };
+    // An impl generic that was dropped during alias expansion (e.g. a phantom
+    // generic alias param) leaves a frame slot undetermined and cannot match.
+    if facts
+        .generic_params
+        .iter()
+        .any(|(param, _)| !bindings.contains_key(param))
+    {
+        return Ok(None);
+    }
+    Ok(Some(bindings))
+}
+
 /// The one binding set under which an impl's for-target and every interface
 /// argument match.
 fn match_impl_subject(
     db: &dyn baml_compiler2_hir::Db,
     facts: &ImplHeader,
     concrete: &Ty,
-    interface: &InferInterface,
+    args: &[Ty],
     eq: &AliasOnlyFacts<'_>,
 ) -> Result<Option<FxHashMap<ParamTy, Ty>>, Exhausted> {
     let params: Vec<ParamTy> = facts
@@ -1989,7 +1988,7 @@ fn match_impl_subject(
     if !match_pattern(&facts.for_ty_pattern, concrete, &params, &mut bindings, eq)? {
         return Ok(None);
     }
-    for (pattern, target) in facts.interface.generics.iter().zip(&interface.generics) {
+    for (pattern, target) in facts.interface.generics.iter().zip(args) {
         let pattern = reduce_ground_projections(db, pattern);
         let target = reduce_ground_projections(db, target);
         if !match_pattern(&pattern, &target, &params, &mut bindings, eq)? {
@@ -2016,7 +2015,9 @@ pub(crate) fn first_failing_bound(
             if facts.interface.name != interface.name {
                 continue;
             }
-            let Ok(Some(bindings)) = match_impl_subject(db, facts, concrete, interface, &eq) else {
+            let Ok(Some(bindings)) =
+                match_impl_subject(db, facts, concrete, &interface.generics, &eq)
+            else {
                 continue;
             };
             for (param, bounds) in &facts.generic_params {
