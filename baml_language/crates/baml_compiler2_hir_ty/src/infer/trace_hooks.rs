@@ -179,9 +179,18 @@ fn checked_declaration<'db>(
             )
         })
     };
-    // The hook's parameters, a bound receiver's excluded.
+    // The runtime calls the hook with the target's inputs alone, so nothing
+    // would supply a receiver.
+    if bound {
+        let mut diagnostic = invalid(
+            "The hook is a method of a value, but a hook is called without a `self`.\n\
+             help: Attach a function, or a method declared without `self`.",
+        );
+        diagnostic.related.extend(declared_here());
+        return Err(vec![diagnostic]);
+    }
     let hook_params = match hook_ty.kind() {
-        InferTy::Function { params, .. } => Some(&params[usize::from(bound)..]),
+        InferTy::Function { params, .. } => Some(params),
         _ => None,
     };
     let required = hook_params.map(|params| {
@@ -232,7 +241,7 @@ fn checked_declaration<'db>(
     }
     let arg_index = |expr| args.iter().position(|arg| arg.expr == expr);
     context.enter_frame(super::frames::FrameKind::Template { params: inputs });
-    let result = context.check_call_args(&body, call, callee, &hook_ty, bound, &args);
+    let result = context.check_call_args(&body, call, callee, &hook_ty, false, &args);
     // Defaults have a separate inference owner and are not part of the
     // callable's body throws type. This synthetic call omits every optional
     // argument, so their effects must also satisfy the hook's `throws never`.
@@ -270,7 +279,7 @@ fn checked_declaration<'db>(
         let mut related = Vec::new();
         if let Some(hook) = source_hook {
             related.push(RelatedNote::new(
-                RelatedLocation::Param(hook, index + usize::from(bound)),
+                RelatedLocation::Param(hook, index),
                 format!("hook parameter `{hook_param}` expects `{expected}`"),
             ));
         }
