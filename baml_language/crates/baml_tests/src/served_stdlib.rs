@@ -23,8 +23,8 @@ type Files = Vec<(String, String)>;
 /// about finding an implementation: each is a check that only the declarations
 /// in the sources get. An entry that no longer differs fails the test.
 const KNOWN: [(&str, &str); 5] = [
-    // An implementation is not checked for overlap with those of a served
-    // standard library (`baml_db::check`).
+    // An overlap with a served implementation names it in the message, there
+    // being no source to point to.
     ("cleanup_interface_blanket_impl", "E0132"),
     ("panic_interface_blanket_impl", "E0132"),
     // A served interface can be implemented by hand though the compiler
@@ -108,6 +108,21 @@ fn a_spawn_modifier_of_the_stdlib_applies_in_a_running_program() {
     if let Err(diagnostics) = package {
         panic!("{diagnostics:#?}");
     }
+}
+
+#[test]
+fn an_overlap_with_a_stdlib_implementation_is_refused_in_a_running_program() {
+    let source = "class Mine {}
+implement<T> baml.panics.Panic for T {}";
+    let package = DynamicPackage::load(&request("app", &[("main.baml", source)]))
+        .and_then(|package| package.compile(OptLevel::One));
+    let Err(diagnostics) = package else {
+        panic!("the overlap is accepted");
+    };
+    assert!(
+        diagnostics.iter().any(|it| it.code == "E0132"),
+        "{diagnostics:#?}"
+    );
 }
 
 #[test]

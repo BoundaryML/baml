@@ -375,10 +375,10 @@ pub fn source_mounted_impl_conflict(
     source: &ImplFacts<'_>,
     mounted: &crate::package_interface::ExportedImpl,
 ) -> Overlap {
-    let mounted = crate::impls::exported_impl_facts(mounted);
     if source.interface.name != mounted.interface.name {
         return Overlap::No;
     }
+    let mounted = crate::impls::exported_impl_facts(mounted);
     let (a_for, a_iface) = (
         source.for_ty_pattern.to_plain(),
         source.interface.to_plain(),
