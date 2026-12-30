@@ -29,6 +29,19 @@ use crate::{
     LinkedMirProgram, MirLinkError, MirPackageInput, PackageEdge, PackageIdx, PackageKind,
 };
 
+/// How a mounted package of a [`LinkedDynamicProgram`] is reached from the newly
+/// compiled package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DynamicPackageOrigin {
+    /// Built-in language package (`baml`, `reflect`, etc.).
+    Language(LangPackage),
+    /// Direct mount edge on the newly compiled package.
+    Direct { edge: String },
+    /// Transitive dependency reached by walking `edge` out of `parent`, which comes
+    /// before it.
+    Transitive { parent: PackageIdx, edge: String },
+}
+
 /// One source-less mounted dependency package (stdlib or user/dynamic) handed
 /// to [`link_dynamic`].
 #[derive(Clone, Debug)]
@@ -637,6 +650,7 @@ fn stub_local_func_private(key: FuncKey, arity: usize) -> LocalFunc {
             has_trace_hook: false,
             inline_scopes: Vec::new(),
         },
+        tags: Vec::new(),
     }
 }
 
@@ -676,6 +690,7 @@ fn stub_local_func(key: FuncKey, func: &ExportedFunction<WireName>) -> LocalFunc
             has_trace_hook: false,
             inline_scopes: Vec::new(),
         },
+        tags: Vec::new(),
     }
 }
 

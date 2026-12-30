@@ -3,9 +3,9 @@
 //! SDK has.
 //!
 //! ```text
-//! pub trait Source { type Item: ::baml_bridge::BamlValue; }
+//! pub trait Source { type Item: crate::baml_bridge::BamlValue; }
 //! impl Source for crate::TextSource { type Item = ::std::string::String; }
-//! impl<V: ::baml_bridge::BamlValue> Source for crate::Boxed<V> { type Item = V; }
+//! impl<V: crate::baml_bridge::BamlValue> Source for crate::Boxed<V> { type Item = V; }
 //! ```
 
 use baml_sdkgen_types::{Function, Interface, Name, SkipWarning, Symbol, Ty};
@@ -42,9 +42,9 @@ pub(crate) fn emit(
         let ident = idents::ident(assoc.name.as_str());
         // Natively the trait's methods return `Send` futures holding them.
         if native {
-            quote! { type #ident: ::baml_bridge::BamlValue + ::std::marker::Send + ::std::marker::Sync; }
+            quote! { type #ident: crate::baml_bridge::BamlValue + ::std::marker::Send + ::std::marker::Sync; }
         } else {
-            quote! { type #ident: ::baml_bridge::BamlValue; }
+            quote! { type #ident: crate::baml_bridge::BamlValue; }
         }
     });
     let impls: Vec<_> = interface
@@ -115,9 +115,9 @@ pub(crate) fn emit(
                 let decls = params.iter().map(|p| {
                     let ident = idents::ident(p);
                     if analysis.backend == crate::Backend::Native {
-                        quote! { #ident: ::baml_bridge::BamlValue + ::std::marker::Send + ::std::marker::Sync }
+                        quote! { #ident: crate::baml_bridge::BamlValue + ::std::marker::Send + ::std::marker::Sync }
                     } else {
-                        quote! { #ident: ::baml_bridge::BamlValue }
+                        quote! { #ident: crate::baml_bridge::BamlValue }
                     }
                 });
                 quote! { <#(#decls),*> }
@@ -144,7 +144,7 @@ pub(crate) fn emit(
     let trait_generics = if trait_params.is_empty() {
         TokenStream::new()
     } else {
-        quote! { <#(#trait_params: ::baml_bridge::BamlValue),*> }
+        quote! { <#(#trait_params: crate::baml_bridge::BamlValue),*> }
     };
     // The interface's methods, with its own signatures: `Self` the
     // implementor, its parameters the trait's.
@@ -190,8 +190,7 @@ pub(crate) fn emit(
             }
         };
         let method_name = method.function.name.to_string();
-        let (sync_name, async_name) = analysis.names.interface_method(name, &method_name);
-        let (sync_ident, async_ident) = (idents::ident(sync_name), idents::ident(async_name));
+        let method_ident = idents::ident(analysis.names.interface_method(name, &method_name));
         let Signature {
             receiver,
             params,
@@ -202,22 +201,24 @@ pub(crate) fn emit(
             "`{method_name}` of `{}` is not available natively for this type",
             name_text(name_of(interface))
         );
-        let sync_doc = format!(" `{method_name}`, with the interface's signature.");
-        declared.push((
-            method_name,
-            quote! {
-                #[doc = #sync_doc]
-                fn #sync_ident(#receiver #(#params),*) -> #result {
+        let method_doc = format!(" `{method_name}`, with the interface's signature.");
+        let method_tokens = match analysis.client_mode {
+            crate::ClientMode::Async => quote! {
+                #[doc = #method_doc]
+                fn #method_ident(#receiver #(#params),*) -> impl ::std::future::Future<Output = #result> + ::std::marker::Send {
                     let _ = (#(#args,)*);
-                    ::std::result::Result::Err(::baml_bridge::Error::Sdk(::baml_bridge::SdkError::new(#unavailable)))
-                }
-                #[doc = #sync_doc]
-                fn #async_ident(#receiver #(#params),*) -> impl ::std::future::Future<Output = #result> + ::std::marker::Send {
-                    let _ = (#(#args,)*);
-                    ::std::future::ready(::std::result::Result::Err(::baml_bridge::Error::Sdk(::baml_bridge::SdkError::new(#unavailable))))
+                    ::std::future::ready(::std::result::Result::Err(crate::baml_bridge::Error::Sdk(crate::baml_bridge::SdkError::new(#unavailable))))
                 }
             },
-        ));
+            crate::ClientMode::Sync => quote! {
+                #[doc = #method_doc]
+                fn #method_ident(#receiver #(#params),*) -> #result {
+                    let _ = (#(#args,)*);
+                    ::std::result::Result::Err(crate::baml_bridge::Error::Sdk(crate::baml_bridge::SdkError::new(#unavailable)))
+                }
+            },
+        };
+        declared.push((method_name, method_tokens));
     }
     let declared_names: Vec<&str> = declared.iter().map(|(n, _)| n.as_str()).collect();
     let declared_methods = declared.iter().map(|(_, t)| t);
@@ -343,7 +344,7 @@ fn signature(
         },
         params,
         args,
-        result: quote! { ::std::result::Result<#ret, ::baml_bridge::Error<#throws>> },
+        result: quote! { ::std::result::Result<#ret, crate::baml_bridge::Error<#throws>> },
     }))
 }
 
@@ -485,29 +486,28 @@ fn trait_impl_methods(
             class: class.clone(),
             method: baml_base::Name::new(hidden),
         };
-        let (Some(hidden_sync), Some(hidden_async)) = (
-            analysis.names.binding_if_any(&callable, Binding::Sync),
-            analysis.names.binding_if_any(&callable, Binding::Async),
-        ) else {
+        let Some(hidden_direct) = analysis.names.binding_if_any(&callable, Binding::Direct) else {
             continue;
         };
-        let hidden_sync = idents::ident(hidden_sync);
-        let hidden_async = idents::ident(hidden_async);
+        let hidden_direct = idents::ident(hidden_direct);
         let target = if is_instance {
             quote! { self. }
         } else {
             quote! { Self:: }
         };
-        let (sync_name, async_name) = analysis.names.interface_method(interface, short);
-        let (sync_ident, async_ident) = (idents::ident(sync_name), idents::ident(async_name));
-        out.push(quote! {
-            fn #sync_ident(#receiver #(#params),*) -> #result {
-                #target #hidden_sync(#(#args),*)
-            }
-            fn #async_ident(#receiver #(#params),*) -> impl ::std::future::Future<Output = #result> + ::std::marker::Send {
-                #target #hidden_async(#(#args),*)
-            }
-        });
+        let method_ident = idents::ident(analysis.names.interface_method(interface, short));
+        match analysis.client_mode {
+            crate::ClientMode::Async => out.push(quote! {
+                fn #method_ident(#receiver #(#params),*) -> impl ::std::future::Future<Output = #result> + ::std::marker::Send {
+                    #target #hidden_direct(#(#args),*)
+                }
+            }),
+            crate::ClientMode::Sync => out.push(quote! {
+                fn #method_ident(#receiver #(#params),*) -> #result {
+                    #target #hidden_direct(#(#args),*)
+                }
+            }),
+        }
     }
     out
 }

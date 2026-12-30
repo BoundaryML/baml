@@ -355,7 +355,7 @@ ty_family! {
         /// `_` hole is unrepresentable here (it lives on the `lower` axis,
         /// which the interned member excludes) — lowering never interns, so by
         /// the time a type is interned every hole has been instantiated
-        /// (`ingest_lowered`) or rejected (`reject_holes`). Present only in
+        /// (`instantiate_holes`) or rejected (`reject_holes`). Present only in
         /// [`InferTy`] (the `infer` axis): inference-engine-internal, must
         /// never survive `resolve_all`. The discriminant is nominal — the
         /// interned member is never transmuted or serialized — but stays

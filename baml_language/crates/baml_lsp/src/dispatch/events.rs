@@ -14,9 +14,10 @@ use crate::{
     discovery::{LayoutProblem, LoadedRoot},
     error::LspError,
     executor::{ReadOutcome, spawn_read},
+    macros::{CancelOnDrop, ProjectCopy},
     mutation::SourceMutation,
-    snapshot::{RequestCx, TaskFailure},
-    state::{DiagnosticCandidate, Found, GlobalState, OwnerEvent},
+    snapshot::{RequestCx, TaskFailure, guarded},
+    state::{DiagnosticsPass, Found, GlobalState, OwnerEvent},
 };
 
 impl GlobalState {
@@ -69,27 +70,61 @@ impl GlobalState {
             return;
         }
         root_state.diagnostics_in_flight = true;
+        root_state.diagnostics_pass = Some(CancelOnDrop::default());
         let snap = self.snapshot(RequestCx::default());
         let handle = self.handle();
+        let runs_macros = self.macro_expander().is_some();
         spawn_read(
             self.diagnostics_executor(),
             snap,
-            move |snap| diagnostics::collect_root_candidate(snap, root),
+            move |snap| {
+                if runs_macros && let Some(copy) = ProjectCopy::of(snap, root) {
+                    return Ok(DiagnosticsPass::RunMacros(copy));
+                }
+                diagnostics::collect_root_candidate(snap, root).map(DiagnosticsPass::Done)
+            },
             move |outcome| handle.post(OwnerEvent::DiagnosticsResult { root, outcome }),
         );
     }
 
-    fn on_diagnostics_result(
-        &mut self,
-        root: SourceRoot,
-        outcome: ReadOutcome<DiagnosticCandidate>,
-    ) {
+    /// The second half of `pass` over a root that uses macros.
+    fn run_macros(&mut self, root: SourceRoot, copy: ProjectCopy, pass: CancelOnDrop) {
+        let Some(expander) = self.macro_expander().cloned() else {
+            return;
+        };
+        let is_cancelled = pass.flag();
+        if let Some(root_state) = self.root_state_mut(root) {
+            root_state.diagnostics_in_flight = true;
+            root_state.diagnostics_pass = Some(pass);
+        }
+        let handle = self.handle();
+        self.macros_executor().spawn_job(Box::new(move || {
+            let outcome =
+                guarded(|| (copy.check(&expander, &is_cancelled)).map(DiagnosticsPass::Done));
+            handle.post(OwnerEvent::DiagnosticsResult { root, outcome });
+        }));
+    }
+
+    fn on_diagnostics_result(&mut self, root: SourceRoot, outcome: ReadOutcome<DiagnosticsPass>) {
         let Some(root_state) = self.root_state_mut(root) else {
             return;
         };
         root_state.diagnostics_in_flight = false;
+        // A pass that failed is not repeated on the same text. One that runs
+        // macros has no snapshot, so it fails on its own after an edit.
+        let pass = root_state.diagnostics_pass.take();
+        let is_edited = pass.is_none();
         match outcome {
-            Ok(Ok(candidate)) => diagnostics::publish_candidate(self, &candidate),
+            Ok(Ok(DiagnosticsPass::RunMacros(copy))) => {
+                if let Some(pass) = pass {
+                    self.run_macros(root, copy, pass);
+                    return;
+                }
+            }
+            Ok(Ok(DiagnosticsPass::Done(candidate))) => {
+                diagnostics::publish_candidate(self, &candidate);
+            }
+            Ok(Err(_)) if is_edited => {}
             Ok(Err(error)) => {
                 tracing::error!(?root, %error, "diagnostics pass failed; retry on the next edit");
                 return;
@@ -121,7 +156,9 @@ impl GlobalState {
             }
             Err(TaskFailure::Panicked(message)) => {
                 tracing::error!(?root, %message, "diagnostics pass panicked; retry on the next edit");
-                return;
+                if !is_edited {
+                    return;
+                }
             }
         }
         // A tail that fired while this pass ran was skipped, and a stale

@@ -21,6 +21,7 @@ crate-type = [ "rlib", "staticlib" ]
 baml_bcu = { workspace = true }
 baml_cranelift = { workspace = true }
 baml_db = { workspace = true }
+baml_macros = { workspace = true }
 baml_mir_linker = { workspace = true }
 baml_native_plan = { workspace = true }
 bex2_abi = { workspace = true }

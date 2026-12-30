@@ -15,7 +15,7 @@ use text_size::TextRange;
 // ── Attributes / Typed Tags ─────────────────────────────────────
 
 /// Lowered argument expressions for all `@` tags on a declaration
-/// (a class and its fields, or an enum and its variants).
+/// (a class and its fields, an enum and its variants, or a function).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagExprs {
     pub exprs: ExprBody,
@@ -1025,6 +1025,9 @@ impl ArrayExprElement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SiteToken {
     File,
+    /// The file that a `quote` is written in. In an `inline function`, that is not
+    /// the file of the call.
+    QuoteFile,
     Line,
     Column,
     Function,
@@ -1035,6 +1038,7 @@ impl SiteToken {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::File => "__FILE__",
+            Self::QuoteFile => "<file of the quote>",
             Self::Line => "__LINE__",
             Self::Column => "__COLUMN__",
             Self::Function => "__FUNCTION__",
@@ -1717,6 +1721,8 @@ pub enum FunctionOrigin {
     /// Synthesized by the auto-derive pass (e.g. `to_json` / `from_json`
     /// methods generated on every user class).
     AutoDerive,
+    /// A `macro function`, which only the compiler calls.
+    Macro,
     /// The per-file test registrar lowering synthesizes for a file with
     /// tests (`$init_test_<file>`): the function the file's
     /// `$tests_<file>` global holds.
@@ -1910,6 +1916,8 @@ pub struct FunctionDef {
     pub rust_crate_span: Option<TextRange>,
     /// Declaration-only trace policy; resolved in the declaration scope.
     pub trace_hook: Option<TraceHookDirective>,
+    pub attributes: Vec<TagAttr>,
+    pub tag_exprs: TagExprs,
     pub span: TextRange,
     pub name_span: TextRange,
 }

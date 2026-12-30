@@ -38,3 +38,10 @@ implement OutOfBodyShape for OutOfBodySquare {
         self.side
     }
 }
+
+interface Traced {
+    //baml:trace_passthrough
+    function run(self) -> int throws never {
+        1
+    }
+}

@@ -395,7 +395,7 @@ fn docs_and_directives_are_fields_of_their_declaration() {
         .iter()
         .map(|doc| match doc {
             AnyDoc::Directive(id) => Some(t.get(*id).kind),
-            AnyDoc::Doc(_) | AnyDoc::Attribute(_) | AnyDoc::Bogus(_) => None,
+            AnyDoc::Doc(_) | AnyDoc::Attribute(_) | AnyDoc::Macro(_) | AnyDoc::Bogus(_) => None,
         })
         .collect();
     assert_eq!(
@@ -466,8 +466,24 @@ fn attributes_precede_the_declaration_they_annotate() {
 #[test]
 fn an_attribute_before_what_takes_none_is_an_error() {
     insta::assert_snapshot!(tree(
-        "@a\nfunction f() -> int { 1 }\n@b\ntype T = int\nclass C {\n  @c\n  function m(self) -> int { 1 }\n  x: int\n  @orphan\n}\n@d\nlet g = 1;\n@end\n"
+        "@b\ntype T = int\ninterface I {\n  @c\n  function m(self) -> int\n}\nclass C {\n  x: int\n  @orphan\n}\n@d\nlet g = 1;\n@end\n"
     ));
+}
+
+#[test]
+fn functions_and_methods_take_attributes() {
+    let parse = parse(
+        "@a\n/// doc\n@b(1)\nfunction f() -> int { 1 }\nclass C {\n  @c\n  function m(self) -> int { 1 }\n  implements I {\n    @d\n    function n(self) -> int { 1 }\n  }\n}\ninterface I {\n  @e\n  function o(self) -> int { 1 }\n}\nimplements I for int {\n  @f\n  function n(self) -> int { 1 }\n}\n",
+    );
+    assert!(parse.errors.is_empty(), "{:?}", parse.errors);
+    assert_eq!(
+        parse
+            .tree
+            .arenas()
+            .ids::<baml_syntax::nodes::Attribute>()
+            .count(),
+        6
+    );
 }
 
 #[test]
@@ -890,6 +906,84 @@ function f(v: int | string, xs: (int | string)[], b: Box, pair: (int | string, s
 }
 
 #[test]
+fn throws_and_implements_are_names_where_they_open_nothing() {
+    for text in [
+        // The shapes `ast.Function` and `ast.Class` are declared with.
+        "class Function {\n  returns: Type\n  throws: Type?\n  body: Block\n}",
+        "class Class {\n  methods: Function[]\n  implements: Implements[]\n  tags: Tag[]\n}",
+        "class C { throws: int, implements: int }",
+        "interface I {\n  throws: int\n  implements: int\n}",
+        "enum E { throws implements }",
+        "enum E { implements A }",
+        "function f(implements: int, x: int, y: int) -> bool { implements < x > y }",
+        "function f(throws: int, implements: int) -> int { throws + implements }",
+        "function f(c: C) -> int { c.throws + c.implements }",
+        "function f(c: C?) -> int? { c?.throws }",
+        "function f() -> C { C { throws: 1, implements: 2 } }",
+        "function f(throws: int, implements: int) -> C { C { throws, implements } }",
+        "function f(c: C) -> int { let C { throws, implements } = c; throws }",
+        "function f() -> int { let throws = 1; let implements = 2\n implements\n}",
+        "function f() -> int { g(throws = 1, implements = 2) }",
+        "type T = (throws: int, implements: int) -> int throws E",
+        "implements I for C {\n  throws as implements\n  implements as throws\n}",
+    ] {
+        assert_eq!(errors(text), "", "{text}");
+    }
+}
+
+#[test]
+fn throws_and_implements_still_open_their_clauses() {
+    for (text, node) in [
+        ("function f() -> int throws E { 1 }", "ThrowsClause"),
+        (
+            "function f() -> int throws a.E | throw_.F { 1 }",
+            "ThrowsClause",
+        ),
+        ("type T = () -> int throws E", "ThrowsClause"),
+        ("const f = () -> int throws E { 1 }", "ThrowsClause"),
+        ("const f = () -> throws E { 1 }", "ThrowsClause"),
+        ("class C {\n  implements I { }\n}", "ImplementsBlock"),
+        ("class C {\n  implements a.I<int> { }\n}", "ImplementsBlock"),
+        (
+            "class C {\n  x: int\n  implements I { }\n}",
+            "ImplementsBlock",
+        ),
+        ("implements I for C { }", "ImplementsFor"),
+        ("implements<T> I<T> for C<T> { }", "ImplementsFor"),
+        ("default implements I for C { }", "ImplementsFor"),
+    ] {
+        let tree = tree(text);
+        assert!(
+            tree.contains(node) && !tree.contains("---"),
+            "{text}\n{tree}"
+        );
+    }
+    // Without its braces it is no field.
+    assert!(errors("class C {\n  implements I\n}").contains("'{'"));
+    // The clause can follow its return type on the next line, and a field
+    // named `throws` can follow a function-typed one.
+    assert!(tree("function f() -> int\n  throws E { 1 }").contains("ThrowsClause"));
+    let fields = tree("class C {\n  f: () -> int\n  throws: int\n}");
+    assert!(
+        !fields.contains("ThrowsClause") && !fields.contains("---"),
+        "{fields}"
+    );
+}
+
+/// An `implements` head still marks where an unclosed body ends.
+#[test]
+fn an_implements_head_ends_an_unclosed_body() {
+    for text in [
+        "function f() -> int {\n  1\n\nimplements I for C { }\n",
+        "enum E {\n  A\n\nimplements I for C { }\n",
+        "function f() -> C {\n  C { x: 1\n\nimplements I for C { }\n",
+    ] {
+        let tree = tree(text);
+        assert!(tree.contains("ImplementsFor"), "{text}\n{tree}");
+    }
+}
+
+#[test]
 fn dollar_names_are_errors() {
     let texts = [
         "function f() -> int { let $x = 1; 2 }",
@@ -922,6 +1016,72 @@ fn dollar_names_are_errors() {
             && !parameter.contains("not a valid name"),
         "{parameter}"
     );
+}
+
+#[test]
+fn macro_functions_and_attributes() {
+    let text = "macro function logged(f: ast.Function) -> ast.Item[] { [f] }\n\
+                #[logged]\nfunction a() -> int { 1 }\n\
+                /// Docs.\n#[tools.deprecated(\"use b\", level = 2)]\n@Alias(\"x\")\nclass C {\n  x: int\n  #[logged]\n  function m(self) -> int { 1 }\n}\n\
+                #[m] enum E { A }\n#[m] type T = int\n#[m] interface I { }\n#[m] implements I for C { }\n#[m] const x = 1\n#[m] test \"t\" { 1 }\n";
+    assert_eq!(errors(text), "");
+    assert_eq!(tree(text).matches("MacroAttribute").count(), 9);
+    // `macro` and `quote` are names everywhere else.
+    assert_eq!(
+        errors("function macro(quote: int) -> int { let macro = quote; f(quote = macro) }"),
+        ""
+    );
+    assert!(errors("#[logged]\n").contains("must directly precede the declaration it changes"));
+    assert!(errors("#[]\nfunction a() -> int { 1 }").contains("macro name"));
+    assert!(errors("#[m\nfunction a() -> int { 1 }").contains("']'"));
+    let unfinished = errors("#[m x]\nfunction a() -> int { 1 }");
+    assert_eq!(unfinished.lines().count(), 1, "{unfinished}");
+    assert!(unfinished.contains("']'"), "{unfinished}");
+}
+
+/// The declaration after a missing `}` keeps its `#[...]`.
+#[test]
+fn a_macro_attribute_ends_an_unclosed_body() {
+    for body in [
+        "function f() -> int { 1",
+        "function f() -> int { let x = 1;",
+        "function f() -> int { let x = A { a: 1,",
+        "function f() -> int { let x = { \"a\": 1",
+        "function f() -> int { match (x) { 1 => 2,",
+        "class A { a: int",
+        "enum E { A",
+        "interface I { a: int",
+        "implements I for D { ",
+    ] {
+        let text = format!("{body}\n#[m]\nclass C {{ x: int }}\n");
+        assert!(tree(&text).contains("MacroAttribute"), "{text}");
+        for error in errors(&text).lines() {
+            assert!(error.contains("'}'"), "{text}\n{error}");
+        }
+    }
+    // A stray `#` is no macro.
+    let stray = errors("function f() -> int { let x = 1; # one\n x }");
+    assert!(stray.contains("\"expression\""), "{stray}");
+}
+
+#[test]
+fn quoted_code_has_splices() {
+    let text =
+        "function f() -> int { let c = quote { let $x = g($y, $z.w); $body }; h(quote { }, c) }";
+    assert_eq!(errors(text), "");
+    assert_eq!(tree(text).matches("QuoteExpr").count(), 2);
+    assert_eq!(errors("function f() -> int { quote { a } }"), "");
+    // Braces with fields construct an object, and a body stays a body.
+    for object in ["{ a: 1 }", "{ a, b }", "{ a, }", "{ ...q }"] {
+        let text = format!("function f() -> int {{ quote {object} }}");
+        assert_eq!(errors(&text), "");
+        assert!(!tree(&text).contains("QuoteExpr"), "{text}");
+    }
+    assert!(!tree("function f() -> int { if quote { 1 } else { 2 } }").contains("QuoteExpr"));
+    assert!(!tree("function f() -> int { let y = quote\n { 1 } }").contains("QuoteExpr"));
+    // A splice ends with the quote.
+    assert!(errors("function f() -> int { g(quote { $x }, $y) }").contains("`$y` is not a valid"));
+    assert!(errors("function f() -> int { quote { quote { 1 } } }").contains("inside another"));
 }
 
 /// A field or a declared parameter needs its `:`; a lambda's parameter may

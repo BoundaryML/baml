@@ -160,9 +160,8 @@ impl SharedValue {
     ///
     /// # Safety
     /// This method does **not** run the generational GC card-table write barrier.
-    /// Mutations to GC-heap slots MUST go through `bex2_heap::Heap::swap_slot`
-    /// so Old→Young and LOS→Young edges dirty their 512B card. Call
-    /// `swap_unbarriered` directly ONLY when:
+    /// A swap into a GC-heap slot MUST dirty the slot's 512B card so Old→Young
+    /// and LOS→Young edges are tracked. Call `swap_unbarriered` directly ONLY when:
     /// - implementing a write barrier that dirties the card immediately after,
     /// - writing an immediate non-object value, or
     /// - writing to a non-GC-heap slot (e.g. a stack/test `SharedValue`).
@@ -204,9 +203,9 @@ impl SharedValue {
     ///
     /// # Safety
     /// This method does **not** run the generational GC card-table write barrier.
-    /// Mutations to GC-heap slots MUST go through
-    /// `bex2_heap::Heap::compare_exchange_slot` so Old→Young and LOS→Young edges
-    /// dirty their 512B card. Call `compare_exchange_unbarriered` directly ONLY when:
+    /// A compare-exchange on a GC-heap slot MUST dirty the slot's 512B card so
+    /// Old→Young and LOS→Young edges are tracked. Call
+    /// `compare_exchange_unbarriered` directly ONLY when:
     /// - implementing a write barrier that dirties the card immediately after,
     /// - writing an immediate non-object value, or
     /// - writing to a non-GC-heap slot (e.g. a stack/test `SharedValue`).

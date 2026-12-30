@@ -53,6 +53,7 @@ baml_native_compiler = { path = "crates/baml_native_compiler" }
 baml_wasm = { path = "crates/baml_wasm" }
 baml_wasm_compiler = { path = "crates/baml_wasm_compiler" }
 bex2_wasm = { path = "crates/bex2_wasm" }
+baml_macros = { path = "crates/baml_macros" }
 baml_mir_linker = { path = "crates/baml_mir_linker" }
 baml_type = { path = "crates/baml_type", default-features = false }
 baml_type_runtime = { path = "crates/baml_type_runtime" }
@@ -165,7 +166,6 @@ flate2 = { version = "1" }
 fs2 = "0.4"
 futures = { version = "0.3.30", features = [ "executor" ] }
 h2 = { version = "0.4" }
-graphviz-rust = { version = "0.9" }
 glob = "0.3"
 hex = "0.4"
 hmac = "0.12"

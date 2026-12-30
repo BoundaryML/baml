@@ -105,13 +105,6 @@ impl ImmixBlockMeta {
     }
 
     #[inline]
-    pub fn is_object_start(&self, addr: usize) -> bool {
-        debug_assert!(addr >= self.start_addr && addr < self.end_addr());
-        let g = (addr - self.start_addr) >> 4;
-        (self.object_start_bitmap[g >> 6] & (1u64 << (g & 63))) != 0
-    }
-
-    #[inline]
     pub fn is_marked(&self, addr: usize) -> bool {
         debug_assert!(addr >= self.start_addr && addr < self.end_addr());
         let g = (addr - self.start_addr) >> 4;
@@ -345,11 +338,6 @@ impl ImmixSpace {
         }
     }
 
-    #[inline]
-    pub fn contains(&self, addr: usize) -> bool {
-        self.backing.contains(HeapAddr::new(addr))
-    }
-
     /// Returns all committed Old-Gen address ranges whose cards should be
     /// cleaned after a Major GC.
     pub fn committed_ranges(&self) -> Vec<AddrRange> {
@@ -359,12 +347,6 @@ impl ImmixSpace {
     #[inline]
     pub fn committed_bytes(&self) -> usize {
         self.blocks.len() * IMMIX_BLOCK_SIZE
-    }
-
-    /// Maximum number of 32 KiB blocks addressable in Old-Gen.
-    #[inline]
-    pub fn max_blocks(&self) -> usize {
-        self.backing.max_blocks()
     }
 
     /// Total free + uncommitted blocks still available before exhaustion.
@@ -380,14 +362,6 @@ impl ImmixSpace {
     #[inline]
     pub fn is_near_exhaustion(&self, va: &HeapVaLayout) -> bool {
         self.available_free_blocks(va) <= self.chunk_blocks
-    }
-
-    #[inline]
-    pub fn used_block_count(&self) -> usize {
-        self.blocks
-            .iter()
-            .filter(|b| b.state != BlockState::Free)
-            .count()
     }
 
     #[inline]

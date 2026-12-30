@@ -58,6 +58,8 @@ pub(crate) struct Analysis {
     json_aliases: HashSet<Name>,
     /// Which back end the SDK is generated for.
     pub(crate) backend: crate::Backend,
+    /// Whether generated functions and methods are async or sync.
+    pub(crate) client_mode: crate::ClientMode,
     /// The library's name of each interface-implementation method that is a
     /// plain method of its class (`<Dog as Animal>.greet`), by (class,
     /// method): native only.
@@ -243,7 +245,12 @@ pub(crate) fn analyze(
     pool: &SymbolPool,
     convention: NamingConvention,
 ) -> (Analysis, Vec<SkipWarning>) {
-    analyze_for(pool, convention, crate::Backend::Native)
+    analyze_for(
+        pool,
+        convention,
+        crate::ClientMode::Async,
+        crate::Backend::Native,
+    )
 }
 
 /// [`analyze`] for a back end. The native back end skips, in the same
@@ -254,6 +261,7 @@ pub(crate) fn analyze(
 pub(crate) fn analyze_for(
     pool: &SymbolPool,
     convention: NamingConvention,
+    client_mode: crate::ClientMode,
     backend: crate::Backend,
 ) -> (Analysis, Vec<SkipWarning>) {
     let native = backend == crate::Backend::Native;
@@ -680,6 +688,7 @@ pub(crate) fn analyze_for(
                 .collect(),
             json_aliases,
             backend,
+            client_mode,
             impl_library_names: HashMap::new(),
             hidden_methods: HashSet::new(),
             interface_traits: BTreeMap::new(),

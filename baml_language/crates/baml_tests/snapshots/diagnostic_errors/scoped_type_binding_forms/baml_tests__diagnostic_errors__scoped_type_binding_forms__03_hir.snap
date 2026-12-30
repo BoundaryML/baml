@@ -2,6 +2,9 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === HIR ===
+class user.Label {
+  name: string
+}
 class user.Wrapper {
   inner: T
 }
@@ -17,6 +20,12 @@ function user.bounds_are_interfaces(t: reflect.Type) -> int  [expr] {
 function user.else_must_diverge(t: reflect.Type) -> int  [expr] {
   { let type T extends Named = t else {  } 0 } 1
 }
+function user.generic_pin_misses_the_associated_bound() -> int  [expr] {
+  {  } 1
+}
+function user.good_pins(t: reflect.Type) -> int  [expr] {
+  { let type A extends Source<Item = user.Label> = t else { return 0 }; let type B extends Source = t else { return 0 }; let type C extends Source<Item = U> = t else { return 0 } } 1
+}
 function user.ident(v: T) -> T  [expr] {
   {  } v
 }
@@ -28,6 +37,12 @@ function user.operand_solved_to_int() -> int  [expr] {
 }
 function user.pending_operand() -> int  [expr] {
   { let builder = reflect.Class.builder("Node"); let type T = builder.type() } 1
+}
+function user.pins_are_judged_once(ts: reflect.Type[]) -> int[]  [expr] {
+  {  } ts.map((t) -> { { let type A extends Source<Item = string> = t else { return 0 } } 1 })
+}
+function user.pins_meet_the_associated_bound(t: reflect.Type) -> int  [expr] {
+  { let type A extends Source<Item = string> = t else { return 0 }; let type B extends Named & Source<Item = int> = t else { return 0 } } 1
 }
 function user.the_binding_is_not_in_scope_yet(t: reflect.Type) -> int  [expr] {
   { let type T extends Holder<T> = t else { let unseen: T? = null; return 0 } } 1

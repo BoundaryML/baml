@@ -60,7 +60,11 @@ use baml_db::{
     ProjectDatabase,
     check::{check_files_parallel, collect_package_level_diagnostics},
 };
-use baml_syntax::token::TokenIdx;
+use baml_syntax::{
+    nodes::{AnyId, FileTree, QuoteExpr},
+    token::TokenIdx,
+    tree::NodeIdOf as _,
+};
 use salsa::{Cancelled, Database};
 use text_size::{TextRange, TextSize};
 
@@ -636,6 +640,16 @@ fn renameable(
         range: token.range(),
     };
     let name = token.text().to_string();
+    // What a name in a `quote` means is not known here.
+    let is_quoted = (db.source_roots().roots(db).iter())
+        .filter(|root| root.kind(db) == baml_base::SourceRootKind::Workspace)
+        .flat_map(|root| root.files(db))
+        .any(|file| is_in_quote(&baml_parser::typed_tree(db, *file), &name));
+    if is_quoted {
+        return Err(RenameError::IncompleteReferences {
+            kind: "something with a name that is in a `quote`",
+        });
+    }
 
     // A served package's row has no source to rewrite. The group builder
     // would report it the same way (a name outside the workspace); refusing
@@ -687,6 +701,17 @@ fn renameable(
         declarations,
         symbols: group.symbols,
     })
+}
+
+/// Whether a `quote` in the file has the name.
+fn is_in_quote(tree: &FileTree, name: &str) -> bool {
+    tree.arenas()
+        .ids::<QuoteExpr>()
+        .flat_map(|quote| baml_syntax::index::descendants(tree, quote.node_id()))
+        .any(|node| match node.typed() {
+            AnyId::Name(id) => tree.token_text(tree.get(id).token.idx) == name,
+            _ => false,
+        })
 }
 
 // ── the rename group ─────────────────────────────────────────────────────────
@@ -1213,6 +1238,20 @@ function use_it(b: Box<int>, s: Status) -> string throws never {
                 kind: "an associated type"
             })
         );
+    }
+
+    #[test]
+    fn a_name_in_a_quote_is_refused() {
+        let test = CursorTest::new(
+            r#"class Pair {
+    <[CURSOR]left: int
+}
+macro function a(f: ast.Function) -> ast.Item[] {
+    [f.with_body(quote { Pair { left: 1 }.left })]
+}
+"#,
+        );
+        assert!(prepare_rename(&test.db, test.cursor.file, test.cursor.offset).is_err());
     }
 
     /// An interface method and every `implements` block's override of it are

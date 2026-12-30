@@ -28,11 +28,7 @@ fn empty_package_check_avoids_dependency_interfaces_and_tracks_new_impls() {
 
     let diagnostics = test_db.assert_not_executed(
         |db| db.check_file(file),
-        &[
-            "package_resolution_context",
-            "package_interface",
-            "normalized_alias_map",
-        ],
+        &["package_interface", "normalized_alias_map"],
     );
     assert!(diagnostics.is_empty(), "{diagnostics:#?}");
 
@@ -43,8 +39,7 @@ implement Marker for Subject {}
 implement Marker for Subject {}
 "#
     .to_string());
-    let diagnostics =
-        test_db.assert_not_executed(|db| db.check_file(file), &["package_resolution_context"]);
+    let diagnostics = test_db.assert_not_executed(|db| db.check_file(file), &["package_interface"]);
     assert!(
         diagnostics.iter().any(|diagnostic| {
             diagnostic.id == baml_compiler_diagnostics::DiagnosticId::OverlappingImplements

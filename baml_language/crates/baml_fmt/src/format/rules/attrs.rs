@@ -3,7 +3,7 @@
 //! attribute's, or one per line with a trailing comma.
 
 use baml_syntax::{
-    nodes::{ArgList, Attribute, DottedName},
+    nodes::{ArgList, Attribute, DottedName, MacroAttribute},
     tree::{AnyNodeId, Id},
 };
 
@@ -35,6 +35,20 @@ impl FormatNode for Attribute {
             f.token(node.at),
             f.node(f.tree.present(node.path)),
             node.args.map_or(Doc::NIL, |args| format_attr_args(f, args)),
+        ])
+    }
+}
+
+/// `#[name(args)]`
+impl FormatNode for MacroAttribute {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        f.docs.concat([
+            f.token(node.hash),
+            f.token(node.l),
+            f.node(f.tree.present(node.path)),
+            node.args.map_or(Doc::NIL, |args| format_attr_args(f, args)),
+            f.token(f.tree.present(node.r)),
         ])
     }
 }

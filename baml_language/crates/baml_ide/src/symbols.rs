@@ -72,7 +72,7 @@ pub(crate) fn surface_of(
     if let Some(metadata) = metadata {
         use baml_compiler2_ast::ast::FunctionOrigin;
         match metadata.origin {
-            FunctionOrigin::UserDefined => {}
+            FunctionOrigin::UserDefined | FunctionOrigin::Macro => {}
             FunctionOrigin::Internal
             | FunctionOrigin::AutoDerive
             | FunctionOrigin::TestInitializer => {

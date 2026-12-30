@@ -1,80 +1,32 @@
-//! Interned location structs for `compiler2_hir`.
-//!
-//! Each `*Loc` uniquely identifies where an item is defined:
-//!   `SourceFile` (Salsa input) + `LocalItemId<Marker>`.
-//!
-//! Seven `#[salsa::interned]` structs — one per item kind.
-//!
-//! Manual `Debug` impls are required because Salsa-generated interned types
-//! don't auto-derive `Debug` (their repr is opaque).
+//! Interned locations: the stable identity of each item, one struct per kind.
 
 use baml_base::SourceFile;
 
-use crate::ids::{
-    ClassMarker, EnumMarker, FunctionMarker, ImplMarker, InterfaceMarker, LetMarker, LocalItemId,
-    TypeAliasMarker,
-};
+use crate::ids::LocalItemId;
 
-#[salsa::interned]
-pub struct FunctionLoc<'db> {
-    #[returns(clone)]
-    pub file: SourceFile,
-    #[returns(clone)]
-    pub id: LocalItemId<FunctionMarker>,
+macro_rules! item_locs {
+    ($($(#[$doc:meta])* $loc:ident,)*) => {$(
+        $(#[$doc])*
+        #[salsa::interned(debug)]
+        pub struct $loc<'db> {
+            #[returns(clone)]
+            pub file: SourceFile,
+            #[returns(clone)]
+            pub id: LocalItemId,
+        }
+    )*};
 }
 
-#[salsa::interned]
-pub struct ClassLoc<'db> {
-    #[returns(clone)]
-    pub file: SourceFile,
-    #[returns(clone)]
-    pub id: LocalItemId<ClassMarker>,
-}
-
-#[salsa::interned]
-pub struct EnumLoc<'db> {
-    #[returns(clone)]
-    pub file: SourceFile,
-    #[returns(clone)]
-    pub id: LocalItemId<EnumMarker>,
-}
-
-#[salsa::interned]
-pub struct InterfaceLoc<'db> {
-    #[returns(clone)]
-    pub file: SourceFile,
-    #[returns(clone)]
-    pub id: LocalItemId<InterfaceMarker>,
-}
-
-#[salsa::interned]
-pub struct TypeAliasLoc<'db> {
-    #[returns(clone)]
-    pub file: SourceFile,
-    #[returns(clone)]
-    pub id: LocalItemId<TypeAliasMarker>,
-}
-
-#[salsa::interned]
-pub struct LetLoc<'db> {
-    #[returns(clone)]
-    pub file: SourceFile,
-    #[returns(clone)]
-    pub id: LocalItemId<LetMarker>,
-}
-
-/// Stable identity for an `implements` block (both kinds: in-body and
-/// out-of-body). Unlike the other `*Loc` types, an impl has no declared name,
-/// so its `LocalItemId` is seeded from the impl's structural identity (its
-/// interface-target and for-target heads) rather than a name hash — see
-/// `ItemTree` allocation. Impls are not name-addressable, so `ImplLoc` is
-/// intentionally absent from `Definition`/`ItemId`.
-#[salsa::interned]
-pub struct ImplLoc<'db> {
-    #[returns(clone)]
-    pub file: SourceFile,
-    #[returns(clone)]
-    pub id: LocalItemId<ImplMarker>,
+item_locs! {
+    FunctionLoc,
+    ClassLoc,
+    EnumLoc,
+    InterfaceLoc,
+    TypeAliasLoc,
+    LetLoc,
+    /// An `implements` block, in-body or out-of-body. Impls are not
+    /// name-addressable, so this is intentionally absent from `Definition`.
+    ImplLoc,
 }
 
 // ── Provenance ───────────────────────────────────────────────────────────────
@@ -115,50 +67,4 @@ pub enum DeclRef<L, E> {
     Source(L),
     /// Source unavailable: shape known only through a package interface.
     External(E),
-}
-
-// ── Manual Debug impls ───────────────────────────────────────────────────────
-// Salsa interned types don't auto-derive Debug. These minimal impls satisfy
-// the Debug bound when *Loc types appear inside derived Debug types.
-
-impl std::fmt::Debug for FunctionLoc<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "FunctionLoc(..)")
-    }
-}
-
-impl std::fmt::Debug for ClassLoc<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ClassLoc(..)")
-    }
-}
-
-impl std::fmt::Debug for EnumLoc<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "EnumLoc(..)")
-    }
-}
-
-impl std::fmt::Debug for InterfaceLoc<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "InterfaceLoc(..)")
-    }
-}
-
-impl std::fmt::Debug for TypeAliasLoc<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "TypeAliasLoc(..)")
-    }
-}
-
-impl std::fmt::Debug for LetLoc<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "LetLoc(..)")
-    }
-}
-
-impl std::fmt::Debug for ImplLoc<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ImplLoc(..)")
-    }
 }

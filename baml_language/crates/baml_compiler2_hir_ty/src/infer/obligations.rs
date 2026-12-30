@@ -1,43 +1,35 @@
-//! The obligation system (I4) - rust-analyzer's fulfillment semantics
-//! over BAML's facts:
+//! Obligations: decisions the walk cannot make yet because they need
+//! information inference has not produced (an operator on a still-unsolved
+//! generic, a bound on an argument variable). They follow rust-analyzer's
+//! fulfillment semantics:
 //!
-//! - An obligation REGISTERS during the walk when a decision needs
-//!   information inference has not produced yet (an operator on a
-//!   still-unsolved generic, a call-site bound on an argument variable).
-//!   Registration never fails and never guesses.
-//! - Discharge runs at `finish`, INTERLEAVED with bound resolution to
-//!   fixpoint: each round resolves what the ground bounds determine,
-//!   then attempts every pending obligation. An attempt with live
-//!   variables STALLS (rust-analyzer's Ambiguous - retried next round,
-//!   never an early failure); a ground attempt succeeds (possibly
-//!   unifying its output variable, which is what un-stalls other work)
-//!   or definitively fails (a reported diagnostic, the output erased).
-//! - After fixpoint, still-stalled obligations fail CLOSED: their
-//!   outputs erase through the ordinary finalize rules (ruling 2), and a
-//!   goal that stalled because SEVERAL candidates proved it reports that
-//!   ambiguity ([`InferenceContext::settle_stalled_obligations`]). Each
-//!   stall records which of the two it was ([`Stall`]), so settling reads
-//!   the reason instead of re-deriving one from the leftover type.
+//! - Registering one never fails and never guesses.
+//! - [`InferenceContext::discharge_obligations_once`] attempts every pending
+//!   obligation. It runs inside the `finish` fixpoint, interleaved with
+//!   bound resolution, and at a structure demand. An attempt that depends on
+//!   live variables STALLS and is retried next round; a decided one succeeds
+//!   (possibly solving variables, which is what un-stalls other work) or
+//!   fails with a report.
+//! - What is still stalled at quiescence fails CLOSED, in
+//!   [`InferenceContext::settle_stalled_obligations`]. Each stall records why
+//!   it could not decide ([`Stall`]), so settling reads the reason instead of
+//!   re-deriving one from the leftover type.
 //!
-//! The interleave exists because of a real deadlock: an operator
-//! obligation's output can be a LOWER BOUND of the very variable its
-//! operand waits on (`?A`'s bounds contain `?O`; `?O`'s operand is
-//! `?A`). Bound resolution therefore decides from the GROUND SUBSET of
-//! a class's bounds, deferring variable-carrying bounds to post-hoc
-//! verification - the doc-inference "one solve budget" shape.
-//!
-//! Two kinds. Projections discharge through the canonical algebra since
-//! I5 (reduction + declared-bound proving); PROBE mode (a speculative
-//! attempt with no committed bindings, for candidate selection) is the
-//! table's existing snapshot/rollback when a consumer arrives.
+//! The interleave is needed because an operator's output can be a lower
+//! bound of the very variable its operand waits on (`?A`'s bounds contain
+//! `?O`, and `?O`'s operand is `?A`). At quiescence bound resolution
+//! therefore decides from the GROUND SUBSET of a class's bounds, and verifies
+//! the variable-carrying ones afterwards.
 
 use baml_compiler2_ast::ExprId;
 use baml_type::{
-    interned::{InferInterface, InferTy, InterfaceVocabulary, Ty, TyVocabulary},
-    normalize::normalize_interned,
+    interned::{
+        ClosedTy, InferInterface, InferTy, InferVar, InterfaceVocabulary, Ty, TyVocabulary,
+    },
+    normalize::TypeContext as _,
 };
 
-use super::InferenceContext;
+use super::{InferenceContext, unify::InferenceTable};
 
 /// Why a type must implement an interface, which decides what proves it.
 ///
@@ -86,7 +78,7 @@ pub(super) enum Obligation {
         /// blanket impl can be satisfied by another, so confirming one
         /// registers its own bounds, and this length is the budget that stops
         /// a self-satisfying impl from doing that forever (see
-        /// [`InferenceContext::attempt`]).
+        /// [`InferenceContext::attempt_implements`]).
         required_for: Vec<RequiredFor>,
     },
     /// `lhs <op-interface> rhs` deferred: discharge re-runs the SAME
@@ -130,15 +122,6 @@ pub(super) struct RequiredFor {
     pub(super) interface: InferInterface,
 }
 
-/// An impl's interface reference (its own, or one of its bounds) at a
-/// confirmation's `instantiation` of the impl's params.
-fn instantiate_interface(
-    interface: &baml_type::interned::ClosedInterface,
-    instantiation: &rustc_hash::FxHashMap<baml_type::ParamTy, Ty>,
-) -> InferInterface {
-    (**interface).substitute_bindings(instantiation)
-}
-
 /// Whether a bound must refuse `head` before consulting any implementation:
 /// the type is not one concrete type (`TYPE_SYSTEM.md`, "Generics on
 /// Functions"), because it spans several runtime types (a union, an
@@ -147,48 +130,20 @@ fn instantiate_interface(
 /// but it is never a bound's type argument (the runtime's `bound_admits`
 /// judges a host's or a `let type`'s argument by the same rule).
 fn is_abstract_head(head: &InferTy) -> bool {
-    match head {
-        InferTy::Union(..)
-        | InferTy::Interface(..)
-        | InferTy::Unknown
-        | InferTy::Never
-        | InferTy::Literal(..)
-        | InferTy::EnumVariant(..)
-        | InferTy::FreshEnumVariant(..) => true,
-        InferTy::Int
-        | InferTy::Bigint
-        | InferTy::Float
-        | InferTy::String
-        | InferTy::Bool
-        | InferTy::Null
-        | InferTy::Uint8Array
-        | InferTy::Class(..)
-        | InferTy::Enum(..)
-        | InferTy::List(..)
-        | InferTy::Tuple(..)
-        | InferTy::Map { .. }
-        | InferTy::Function { .. }
-        | InferTy::Future(..)
-        | InferTy::Type
-        | InferTy::Resource
-        | InferTy::PromptAst => false,
+    let decided_elsewhere = matches!(
+        head,
         // Symbolic: concreteness is the variable's own bound, which
         // caller-bound selection proves.
-        InferTy::TypeVar(..) | InferTy::AssociatedTypeProjection { .. } => false,
-        // Not decided here: an open variable stalls, an alias head is
-        // expanded before this is asked, and an error was reported already.
-        InferTy::InferVar { .. }
-        | InferTy::TypeAlias(..)
-        | InferTy::GenericTypeAlias(..)
-        | InferTy::Error => false,
-    }
-}
-
-enum Attempt {
-    /// Undecided this round: retry next.
-    Stalled(Stall),
-    /// Discharged (successfully or with a recorded failure).
-    Done,
+        InferTy::TypeVar(..)
+            | InferTy::AssociatedTypeProjection { .. }
+            // An open variable stalls, an alias head is expanded before this
+            // is asked, and an error was reported already.
+            | InferTy::InferVar { .. }
+            | InferTy::TypeAlias(..)
+            | InferTy::GenericTypeAlias(..)
+            | InferTy::Error
+    );
+    !head.is_concrete() && !decided_elsewhere
 }
 
 /// Why an attempt could not decide its goal - and so, at quiescence, which
@@ -209,11 +164,9 @@ enum Stall {
 /// A registered obligation and what its last attempt learned about it.
 pub(super) struct Pending {
     obligation: Obligation,
-    /// Why the last attempt left it pending, or `None` before its first.
-    /// Settling treats `None` as undecided rather than ambiguous: a goal
-    /// registered after the fixpoint's last round was never asked, so
-    /// nothing observed more than one candidate for it.
-    stall: Option<Stall>,
+    /// Why the last attempt left it pending. A goal not asked yet is
+    /// [`Stall::Unresolved`]: nothing observed more than one candidate for it.
+    stall: Stall,
 }
 
 /// The generic arguments and associated-type pins of one interface
@@ -231,58 +184,66 @@ type ConfirmedImpl<'db> = (
     rustc_hash::FxHashMap<baml_type::ParamTy, Ty>,
 );
 
-/// The outcome of candidate selection for a goal whose subject is known.
-enum Selection {
-    /// Exactly one candidate applied, and confirming it committed its
-    /// unifications.
-    Confirmed,
-    /// Several candidates apply; more solving may prune them.
-    Ambiguous,
-    /// A conditional default needs the subject's remaining variables resolved.
-    Unresolved,
+/// Why candidate selection picked nothing for a goal whose subject is known.
+enum Unselected {
+    /// More solving may still decide it.
+    Stalled(Stall),
     /// No candidate can apply, whatever the goal's open variables become.
     NoCandidate,
 }
 
 impl<'db> InferenceContext<'db> {
-    /// Search bounds without solving them. A structure demand must not
+    /// The operands of the pending operator obligation whose output is the
+    /// open class `root`.
+    fn pending_operator_producing(
+        &mut self,
+        root: InferVar,
+    ) -> Option<(&'static str, Ty, Option<Ty>)> {
+        self.journals
+            .obligations
+            .iter()
+            .find_map(|Pending { obligation, .. }| match obligation {
+                Obligation::Operator {
+                    interface,
+                    lhs,
+                    rhs,
+                    out,
+                    ..
+                } if open_root(&mut self.table, out) == Some(root) => {
+                    Some((*interface, lhs.clone(), rhs.clone()))
+                }
+                _ => None,
+            })
+    }
+
+    /// Whether a variable in `ty` is, or is bounded by, a pending operator's
+    /// output.
+    pub(super) fn awaits_operator(&mut self, ty: &Ty) -> bool {
+        self.table.open_roots_in(ty).into_iter().any(|root| {
+            self.has_structure_operator(&Ty::infer_var(root), &mut rustc_hash::FxHashSet::default())
+        })
+    }
+
+    /// Whether `ty` is, or is bounded by, a pending operator's output.
+    /// Searches bounds without solving them: a structure demand must not
     /// commit sibling variables merely because they share a bound with it.
     fn has_structure_operator(
         &mut self,
         ty: &Ty,
-        visiting: &mut rustc_hash::FxHashSet<baml_type::interned::InferVar>,
+        visiting: &mut rustc_hash::FxHashSet<InferVar>,
     ) -> bool {
-        let ty = self.table.resolve_completely(ty);
-        let InferTy::InferVar { var, .. } = ty.kind() else {
+        let Some(root) = open_root(&mut self.table, ty) else {
             return false;
         };
-        let root = self
-            .table
-            .unsolved_root_var(*var)
-            .expect("resolve_completely leaves only unsolved variables");
         if !visiting.insert(root) {
             return false;
         }
-        if self
-            .journals
-            .obligations
-            .iter()
-            .any(|Pending { obligation, .. }| {
-                let Obligation::Operator { out, .. } = obligation else {
-                    return false;
-                };
-                let out = self.table.resolve_completely(out);
-                matches!(out.kind(), InferTy::InferVar { var, .. }
-                if self.table.unsolved_root_var(*var) == Some(root))
-            })
-        {
+        if self.pending_operator_producing(root).is_some() {
             return true;
         }
         let bounds = self.table.var_bounds(root);
         bounds
-            .lowers
             .iter()
-            .chain(&bounds.uppers)
             .any(|bound| self.has_structure_operator(&bound.ty, visiting))
     }
 
@@ -294,65 +255,35 @@ impl<'db> InferenceContext<'db> {
     pub(super) fn resolve_structure_operand(
         &mut self,
         ty: &Ty,
-        visiting: &mut rustc_hash::FxHashSet<baml_type::interned::InferVar>,
+        visiting: &mut rustc_hash::FxHashSet<InferVar>,
     ) -> Ty {
         let resolved = self.table.resolve_completely(ty);
-        let InferTy::InferVar { var, .. } = resolved.kind() else {
+        let Some(root) = open_root(&mut self.table, &resolved) else {
             return resolved;
         };
-        let var = self
-            .table
-            .unsolved_root_var(*var)
-            .expect("resolve_completely leaves only unsolved variables");
-        if !visiting.insert(var) {
+        if !visiting.insert(root) {
             return resolved;
         }
-        let bounds = self.table.var_bounds(var);
+        let bounds = self.table.var_bounds(root);
         // Generic passthrough calls may put one or more bounded variables
         // between the receiver and its producer. Demand those dependencies
         // before committing their aliases; the root guard breaks cycles
         // such as a reduce accumulator bounded by its own callback output.
-        for bound in bounds.lowers.iter().chain(&bounds.uppers) {
+        for bound in bounds.iter() {
             if self.has_structure_operator(&bound.ty, &mut rustc_hash::FxHashSet::default()) {
                 self.resolve_structure_operand(&bound.ty, visiting);
             }
         }
-        let bounds = self.table.var_bounds(var);
-        self.try_solve_bounded_var(var, &bounds);
+        let bounds = self.table.var_bounds(root);
+        self.try_solve_bounded_var(root, &bounds);
         let resolved = self.table.resolve_completely(&resolved);
-        let InferTy::InferVar { var, .. } = resolved.kind() else {
+        // Solving can alias the demanded variable to an operator output
+        // without grounding either, so look the producer up by the class's
+        // root as it is now.
+        let Some(root) = open_root(&mut self.table, &resolved) else {
             return resolved;
         };
-        // Solving can alias the demanded variable to an operator output
-        // without grounding either. Compare union-find roots, not the
-        // original InferVar spellings, and keep following the producer.
-        let root = self
-            .table
-            .unsolved_root_var(*var)
-            .expect("resolve_completely leaves only unsolved variables");
-        let operator =
-            self.journals
-                .obligations
-                .iter()
-                .find_map(|Pending { obligation, .. }| {
-                    let Obligation::Operator {
-                        interface,
-                        lhs,
-                        rhs,
-                        out,
-                        ..
-                    } = obligation
-                    else {
-                        return None;
-                    };
-                    let out = self.table.resolve_completely(out);
-                    let InferTy::InferVar { var, .. } = out.kind() else {
-                        return None;
-                    };
-                    (self.table.unsolved_root_var(*var) == Some(root))
-                        .then(|| (*interface, lhs.clone(), rhs.clone()))
-                });
-        if let Some((interface, lhs, rhs)) = operator {
+        if let Some((interface, lhs, rhs)) = self.pending_operator_producing(root) {
             let lhs = self.resolve_structure_operand(&lhs, visiting);
             let rhs = rhs.map(|rhs| self.resolve_structure_operand(&rhs, visiting));
             if !lhs.has_infer() && !rhs.as_ref().is_some_and(Ty::has_infer) {
@@ -366,7 +297,7 @@ impl<'db> InferenceContext<'db> {
     pub(super) fn register_obligation(&mut self, obligation: Obligation) {
         self.journals.obligations.push(Pending {
             obligation,
-            stall: None,
+            stall: Stall::Unresolved,
         });
     }
 
@@ -377,17 +308,19 @@ impl<'db> InferenceContext<'db> {
         let mut progressed = false;
         for Pending { obligation, .. } in pending {
             match self.attempt(&obligation) {
-                Attempt::Done => progressed = true,
-                Attempt::Stalled(stall) => self.journals.obligations.push(Pending {
-                    obligation,
-                    stall: Some(stall),
-                }),
+                Ok(()) => progressed = true,
+                Err(stall) => self
+                    .journals
+                    .obligations
+                    .push(Pending { obligation, stall }),
             }
         }
         progressed
     }
 
-    fn attempt(&mut self, obligation: &Obligation) -> Attempt {
+    /// Discharges `obligation`, successfully or with a recorded failure, or
+    /// says why it cannot be decided yet.
+    fn attempt(&mut self, obligation: &Obligation) -> Result<(), Stall> {
         match obligation {
             Obligation::Implements {
                 ty,
@@ -395,272 +328,324 @@ impl<'db> InferenceContext<'db> {
                 at,
                 purpose,
                 required_for,
-            } => {
-                let at = *at;
-                let purpose = *purpose;
-                let ty = self.table.resolve_completely(ty);
-                let interface = self.resolve_interface_ref(interface);
-                if ty.has_error() {
-                    return Attempt::Done;
-                }
-                // An alias is a spelling device and a literal implements
-                // what its base primitive does, so the goal is JUDGED for
-                // the type the alias denotes, widened; a report names the
-                // type as written.
-                let subject = ty;
-                let written = self.expand_alias_ty(&subject);
-                // A bound judges its argument as written: a fresh literal
-                // (a value's) widens to its base and is one concrete type,
-                // while a literal type written as the argument stays a
-                // literal, which `is_abstract_head` refuses. The implements
-                // verdict below judges every literal by its base.
-                let mut bound_subject = super::widen_fresh_literal(&written);
-                let mut ty = written.widen_literal();
-                // One spelling, one verdict (B-1576): resolution can ground a
-                // syntactic union after this obligation registered, and the
-                // canonical form may be a single member. An OPEN union may
-                // still collapse, so only a coercion (which needs every
-                // member either way) acts on it before it closes.
-                if let InferTy::Union(..) = ty.kind() {
-                    match baml_type::interned::ClosedTy::try_from(&ty) {
-                        // The canonical form of a recursive alias's
-                        // unfolding is the alias again.
-                        Ok(closed) => {
-                            ty = self.canonicalize_unions(&closed).into_ty();
-                            ty = self.expand_alias_ty(&ty);
-                        }
-                        Err(_) if purpose != GoalPurpose::Coercion => {
-                            return Attempt::Stalled(Stall::Unresolved);
-                        }
-                        Err(_) => {}
-                    }
-                }
-                // The bound's subject is judged canonically too: a type is its
-                // value set, so `true | false` written as a type argument is
-                // `bool`, `int | never` is `int` and the variant of a
-                // one-variant enum is the enum, each one concrete type.
-                if let Ok(closed) = baml_type::interned::ClosedTy::try_from(&bound_subject) {
-                    bound_subject = normalize_interned(&closed, &self.facts).into_ty();
-                }
-                if purpose == GoalPurpose::Coercion {
-                    match ty.kind() {
-                        // `never` inhabits every type.
-                        InferTy::Never => return Attempt::Done,
-                        // A union value is used through the interface by
-                        // whichever member it holds, so every member must
-                        // implement it (the spec's Variance rule 2.1).
-                        InferTy::Union(members) => {
-                            for member in members {
-                                self.register_obligation(Obligation::Implements {
-                                    ty: member.clone(),
-                                    interface: interface.clone(),
-                                    at,
-                                    purpose,
-                                    required_for: required_for.clone(),
-                                });
-                            }
-                            return Attempt::Done;
-                        }
-                        _ => {}
-                    }
-                }
-                // An abstract argument has no single runtime type to
-                // dispatch on (E0001), whatever its args become. Checked
-                // before the shared verdict, whose existential arm answers by
-                // the existential's own reference — right for a coercion
-                // (a `Show` value is usable as a `Show`), never for a bound.
-                if purpose == GoalPurpose::Bound
-                    && is_abstract_head(bound_subject.kind())
-                    && !crate::impls::has_unconditional_default(self.db, &interface)
-                    && crate::impls::tuple_compare_verdict(self.db, &self.facts, &ty, &interface)
-                        != Some(true)
-                {
-                    // Named as the user wrote it: the judgment widened.
-                    self.report(super::PendingDiag::BoundedArgNotConcrete {
-                        expr: at,
-                        arg: subject,
-                        bound: interface,
-                        required_for: required_for.clone(),
-                    });
-                    return Attempt::Done;
-                }
-                if let Ok(closed) = baml_type::interned::ClosedTy::try_from(&ty)
-                    && !interface_has_infer(&interface)
-                {
-                    // Every purpose shares the verdict: past `never` and
-                    // unions (handled above for a coercion), a value
-                    // inhabits an existential exactly when its type
-                    // implements it.
-                    let judged = self.canonicalize_unions(&closed).into_ty();
-                    let normalized_interface = self.normalize_interface_projections(&interface);
-                    if !self.implements_holds(&judged, &normalized_interface) {
-                        self.report_not_implemented(
-                            at,
-                            subject,
-                            &normalized_interface,
-                            required_for,
-                        );
-                    }
-                    return Attempt::Done;
-                }
-                // The ground resolver bounds the same recursion with
-                // `BLANKET_IMPL_BOUND_DEPTH` and fails the candidate when it
-                // runs out (`bounds_hold`), so an exhausted chain reports
-                // "does not implement" on both paths. Selection needs the
-                // budget as well as the cycle check that resolver has: each
-                // round instantiates the impl header with FRESH variables, so
-                // a self-satisfying impl (`implements<X, T extends Cyc<X>>
-                // Cyc<X> for T`) never re-registers an EQUAL goal - it grows
-                // one, and equality alone would never stop it.
-                if required_for.len() > crate::impls::BLANKET_IMPL_BOUND_DEPTH as usize {
-                    self.report_not_implemented(at, subject, &interface, required_for);
-                    return Attempt::Done;
-                }
-                if interface_has_open_projection(&interface) {
-                    return Attempt::Stalled(Stall::Unresolved);
-                }
-                let selection = match ty.kind() {
-                    // Nothing filters the candidate set yet: a head still
-                    // unknown, or a projection whose base has not resolved.
-                    // Guessing is the one thing fulfillment never does.
-                    InferTy::InferVar { .. } | InferTy::AssociatedTypeProjection { .. } => {
-                        return Attempt::Stalled(Stall::Unresolved);
-                    }
-                    // Object candidates (rustc's
-                    // `assemble_candidates_from_object_ty`): an existential
-                    // subject has no impl to select - it proves the goal
-                    // from its OWN reference plus its `requires` closure.
-                    InferTy::Interface(..) => self.select_object(&ty, &interface),
-                    // Caller-bound candidates (rustc's
-                    // `assemble_candidates_from_caller_bounds`): a rigid
-                    // var proves the goal from the bounds it carries.
-                    InferTy::TypeVar(..) => self.select_param_env(&ty, &interface),
-                    // Every other head is known, and filters the impls. A
-                    // (closed) union finds none: no impl subject is a union.
-                    _ => self.select_impl(&ty, &subject, &interface, at, required_for),
-                };
-                match selection {
-                    Selection::Confirmed => Attempt::Done,
-                    Selection::Ambiguous => Attempt::Stalled(Stall::Ambiguous),
-                    Selection::Unresolved => Attempt::Stalled(Stall::Unresolved),
-                    Selection::NoCandidate => {
-                        self.report_not_implemented(at, subject, &interface, required_for);
-                        Attempt::Done
-                    }
-                }
-            }
+            } => self.attempt_implements(ty, interface, *at, *purpose, required_for),
             Obligation::Operator {
                 interface,
                 lhs,
                 rhs,
                 out,
                 at,
-            } => {
-                let at = *at;
-                let lhs = self.table.resolve_completely(lhs);
-                let rhs = rhs.as_ref().map(|rhs| self.table.resolve_completely(rhs));
-                if lhs.has_infer() || rhs.as_ref().is_some_and(Ty::has_infer) {
-                    return Attempt::Stalled(Stall::Unresolved);
-                }
-                let result = self.dispatch_operator(interface, &lhs, rhs.as_ref());
-                if result.has_error() {
-                    self.report_operator_failure(at, interface, &lhs, rhs.as_ref());
-                }
-                let _ = self.table.unify(out, &result);
-                Attempt::Done
-            }
+            } => self.attempt_operator(interface, lhs, rhs.as_ref(), out, *at),
         }
     }
 
-    /// rustc's impl SELECTION for a variable-bearing goal (the impl
-    /// inversion B-898 needs): every candidate is tried under a table
-    /// snapshot and rolled back; EXACTLY ONE applying confirms it - the
-    /// header unification commits, constraining the goal's inference
-    /// variables. Zero applicable falls back to structural defaults, whose
-    /// eligibility may still be unresolved; otherwise it is a definite failure.
-    /// Several is genuine ambiguity - Stalled, retried once more
-    /// information may prune, reported at quiescence if it never does
-    /// (rustc's "type annotations needed"). Committing on uniqueness is
-    /// sound because coherence (I7) guarantees at most one impl per
-    /// realized instance.
-    fn select_impl(
+    fn attempt_operator(
         &mut self,
-        goal: &Ty,
-        subject: &Ty,
+        interface: &'static str,
+        lhs: &Ty,
+        rhs: Option<&Ty>,
+        out: &Ty,
+        at: ExprId,
+    ) -> Result<(), Stall> {
+        let lhs = self.table.resolve_completely(lhs);
+        let rhs = rhs.map(|rhs| self.table.resolve_completely(rhs));
+        if lhs.has_infer() || rhs.as_ref().is_some_and(Ty::has_infer) {
+            return Err(Stall::Unresolved);
+        }
+        let result = self.dispatch_operator(interface, &lhs, rhs.as_ref());
+        if result.has_error() {
+            self.report_operator_failure(at, interface, &lhs, rhs.as_ref());
+        }
+        // The demand on an open output can decide it before the operands are
+        // known (`let n: int = id(1.5) + 1`), and need not equal the result:
+        // it only has to admit it.
+        if self.table.unify(out, &result).is_err() && !self.sub(&result, out) {
+            let demanded = self.table.resolve_completely(out);
+            self.result
+                .type_mismatches
+                .entry(at)
+                .or_insert((demanded, result));
+        }
+        Ok(())
+    }
+
+    fn attempt_implements(
+        &mut self,
+        ty: &Ty,
         interface: &InferInterface,
         at: ExprId,
+        purpose: GoalPurpose,
         required_for: &[RequiredFor],
-    ) -> Selection {
-        let (facts, instantiation) = match self.confirm_unique_impl(goal, subject, interface) {
-            Ok(Some(confirmed)) => confirmed,
-            Ok(None) => return Selection::Confirmed,
-            Err(selection) => return selection,
-        };
-        let mut nested = required_for.to_vec();
-        nested.push(RequiredFor {
-            subject: subject.clone(),
-            interface: interface.clone(),
-        });
-        self.register_impl_bound_obligations(facts, &instantiation, at, &nested);
-        Selection::Confirmed
+    ) -> Result<(), Stall> {
+        // The ground resolver bounds the same recursion with
+        // `BLANKET_IMPL_BOUND_DEPTH` and fails the candidate when it runs out
+        // (`bounds_hold`), so an exhausted chain reports "does not implement"
+        // on both paths. Selection needs the budget as well as the cycle check
+        // that resolver has: each round instantiates the impl header with
+        // FRESH variables, so a self-satisfying impl (`implements<X, T extends
+        // Cyc<X>> Cyc<X> for T`) never re-registers an EQUAL goal - it grows
+        // one, and equality alone would never stop it.
+        let chain_exhausted = required_for.len() > crate::impls::BLANKET_IMPL_BOUND_DEPTH as usize;
+        let subject = self.table.shallow_resolve(ty);
+        // Nothing filters the candidates of an unknown head, and guessing is
+        // the one thing fulfillment never does.
+        if matches!(subject.kind(), InferTy::InferVar { .. }) && !chain_exhausted {
+            return Err(Stall::Unresolved);
+        }
+        // A report names the subject as written.
+        let subject = self.table.resolve_completely(&subject);
+        if subject.has_error() {
+            return Ok(());
+        }
+        let interface = self.resolve_interface_ref(interface);
+        // An alias is a spelling device and a literal implements what its
+        // base primitive does, so the goal is JUDGED for the type the alias
+        // denotes, widened.
+        let written = self.expand_alias_ty(&subject);
+        let mut ty = written.widen_literal();
+        // One spelling, one verdict (B-1576): resolution can ground a
+        // syntactic union after this obligation registered, and the
+        // canonical form may be a single member. An OPEN union may still
+        // collapse, so only a coercion (which needs every member either way)
+        // acts on it before it closes.
+        if let InferTy::Union(..) = ty.kind() {
+            match ClosedTy::try_from(&ty) {
+                // The canonical form of a recursive alias's unfolding is the
+                // alias again.
+                Ok(closed) => {
+                    ty = self.canonicalize_unions(&closed).into_ty();
+                    ty = self.expand_alias_ty(&ty);
+                }
+                Err(_) if purpose != GoalPurpose::Coercion => {
+                    return Err(Stall::Unresolved);
+                }
+                Err(_) => {}
+            }
+        }
+        match purpose {
+            GoalPurpose::Coercion => match ty.kind() {
+                // `never` inhabits every type.
+                InferTy::Never => return Ok(()),
+                // A union value is used through the interface by whichever
+                // member it holds, so every member must implement it (the
+                // spec's Variance rule 2.1).
+                InferTy::Union(members) => {
+                    for member in members {
+                        self.register_obligation(Obligation::Implements {
+                            ty: member.clone(),
+                            interface: interface.clone(),
+                            at,
+                            purpose,
+                            required_for: required_for.to_vec(),
+                        });
+                    }
+                    return Ok(());
+                }
+                _ => {}
+            },
+            // An abstract argument has no single runtime type to dispatch on
+            // (E0001), whatever its args become. Checked before the shared
+            // verdict, whose existential arm answers by the existential's own
+            // reference - right for a coercion (a `Show` value is usable as a
+            // `Show`), never for a bound.
+            GoalPurpose::Bound => {
+                if self.is_abstract_argument(&written)
+                    && !crate::impls::has_unconditional_default(self.db, &interface)
+                    && crate::impls::tuple_compare_verdict(self.db, &self.facts, &ty, &interface)
+                        != Some(true)
+                {
+                    self.report(super::PendingDiag::BoundedArgNotConcrete {
+                        expr: at,
+                        arg: subject,
+                        bound: interface,
+                        required_for: required_for.to_vec(),
+                    });
+                    return Ok(());
+                }
+            }
+        }
+        if let Ok(closed) = ClosedTy::try_from(&ty)
+            && !carried_types(&interface).any(Ty::has_infer)
+        {
+            // Every purpose shares the verdict: past `never` and unions
+            // (handled above for a coercion), a value inhabits an existential
+            // exactly when its type implements it.
+            let judged = self.canonicalize_unions(&closed).into_ty();
+            let interface = interface.map_types(|ty| self.normalize_confirmation_pin(ty));
+            if !self.implements_holds(&judged, &interface) {
+                self.report_not_implemented(at, subject, &interface, required_for);
+            }
+            return Ok(());
+        }
+        if chain_exhausted {
+            self.report_not_implemented(at, subject, &interface, required_for);
+            return Ok(());
+        }
+        // A projection waits for its base to resolve, as an open head does.
+        if carried_types(&interface).any(ty_has_open_projection)
+            || matches!(
+                ty.kind(),
+                InferTy::InferVar { .. } | InferTy::AssociatedTypeProjection { .. }
+            )
+        {
+            return Err(Stall::Unresolved);
+        }
+        match self.select(&ty, &subject, &interface) {
+            Ok(Some((facts, instantiation))) => {
+                let mut required_for = required_for.to_vec();
+                required_for.push(RequiredFor { subject, interface });
+                self.register_impl_bound_obligations(facts, &instantiation, at, &required_for);
+                Ok(())
+            }
+            Ok(None) => Ok(()),
+            Err(Unselected::Stalled(stall)) => Err(stall),
+            Err(Unselected::NoCandidate) => {
+                self.report_not_implemented(at, subject, &interface, required_for);
+                Ok(())
+            }
+        }
     }
 
-    /// The candidate half of [`Self::select_impl`]: the unique impl whose
-    /// header applies to `goal`, confirmed (its header unifications
-    /// committed) with the instantiation that confirms it; `Ok(None)` when
-    /// a structural default proves the goal with no impl; otherwise the
-    /// selection no single impl decides. The confirmed impl's own bounds
-    /// are the caller's to register.
-    fn confirm_unique_impl(
+    /// Whether a bound's argument, its alias head expanded, is no one
+    /// concrete type. It is judged as written: a fresh literal (a value's)
+    /// widens to its base, while a literal type written as the argument stays
+    /// a literal. It is judged canonically too, since a type is its value
+    /// set: `true | false` is `bool`, `int | never` is `int`, and the variant
+    /// of a one-variant enum is the enum, each one concrete type.
+    fn is_abstract_argument(&self, written: &Ty) -> bool {
+        let argument = super::widen_fresh_literal(written);
+        match ClosedTy::try_from(&argument) {
+            Ok(closed) => {
+                is_abstract_head(self.canonical_cache.normalize(&closed, &self.facts).kind())
+            }
+            Err(_) => is_abstract_head(argument.kind()),
+        }
+    }
+
+    /// The one of `candidates` that `confirm` accepts, with what confirming
+    /// it yields and its unifications committed. Each candidate is tried
+    /// under a probe; several applying is ambiguity, which commits nothing.
+    /// Committing on uniqueness is sound because coherence guarantees at most
+    /// one impl per realized instance.
+    fn confirm_unique<'c, C, R>(
+        &mut self,
+        candidates: &'c [C],
+        confirm: impl Fn(&mut Self, &C) -> Option<R>,
+    ) -> Result<(&'c C, R), Unselected> {
+        let mut applicable = None;
+        for (index, candidate) in candidates.iter().enumerate() {
+            let probe = self.probe();
+            let confirmed = confirm(self, candidate);
+            // Nothing is left to compete with the last candidate, so its
+            // confirmation stands as it is.
+            if applicable.is_none()
+                && index + 1 == candidates.len()
+                && let Some(confirmed) = confirmed
+            {
+                self.table.commit(probe.table);
+                return Ok((candidate, confirmed));
+            }
+            let applies = confirmed.is_some();
+            self.rollback_probe(probe);
+            if applies && applicable.replace(candidate).is_some() {
+                return Err(Unselected::Stalled(Stall::Ambiguous));
+            }
+        }
+        let candidate = applicable.ok_or(Unselected::NoCandidate)?;
+        let confirmed =
+            confirm(self, candidate).expect("the unique applicable candidate re-confirms");
+        Ok((candidate, confirmed))
+    }
+
+    /// Candidate selection for a goal that still carries variables: exactly
+    /// one candidate applying confirms it, which commits its unifications and
+    /// so solves the goal's variables. A subject with references of its own
+    /// ([`Self::own_references`]) is proved by one of those or their
+    /// `requires` closure (rustc's caller-bound and object candidates); any
+    /// other by an impl, returned with its instantiation for the caller to
+    /// register its bounds. `Ok(None)` is a proof with no impl to answer for.
+    ///
+    /// `goal` is `subject` as it is judged: aliases expanded, literals
+    /// widened.
+    fn select(
         &mut self,
         goal: &Ty,
         subject: &Ty,
         interface: &InferInterface,
-    ) -> Result<Option<ConfirmedImpl<'db>>, Selection> {
-        let candidates = crate::impls::impl_candidates(self.db, goal, &interface.name);
-        let mut applicable: Option<&'db crate::impls::ImplFacts<'db>> = None;
-        for facts in candidates {
-            let probe = self.probe();
-            let applies = self.confirm_impl(goal, interface, facts).is_some();
-            self.rollback_probe(probe);
-            if applies {
-                if applicable.is_some() {
-                    return Err(Selection::Ambiguous);
+    ) -> Result<Option<ConfirmedImpl<'db>>, Unselected> {
+        let selected = if let Some(references) = self.own_references(goal) {
+            // One head, one candidate: two bounds whose `requires` closures
+            // meet (a diamond, or `T extends C & A` where `A requires C`)
+            // reach the same head twice, and a head is not ambiguous with
+            // itself.
+            let mut heads: Vec<InferInterface> = Vec::new();
+            for reference in &references {
+                for head in crate::impls::requires_heads(
+                    self.db,
+                    reference,
+                    goal,
+                    crate::impls::REQUIRES_CLOSURE_FUEL,
+                ) {
+                    if !heads.contains(&head) {
+                        heads.push(head);
+                    }
                 }
-                applicable = Some(facts);
             }
+            self.confirm_unique(&heads, |this, head| {
+                this.confirm_head(goal, head, interface).then_some(())
+            })
+            .map(|_| None)
+        } else {
+            // A (closed) union finds none: no impl subject is a union.
+            let candidates = crate::impls::impl_candidates(self.db, goal, &interface.name);
+            self.confirm_unique(&candidates, |this, facts| {
+                this.confirm_impl(goal, interface, facts)
+            })
+            .map(|(facts, instantiation)| Some((*facts, instantiation)))
+        };
+        if !matches!(selected, Err(Unselected::NoCandidate)) {
+            return selected;
         }
-        let Some(facts) = applicable else {
-            if crate::impls::has_unconditional_default(self.db, interface) {
+        // No candidate applies: a structural default may still prove it.
+        if crate::impls::has_unconditional_default(self.db, interface) {
+            return Ok(None);
+        }
+        if crate::impls::is_compare_interface(self.db, &interface.name)
+            && matches!(subject.kind(), InferTy::Tuple(_))
+        {
+            if goal.has_infer() || carried_types(interface).any(Ty::has_infer) {
+                return Err(Unselected::Stalled(Stall::Unresolved));
+            }
+            if crate::impls::derived_tuple_compare(self.db, &self.facts, subject, interface)
+                == Some(true)
+            {
                 return Ok(None);
             }
-            if crate::impls::is_compare_interface(self.db, &interface.name)
-                && matches!(subject.kind(), InferTy::Tuple(_))
-            {
-                if goal.has_infer() || interface_has_infer(interface) {
-                    return Err(Selection::Unresolved);
-                }
-                if crate::impls::derived_tuple_compare(self.db, &self.facts, subject, interface)
-                    == Some(true)
-                {
-                    return Ok(None);
-                }
-            }
-            return Err(Selection::NoCandidate);
-        };
-        let instantiation = self
-            .confirm_impl(goal, interface, facts)
-            .expect("the unique applicable candidate re-confirms");
-        Ok(Some((facts, instantiation)))
+        }
+        Err(Unselected::NoCandidate)
+    }
+
+    /// The interface references a subject proves goals from without an impl:
+    /// a rigid variable's bounds, or an existential's own reference. `None`
+    /// for a subject that only an impl can speak for.
+    fn own_references(&self, subject: &Ty) -> Option<Vec<InferInterface>> {
+        match subject.kind() {
+            InferTy::TypeVar(param) => Some(
+                self.facts
+                    .type_var_bound(param)
+                    .iter()
+                    .map(InferInterface::from_constraint)
+                    .collect(),
+            ),
+            _ => InferInterface::of_ty(subject).map(|reference| vec![reference]),
+        }
     }
 
     /// The one instantiation - every generic argument and associated-type
     /// pin - at which `subject` implements the interface `name`, read off
-    /// what selecting a goal with fresh arguments commits: an impl's
-    /// header, a rigid variable's bound, or an existential's own reference
-    /// (each through its `requires` closure). `None` when no candidate
-    /// proves it, several do, or what one proves is not fully determined.
-    /// Nothing the selection does survives the call.
+    /// what selecting a goal with fresh arguments commits. `None` when no
+    /// candidate proves it, several do, or what one proves is not fully
+    /// determined. Nothing the selection does survives the call.
     pub(super) fn implemented_instantiation(
         &mut self,
         subject: &Ty,
@@ -673,6 +658,13 @@ impl<'db> InferenceContext<'db> {
             return None;
         }
         let subject = self.expand_alias_ty(&subject).widen_literal();
+        // No impl subject is a union, and the top type is no implementor.
+        if matches!(
+            subject.kind(),
+            InferTy::Union(..) | InferTy::Unknown | InferTy::Never
+        ) {
+            return None;
+        }
         let probe = self.probe();
         let goal = InferInterface::new(
             name.clone(),
@@ -682,172 +674,63 @@ impl<'db> InferenceContext<'db> {
                 .map(|member| (member.clone(), self.table.new_var_ty()))
                 .collect(),
         );
-        let confirmed = match subject.kind() {
-            InferTy::Interface(..) => {
-                matches!(self.select_object(&subject, &goal), Selection::Confirmed)
-            }
-            InferTy::TypeVar(..) => {
-                matches!(self.select_param_env(&subject, &goal), Selection::Confirmed)
-            }
-            // No impl subject is a union, and the top type is no implementor.
-            InferTy::Union(..) | InferTy::Unknown | InferTy::Never => false,
-            // An impl's header pins the arguments only where one impl applies.
-            _ => matches!(
-                self.confirm_unique_impl(&subject, &subject, &goal),
-                Ok(Some(_))
-            ),
-        };
-        let instantiation = confirmed
-            .then(|| {
-                let args: Vec<Ty> = goal
-                    .generics
-                    .iter()
-                    .map(|arg| self.table.resolve_completely(arg))
-                    .collect();
-                let pins: Vec<(baml_type::Name, Ty)> = goal
-                    .associated_types
-                    .iter()
-                    .map(|(member, pin)| (member.clone(), self.table.resolve_completely(pin)))
-                    .collect();
-                InterfaceInstantiation { args, pins }
-            })
-            .filter(|InterfaceInstantiation { args, pins }| {
-                args.iter()
-                    .chain(pins.iter().map(|(_, pin)| pin))
-                    .all(|ty| !ty.has_infer() && !ty.has_error())
-            });
+        let provided = self
+            .select(&subject, &subject, &goal)
+            .is_ok()
+            .then(|| self.resolve_interface_ref(&goal));
         self.rollback_probe(probe);
-        instantiation
+        provided
+            .filter(|provided| carried_types(provided).all(|ty| !ty.has_infer() && !ty.has_error()))
+            .map(|provided| InterfaceInstantiation {
+                args: provided.generics.into_vec(),
+                pins: provided.associated_types.into_vec(),
+            })
     }
 
-    /// Object selection: the existential subject's own reference and its
-    /// `requires` closure are the candidate heads - a matching head
-    /// confirms by unifying args and the goal's pins (`Iterator<Error =
-    /// never>` proving `Iterable<Error = ?E2>` commits `?E2 := never`).
-    /// As in impl selection: exactly one applicable head commits,
-    /// several stall, none reports.
-    fn select_object(&mut self, subject: &Ty, goal: &InferInterface) -> Selection {
-        let InferTy::Interface(name, args, pins) = subject.kind() else {
-            unreachable!("object selection is for an existential subject")
-        };
-        let subject_target = InferInterface::new(name.clone(), args.clone(), pins.clone());
-        let heads = crate::impls::requires_heads(self.db, &subject_target, subject, 8);
-        let goal_target = goal.clone();
-        let mut applicable = None;
-        for head in &heads {
-            let probe = self.probe();
-            let applies = self.confirm_object(head, &goal_target);
-            self.rollback_probe(probe);
-            if applies {
-                if applicable.is_some() {
-                    return Selection::Ambiguous;
-                }
-                applicable = Some(head);
-            }
-        }
-        let Some(head) = applicable else {
-            if crate::impls::has_unconditional_default(self.db, &goal_target) {
-                return Selection::Confirmed;
-            }
-            return Selection::NoCandidate;
-        };
-        let confirmed = self.confirm_object(head, &goal_target);
-        debug_assert!(confirmed, "the unique applicable head re-confirms");
-        Selection::Confirmed
-    }
-
-    /// Caller-bound selection: a rigid var implements what its carried
-    /// bounds and their `requires` closure say. A matching head confirms
-    /// by unifying args, and each goal pin with the head's pin - or, where
-    /// the bound leaves the member unpinned, with the rigid projection
-    /// `(subject as Head).Member` (rustc normalizes the same member to its
-    /// placeholder projection). As in impl selection: exactly one
-    /// applicable head commits, several stall, none reports.
-    fn select_param_env(&mut self, subject: &Ty, goal: &InferInterface) -> Selection {
-        let InferTy::TypeVar(param) = subject.kind() else {
-            unreachable!("caller-bound selection is for a rigid var subject")
-        };
-        let carried = baml_type::normalize::TypeContext::type_var_bound(&self.facts, param);
-        // One head, one candidate: two bounds whose `requires` closures meet
-        // (a diamond, or `T extends C & A` where `A requires C`) reach the
-        // same head twice, and a head is not ambiguous with itself.
-        let mut heads: Vec<InferInterface> = Vec::new();
-        for bound in &carried {
-            for head in crate::impls::requires_heads(
-                self.db,
-                &InferInterface::from_constraint(bound),
-                subject,
-                8,
-            ) {
-                if !heads.contains(&head) {
-                    heads.push(head);
-                }
-            }
-        }
-        let mut applicable = None;
-        for head in &heads {
-            let probe = self.probe();
-            let applies = self.confirm_param_head(subject, head, goal);
-            self.rollback_probe(probe);
-            if applies {
-                if applicable.is_some() {
-                    return Selection::Ambiguous;
-                }
-                applicable = Some(head);
-            }
-        }
-        let Some(head) = applicable else {
-            if crate::impls::has_unconditional_default(self.db, goal) {
-                return Selection::Confirmed;
-            }
-            return Selection::NoCandidate;
-        };
-        let confirmed = self.confirm_param_head(subject, head, goal);
-        debug_assert!(confirmed, "the unique applicable bound re-confirms");
-        Selection::Confirmed
-    }
-
-    /// One carried head against the goal: [`Self::confirm_object`]'s args
-    /// and pins, except that a member the bound does not pin is the rigid
-    /// var's own projection rather than a failure.
-    fn confirm_param_head(
-        &mut self,
-        subject: &Ty,
-        head: &InferInterface,
-        goal: &InferInterface,
-    ) -> bool {
+    /// One of `subject`'s own heads against the goal: names equal, args unify
+    /// pairwise, and every goal pin unifies with the head's (which may pin
+    /// MORE). A member the head leaves unpinned is, for a rigid variable, its
+    /// own projection `(subject as Head).Member` (rustc's placeholder
+    /// projection); an existential that does not pin it cannot prove a pinned
+    /// requirement.
+    fn confirm_head(&mut self, subject: &Ty, head: &InferInterface, goal: &InferInterface) -> bool {
         if head.name != goal.name || head.generics.len() != goal.generics.len() {
             return false;
         }
         for (have, want) in head.generics.iter().zip(&goal.generics) {
-            let have = self.normalize_confirmation_pin(have);
-            let want = self.normalize_confirmation_pin(want);
-            if self.table.unify(&have, &want).is_err() {
+            if !self.unify_normalized(have, want) {
                 return false;
             }
         }
-        for (name, want_pin) in &goal.associated_types {
-            let have_pin = head
+        for (name, want) in &goal.associated_types {
+            let pinned = head
                 .associated_types
                 .iter()
-                .find(|(have_name, _)| have_name == name)
-                .map_or_else(
-                    || {
-                        Ty::intern(InferTy::AssociatedTypeProjection {
-                            base: subject.clone(),
-                            interface: head.clone(),
-                            member: name.clone(),
-                        })
-                    },
-                    |(_, have_pin)| have_pin.clone(),
-                );
-            let have_pin = self.normalize_confirmation_pin(&have_pin);
-            let want_pin = self.normalize_confirmation_pin(want_pin);
-            if self.table.unify(&have_pin, &want_pin).is_err() {
+                .find(|(have_name, _)| have_name == name);
+            let have = match pinned {
+                Some((_, have)) => have.clone(),
+                None if matches!(subject.kind(), InferTy::TypeVar(..)) => {
+                    Ty::intern(InferTy::AssociatedTypeProjection {
+                        base: subject.clone(),
+                        interface: head.clone(),
+                        member: name.clone(),
+                    })
+                }
+                None => return false,
+            };
+            if !self.unify_normalized(&have, want) {
                 return false;
             }
         }
         true
+    }
+
+    /// Unifies two sides of a confirmation, each normalized first (the `sub`
+    /// entry's discipline).
+    fn unify_normalized(&mut self, left: &Ty, right: &Ty) -> bool {
+        let left = self.normalize_confirmation_pin(left);
+        let right = self.normalize_confirmation_pin(right);
+        self.table.unify(&left, &right).is_ok()
     }
 
     /// Marks every open class a goal names - its subject, the interface's
@@ -855,11 +738,7 @@ impl<'db> InferenceContext<'db> {
     /// (`InferenceTable::taint_vars_in`).
     fn taint_goal_vars(&mut self, subject: &Ty, interface: &InferInterface) {
         self.table.taint_vars_in(subject);
-        for ty in interface
-            .generics
-            .iter()
-            .chain(interface.associated_types.iter().map(|(_, ty)| ty))
-        {
+        for ty in carried_types(interface) {
             self.table.taint_vars_in(ty);
         }
     }
@@ -899,111 +778,59 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// Settles the goals still pending at quiescence, when no more solving
-    /// can happen. The recorded stall REASON decides, not a guess re-derived
-    /// from the leftover type: "more than one implementation could make this
-    /// work" is rustc's E0283 and is only true of a goal that actually found
-    /// more than one. Everything else stalled because part of it never
-    /// resolved - no candidate was ever consulted - and the diagnostics for
-    /// an undetermined type own it, as they own the deferred subs' residue.
+    /// can happen. The recorded stall REASON decides: "more than one
+    /// implementation could make this work" is rustc's E0283 and is only true
+    /// of a goal that actually found more than one. Everything else stalled
+    /// because part of it never resolved, and the diagnostics for an
+    /// undetermined type own it, as they own the deferred subs' residue.
     pub(super) fn settle_stalled_obligations(&mut self) {
         for Pending { obligation, stall } in std::mem::take(&mut self.journals.obligations) {
-            // An operator stalls only on an unsolved operand, so one pattern
-            // covers both kinds: ambiguity is impl selection's outcome alone.
-            // The operand's own undetermined-type report owns a stalled
-            // operator: the operand is an expression whose type is recorded,
-            // so it reports at its origin or through the writeback backstop.
-            // The output is tainted so it does not report a second time -
-            // except where solving merged the output INTO an operand's class
-            // (`xs.push(xs[0] + 1)`): that class is the operand, and its own
-            // report must stand. Settling runs after every solve, so no
-            // later merge can change the split.
-            if let Obligation::Operator { lhs, rhs, out, .. } = &obligation {
-                let mut operand_roots = self.table.open_roots_in(lhs);
-                if let Some(rhs) = rhs {
-                    operand_roots.extend(self.table.open_roots_in(rhs));
-                }
-                for root in self.table.open_roots_in(out) {
-                    if !operand_roots.contains(&root) {
-                        self.table.taint_root(root);
+            match (obligation, stall) {
+                // An operator stalls only on an unsolved operand, and the
+                // operand's own undetermined-type report owns it: the operand
+                // is an expression whose type is recorded, so it reports at
+                // its origin or through the writeback backstop. The output is
+                // tainted so it does not report a second time - except where
+                // solving merged the output INTO an operand's class
+                // (`xs.push(xs[0] + 1)`): that class is the operand, and its
+                // own report must stand. Settling runs after every solve, so
+                // no later merge can change the split.
+                (Obligation::Operator { lhs, rhs, out, .. }, _) => {
+                    let mut operand_roots = self.table.open_roots_in(&lhs);
+                    if let Some(rhs) = &rhs {
+                        operand_roots.extend(self.table.open_roots_in(rhs));
+                    }
+                    for root in self.table.open_roots_in(&out) {
+                        if !operand_roots.contains(&root) {
+                            self.table.taint_root(root);
+                        }
                     }
                 }
-                continue;
-            }
-            let (
-                Obligation::Implements {
-                    ty,
-                    interface,
-                    at,
-                    required_for,
-                    ..
-                },
-                Some(Stall::Ambiguous),
-            ) = (obligation, stall)
-            else {
-                continue;
-            };
-            let ty = self.table.resolve_completely(&ty);
-            let interface = self.resolve_interface_ref(&interface);
-            // As for a failed goal: the ambiguity report owns the slots
-            // the selection would have decided.
-            self.taint_goal_vars(&ty, &interface);
-            let interface = interface.existential();
-            self.report(super::PendingDiag::AmbiguousImplementation {
-                expr: at,
-                value: ty,
-                interface,
-                required_for,
-            });
-        }
-    }
-
-    /// One object head against the goal: names equal, args unify
-    /// pairwise, and every goal pin unifies with the head's realization
-    /// of that member (the head may pin MORE; a member the head does not
-    /// realize cannot prove a pinned requirement).
-    fn confirm_object(&mut self, head: &InferInterface, goal: &InferInterface) -> bool {
-        if head.name != goal.name || head.generics.len() != goal.generics.len() {
-            return false;
-        }
-        for (have, want) in head.generics.iter().zip(&goal.generics) {
-            let have = self.normalize_confirmation_pin(have);
-            let want = self.normalize_confirmation_pin(want);
-            if self.table.unify(&have, &want).is_err() {
-                return false;
+                (
+                    Obligation::Implements {
+                        ty,
+                        interface,
+                        at,
+                        required_for,
+                        ..
+                    },
+                    Stall::Ambiguous,
+                ) => {
+                    let ty = self.table.resolve_completely(&ty);
+                    let interface = self.resolve_interface_ref(&interface);
+                    // As for a failed goal: the ambiguity report owns the
+                    // slots the selection would have decided.
+                    self.taint_goal_vars(&ty, &interface);
+                    self.report(super::PendingDiag::AmbiguousImplementation {
+                        expr: at,
+                        value: ty,
+                        interface: interface.existential(),
+                        required_for,
+                    });
+                }
+                (Obligation::Implements { .. }, Stall::Unresolved) => {}
             }
         }
-        for (name, want_pin) in &goal.associated_types {
-            let Some((_, have_pin)) = head
-                .associated_types
-                .iter()
-                .find(|(have_name, _)| have_name == name)
-            else {
-                return false;
-            };
-            let have_pin = self.normalize_confirmation_pin(have_pin);
-            let want_pin = self.normalize_confirmation_pin(want_pin);
-            if self.table.unify(&have_pin, &want_pin).is_err() {
-                return false;
-            }
-        }
-        true
-    }
-
-    /// Normalize closed associated-type projections across an interface's
-    /// generic arguments and associated-type pins while leaving open inference
-    /// variables intact.
-    fn normalize_interface_projections(&mut self, interface: &InferInterface) -> InferInterface {
-        let generics = interface
-            .generics
-            .iter()
-            .map(|arg| self.normalize_confirmation_pin(arg))
-            .collect();
-        let associated_types = interface
-            .associated_types
-            .iter()
-            .map(|(name, pin)| (name.clone(), self.normalize_confirmation_pin(pin)))
-            .collect();
-        InferInterface::new(interface.name.clone(), generics, associated_types)
     }
 
     /// A `requires` head or impl argument can carry closed projections such as
@@ -1017,9 +844,9 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// The impl's declared bounds at `instantiation` become NESTED
-    /// obligations (rustc's confirmation side conditions) - the
-    /// fulfillment loop discharges them next round. Shared by selection
-    /// and the method probe; `required_for` ends with the goal the impl was
+    /// obligations (rustc's confirmation side conditions), which the
+    /// fulfillment loop discharges next round. Shared by selection and the
+    /// method probe; `required_for` ends with the goal the impl was
     /// confirmed for.
     fn register_impl_bound_obligations(
         &mut self,
@@ -1039,7 +866,7 @@ impl<'db> InferenceContext<'db> {
             for bound in bounds {
                 self.register_obligation(Obligation::Implements {
                     ty: arg.clone(),
-                    interface: instantiate_interface(bound, instantiation),
+                    interface: bound.as_reference().substitute_bindings(instantiation),
                     at,
                     purpose: GoalPurpose::Bound,
                     required_for: required_for.to_vec(),
@@ -1048,13 +875,13 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// CONFIRMATION (rustc's shape): instantiate the impl header with
-    /// FRESH inference variables for its params and unify the goal
-    /// against it - the for-target, each interface arg, then every
-    /// requested pin against the impl's binding-else-default. Returns
-    /// the param instantiation on success; any failed unification (or a
-    /// pin the impl can neither bind nor default) rejects the candidate,
-    /// and the caller's snapshot discards the partial bindings.
+    /// CONFIRMATION (rustc's shape): instantiate the impl header with FRESH
+    /// inference variables for its params and unify the goal against it - the
+    /// for-target, each interface arg, then every requested pin against the
+    /// impl's binding-else-default. Returns the param instantiation on
+    /// success; any failed unification (or a pin the impl can neither bind
+    /// nor default) rejects the candidate, and the caller's probe discards
+    /// the partial bindings.
     fn confirm_impl(
         &mut self,
         goal: &Ty,
@@ -1084,15 +911,15 @@ impl<'db> InferenceContext<'db> {
                 .find(|(declared, _)| declared == name)
                 .map(|(_, ty)| ty.as_ty().substitute_bindings(&instantiation))
                 .or_else(|| {
-                    let implemented = (*facts.interface).substitute_bindings(&instantiation);
+                    let implemented = facts
+                        .interface
+                        .as_reference()
+                        .substitute_bindings(&instantiation);
                     crate::impls::realized_assoc_default(self.db, &implemented, goal, name)
                 })?;
-            // Normalize-then-unify (the `sub` entry's discipline): reduce
-            // every closed projection subtree — even inside partially inferred
-            // pins — before structural unification.
-            let requested = self.normalize_confirmation_pin(requested);
-            let supplied = self.normalize_confirmation_pin(&supplied);
-            self.table.unify(&requested, &supplied).ok()?;
+            if !self.unify_normalized(requested, &supplied) {
+                return None;
+            }
         }
         Some(instantiation)
     }
@@ -1131,18 +958,13 @@ impl<'db> InferenceContext<'db> {
         Some(instantiation)
     }
 
-    /// rust-analyzer's METHOD PROBE for a receiver still carrying
-    /// inference variables (`ArrayIterator<?T>.filter`): the ground
-    /// registry fails safe on such types, so candidates are tried
-    /// NON-COMMITTALLY under a table snapshot - subject confirmation
-    /// plus "does its interface declare the member" - and exactly ONE
-    /// applying re-confirms for real, its header unification LINKING
-    /// the receiver's variables to the impl's fresh ones (rustc's
-    /// probe-in-snapshot, then confirm-the-pick; the variables are
-    /// never forced early, so the deferral model is untouched). Zero
-    /// or several candidates resolve nothing - several is rustc's
-    /// "type annotations needed" family, S17's diagnostic. Licensed by
-    /// a concrete head, like variable-bearing selection.
+    /// rust-analyzer's METHOD PROBE for a receiver still carrying inference
+    /// variables (`ArrayIterator<?T>.filter`), on which the ground registry
+    /// fails safe: the one visible impl whose subject unifies with the
+    /// receiver and whose interface declares the member is confirmed, LINKING
+    /// the receiver's variables to the impl's fresh ones without forcing
+    /// them. Zero or several providers resolve nothing. Licensed by a
+    /// concrete head, like variable-bearing selection.
     pub(super) fn probe_impl_member(
         &mut self,
         receiver: &Ty,
@@ -1153,85 +975,92 @@ impl<'db> InferenceContext<'db> {
             return None;
         }
         let lang = baml_compiler2_hir::package::lang_roots(self.db);
-        let mut explicit_matches: Vec<&crate::impls::ImplFacts<'_>> = Vec::new();
-        for facts in crate::impls::all_impl_facts(self.db, self.viewer()) {
-            if !crate::impls::provides_concrete_members(lang, &facts.interface.name)
-                || crate::impls::is_concrete_type_member(lang, &facts.interface.name, name)
-            {
-                continue;
-            }
+        let mut candidates: Vec<&'db crate::impls::ImplFacts<'db>> =
+            crate::impls::all_impl_facts(self.db, self.viewer())
+                .into_iter()
+                .filter(|facts| {
+                    crate::impls::provides_concrete_members(lang, &facts.interface.name)
+                        && !crate::impls::is_concrete_type_member(lang, &facts.interface.name, name)
+                })
+                .collect();
+        candidates.retain(|facts| {
             let probe = self.probe();
             let applies = self.probe_candidate(receiver, name, facts).is_some();
             self.rollback_probe(probe);
-            if applies {
-                explicit_matches.push(facts);
-            }
-        }
-        if explicit_matches.len() > 1 {
-            return None;
-        }
+            applies
+        });
+        // An interface shadows the members of those it requires.
+        let shadowed = |interface: &InferInterface| {
+            candidates.iter().any(|facts| {
+                facts.interface.name != interface.name
+                    && crate::impls::interface_requires(
+                        self.db,
+                        facts.interface.as_reference(),
+                        interface,
+                        receiver,
+                        crate::impls::REQUIRES_CLOSURE_FUEL,
+                    )
+            })
+        };
+        let visible: Vec<_> = candidates
+            .iter()
+            .filter(|facts| !shadowed(facts.interface.as_reference()))
+            .copied()
+            .collect();
+        // A default colliding with the confirmed impl undoes it.
+        let probe = self.probe();
+        let explicit = self.confirm_unique(&visible, |this, facts| {
+            this.probe_candidate(receiver, name, facts)
+        });
         // Check directly visible `default implements` interfaces alongside
         // explicit impls so cross-interface collisions (e.g. explicit
         // `audit.MyCheck` + default `validate.Check`) are never silently
         // shadowed on partially-inferred receivers like `Box<?0>`.
-        let default_roots = if receiver.has_infer() {
-            crate::impls::direct_default_impl_roots(self.db, self.viewer())
+        // `Compare` has one for tuples alone.
+        let mut defaults: Vec<_> =
+            crate::impls::visible_default_interface_candidates(self.db, self.viewer())
                 .into_iter()
-                .chain(
+                .filter(|interface| {
                     matches!(receiver.kind(), InferTy::Tuple(_))
-                        .then(|| crate::impls::compare_interface_root(self.db))
-                        .flatten(),
-                )
-                .collect()
-        } else {
-            crate::impls::applicable_default_interface_roots(
-                self.db,
-                self.viewer(),
-                &self.facts,
-                receiver,
-            )
-        };
-        let default_matches: Vec<_> = default_roots
-            .into_iter()
-            .filter(|iface| {
-                !explicit_matches.iter().any(|facts| {
-                    facts.interface.name == iface.name
-                        || crate::impls::interface_requires(
-                            self.db,
-                            &facts.interface,
-                            iface,
-                            receiver,
-                            8,
-                        )
+                        || !crate::impls::is_compare_interface(self.db, &interface.name)
                 })
-            })
-            .filter_map(|interface| {
-                crate::method_resolution::member_on_interface(
-                    self.db,
-                    &self.facts,
-                    &interface,
-                    receiver,
-                    name,
-                    false,
-                )
-                .map(|member| (interface, member))
-            })
-            .collect();
-        match (explicit_matches.len(), default_matches.len()) {
-            (1, 0) => {
-                let facts = explicit_matches[0];
-                let (member, instantiation) = self
-                    .probe_candidate(receiver, name, facts)
-                    .expect("the unique applicable candidate re-confirms");
+                .filter(|interface| {
+                    !explicit.as_ref().is_ok_and(|(facts, _)| {
+                        facts.interface.name == interface.name
+                            || crate::impls::interface_requires(
+                                self.db,
+                                &facts.interface,
+                                interface,
+                                receiver,
+                                crate::impls::REQUIRES_CLOSURE_FUEL,
+                            )
+                    })
+                })
+                .filter_map(|interface| {
+                    crate::method_resolution::member_on_interface(
+                        self.db,
+                        &self.facts,
+                        &interface,
+                        receiver,
+                        name,
+                        false,
+                    )
+                    .map(|member| (interface, member))
+                })
+                .collect();
+        let member = match (explicit, defaults.pop()) {
+            (Ok((facts, (member, instantiation))), None) => {
                 let required_for = [RequiredFor {
                     subject: receiver.clone(),
-                    interface: instantiate_interface(&facts.interface, &instantiation),
+                    interface: facts
+                        .interface
+                        .as_reference()
+                        .substitute_bindings(&instantiation),
                 }];
                 self.register_impl_bound_obligations(facts, &instantiation, at, &required_for);
                 Some(member)
             }
-            (0, 1) => {
-                let (interface, member) = default_matches.into_iter().next().expect("len checked");
+            (Err(Unselected::NoCandidate), Some((interface, member))) if defaults.is_empty() => {
                 // Discovering a conditional default's signature does not prove
                 // conformance. Fulfillment checks it once the receiver resolves.
                 if crate::impls::is_compare_interface(self.db, &interface.name) {
@@ -1245,7 +1074,13 @@ impl<'db> InferenceContext<'db> {
                 Some(member)
             }
             _ => None,
+        };
+        if member.is_some() {
+            self.table.commit(probe.table);
+        } else {
+            self.rollback_probe(probe);
         }
+        member
     }
 
     /// One probe candidate: subject confirmation, then the member
@@ -1299,12 +1134,12 @@ impl<'db> InferenceContext<'db> {
         Some((member, instantiation))
     }
 
-    /// Whether ground `ty` implements `interface`: carried bounds for a
-    /// rigid var (directly or through the requires closure), interface
-    /// identity/requires for an existential, the impl registry for
-    /// concrete types. The spec's concreteness rule holds by
-    /// construction: a union reaches the registry and no impl subject is
-    /// a union, so it fails - never "passes as a subtype".
+    /// Whether ground `ty` implements `interface`: its own references for a
+    /// rigid variable or an existential (directly or through the `requires`
+    /// closure), the impl registry for concrete types. The spec's
+    /// concreteness rule holds by construction: a union reaches the registry
+    /// and no impl subject is a union, so it fails - never "passes as a
+    /// subtype".
     fn implements_holds(&mut self, ty: &Ty, interface: &InferInterface) -> bool {
         if crate::impls::has_unconditional_default(self.db, interface) {
             return true;
@@ -1314,33 +1149,26 @@ impl<'db> InferenceContext<'db> {
         {
             return eligible;
         }
-        let target = interface.clone();
-        let eq = crate::impls::AliasOnlyFacts::new(self.db);
-        match ty.kind() {
-            InferTy::TypeVar(param) => {
-                let carried = baml_type::normalize::TypeContext::type_var_bound(&self.facts, param);
-                carried.iter().any(|have| {
-                    let have = InferInterface::from_constraint(have);
-                    crate::impls::head_satisfies(self.db, &have, &target, &eq)
-                        || crate::impls::interface_requires(self.db, &have, &target, ty, 8)
-                })
-            }
-            InferTy::Interface(name, args, pins) => {
-                let have = InferInterface::new(name.clone(), args.clone(), pins.clone());
-                crate::impls::head_satisfies(self.db, &have, &target, &eq)
-                    || crate::impls::interface_requires(self.db, &have, &target, ty, 8)
-            }
-            // A projection: a reducible one reduces inside the canonical
-            // algebra (the oracle is live since I5); a still-symbolic one
-            // proves against its declared bound through the algebra's
-            // projection-subtype rule (`associated_type_bound`).
-            // Fail-closed - TIR's vacuous rule retired with I5.
-            InferTy::AssociatedTypeProjection { .. } => {
-                let existential = interface.existential();
-                self.sub(ty, &existential)
-            }
-            _ => crate::impls::implements_interface(self.db, ty, &target),
+        if let Some(references) = self.own_references(ty) {
+            let eq = crate::impls::AliasOnlyFacts::new(self.db);
+            return references.iter().any(|have| {
+                crate::impls::head_satisfies(self.db, have, interface, &eq)
+                    || crate::impls::interface_requires(
+                        self.db,
+                        have,
+                        interface,
+                        ty,
+                        crate::impls::REQUIRES_CLOSURE_FUEL,
+                    )
+            });
         }
+        // A reducible projection reduces inside the canonical algebra; a
+        // still-symbolic one proves against its declared bound through the
+        // algebra's projection-subtype rule (`associated_type_bound`).
+        if matches!(ty.kind(), InferTy::AssociatedTypeProjection { .. }) {
+            return self.sub(ty, &interface.existential());
+        }
+        crate::impls::implements_interface(self.db, ty, interface)
     }
 
     fn resolve_interface_ref(&mut self, interface: &InferInterface) -> InferInterface {
@@ -1348,12 +1176,20 @@ impl<'db> InferenceContext<'db> {
     }
 }
 
-fn interface_has_infer(interface: &InferInterface) -> bool {
-    interface.generics.iter().any(Ty::has_infer)
-        || interface
-            .associated_types
-            .iter()
-            .any(|(_, ty)| ty.has_infer())
+/// The root of the open class `ty` is, or `None` when it has a known head.
+fn open_root(table: &mut InferenceTable, ty: &Ty) -> Option<InferVar> {
+    match table.shallow_resolve(ty).kind() {
+        InferTy::InferVar { var, .. } => table.unsolved_root_var(*var),
+        _ => None,
+    }
+}
+
+/// The types an interface reference carries: its arguments, then its pins.
+fn carried_types(interface: &InferInterface) -> impl Iterator<Item = &Ty> {
+    interface
+        .generics
+        .iter()
+        .chain(interface.associated_types.iter().map(|(_, ty)| ty))
 }
 
 /// Whether `ty` contains an `AssociatedTypeProjection` whose own subtree still
@@ -1373,12 +1209,4 @@ fn ty_has_open_projection(ty: &Ty) -> bool {
         }
     });
     found
-}
-
-fn interface_has_open_projection(interface: &InferInterface) -> bool {
-    interface.generics.iter().any(ty_has_open_projection)
-        || interface
-            .associated_types
-            .iter()
-            .any(|(_, ty)| ty_has_open_projection(ty))
 }

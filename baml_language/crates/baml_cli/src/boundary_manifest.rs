@@ -1846,7 +1846,7 @@ fn runs_natively(
                         }
                         _ => false,
                     },
-                    baml_db::LangPackage::Trace => true,
+                    baml_db::LangPackage::Trace | baml_db::LangPackage::Ast => true,
                     baml_db::LangPackage::Ai => match &lf.key {
                         FuncKey::Free(ln) => {
                             ln.namespace().len() == 1

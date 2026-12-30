@@ -1,16 +1,11 @@
 //! `finish`: settling the table and writing the result.
 
 use super::*;
+use crate::diagnostics::{
+    DiagnosticLocation, RelatedLocation, RelatedNote, TirDiagnostic, TirTypeError,
+};
 
 impl<'db> InferenceContext<'db> {
-    /// The endgame (S13 finalize): resolve bounded variables to fixpoint,
-    /// drain the deferred residue, then FINALIZE every recorded type -
-    /// substitute solutions, replace each surviving variable or hole with
-    /// the Error sentinel LOCALLY (rust-analyzer's replace-with-error
-    /// discipline, never poison-to-top; rulings 2/3 - the diagnostics land
-    /// with S17), and re-canonicalize the unions that `union_of` left
-    /// syntactic while variables were live. The invariant afterward: no
-    /// `Infer` reaches the result.
     /// Records one member access's resolution (r-a's
     /// `write_method_resolution` family). A call's entry sits on the
     /// CALLEE expression; value reads sit on the accessing expression.
@@ -125,12 +120,8 @@ impl<'db> InferenceContext<'db> {
         expr: ExprId,
         make_container: impl FnOnce(Ty) -> Ty,
     ) -> Ty {
-        let slot = self.table.new_var_ty_of(unify::VarPolicy::ContainerSlot);
-        let InferTy::InferVar { var, .. } = slot.kind() else {
-            unreachable!("a fresh establishment variable must be an inference type");
-        };
-        let var = *var;
-        let containing_type = make_container(slot);
+        let var = self.table.new_var_of(unify::VarPolicy::ContainerSlot);
+        let containing_type = make_container(Ty::infer_var(var));
         self.journals.infer_var_origins.insert(
             var,
             InferVarOrigin::TypeMustBeKnown {
@@ -147,11 +138,7 @@ impl<'db> InferenceContext<'db> {
         parameter_index: usize,
         name: baml_type::Name,
     ) -> Ty {
-        let ty = self.table.new_var_ty_of(unify::VarPolicy::LambdaParam);
-        let InferTy::InferVar { var, .. } = ty.kind() else {
-            unreachable!("a fresh lambda parameter variable must be an inference type");
-        };
-        let var = *var;
+        let var = self.table.new_var_of(unify::VarPolicy::LambdaParam);
         self.journals.infer_var_origins.insert(
             var,
             InferVarOrigin::LambdaParameter {
@@ -160,7 +147,7 @@ impl<'db> InferenceContext<'db> {
                 name,
             },
         );
-        ty
+        Ty::infer_var(var)
     }
 
     /// Reports every registered variable still unsolved at finalize, once
@@ -172,153 +159,130 @@ impl<'db> InferenceContext<'db> {
     /// names what the user can annotate. (A lambda checked against an
     /// expected parameter type takes that type's class and has no origin of
     /// its own: `apply((x) -> { x })` reports the call's `T`.)
-    pub(super) fn take_unresolved_infer_diagnostics(
-        &mut self,
-    ) -> Vec<(
-        crate::diagnostics::DiagnosticLocation,
-        crate::diagnostics::TirTypeError,
-    )> {
-        let origins: Vec<(baml_type::interned::InferVar, InferVarOrigin)> =
-            std::mem::take(&mut self.journals.infer_var_origins)
-                .into_iter()
-                .collect();
-        let mut diagnostics = Vec::new();
-        for (var, origin) in &origins {
-            let InferVarOrigin::LambdaParameter {
+    fn report_unsolved_origins(&mut self, diags: &mut Vec<TirDiagnostic<'db>>) {
+        let origins = std::mem::take(&mut self.journals.infer_var_origins);
+        for (&var, origin) in &origins {
+            if let InferVarOrigin::LambdaParameter {
                 lambda,
                 parameter_index,
                 name,
             } = origin
-            else {
-                continue;
-            };
-            let Some(root) = self.unsolved_undiagnosed_root(*var) else {
-                continue;
-            };
-            self.diagnosed_infer_vars.insert(root);
-            diagnostics.push((
-                crate::diagnostics::DiagnosticLocation::LambdaParameter(*lambda, *parameter_index),
-                crate::diagnostics::TirTypeError::CannotInferLambdaParamType {
-                    param_name: name.clone(),
-                },
-            ));
+                && let Some(root) = self.unsolved_undiagnosed_root(var)
+            {
+                self.diagnosed_infer_vars.insert(root);
+                diags.push(TirDiagnostic::error(
+                    DiagnosticLocation::LambdaParameter(*lambda, *parameter_index),
+                    TirTypeError::CannotInferLambdaParamType {
+                        param_name: name.clone(),
+                    },
+                ));
+            }
         }
-        for (var, origin) in &origins {
-            let InferVarOrigin::TypeMustBeKnown {
+        for (&var, origin) in &origins {
+            if let InferVarOrigin::TypeMustBeKnown {
                 location,
                 containing_type,
             } = origin
-            else {
-                continue;
-            };
-            let Some(root) = self.unsolved_undiagnosed_root(*var) else {
-                continue;
-            };
-            let full_type = self.table.resolve_completely(containing_type);
-            if full_type.has_error() {
-                continue;
+                && let Some(root) = self.unsolved_undiagnosed_root(var)
+            {
+                let full_type = self.table.resolve_completely(containing_type);
+                if full_type.has_error() {
+                    continue;
+                }
+                self.diagnosed_infer_vars.insert(root);
+                diags.push(TirDiagnostic::error(
+                    location.clone(),
+                    TirTypeError::TypeMustBeKnown {
+                        full_type: self.plain_finalized(&full_type),
+                    },
+                ));
             }
-            self.diagnosed_infer_vars.insert(root);
-            diagnostics.push((
-                location.clone(),
-                crate::diagnostics::TirTypeError::TypeMustBeKnown {
-                    full_type: self.plain_finalized(&full_type),
-                },
-            ));
         }
         // One site may instantiate a parameter more than once (the typing
         // drive and a re-check both read the signature), so the slot is
         // determined iff ANY instantiation of that parameter at the site
         // solved, and one report covers the `(site, parameter)` pair. The
         // key is the parameter's identity, never its spelling.
-        let mut by_site: Vec<(
-            ExprId,
-            baml_type::ParamTy,
+        let mut slots: indexmap::IndexMap<
+            (ExprId, &baml_type::ParamTy),
             Option<Vec<baml_type::interned::InferVar>>,
-        )> = Vec::new();
-        for (var, origin) in &origins {
-            let InferVarOrigin::TypeParameter { site, param, .. } = origin else {
-                continue;
-            };
-            let root = self.unsolved_undiagnosed_root(*var);
-            match by_site
-                .iter_mut()
-                .find(|(seen_site, seen_param, _)| seen_site == site && seen_param == param)
-            {
-                Some((_, _, roots)) => match (roots.as_mut(), root) {
+            FxBuildHasher,
+        > = indexmap::IndexMap::default();
+        for (&var, origin) in &origins {
+            if let InferVarOrigin::TypeParameter { site, param, .. } = origin {
+                let root = self.unsolved_undiagnosed_root(var);
+                let open = slots
+                    .entry((*site, param))
+                    .or_insert_with(|| Some(Vec::new()));
+                match (open.as_mut(), root) {
                     (Some(roots), Some(root)) => roots.push(root),
-                    (_, None) => *roots = None,
-                    (None, Some(_)) => {}
-                },
-                None => by_site.push((*site, param.clone(), root.map(|root| vec![root]))),
+                    _ => *open = None,
+                }
             }
         }
-        for (site, param, roots) in by_site {
-            let name = param.name().clone();
-            let Some(roots) = roots else {
-                continue;
-            };
-            let conflict = roots
-                .first()
-                .and_then(|root| self.conflicting_lower_bounds(*root));
+        for ((site, param), roots) in slots {
+            let Some(roots) = roots else { continue };
             if roots
                 .iter()
                 .all(|root| self.diagnosed_infer_vars.contains(root))
             {
                 continue;
             }
-            self.diagnosed_infer_vars.extend(roots);
-            let error = match conflict {
-                Some((first, second)) => {
-                    crate::diagnostics::TirTypeError::ConflictingTypeArguments {
-                        name,
-                        first: self.plain_finalized(&first),
-                        second: self.plain_finalized(&second),
-                    }
-                }
-                None => crate::diagnostics::TirTypeError::CannotInferTypeParameter { name },
+            let name = param.name().clone();
+            let error = match self.conflicting_lower_bounds(roots[0]) {
+                Some((first, second)) => TirTypeError::ConflictingTypeArguments {
+                    name,
+                    first: self.plain_finalized(&first),
+                    second: self.plain_finalized(&second),
+                },
+                None => TirTypeError::CannotInferTypeParameter { name },
             };
-            diagnostics.push((crate::diagnostics::DiagnosticLocation::Expr(site), error));
+            self.diagnosed_infer_vars.extend(roots);
+            diags.push(TirDiagnostic::error(site, error));
         }
-        diagnostics
     }
 
-    /// Every type mismatch that will report owns the open classes of its two
-    /// sides: a slot whose only evidence was the failed relation is that
+    /// Finalizes the mismatches and judges the provisional checks, whose
+    /// expectations have solved: a definite failure is a mismatch, unless
+    /// its expression has one already (a direct mismatch is the better
+    /// message). Each mismatch that will report owns the open classes of its
+    /// two sides: a slot whose only evidence was the failed relation is that
     /// report's cascade, not a "cannot infer" of its own (`unbox(1)` for
-    /// `unbox<T>(b: Box<T>)` is one mismatch). Judged on the same predicate
-    /// the finalize filter applies - solving is complete here, so the
-    /// finalized types are the ones the filter will see - and a mismatch the
-    /// filter drops owns nothing.
-    pub(super) fn taint_classes_owned_by_mismatches(&mut self) {
-        let direct: Vec<(Ty, Ty)> = self.result.type_mismatches.values().cloned().collect();
-        let provisional: Vec<(Ty, Ty)> = self
-            .journals
-            .provisional_checks
-            .iter()
-            .map(|(_, expected, actual)| (expected.clone(), actual.clone()))
-            .collect();
-        for (expected, actual) in direct {
-            let finalized_expected = self.finalize_ty(&expected).into_ty();
-            let finalized_actual = self.finalize_ty(&actual).into_ty();
-            if !self.direct_mismatch_holds(&finalized_expected, &finalized_actual) {
-                continue;
+    /// `unbox<T>(b: Box<T>)` is one mismatch).
+    fn settle_mismatches(&mut self) {
+        let mut owners: Vec<(Ty, Ty)> = Vec::new();
+        let mut mismatches = std::mem::take(&mut self.result.type_mismatches);
+        for sides in mismatches.values_mut() {
+            let finalized = (
+                self.finalize_ty(&sides.0).into_ty(),
+                self.finalize_ty(&sides.1).into_ty(),
+            );
+            let open = std::mem::replace(sides, finalized);
+            if self.direct_mismatch_holds(&sides.0, &sides.1) {
+                owners.push(open);
             }
+        }
+        for (expr, expected, actual) in std::mem::take(&mut self.journals.provisional_checks) {
+            if let Some(failed) = self.failed_provisional_check(&expected, &actual) {
+                owners.push((expected, actual));
+                mismatches.entry(expr).or_insert(failed);
+            }
+        }
+        self.result.type_mismatches = mismatches;
+        for (expected, actual) in owners {
             self.table.taint_vars_in(&expected);
             self.table.taint_vars_in(&actual);
         }
-        for (expected, actual) in provisional {
-            let finalized_expected = self.finalize_ty(&expected).into_ty();
-            let finalized_actual = self.finalize_ty(&actual).into_ty();
-            if finalized_expected.has_error()
-                || finalized_actual.has_error()
-                || self.cached_subtype(&finalized_actual, &finalized_expected)
-            {
-                continue;
-            }
-            self.table.taint_vars_in(&expected);
-            self.table.taint_vars_in(&actual);
-        }
+    }
+
+    /// The finalized sides of a provisional check that definitely fails; one
+    /// with an error in it is a cascade.
+    fn failed_provisional_check(&mut self, expected: &Ty, actual: &Ty) -> Option<(Ty, Ty)> {
+        let expected = self.finalize_ty(expected).into_ty();
+        let actual = self.finalize_ty(actual).into_ty();
+        let holds =
+            expected.has_error() || actual.has_error() || self.cached_subtype(&actual, &expected);
+        (!holds).then_some((expected, actual))
     }
 
     /// Whether a recorded mismatch, judged on its finalized sides, is a
@@ -327,7 +291,7 @@ impl<'db> InferenceContext<'db> {
     /// `Error` leaf inside a structural head is still a real head
     /// mismatch), and the relation fails in the finalized world (a check
     /// can fail mid-inference on variables later resolution satisfies).
-    pub(super) fn direct_mismatch_holds(&self, expected: &Ty, actual: &Ty) -> bool {
+    fn direct_mismatch_holds(&self, expected: &Ty, actual: &Ty) -> bool {
         !matches!(expected.kind(), InferTy::Error)
             && !matches!(actual.kind(), InferTy::Error)
             && !self.cached_subtype(actual, expected)
@@ -338,7 +302,7 @@ impl<'db> InferenceContext<'db> {
     /// which names the fix): it reports exactly when its evidence still
     /// names an open class, so it owns those classes, and neither an origin
     /// nor the backstop reports them a second time.
-    pub(super) fn taint_classes_owned_by_value_reports(&mut self) {
+    fn taint_classes_owned_by_value_reports(&mut self) {
         let evidence: Vec<Ty> = self
             .journals
             .pending_diags
@@ -364,31 +328,24 @@ impl<'db> InferenceContext<'db> {
     /// only at quiescence, so it decides nothing inference could still
     /// decide; the loop then re-runs every goal against the decision (an
     /// operator on the class, a bound on it), which is what checks it.
-    /// Returns whether any class was decided. In variable order: the order
-    /// classes are decided in must not depend on the bound ledger's hash
-    /// order.
-    pub(super) fn solve_conflicting_classes_from_their_demand(&mut self) -> bool {
-        let mut classes = self.table.unsolved_bounded_vars();
-        classes.sort_by_key(|(var, _)| var.index());
+    /// Returns whether any class was decided.
+    fn solve_conflicting_classes_from_their_demand(&mut self) -> bool {
         let mut progressed = false;
-        for (var, bounds) in classes {
-            if self.solve_conflicting_class_from_its_demand(var, &bounds) {
-                progressed = true;
-            }
+        for (var, bounds) in self.table.unsolved_bounded_vars() {
+            progressed |= self.solve_conflicting_class_from_its_demand(var, &bounds);
         }
         progressed
     }
 
-    /// The open classes the effect default must leave open: those holding
+    /// Variables whose classes the effect default must leave open: those holding
     /// a slot the program must determine (a value-position type parameter,
     /// `InferVarOrigin::TypeParameter` with `effect: false`). Invariance can
     /// tie such a slot to an effect class (`takebox(mkbox(), null)` unifies
     /// `mkbox`'s `E` with `takebox`'s `V` through `Box<() -> int throws _>`),
     /// and the class then takes the effect policy; it is still the value
     /// slot's class, and with no evidence it reports rather than defaults.
-    pub(super) fn effect_default_keep_open(&mut self) -> Vec<baml_type::interned::InferVar> {
-        let value_slots: Vec<baml_type::interned::InferVar> = self
-            .journals
+    fn effect_default_keep_open(&self) -> Vec<baml_type::interned::InferVar> {
+        self.journals
             .infer_var_origins
             .iter()
             .filter_map(|(var, origin)| match origin {
@@ -397,28 +354,17 @@ impl<'db> InferenceContext<'db> {
                 | InferVarOrigin::TypeMustBeKnown { .. }
                 | InferVarOrigin::LambdaParameter { .. } => None,
             })
-            .collect();
-        let mut roots = Vec::new();
-        for var in value_slots {
-            if let Some(root) = self.table.unsolved_root_var(var)
-                && !roots.contains(&root)
-            {
-                roots.push(root);
-            }
-        }
-        roots
+            .collect()
     }
 
     /// One class of [`Self::solve_conflicting_classes_from_their_demand`];
     /// whether it was solved.
-    pub(super) fn solve_conflicting_class_from_its_demand(
+    fn solve_conflicting_class_from_its_demand(
         &mut self,
         var: baml_type::interned::InferVar,
         bounds: &unify::VarBounds,
     ) -> bool {
-        if self.table.is_solved(var)
-            || self.table.unsolved_policy(var) != Some(unify::VarPolicy::Value)
-        {
+        if self.table.unsolved_policy(var) != Some(unify::VarPolicy::Value) {
             return false;
         }
         let ground = |this: &mut Self, bounds: &[unify::Bound]| -> Option<Vec<Ty>> {
@@ -464,7 +410,7 @@ impl<'db> InferenceContext<'db> {
 
     /// Two ground lower bounds of `root`'s class with no common candidate,
     /// when its evidence conflicts rather than being absent.
-    pub(super) fn conflicting_lower_bounds(
+    fn conflicting_lower_bounds(
         &mut self,
         root: baml_type::interned::InferVar,
     ) -> Option<(Ty, Ty)> {
@@ -486,12 +432,6 @@ impl<'db> InferenceContext<'db> {
         Some((lowers[0].clone(), lowers[1].clone()))
     }
 
-    /// rustc's writeback E0282, as the backstop behind the registered
-    /// origins: a class no origin spoke for that is still open where the
-    /// body's types are recorded owes "type annotations needed" at the
-    /// first expression (or pattern) whose type carries it. Nothing may
-    /// reach `erase_infer` undiagnosed - that erasure fills `Error`, which
-    /// promises a report was made.
     /// A `_` hole that never solved reports E0147 at the hole (rustc's
     /// E0282), judged before every other "cannot infer" report so they see
     /// its classes as owned. One WRITTEN hole may instantiate several times
@@ -502,16 +442,10 @@ impl<'db> InferenceContext<'db> {
     /// covers the anchor. Every class an instantiation leaves open is owned
     /// by its anchor's verdict - the report, or the instantiation that
     /// solved - so none of them reports again.
-    pub(super) fn take_unsolved_hole_diagnostics(
-        &mut self,
-    ) -> Vec<(
-        crate::diagnostics::DiagnosticLocation,
-        crate::diagnostics::TirTypeError,
-    )> {
-        let mut by_anchor: Vec<(HoleAnchor, bool)> = Vec::new();
+    fn report_unsolved_holes(&mut self, diags: &mut Vec<TirDiagnostic<'db>>) {
+        let mut by_anchor: Vec<(BodyTypeRefId, bool)> = Vec::new();
         for (var, at) in std::mem::take(&mut self.hole_vars) {
-            let resolved = self.table.resolve_completely(&Ty::infer_var(var));
-            let open_roots = self.table.open_roots_in(&resolved);
+            let open_roots = self.table.open_roots_in(&Ty::infer_var(var));
             let solved = open_roots.is_empty();
             self.diagnosed_infer_vars.extend(open_roots);
             match by_anchor.iter_mut().find(|(seen, _)| *seen == at) {
@@ -519,27 +453,24 @@ impl<'db> InferenceContext<'db> {
                 None => by_anchor.push((at, solved)),
             }
         }
-        by_anchor
-            .into_iter()
-            .filter(|&(_, any_solved)| !any_solved)
-            .map(|(at, _)| {
-                let location = match at {
-                    HoleAnchor::TypeRef(type_ref) => {
-                        crate::diagnostics::DiagnosticLocation::BodyTypeRef(type_ref)
-                    }
-                };
-                (location, crate::diagnostics::TirTypeError::CannotInferType)
-            })
-            .collect()
+        for (type_ref, any_solved) in by_anchor {
+            if !any_solved {
+                diags.push(TirDiagnostic::error(
+                    type_ref,
+                    TirTypeError::CannotInferType,
+                ));
+            }
+        }
     }
 
-    pub(super) fn take_writeback_backstop_diagnostics(
-        &mut self,
-    ) -> Vec<(
-        crate::diagnostics::DiagnosticLocation,
-        crate::diagnostics::TirTypeError,
-    )> {
-        let sites: Vec<(crate::diagnostics::DiagnosticLocation, Ty)> = self
+    /// rustc's writeback E0282, as the backstop behind the registered
+    /// origins: a class no origin spoke for that is still open where the
+    /// body's types are recorded owes "type annotations needed" at the
+    /// first expression (or pattern) whose type carries it. Nothing may
+    /// reach `erase_infer` undiagnosed - that erasure fills `Error`, which
+    /// promises a report was made.
+    fn report_unsolved_recorded_types(&mut self, diags: &mut Vec<TirDiagnostic<'db>>) {
+        let sites: Vec<(DiagnosticLocation, Ty)> = self
             .result
             .recorded_types()
             .into_iter()
@@ -554,26 +485,22 @@ impl<'db> InferenceContext<'db> {
                 Some((site.location()?, ty.clone()))
             })
             .collect();
-        let mut diagnostics = Vec::new();
         for (location, ty) in sites {
-            let resolved = self.table.resolve_completely(&ty);
             let mut owed = false;
-            for root in self.table.open_roots_in(&resolved) {
+            for root in self.table.open_roots_in(&ty) {
                 if let Some(root) = self.unsolved_undiagnosed_root(root) {
                     self.diagnosed_infer_vars.insert(root);
                     owed = true;
                 }
             }
             if owed {
-                diagnostics.push((
+                let full_type = self.plain_finalized(&ty);
+                diags.push(TirDiagnostic::error(
                     location,
-                    crate::diagnostics::TirTypeError::TypeMustBeKnown {
-                        full_type: self.plain_finalized(&resolved),
-                    },
+                    TirTypeError::TypeMustBeKnown { full_type },
                 ));
             }
         }
-        diagnostics
     }
 
     /// Whether `ty` names open classes and another report owns every one
@@ -597,100 +524,17 @@ impl<'db> InferenceContext<'db> {
         Some(root)
     }
 
+    /// The endgame: resolve bounded variables to fixpoint, drain the
+    /// deferred residue, then FINALIZE every recorded type - substitute
+    /// solutions, replace each surviving variable or hole with the Error
+    /// sentinel LOCALLY (rust-analyzer's replace-with-error discipline,
+    /// never poison-to-top), and re-canonicalize the unions that `union_of`
+    /// left syntactic while variables were live. The invariant afterward: no
+    /// `Infer` reaches the result, and every erased one has been reported.
     pub(super) fn finish(mut self, body: Option<&ExprBody>) -> InferenceResult<'db> {
-        // The fulfillment fixpoint: solve what FULL bounds determine,
-        // attempt obligations, re-drive the deferred residue, repeat
-        // while any side progresses (rustc re-runs stalled obligations
-        // until quiescent - the deferred subs are our stalled goals).
-        // Only at QUIESCENCE does the ground-subset tier commit classes
-        // from partial bounds (rustc's fallback placement): it stays the
-        // operator-deadlock breaker without deciding a var whose
-        // deferred lowers mention a sibling that was still solvable.
-        loop {
-            let solved = self.resolve_bounded_vars(SolveTier::Ground);
-            let replayed = self.replay_solved_class_bounds();
-            let obligations = self.discharge_obligations_once();
-            let subs = self.drain_deferred_subs();
-            if solved || replayed || obligations || subs {
-                continue;
-            }
-            if self.resolve_bounded_vars(SolveTier::GroundSubset) {
-                continue;
-            }
-            // Preserve the historical string default only when an empty
-            // map's key has no evidence from any use.
-            let mut defaulted = false;
-            if let Some(body) = body {
-                for (expr, node) in body.exprs.iter() {
-                    if !matches!(node, Expr::Map { members } if members.is_empty()) {
-                        continue;
-                    }
-                    let Some(ty) = self.result.type_of_expr.get(&expr) else {
-                        continue;
-                    };
-                    let ty = self.table.resolve_completely(ty);
-                    let InferTy::Map { key, .. } = ty.kind() else {
-                        continue;
-                    };
-                    let InferTy::InferVar { var, .. } = key.kind() else {
-                        continue;
-                    };
-                    let bounds = self.table.var_bounds(*var);
-                    if bounds.lowers.is_empty() && bounds.uppers.is_empty() {
-                        defaulted |= self.table.unify(key, &Ty::string()).is_ok();
-                    }
-                }
-            }
-            if defaulted {
-                continue;
-            }
-            // Quiescence fallbacks, each a tier the loop re-runs fulfillment
-            // after (rustc runs fallback, then fulfillment again): a goal
-            // stalled on a class one of them decides is attempted against
-            // the decision, never dropped. First the expected-type decision
-            // for a value class with conflicting evidence; then BAML's only
-            // defaulting rule, an unconstrained EFFECT is `never` (a value
-            // variable erases to Error instead - ruling 2).
-            if self.solve_conflicting_classes_from_their_demand() {
-                continue;
-            }
-            let keep_open = self.effect_default_keep_open();
-            if self.table.default_unsolved_effects_to_never(&keep_open) {
-                continue;
-            }
-            break;
-        }
+        self.solve_to_quiescence(body);
         self.report_contradictory_bounds();
-        // Quiescence: a residue pair still open on BOTH sides can never
-        // be decided by more solving. Skolemize the unsolved vars (rigid
-        // placeholders - the leak-check discipline) and judge: a pair no
-        // substitution could satisfy is a definite mismatch, reported at
-        // the expr that deposited it (`let m = []; m = {}` - the heads
-        // clash whatever the elements become). A pair a substitution
-        // COULD satisfy passes the skolem judgment too (rigid vars are
-        // opaque, so only head-level impossibility fails), keeping this
-        // report-only. Projection pairs stay undecidable (their bases
-        // never resolved) and drop, as do anchorless VarBounds flushes.
-        for (actual, expected, anchor) in std::mem::take(&mut self.journals.deferred_subs) {
-            let Some(anchor) = anchor else { continue };
-            let actual = self.table.resolve_completely(&actual);
-            let expected = self.table.resolve_completely(&expected);
-            if actual.has_projection()
-                || expected.has_projection()
-                || actual.has_error()
-                || expected.has_error()
-            {
-                continue;
-            }
-            let judged_actual = skolemize_infer(&actual);
-            let judged_expected = skolemize_infer(&expected);
-            if !self.cached_subtype(&judged_actual, &judged_expected) {
-                self.result
-                    .type_mismatches
-                    .entry(anchor)
-                    .or_insert((expected, actual));
-            }
-        }
+        self.judge_undecided_subs();
         self.settle_stalled_obligations();
         self.check_deferred_annotation_wf();
         // An escape refused on a road with no anchor after its block had
@@ -711,54 +555,217 @@ impl<'db> InferenceContext<'db> {
             "every refused escape is reported: at its block's tail when the \
              binding closes, and at the body root for one refused after that"
         );
-        self.taint_classes_owned_by_mismatches();
+        self.settle_mismatches();
         self.taint_classes_owned_by_value_reports();
-        let mut unresolved_infer_diagnostics = self.take_unsolved_hole_diagnostics();
-        unresolved_infer_diagnostics.extend(self.take_unresolved_infer_diagnostics());
-        unresolved_infer_diagnostics.extend(self.take_writeback_backstop_diagnostics());
-        let owner_clause = self.throws_channels[0].clause.clone();
-        let throws = match owner_clause {
-            // A closed clause IS the surface (declared wins, rule 1),
-            // VERBATIM - the written member order is render fidelity
-            // (ruling 3's record-what-the-user-wrote), so no finalize
-            // pass here; the sweep proved canonical reordering breaks
-            // agreement on the written surface.
-            ThrowsClause::Closed(declared) => declared,
-            // Open or omitted: the inferred set, with an open clause's
-            // named part joining the union (spec rule 3 - callers see
-            // declared + inferred).
-            ThrowsClause::Inferred | ThrowsClause::Open { .. } => {
-                let declared = match owner_clause {
-                    ThrowsClause::Open { named } => Some(named),
-                    ThrowsClause::Inferred | ThrowsClause::Closed(_) => None,
-                };
-                let contributions = self.throws_channels[0].contributions.clone();
-                // Every block has closed: a contribution still typed by a
-                // scoped binding would be published as the owner's surface.
-                let contributions = self.drop_escaping_effects(contributions, declared.as_ref());
-                // A contribution typed by the sentinel stays in the set: the
-                // body's throw set is not determined, and `never` would claim
-                // it throws nothing.
-                let mut resolved: Vec<Ty> = contributions
-                    .iter()
-                    .map(|(_, ty)| self.finalize_ty(ty).into_ty())
-                    .collect();
-                self.result.unknown_throws_param =
-                    self.sole_unknown_throws_param(&contributions, &resolved);
-                if let Some(named) = declared {
-                    resolved.push(named);
-                }
-                if resolved.is_empty() {
-                    Ty::never()
-                } else {
-                    self.union_of(&resolved)
+        let mut diags = Vec::new();
+        self.report_unsolved_holes(&mut diags);
+        self.report_unsolved_origins(&mut diags);
+        self.report_unsolved_recorded_types(&mut diags);
+
+        let throws = self.owner_throws();
+        self.judge_throws_contracts();
+        let mut result = std::mem::take(&mut self.result);
+        result.throws = throws;
+        for ty in result
+            .type_of_expr
+            .values_mut()
+            .chain(result.type_of_pat.values_mut())
+            .chain(result.present_types.values_mut())
+        {
+            self.finalize_in_place(ty);
+        }
+        // Truthiness decisions deferred past the fixpoint (B-1563): a
+        // condition still carrying an inference variable at check time
+        // decides here, on its FINAL type, so `if (identity(0))` records
+        // the same coercion `if (0)` does.
+        self.decide_deferred_conditions(&mut result);
+        self.mismatch_diagnostics(&result, &mut diags);
+        // One implicit unit can fail both its join and its expectation; it
+        // reports once.
+        let mut reported_units: Vec<DiagnosticLocation> = Vec::new();
+        for pending in std::mem::take(&mut self.journals.pending_diags) {
+            diags.extend(self.finalize_pending(pending, body, &mut result, &mut reported_units));
+        }
+        if let Some(body) = body {
+            reachability::add_diagnostics(&self, body, &result, &mut diags);
+        }
+        self.cleanup_reference_diagnostics(&result, &mut diags);
+        // By anchor for determinism; the check layer re-sorts globally by
+        // span. The finish fixpoint may re-attempt a failing obligation once
+        // per round - identical findings collapse to one.
+        diags.sort_by_key(|d| match d.primary {
+            DiagnosticLocation::Expr(id)
+            | DiagnosticLocation::ExprMember(id)
+            | DiagnosticLocation::LambdaParameter(id, _)
+            | DiagnosticLocation::ObjectFieldName(_, id) => (0u8, u32::from(id.into_raw())),
+            DiagnosticLocation::Stmt(id) => (1, u32::from(id.into_raw())),
+            DiagnosticLocation::Span(range) => (3, u32::from(range.start())),
+            DiagnosticLocation::Pat(id) => (4, u32::from(id.into_raw())),
+            DiagnosticLocation::BodyTypeRef(id) => {
+                (5, u32::from(self.type_refs.raw_id(id).into_raw()))
+            }
+        });
+        diags.dedup();
+        result.diagnostics = diags;
+
+        for ty in result
+            .member_resolutions
+            .values_mut()
+            .flat_map(MemberResolution::types_mut)
+        {
+            self.finalize_in_place(ty);
+        }
+        for path in result.path_resolutions.values_mut() {
+            self.finalize_in_place(&mut path.base_ty);
+            for segment in &mut path.members {
+                self.finalize_in_place(&mut segment.ty);
+                for ty in segment
+                    .resolution
+                    .iter_mut()
+                    .flat_map(MemberResolution::types_mut)
+                {
+                    self.finalize_in_place(ty);
                 }
             }
+        }
+        for plan in result.call_plans.values_mut() {
+            for ty in &mut plan.type_args {
+                self.finalize_in_place(ty);
+            }
+            for CallTypeArgPlan { ty, emission_ty } in &mut plan.slots {
+                self.finalize_in_place(ty);
+                *emission_ty = self.finalize_emission_ty(emission_ty).into_ty();
+            }
+        }
+        self.materialize_result(result)
+    }
+
+    /// The fulfillment fixpoint: solve what FULL bounds determine, attempt
+    /// obligations, re-drive the deferred residue, repeat while any side
+    /// progresses (rustc re-runs stalled obligations until quiescent - the
+    /// deferred subs are our stalled goals).
+    ///
+    /// Only at QUIESCENCE do the fallback tiers run, in order, and the loop
+    /// re-runs fulfillment after each one that decides anything (rustc runs
+    /// fallback, then fulfillment again): a goal stalled on a class a tier
+    /// decides is attempted against the decision, never dropped.
+    fn solve_to_quiescence(&mut self, body: Option<&ExprBody>) {
+        loop {
+            let solved = self.resolve_bounded_vars(SolveTier::Ground);
+            let replayed = self.replay_solved_class_bounds();
+            let obligations = self.discharge_obligations_once();
+            let subs = self.drain_deferred_subs();
+            let progressed = solved
+                || replayed
+                || obligations
+                || subs
+                // Commits classes from partial bounds: the operator-deadlock
+                // breaker, without deciding a var whose deferred lowers
+                // mention a sibling that was still solvable.
+                || self.resolve_bounded_vars(SolveTier::GroundSubset)
+                || body.is_some_and(|body| self.default_empty_map_keys(body))
+                || self.solve_conflicting_classes_from_their_demand()
+                || self.default_unconstrained_effects();
+            if !progressed {
+                break;
+            }
+        }
+    }
+
+    /// An empty map literal whose key has no evidence from any use keys by
+    /// `string`. Returns whether any was decided.
+    fn default_empty_map_keys(&mut self, body: &ExprBody) -> bool {
+        let mut defaulted = false;
+        for (expr, node) in body.exprs.iter() {
+            if !matches!(node, Expr::Map { members } if members.is_empty()) {
+                continue;
+            }
+            let Some(ty) = self.result.type_of_expr.get(&expr) else {
+                continue;
+            };
+            let ty = self.table.resolve_completely(ty);
+            if let InferTy::Map { key, .. } = ty.kind()
+                && let InferTy::InferVar { var, .. } = key.kind()
+            {
+                let bounds = self.table.var_bounds(*var);
+                if bounds.lowers.is_empty() && bounds.uppers.is_empty() {
+                    defaulted |= self.table.unify(key, &Ty::string()).is_ok();
+                }
+            }
+        }
+        defaulted
+    }
+
+    /// BAML's only general defaulting rule: an unconstrained EFFECT is
+    /// `never` (a value variable reports and erases to Error instead).
+    fn default_unconstrained_effects(&mut self) -> bool {
+        let keep_open = self.effect_default_keep_open();
+        self.table.default_unsolved_effects_to_never(&keep_open)
+    }
+
+    /// Judges the subtype residue still open at quiescence, which no more
+    /// solving can decide. The unsolved vars are skolemized (rigid
+    /// placeholders - the leak-check discipline), so a pair fails only when
+    /// no substitution could satisfy it: a definite mismatch, reported at
+    /// the expr that deposited it (`let m = []; m = {}` - the heads clash
+    /// whatever the elements become). Projection pairs stay undecidable
+    /// (their bases never resolved) and drop, as do anchorless `VarBounds`
+    /// flushes.
+    fn judge_undecided_subs(&mut self) {
+        for (actual, expected, anchor) in std::mem::take(&mut self.journals.deferred_subs) {
+            let Some(anchor) = anchor else { continue };
+            let actual = self.table.resolve_completely(&actual);
+            let expected = self.table.resolve_completely(&expected);
+            if [&actual, &expected]
+                .iter()
+                .any(|ty| ty.has_projection() || ty.has_error())
+            {
+                continue;
+            }
+            if !self.cached_subtype(&skolemize_infer(&actual), &skolemize_infer(&expected)) {
+                self.result
+                    .type_mismatches
+                    .entry(anchor)
+                    .or_insert((expected, actual));
+            }
+        }
+    }
+
+    /// The owner's thrown type. A closed clause IS the surface, VERBATIM:
+    /// the written member order is kept, so it is not finalized. An open or
+    /// omitted one is the inferred set, which an open clause's named part
+    /// joins (callers see declared + inferred).
+    fn owner_throws(&mut self) -> Ty {
+        let named = match self.throws_channels[0].clause.clone() {
+            ThrowsClause::Closed(declared) => return declared,
+            ThrowsClause::Open { named } => Some(named),
+            ThrowsClause::Inferred => None,
         };
-        // Interface default methods declare a throws contract for all overriding
-        // implementors (e.g. `throws Self.Error` on a no-op visitor hook). Their
-        // default body does not have to exercise every declared error type —
-        // only illegal panic types are checked in `lower.rs`.
+        // Every block has closed: a contribution still typed by a scoped
+        // binding would be published as the owner's surface.
+        let contributions = std::mem::take(&mut self.throws_channels[0].contributions);
+        let contributions = self.drop_escaping_effects(contributions, named.as_ref());
+        // A contribution typed by the sentinel stays in the set: the body's
+        // throw set is not determined, and `never` would claim it throws
+        // nothing.
+        let mut thrown: Vec<Ty> = contributions
+            .iter()
+            .map(|(_, ty)| self.finalize_ty(ty).into_ty())
+            .collect();
+        self.result.unknown_throws_param = self.sole_unknown_throws_param(&contributions, &thrown);
+        thrown.extend(named);
+        if thrown.is_empty() {
+            Ty::never()
+        } else {
+            self.union_of(&thrown)
+        }
+    }
+
+    /// Judges the coverage of every closed clause in the body, the owner's
+    /// last. An interface default method's clause is exempt: it is the
+    /// contract of every overriding implementor (`throws Self.Error` on a
+    /// no-op visitor hook), which the default body need not exercise.
+    fn judge_throws_contracts(&mut self) {
         let is_interface_default_method = self.owner_function().is_some_and(|function| {
             matches!(
                 baml_compiler2_hir::item_data::method_owner(self.db, function),
@@ -778,1476 +785,765 @@ impl<'db> InferenceContext<'db> {
         for contract in std::mem::take(&mut self.throws_contracts) {
             self.judge_throws_contract_coverage(contract);
         }
-        let mut result = std::mem::take(&mut self.result);
-        result.throws = throws;
-        for ty in result
-            .type_of_expr
-            .values_mut()
-            .chain(result.type_of_pat.values_mut())
-            .chain(result.present_types.values_mut())
-        {
-            *ty = self.finalize_ty(ty).into_ty();
-        }
-        // Truthiness decisions deferred past the fixpoint (B-1563): a
-        // condition still carrying an inference variable at check time
-        // decides here, on its FINAL type, so `if (identity(0))` records
-        // the same coercion `if (0)` does.
-        self.decide_deferred_conditions(&mut result);
-        // Provisional checks re-judge now that their expectations solved:
-        // a definite failure joins the mismatch table (first writer per
-        // expr wins - a direct mismatch is the better message).
-        for (expr, expected, actual) in std::mem::take(&mut self.journals.provisional_checks) {
-            let expected = self.finalize_ty(&expected).into_ty();
-            let actual = self.finalize_ty(&actual).into_ty();
-            if expected.has_error() || actual.has_error() || self.cached_subtype(&actual, &expected)
+    }
+
+    /// Reports the finalized mismatch table.
+    fn mismatch_diagnostics(
+        &mut self,
+        result: &WorkingResult<'db>,
+        diags: &mut Vec<TirDiagnostic<'db>>,
+    ) {
+        // Expressions with a nominal does-not-implement verdict, keyed by
+        // the interface that failed: a mismatch there AGAINST THAT INTERFACE
+        // is the same fault restated through subtyping (an argument's
+        // provisional check re-judged once its expectation solved), and the
+        // verdict is the precise report. Keyed by the anchor alone it also
+        // swallows a mismatch against a DIFFERENT interface at the same span
+        // - a second fault nothing else reports, which the user would only
+        // meet after fixing the first.
+        let not_implemented_at: FxHashSet<(ExprId, baml_type::DeclName)> = self
+            .journals
+            .pending_diags
+            .iter()
+            .filter_map(|pending| match pending {
+                PendingDiag::DoesNotImplement {
+                    expr, interface, ..
+                } => match interface.kind() {
+                    InferTy::Interface(name, ..) => Some((*expr, name.clone())),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        for (&expr, (expected, actual)) in &result.type_mismatches {
+            if !self.direct_mismatch_holds(expected, actual)
+                || matches!(expected.kind(), InferTy::Interface(name, ..)
+                    if not_implemented_at.contains(&(expr, name.clone())))
             {
                 continue;
             }
-            result
-                .type_mismatches
-                .entry(expr)
-                .or_insert((expected, actual));
-        }
-        for (expected, actual) in result.type_mismatches.values_mut() {
-            *expected = self.finalize_ty(expected).into_ty();
-            *actual = self.finalize_ty(actual).into_ty();
-        }
-        // S17: materialize the user-facing diagnostics - the finalized
-        // mismatch table plus the pendings, in the shared vocabulary with
-        // PLAIN payload types. Sorted by anchor for determinism (the
-        // check layer re-sorts globally by span).
-        {
-            use crate::diagnostics::{
-                DiagnosticLocation, DiagnosticSeverity, TirDiagnostic, TirTypeError,
-            };
-            let mut diags: Vec<TirDiagnostic<'db>> = Vec::new();
-            for (location, error) in unresolved_infer_diagnostics {
-                diags.push(TirDiagnostic {
-                    error,
-                    severity: DiagnosticSeverity::Error,
-                    primary: location,
-                    related: Vec::new(),
-                });
-            }
-            // Expressions with a nominal does-not-implement verdict, keyed
-            // by the interface that failed: a mismatch there AGAINST THAT
-            // INTERFACE is the same fault restated through subtyping (an
-            // argument's provisional check re-judged once its expectation
-            // solved), and the verdict is the precise report. Keyed by the
-            // anchor alone it also swallows a mismatch against a DIFFERENT
-            // interface at the same span - a second fault nothing else
-            // reports, which the user would only meet after fixing the first.
-            let not_implemented_at: rustc_hash::FxHashSet<(ExprId, baml_type::DeclName)> = self
-                .journals
-                .pending_diags
-                .iter()
-                .filter_map(|pending| match pending {
-                    PendingDiag::DoesNotImplement {
-                        expr, interface, ..
-                    } => match interface.kind() {
-                        InferTy::Interface(name, ..) => Some((*expr, name.clone())),
-                        // Every push site builds this from an interface
-                        // existential; nothing else can be the subject of a
-                        // does-not-implement verdict.
-                        _ => None,
+            let got = self.materialize_ty(actual);
+            // A value where only the unit type is admitted reports at the
+            // expression that produces it, with its remedy.
+            if let Some(&(tail, context)) = self.unit_positions.get(&expr)
+                && self.cached_equivalent(expected, &Ty::null())
+            {
+                diags.push(TirDiagnostic::error(
+                    tail,
+                    TirTypeError::UnitExpected {
+                        context,
+                        found: got,
                     },
-                    _ => None,
-                })
-                .collect();
-            for (&expr, (expected, actual)) in &result.type_mismatches {
-                if !self.direct_mismatch_holds(expected, actual) {
-                    continue;
+                ));
+                continue;
+            }
+            // A spread operand's mismatch compares what the operand
+            // contributes (its element, key or value type) with the
+            // literal's slot, and says so.
+            let error = if let Some(&container) = self.spread_sites.get(&expr) {
+                TirTypeError::SpreadTypeMismatch {
+                    container,
+                    expected: self.materialize_ty(expected),
+                    got,
                 }
-                if let InferTy::Interface(name, ..) = expected.kind()
-                    && not_implemented_at.contains(&(expr, name.clone()))
-                {
-                    continue;
-                }
-                // A value where only the unit type is admitted reports at
-                // the expression that produces it, with its remedy.
-                if let Some(&(tail, context)) = self.unit_positions.get(&expr)
-                    && self.cached_equivalent(expected, &Ty::null())
-                {
-                    diags.push(TirDiagnostic {
-                        error: TirTypeError::UnitExpected {
-                            context,
-                            found: self.materialize_ty(actual),
-                        },
-                        severity: crate::diagnostics::DiagnosticSeverity::Error,
-                        primary: DiagnosticLocation::Expr(tail),
-                        related: Vec::new(),
-                    });
-                    continue;
-                }
-                // A spread operand's mismatch compares what the operand
-                // contributes (its element, key or value type) with the
-                // literal's slot, and says so.
-                if let Some(&container) = self.spread_sites.get(&expr) {
-                    diags.push(TirDiagnostic {
-                        error: TirTypeError::SpreadTypeMismatch {
-                            container,
-                            expected: self.materialize_ty(expected),
-                            got: self.materialize_ty(actual),
-                        },
-                        severity: crate::diagnostics::DiagnosticSeverity::Error,
-                        primary: DiagnosticLocation::Expr(expr),
-                        related: Vec::new(),
-                    });
-                    continue;
-                }
-                // The for-desugar's iterability failure reads as its own
-                // message (TIR's NotIterable), not a raw interface mismatch.
-                let error = match expected.kind() {
-                    InferTy::Interface(qtn, _, _)
-                        if self.lang().is(baml_base::LangPackage::Baml, qtn.root())
-                            && qtn.namespace().len() == 1
-                            && qtn.namespace()[0].as_str() == "iter"
-                            && qtn.name().as_str() == "Iterable" =>
-                    {
-                        TirTypeError::NotIterable {
-                            ty: self.materialize_ty(actual),
-                        }
-                    }
-                    // BEP-044 wf3 #G18: a value that ALMOST implements an
-                    // expected interface through a blanket `implements`
-                    // rule - the implementor shape matches but a generic
-                    // bound fails - names the unsatisfied bound (rustc's
-                    // obligation-cause refinement of a fulfillment error)
-                    // rather than a bare mismatch.
-                    InferTy::Interface(..) => {
-                        match self.first_failing_blanket_bound(actual, expected) {
-                            Some(bound) => TirTypeError::BlanketBoundNotSatisfied {
-                                value_type: self.materialize_ty(actual),
-                                bound,
-                            },
-                            None => TirTypeError::TypeMismatch {
-                                expected: self.materialize_ty(expected),
-                                got: self.materialize_ty(actual),
-                            },
-                        }
-                    }
-                    _ => TirTypeError::TypeMismatch {
+            } else {
+                self.interface_failure(actual, expected).unwrap_or_else(|| {
+                    TirTypeError::TypeMismatch {
                         expected: self.materialize_ty(expected),
-                        got: self.materialize_ty(actual),
+                        got,
+                    }
+                })
+            };
+            diags.push(TirDiagnostic::error(expr, error));
+        }
+    }
+
+    /// The specific report for a finalized `value` that fails to be an
+    /// `interface`, when there is one (rustc's `on_unimplemented`): the
+    /// for-desugar's iterability demand, or a value that ALMOST implements
+    /// the interface through a blanket `implements` rule, whose unsatisfied
+    /// bound is named.
+    fn interface_failure(&mut self, value: &Ty, interface: &Ty) -> Option<TirTypeError> {
+        let InferTy::Interface(name, ..) = interface.kind() else {
+            return None;
+        };
+        let iterable = self.lang_decl(baml_base::LangPackage::Baml, &["iter"], "Iterable");
+        if iterable.as_ref() == Some(name) {
+            return Some(TirTypeError::NotIterable {
+                ty: self.materialize_ty(value),
+            });
+        }
+        let bound = self.first_failing_blanket_bound(value, interface)?;
+        Some(TirTypeError::BlanketBoundNotSatisfied {
+            value_type: self.materialize_ty(value),
+            bound,
+        })
+    }
+
+    /// Bans user calls of and references to `baml.Cleanup.cleanup` in every
+    /// dispatch form (direct, optional, bound method value, class-static
+    /// UFCS, interface-qualified, generic bound, intermediate path
+    /// segments). The garbage collector's own finalizer dispatch goes
+    /// through no expression.
+    fn cleanup_reference_diagnostics(
+        &self,
+        result: &WorkingResult<'db>,
+        diags: &mut Vec<TirDiagnostic<'db>>,
+    ) {
+        let members = result
+            .member_resolutions
+            .iter()
+            .map(|(expr, resolution)| (*expr, resolution));
+        let segments = result
+            .path_resolutions
+            .iter()
+            .flat_map(|(expr, path)| path.resolutions().map(|resolution| (*expr, resolution)));
+        for (expr, resolution) in members.chain(segments) {
+            if is_cleanup_method_resolution(self.db, resolution) {
+                diags.push(TirDiagnostic::error(
+                    expr,
+                    TirTypeError::ExplicitCleanupCall,
+                ));
+            }
+        }
+    }
+
+    /// `pending` as the user sees it, judged on solved types; `None` when
+    /// solving settled it or its fault is another report's cascade.
+    fn finalize_pending(
+        &mut self,
+        pending: PendingDiag<'db>,
+        body: Option<&ExprBody>,
+        result: &mut WorkingResult<'db>,
+        reported_units: &mut Vec<DiagnosticLocation>,
+    ) -> Option<TirDiagnostic<'db>> {
+        Some(match pending {
+            PendingDiag::Final(diagnostic) => diagnostic,
+            PendingDiag::NonExhaustiveMatch {
+                expr,
+                scrutinee,
+                missing,
+            } => TirDiagnostic::error(
+                expr,
+                TirTypeError::NonExhaustiveMatch {
+                    scrutinee_type: self.plain_finalized(&scrutinee),
+                    missing_cases: missing,
+                },
+            ),
+            PendingDiag::TupleIndexOutOfRange {
+                expr,
+                index,
+                tuple,
+                variant,
+            } => TirDiagnostic::error(
+                DiagnosticLocation::ExprMember(expr),
+                TirTypeError::TupleIndexOutOfRange {
+                    index,
+                    tuple: self.plain_finalized(&tuple),
+                    variant: variant.map(|variant| self.plain_finalized(&variant)),
+                },
+            ),
+            PendingDiag::UnresolvedMember { expr, base, member } => TirDiagnostic::error(
+                expr,
+                TirTypeError::UnresolvedMember {
+                    base_type: self.plain_finalized(&base),
+                    member,
+                },
+            ),
+            PendingDiag::AmbiguousMember {
+                expr,
+                base,
+                member,
+                sources,
+                is_field,
+                includes_inherent,
+            } => {
+                let class_name = self.finalized_name(&base);
+                let sources = sources
+                    .iter()
+                    .map(|interface| self.qualified_interface_display(interface));
+                let error = if is_field {
+                    TirTypeError::AmbiguousInterfaceField {
+                        class_name,
+                        field_name: member,
+                        sources: sources.map(baml_type::Name::new).collect(),
+                    }
+                } else {
+                    TirTypeError::AmbiguousInterfaceMethod {
+                        class_name,
+                        method_name: member,
+                        sources: sources.collect(),
+                        includes_inherent,
+                    }
+                };
+                TirDiagnostic::error(expr, error)
+            }
+            PendingDiag::FieldRequiresProjection {
+                expr,
+                base,
+                member,
+                interface,
+            } => TirDiagnostic::error(
+                expr,
+                TirTypeError::InterfaceFieldRequiresProjection {
+                    class_name: self.finalized_name(&base),
+                    field_name: member,
+                    interface_name: self.interface_name(&interface),
+                },
+            ),
+            PendingDiag::SelfRestrictedMember {
+                expr,
+                interface,
+                member,
+                position,
+            } => TirDiagnostic::error(
+                expr,
+                TirTypeError::InvalidSelfCallThroughInterface {
+                    interface_name: self.interface_name(&interface),
+                    method_name: member,
+                    position,
+                },
+            ),
+            PendingDiag::ItemProjectionSelfSlot {
+                expr,
+                var,
+                interface,
+                member,
+                dispatch,
+                value_position,
+            } => {
+                use crate::callable::SelfDispatch;
+                let slot = self.finalize_ty(&var);
+                // `never` names no implementor (it satisfies any bound
+                // vacuously by subtyping, which is exactly why it must be
+                // caught here), and a LITERAL type is not an implementor
+                // either - impls attach to its base, so a `Self`-returning
+                // method would produce a base-typed value inhabiting the
+                // literal type.
+                let names_no_implementor =
+                    matches!(slot.kind(), InferTy::Never | InferTy::Literal(..));
+                if !names_no_implementor
+                    && !matches!(slot.kind(), InferTy::Interface(..) | InferTy::Union(..))
+                {
+                    return None;
+                }
+                let interface_name = self.interface_name(&interface);
+                let method_name = member;
+                let self_ty = slot.to_plain();
+                let error = match dispatch {
+                    SelfDispatch::Breaks(position) if !names_no_implementor => {
+                        TirTypeError::InvalidSelfCallThroughInterface {
+                            interface_name,
+                            method_name,
+                            position,
+                        }
+                    }
+                    // A CALL dispatches off the `Self`-typed argument's
+                    // runtime type; a reified value has no resolution
+                    // moment.
+                    SelfDispatch::OnParam(_) if !names_no_implementor => {
+                        if !value_position {
+                            return None;
+                        }
+                        TirTypeError::ErasedSelfMethodValue {
+                            interface_name,
+                            method_name,
+                            self_ty,
+                        }
+                    }
+                    SelfDispatch::Breaks(_)
+                    | SelfDispatch::OnParam(_)
+                    | SelfDispatch::NoSelfParam => TirTypeError::SelflessMethodNeedsConcreteSelf {
+                        interface_name,
+                        method_name,
+                        self_ty,
                     },
                 };
-                diags.push(TirDiagnostic {
-                    error,
-                    severity: DiagnosticSeverity::Error,
-                    primary: DiagnosticLocation::Expr(expr),
-                    related: Vec::new(),
-                });
+                TirDiagnostic::error(expr, error)
             }
-            // One implicit unit can fail both its join and its expectation;
-            // it reports once.
-            let mut reported_units: Vec<DiagnosticLocation> = Vec::new();
-            for pending in std::mem::take(&mut self.journals.pending_diags) {
-                let mut unreachable_is_warning = false;
-                let mut related = Vec::new();
-                let (error, expr) = match pending {
-                    PendingDiag::NonExhaustiveMatch {
+            PendingDiag::UnionNoCommonInterface { expr, base, member } => TirDiagnostic::error(
+                expr,
+                TirTypeError::UnionMemberNoCommonInterface {
+                    union: self.plain_finalized(&base),
+                    member,
+                },
+            ),
+            PendingDiag::UnionAssociatedTypeConflict {
+                expr,
+                base,
+                member,
+                is_method,
+                types,
+            } => TirDiagnostic::error(
+                expr,
+                TirTypeError::UnionMemberAssociatedTypeConflict {
+                    union: self.plain_finalized(&base),
+                    member,
+                    is_method,
+                    types: types.iter().map(|ty| self.plain_finalized(ty)).collect(),
+                },
+            ),
+            PendingDiag::BoundedArgNotConcrete {
+                expr,
+                arg,
+                bound,
+                required_for,
+            } => TirDiagnostic {
+                related: self.required_for_notes(expr, &required_for),
+                ..TirDiagnostic::error(
+                    expr,
+                    TirTypeError::BoundedTypeArgNotConcrete {
+                        arg: self.plain_finalized(&arg),
+                        bound: Box::new([self.materialize_interface(&bound)]),
+                    },
+                )
+            },
+            PendingDiag::QualifierNotInterface { expr, target } => TirDiagnostic::error(
+                expr,
+                TirTypeError::InvalidInterfaceUpcastTarget {
+                    target: self.plain_finalized(&target),
+                },
+            ),
+            PendingDiag::DoesNotImplement {
+                expr,
+                value,
+                interface,
+                required_for,
+            } => {
+                let related = self.required_for_notes(expr, &required_for);
+                let interface = self.with_unsolved_pins_elided(&interface);
+                let value = self.finalize_ty(&value);
+                let interface = self.finalize_ty(&interface);
+                let error = self
+                    .interface_failure(value.as_ty(), interface.as_ty())
+                    .unwrap_or_else(|| TirTypeError::TypeDoesNotImplementInterface {
+                        value_type: value.to_plain(),
+                        interface: interface.to_plain(),
+                    });
+                TirDiagnostic {
+                    related,
+                    ..TirDiagnostic::error(expr, error)
+                }
+            }
+            PendingDiag::AmbiguousImplementation {
+                expr,
+                value,
+                interface,
+                required_for,
+            } => {
+                let related = self.required_for_notes(expr, &required_for);
+                let interface = self.with_unsolved_pins_elided(&interface);
+                TirDiagnostic {
+                    related,
+                    ..TirDiagnostic::error(
                         expr,
-                        scrutinee,
-                        missing,
-                    } => (
-                        TirTypeError::NonExhaustiveMatch {
-                            scrutinee_type: self.plain_finalized(&scrutinee),
-                            missing_cases: missing,
+                        TirTypeError::AmbiguousImplementation {
+                            value_type: self.plain_finalized(&value),
+                            interface: self.plain_finalized(&interface),
                         },
-                        expr,
-                    ),
-                    PendingDiag::NonExhaustiveCatchAll {
-                        expr,
-                        keyword,
-                        caught,
-                        missing,
-                    } => (
-                        TirTypeError::NonExhaustiveCatchAll {
-                            keyword,
-                            caught_type: caught,
-                            missing_cases: missing,
-                        },
-                        expr,
-                    ),
-                    PendingDiag::UnreachableArm { expr, warning } => {
-                        unreachable_is_warning = warning;
-                        (TirTypeError::UnreachableArm, expr)
-                    }
-                    PendingDiag::MissingNamedArg { expr, name } => {
-                        (TirTypeError::MissingRequiredArgument { name }, expr)
-                    }
-                    PendingDiag::PositionalDefaultedArg { expr, name } => (
-                        TirTypeError::DefaultedParamPassedPositionally { name },
-                        expr,
-                    ),
-                    PendingDiag::UnresolvedCtor {
-                        expr,
-                        name,
-                        suggestions,
-                    } => (TirTypeError::UnresolvedType { name, suggestions }, expr),
-                    PendingDiag::ConstructedTypeParameter { expr, name } => {
-                        (TirTypeError::ConstructedTypeParameter { name }, expr)
-                    }
-                    PendingDiag::AliasNotConstructible {
-                        expr,
-                        name,
-                        denotes,
-                    } => (TirTypeError::CannotConstructAlias { name, denotes }, expr),
-                    PendingDiag::AliasTakesNoTypeArgs { expr, name, got } => (
-                        TirTypeError::WrongNumberOfTypeArgs {
-                            type_name: name,
-                            expected: 0,
-                            got,
-                        },
-                        expr,
-                    ),
-                    PendingDiag::FunctionFieldNeedsParens { expr } => {
-                        (TirTypeError::FunctionFieldNeedsParens, expr)
-                    }
-                    PendingDiag::ExplicitCleanupCall { expr } => {
-                        (TirTypeError::ExplicitCleanupCall, expr)
-                    }
-                    PendingDiag::TupleElementAssign { expr } => {
-                        (TirTypeError::TupleElementNotAssignable, expr)
-                    }
-                    PendingDiag::TupleIndexOutOfRange {
-                        expr,
-                        index,
-                        tuple,
-                        variant,
-                    } => (
-                        TirTypeError::TupleIndexOutOfRange {
-                            index,
-                            tuple: self.plain_finalized(&tuple),
-                            variant: variant.map(|variant| self.plain_finalized(&variant)),
-                        },
-                        expr,
-                    ),
-                    PendingDiag::PositionalAfterNamed { expr } => {
-                        (TirTypeError::PositionalArgumentAfterNamed, expr)
-                    }
-                    PendingDiag::DuplicateNamedArg { expr, name } => {
-                        (TirTypeError::DuplicateNamedArgument { name }, expr)
-                    }
-                    PendingDiag::UnresolvedName {
-                        expr,
-                        name,
-                        suggestions,
-                    } => (TirTypeError::UnresolvedName { name, suggestions }, expr),
-                    PendingDiag::ItemShadowsPackage { expr, name } => {
-                        (TirTypeError::ItemShadowsPackage { name }, expr)
-                    }
-                    PendingDiag::UnresolvedMember { expr, base, member } => (
-                        TirTypeError::UnresolvedMember {
-                            base_type: self.plain_finalized(&base),
-                            member,
-                        },
-                        expr,
-                    ),
-                    PendingDiag::ReceiverTypeMustBeKnown { expr, member } => {
-                        (TirTypeError::ReceiverTypeMustBeKnown { member }, expr)
-                    }
-                    PendingDiag::AnnotWf { type_ref, error } => {
-                        diags.push(TirDiagnostic {
-                            error,
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::BodyTypeRef(type_ref),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::TaggedTagInvalid {
-                        at,
-                        name,
-                        func,
-                        kind,
-                    } => {
-                        let (error, note) = match kind {
-                            TaggedTagIssue::NotAFunction => {
-                                (TirTypeError::TaggedTagNotAFunction { name }, None)
+                    )
+                }
+            }
+            PendingDiag::GenericFunctionValueNotSpecialized {
+                expr,
+                name,
+                reference,
+                inference_evidence,
+                specialization_args,
+                unconditional,
+                had_expected_type,
+                generic_params,
+                binding_name,
+                function_shape,
+                annotation_ty,
+                specialization_example_is_safe,
+                specialization_syntax_available,
+            } => {
+                if !unconditional
+                    && !inference_evidence
+                        .iter()
+                        .any(|arg| self.finalize_ty(arg).has_error())
+                {
+                    return None;
+                }
+                let vp = self.viewpoint();
+                let mut example_ty = |ty: &Ty| {
+                    let finalized = self.finalize_ty(ty);
+                    rendered_plain(&diagnostic_example_ty(&finalized))
+                };
+                let specialization_example = (specialization_example_is_safe
+                    && specialization_syntax_available)
+                    .then(|| {
+                        match &specialization_args {
+                            Some(args) => {
+                                args.iter().map(|arg| example_ty(arg).spell(&vp)).collect()
                             }
-                            TaggedTagIssue::NotMarked => (
-                                TirTypeError::TaggedTagNotMarked { name },
-                                Some(
-                                    "add a `//baml:tagged_string` marker comment above this function",
-                                ),
-                            ),
-                            TaggedTagIssue::BadBodyParam => (
-                                TirTypeError::TaggedTagBadBodyParam { name },
-                                Some(
-                                    "the first parameter must be `body: (...) -> baml.TaggedString`",
-                                ),
-                            ),
-                        };
-                        let related = match (func, note) {
-                            (Some(func), Some(note)) => vec![crate::diagnostics::RelatedNote::new(
-                                crate::diagnostics::RelatedLocation::Item(
-                                    baml_compiler2_hir::contributions::Definition::Function(func),
-                                ),
-                                note,
-                            )],
-                            _ => Vec::new(),
-                        };
-                        diags.push(TirDiagnostic {
-                            error,
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Expr(at),
-                            related,
-                        });
-                        continue;
-                    }
-                    PendingDiag::ExprPositionHole { expr } => (TirTypeError::CannotInferType, expr),
-                    PendingDiag::AmbiguousMember {
-                        expr,
-                        base,
-                        member,
-                        sources,
-                        is_field,
-                        includes_inherent,
-                    } => {
-                        let receiver = baml_type::Name::new(
-                            self.plain_finalized(&base).spell(&self.viewpoint()),
-                        );
-                        let sources: Vec<String> = sources
-                            .iter()
-                            .map(|iface| self.qualified_interface_display(iface))
-                            .collect();
-                        let err = if is_field {
-                            TirTypeError::AmbiguousInterfaceField {
-                                class_name: receiver,
-                                field_name: member,
-                                sources: sources.iter().map(baml_type::Name::new).collect(),
-                            }
-                        } else {
-                            TirTypeError::AmbiguousInterfaceMethod {
-                                class_name: receiver,
-                                method_name: member,
-                                sources,
-                                includes_inherent,
-                            }
-                        };
-                        (err, expr)
-                    }
-                    PendingDiag::FieldRequiresProjection {
-                        expr,
-                        base,
-                        member,
-                        interface,
-                    } => (
-                        TirTypeError::InterfaceFieldRequiresProjection {
-                            class_name: baml_type::Name::new(
-                                self.plain_finalized(&base).spell(&self.viewpoint()),
-                            ),
-                            field_name: member,
-                            interface_name: baml_type::Name::new(
-                                self.qualified_interface_display(&interface),
-                            ),
-                        },
-                        expr,
-                    ),
-                    PendingDiag::SelfRestrictedMember {
-                        expr,
-                        interface,
-                        member,
-                        position,
-                    } => (
-                        TirTypeError::InvalidSelfCallThroughInterface {
-                            interface_name: baml_type::Name::new(
-                                self.qualified_interface_display(&interface),
-                            ),
-                            method_name: member,
-                            position,
-                        },
-                        expr,
-                    ),
-                    PendingDiag::UnionNoCommonInterface { expr, base, member } => (
-                        TirTypeError::UnionMemberNoCommonInterface {
-                            union: self.plain_finalized(&base),
-                            member,
-                        },
-                        expr,
-                    ),
-                    PendingDiag::UnionAssociatedTypeConflict {
-                        expr,
-                        base,
-                        member,
-                        is_method,
-                        types,
-                    } => (
-                        TirTypeError::UnionMemberAssociatedTypeConflict {
-                            union: self.plain_finalized(&base),
-                            member,
-                            is_method,
-                            types: types.iter().map(|ty| self.plain_finalized(ty)).collect(),
-                        },
-                        expr,
-                    ),
-                    PendingDiag::BoundedArgNotConcrete {
-                        expr,
-                        arg,
-                        bound,
-                        required_for,
-                    } => {
-                        related = self.required_for_notes(expr, &required_for);
-                        (
-                            TirTypeError::BoundedTypeArgNotConcrete {
-                                arg: self.plain_finalized(&arg),
-                                bound: Box::new([self.materialize_interface(&bound)]),
-                            },
-                            expr,
-                        )
-                    }
-                    PendingDiag::InterfaceFieldInConstruction {
-                        object,
-                        name,
-                        class_field,
-                    } => (
-                        TirTypeError::InterfaceFieldRequiresQualifiedConstruction {
-                            field_name: name,
-                            qualified_name: class_field,
-                        },
-                        object,
-                    ),
-                    PendingDiag::QualifierNotInterface { expr, target } => (
-                        TirTypeError::InvalidInterfaceUpcastTarget {
-                            target: self.plain_finalized(&target),
-                        },
-                        expr,
-                    ),
-                    PendingDiag::DoesNotImplement {
-                        expr,
-                        value,
-                        interface,
-                        required_for,
-                    } => {
-                        related = self.required_for_notes(expr, &required_for);
-                        let interface = self.with_unsolved_pins_elided(&interface);
-                        // A value that ALMOST implements the interface
-                        // through a blanket `implements` rule - the
-                        // implementor shape matches but a generic bound
-                        // fails - names the unsatisfied bound (rustc's
-                        // obligation-cause refinement of a fulfillment
-                        // error) rather than the bare verdict (BEP-044
-                        // wf3 #G18).
-                        let value = self.finalize_ty(&value);
-                        let interface = self.finalize_ty(&interface);
-                        // The for-desugar's iterability goal reads as its
-                        // own message, keyed on the interface as rustc's
-                        // `on_unimplemented` is on the trait.
-                        let iterable =
-                            self.lang_decl(baml_base::LangPackage::Baml, &["iter"], "Iterable");
-                        let error = if let InferTy::Interface(name, ..) = interface.kind()
-                            && iterable.as_ref() == Some(name)
-                        {
-                            TirTypeError::NotIterable {
-                                ty: value.to_plain(),
-                            }
-                        } else {
-                            match self.first_failing_blanket_bound(value.as_ty(), interface.as_ty())
-                            {
-                                Some(bound) => TirTypeError::BlanketBoundNotSatisfied {
-                                    value_type: value.to_plain(),
-                                    bound,
-                                },
-                                None => TirTypeError::TypeDoesNotImplementInterface {
-                                    value_type: value.to_plain(),
-                                    interface: interface.to_plain(),
-                                },
-                            }
-                        };
-                        (error, expr)
-                    }
-                    PendingDiag::AmbiguousImplementation {
-                        expr,
-                        value,
-                        interface,
-                        required_for,
-                    } => {
-                        related = self.required_for_notes(expr, &required_for);
-                        let interface = self.with_unsolved_pins_elided(&interface);
-                        (
-                            TirTypeError::AmbiguousImplementation {
-                                value_type: self.plain_finalized(&value),
-                                interface: self.plain_finalized(&interface),
-                            },
-                            expr,
-                        )
-                    }
-                    PendingDiag::WrongTypeArgArity {
-                        expr,
-                        callee,
-                        expected,
-                        got,
-                    } => (
-                        TirTypeError::WrongTypeArgArity {
-                            callee_name: callee,
-                            expected,
-                            got,
-                        },
-                        expr,
-                    ),
-                    PendingDiag::GenericFunctionValueNotSpecialized {
-                        expr,
+                            None => vec!["int".to_string(); generic_params.len()],
+                        }
+                        .join(", ")
+                    });
+                // Insertable source: an example naming a package this
+                // package cannot spell is no example.
+                let annotation_example =
+                    annotation_ty.and_then(|ty| vp.source_text(&example_ty(&ty)).ok());
+                TirDiagnostic::error(
+                    expr,
+                    TirTypeError::GenericFunctionValueNotSpecialized {
                         name,
                         reference,
-                        inference_evidence,
-                        specialization_args,
-                        unconditional,
                         had_expected_type,
                         generic_params,
                         binding_name,
                         function_shape,
-                        annotation_ty,
-                        specialization_example_is_safe,
+                        annotation_example,
+                        specialization_example,
                         specialization_syntax_available,
-                    } => {
-                        let has_unresolved_user_arg = inference_evidence
-                            .iter()
-                            .any(|arg| self.finalize_ty(arg).has_error());
-                        if !unconditional && !has_unresolved_user_arg {
-                            continue;
-                        }
-                        let specialization_example =
-                            if specialization_example_is_safe && specialization_syntax_available {
-                                let mut args = Vec::with_capacity(generic_params.len());
-                                if let Some(specialization_args) = specialization_args {
-                                    for arg in &specialization_args {
-                                        let finalized = self.finalize_ty(arg);
-                                        args.push(
-                                            rendered_plain(&diagnostic_example_ty(&finalized))
-                                                .spell(&self.viewpoint()),
-                                        );
-                                    }
-                                } else {
-                                    args.resize(generic_params.len(), "int".to_string());
-                                }
-                                Some(args.join(", "))
-                            } else {
-                                None
-                            };
-                        // Insertable source: an example naming a package this
-                        // package cannot spell is no example.
-                        let annotation_example = annotation_ty.and_then(|ty| {
-                            let finalized = self.finalize_ty(&ty);
-                            self.viewpoint()
-                                .source_text(&rendered_plain(&diagnostic_example_ty(&finalized)))
-                                .ok()
-                        });
-                        (
-                            TirTypeError::GenericFunctionValueNotSpecialized {
-                                name,
-                                reference,
-                                had_expected_type,
-                                generic_params,
-                                binding_name,
-                                function_shape,
-                                annotation_example,
-                                specialization_example,
-                                specialization_syntax_available,
-                            },
-                            expr,
-                        )
+                    },
+                )
+            }
+            PendingDiag::ScopedTypeEscapesBlock {
+                at,
+                name,
+                value,
+                kind,
+            } => {
+                let value = self.plain_finalized(&value);
+                // The thrown type is final here, so this is where the remedy
+                // the label names can be computed rather than described.
+                let kind = match kind {
+                    ScopedTypeEscapeKind::Thrown { .. } => ScopedTypeEscapeKind::Thrown {
+                        relaxation: Some(nearest_scoped_relaxation(
+                            &value,
+                            RelaxationVariance::Covariant,
+                        )),
+                    },
+                    other => other,
+                };
+                TirDiagnostic::error(
+                    at,
+                    TirTypeError::ScopedTypeEscapesBlock { name, value, kind },
+                )
+            }
+            PendingDiag::NotCallable { expr, ty } => TirDiagnostic::error(
+                expr,
+                TirTypeError::NotCallable {
+                    ty: self.plain_finalized(&ty),
+                },
+            ),
+            PendingDiag::InvalidSpreadOperand {
+                expr,
+                ty,
+                container,
+            } => {
+                let ty = self.plain_finalized(&ty);
+                // The error type is only ever filled in beside a diagnostic
+                // of its own (the unannotated lambda parameter, the unknown
+                // type).
+                if baml_type::contains_error(&ty) {
+                    return None;
+                }
+                TirDiagnostic::error(expr, TirTypeError::InvalidSpreadOperand { ty, container })
+            }
+            PendingDiag::OperatorNotApplicable {
+                expr,
+                interface,
+                lhs,
+                rhs,
+            } => {
+                use baml_compiler2_ast::{BinaryOp, UnaryOp};
+                let lhs = self.plain_finalized(&lhs);
+                let error = match rhs {
+                    Some(_) if interface == crate::ops::INDEX_DISPATCH.interface => {
+                        TirTypeError::NotIndexable { ty: lhs }
                     }
-                    PendingDiag::ComputedGenericArgumentRequiresLetType { expr, name } => (
-                        TirTypeError::ComputedGenericArgumentRequiresLetType { name },
-                        expr,
-                    ),
-                    PendingDiag::LetTypePendingOperand { expr } => {
-                        (TirTypeError::LetTypePendingOperand, expr)
-                    }
-                    PendingDiag::MountedPackageCallUnsupported { expr, path } => {
-                        (TirTypeError::MountedPackageCallUnsupported { path }, expr)
-                    }
-                    PendingDiag::InvalidAssignmentTarget { expr, path } => {
-                        (TirTypeError::InvalidAssignmentTarget { path }, expr)
-                    }
-                    PendingDiag::InvalidRegexPattern {
-                        expr,
-                        kind,
-                        message,
-                        offset,
-                    } => (
-                        TirTypeError::InvalidRegexPattern {
-                            kind,
-                            message,
-                            offset,
-                        },
-                        expr,
-                    ),
-                    PendingDiag::ScopedTypeEscapesBlock {
-                        at,
-                        name,
-                        value,
-                        kind,
-                    } => {
-                        let value = self.plain_finalized(&value);
-                        // The thrown type is final here, so this is where the
-                        // remedy the label names can be computed rather than
-                        // described.
-                        let kind = match kind {
-                            ScopedTypeEscapeKind::Thrown { .. } => ScopedTypeEscapeKind::Thrown {
-                                relaxation: Some(nearest_scoped_relaxation(
-                                    &value,
-                                    RelaxationVariance::Covariant,
-                                )),
-                            },
-                            other => other,
-                        };
-                        (
-                            TirTypeError::ScopedTypeEscapesBlock { name, value, kind },
-                            at,
-                        )
-                    }
-                    PendingDiag::CannotConstructReflectionKind { expr, class_name } => (
-                        TirTypeError::CannotConstructReflectionKind { class_name },
-                        expr,
-                    ),
-                    PendingDiag::CannotConstructOpaqueClass { expr, class_name } => (
-                        TirTypeError::CannotConstructOpaqueClass { class_name },
-                        expr,
-                    ),
-                    PendingDiag::CannotConstructBuiltinCompanion {
-                        expr,
-                        class_name,
-                        companion,
-                    } => (
-                        TirTypeError::CannotConstructBuiltinCompanion {
-                            class_name,
-                            companion,
-                        },
-                        expr,
-                    ),
-                    PendingDiag::NotCallable { expr, ty } => (
-                        TirTypeError::NotCallable {
-                            ty: self.plain_finalized(&ty),
-                        },
-                        expr,
-                    ),
-                    PendingDiag::InvalidSpreadOperand {
-                        expr,
-                        ty,
-                        container,
-                    } => {
-                        let ty = self.plain_finalized(&ty);
-                        // An operand whose type never resolved finalized as
-                        // the error type, which is only ever filled in
-                        // beside a diagnostic of its own (the unannotated
-                        // lambda parameter, the unknown type).
-                        if baml_type::contains_error(&ty) {
-                            continue;
-                        }
-                        (TirTypeError::InvalidSpreadOperand { ty, container }, expr)
-                    }
-                    PendingDiag::ArgCountMismatch {
-                        expr,
-                        expected,
-                        got,
-                    } => (TirTypeError::ArgumentCountMismatch { expected, got }, expr),
-                    PendingDiag::UnknownNamedArg { expr, name } => {
-                        (TirTypeError::UnknownNamedArgument { name }, expr)
-                    }
-                    PendingDiag::TraceUnsupportedCall { expr } => {
-                        (TirTypeError::TraceUnsupportedCall, expr)
-                    }
-                    PendingDiag::OperatorNotApplicable {
-                        expr,
-                        interface,
+                    Some(rhs) => TirTypeError::InvalidBinaryOp {
+                        op: [
+                            BinaryOp::Add,
+                            BinaryOp::Sub,
+                            BinaryOp::Mul,
+                            BinaryOp::Div,
+                            BinaryOp::Mod,
+                            BinaryOp::BitAnd,
+                            BinaryOp::BitOr,
+                            BinaryOp::BitXor,
+                            BinaryOp::Shl,
+                            BinaryOp::Shr,
+                        ]
+                        .into_iter()
+                        .find(|&op| {
+                            crate::ops::binary_operator(op)
+                                .is_some_and(|dispatch| dispatch.interface == interface)
+                        })
+                        .expect("a binary operator dispatched through an interface it has"),
                         lhs,
-                        rhs,
-                    } => {
-                        use baml_compiler2_ast::{BinaryOp, UnaryOp};
-                        let lhs = self.plain_finalized(&lhs);
-                        let rhs = rhs.map(|ty| self.plain_finalized(&ty));
-                        let error = match (interface, rhs) {
-                            ("Index", _) => TirTypeError::NotIndexable { ty: lhs },
-                            ("Negate", _) => TirTypeError::InvalidUnaryOp {
-                                op: UnaryOp::Neg,
-                                operand: lhs,
-                            },
-                            (_, Some(rhs)) => {
-                                let op = match interface {
-                                    "Add" => BinaryOp::Add,
-                                    "Subtract" => BinaryOp::Sub,
-                                    "Multiply" => BinaryOp::Mul,
-                                    "Divide" => BinaryOp::Div,
-                                    "Remainder" => BinaryOp::Mod,
-                                    "BitAnd" => BinaryOp::BitAnd,
-                                    "BitOr" => BinaryOp::BitOr,
-                                    "BitXor" => BinaryOp::BitXor,
-                                    "ShiftLeft" => BinaryOp::Shl,
-                                    "ShiftRight" => BinaryOp::Shr,
-                                    _ => BinaryOp::Add,
-                                };
-                                TirTypeError::InvalidBinaryOp { op, lhs, rhs }
-                            }
-                            (_, None) => TirTypeError::InvalidUnaryOp {
-                                op: UnaryOp::Neg,
-                                operand: lhs,
-                            },
-                        };
-                        diags.push(TirDiagnostic {
-                            error,
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Expr(expr),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::InterpolatedMaybeNull { expr, ty } => (
-                        TirTypeError::InterpolatedValueMaybeNull {
-                            ty: self.plain_finalized(&ty),
-                        },
+                        rhs: self.plain_finalized(&rhs),
+                    },
+                    None => TirTypeError::InvalidUnaryOp {
+                        op: UnaryOp::Neg,
+                        operand: lhs,
+                    },
+                };
+                TirDiagnostic::error(expr, error)
+            }
+            PendingDiag::InterpolatedMaybeNull { expr, ty } => TirDiagnostic::error(
+                expr,
+                TirTypeError::InterpolatedValueMaybeNull {
+                    ty: self.plain_finalized(&ty),
+                },
+            ),
+            PendingDiag::InterpolatedRoleMarker { expr, ty } => TirDiagnostic::error(
+                expr,
+                TirTypeError::RoleMarkerInUntaggedTemplate {
+                    ty: self.plain_finalized(&ty),
+                },
+            ),
+            PendingDiag::ConditionAlwaysConst {
+                expr,
+                ty,
+                always_true,
+            } => match (body, self.plain_finalized(&ty)) {
+                (Some(body), baml_type::Ty::Function { params, .. }) => {
+                    Self::uncalled_function_diagnostic(
+                        body,
                         expr,
-                    ),
-                    PendingDiag::InterpolatedRoleMarker { expr, ty } => (
-                        TirTypeError::RoleMarkerInUntaggedTemplate {
-                            ty: self.plain_finalized(&ty),
-                        },
-                        expr,
-                    ),
-                    PendingDiag::BareOutputFormatReference { expr } => {
-                        (TirTypeError::OutputFormatNotCalled, expr)
-                    }
-                    PendingDiag::ConditionAlwaysConst {
-                        expr,
-                        ty,
+                        params.iter().all(baml_type::FunctionParamTy::is_optional),
+                    )
+                }
+                (_, ty) => TirDiagnostic::warning(
+                    expr,
+                    TirTypeError::ConditionAlwaysConstant {
+                        ty: Some(ty),
                         always_true,
-                    } => {
-                        let ty = self.plain_finalized(&ty);
-                        if let (Some(body), baml_type::Ty::Function { params, .. }) = (body, &ty) {
-                            diags.push(Self::uncalled_function_diagnostic(
-                                body,
-                                expr,
-                                params.iter().all(baml_type::FunctionParamTy::is_optional),
-                            ));
-                            continue;
-                        }
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::ConditionAlwaysConstant {
-                                ty: Some(ty),
-                                always_true,
-                            },
-                            severity: DiagnosticSeverity::Warning,
-                            primary: DiagnosticLocation::Expr(expr),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::UnnecessaryOptionalChain {
-                        expr,
-                        expr_text,
-                        base_text,
-                    } => (
-                        TirTypeError::UnnecessaryOptionalChaining {
-                            expr: expr_text,
-                            base: base_text,
-                        },
-                        expr,
-                    ),
-
-                    PendingDiag::UnknownPatternField {
-                        pat,
-                        class_name,
-                        field_name,
-                        declared,
-                    } => {
-                        let suggestions = crate::diagnostics::similar_name_suggestions(
-                            &field_name,
-                            declared.iter(),
-                        );
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::UnknownClassPatternField {
-                                class_name,
-                                field_name,
-                                suggestions,
-                            },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Pat(pat),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::SelflessInstanceMember {
-                        expr,
-                        interface_name,
-                        member,
-                    } => (
-                        TirTypeError::SelflessInstanceMember {
-                            interface_name,
-                            method_name: member,
-                        },
-                        expr,
-                    ),
-                    PendingDiag::ItemProjectionSelfSlot {
-                        expr,
-                        var,
-                        interface,
-                        member,
-                        dispatch,
-                        value_position,
-                    } => {
-                        let slot = self.finalize_ty(&var);
-                        // `never` names no implementor (it satisfies any bound
-                        // vacuously by subtyping, which is exactly why it must
-                        // be caught here), and a LITERAL type is not an
-                        // implementor either — impls attach to its base, so a
-                        // `Self`-returning method would produce a base-typed
-                        // value inhabiting the literal type.
-                        if matches!(slot.kind(), InferTy::Never | InferTy::Literal(..)) {
-                            diags.push(TirDiagnostic {
-                                error: TirTypeError::SelflessMethodNeedsConcreteSelf {
-                                    interface_name: baml_type::Name::new(
-                                        self.qualified_interface_display(&interface),
-                                    ),
-                                    method_name: member,
-                                    self_ty: self.materialize_ty(&slot),
-                                },
-                                severity: crate::diagnostics::DiagnosticSeverity::Error,
-                                primary: DiagnosticLocation::Expr(expr),
-                                related: Vec::new(),
-                            });
-                            continue;
-                        }
-                        if !matches!(slot.kind(), InferTy::Interface(..) | InferTy::Union(..)) {
-                            continue;
-                        }
-                        let interface_name =
-                            baml_type::Name::new(self.qualified_interface_display(&interface));
-                        match dispatch {
-                            crate::callable::SelfDispatch::Breaks(position) => (
-                                TirTypeError::InvalidSelfCallThroughInterface {
-                                    interface_name,
-                                    method_name: member,
-                                    position,
-                                },
-                                expr,
-                            ),
-                            crate::callable::SelfDispatch::NoSelfParam => (
-                                TirTypeError::SelflessMethodNeedsConcreteSelf {
-                                    interface_name,
-                                    method_name: member,
-                                    self_ty: self.materialize_ty(&slot),
-                                },
-                                expr,
-                            ),
-                            // A CALL dispatches off the `Self`-typed
-                            // argument's runtime type; a reified value has
-                            // no resolution moment.
-                            crate::callable::SelfDispatch::OnParam(_) if value_position => (
-                                TirTypeError::ErasedSelfMethodValue {
-                                    interface_name,
-                                    method_name: member,
-                                    self_ty: self.materialize_ty(&slot),
-                                },
-                                expr,
-                            ),
-                            crate::callable::SelfDispatch::OnParam(_) => continue,
-                        }
-                    }
-                    PendingDiag::ScrutineeTypeMustBeKnown { expr, full_type } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::TypeMustBeKnown { full_type },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Expr(expr),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::ListPatternNeverMatches { pat, scrutinee } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::ListPatternNeverMatches {
-                                scrutinee: self.plain_finalized(&scrutinee),
-                            },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Pat(pat),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::UninferredPatternTypeParam { pat, name } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::CannotInferTypeParameter { name },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Pat(pat),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::UninferredPatternAssociatedType { pat, name } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::CannotInferAssociatedType { name },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Pat(pat),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::ExtraneousThrows { at, extra_types } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::ExtraneousThrowsDeclaration { extra_types },
-                            severity: DiagnosticSeverity::Warning,
-                            primary: DiagnosticLocation::Expr(at),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::ImpreciseUnknownThrows {
-                        at,
-                        inferred,
-                        needs_declaration,
-                    } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::ImpreciseUnknownThrows {
-                                inferred,
-                                needs_declaration,
-                            },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Expr(at),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::ReturnOutsideFunctionBody { at, context } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::ReturnOutsideFunctionBody { context },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: at,
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::AssignmentToGlobal { target, name } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::AssignmentToGlobal { name },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Expr(target),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::BoundedLetTypeRequiresElse { stmt, name } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::BoundedLetTypeRequiresElse { name },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Stmt(stmt),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::DeferEscape { at, keyword } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::DeferControlFlowEscape { keyword },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: at,
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::LoopControlOutsideLoop {
-                        stmt,
-                        keyword,
-                        barrier,
-                    } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::LoopControlOutsideLoop { keyword, barrier },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Stmt(stmt),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::LoopControlInLoopHeader {
-                        stmt,
-                        keyword,
-                        slot,
-                    } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::LoopControlInLoopHeader { keyword, slot },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Stmt(stmt),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::ImplicitUnit { site, demand } => {
-                        if reported_units.contains(&site.at) {
-                            continue;
-                        }
-                        // An error sentinel is a context already diagnosed.
-                        let (context, admitted) = match demand {
-                            UnitDemand::Expected(expected) => {
-                                // A variable nothing solved is not one: it
-                                // finalizes to the sentinel with no report of
-                                // its own, and it did not solve to unit.
-                                let unsolved = self.table.resolve_completely(&expected).has_infer();
-                                let expected = self.finalize_ty(&expected);
-                                let admitted = !unsolved
-                                    && (matches!(expected.kind(), InferTy::Error)
-                                        || self.cached_equivalent(&expected, &Ty::null()));
-                                (expected, admitted)
-                            }
-                            UnitDemand::Joined(others) => {
-                                let others = self.finalize_ty(&others);
-                                let admitted = self.cached_subtype(&others, &Ty::null());
-                                (others, admitted)
-                            }
-                        };
-                        if admitted {
-                            continue;
-                        }
-                        reported_units.push(site.at.clone());
-                        // A context with a hole in it (`!error`) is
-                        // compatible with anything, so nothing is known of
-                        // what would fit it.
-                        let whole = !context.has_error();
-                        let (form, primary) = match site.form {
-                            UnitSiteForm::BlockWithoutTail { last_value } => {
-                                // A value of the wanted type right before
-                                // the end of the block is the likelier slip
-                                // than a missing one, and reports where its
-                                // `;` is.
-                                let discarded = last_value.filter(|(_, value)| {
-                                    whole
-                                        && result.type_of_expr.get(value).cloned().is_some_and(
-                                            |ty| {
-                                                let ty = self.finalize_ty(&ty);
-                                                !ty.has_error()
-                                                    && !matches!(ty.kind(), InferTy::Never)
-                                                    && !self.cached_subtype(&ty, &Ty::null())
-                                                    && self.cached_subtype(&ty, &context)
-                                            },
-                                        )
-                                });
-                                (
-                                    ImplicitUnitForm::BlockWithoutTail {
-                                        discards_value: discarded.is_some(),
-                                    },
-                                    discarded.map_or(site.at, |(stmt, _)| {
-                                        DiagnosticLocation::Stmt(stmt)
-                                    }),
-                                )
-                            }
-                            UnitSiteForm::IfWithoutElse => {
-                                (ImplicitUnitForm::IfWithoutElse, site.at)
-                            }
-                            UnitSiteForm::BareReturn => (ImplicitUnitForm::BareReturn, site.at),
-                        };
-                        let admits_unit = whole && self.cached_subtype(&Ty::null(), &context);
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::ImplicitUnit {
-                                form,
-                                expected: context.to_plain(),
-                                admits_unit,
-                            },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary,
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::UnresolvedShorthand {
-                        expr,
-                        name,
-                        suggestions,
-                    } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::UnresolvedPropertyShorthand { name, suggestions },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Expr(expr),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::ComparisonAlwaysDisjoint { at, op, lhs, rhs } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::ComparisonAlwaysDisjoint {
-                                op,
-                                lhs: self.plain_finalized(&lhs),
-                                rhs: self.plain_finalized(&rhs),
-                            },
-                            severity: DiagnosticSeverity::Warning,
-                            primary: DiagnosticLocation::Expr(at),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::OrderingDifferentTypes { at, op, lhs, rhs } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::OrderingDifferentTypes {
-                                op,
-                                lhs: self.plain_finalized(&lhs),
-                                rhs: self.plain_finalized(&rhs),
-                            },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Expr(at),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::OrderingRequiresCompare { at, op, ty } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::OrderingRequiresCompare {
-                                op,
-                                ty: self.plain_finalized(&ty),
-                            },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Expr(at),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::UnknownObjectField {
-                        object,
-                        value,
-                        class_name,
-                        declared,
-                        name,
-                        shorthand,
-                    } => {
-                        let suggestions =
-                            crate::diagnostics::similar_name_suggestions(&name, declared.iter());
-                        let error = if shorthand {
-                            TirTypeError::UnknownClassPropertyShorthand {
-                                class_name,
-                                name,
-                                suggestions,
-                            }
-                        } else {
-                            TirTypeError::UnknownClassField {
-                                class_name,
-                                field_name: name,
-                                suggestions,
-                            }
-                        };
-                        diags.push(TirDiagnostic {
-                            error,
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::ObjectFieldName(object, value),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::MissingRequiredObjectFields {
-                        object,
-                        class_name,
-                        field_names,
-                    } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::MissingRequiredClassFields {
-                                class_name,
-                                field_names,
-                            },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Expr(object),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-
-                    PendingDiag::ThrowsViolation {
-                        at,
-                        declared,
-                        extra,
-                    } => {
-                        let declared = self.finalize_ty(&declared);
-                        let extra = self.finalize_ty(&extra);
-                        // A check can fail MID-INFERENCE on open variables
-                        // later resolution satisfies; cascades suppress.
-                        if declared.has_error()
-                            || extra.has_error()
-                            || self.cached_subtype(&extra, &declared)
-                        {
-                            continue;
-                        }
-                        // A synthetic-effect-param extra traces to a
-                        // CALLBACK parameter: the humanized wording names
-                        // it (TIR's CallbackThrowsContractViolation).
-                        if let InferTy::TypeVar(param) = extra.kind()
-                            && baml_type::is_synthetic_effect_param(param.name())
-                            && let Some(callback) = self.callback_param_for_effect(param)
-                        {
-                            diags.push(TirDiagnostic {
-                                error: TirTypeError::CallbackThrowsContractViolation {
-                                    callback_name: callback,
-                                    declared: declared.to_plain(),
-                                    concrete_throws: None,
-                                },
-                                severity: crate::diagnostics::DiagnosticSeverity::Error,
-                                primary: DiagnosticLocation::Expr(at),
-                                related: Vec::new(),
-                            });
-                            continue;
-                        }
-                        let Some(extra_union) = throws_clause_union(
-                            crate::throw_facts::flatten_declared_ty_to_facts(&extra.to_plain()),
-                        ) else {
-                            continue;
-                        };
-                        let declared_plain = declared.to_plain();
-                        let unknown_help = match &extra_union {
-                            baml_type::Ty::Unknown => true,
-                            baml_type::Ty::Union(members) => members
-                                .iter()
-                                .any(|member| matches!(member, baml_type::Ty::Unknown)),
-                            _ => false,
-                        }
-                        .then(|| self.unknown_throws_help(&declared_plain, at));
-                        // The error-CHANNEL pin (B-1082): a surviving
-                        // violation also records on the mismatch channel
-                        // at the thrown value. This runs AFTER the
-                        // mismatch render loop above, so E0096 stays the
-                        // one user-facing diagnostic for it.
-                        result
-                            .type_mismatches
-                            .entry(at)
-                            .or_insert((declared.into_ty(), extra.clone().into_ty()));
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::ThrowsContractViolation {
-                                declared: declared_plain,
-                                extra: extra_union,
-                                unknown_help,
-                            },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Expr(at),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::PatternScrutMismatch {
-                        pat,
-                        expected,
-                        found,
-                    } => {
-                        let expected = self.plain_finalized(&expected);
-                        let got = self.plain_finalized(&found);
-                        // A hole in the pattern's type, `[..let r: (_)[]]`,
-                        // was filled with what the pattern has to take.
-                        if expected == got {
-                            continue;
-                        }
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::TypeMismatch { expected, got },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Pat(pat),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::TupleTypeTestNeverMatches {
-                        pat,
-                        scrutinee,
-                        tested,
-                    } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::TupleTypeTestNeverMatches {
-                                scrutinee: self.plain_finalized(&scrutinee),
-                                tested: self.plain_finalized(&tested),
-                            },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Pat(pat),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::UnresolvedPatternName {
-                        pat,
-                        name,
-                        suggestions,
-                    } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::UnresolvedType { name, suggestions },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Pat(pat),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::RestNotBinding { pat } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::RestSubPatternNotBinding,
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Pat(pat),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::OrBindingConflict {
-                        pat,
-                        name,
-                        first,
-                        other,
-                    } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::OrPatternBindingTypeMismatch {
-                                name,
-                                first_type: self.plain_finalized(&first),
-                                other_type: self.plain_finalized(&other),
-                            },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Pat(pat),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::TagArgNotConstant { expr } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::TagArgNotConstant,
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Expr(expr),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::GenericDestructureNoArgs { pat, class_name } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::GenericClassDestructureRequiresTypeArgs {
-                                class_name,
-                            },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Pat(pat),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::BodyAnnot { type_ref, kind } => {
-                        diags.push(TirDiagnostic {
-                            error: crate::lower::lowering_diag_error(&kind),
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::BodyTypeRef(type_ref),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::RefutableLet { pat, context } => {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::RefutablePatternInLet { context },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Pat(pat),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
-                    PendingDiag::LetElseMustDiverge { expr, got } => (
-                        TirTypeError::LetElseMustDiverge {
-                            got: self.plain_finalized(&got),
-                        },
-                        expr,
-                    ),
-                };
-                let severity =
-                    if matches!(error, TirTypeError::UnreachableArm) && unreachable_is_warning {
-                        DiagnosticSeverity::Warning
-                    } else {
-                        DiagnosticSeverity::Error
-                    };
-                let primary = if matches!(error, TirTypeError::TupleIndexOutOfRange { .. }) {
-                    DiagnosticLocation::ExprMember(expr)
-                } else {
-                    DiagnosticLocation::Expr(expr)
-                };
-                diags.push(TirDiagnostic {
-                    error,
-                    severity,
-                    primary,
-                    related,
-                });
-            }
-            if let Some(body) = body {
-                reachability::add_diagnostics(&self, body, &result, &mut diags);
-            }
-            // Ban explicit user calls and method-value references to
-            // `baml.Cleanup.cleanup` across every dispatch form (direct,
-            // optional, bound method value, class-static UFCS, interface-
-            // qualified, qualified-as, generic bound, dynamic interface, and
-            // intermediate path segments). Compiler-generated GC finalizer
-            // dispatch does not go through expression member resolution.
-            let mut explicit_cleanup_exprs: rustc_hash::FxHashSet<ExprId> =
-                rustc_hash::FxHashSet::default();
-            for (&expr, resolution) in &result.member_resolutions {
-                if is_cleanup_method_resolution(self.db, resolution) {
-                    explicit_cleanup_exprs.insert(expr);
+                    },
+                ),
+            },
+            PendingDiag::ListPatternNeverMatches { pat, scrutinee } => TirDiagnostic::error(
+                pat,
+                TirTypeError::ListPatternNeverMatches {
+                    scrutinee: self.plain_finalized(&scrutinee),
+                },
+            ),
+            PendingDiag::ImplicitUnit { site, demand } => {
+                if reported_units.contains(&site.at) {
+                    return None;
                 }
+                let context = self.unmet_unit_demand(demand)?;
+                reported_units.push(site.at.clone());
+                self.implicit_unit_diagnostic(site, &context, result)
             }
-            for (&expr, path) in &result.path_resolutions {
-                if path
-                    .resolutions()
-                    .any(|res| is_cleanup_method_resolution(self.db, res))
+            PendingDiag::ComparisonAlwaysDisjoint { at, op, lhs, rhs } => TirDiagnostic::warning(
+                at,
+                TirTypeError::ComparisonAlwaysDisjoint {
+                    op,
+                    lhs: self.plain_finalized(&lhs),
+                    rhs: self.plain_finalized(&rhs),
+                },
+            ),
+            PendingDiag::Ordering { at, op, lhs, rhs } => {
+                let lhs = self.finalize_ty(&lhs);
+                let rhs = self.finalize_ty(&rhs);
+                TirDiagnostic::error(at, self.ordering_error(op, &lhs, &rhs)?)
+            }
+            PendingDiag::ThrowsViolation {
+                at,
+                declared,
+                extra,
+            } => {
+                let declared = self.finalize_ty(&declared);
+                let extra = self.finalize_ty(&extra);
+                // A check can fail MID-INFERENCE on open variables later
+                // resolution satisfies; cascades suppress.
+                if declared.has_error()
+                    || extra.has_error()
+                    || self.cached_subtype(&extra, &declared)
                 {
-                    explicit_cleanup_exprs.insert(expr);
+                    return None;
                 }
-            }
-            for expr in explicit_cleanup_exprs {
-                diags.push(TirDiagnostic {
-                    error: TirTypeError::ExplicitCleanupCall,
-                    severity: DiagnosticSeverity::Error,
-                    primary: DiagnosticLocation::Expr(expr),
-                    related: Vec::new(),
-                });
-            }
-            // The finish fixpoint may re-attempt a failing obligation
-            // once per round - identical findings collapse to one.
-            diags.sort_by_key(|d| match d.primary {
-                DiagnosticLocation::Expr(id)
-                | DiagnosticLocation::ExprMember(id)
-                | DiagnosticLocation::ExprSegment(id, _)
-                | DiagnosticLocation::LambdaParameter(id, _)
-                | DiagnosticLocation::ObjectFieldName(_, id) => (0u8, u32::from(id.into_raw())),
-                DiagnosticLocation::Stmt(id) => (1, u32::from(id.into_raw())),
-                DiagnosticLocation::TypeAnnot(id) => (2, u32::from(id.into_raw())),
-                DiagnosticLocation::Pat(id) => (4, u32::from(id.into_raw())),
-                DiagnosticLocation::BodyTypeRef(id) => {
-                    (5, u32::from(self.type_refs.raw_id(id).into_raw()))
+                let error = self.throws_violation(at, &declared, &extra)?;
+                // The error-CHANNEL pin (B-1082): a surviving violation also
+                // records on the mismatch channel at the thrown value. This
+                // runs AFTER the mismatch table was reported, so E0096 stays
+                // the one user-facing diagnostic for it.
+                if matches!(error, TirTypeError::ThrowsContractViolation { .. }) {
+                    result
+                        .type_mismatches
+                        .entry(at)
+                        .or_insert((declared.into_ty(), extra.into_ty()));
                 }
-                DiagnosticLocation::Span(range) => (3, u32::from(range.start())),
-            });
-            diags.dedup();
-            result.diagnostics = diags;
-        }
-        // The writeback pass covers every recorded table (rustc's
-        // `resolve_type_vars_in_body`): the virtual-field VIEW and the
-        // path ladders' per-segment types carry types.
-        for resolution in result.member_resolutions.values_mut() {
-            finalize_member_resolution(&mut self, resolution);
-        }
-        for path in result.path_resolutions.values_mut() {
-            path.base_ty = self.finalize_ty(&path.base_ty).into_ty();
-            for segment in &mut path.members {
-                segment.ty = self.finalize_ty(&segment.ty).into_ty();
-                if let Some(resolution) = &mut segment.resolution {
-                    finalize_member_resolution(&mut self, resolution);
+                TirDiagnostic::error(at, error)
+            }
+            PendingDiag::PatternScrutMismatch {
+                pat,
+                expected,
+                found,
+            } => {
+                let expected = self.plain_finalized(&expected);
+                let got = self.plain_finalized(&found);
+                // A hole in the pattern's type, `[..let r: (_)[]]`, was
+                // filled with what the pattern has to take.
+                if expected == got {
+                    return None;
                 }
+                TirDiagnostic::error(pat, TirTypeError::TypeMismatch { expected, got })
             }
-        }
-        for plan in result.call_plans.values_mut() {
-            for ty in &mut plan.type_args {
-                *ty = self.finalize_ty(ty).into_ty();
-            }
-            for CallTypeArgPlan { ty, emission_ty } in &mut plan.slots {
-                *ty = self.finalize_ty(ty).into_ty();
-                *emission_ty = self.finalize_emission_ty(emission_ty).into_ty();
-            }
-        }
-        for adjustments in result.expr_adjustments.values_mut() {
-            for adjustment in adjustments.iter_mut() {
-                adjustment.target = self.finalize_ty(&adjustment.target).into_ty();
-            }
-        }
-        self.materialize_result(result)
+            PendingDiag::TupleTypeTestNeverMatches {
+                pat,
+                scrutinee,
+                tested,
+            } => TirDiagnostic::error(
+                pat,
+                TirTypeError::TupleTypeTestNeverMatches {
+                    scrutinee: self.plain_finalized(&scrutinee),
+                    tested: self.plain_finalized(&tested),
+                },
+            ),
+            PendingDiag::OrBindingConflict {
+                pat,
+                name,
+                first,
+                other,
+            } => TirDiagnostic::error(
+                pat,
+                TirTypeError::OrPatternBindingTypeMismatch {
+                    name,
+                    first_type: self.plain_finalized(&first),
+                    other_type: self.plain_finalized(&other),
+                },
+            ),
+            PendingDiag::LetElseMustDiverge { expr, got } => TirDiagnostic::error(
+                expr,
+                TirTypeError::LetElseMustDiverge {
+                    got: self.plain_finalized(&got),
+                },
+            ),
+        })
     }
 
-    /// `interface` (an existential) without the pins inference never solved.
+    /// The type an implicit unit's context wants when `null` alone does not
+    /// meet it.
+    fn unmet_unit_demand(&mut self, demand: UnitDemand) -> Option<ClosedTy> {
+        let (context, met) = match demand {
+            UnitDemand::Expected(expected) => {
+                // An error sentinel is a context already diagnosed - but not
+                // the one a variable nothing solved finalizes to: that has no
+                // report of its own, and it did not solve to unit.
+                let unsolved = self.table.resolve_completely(&expected).has_infer();
+                let expected = self.finalize_ty(&expected);
+                let met = !unsolved
+                    && (matches!(expected.kind(), InferTy::Error)
+                        || self.cached_equivalent(&expected, &Ty::null()));
+                (expected, met)
+            }
+            UnitDemand::Joined(others) => {
+                let others = self.finalize_ty(&others);
+                let met = self.cached_subtype(&others, &Ty::null());
+                (others, met)
+            }
+        };
+        (!met).then_some(context)
+    }
+
+    fn implicit_unit_diagnostic(
+        &mut self,
+        site: UnitSite,
+        context: &ClosedTy,
+        result: &WorkingResult<'db>,
+    ) -> TirDiagnostic<'db> {
+        // A context with a hole in it (`!error`) is compatible with
+        // anything, so nothing is known of what would fit it.
+        let whole = !context.has_error();
+        let mut primary = site.at;
+        let form = match site.form {
+            UnitSiteForm::BlockWithoutTail { last_value } => {
+                // A value of the wanted type right before the end of the
+                // block is the likelier slip than a missing one, and reports
+                // where its `;` is.
+                let discarded = last_value.filter(|(_, value)| {
+                    whole
+                        && result.type_of_expr.get(value).is_some_and(|ty| {
+                            !ty.has_error()
+                                && !matches!(ty.kind(), InferTy::Never)
+                                && !self.cached_subtype(ty, &Ty::null())
+                                && self.cached_subtype(ty, context)
+                        })
+                });
+                if let Some((stmt, _)) = discarded {
+                    primary = stmt.into();
+                }
+                ImplicitUnitForm::BlockWithoutTail {
+                    discards_value: discarded.is_some(),
+                }
+            }
+            UnitSiteForm::IfWithoutElse => ImplicitUnitForm::IfWithoutElse,
+            UnitSiteForm::BareReturn => ImplicitUnitForm::BareReturn,
+        };
+        TirDiagnostic::error(
+            primary,
+            TirTypeError::ImplicitUnit {
+                form,
+                expected: context.to_plain(),
+                admits_unit: whole && self.cached_subtype(&Ty::null(), context),
+            },
+        )
+    }
+
+    /// The report for `extra` escaping the clause `declared` at `at`; `None`
+    /// when `extra` holds nothing that can be thrown.
+    fn throws_violation(
+        &mut self,
+        at: ExprId,
+        declared: &ClosedTy,
+        extra: &ClosedTy,
+    ) -> Option<TirTypeError> {
+        // A synthetic effect parameter traces to a CALLBACK parameter: the
+        // report names it.
+        if let InferTy::TypeVar(param) = extra.kind()
+            && baml_type::is_synthetic_effect_param(param.name())
+            && let Some(callback_name) = self.callback_param_for_effect(param)
+        {
+            return Some(TirTypeError::CallbackThrowsContractViolation {
+                callback_name,
+                declared: declared.to_plain(),
+            });
+        }
+        let extra = throws_clause_union(crate::throw_facts::flatten_declared_ty_to_facts(
+            &extra.to_plain(),
+        ))?;
+        let declared = declared.to_plain();
+        let unknown_help = match &extra {
+            baml_type::Ty::Unknown => true,
+            baml_type::Ty::Union(members) => members.contains(&baml_type::Ty::Unknown),
+            _ => false,
+        }
+        .then(|| self.unknown_throws_help(&declared, at));
+        Some(TirTypeError::ThrowsContractViolation {
+            declared,
+            extra,
+            unknown_help,
+        })
+    }
+
+    /// How a finalized receiver type is spelled where a message takes a name.
+    fn finalized_name(&mut self, ty: &Ty) -> baml_type::Name {
+        baml_type::Name::new(self.plain_finalized(ty).spell(&self.viewpoint()))
+    }
+
+    fn interface_name(&self, interface: &InferInterface) -> baml_type::Name {
+        baml_type::Name::new(self.qualified_interface_display(interface))
+    }
+
     /// A note for each goal whose confirmed impl required a reported goal,
     /// the nearest first (rustc's "required for `X` to implement `I`"), all
     /// at the reported expression: they tie a bound replayed from an impl
     /// header back to the goal the program wrote. A self-satisfying impl
     /// repeats one requirement down its chain, which is noted once.
-    pub(super) fn required_for_notes(
+    fn required_for_notes(
         &mut self,
         at: ExprId,
         required_for: &[obligations::RequiredFor],
-    ) -> Vec<crate::diagnostics::RelatedNote<'db>> {
+    ) -> Vec<RelatedNote<'db>> {
         let vp = self.viewpoint();
-        let mut notes: Vec<crate::diagnostics::RelatedNote<'db>> = Vec::new();
+        let mut notes: Vec<RelatedNote<'db>> = Vec::new();
         for goal in required_for.iter().rev() {
             let interface = self.with_unsolved_pins_elided(&goal.interface.existential());
             let message = format!(
@@ -2256,22 +1552,20 @@ impl<'db> InferenceContext<'db> {
                 self.plain_finalized(&interface).render_with(&vp),
             );
             if notes.iter().all(|note| note.message != message) {
-                notes.push(crate::diagnostics::RelatedNote::new(
-                    crate::diagnostics::RelatedLocation::Expr(at),
-                    message,
-                ));
+                notes.push(RelatedNote::new(RelatedLocation::Expr(at), message));
             }
         }
         notes
     }
 
+    /// `interface` (an existential) without the pins inference never solved.
     /// A failed goal leaves its pins open - only the impl that proved it
     /// would have bound them - so they say nothing about what the user has
     /// to fix, and the interface reads better named by the part that DID
     /// resolve. Not a spelling rule: an unsolved type printing as `!error`
     /// is a true report of an inference failure and is left alone
     /// everywhere else.
-    pub(super) fn with_unsolved_pins_elided(&mut self, interface: &Ty) -> Ty {
+    fn with_unsolved_pins_elided(&mut self, interface: &Ty) -> Ty {
         let resolved = self.table.resolve_completely(interface);
         let InferTy::Interface(name, args, pins) = resolved.kind() else {
             return resolved;
@@ -2293,31 +1587,28 @@ impl<'db> InferenceContext<'db> {
 
     /// One recorded type, finalized: solved variables substituted,
     /// survivors erased to the local Error sentinel, unions
-    /// re-canonicalized (skipped for error-carrying types - the canonical
-    /// algebra is Error-tolerant and would collapse them arbitrarily).
+    /// re-canonicalized. Projections are left as they are in a type that
+    /// carries an error.
     /// The [`ClosedTy`] return IS the finalize guarantee: nothing leaves
     /// this function still carrying a variable.
     pub(super) fn finalize_ty(&mut self, ty: &Ty) -> ClosedTy {
-        let resolved = self.table.resolve_completely(ty);
-        let erased = erase_infer(&resolved);
+        let erased = erase_infer(&self.table.resolve_completely(ty));
         if erased.has_error() {
-            // Errors stay LOCAL, but the cleanup pass still runs: the
-            // union constructor above is identity-safe on error
-            // members, so one erased var no longer leaves the whole
-            // tree's unions syntactic.
             return self.canonicalize_unions(&erased);
         }
-        let reduced = self.reduce_projections(&erased, PROJECTION_FINALIZE_FUEL);
-        self.canonicalize_unions(&reduced)
+        self.canonicalize_unions(&self.reduce_projections(&erased, PROJECTION_FINALIZE_FUEL))
+    }
+
+    fn finalize_in_place(&mut self, ty: &mut Ty) {
+        *ty = self.finalize_ty(ty).into_ty();
     }
 
     /// Finalize a written type for runtime emission. This performs the same
     /// substitution, inference cleanup, and mandatory projection reduction as
     /// semantic finalization, but deliberately leaves every union node in its
     /// written order instead of applying union set algebra.
-    pub(super) fn finalize_emission_ty(&mut self, ty: &Ty) -> ClosedTy {
-        let resolved = self.table.resolve_completely(ty);
-        let erased = erase_infer(&resolved);
+    fn finalize_emission_ty(&mut self, ty: &Ty) -> ClosedTy {
+        let erased = erase_infer(&self.table.resolve_completely(ty));
         self.reduce_projections(&erased, PROJECTION_FINALIZE_FUEL)
     }
 
@@ -2349,7 +1640,7 @@ impl<'db> InferenceContext<'db> {
         self.deduped_unions_memo(ty, &mut memo)
     }
 
-    pub(super) fn deduped_unions_memo(&mut self, ty: &Ty, memo: &mut FxHashMap<Ty, Ty>) -> Ty {
+    fn deduped_unions_memo(&mut self, ty: &Ty, memo: &mut FxHashMap<Ty, Ty>) -> Ty {
         if let Some(cached) = memo.get(ty) {
             return cached.clone();
         }

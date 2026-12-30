@@ -42,7 +42,7 @@ use baml_compiler2_hir::{
     contributions::Definition,
     item_data,
     loc::DeclRef,
-    scope::{FileScopeId, ScopeKind},
+    scope::FileScopeId,
     semantic_index::{
         BindingId, ExprMetadataKey, ExprMetadataScope, FileSemanticIndex, PathResolution,
     },
@@ -213,7 +213,7 @@ fn find_local_usages(
         expr_body.root_expr,
         expr_body,
         ExprMetadataScope::Body(func_scope),
-        &source_map,
+        source_map,
     );
 
     // A defaults arena is a *forest* — one root per defaulted parameter, and
@@ -226,7 +226,7 @@ fn find_local_usages(
     for default in defaults.params.iter().flatten() {
         collector.collect(
             func_scope,
-            Some(default.expr.expr()),
+            Some(default.expr()),
             &defaults.defaults.exprs,
             ExprMetadataScope::ParameterDefault(func_scope),
             &defaults.defaults.source_map,
@@ -379,14 +379,10 @@ fn find_member_usages(
         }
 
         let sf_index = baml_compiler2_hir::file_semantic_index(db, sf);
-        for (scope_idx, scope) in sf_index.scopes.iter().enumerate() {
-            // Every body: a function's, and a global variable's initializer.
-            if !matches!(scope.kind, ScopeKind::Function | ScopeKind::Let) {
-                continue;
-            }
-            // The recorded item↔scope link (template-string scopes have a
-            // non-Function owner → skipped).
-            let owner_scope = sf_index.scope_ids[scope_idx];
+        for scope_idx in 0..sf_index.scopes.len() {
+            // Every body: a function's, a global variable's initializer, and
+            // an item's tag arguments. The recorded item↔scope link: a scope
+            // opened for no such item is skipped.
             let Some(owner) = crate::resolve::scope_body_owner(
                 db,
                 sf_index,
@@ -403,10 +399,7 @@ fn find_member_usages(
             let Some(source_map) = baml_compiler2_hir::body::body_source_map(db, owner) else {
                 continue;
             };
-            let Some(inference) = baml_compiler2_hir_ty::ide::infer_for_scope(db, owner_scope)
-            else {
-                continue;
-            };
+            let inference = baml_compiler2_hir_ty::infer::infer_body(db, owner);
 
             // Expression-level member sites. A dotted *name* (`p.name`)
             // lowers as a `Path` expression and can carry BOTH an
@@ -485,7 +478,7 @@ fn find_member_usages(
                     class,
                     &name,
                     expr_body,
-                    &source_map,
+                    source_map,
                     inference,
                     &mut results,
                 );

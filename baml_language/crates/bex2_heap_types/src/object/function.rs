@@ -4,8 +4,8 @@ use baml_type::TyTemplate;
 
 use crate::{
     AbiSlot, CellObject, ClassObject, FnPtr, ImplRuleObject, InterfaceBound, InterfaceObject,
-    LocalName, ObjectHeader, ObjectLayout, ObjectTail, PackageObject, SharedStr, ThinAccess,
-    ThinArc, ThinPtr, TypeHead, TypeObject, Value, arena::ArenaList,
+    LocalName, ObjectHeader, ObjectLayout, ObjectTail, PackageObject, SharedStr, TagEntry,
+    ThinAccess, ThinArc, ThinPtr, TypeHead, TypeObject, Value, arena::ArenaList,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -91,11 +91,16 @@ pub struct RawFunctionObject {
     pub value_args: ArenaList<RawFunctionValueParam>,
     /// Optional return/throws signature metadata (`None` when reflection is unused).
     pub signature: Option<ThinPtr<FunctionSignatureMeta>>,
+    /// Typed `@` tags attached to the declaration, in declaration order.
+    pub tags: ArenaList<TagEntry>,
     /// How many variable cells a closure of it captures.
     pub capture_count: u32,
     /// Minimum number of bound type arguments required by the compiled body
     /// (`0` when the body reads no caller `TypeArgRef` slots).
     pub body_required_type_args: u16,
+    /// A `macro function`. Code compiled at run time links to it, and reflection
+    /// does not show it.
+    pub is_macro: bool,
 }
 const _: () = assert!(::core::mem::offset_of!(RawFunctionObject, entry) == 8);
 
@@ -111,8 +116,10 @@ impl RawFunctionObject {
         type_args: ArenaList<RawFunctionTypeParam>,
         value_args: ArenaList<RawFunctionValueParam>,
         signature: Option<ThinPtr<FunctionSignatureMeta>>,
+        tags: ArenaList<TagEntry>,
         capture_count: u32,
         body_required_type_args: u16,
+        is_macro: bool,
     ) -> Self {
         Self {
             header: ObjectHeader::new(ObjectLayout::RawFunction),
@@ -125,8 +132,10 @@ impl RawFunctionObject {
             type_args,
             value_args,
             signature,
+            tags,
             capture_count,
             body_required_type_args,
+            is_macro,
         }
     }
 }

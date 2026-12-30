@@ -350,7 +350,7 @@ pub fn compile_dynamic_scion(
             continue;
         }
         let expose = match &lf.key {
-            FuncKey::Free(_) => lf.body.origin != baml_bcu::mir::FunctionOrigin::Internal,
+            FuncKey::Free(_) => lf.body.origin.is_exported(),
             FuncKey::Method { .. }
             | FuncKey::InterfaceDefault { .. }
             | FuncKey::DefaultImplMethod { .. }

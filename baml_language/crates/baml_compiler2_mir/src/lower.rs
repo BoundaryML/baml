@@ -2145,7 +2145,7 @@ struct LoweringContext<'a, 'db> {
 
     // AST expression body and source map
     body: AstExprBody,
-    source_map: Option<AstSourceMap>,
+    source_map: Option<&'db AstSourceMap>,
     file: baml_base::SourceFile,
     func_loc: Option<FunctionLoc<'db>>,
     let_loc: Option<LetLoc<'db>>,
@@ -2965,7 +2965,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         func_loc: FunctionLoc<'db>,
         tables: crate::inference_provider::InferenceTables<'db>,
         expr_body: AstExprBody,
-        source_map: Option<AstSourceMap>,
+        source_map: Option<&'db AstSourceMap>,
         opt: crate::OptLevel,
     ) -> Self {
         let file = func_loc.file(db);
@@ -3075,7 +3075,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let_loc: LetLoc<'db>,
         tables: crate::inference_provider::InferenceTables<'db>,
         expr_body: AstExprBody,
-        source_map: Option<AstSourceMap>,
+        source_map: Option<&'db AstSourceMap>,
         opt: crate::OptLevel,
     ) -> Self {
         let file = let_loc.file(db);
@@ -3150,7 +3150,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         owner: baml_compiler2_hir::body::BodyOwnerId<'db>,
         tables: crate::inference_provider::InferenceTables<'db>,
         expr_body: AstExprBody,
-        source_map: Option<AstSourceMap>,
+        source_map: Option<&'db AstSourceMap>,
         opt: crate::OptLevel,
     ) -> Self {
         let file = owner.file(db);
@@ -3165,10 +3165,15 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     .name
                     .clone()
             }
-            _ => unreachable!("new_for_tag_owner only accepts ClassTags or EnumTags"),
+            baml_compiler2_hir::body::BodyOwnerId::FunctionTags(function) => {
+                baml_compiler2_hir::item_data::function_data(db, function)
+                    .name
+                    .clone()
+            }
+            _ => unreachable!("new_for_tag_owner only accepts a declaration's tags"),
         };
         let scope_id = baml_compiler2_hir::body::body_scope(db, owner)
-            .expect("every item-tree class/enum has a recorded scope")
+            .expect("every tagged declaration has a recorded tag scope")
             .file_scope_id(db);
 
         let inference = tables.body();
@@ -5433,21 +5438,21 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// Build a `Span` from an expression's source range.
     /// Returns `None` if no source map is available (e.g. synthesized bodies).
     fn span_for_expr(&self, expr_id: AstExprId) -> Option<baml_base::Span> {
-        let sm = self.source_map.as_ref()?;
+        let sm = self.source_map?;
         let range = sm.expr_span(expr_id);
         Some(baml_base::Span::new(self.file.file_id(self.db), range))
     }
 
     /// Build a `Span` from a pattern's source range.
     fn span_for_pat(&self, pat_id: AstPatId) -> Option<baml_base::Span> {
-        let sm = self.source_map.as_ref()?;
+        let sm = self.source_map?;
         let range = sm.pattern_span(pat_id);
         Some(baml_base::Span::new(self.file.file_id(self.db), range))
     }
 
     /// Build a `Span` from a statement's source range.
     fn span_for_stmt(&self, stmt_id: AstStmtId) -> Option<baml_base::Span> {
-        let sm = self.source_map.as_ref()?;
+        let sm = self.source_map?;
         let range = sm.stmt_span(stmt_id);
         Some(baml_base::Span::new(self.file.file_id(self.db), range))
     }
@@ -5551,7 +5556,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.never_entered();
         }
 
-        self.lower_default_parameter_prologue(func_data, &parameter_defaults)?;
+        self.lower_default_parameter_prologue(func_data, parameter_defaults)?;
         self.lower_trace_hook_prologue(func_loc)?;
         self.lower_cleanup_guard_prologue(func_loc, ret);
 
@@ -5826,7 +5831,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     fn lower_default_parameter_prologue(
         &mut self,
         func_data: &baml_compiler2_hir::item_data::FunctionData,
-        parameter_defaults: &baml_compiler2_hir::signature::FunctionParameterDefaults,
+        parameter_defaults: &'db baml_compiler2_hir::signature::FunctionParameterDefaults,
     ) -> Lowered<()> {
         for (index, param) in func_data.params.iter().enumerate() {
             let Some(default_ref) = parameter_defaults.param_default(index) else {
@@ -5866,7 +5871,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             let value_place = self.value_place(value);
             self.with_temp_scope(|this| {
                 this.lower_default_expr(
-                    default_ref.expr.expr(),
+                    default_ref.expr(),
                     &parameter_defaults.defaults,
                     value_place.clone(),
                 )
@@ -5889,7 +5894,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     fn lower_default_expr(
         &mut self,
         expr_id: AstExprId,
-        defaults: &baml_compiler2_ast::FunctionDefaults,
+        defaults: &'db baml_compiler2_ast::FunctionDefaults,
         dest: Place,
     ) -> Lowered<()> {
         let inference = self.tables.parameter_defaults().ok_or_else(|| {
@@ -5899,7 +5904,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             &mut self.body,
             with_bare_value_bases(defaults.exprs.clone(), inference),
         );
-        let saved_source_map = self.source_map.replace(defaults.source_map.clone());
+        let saved_source_map = self.source_map.replace(&defaults.source_map);
         let saved_metadata_scope = self.current_metadata_scope;
         self.current_metadata_scope = MetadataScope::ParameterDefault(self.current_scope);
         let saved_inference = std::mem::replace(&mut self.inference, inference);
@@ -6103,6 +6108,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // Declare return place _0, then parameter locals _1..=_n.
         let ret = self.declare_local(Some(Name::new("_0")), ret_local_ty);
 
+        // Labels, as in the type: a variable that a macro declares has another name.
+        let sig_param_names: Vec<String> = (param_types.iter())
+            .map(|param| param.name.as_ref().map(ToString::to_string))
+            .map(Option::unwrap_or_default)
+            .collect();
         let mut sig_param_types = Vec::with_capacity(func_def.params.len());
         let mut sig_display_param_types = Vec::with_capacity(func_def.params.len());
         let mut takes_never = false;
@@ -6140,7 +6150,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 generic_param_bounds: Vec::new(),
                 display_param_types: sig_display_param_types,
                 display_return_type: sig_display_return_type,
-                param_names: func_def.params.iter().map(|p| p.name.to_string()).collect(),
+                param_names: sig_param_names,
                 param_has_default: func_def
                     .params
                     .iter()
@@ -6162,7 +6172,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     ///
     /// A scope nested within the function being lowered is preferred.
     fn closure_scope(&self, expr_id: AstExprId) -> Option<FileScopeId> {
-        let Some(sm) = &self.source_map else {
+        let Some(sm) = self.source_map else {
             return Some(self.current_scope);
         };
         let span = sm.expr_span(expr_id);
@@ -6392,91 +6402,39 @@ impl<'db> LoweringContext<'_, 'db> {
         segments: &[baml_compiler2_ast::TemplateSegment],
         dest: Place,
     ) -> Lowered<()> {
-        // ── Resolve the tag function. TIR (M4d.3) already validated it is a
-        //    //baml:tagged_string fn whose first param is
-        //    `body: (...) -> baml.TaggedString`; resolve again for its callee
-        //    + signature (the body-lambda param names/types). ──
-        let tag_span_start = self
-            .source_map
-            .as_ref()
-            .map(|sm| sm.expr_span(tag).start())
-            .unwrap_or_default();
-        // Prefer the resolution TIR recorded for the tag expression. A qualified
-        // tag like `ai.prompt` is a multi-segment path whose `func_loc`
-        // lives in `resolutions` (`infer_multi_segment_path`); resolving only
-        // the bare last segment (`prompt`) in the user's scope would miss it.
-        // Fall back to bare-name resolution for unqualified, in-file tags.
-        let tag_func_loc = self
-            .tir_resolution(tag)
-            .and_then(|r| resolution_func_loc(r))
-            .or_else(|| {
-                let tag_name = match &self.body.exprs[tag] {
-                    AstExpr::Path(segs) => segs.last().cloned(),
-                    _ => None,
-                };
-                match tag_name.as_ref().map(|n| {
-                    resolve_name_at_in_scope(
-                        self.db,
-                        self.file,
-                        tag_span_start,
-                        n,
-                        self.scope_func_name.as_ref(),
-                    )
-                }) {
-                    Some(
-                        ResolvedName::Item(Definition::Function(fl))
-                        | ResolvedName::Builtin(Definition::Function(fl)),
-                    ) => Some(fl),
-                    _ => None,
-                }
-            });
-        let Some(tag_func_loc) = tag_func_loc else {
+        // ── The tag function, as the checker resolved it: marked
+        //    `//baml:tagged_string`, with a first parameter
+        //    `body: (...) -> baml.TaggedString`. ──
+        let Some(&crate::inference_provider::MemberResolution::Free { func: tag_callee }) =
+            self.tir_resolution(tag)
+        else {
             // Unreachable in well-typed programs (TIR rejects non-function
             // tags); guard so codegen never proceeds on a malformed tag.
             return Err(
                 self.internal_error("tagged-template tag did not resolve to a function", expr_id)
             );
         };
-        let tag_callee = DeclRef::Source(tag_func_loc);
 
         // ── Body-lambda params + closure type from the tag's `body` param. ──
-        let tag_sig = baml_compiler2_hir::signature::function_signature(self.db, tag_func_loc);
-        let tag_pkg_info = file_package(self.db, tag_func_loc.file(self.db));
-        let tag_pkg_items = package_items(self.db, tag_pkg_info.root);
+        let tag_sig = baml_compiler2_hir_ty::callable::callable_signature(self.db, tag_callee);
+        // An effect that `body` does not write is a type parameter of the tag, which
+        // this function does not have: the closure can throw anything.
+        let frame = callable_generic_frame(self.db, tag_callee).params;
+        let any_effect = baml_type_runtime::bind_type_vars(
+            &frame,
+            &frame.iter().map(|_| Tir2Ty::Unknown).collect::<Vec<_>>(),
+        );
+        let body_ty = (tag_sig.params.first())
+            .map(|param| baml_type_runtime::substitute_ty(&param.ty, &any_effect));
         let mut body_params: Vec<(Name, RuntimeTy)> = Vec::new();
-        let closure_ty = match tag_sig.params.first().map(|p| &*p.ty) {
-            Some(
-                body_te @ baml_compiler2_ast::TypeExpr {
-                    kind: baml_compiler2_ast::TypeExprKind::Function { params, .. },
-                    ..
-                },
-            ) => {
-                for (i, p) in params.iter().enumerate() {
-                    let name = p
-                        .name
-                        .clone()
-                        .unwrap_or_else(|| Name::new(format!("__arg{i}")));
-                    let tir_ty = lower_expr_in_scope(
-                        self.db,
-                        &p.ty,
-                        tag_pkg_items,
-                        &tag_pkg_info.namespace_path,
-                        &[],
-                        &FxHashMap::default(),
-                        None,
-                    );
-                    body_params.push((name, self.runtime().convert(&tir_ty)));
+        let closure_ty = match &body_ty {
+            Some(ty @ Tir2Ty::Function { params, .. }) => {
+                for (i, param) in params.iter().enumerate() {
+                    let name =
+                        (param.name.clone()).unwrap_or_else(|| Name::new(format!("__arg{i}")));
+                    body_params.push((name, self.runtime().convert(&param.ty)));
                 }
-                let tir_ty = lower_expr_in_scope(
-                    self.db,
-                    body_te,
-                    tag_pkg_items,
-                    &tag_pkg_info.namespace_path,
-                    &[],
-                    &FxHashMap::default(),
-                    None,
-                );
-                self.runtime().convert(&tir_ty)
+                self.runtime().convert(ty)
             }
             _ => RuntimeTy::Null,
         };
@@ -6496,16 +6454,10 @@ impl<'db> LoweringContext<'_, 'db> {
         // `body` parameter (a tag with type parameters of its own needs
         // explicit arguments, which a template cannot write); that effect is
         // the body closure's.
-        let frame = callable_generic_frame(self.db, tag_callee).params;
-        let body_throws =
-            match baml_compiler2_hir_ty::callable::callable_signature(self.db, tag_callee)
-                .params
-                .first()
-                .map(|param| &param.ty)
-            {
-                Some(Tir2Ty::Function { throws, .. }) => Some((**throws).clone()),
-                _ => None,
-            };
+        let body_throws = match tag_sig.params.first().map(|param| &param.ty) {
+            Some(Tir2Ty::Function { throws, .. }) => Some((**throws).clone()),
+            _ => None,
+        };
         let closure_throws =
             match crate::dispatch::operand_ty(self.interner, self.builder.declared(), &closure_op)
                 .map(Tir2Ty::from)
@@ -7171,13 +7123,14 @@ impl LoweringContext<'_, '_> {
 
             AstExpr::SiteToken(site) => {
                 let mir_site = match site {
-                    baml_compiler2_ast::SiteToken::File => SiteToken::File,
+                    baml_compiler2_ast::SiteToken::File
+                    | baml_compiler2_ast::SiteToken::QuoteFile => SiteToken::File,
                     baml_compiler2_ast::SiteToken::Line => SiteToken::Line,
                     baml_compiler2_ast::SiteToken::Column => SiteToken::Column,
                     baml_compiler2_ast::SiteToken::Function => SiteToken::Function,
                     baml_compiler2_ast::SiteToken::PackageName => SiteToken::PackageName,
                 };
-                if self.is_inline_lowering {
+                if self.is_inline_lowering && site != baml_compiler2_ast::SiteToken::QuoteFile {
                     self.builder.assign(dest, Rvalue::Site(mir_site));
                 } else {
                     let rvalue = self.materialize_site_token(mir_site, expr_id);
@@ -10356,10 +10309,12 @@ impl<'db> LoweringContext<'_, 'db> {
                 Rvalue::Use(Operand::Constant(Constant::String(path)))
             }
             SiteToken::Line | SiteToken::Column => {
-                let text = self.file.text(self.db);
+                let text = self.file.written_text(self.db);
                 let byte_offset = self
                     .span_for_expr(expr_id)
-                    .map_or(0usize, |s| usize::from(s.range.start()))
+                    .map_or(0usize, |s| {
+                        usize::from(self.file.written_range(self.db, s.range).start())
+                    })
                     .min(text.len());
                 let (line, col) = byte_offset_to_line_col(text, byte_offset);
                 let value = if matches!(token, SiteToken::Line) {

@@ -19,9 +19,9 @@ use baml_syntax::{
         GenericArgs, GenericParamList, IfExpr, IfLetExpr, IndexExpr, IsExpr, LambdaExpr,
         LiteralExpr, MapEntry, MapLiteral, MatchArm, MatchExpr, MatchGuard, MatchParen,
         ObjectField, ObjectLiteral, OptionalCallExpr, OptionalFieldAccessExpr, OptionalIndexExpr,
-        ParenExpr, PathExpr, PathSegment, ReturnExpr, SiteTokenExpr, SpawnExpr, SpreadElement,
-        TaggedTemplateExpr, ThrowExpr, ThrowsClause, TraceBinding, TupleExpr, TupleFieldExpr,
-        TypeAscription, UnaryExpr, UpcastExpr, WithClause,
+        ParenExpr, PathExpr, PathSegment, QuoteExpr, ReturnExpr, SiteTokenExpr, SpawnExpr,
+        SpreadElement, TaggedTemplateExpr, ThrowExpr, ThrowsClause, TraceBinding, TupleExpr,
+        TupleFieldExpr, TypeAscription, UnaryExpr, UpcastExpr, WithClause,
     },
     ops::{AssignOp, BinaryOp, IS_BINDING_POWER, PREFIX_BINDING_POWER, UnaryOpToken},
     token::{
@@ -37,17 +37,17 @@ use baml_syntax::{
 use crate::{
     cursor::{Cursor, Mark},
     error::ParseError,
-    items::{Annotation, StringSite, dotted_name, param_list, string_lit},
+    items::{Annotation, StringSite, at_macro_attribute, dotted_name, param_list, string_lit},
     lookahead::{
-        PATH_SEGMENT, PLAIN_WORD, at_binding_intro, at_catch_clause_start,
-        brace_literal_before_body, brace_looks_like_fields, looks_like_generic_args,
-        looks_like_generic_lambda, looks_like_lambda, looks_like_map,
+        PATH_SEGMENT, PLAIN_WORD, at_binding_intro, at_catch_clause_start, at_implements_head,
+        at_throws_clause, brace_literal_before_body, brace_looks_like_fields,
+        looks_like_generic_args, looks_like_generic_lambda, looks_like_lambda, looks_like_map,
         looks_like_qualified_projection, looks_like_upcast,
     },
     parser::{Parse, Parser},
     patterns::{pattern, pattern_after_introducer},
     stmts::{block, body_block},
-    types::{MEMBER_NAME, any_type, qualified_path_expr},
+    types::{MEMBER_NAME, any_type, eat_throws, qualified_path_expr},
 };
 
 bitflags::bitflags! {
@@ -123,15 +123,21 @@ pub(crate) const EXPR_START: KindSet = EXPR_NAME
 
 /// Item keywords no statement can begin with: inside a block or an arm list
 /// one of these means the `}` was forgotten. `client` begins a path, `test`
-/// and `testset` a nested test.
+/// and `testset` a nested test. `implements` is a name unless it heads an
+/// implementation; see [`at_item_keyword`].
 pub(crate) const ITEM_KEYWORD: KindSet = KindSet::new(&[
     TokenKind::Class,
     TokenKind::Enum,
     TokenKind::Interface,
     TokenKind::Function,
-    TokenKind::Implements,
     TokenKind::Implement,
 ]);
+
+/// Whether an item no block can hold begins at the cursor, with the `#[...]` of
+/// its macros.
+pub(crate) fn at_item_keyword(cur: Cursor<'_>) -> bool {
+    cur.at_set(ITEM_KEYWORD) || at_implements_head(cur) || at_macro_attribute(cur)
+}
 
 /// Statement keywords: inside a brace literal one of these means the `}`
 /// was forgotten.
@@ -669,10 +675,45 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
             None => AnyExpr::Bogus(rejected),
         });
     }
+    if at_quote(p.cur, r)
+        && let Some(kw) = p.cur.eat::<ctx::Quote>()
+        && let Some(l) = p.cur.eat::<punct::LBrace>()
+    {
+        return Ok(AnyExpr::Quote(quote_expr(p, kw, l)));
+    }
     if let Some(head) = p.cur.eat_set::<NameToken>(EXPR_NAME) {
         return Ok(AnyExpr::Path(PathExpr::parse(p, head)));
     }
     Err(p.missing("expression"))
+}
+
+/// At `quote {` on one line, unless the braces are the body of the construct
+/// around it (`if quote { … }`) or can only hold the fields of an object:
+/// `quote { a: 1 }`, `quote { a, b }`, `quote { ...q }`. `quote { }` and
+/// `quote { a }` are code.
+fn at_quote(cur: Cursor<'_>, r: Restrictions) -> bool {
+    let open = cur.pos() + 1;
+    cur.at(TokenKind::Quote)
+        && cur.nth_is(1, TokenKind::LBrace)
+        && !cur.newline_between_sig(cur.pos(), open)
+        && (cur.nth_is(2, TokenKind::RBrace)
+            || cur.nth_is(3, TokenKind::RBrace)
+            || !brace_looks_like_fields(cur, open))
+        && r.brace_literal_allowed(cur, open)
+}
+
+/// `quote { … }` after its `{`.
+fn quote_expr(p: &mut Parser<'_, '_>, kw: Token!["quote"], l: Token!["{"]) -> Id<QuoteExpr> {
+    if p.in_quote {
+        p.error(
+            "a `quote` cannot be inside another `quote`",
+            p.cur.token_range(kw.idx),
+        );
+    }
+    let outer = std::mem::replace(&mut p.in_quote, true);
+    let body = block(p, l);
+    p.in_quote = outer;
+    p.alloc(Mark::of(kw), QuoteExpr { kw, body })
 }
 
 /// `x`, `a.b.c`: a name and the `.segment`s that follow it. The first segment
@@ -970,15 +1011,12 @@ impl Parse for LambdaExpr {
         let mark = rejected_generics.map_or(Mark::of(l), |bogus| p.mark_of(AnyNodeId::of(bogus)));
         let params = param_list(p, l, Annotation::Optional);
         let arrow = p.expect_in::<AnyArrow>("'->' after lambda parameters");
-        let ret = if p.cur.at(TokenKind::LBrace) || p.cur.at(TokenKind::Throws) {
+        let ret = if p.cur.at(TokenKind::LBrace) || at_throws_clause(p.cur) {
             None
         } else {
             any_type(p).ok()
         };
-        let throws = p
-            .cur
-            .eat::<kw::Throws>()
-            .map(|kw| ThrowsClause::parse(p, kw));
+        let throws = eat_throws(p).map(|kw| ThrowsClause::parse(p, kw));
         let body = body_block(p, "lambda body '{'");
         p.alloc(
             mark,
@@ -1163,7 +1201,7 @@ fn match_with_scrutinee(
     let mut arms = Vec::new();
     let mut saw_line = false;
     if l.is_ok() {
-        while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() && !p.cur.at_set(ITEM_KEYWORD) {
+        while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() && !at_item_keyword(p.cur) {
             saw_line = true;
             if !crate::patterns::at_pattern_start(p.cur) {
                 p.unexpected("pattern");
@@ -1267,7 +1305,7 @@ impl Parse for CatchClause {
         let mut arms = Vec::new();
         let mut saw_line = false;
         if lbrace.is_ok() {
-            while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() && !p.cur.at_set(ITEM_KEYWORD) {
+            while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() && !at_item_keyword(p.cur) {
                 saw_line = true;
                 if !crate::patterns::at_pattern_start(p.cur) {
                     p.unexpected("pattern");

@@ -128,7 +128,6 @@ jobs:
             ':.github/workflows/nightly-release.yml' \
             ':.github/workflows/cargo-tests.reusable.yaml' \
             ':.github/workflows/compiler-tests.reusable.yaml' \
-            ':.github/workflows/size-gate.reusable.yaml' \
           ; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
@@ -583,22 +582,6 @@ jobs:
       BAML_SCCACHE_R2_ACCESS_KEY_ID: ${{ secrets.BAML_SCCACHE_R2_ACCESS_KEY_ID }}
       BAML_SCCACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.BAML_SCCACHE_R2_SECRET_ACCESS_KEY }}
 
-  size-gate:
-    name: "Size Gate"
-    needs: determine_changes
-    # Disabled: two fat-LTO release builds per push for an advisory comment.
-    # To re-enable, restore the condition below and the schedule in
-    # size-gate-baseline-refresh.yml.
-    if: false # needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/size-gate.reusable.yaml
-    # Structural mapping only; see cargo-tests above.
-    secrets:
-      BAML_SCCACHE_R2_ACCESS_KEY_ID: ${{ secrets.BAML_SCCACHE_R2_ACCESS_KEY_ID }}
-      BAML_SCCACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.BAML_SCCACHE_R2_SECRET_ACCESS_KEY }}
-    permissions:
-      contents: read
-      pull-requests: write
-
   grammar-tests:
     name: "Grammar Tests"
     runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium
@@ -745,11 +728,6 @@ jobs:
       - documentation-snippets
       - grammar-tests
       - linguist-compile-gate
-      # NOTE: size-gate is intentionally NOT a required gate. It is an
-      # informational signal (PR comment + daily baseline auto-refresh), not
-      # a merge blocker: a size bump must never block the merge queue or force
-      # a full CI re-run. Drift is caught by the daily refresh PR and by
-      # reviewers eyeballing the size-gate comment, not by failing CI here.
     # Only run if something failed or was cancelled (otherwise skip → success)
     if: ${{ failure() || cancelled() }}
     steps:

@@ -1245,6 +1245,7 @@ fn p2_effects_bounds_proof_and_package_init_skipped() {
         key: FuncKey::PackageInit,
         file: None,
         body: bytecode(0, f_init.clone()),
+        tags: Vec::new(),
     });
     module.init_func = Some(init_id);
 
@@ -1306,6 +1307,7 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
             key: FuncKey::Free(name),
             file: None,
             body: builtin_fn(2, native_key),
+            tags: Vec::new(),
         });
     }
 

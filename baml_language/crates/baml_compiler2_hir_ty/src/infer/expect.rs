@@ -1,8 +1,11 @@
 //! What an expectation says about containers, spreads and constructors.
 
-use super::*;
+use super::{
+    Expectation, Expr, ExprBody, ExprId, InferTy, InferenceContext, PendingDiag, SpreadContainer,
+    Ty, substitute_params,
+};
 
-impl<'db> InferenceContext<'db> {
+impl InferenceContext<'_> {
     /// The expectation's SHAPE for aggregate-literal adoption: nominal
     /// aliases expanded through the oracle (fuel-bounded), so the
     /// recursive `baml.json.json` union answers structurally.
@@ -13,26 +16,18 @@ impl<'db> InferenceContext<'db> {
 
     /// The type an alias head denotes, for the tiers that need a type's
     /// SHAPE - the recursive `baml.json.json` union answers structurally.
+    /// A generic alias on a cycle is an error at its declaration (E0068) and
+    /// stays a name: unfolding `Tree<T> = T | Tree<T>[]` against another of
+    /// its instantiations has no end.
     pub(super) fn expand_alias_ty(&self, ty: &Ty) -> Ty {
-        crate::impls::expand_alias_head(ty, &self.facts)
-    }
-
-    /// Recursively expands `GenericTypeAlias` occurrences (bounded by `fuel`)
-    /// so structural unification in `eq_piece` sees through transparent
-    /// generic aliases without touching non-generic (potentially recursive)
-    /// `TypeAlias` heads.
-    pub(super) fn expand_generic_aliases_deep(&self, ty: &Ty, fuel: u8) -> Ty {
-        if fuel == 0 {
+        if let InferTy::GenericTypeAlias(name, _) = ty.kind()
+            && crate::lower::package_alias_cycles(self.db, name.root())
+                .binary_search(name)
+                .is_ok()
+        {
             return ty.clone();
         }
-        if matches!(ty.kind(), InferTy::GenericTypeAlias(..)) {
-            let expanded = self.expand_alias_ty(ty);
-            if expanded == *ty {
-                return expanded;
-            }
-            return self.expand_generic_aliases_deep(&expanded, fuel - 1);
-        }
-        ty.map_children(|child| self.expand_generic_aliases_deep(child, fuel))
+        crate::impls::expand_alias_head(ty, &self.facts)
     }
 
     /// The sole concrete function type at a callback root: `ty` itself, or
@@ -43,9 +38,9 @@ impl<'db> InferenceContext<'db> {
     /// function arms remain ambiguous and provide no context. The traversal is
     /// fuel-bounded because recursive aliases are valid types but cannot offer
     /// a finite unique callback shape.
-    pub(super) fn callback_root_fn(&mut self, ty: &Ty) -> Option<Ty> {
+    pub(super) fn callback_root_fn(&self, ty: &Ty) -> Option<Ty> {
         fn collect(
-            this: &mut InferenceContext<'_>,
+            this: &InferenceContext<'_>,
             ty: &Ty,
             callback: &mut Option<Ty>,
             fuel: u8,
@@ -62,12 +57,9 @@ impl<'db> InferenceContext<'db> {
                     *callback = Some(expanded);
                     true
                 }
-                InferTy::Union(members) => {
-                    let members = members.to_vec();
-                    members
-                        .iter()
-                        .all(|member| collect(this, member, callback, fuel.saturating_sub(1)))
-                }
+                InferTy::Union(members) => members
+                    .iter()
+                    .all(|member| collect(this, member, callback, fuel - 1)),
                 InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..) => false,
                 _ => true,
             }
@@ -79,131 +71,114 @@ impl<'db> InferenceContext<'db> {
             .flatten()
     }
 
-    /// The element an ARRAY literal adopts from its expectation: the
-    /// expected list itself, or the UNIQUE list member of an expected
-    /// union - expected-type propagation into aggregates (r-a's
-    /// coercion to the expectation). Arrays are INVARIANT (spec:
-    /// Variance), so this adoption is what makes `[1, 2, 3]` a
-    /// `json[]` against the recursive `json` union; an ambiguous
-    /// multi-list union adopts nothing and the literal synthesizes.
-    pub(super) fn expected_list_element(&mut self, expected: &Expectation) -> Option<Ty> {
+    /// The one arm of an expected type that `pick` accepts: the expected type
+    /// itself, or the UNIQUE such member of an expected union. Containers are
+    /// INVARIANT (spec: Variance), so adopting it is what makes `[1, 2, 3]` a
+    /// `json[]` against the recursive `json` union; an ambiguous union adopts
+    /// nothing and the literal synthesizes.
+    fn expected_arm<T: PartialEq>(
+        &mut self,
+        expected: &Expectation,
+        pick: impl Fn(&Ty) -> Option<T>,
+    ) -> Option<T> {
         let shape = self.expectation_shape(expected)?;
-        self.unique_expected_arm(
-            &shape,
-            |arm| match arm.kind() {
-                InferTy::List(element) => Some(element.clone()),
-                _ => None,
-            },
-            PartialEq::eq,
-        )
+        self.unique_expected_arm(&shape, pick, PartialEq::eq)
     }
 
+    /// The element type an array literal adopts from its expectation.
+    pub(super) fn expected_list_element(&mut self, expected: &Expectation) -> Option<Ty> {
+        self.expected_arm(expected, |arm| match arm.kind() {
+            InferTy::List(element) => Some(element.clone()),
+            _ => None,
+        })
+    }
+
+    /// The slot types a tuple literal of `arity` adopts from its expectation.
     pub(super) fn expected_tuple_elements(
         &mut self,
         expected: &Expectation,
         arity: usize,
     ) -> Option<Vec<Ty>> {
-        let shape = self.expectation_shape(expected)?;
-        self.unique_expected_arm(
-            &shape,
-            |arm| match arm.kind() {
-                InferTy::Tuple(elements) if elements.len() == arity => Some(elements.to_vec()),
-                _ => None,
-            },
-            PartialEq::eq,
-        )
+        self.expected_arm(expected, |arm| match arm.kind() {
+            InferTy::Tuple(elements) if elements.len() == arity => Some(elements.to_vec()),
+            _ => None,
+        })
     }
 
-    /// The MAP literal's counterpart of `expected_list_element`.
+    /// The key and value types a map literal adopts from its expectation.
     pub(super) fn expected_map_entry(&mut self, expected: &Expectation) -> Option<(Ty, Ty)> {
-        let shape = self.expectation_shape(expected)?;
-        self.unique_expected_arm(
-            &shape,
-            |arm| match arm.kind() {
-                InferTy::Map { key, value, .. } => Some((key.clone(), value.clone())),
-                _ => None,
-            },
-            PartialEq::eq,
-        )
+        self.expected_arm(expected, |arm| match arm.kind() {
+            InferTy::Map { key, value, .. } => Some((key.clone(), value.clone())),
+            _ => None,
+        })
     }
 
     /// Types the operand of a `...operand` in a list or map literal and
-    /// answers its type as written and its SHAPE: unsolved variables
-    /// committed from their bounds, aliases expanded (a recursive alias
-    /// exposes its root), unions normalized.
+    /// answers what it contributes: what `pick` reads off its SHAPE (unsolved
+    /// variables committed from their bounds, aliases expanded, unions
+    /// normalized), or `None` after reporting that the operand is statically
+    /// no `container`. An operand whose own typing already failed stays quiet.
     ///
     /// The operand is typed exactly once, with no expectation. The literal's
     /// own expectation says nothing about the operand as a whole: the
     /// literal is a fresh container, so only the operand's element (or key
     /// and value) types meet it, in [`Self::check_spread_part`]. The throws
     /// and divergence of the operand flow as any subexpression's do.
-    pub(super) fn spread_operand_shape(&mut self, body: &ExprBody, operand: ExprId) -> (Ty, Ty) {
+    ///
+    /// Only a type whose shape IS the container qualifies. A nullable one, a
+    /// union with any other member (the `baml.json.json` union included),
+    /// `unknown`, a class, an interface existential, a type variable (a bound
+    /// is an interface, never a container) and a variable inference has no
+    /// evidence for are all rejected: nothing is spread dynamically and
+    /// `null` is never read as an empty container. `never` has no values, so
+    /// it contributes nothing and is accepted as any diverging element is.
+    fn infer_spread<T>(
+        &mut self,
+        body: &ExprBody,
+        operand: ExprId,
+        container: SpreadContainer,
+        pick: impl Fn(&Ty) -> Option<T>,
+    ) -> Option<T> {
         let ty = self.infer_expr(body, operand, &Expectation::None);
         // The operand's value is consumed here. An implicit unit it carries
         // is a `null` operand, which the shape test rejects by itself.
         self.take_units(operand);
         let shape = self.structurally_resolve(&ty);
-        (ty, shape)
-    }
-
-    /// The element type a `...operand` contributes to a list literal, or
-    /// `None` after reporting that the operand is statically no list.
-    ///
-    /// Only a type whose shape IS a list qualifies. A nullable list, a union
-    /// with any other member (the `baml.json.json` union included),
-    /// `unknown`, a map, a class, an interface existential, a type variable
-    /// (a bound is an interface, never a list) and a variable inference has
-    /// no list evidence for are all rejected: nothing is spread dynamically
-    /// and `null` is never read as an empty list. `never` has no values, so
-    /// it contributes nothing and is accepted as any diverging element is.
-    pub(super) fn infer_list_spread(&mut self, body: &ExprBody, operand: ExprId) -> Option<Ty> {
-        let (ty, shape) = self.spread_operand_shape(body, operand);
-        match shape.kind() {
-            InferTy::List(element) => Some(element.clone()),
-            InferTy::Never => Some(Ty::never()),
-            _ => {
-                self.reject_spread_operand(operand, ty, &shape, SpreadContainer::List);
-                None
-            }
+        let part = pick(&shape);
+        if part.is_none() && !ty.has_error() && !shape.has_error() {
+            self.report(PendingDiag::InvalidSpreadOperand {
+                expr: operand,
+                ty,
+                container,
+            });
         }
+        part
     }
 
-    /// The key and value types a `...operand` contributes to a map literal:
-    /// the map counterpart of [`Self::infer_list_spread`], with the same
-    /// rejections (a class instance is no map, and neither is a list).
+    /// The element type a `...operand` contributes to a list literal.
+    pub(super) fn infer_list_spread(&mut self, body: &ExprBody, operand: ExprId) -> Option<Ty> {
+        self.infer_spread(body, operand, SpreadContainer::List, |shape| {
+            match shape.kind() {
+                InferTy::List(element) => Some(element.clone()),
+                InferTy::Never => Some(Ty::never()),
+                _ => None,
+            }
+        })
+    }
+
+    /// The key and value types a `...operand` contributes to a map literal.
     pub(super) fn infer_map_spread(
         &mut self,
         body: &ExprBody,
         operand: ExprId,
     ) -> Option<(Ty, Ty)> {
-        let (ty, shape) = self.spread_operand_shape(body, operand);
-        match shape.kind() {
-            InferTy::Map { key, value, .. } => Some((key.clone(), value.clone())),
-            InferTy::Never => Some((Ty::never(), Ty::never())),
-            _ => {
-                self.reject_spread_operand(operand, ty, &shape, SpreadContainer::Map);
-                None
+        self.infer_spread(body, operand, SpreadContainer::Map, |shape| {
+            match shape.kind() {
+                InferTy::Map { key, value, .. } => Some((key.clone(), value.clone())),
+                InferTy::Never => Some((Ty::never(), Ty::never())),
+                _ => None,
             }
-        }
-    }
-
-    /// Reports a spread operand that is statically no `container`. An
-    /// operand whose own typing already failed stays quiet.
-    pub(super) fn reject_spread_operand(
-        &mut self,
-        operand: ExprId,
-        ty: Ty,
-        shape: &Ty,
-        container: SpreadContainer,
-    ) {
-        if ty.has_error() || shape.has_error() {
-            return;
-        }
-        self.report(PendingDiag::InvalidSpreadOperand {
-            expr: operand,
-            ty,
-            container,
-        });
+        })
     }
 
     /// Checks one type a spread operand contributes (`part`: a list's
@@ -237,34 +212,12 @@ impl<'db> InferenceContext<'db> {
             Expr::Tuple { elements } => self
                 .expected_tuple_elements(expected, elements.len())
                 .is_some(),
-            Expr::Lambda(_) => expected
-                .only_has_type()
-                .cloned()
-                .map(|ty| self.structurally_resolve(&ty))
+            Expr::Lambda(_) => self
+                .expectation_shape(expected)
                 .and_then(|ty| self.callback_root_fn(&ty))
                 .is_some(),
             _ => true,
         }
-    }
-
-    /// The arguments a generic constructor's EXPECTED type gives its class:
-    /// the unique arm naming the same class, found like the aggregate
-    /// literals' arms. Class arguments are invariant, so that arm is the
-    /// only instantiation the object can take there.
-    pub(super) fn expected_class_args(
-        &mut self,
-        expected: &Expectation,
-        head: &baml_type::DeclName,
-    ) -> Option<Vec<Ty>> {
-        let shape = self.expectation_shape(expected)?;
-        self.unique_expected_arm(
-            &shape,
-            |arm| match arm.kind() {
-                InferTy::Class(name, args) if name == head => Some(args.to_vec()),
-                _ => None,
-            },
-            PartialEq::eq,
-        )
     }
 
     /// The instantiation that INFORMS a generic constructor's field values:
@@ -286,7 +239,12 @@ impl<'db> InferenceContext<'db> {
         if !open.contains(&true) {
             return None;
         }
-        let expected_args = self.expected_class_args(expected, head)?;
+        // Class arguments are invariant, so the unique arm naming the class is
+        // the only instantiation the object can take there.
+        let expected_args = self.expected_arm(expected, |arm| match arm.kind() {
+            InferTy::Class(name, args) if name == head => Some(args.to_vec()),
+            _ => None,
+        })?;
         (expected_args.len() == instantiation.len()).then(|| {
             instantiation
                 .iter()
@@ -352,51 +310,21 @@ impl<'db> InferenceContext<'db> {
             found: &mut Option<T>,
         ) -> bool {
             match ty.kind() {
-                InferTy::TypeAlias(name) => {
+                InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..) => {
                     if expanded.len() >= MAX_ALIAS_EXPAND_DEPTH || expanded.contains(ty) {
                         return true;
                     }
                     expanded.push(ty.clone());
-                    let ok = match baml_type::normalize::TypeContext::alias_def(&this.facts, name) {
-                        Some(expansion) => search(
-                            this,
-                            &Ty::from_plain(&expansion),
-                            pick,
-                            same,
-                            expanded,
-                            found,
-                        ),
-                        None => true,
-                    };
+                    // A head that denotes no type (a cycle, an unknown alias)
+                    // comes back an alias, and stops at the check above.
+                    let target = this.expand_alias_ty(ty);
+                    let ok = search(this, &target, pick, same, expanded, found);
                     expanded.pop();
                     ok
                 }
-                InferTy::GenericTypeAlias(name, args) => {
-                    if expanded.len() >= MAX_ALIAS_EXPAND_DEPTH || expanded.contains(ty) {
-                        return true;
-                    }
-                    expanded.push(ty.clone());
-                    let ok = match baml_type::normalize::TypeContext::generic_alias_template(
-                        &this.facts,
-                        name,
-                    ) {
-                        Some((params, body)) => {
-                            let bindings: FxHashMap<baml_type::ParamTy, Ty> =
-                                params.into_iter().zip(args.iter().cloned()).collect();
-                            let expansion = Ty::from_plain(&body).substitute_bindings(&bindings);
-                            search(this, &expansion, pick, same, expanded, found)
-                        }
-                        None => true,
-                    };
-                    expanded.pop();
-                    ok
-                }
-                InferTy::Union(members) => {
-                    let members = members.to_vec();
-                    members
-                        .iter()
-                        .all(|member| search(this, member, pick, same, expanded, found))
-                }
+                InferTy::Union(members) => members
+                    .iter()
+                    .all(|member| search(this, member, pick, same, expanded, found)),
                 _ => match pick(ty) {
                     Some(arm) if found.as_ref().is_some_and(|prior| !same(prior, &arm)) => false,
                     Some(arm) => {

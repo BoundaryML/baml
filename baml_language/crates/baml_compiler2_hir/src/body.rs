@@ -1,19 +1,18 @@
-//! Per-function and per-let body queries.
-//!
-//! Reads from the `ItemTree` (full AST data) — no CST re-parsing needed.
-//! The semantic body (no spans) and the source map (spans) are split into
-//! separate queries for Salsa early-cutoff.
+//! Body queries. The semantic body and its spans are separate queries, so that
+//! consumers of the first survive an edit that only moves the second.
 
 use std::sync::Arc;
 
 use baml_compiler2_ast::{AstSourceMap, BuiltinKind, Expr, ExprBody, FunctionBodyDef};
 
-use crate::loc::{ClassLoc, EnumLoc, FunctionLoc, LetLoc};
+use crate::{
+    item_data::ScopeOwner,
+    loc::{ClassLoc, EnumLoc, FunctionLoc, LetLoc},
+};
 
 /// Semantic function body — either an expression body, a builtin, or missing.
 ///
-/// No spans — those live in the companion `AstSourceMap` returned by
-/// `function_body_source_map`.
+/// No spans: those are [`function_body_source_map`]'s.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FunctionBody {
     /// Expression body (semantic arena, no spans).
@@ -50,16 +49,13 @@ impl FunctionBody {
 /// whitespace-only file changes (the `ExprBody` arena is span-free).
 #[salsa::tracked(returns(clone))]
 pub fn function_body<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> Arc<FunctionBody> {
-    let file = function.file(db);
-    let item_tree = crate::file_item_tree(db, file);
-    let func_data = &item_tree[function.id(db)];
-
-    let body = match &func_data.body {
+    let def = function.def(db);
+    let body = match &def.body {
         Some(FunctionBodyDef::Expr(expr_body, _source_map)) => {
             FunctionBody::Expr(expr_body.clone())
         }
         Some(FunctionBodyDef::Builtin(BuiltinKind::Intrinsic))
-            if is_spawn(db, file, &func_data.name) =>
+            if is_spawn(db, function.file(db), &def.name) =>
         {
             FunctionBody::Builtin(BuiltinKind::Spawn)
         }
@@ -80,20 +76,13 @@ fn is_spawn(db: &dyn crate::Db, file: baml_base::SourceFile, name: &baml_base::N
         && crate::package::lang_roots(db).is(baml_base::LangPackage::Baml, package.root)
 }
 
-/// Salsa query: function body source map (spans only).
-///
-/// Re-runs on any file change, but because downstream type queries only depend
-/// on `function_body`, they are unaffected by whitespace-only changes.
-#[salsa::tracked(returns(clone))]
+/// The spans of [`function_body`].
+#[salsa::tracked(returns(as_ref))]
 pub fn function_body_source_map<'db>(
     db: &'db dyn crate::Db,
     function: FunctionLoc<'db>,
 ) -> Option<AstSourceMap> {
-    let file = function.file(db);
-    let item_tree = crate::file_item_tree(db, file);
-    let func_data = &item_tree[function.id(db)];
-
-    match &func_data.body {
+    match &function.def(db).body {
         Some(FunctionBodyDef::Expr(_body, source_map)) => Some(source_map.clone()),
         _ => None,
     }
@@ -114,40 +103,24 @@ pub enum LetBody {
 /// whitespace-only file changes (the `ExprBody` arena is span-free).
 #[salsa::tracked(returns(clone))]
 pub fn let_body<'db>(db: &'db dyn crate::Db, let_binding: LetLoc<'db>) -> Arc<LetBody> {
-    let file = let_binding.file(db);
-    let item_tree = crate::file_item_tree(db, file);
-    let let_data = &item_tree[let_binding.id(db)];
-
-    let body = match &let_data.initializer {
+    Arc::new(match &let_binding.def(db).initializer {
         Some((expr_body, _source_map)) => LetBody::Expr(expr_body.clone()),
         None => LetBody::Missing,
-    };
-
-    Arc::new(body)
+    })
 }
 
-/// Salsa query: let-binding body source map (spans only).
-///
-/// Re-runs on any file change, but because downstream type queries only depend
-/// on `let_body`, they are unaffected by whitespace-only changes.
-#[salsa::tracked(returns(clone))]
+/// The spans of [`let_body`].
+#[salsa::tracked(returns(as_ref))]
 pub fn let_body_source_map<'db>(
     db: &'db dyn crate::Db,
     let_binding: LetLoc<'db>,
 ) -> Option<AstSourceMap> {
-    let file = let_binding.file(db);
-    let item_tree = crate::file_item_tree(db, file);
-    let let_data = &item_tree[let_binding.id(db)];
-
-    let_data
-        .initializer
-        .as_ref()
-        .map(|(_body, source_map)| source_map.clone())
+    let (_body, source_map) = let_binding.def(db).initializer.as_ref()?;
+    Some(source_map.clone())
 }
 
 /// A definition that owns an expression body - the key type for body queries
-/// and (in `baml_compiler2_hir_ty`) inference, mirroring rust-analyzer's
-/// `DefWithBodyId`.
+/// and (in `baml_compiler2_hir_ty`) inference.
 ///
 /// Lambdas are deliberately not members: a lambda's body lives in its owner's
 /// arena and is typed by the owner's inference pass.
@@ -157,9 +130,7 @@ pub enum BodyOwnerId<'db> {
     Let(LetLoc<'db>),
     /// A function's parameter-default expressions - ONE owner per
     /// function because all its defaults share one arena
-    /// (`FunctionDefaults.exprs`). Small expression contexts as ordinary
-    /// body owners is rust-analyzer's shape (`DefWithBodyId::VariantId`
-    /// for enum discriminants, `AnonConstId` in the new solver).
+    /// (`FunctionDefaults.exprs`).
     ParameterDefaults(FunctionLoc<'db>),
     /// A class's and its fields' typed tag argument expressions, sharing one
     /// arena (`ClassTags.exprs`).
@@ -167,17 +138,34 @@ pub enum BodyOwnerId<'db> {
     /// An enum's and its variants' typed tag argument expressions, sharing one
     /// arena (`EnumTags.exprs`).
     EnumTags(EnumLoc<'db>),
+    /// A function's typed tag argument expressions (`FunctionTags.exprs`).
+    FunctionTags(FunctionLoc<'db>),
 }
 
 impl<'db> BodyOwnerId<'db> {
-    pub fn file(self, db: &'db dyn crate::Db) -> baml_base::SourceFile {
+    /// The item the body is part of.
+    fn item(self) -> ScopeOwner<'db> {
         match self {
-            BodyOwnerId::Function(function) => function.file(db),
-            BodyOwnerId::Let(let_binding) => let_binding.file(db),
-            BodyOwnerId::ParameterDefaults(function) => function.file(db),
-            BodyOwnerId::ClassTags(class) => class.file(db),
-            BodyOwnerId::EnumTags(enm) => enm.file(db),
+            BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
+                function.into()
+            }
+            BodyOwnerId::Let(let_binding) => let_binding.into(),
+            BodyOwnerId::ClassTags(class) => class.into(),
+            BodyOwnerId::EnumTags(enm) => enm.into(),
+            BodyOwnerId::FunctionTags(function) => ScopeOwner::FunctionTags(function),
         }
+    }
+
+    pub fn file(self, db: &'db dyn crate::Db) -> baml_base::SourceFile {
+        self.item().file(db)
+    }
+
+    /// Whether this owner is the `@` tag arguments of a declaration.
+    pub fn is_tags(self) -> bool {
+        matches!(
+            self,
+            BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) | BodyOwnerId::FunctionTags(_)
+        )
     }
 }
 
@@ -193,18 +181,18 @@ impl<'db> From<LetLoc<'db>> for BodyOwnerId<'db> {
     }
 }
 
-/// A body owner's body, borrowing the per-kind query results without cloning
-/// the arenas out of them.
+/// A body owner's body, sharing the per-kind query results.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OwnerBody {
+pub enum OwnerBody<'db> {
     Function(Arc<FunctionBody>),
     Let(Arc<LetBody>),
-    ParameterDefaults(Arc<crate::signature::FunctionParameterDefaults>),
-    ClassTags(Arc<crate::item_data::ClassTags>),
-    EnumTags(Arc<crate::item_data::EnumTags>),
+    ParameterDefaults(&'db crate::signature::FunctionParameterDefaults),
+    ClassTags(&'db crate::item_data::ClassTags),
+    EnumTags(&'db crate::item_data::EnumTags),
+    FunctionTags(&'db crate::item_data::FunctionTags),
 }
 
-impl OwnerBody {
+impl OwnerBody<'_> {
     /// The expression body, if the owner has one (`None` for builtin and
     /// missing bodies).
     pub fn expr_body(&self) -> Option<&ExprBody> {
@@ -220,12 +208,13 @@ impl OwnerBody {
             OwnerBody::ParameterDefaults(defaults) => Some(&defaults.defaults.exprs),
             OwnerBody::ClassTags(tags) => Some(&tags.exprs.exprs),
             OwnerBody::EnumTags(tags) => Some(&tags.exprs.exprs),
+            OwnerBody::FunctionTags(tags) => Some(&tags.exprs.exprs),
         }
     }
 }
 
-/// The body of any body owner (rust-analyzer's `DefWithBodyId` pattern).
-pub fn body<'db>(db: &'db dyn crate::Db, owner: BodyOwnerId<'db>) -> OwnerBody {
+/// The body of any body owner.
+pub fn body<'db>(db: &'db dyn crate::Db, owner: BodyOwnerId<'db>) -> OwnerBody<'db> {
     match owner {
         BodyOwnerId::Function(function) => OwnerBody::Function(function_body(db, function)),
         BodyOwnerId::Let(let_binding) => OwnerBody::Let(let_body(db, let_binding)),
@@ -236,6 +225,9 @@ pub fn body<'db>(db: &'db dyn crate::Db, owner: BodyOwnerId<'db>) -> OwnerBody {
             OwnerBody::ClassTags(crate::item_data::class_tags(db, class))
         }
         BodyOwnerId::EnumTags(enm) => OwnerBody::EnumTags(crate::item_data::enum_tags(db, enm)),
+        BodyOwnerId::FunctionTags(function) => {
+            OwnerBody::FunctionTags(crate::item_data::function_tags(db, function))
+        }
     }
 }
 
@@ -243,47 +235,34 @@ pub fn body<'db>(db: &'db dyn crate::Db, owner: BodyOwnerId<'db>) -> OwnerBody {
 pub fn body_source_map<'db>(
     db: &'db dyn crate::Db,
     owner: BodyOwnerId<'db>,
-) -> Option<baml_compiler2_ast::AstSourceMap> {
+) -> Option<&'db AstSourceMap> {
     match owner {
         BodyOwnerId::Function(function) => function_body_source_map(db, function),
         BodyOwnerId::Let(let_binding) => let_body_source_map(db, let_binding),
         BodyOwnerId::ParameterDefaults(function) => Some(
-            crate::signature::function_parameter_defaults(db, function)
+            &crate::signature::function_parameter_defaults(db, function)
                 .defaults
-                .source_map
-                .clone(),
+                .source_map,
         ),
-        BodyOwnerId::ClassTags(class) => Some(
-            crate::item_data::class_tags(db, class)
+        BodyOwnerId::ClassTags(class) => {
+            Some(&crate::item_data::class_tags(db, class).exprs.source_map)
+        }
+        BodyOwnerId::EnumTags(enm) => Some(&crate::item_data::enum_tags(db, enm).exprs.source_map),
+        BodyOwnerId::FunctionTags(function) => Some(
+            &crate::item_data::function_tags(db, function)
                 .exprs
-                .source_map
-                .clone(),
-        ),
-        BodyOwnerId::EnumTags(enm) => Some(
-            crate::item_data::enum_tags(db, enm)
-                .exprs
-                .source_map
-                .clone(),
+                .source_map,
         ),
     }
 }
 
-/// The scope opened for a body owner's body.
+/// The scope a body is walked in: its item's, also for parameter defaults and
+/// the tag arguments of a class or enum. A function's have their own.
 pub fn body_scope<'db>(
     db: &'db dyn crate::Db,
     owner: BodyOwnerId<'db>,
 ) -> Option<crate::scope::ScopeId<'db>> {
-    match owner {
-        BodyOwnerId::Function(function) => crate::item_data::function_scope(db, function),
-        BodyOwnerId::Let(let_binding) => crate::item_data::let_scope(db, let_binding),
-        // Defaults are keyed under the FUNCTION's scope (the semantic
-        // index walks them there, `ExprMetadataScope::ParameterDefault`).
-        BodyOwnerId::ParameterDefaults(function) => crate::item_data::function_scope(db, function),
-        // Tag arguments are keyed under the CLASS/ENUM's scope
-        // (`ExprMetadataScope::TagArg`).
-        BodyOwnerId::ClassTags(class) => crate::item_data::class_scope(db, class),
-        BodyOwnerId::EnumTags(enm) => crate::item_data::enum_scope(db, enm),
-    }
+    crate::item_data::item_scope(db, owner.item())
 }
 
 /// Every body owner in `file`: functions (methods included), then top-level

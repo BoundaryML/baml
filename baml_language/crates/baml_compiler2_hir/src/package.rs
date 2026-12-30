@@ -3,11 +3,9 @@
 //! A package IS a [`SourceRoot`]: package identity is the root's input id,
 //! every package-level query is keyed on it, and a package reaches another
 //! only through an edge in its own [`SourceRoot::dependencies`] list, under
-//! the name that edge carries. `package_items` merges all `namespace_items`
-//! within a package into a single lookup structure — the top-level
-//! cross-file query used by the TIR layer for name resolution.
+//! the name that edge carries.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::BTreeSet;
 
 use baml_base::{
     Dependency, LangRoots, Name, PathOrigin, SourceFile, SourceRoot, SourceRootKind, Span,
@@ -19,13 +17,17 @@ use baml_type::{
     wire::{DepSlot, Dependencies, Digest, EdgePath},
 };
 use indexmap::{IndexMap, IndexSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::{
     body::{FunctionBody, function_body},
     contributions::Definition,
     item_data::{file_functions, is_required_interface_method},
     loc::FunctionLoc,
-    namespace::{NameConflict, NamespaceId, NamespaceItems, namespace_items},
+    namespace::{
+        NameConflict, NamespaceId, NamespaceItems, namespace_declares, namespace_files,
+        namespace_items,
+    },
 };
 
 /// A namespace and a root-level declaration with the same name.
@@ -42,28 +44,24 @@ impl<'db> NamespaceShadow<'db> {
     pub fn to_diagnostic(&self, db: &'db dyn crate::Db) -> Diagnostic {
         let def = self.shadowed_def;
         let file = def.file(db);
-        let file_id = file.file_id(db);
-
-        // Look up the name span from file contributions.
-        let contribs = crate::file_symbol_contributions(db, file);
-        let name_span = contribs
-            .types
-            .iter()
-            .chain(contribs.values.iter())
-            .find(|(_, c)| c.definition == def)
-            .map(|(_, c)| c.name_span);
-
         let kind = def.kind_name();
-        let message = format!(
-            "`{}` is both a root-level {kind} and the namespace `{}/`",
-            self.ns_name, self.ns_name
+        let mut diag = Diagnostic::error(
+            DiagnosticId::NamespaceNameCollision,
+            format!(
+                "`{}` is both a root-level {kind} and the namespace `{}/`",
+                self.ns_name, self.ns_name
+            ),
         );
-
-        let mut diag = Diagnostic::error(DiagnosticId::NamespaceNameCollision, message);
-
-        if let Some(range) = name_span {
+        let contributions = crate::file_symbol_contributions(db, file);
+        let named = (contributions.types.iter())
+            .chain(&contributions.values)
+            .find(|(_, contribution)| contribution.definition == def);
+        if let Some((_, contribution)) = named {
             diag = diag.with_primary(
-                Span { file_id, range },
+                Span {
+                    file_id: file.file_id(db),
+                    range: contribution.name_span,
+                },
                 format!(
                     "`root.{0}.X` would have two meanings: rename this {kind} or the folder, or \
                      call the folder `_{0}/` if it shouldn't be a namespace",
@@ -71,12 +69,39 @@ impl<'db> NamespaceShadow<'db> {
                 ),
             );
         }
-
         diag.with_phase(DiagnosticPhase::Validation)
     }
 }
 
 // ── Roots as packages ────────────────────────────────────────────────────────
+
+/// Packages in the order they were found.
+type RootSet = IndexSet<SourceRoot, FxBuildHasher>;
+
+/// `found` and every package `edges` leads to from there: breadth-first, the
+/// edges of each package in the order given. No package is asked twice.
+fn reach<I: IntoIterator<Item = SourceRoot>>(
+    mut found: RootSet,
+    mut edges: impl FnMut(SourceRoot) -> I,
+) -> RootSet {
+    let mut next = 0;
+    while let Some(&root) = found.get_index(next) {
+        found.extend(edges(root));
+        next += 1;
+    }
+    found
+}
+
+/// The packages `root` lists that are not the language's, by edge name.
+fn edges_by_name(db: &dyn crate::Db, root: SourceRoot) -> Vec<SourceRoot> {
+    let mut edges: Vec<&Dependency> = root
+        .dependencies(db)
+        .iter()
+        .filter(|edge| edge.root.kind(db) != SourceRootKind::Stdlib)
+        .collect();
+    edges.sort_by_key(|edge| &edge.name);
+    edges.into_iter().map(|edge| edge.root).collect()
+}
 
 /// The `Workspace`-kind source roots, in table order.
 #[salsa::tracked(returns(ref))]
@@ -89,15 +114,24 @@ pub fn workspace_roots(db: &dyn crate::Db) -> Vec<SourceRoot> {
         .collect()
 }
 
-/// The packages `viewer` can see: itself, then its dependency closure in
-/// deterministic order. Every "which impls (or items) exist?" question is
-/// asked from a package and answered over exactly this set — never the
-/// whole database, which also holds packages `viewer` cannot name.
+/// The packages `viewer` can see: itself, then its dependency closure
+/// breadth-first, each package's edges in declared order. Every "which impls
+/// (or items) exist?" question is asked from a package and answered over
+/// exactly this set — never the whole database, which also holds packages
+/// `viewer` cannot name.
 #[salsa::tracked(returns(ref))]
 pub fn visible_packages(db: &dyn crate::Db, viewer: SourceRoot) -> Vec<SourceRoot> {
-    std::iter::once(viewer)
-        .chain(package_dependency_closure(db, viewer).iter().copied())
-        .collect()
+    reach(RootSet::from_iter([viewer]), |root| {
+        root.dependencies(db).iter().map(|edge| edge.root)
+    })
+    .into_iter()
+    .collect()
+}
+
+/// [`visible_packages`] without `root` itself.
+#[salsa::tracked(returns(ref))]
+pub fn package_dependency_closure(db: &dyn crate::Db, root: SourceRoot) -> Vec<SourceRoot> {
+    visible_packages(db, root)[1..].to_vec()
 }
 
 /// The roots emitted into `root`'s program — `root` and its dependency
@@ -144,27 +178,25 @@ pub fn dependency_named(db: &dyn crate::Db, root: SourceRoot, name: &Name) -> Op
 /// it under — its manifest edges, then the language packages under their
 /// fixed names. The language packages are reachable from every package,
 /// their own siblings included: `reflect` calls methods of `baml`'s builtin
-/// carriers (`Array.push`, `String.length`) while `baml` depends on
-/// `reflect`, which no manifest edge could express without a cycle. A non-stdlib root already carries the
-/// prelude as explicit edges, so for it the fixed names add nothing.
-///
-/// Tracked: a viewpoint, a binder and an edge walk each read it, and it
-/// changes only with a manifest or the installed language packages.
+/// carriers (`Array.push`) while `baml` depends on `reflect`, which no
+/// manifest edge could express without a cycle. A non-stdlib root already
+/// carries the prelude as explicit edges, so for it the fixed names add
+/// nothing.
 #[salsa::tracked(returns(ref))]
 pub fn edge_table(db: &dyn crate::Db, root: SourceRoot) -> Vec<(Name, SourceRoot)> {
     let mut edges: Vec<(Name, SourceRoot)> = root
         .dependencies(db)
         .iter()
-        .map(|dependency| (dependency.name.clone(), dependency.root))
+        .map(|edge| (edge.name.clone(), edge.root))
         .collect();
     let lang = lang_roots(db);
     for package in baml_base::LangPackage::ALL {
-        let Some(lang_root) = lang.get(package) else {
-            continue;
-        };
-        let name = Name::new(package.manifest_name());
-        if lang_root != root && !edges.iter().any(|(edge, _)| *edge == name) {
-            edges.push((name, lang_root));
+        let name = package.manifest_name();
+        if let Some(lang_root) = lang.get(package)
+            && lang_root != root
+            && !edges.iter().any(|(edge, _)| edge == name)
+        {
+            edges.push((Name::new(name), lang_root));
         }
     }
     edges
@@ -216,30 +248,23 @@ pub enum PathHead {
 /// manifest is display metadata and the default a dependent spells the
 /// package by, never a way to reach it.
 ///
-/// Stdlib roots additionally reach their sibling language packages through
-/// the implicit edges in [`edge_table`], without cyclic manifest dependencies.
+/// Stdlib roots additionally reach their siblings through the implicit edges
+/// of [`edge_table`]: `trace.Span` uses `baml.errors.Context`, while `baml`
+/// already depends on `trace`.
 ///
 /// The ONE place a written first segment becomes a package; whether the
 /// segment is read as one at all is [`path_head`]'s call.
 pub fn path_package(db: &dyn crate::Db, own: SourceRoot, first: &Name) -> Option<SourceRoot> {
-    if first.as_str() == ROOT_SEGMENT {
+    if first == ROOT_SEGMENT {
         return Some(own);
     }
-    dependency_named(db, own, first).or_else(|| {
-        // Language packages may use each other's public types without a
-        // cyclic manifest dependency (trace.Span uses baml.errors.Context,
-        // while baml already depends on trace). These are the same implicit
-        // language-package edges exposed by edge_table; user packages still
-        // resolve written names only through their declared/prelude edges.
-        (own.kind(db) == SourceRootKind::Stdlib)
-            .then(|| {
-                edge_table(db, own)
-                    .iter()
-                    .find(|(edge, _)| edge == first)
-                    .map(|(_, target)| *target)
-            })
-            .flatten()
-    })
+    if own.kind(db) != SourceRootKind::Stdlib {
+        return dependency_named(db, own, first);
+    }
+    edge_table(db, own)
+        .iter()
+        .find(|(edge, _)| edge == first)
+        .map(|&(_, target)| target)
 }
 
 /// The [`PathHead`] of `segments`, written in the namespace `namespace` of
@@ -257,45 +282,35 @@ pub fn path_head(
     segments: &[Name],
 ) -> PathHead {
     match segments {
-        // `root` first: nothing may be named `root` (E0176), so a refused
-        // item of that name cannot take every `root.X` of its namespace
-        // down with it.
-        [first, _, ..] if first.as_str() == ROOT_SEGMENT => PathHead::Package(own),
-        [first, _, ..] => {
-            if crate::namespace::namespace_declares(db, own, namespace, first) {
-                return PathHead::Plain;
-            }
+        // `root` before any item: nothing may be named `root` (E0176), so a
+        // refused item of that name cannot take every `root.X` of its
+        // namespace down with it.
+        [first, _, ..]
+            if first == ROOT_SEGMENT || !namespace_declares(db, own, namespace, first) =>
+        {
             path_package(db, own, first).map_or(PathHead::Plain, PathHead::Package)
         }
-        [] | [_] => PathHead::Plain,
+        _ => PathHead::Plain,
     }
 }
 
 /// The [`PathHead`] of a path the COMPILER wrote ([`PathOrigin::Compiler`]),
 /// never looked up in any scope: a language package's fixed name is read by
-/// identity from where the stdlib is installed (with the package not
-/// installed the path names nothing, and reads as a plain name that resolves
-/// to nothing); any other first segment is an item of the writer's own
-/// namespace ([`baml_base::Path::compiler_item`]), read as a plain name —
-/// the semantic index records no binding for it, so none shadows it.
-pub fn compiler_path_head(db: &dyn crate::Db, segments: &[Name]) -> PathHead {
+/// identity from where the stdlib is installed (not installed, it is a plain
+/// name that resolves to nothing); any other first segment is an item of the
+/// writer's own namespace ([`baml_base::Path::compiler_item`]).
+fn compiler_path_head(db: &dyn crate::Db, segments: &[Name]) -> PathHead {
     match segments {
-        [first, _, ..] => match baml_base::LangPackage::from_manifest_name(first.as_str()) {
-            Some(package) => lang_roots(db)
-                .get(package)
-                .map_or(PathHead::Plain, PathHead::Lang),
-            None => PathHead::Plain,
-        },
+        [first, _, ..] => baml_base::LangPackage::from_manifest_name(first)
+            .and_then(|package| lang_roots(db).get(package))
+            .map_or(PathHead::Plain, PathHead::Lang),
         [_] => PathHead::Plain,
         [] => unreachable!("a compiler-written path names an item"),
     }
 }
 
-/// The [`PathHead`] of `segments` as `origin` says it was written: a written
-/// path's head is a name of `own`'s scope, read from the namespace
-/// `namespace` it was written in ([`path_head`]); a compiler-written path's
-/// is a language package by identity or an item of the writer's namespace,
-/// in no scope ([`compiler_path_head`]).
+/// The [`PathHead`] of `segments` as `origin` says it was written:
+/// [`path_head`] or `compiler_path_head`.
 pub fn path_head_for(
     db: &dyn crate::Db,
     own: SourceRoot,
@@ -314,35 +329,6 @@ pub fn lang_roots(db: &dyn crate::Db) -> LangRoots {
     db.lang_roots_input()
         .map(|input| input.roots(db))
         .unwrap_or_default()
-}
-
-/// The full transitive dependency closure of `root` (excluding itself), in
-/// deterministic breadth-first order with duplicates removed.
-///
-/// What coherence and membership checks need: every package whose impls
-/// could be visible from `root`. The walk is cycle-safe (a `seen` set), though
-/// the dependency graph is a DAG by construction.
-#[salsa::tracked(returns(ref))]
-pub fn package_dependency_closure(db: &dyn crate::Db, root: SourceRoot) -> Vec<SourceRoot> {
-    let mut seen: std::collections::HashSet<SourceRoot> = std::collections::HashSet::new();
-    let mut order: Vec<SourceRoot> = Vec::new();
-    let mut queue: std::collections::VecDeque<SourceRoot> = root
-        .dependencies(db)
-        .iter()
-        .map(|dependency| dependency.root)
-        .collect();
-    while let Some(dep) = queue.pop_front() {
-        if dep == root || !seen.insert(dep) {
-            continue;
-        }
-        order.push(dep);
-        queue.extend(
-            dep.dependencies(db)
-                .iter()
-                .map(|dependency| dependency.root),
-        );
-    }
-    order
 }
 
 /// What an internal error calls `root`: the package's own name, or its id when
@@ -373,14 +359,15 @@ pub fn package_label(db: &dyn crate::Db, root: SourceRoot) -> String {
 /// say. The line is read from each root's edge list, which for a package
 /// served from its interface is what the interface records.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WrittenPackageOrder {
-    /// Where each visible package stands.
-    rank: rustc_hash::FxHashMap<SourceRoot, usize>,
-    /// By rank: the ranks of every package that one depends on, directly or
-    /// not. Empty for a language package, which every package may reach.
-    reaches: Vec<rustc_hash::FxHashSet<usize>>,
-    /// How many ranks are the language's.
-    language: usize,
+pub struct WrittenPackageOrder(FxHashMap<SourceRoot, Place>);
+
+/// Where a visible package stands in a [`WrittenPackageOrder`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Place {
+    rank: usize,
+    /// Every package it depends on, directly or not, but the language's.
+    /// `None` for a language package, which every package may reach.
+    reaches: Option<FxHashSet<SourceRoot>>,
 }
 
 /// Two packages no program is bound to order: neither depends on the other,
@@ -394,26 +381,25 @@ impl PackageOrder<SourceRoot> for WrittenPackageOrder {
     /// How `a` and `b` stand. A package the owner cannot see comes after
     /// every one it can, in an order that means nothing.
     fn relation(&self, a: &SourceRoot, b: &SourceRoot) -> Relation<Unrelated> {
-        use std::cmp::Ordering;
         if a == b {
-            return Relation::Known(Ordering::Equal);
+            return Relation::Known(std::cmp::Ordering::Equal);
         }
-        match (self.rank.get(a), self.rank.get(b)) {
-            (Some(&a), Some(&b)) => {
-                let ordering = a.cmp(&b);
-                if a < self.language
-                    || b < self.language
-                    || self.reaches[a].contains(&b)
-                    || self.reaches[b].contains(&a)
-                {
+        let known = |place: &Place, other: &SourceRoot| {
+            (place.reaches.as_ref()).is_none_or(|reaches| reaches.contains(other))
+        };
+        match (self.0.get(a), self.0.get(b)) {
+            (Some(at_a), Some(at_b)) => {
+                let ordering = at_a.rank.cmp(&at_b.rank);
+                if known(at_a, b) || known(at_b, a) {
                     Relation::Known(ordering)
                 } else {
                     Relation::Arbitrary(ordering, Unrelated)
                 }
             }
-            (Some(_), None) => Relation::Arbitrary(Ordering::Less, Unrelated),
-            (None, Some(_)) => Relation::Arbitrary(Ordering::Greater, Unrelated),
-            (None, None) => Relation::Arbitrary(a.cmp(b), Unrelated),
+            (at_a, at_b) => Relation::Arbitrary(
+                (at_a.is_none().cmp(&at_b.is_none())).then_with(|| a.cmp(b)),
+                Unrelated,
+            ),
         }
     }
 }
@@ -421,88 +407,62 @@ impl PackageOrder<SourceRoot> for WrittenPackageOrder {
 /// The order `owner` writes type heads in. See [`WrittenPackageOrder`].
 #[salsa::tracked(returns(ref))]
 pub fn written_package_order(db: &dyn crate::Db, owner: SourceRoot) -> WrittenPackageOrder {
-    let is_language = |root: SourceRoot| root.kind(db) == SourceRootKind::Stdlib;
-    // A root's edges to packages that are not the language's, by name.
-    let edges = |root: SourceRoot| -> Vec<SourceRoot> {
-        let mut edges: Vec<&Dependency> = root
-            .dependencies(db)
-            .iter()
-            .filter(|edge| !is_language(edge.root))
-            .collect();
-        edges.sort_by(|a, b| a.name.cmp(&b.name));
-        edges.into_iter().map(|edge| edge.root).collect()
-    };
-
-    // Every other package the owner sees, by its least route: breadth-first,
-    // a package's edges in name order. The owner itself is first.
-    let mut by_route: Vec<SourceRoot> = if is_language(owner) {
-        Vec::new()
-    } else {
-        vec![owner]
-    };
-    let mut next = 0;
-    while let Some(&package) = by_route.get(next) {
-        next += 1;
-        for target in edges(package) {
-            if !by_route.contains(&target) {
-                by_route.push(target);
-            }
-        }
-    }
-
-    // The language's packages, in the order the root table holds them. The
-    // linker places them by the same table ([`program_order`]).
-    let language: Vec<SourceRoot> = db
-        .source_roots()
-        .roots(db)
-        .iter()
-        .copied()
-        .filter(|&root| is_language(root))
+    let is_language = |root: &SourceRoot| root.kind(db) == SourceRootKind::Stdlib;
+    // The linker places the language's packages by the same table
+    // ([`program_order`]).
+    let language = db.source_roots().roots(db).iter().copied();
+    let mut places: FxHashMap<SourceRoot, Place> = language
+        .filter(is_language)
+        .enumerate()
+        .map(|(rank, root)| {
+            (
+                root,
+                Place {
+                    rank,
+                    reaches: None,
+                },
+            )
+        })
         .collect();
 
-    // A dependency before its dependent; among the packages that may come
-    // next, the least route first.
-    let mut placed: Vec<SourceRoot> = Vec::with_capacity(by_route.len());
-    let mut waiting = by_route.clone();
+    // Every other package the owner sees, by its least route. A dependency
+    // is placed before its dependent; among the packages that may come next,
+    // the least route first.
+    let mut waiting: IndexMap<SourceRoot, Vec<SourceRoot>, FxBuildHasher> = IndexMap::default();
+    if !is_language(&owner) {
+        reach(RootSet::from_iter([owner]), |root| {
+            let edges = edges_by_name(db, root);
+            waiting.insert(root, edges.clone());
+            edges
+        });
+    }
     while !waiting.is_empty() {
         let ready = waiting
-            .iter()
-            .position(|&package| {
-                edges(package)
-                    .iter()
-                    .all(|target| placed.contains(target) || !waiting.contains(target))
-            })
+            .values()
+            .position(|edges| !edges.iter().any(|target| waiting.contains_key(target)))
             // A cycle of edges is refused before anything is compiled. If
             // one is here all the same, the route alone orders it.
             .unwrap_or(0);
-        placed.push(waiting.remove(ready));
-    }
-
-    let line: Vec<SourceRoot> = language.iter().copied().chain(placed).collect();
-    let rank: rustc_hash::FxHashMap<SourceRoot, usize> = line
-        .iter()
-        .enumerate()
-        .map(|(rank, &package)| (package, rank))
-        .collect();
-    let mut reaches: Vec<rustc_hash::FxHashSet<usize>> =
-        vec![rustc_hash::FxHashSet::default(); line.len()];
-    // In rank order every dependency's set is complete before its
-    // dependent's is built.
-    for (index, &package) in line.iter().enumerate().skip(language.len()) {
-        let mut reached = rustc_hash::FxHashSet::default();
-        for target in edges(package) {
-            if let Some(&target) = rank.get(&target) {
-                reached.insert(target);
-                reached.extend(reaches[target].iter().copied());
-            }
+        let Some((package, edges)) = waiting.shift_remove_index(ready) else {
+            break;
+        };
+        // Every dependency's set is complete by now.
+        let mut reaches = FxHashSet::default();
+        for target in edges {
+            reaches.insert(target);
+            let place = places.get(&target).and_then(|place| place.reaches.as_ref());
+            reaches.extend(place.into_iter().flatten());
         }
-        reaches[index] = reached;
+        let rank = places.len();
+        places.insert(
+            package,
+            Place {
+                rank,
+                reaches: Some(reaches),
+            },
+        );
     }
-    WrittenPackageOrder {
-        rank,
-        reaches,
-        language: language.len(),
-    }
+    WrittenPackageOrder(places)
 }
 
 /// Where each of `packages` sits in `root`'s program — a function of the
@@ -510,8 +470,8 @@ pub fn written_package_order(db: &dyn crate::Db, owner: SourceRoot) -> WrittenPa
 /// packages were installed: the stdlib packages first, in the order given
 /// (the stdlib's user-independent prefix of every index space), then `root`
 /// and every package it reaches, breadth-first, a package's edges
-/// ([`edge_table`]) in name order. A package the walk does not reach (one
-/// behind a dependency missing from `packages`) follows in the order given.
+/// in name order. A package the walk does not reach (one behind a dependency
+/// missing from `packages`) follows in the order given.
 /// The rule is [`baml_base::package_order::placement_order`].
 pub fn program_order(
     db: &dyn crate::Db,
@@ -522,15 +482,8 @@ pub fn program_order(
     let edges: Vec<Vec<usize>> = packages
         .iter()
         .map(|&package| {
-            let mut edges: Vec<&(Name, SourceRoot)> = edge_table(db, package)
-                .iter()
-                .filter(|(_, target)| target.kind(db) != SourceRootKind::Stdlib)
-                .collect();
-            edges.sort_by(|(left, _), (right, _)| left.cmp(right));
-            edges
-                .into_iter()
-                .filter_map(|&(_, target)| position(target))
-                .collect()
+            let edges = edges_by_name(db, package).into_iter();
+            edges.filter_map(position).collect()
         })
         .collect();
     baml_base::package_order::placement_order(
@@ -587,18 +540,10 @@ pub fn is_served_from_interface(db: &dyn crate::Db, root: SourceRoot) -> bool {
 /// the conservative mounted impl-facts shape; these rows are build artifacts
 /// from this exact compiler and can be re-hydrated like source-backed facts.
 pub fn is_precompiled_stdlib(db: &dyn crate::Db, root: SourceRoot) -> bool {
-    root.kind(db) == SourceRootKind::Stdlib && root.interface(db).is_some()
+    root.kind(db) == SourceRootKind::Stdlib && is_served_from_interface(db, root)
 }
 
 // ── Package items ────────────────────────────────────────────────────────────
-
-/// Rare/optional data for `PackageItems`. Heap-allocated only when
-/// at least one conflict or shadow exists.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PackageItemsExtra<'db> {
-    pub conflicts: Vec<NameConflict<'db>>,
-    pub shadows: Vec<NamespaceShadow<'db>>,
-}
 
 /// All items across all namespaces within a package.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -608,24 +553,8 @@ pub struct PackageItems<'db> {
     pub root: SourceRoot,
     /// Namespace path -> items within that namespace.
     pub namespaces: IndexMap<Vec<Name>, NamespaceItems<'db>>,
-    /// Conflicts and other rare data. `None` when no conflicts exist.
-    pub extra: Option<Box<PackageItemsExtra<'db>>>,
-}
-
-impl<'db> PackageItems<'db> {
-    pub fn conflicts(&self) -> &[NameConflict<'db>] {
-        self.extra
-            .as_ref()
-            .map(|e| e.conflicts.as_slice())
-            .unwrap_or(&[])
-    }
-
-    pub fn shadows(&self) -> &[NamespaceShadow<'db>] {
-        self.extra
-            .as_ref()
-            .map(|e| e.shadows.as_slice())
-            .unwrap_or(&[])
-    }
+    conflicts: Vec<NameConflict<'db>>,
+    shadows: Vec<NamespaceShadow<'db>>,
 }
 
 // ── Salsa retention safety ────────────────────────────────────────────────
@@ -636,9 +565,19 @@ impl<'db> PackageItems<'db> {
 unsafe impl salsa::SalsaValue for PackageItems<'_> {}
 
 impl<'db> PackageItems<'db> {
+    /// The names declared more than once in one namespace, by name.
+    pub fn conflicts(&self) -> &[NameConflict<'db>] {
+        &self.conflicts
+    }
+
+    /// The namespaces that share their name with a root-level declaration,
+    /// by name.
+    pub fn shadows(&self) -> &[NamespaceShadow<'db>] {
+        &self.shadows
+    }
+
     /// Look up a type by explicit namespace and item name.
     ///
-    /// Single hash lookup — no split-loop ambiguity.
     /// `namespace` is the namespace path (e.g. `["llm"]` or `[]` for root).
     /// `item` is the unqualified item name (e.g. `"Response"`).
     pub fn lookup_type(&self, namespace: &[Name], item: &Name) -> Option<Definition<'db>> {
@@ -646,77 +585,51 @@ impl<'db> PackageItems<'db> {
     }
 
     /// Look up a value by explicit namespace and item name.
-    ///
-    /// Single hash lookup — no split-loop ambiguity.
     pub fn lookup_value(&self, namespace: &[Name], item: &Name) -> Option<Definition<'db>> {
         self.namespaces.get(namespace)?.values.get(item).copied()
     }
 }
 
-/// Merges all `namespace_items` within a package.
+/// Merges the [`namespace_items`] of every namespace of a package, each of
+/// which Salsa caches on its own.
 ///
-/// Discovers all unique namespace paths for the package from its root's
-/// files, then calls `namespace_items` for each — allowing Salsa to cache
-/// each namespace's contribution independently.
+/// `namespaces` is in the order the package's files first name them. That
+/// order is kept because consumers that key by short name
+/// (`baml_compiler2_mir::lower::enum_variants`) take the last of two
+/// namespaces that declare one name.
 #[salsa::tracked(returns(ref))]
 pub fn package_items<'db>(db: &'db dyn crate::Db, root: SourceRoot) -> PackageItems<'db> {
-    // Discover all unique namespace paths for this package from the
-    // package's own files, so edits to another root's file set never
-    // invalidate this fold.
-    //
-    // `IndexSet` (not `HashSet`) so the downstream `namespaces` map is built
-    // in a deterministic insertion order. Without this, when two namespaces
-    // declare items with the same short name (e.g. two `Status` enums in
-    // different folders), downstream consumers that key by short name
-    // (`baml_compiler2_mir::lower::enum_variants`) see whichever namespace was
-    // inserted last — flipping the choice of bytecode lowering path across runs.
-    let mut ns_paths: indexmap::IndexSet<Vec<Name>> = indexmap::IndexSet::new();
-    for file in root.files(db) {
-        let pkg_info = crate::file_package::file_package(db, *file);
-        debug_assert_eq!(pkg_info.root, root);
-        ns_paths.insert(pkg_info.namespace_path);
+    let namespaces: IndexMap<Vec<Name>, NamespaceItems<'db>> = namespace_files(db, root)
+        .iter()
+        .map(|(path, _)| {
+            let id = NamespaceId::new(db, root, path.clone());
+            (path.clone(), namespace_items(db, id).clone())
+        })
+        .collect();
+
+    let mut conflicts: Vec<NameConflict<'db>> = namespaces
+        .values()
+        .flat_map(|items| items.conflicts().iter().cloned())
+        .collect();
+    conflicts.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let mut shadows = Vec::new();
+    if let Some(top) = namespaces.get(&[][..]) {
+        let folders: BTreeSet<&Name> = namespaces.keys().filter_map(|path| path.first()).collect();
+        shadows.extend(folders.into_iter().filter_map(|name| {
+            let shadowed_def = *top.types.get(name).or_else(|| top.values.get(name))?;
+            Some(NamespaceShadow {
+                ns_name: name.clone(),
+                shadowed_def,
+            })
+        }));
     }
-
-    let mut namespaces: IndexMap<Vec<Name>, NamespaceItems<'db>> = IndexMap::new();
-    let mut all_conflicts: Vec<NameConflict<'db>> = Vec::new();
-    for ns_path in ns_paths {
-        let ns_id = NamespaceId::new(db, root, ns_path.clone());
-        let items = namespace_items(db, ns_id);
-        all_conflicts.extend(items.conflicts().iter().cloned());
-        namespaces.insert(ns_path, items.clone());
-    }
-
-    // Namespaces that share their name with a root-level declaration.
-    let mut shadows: Vec<NamespaceShadow<'db>> = Vec::new();
-    if let Some(root_ns) = namespaces.get(&vec![] as &Vec<Name>) {
-        let top_level: indexmap::IndexSet<&Name> =
-            namespaces.keys().filter_map(|path| path.first()).collect();
-        for name in top_level {
-            if let Some(def) = root_ns.types.get(name).or_else(|| root_ns.values.get(name)) {
-                shadows.push(NamespaceShadow {
-                    ns_name: name.clone(),
-                    shadowed_def: *def,
-                });
-            }
-        }
-    }
-    shadows.sort_by(|a, b| a.ns_name.cmp(&b.ns_name));
-
-    all_conflicts.sort_by(|a, b| a.name.cmp(&b.name));
-
-    let extra = if all_conflicts.is_empty() && shadows.is_empty() {
-        None
-    } else {
-        Some(Box::new(PackageItemsExtra {
-            conflicts: all_conflicts,
-            shadows,
-        }))
-    };
 
     PackageItems {
         root,
         namespaces,
-        extra,
+        conflicts,
+        shadows,
     }
 }
 
@@ -1023,31 +936,24 @@ pub fn edge_path(
     owner: SourceRoot,
     target: SourceRoot,
 ) -> Option<Vec<(SourceRoot, Name, SourceRoot)>> {
-    let mut parents: HashMap<SourceRoot, (SourceRoot, Name)> = HashMap::new();
-    let mut queue = VecDeque::from([owner]);
-    while let Some(current) = queue.pop_front() {
-        if current == target {
-            break;
-        }
-        let mut edges: Vec<&(Name, SourceRoot)> = edge_table(db, current).iter().collect();
-        edges.sort_by(|(left, _), (right, _)| left.as_str().cmp(right.as_str()));
-        for (edge, root) in edges {
-            let root = *root;
-            if root == owner || parents.contains_key(&root) {
-                continue;
-            }
-            parents.insert(root, (current, edge.clone()));
-            queue.push_back(root);
+    // Every package found so far, in order, with the edge that found it.
+    let mut found: IndexMap<SourceRoot, Option<(SourceRoot, &Name)>, FxBuildHasher> =
+        IndexMap::from_iter([(owner, None)]);
+    let mut next = 0;
+    while !found.contains_key(&target) {
+        let (&parent, _) = found.get_index(next)?;
+        next += 1;
+        let mut edges: Vec<&(Name, SourceRoot)> = edge_table(db, parent).iter().collect();
+        edges.sort_by_key(|(edge, _)| edge);
+        for (edge, child) in edges {
+            found.entry(*child).or_insert(Some((parent, edge)));
         }
     }
     let mut hops = Vec::new();
     let mut child = target;
-    while let Some((parent, edge)) = parents.get(&child) {
-        hops.push((*parent, edge.clone(), child));
-        child = *parent;
-    }
-    if child != owner {
-        return None;
+    while let Some((parent, edge)) = found[&child] {
+        hops.push((parent, edge.clone(), child));
+        child = parent;
     }
     hops.reverse();
     Some(hops)
@@ -1099,14 +1005,14 @@ pub fn located_head(db: &dyn crate::Db, owner: SourceRoot, decl: &DeclName) -> P
 pub struct DependencyTable {
     owner: SourceRoot,
     /// Slot `k + 1`: the root it binds.
-    entries: Vec<SourceRoot>,
+    entries: RootSet,
 }
 
 impl DependencyTable {
     pub fn new(owner: SourceRoot) -> Self {
         Self {
             owner,
-            entries: Vec::new(),
+            entries: RootSet::default(),
         }
     }
 
@@ -1147,24 +1053,15 @@ impl DependencyTable {
         if root == self.owner {
             return DepSlot::SELF;
         }
-        if let Some(slot) = self.existing(root) {
-            return slot;
-        }
+        let (index, new) = self.entries.insert_full(root);
         debug_assert!(
-            lang_roots(db).package_of(root).is_some() || edge_path(db, self.owner, root).is_some(),
+            !new || lang_roots(db).package_of(root).is_some()
+                || edge_path(db, self.owner, root).is_some(),
             "package `{}` names package `{}`, which no edge path from it reaches",
             package_label(db, self.owner),
             package_label(db, root)
         );
-        self.entries.push(root);
-        DepSlot::of_dependency_index(self.entries.len() - 1)
-    }
-
-    fn existing(&self, root: SourceRoot) -> Option<DepSlot> {
-        self.entries
-            .iter()
-            .position(|bound| *bound == root)
-            .map(DepSlot::of_dependency_index)
+        DepSlot::of_dependency_index(index)
     }
 
     /// The roots bound to slots `1..`, in slot order.
@@ -1212,29 +1109,23 @@ impl DependencyTable {
         // one until it holds every package an edge to one of its packages
         // starts at. A package nothing here names can still stand between
         // the owner and one it does name, so the reading follows the edges
-        // forward and the growing follows them back. Everything is visited
-        // in the order of the owner's edges and of the tables read, so
-        // nothing here follows a session's ids.
-        let mut to_ask: VecDeque<SourceRoot> = self
-            .roots()
-            .chain(edges.iter().map(|edge| edge.to))
-            .collect();
-        let mut asked: HashSet<SourceRoot> = HashSet::new();
-        while let Some(root) = to_ask.pop_front() {
-            if ordinary(root) && asked.insert(root) {
-                let passed = passed_on(root);
-                to_ask.extend(passed.iter().flat_map(|edge| [edge.from, edge.to]));
-                edges.extend(passed);
-            }
-        }
+        // forward and the growing follows them back. Both follow the owner's
+        // edges and the tables read, never a session's ids.
+        let to_ask = self.roots().chain(edges.iter().map(|edge| edge.to));
+        reach(to_ask.filter(|root| ordinary(*root)).collect(), |root| {
+            let passed = passed_on(root);
+            let ends = passed.iter().flat_map(|edge| [edge.from, edge.to]);
+            let next: Vec<SourceRoot> = ends.filter(|root| ordinary(*root)).collect();
+            edges.extend(passed);
+            next
+        });
 
         // Every package the owner can name reached it by an edge of its own or
         // through a table. Should one not have, fall back on its shortest edge
         // path. With no path at all the entry stays unreached, and a table it
         // is unreached in does not bind.
-        let reached: HashSet<SourceRoot> = edges.iter().map(|edge| edge.to).collect();
-        for root in self.roots() {
-            if !ordinary(root) || reached.contains(&root) {
+        for root in self.roots().filter(|root| ordinary(*root)) {
+            if edges.iter().any(|edge| edge.to == root) {
                 continue;
             }
             debug_assert!(
@@ -1249,18 +1140,12 @@ impl DependencyTable {
                     .map(|(from, edge, to)| PassedOn { from, edge, to }),
             );
         }
-
-        let mut starts_at: HashMap<SourceRoot, Vec<SourceRoot>> = HashMap::new();
-        for edge in &edges {
-            starts_at.entry(edge.to).or_default().push(edge.from);
-        }
-        let mut slots: IndexSet<SourceRoot> = self.roots().collect();
-        let mut next = 0;
-        while let Some(&root) = slots.get_index(next) {
-            let from = starts_at.get(&root).into_iter().flatten().copied();
-            slots.extend(from.filter(|from| *from != self.owner));
-            next += 1;
-        }
+        let slots = reach(self.entries.clone(), |root| {
+            let owner = self.owner;
+            (edges.iter())
+                .filter(move |edge| edge.to == root && edge.from != owner)
+                .map(|edge| edge.from)
+        });
 
         let mut table = Dependencies::default();
         for root in &slots {
@@ -1269,9 +1154,11 @@ impl DependencyTable {
                 None => table.add_package(digest(*root)),
             };
         }
-        let slot_of = |root: SourceRoot| match slots.get_index_of(&root) {
-            _ if root == self.owner => Some(DepSlot::SELF),
-            index => index.map(DepSlot::of_dependency_index),
+        let slot_of = |root: SourceRoot| {
+            if root == self.owner {
+                return Some(DepSlot::SELF);
+            }
+            slots.get_index_of(&root).map(DepSlot::of_dependency_index)
         };
         for edge in edges {
             if let (Some(from), Some(to)) = (slot_of(edge.from), slot_of(edge.to)) {

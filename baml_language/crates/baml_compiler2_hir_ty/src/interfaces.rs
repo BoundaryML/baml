@@ -89,11 +89,7 @@ pub(crate) fn lower_ref_in_at(
     let ctx = scope_ctx(scope);
     let (lowered, lowering_diagnostics) =
         ctx.lower_type_ref_at_with_diagnostics(store, id, position);
-    diags.extend(
-        lowering_diagnostics
-            .into_iter()
-            .map(|diag| crate::lower::lowering_diag_error(&diag.kind)),
-    );
+    diags.extend(lowering_diagnostics.into_iter().map(|diag| diag.error));
     crate::lower::reject_holes(&lowered)
 }
 

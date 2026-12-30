@@ -410,3 +410,34 @@ function for_loops_c_style_header_capture_body_writes() -> int[] {
 test "c_for_header_binding_per_iteration_body_writes" {
     assert.equal(for_loops_c_style_header_capture_body_writes(), [1, 3, 5])
 }
+
+// A loop's binding starts after its collection: `rows` there is the function,
+// also where it is passed as a value.
+function rows() -> int[] { [1, 2, 3] }
+
+function for_loops_pick(source: () -> int[] throws never) -> int[] { source() }
+
+function for_loops_first(source: () -> int[] throws never) -> int { source()[0] }
+
+function for_loops_collection_names_shadowed_function() -> int {
+    let sum = 0;
+    for (let rows in for_loops_pick(rows)) {
+        sum += rows
+    }
+    sum
+}
+
+function for_loops_while_let_names_shadowed_function() -> int {
+    while let rows: int = for_loops_first(rows) {
+        return rows
+    }
+    0
+}
+
+test "for_collection_names_shadowed_function" {
+    assert.equal(for_loops_collection_names_shadowed_function(), 6)
+}
+
+test "while_let_scrutinee_names_shadowed_function" {
+    assert.equal(for_loops_while_let_names_shadowed_function(), 1)
+}

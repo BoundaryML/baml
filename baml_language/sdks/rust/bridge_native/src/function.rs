@@ -15,7 +15,7 @@
 
 use std::{marker::PhantomData, sync::Arc};
 
-use crate::{
+use super::{
     DecodeError, Error, Reader, Writer,
     codec::{EncodeDynamic, FromDynamic},
     library::Linked,
@@ -203,7 +203,7 @@ enum Target {
 }
 
 type HostCall =
-    dyn Fn(&mut Reader<'_>, &Arc<Linked>) -> Result<crate::host::HostFuture, String> + Send + Sync;
+    dyn Fn(&mut Reader<'_>, &Arc<Linked>) -> Result<super::host::HostFuture, String> + Send + Sync;
 
 impl<Args, Ret, Throws> Clone for BamlFunction<Args, Ret, Throws> {
     fn clone(&self) -> Self {
@@ -259,7 +259,7 @@ impl<Args, Ret, Throws> BamlFunction<Args, Ret, Throws> {
     /// throw).
     pub fn host<M, C>(callback: C) -> Self
     where
-        C: crate::host::HostCallback<Args, Ret, M, Throws = Throws>,
+        C: super::host::HostCallback<Args, Ret, M, Throws = Throws>,
     {
         let erased: Box<HostCall> = callback.erase();
         Self {
@@ -298,7 +298,7 @@ impl<Args, Ret, Throws> BamlFunction<Args, Ret, Throws> {
             Target::Host(call) => {
                 let call = Arc::clone(call);
                 let owner = w.generation();
-                let id = crate::host::register(
+                let id = super::host::register(
                     Box::new(move |r, linked| call(r, linked)),
                     w.linked_arc(),
                     owner,
@@ -326,7 +326,7 @@ impl<Args, Ret, Throws> EncodeDynamic for BamlFunction<Args, Ret, Throws> {
     fn encode_dynamic(&self, w: &mut Writer<'_>) {
         match &self.target {
             Target::Value { handle, .. } => {
-                w.u8(crate::tag::HANDLE);
+                w.u8(super::tag::HANDLE);
                 w.handle(handle);
                 // Function handle kind byte (`0` = function, per `bex2_boundary/README.md`).
                 w.u8(0);
@@ -342,7 +342,7 @@ impl<Args, Ret, Throws> EncodeDynamic for BamlFunction<Args, Ret, Throws> {
 
 impl<Args, Ret, Throws> FromDynamic for BamlFunction<Args, Ret, Throws> {
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
-        if r.u8()? != crate::tag::HANDLE {
+        if r.u8()? != super::tag::HANDLE {
             return Ok(None);
         }
         let func = Self::from_handle(r)?;
@@ -363,7 +363,7 @@ where
     fn library_target(&self) -> Result<(&Handle, &Arc<Linked>), Error<Throws>> {
         match &self.target {
             Target::Value { handle, linked } => Ok((handle, linked)),
-            Target::Host(_) => Err(Error::Sdk(crate::SdkError::new(
+            Target::Host(_) => Err(Error::Sdk(super::SdkError::new(
                 "this function value is the host's own closure: call the closure itself",
             ))),
         }
@@ -382,9 +382,9 @@ where
         options: impl Into<CallOptions>,
     ) -> Result<Ret, Error<Throws>> {
         let (handle, linked) = self.library_target()?;
-        crate::library::call_target(
+        super::library::call_target(
             Arc::clone(linked),
-            crate::library::TARGET_CALLABLE,
+            super::library::TARGET_CALLABLE,
             handle.id(),
             Some(handle.clone()),
             options.into(),
@@ -411,9 +411,9 @@ where
         options: impl Into<CallOptions>,
     ) -> Result<Ret, Error<Throws>> {
         let (handle, linked) = self.library_target()?;
-        crate::library::call_target_sync(
+        super::library::call_target_sync(
             linked,
-            crate::library::TARGET_CALLABLE,
+            super::library::TARGET_CALLABLE,
             handle.id(),
             Some(handle.clone()),
             options.into(),

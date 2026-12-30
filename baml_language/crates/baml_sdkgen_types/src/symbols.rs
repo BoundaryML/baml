@@ -270,7 +270,7 @@ impl Symbol {
 
 /// Decide, in one place, how a host reaches each implementation's method
 /// ([`ImplementationMethod::access`]), by BAML's rule for `obj.method()` on
-/// a class (`baml_compiler2_hir_ty`, `concrete_member_ambiguity`):
+/// a class (`baml_compiler2_hir_ty`, `lookup_member`):
 ///
 /// 1. A name two or more of the class's implementations give (different
 ///    interfaces, or one interface at different arguments: `Into<string>`

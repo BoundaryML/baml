@@ -3,7 +3,7 @@
 //!
 //! Given a [`LinkedDynamicProgram`] (one newly compiled package linked against
 //! zero-body `PackageInterface` stubs) and each mounted package's dependency
-//! origin ([`ScionDepOrigin`]), this module:
+//! origin ([`DynamicPackageOrigin`]), this module:
 //!
 //! 1. Builds the exact [`ImageDependency`] chain (`Direct` / `Transitive` /
 //!    `Language`) so `bex2_runtime::graft::graft_scion` resolves every mounted
@@ -22,9 +22,12 @@
 use baml_base::LangPackage;
 use baml_bcu::{
     FuncId, FuncKey, GlobalId, LocalClassDecl, LocalEnumDecl, LocalInterfaceDecl, LocalTypeDecl,
-    LocalTypeDef, TypeDefId, mir::TyTemplate,
+    LocalTypeDef, TypeDefId,
+    mir::{FunctionOrigin, TyTemplate},
 };
-use baml_mir_linker::{LinkedDynamicProgram, LinkedMirProgram, PackageIdx, PackageKind};
+use baml_mir_linker::{
+    DynamicPackageOrigin, LinkedDynamicProgram, LinkedMirProgram, PackageIdx, PackageKind,
+};
 use bex2_abi::{
     ArenaDefinition, DataContents, DependencyItemKind, HostSymbol, ImageDependency,
     ImageDependencyId,
@@ -50,19 +53,6 @@ use crate::reach::{
     template_to_type_key,
 };
 
-/// How a mounted (non-root) package in a [`LinkedDynamicProgram`] is reached
-/// from the newly compiled scion's direct mounts at graft time.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ScionDepOrigin {
-    /// Mounted directly on the new scion under edge name `edge`.
-    Direct { edge: String },
-    /// Reached transitively by walking edge `edge` out of an earlier mounted
-    /// package (`parent < self_index`).
-    Transitive { parent: usize, edge: String },
-    /// Built-in host language package (`baml`, `reflect`, `ai`, `assert`, ...).
-    Language(LangPackage),
-}
-
 /// Foreign-dependency resolution context for one dynamically compiled package.
 pub struct DynamicPackagePlan<'a> {
     pub program: &'a LinkedMirProgram,
@@ -83,7 +73,7 @@ impl<'a> DynamicPackagePlan<'a> {
     /// Panics if `origins.len()` does not match the number of mounted packages
     /// preceding `linked.program.root_package`, or if a `Transitive` parent index
     /// is out of order.
-    pub fn new(linked: &'a LinkedDynamicProgram, origins: &[ScionDepOrigin]) -> Self {
+    pub fn new(linked: &'a LinkedDynamicProgram, origins: &[DynamicPackageOrigin]) -> Self {
         let root_raw = linked.program.root_package.raw() as usize;
         assert_eq!(
             origins.len(),
@@ -101,21 +91,24 @@ impl<'a> DynamicPackagePlan<'a> {
                 u32::try_from(dependencies.len()).expect("dependency count fits u32"),
             );
             let dep = match origin {
-                ScionDepOrigin::Direct { edge } => ImageDependency::Direct {
+                DynamicPackageOrigin::Direct { edge } => ImageDependency::Direct {
                     package: 0,
                     edge: edge.clone(),
                 },
-                ScionDepOrigin::Transitive { parent, edge } => {
+                DynamicPackageOrigin::Transitive { parent, edge } => {
+                    let parent = parent.raw() as usize;
                     assert!(
-                        *parent < i,
+                        parent < i,
                         "transitive dependency parent {parent} must precede child {i}"
                     );
                     ImageDependency::Transitive {
-                        parent: origin_to_dep[*parent],
+                        parent: origin_to_dep[parent],
                         edge: edge.clone(),
                     }
                 }
-                ScionDepOrigin::Language(lang) => ImageDependency::Language(to_heap_lang(*lang)),
+                DynamicPackageOrigin::Language(lang) => {
+                    ImageDependency::Language(to_heap_lang(*lang))
+                }
             };
             dependencies.push(dep);
             origin_to_dep.push(dep_id);
@@ -1051,6 +1044,18 @@ pub fn bake_dynamic_package_arena<C>(
             }
         };
 
+        let tags = lf
+            .tags
+            .iter()
+            .filter_map(|entry| {
+                let tag_class = local_classes.get(&entry.tag_class).copied().map_or_else(
+                    || BakedPtr::Outside(plan.foreign_type_symbol(arena, entry.tag_class)),
+                    BakedPtr::Local,
+                );
+                let build = BakedPtr::Local(*local_functions.get(&entry.thunk)?);
+                Some(TagEntryRecipe { tag_class, build })
+            })
+            .collect();
         place.fill(
             RawFunctionObjectRecipe {
                 layout: CalleeLayout::EMPTY,
@@ -1062,8 +1067,10 @@ pub fn bake_dynamic_package_arena<C>(
                 type_args,
                 value_args,
                 signature,
+                tags,
                 capture_count: 0,
                 body_required_type_args: spec.body_required_type_args,
+                is_macro: lf.body.origin == FunctionOrigin::Macro,
             },
             arena,
         );
@@ -1119,8 +1126,10 @@ pub fn bake_dynamic_package_arena<C>(
                 type_args,
                 value_args,
                 signature: None,
+                tags: Vec::new(),
                 capture_count,
                 body_required_type_args: spec.body_required_type_args,
+                is_macro: false,
             },
             arena,
         );
@@ -1468,7 +1477,7 @@ pub fn bake_dynamic_package_arena<C>(
         .filter_map(|(&fid, &ptr)| {
             let lf = &program.func(fid).1;
             if let FuncKey::Free(wn) = &lf.key
-                && lf.body.origin != baml_bcu::mir::FunctionOrigin::Internal
+                && lf.body.origin.is_exported()
             {
                 Some((
                     (
@@ -1684,8 +1693,10 @@ fn bake_class<C>(
                 type_args: Vec::new(),
                 value_args: Vec::new(),
                 signature: None,
+                tags: Vec::new(),
                 capture_count: 0,
                 body_required_type_args: 0,
+                is_macro: false,
             },
             arena,
         );
@@ -1930,6 +1941,7 @@ fn to_heap_lang(lang: LangPackage) -> HeapLangPackage {
         LangPackage::ClaudeCode => HeapLangPackage::ClaudeCode,
         LangPackage::Codex => HeapLangPackage::Codex,
         LangPackage::Sap => HeapLangPackage::Sap,
+        LangPackage::Ast => HeapLangPackage::Ast,
     }
 }
 
@@ -2008,6 +2020,7 @@ mod tests {
                     },
                     linkability: baml_bcu::ExternalLinkability::Linkable,
                     is_language_internal: false,
+                    is_tagged_template_tag: false,
                     inline: None,
                     origin: baml_bcu::mir::FunctionOrigin::UserDefined,
                 },
@@ -2071,7 +2084,7 @@ mod tests {
         );
         let plan = DynamicPackagePlan::new(
             &linked,
-            &[ScionDepOrigin::Direct {
+            &[DynamicPackageOrigin::Direct {
                 edge: "dep".to_owned(),
             }],
         );

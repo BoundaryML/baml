@@ -239,11 +239,14 @@ impl<'db> Reachability<'_, 'db> {
             // A `for let` collection runs before the loop opens: its exits
             // leave the enclosing code.
             Stmt::Expr(expr)
-            | Stmt::Assign { value: expr, .. }
-            | Stmt::AssignOp { value: expr, .. }
             | Stmt::For {
                 collection: expr, ..
             } => self.expr_exits(*expr),
+            // The value of a `?.` target is skipped with the store.
+            Stmt::Assign { target, value } | Stmt::AssignOp { target, value, .. } => {
+                !matches!(self.body.exprs[*target], Expr::OptionalChain { .. })
+                    && self.expr_exits(*value)
+            }
             _ => false,
         }
     }

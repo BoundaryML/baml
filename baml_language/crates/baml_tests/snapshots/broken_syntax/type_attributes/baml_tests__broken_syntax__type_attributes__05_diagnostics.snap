@@ -251,7 +251,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[signatures.baml:16:39]
  16 │ function param_with_attribute(x: EFoo @alias("param")) -> string {
     ·                                       ───────┬───────
-    ·                                              ╰── attributes must directly precede the class, enum, field or variant they annotate
+    ·                                              ╰── attributes must directly precede the function, class, enum, field or variant they annotate
     ╰────
 
   [parse] E0010
@@ -278,7 +278,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[signatures.baml:20:46]
  20 │ function param_with_stream_attribute(x: EFoo @stream.done) -> string {
     ·                                              ──────┬─────
-    ·                                                    ╰── attributes must directly precede the class, enum, field or variant they annotate
+    ·                                                    ╰── attributes must directly precede the function, class, enum, field or variant they annotate
     ╰────
 
   [parse] E0010
@@ -305,7 +305,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[signatures.baml:24:42]
  24 │ function return_with_attribute() -> EFoo @alias("return") {
     ·                                          ────────┬───────
-    ·                                                  ╰── attributes must directly precede the class, enum, field or variant they annotate
+    ·                                                  ╰── attributes must directly precede the function, class, enum, field or variant they annotate
     ╰────
 
   [parse] E0010
@@ -332,7 +332,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[signatures.baml:28:49]
  28 │ function return_with_stream_attribute() -> EFoo @stream.done {
     ·                                                 ──────┬─────
-    ·                                                       ╰── attributes must directly precede the class, enum, field or variant they annotate
+    ·                                                       ╰── attributes must directly precede the function, class, enum, field or variant they annotate
     ╰────
 
   [parse] E0010

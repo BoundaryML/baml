@@ -124,7 +124,11 @@ fn items(tokens: &[SigToken<'_>]) -> Option<Vec<Item>> {
             _ => {
                 let start = i;
                 while i < tokens.len()
-                    && !matches!(tokens[i].kind, TokenKind::Pipe | TokenKind::Throws)
+                    && (!matches!(tokens[i].kind, TokenKind::Pipe | TokenKind::Throws)
+                        // `errors.throws`: a segment, not the clause.
+                        || (tokens[i].kind == TokenKind::Throws
+                            && i > start
+                            && tokens[i - 1].kind == TokenKind::Dot))
                 {
                     match tokens[i].kind {
                         TokenKind::Arrow => return None,

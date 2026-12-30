@@ -20,9 +20,9 @@ use std::{
 use baml_type::RealizedTy;
 use bex2_heap_types::{
     ArrayObject, ArrayStorageObject, FutureObject, InstanceObject, MapEntriesObject,
-    MapIndexObject, MapObject, Object, ObjectLayout, PackageArena, PackageObject,
-    RustInstanceObject, SharedValue, ThinArc, ThinPtr, TraceRustPayload, TupleSlot, TypeHead,
-    TypeObject, Value, atomic_store_u128_pub,
+    MapIndexObject, MapObject, Object, ObjectLayout, PackageArena, PackageObject, SharedValue,
+    ThinArc, ThinPtr, TraceRustPayload, TupleSlot, TypeHead, TypeObject, Value,
+    atomic_store_u128_pub,
 };
 
 use crate::{
@@ -40,9 +40,6 @@ use crate::{
 /// smaller `with_initial_size` values are honored for tests).
 pub const INITIAL_SPACE_SIZE: usize = 16 * 1024 * 1024;
 
-/// Legacy constant retained for API compatibility.
-pub const SPACE_PER_LIVE: usize = 4;
-
 /// Minimum number of newly allocated `RustInstanceObject`s before forcing a collection.
 pub const OWNED_GC_THRESHOLD: usize = 128;
 
@@ -57,10 +54,6 @@ pub const MIN_TLAB_SIZE: usize = 16 * 1024;
 
 /// Maximum private TLAB refill chunk size (256 KiB).
 pub const MAX_TLAB_SIZE: usize = 256 * 1024;
-
-/// Allocations strictly larger than [`LARGE_OBJECT_THRESHOLD`] (8 KiB) go directly to
-/// the non-moving Large Object Space (LOS) without discarding the active TLAB.
-pub const OVERSIZED_ALLOC_THRESHOLD: usize = LARGE_OBJECT_THRESHOLD;
 
 /// Number of Nursery semi-space VA slots carved inside `[nursery_base, nursery_end)`.
 /// Because STW extracts Rust ownership into `DeferredDrop` directly before releasing
@@ -665,24 +658,10 @@ impl Heap {
     // Zero-Cost Proof-Gated Write Barriers (Rust Runtime & Scheduler API)
     // ========================================================================
 
-    /// Marks the 512B card containing `slot_addr` dirty (`CARD_DIRTY = 0x00`).
-    #[inline]
-    pub fn dirty_card(&self, slot_addr: usize) {
-        self.cards.dirty_card(slot_addr);
-    }
-
     /// Marks all 512B cards covering `[start, start + len)` dirty.
     #[inline]
     pub fn dirty_card_range(&self, start: usize, len: usize) {
         self.cards.dirty_range(start, len);
-    }
-
-    /// Marks `slot_addr`'s card dirty ONLY if `val.is_object()`.
-    #[inline]
-    pub fn write_barrier_value(&self, slot_addr: usize, val: Value) {
-        if val.is_object() {
-            self.cards.dirty_card(slot_addr);
-        }
     }
 
     /// Proof-gated heap slot write: publishes `val` atomically into `slot` and
@@ -693,36 +672,6 @@ impl Heap {
         if val.is_object() {
             self.cards.dirty_card(std::ptr::from_ref(slot) as usize);
         }
-    }
-
-    /// Proof-gated heap slot swap: atomically swaps `val` into `slot`,
-    /// fires the conditional 512B card mark whenever `val.is_object()`,
-    /// and returns the previous [`Value`].
-    #[inline]
-    pub fn swap_slot(&self, _no_gc: NoGc<'_>, slot: &SharedValue, val: Value) -> Value {
-        let prev = unsafe { slot.swap_unbarriered(val) };
-        if val.is_object() {
-            self.cards.dirty_card(std::ptr::from_ref(slot) as usize);
-        }
-        prev
-    }
-
-    /// Proof-gated heap slot compare-exchange: atomically replaces `slot` with
-    /// `new` if it currently equals `expected`, firing the conditional 512B
-    /// card mark on success whenever `new.is_object()`.
-    #[inline]
-    pub fn compare_exchange_slot(
-        &self,
-        _no_gc: NoGc<'_>,
-        slot: &SharedValue,
-        expected: Value,
-        new: Value,
-    ) -> Result<Value, Value> {
-        let res = unsafe { slot.compare_exchange_unbarriered(expected, new) };
-        if res.is_ok() && new.is_object() {
-            self.cards.dirty_card(std::ptr::from_ref(slot) as usize);
-        }
-        res
     }
 
     /// Proof-gated immediate write (`NULL`, `bool`, `int`, `float`): publishes
@@ -791,26 +740,6 @@ impl Heap {
         }
         self.cards
             .dirty_range(map as usize, std::mem::size_of::<MapObject>());
-    }
-
-    /// Proof-gated settlement write of `(value, trace)` on a [`FutureObject`],
-    /// dirtying `future`'s card whenever either field holds a heap object pointer.
-    #[inline]
-    pub unsafe fn write_future_settlement(
-        &self,
-        _no_gc: NoGc<'_>,
-        future: *mut FutureObject,
-        value: Value,
-        trace: Option<ThinPtr<Object>>,
-    ) {
-        unsafe {
-            (*future).value.store_pub_unbarriered(value);
-            (*future).trace = trace;
-        }
-        if value.is_object() || trace.is_some() {
-            self.cards
-                .dirty_range(future as usize, std::mem::size_of::<FutureObject>());
-        }
     }
 
     /// Exclusive STW accessor for [`GenSpaces`], statically gated by [`StwGuard`].
@@ -927,18 +856,6 @@ impl Heap {
         Some(ptr)
     }
 
-    /// Allocates a `> LARGE_OBJECT_THRESHOLD` object directly in the non-moving Large
-    /// Object Space (thread-safe via `los` mutex).
-    pub fn alloc_large_object(&self, aligned_size: usize, is_noscan: bool) -> *mut u8 {
-        self.try_alloc_large_object(aligned_size, is_noscan)
-            .unwrap_or_else(|| {
-                crate::va_arena::heap_exhausted(
-                    "large object space",
-                    format_args!("requested {aligned_size} bytes"),
-                )
-            })
-    }
-
     /// Interns an immutable [`TypeObject`] with an optional `canonical_id` in this
     /// heap's immortal type arena (`NB-14`).
     ///
@@ -975,35 +892,6 @@ impl Heap {
         interner.storage.push(raw);
         interner.map.insert(key, ptr);
         ptr
-    }
-
-    /// Interns an immutable [`TypeObject`] with `canonical_id = None` in this
-    /// heap's immortal type arena (`NB-14`).
-    #[inline]
-    pub fn intern_type(&self, ty: RealizedTy<TypeHead>) -> ThinPtr<TypeObject> {
-        self.intern_type_with_id(None, ty)
-    }
-
-    /// Lock-free CAS carve of an exact `aligned_size`-byte region from the
-    /// active Nursery `bump` (for objects `<= LARGE_OBJECT_THRESHOLD`).
-    #[inline]
-    pub fn try_carve(&self, aligned_size: usize) -> Option<*mut u8> {
-        debug_assert!(aligned_size >= VALUE_ALIGN && aligned_size.is_multiple_of(VALUE_ALIGN));
-        let end = self.space_end.load(Ordering::Acquire);
-        let mut cur = self.bump.load(Ordering::Relaxed);
-        loop {
-            let next = cur.checked_add(aligned_size)?;
-            if next > end {
-                return None;
-            }
-            match self
-                .bump
-                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Relaxed)
-            {
-                Ok(_) => return Some(cur as *mut u8),
-                Err(observed) => cur = observed,
-            }
-        }
     }
 
     /// Lock-free CAS carve of a private Nursery TLAB range `[start, end)`
@@ -1102,29 +990,8 @@ impl Heap {
         unsafe { self.register_arena(arena, true, package.into_iter().collect()) };
     }
 
-    pub unsafe fn register_static_arena(
-        &self,
-        arena: ThinPtr<PackageArena>,
-        package: Option<ThinPtr<PackageObject>>,
-    ) {
-        unsafe { self.register_arena(arena, false, package.into_iter().collect()) };
-    }
-
     pub fn arena_count(&self) -> usize {
         self.arenas.lock().unwrap().len()
-    }
-
-    /// Registers a droppable heap object in the appropriate generation list.
-    #[inline]
-    pub fn register_droppable(&self, obj: ThinPtr<Object>) {
-        let addr = obj.addr().as_ptr() as usize;
-        if self.in_large_object_space(addr) {
-            self.large_object_droppables.lock().unwrap().push(obj);
-        } else if self.in_old(addr) {
-            self.old_droppables.lock().unwrap().push(obj);
-        } else {
-            self.young_droppables.lock().unwrap().push(obj);
-        }
     }
 
     /// Flushes a batch of mutator-local droppable pointers into the shared lists.
@@ -1252,29 +1119,6 @@ impl Heap {
                 .tracked_external_backings
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = live;
-        }
-    }
-
-    #[inline]
-    pub fn register_rust_instance(&self, obj: ThinPtr<RustInstanceObject>) {
-        let raw = unsafe { obj.cast::<Object>() };
-        let addr = raw.addr().as_ptr() as usize;
-        self.register_droppable(raw);
-        self.owned_since_gc.fetch_add(1, Ordering::Relaxed);
-        if self.in_large_object_space(addr) || self.in_old(addr) {
-            self.old_owned_since_major.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    #[inline]
-    pub fn register_external_bytes(&self, obj: ThinPtr<Object>, byte_len: usize) {
-        let addr = obj.addr().as_ptr() as usize;
-        self.register_droppable(obj);
-        self.external_bytes_since_gc
-            .fetch_add(byte_len, Ordering::Relaxed);
-        if self.in_large_object_space(addr) || self.in_old(addr) {
-            self.old_external_bytes_since_major
-                .fetch_add(byte_len, Ordering::Relaxed);
         }
     }
 

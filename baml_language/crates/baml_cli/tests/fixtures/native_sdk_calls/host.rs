@@ -68,7 +68,7 @@ fn wait_until(secs: u64, mut done: impl FnMut() -> bool) -> bool {
         if done() {
             return true;
         }
-        let _ = collect_sync();
+        let _ = futures::executor::block_on(collect());
         std::thread::sleep(Duration::from_millis(20));
     }
     done()
@@ -77,12 +77,12 @@ fn wait_until(secs: u64, mut done: impl FnMut() -> bool) -> bool {
 fn sync_cases() {
     check(
         "sync callback",
-        apply_sync(|x: i64| x * 2, 21).ok() == Some(42),
+        futures::executor::block_on(apply(|x: i64| x * 2, 21)).ok() == Some(42),
         (),
     );
     check(
         "sync string callback",
-        apply_str_sync(|x: i64| format!("got {x}"), 5)
+        futures::executor::block_on(apply_str(|x: i64| format!("got {x}"), 5))
             .ok()
             .as_deref()
             == Some("got 5"),
@@ -90,19 +90,19 @@ fn sync_cases() {
     );
     check(
         "two-argument callback",
-        apply_two_sync(|x: i64, s: String| format!("{s}:{x}"), 7, "n".into())
+        futures::executor::block_on(apply_two(|x: i64, s: String| format!("{s}:{x}"), 7, "n".into()))
             .ok()
             .as_deref()
             == Some("n:7"),
         (),
     );
-    let older = apply_person_sync(
+    let older = futures::executor::block_on(apply_person(
         |p: Person| Person {
             age: p.age + 1,
             ..p
         },
         Person::new("Ada".into(), 36),
-    );
+    ));
     check(
         "class callback",
         older.as_ref().is_ok_and(|p| p.age == 37 && p.name == "Ada"),
@@ -110,7 +110,7 @@ fn sync_cases() {
     );
     check(
         "enum callback",
-        apply_mood_sync(
+        futures::executor::block_on(apply_mood(
             |m: Mood| {
                 if m == Mood::Happy {
                     Mood::Sad
@@ -119,7 +119,7 @@ fn sync_cases() {
                 }
             },
             Mood::Happy,
-        )
+        ))
         .ok()
             == Some(Mood::Sad),
         (),
@@ -130,11 +130,11 @@ fn sync_cases() {
     };
     check(
         "union callback",
-        apply_union_sync(flip, 12).ok() == Some(IntOrString::String("12".into()))
-            && apply_union_sync(flip, "abc".to_string()).ok() == Some(IntOrString::Int(3)),
+        futures::executor::block_on(apply_union(flip, 12)).ok() == Some(IntOrString::String("12".into()))
+            && futures::executor::block_on(apply_union(flip, "abc".to_string())).ok() == Some(IntOrString::Int(3)),
         (),
     );
-    let counts = apply_lists_sync(
+    let counts = futures::executor::block_on(apply_lists(
         |xs: Vec<i64>| {
             let mut m = rt::Map::new();
             m.insert("n".to_string(), xs.len() as i64);
@@ -142,7 +142,7 @@ fn sync_cases() {
             m
         },
         vec![1, 2, 3],
-    );
+    ));
     check(
         "list and map callback",
         counts.as_ref().is_ok_and(|m| m["n"] == 3 && m["sum"] == 6),
@@ -150,8 +150,8 @@ fn sync_cases() {
     );
     check(
         "optional callback",
-        apply_opt_sync(|x: Option<i64>| x.map(|v| v.to_string()), None).ok() == Some(None)
-            && apply_opt_sync(|x: Option<i64>| x.map(|v| v.to_string()), Some(4)).ok()
+        futures::executor::block_on(apply_opt(|x: Option<i64>| x.map(|v| v.to_string()), None)).ok() == Some(None)
+            && futures::executor::block_on(apply_opt(|x: Option<i64>| x.map(|v| v.to_string()), Some(4))).ok()
                 == Some(Some("4".into())),
         (),
     );
@@ -159,12 +159,12 @@ fn sync_cases() {
     let s2 = Arc::clone(&seen);
     check(
         "void callback",
-        apply_void_sync(
+        futures::executor::block_on(apply_void(
             move |x: i64| {
                 s2.fetch_add(x as usize, Ordering::SeqCst);
             },
             9,
-        )
+        ))
         .ok()
             == Some(9)
             && seen.load(Ordering::SeqCst) == 9,
@@ -172,44 +172,52 @@ fn sync_cases() {
     );
     check(
         "throws-never callback",
-        apply_never_sync(|x: i64| x + 1, 1).ok() == Some(2),
+        futures::executor::block_on(apply_never(|x: i64| x + 1, 1)).ok() == Some(2),
         (),
     );
     check(
         "1000 callbacks in one call",
-        call_many_sync(|i: i64| i, 1000).ok() == Some(499_500),
+        futures::executor::block_on(call_many(|i: i64| i, 1000)).ok() == Some(499_500),
         (),
     );
     check(
         "callback from a spawned task",
-        call_in_task_sync(|x: i64| x * 3, 5).ok() == Some(15),
+        futures::executor::block_on(call_in_task(|x: i64| x * 3, 5)).ok() == Some(15),
         (),
     );
     // A coroutine closure on the sync path runs on the calling thread.
     check(
         "async closure on the sync path",
-        apply_sync(|x: i64| async move { x + 100 }, 1).ok() == Some(101),
+        futures::executor::block_on(apply(|x: i64| async move { x + 100 }, 1)).ok() == Some(101),
         (),
     );
     // Re-entry: the callback calls BAML again, 40 deep.
-    fn deep(n: i64) -> i64 {
-        if n == 0 {
-            return 0;
-        }
-        apply_sync(move |x: i64| deep(x - 1) + 1, n).unwrap()
+    fn deep(n: i64) -> std::pin::Pin<Box<dyn std::future::Future<Output = i64> + Send>> {
+        Box::pin(async move {
+            if n == 0 {
+                return 0;
+            }
+            apply(|x: i64| async move { deep(x - 1).await + 1 }, n)
+                .await
+                .unwrap()
+        })
     }
-    check("re-entrant sync 40 deep", deep(40) == 40, ());
+    check(
+        "re-entrant async 40 deep",
+        futures::executor::block_on(deep(40)) == 40,
+        (),
+    );
 
     // The call returned; the task it left runs the callback later.
     let fired = Arc::new(AtomicBool::new(false));
     let f2 = Arc::clone(&fired);
-    let r = call_later_sync(
+    let r = futures::executor::block_on(call_later(
         move |ms: i64| {
             f2.store(true, Ordering::SeqCst);
             ms
         },
         30,
-    );
+    ));
     check(
         "callback after the call returned",
         r.ok() == Some(0) && wait_until(10, || fired.load(Ordering::SeqCst)),
@@ -219,10 +227,10 @@ fn sync_cases() {
 
 fn error_cases() {
     // A typed throw: the declared error class, as BAML sees it.
-    let r = call_typed_sync(
+    let r = futures::executor::block_on(call_typed(
         |_x: i64| -> Result<i64, MyError> { Err(MyError::new(7, "bad".into())) },
         1,
-    );
+    ));
     check(
         "typed throw",
         matches!(&r, Err(rt::Error::Thrown { value, .. }) if value.code == 7),
@@ -230,20 +238,20 @@ fn error_cases() {
     );
     check(
         "BAML catches the typed throw",
-        call_catch_sync(
+        futures::executor::block_on(call_catch(
             |x: i64| -> Result<i64, MyError> { Err(MyError::new(x, "m".into())) },
             9,
-        )
+        ))
         .ok()
         .as_deref()
             == Some("caught 9"),
         (),
     );
     // A host error: BAML catches it as HostCallable.
-    let r = call_catch_host_sync(
+    let r = futures::executor::block_on(call_catch_host(
         |_x: i64| -> Result<i64, ValueError> { Err(ValueError("boom".into())) },
         1,
-    );
+    ));
     let want = format!("caught {}: boom", std::any::type_name::<ValueError>());
     check(
         "BAML catches a host error as HostCallable",
@@ -253,10 +261,10 @@ fn error_cases() {
     // Uncaught, the caller gets its own error back.
     let raised = ValueError("mine".into());
     let raised2 = raised.clone();
-    let r = pass_host_error_sync(
+    let r = futures::executor::block_on(pass_host_error(
         move |_x: i64| -> Result<i64, ValueError> { Err(raised2.clone()) },
         1,
-    );
+    ));
     check(
         "host error comes back as the same error",
         matches!(&r, Err(rt::Error::Thrown { value, .. })
@@ -264,46 +272,46 @@ fn error_cases() {
         &r,
     );
     // A callback written without `throws`: the closure decides the error.
-    let r = rethrow_sync(
+    let r = futures::executor::block_on(rethrow(
         |_x: i64| -> Result<i64, MyError> { Err(MyError::new(3, "x".into())) },
         1,
-    );
+    ));
     check(
         "effect throws a class",
         matches!(&r, Err(rt::Error::Thrown { value, .. }) if value.code == 3),
         &r,
     );
-    let r = rethrow_sync(
+    let r = futures::executor::block_on(rethrow(
         |_x: i64| -> Result<i64, ValueError> { Err(ValueError("v".into())) },
         1,
-    );
+    ));
     check(
         "effect throws a host error",
         matches!(&r, Err(rt::Error::Thrown { value, .. }) if value.downcast_ref::<ValueError>().is_some()),
         &r,
     );
-    let r = rethrow_sync(|x: i64| x + 1, 1);
+    let r = futures::executor::block_on(rethrow(|x: i64| x + 1, 1));
     check("effect infallible", r.ok() == Some(2), ());
     // A thrown value holding a handle: the typed error keeps it when the
     // dynamic copy is dropped, and the other way round.
-    let kept = match throw_hasher_sync("a".to_string()) {
+    let kept = match futures::executor::block_on(throw_hasher("a".to_string())) {
         Err(rt::Error::Thrown { value, thrown, .. }) => {
             drop(thrown);
             Some(value)
         }
         _ => None,
     };
-    let fed_a = make_hasher_sync()
-        .and_then(|fresh| hash_after_sync(&fresh, "ab".to_string()))
+    let fed_a = futures::executor::block_on(make_hasher())
+        .and_then(|fresh| futures::executor::block_on(hash_after(&fresh, "ab".to_string())))
         .ok();
     check(
         "thrown handle kept by the typed error",
         kept.as_ref()
-            .is_some_and(|v| hash_after_sync(&v.h, "b".to_string()).ok() == fed_a),
+            .is_some_and(|v| futures::executor::block_on(hash_after(&v.h, "b".to_string())).ok() == fed_a),
         kept.is_some(),
     );
     let before = stats()["handles"].as_i64();
-    let kept = match throw_hasher_sync("c".to_string()) {
+    let kept = match futures::executor::block_on(throw_hasher("c".to_string())) {
         Err(rt::Error::Thrown { value, thrown, .. }) => {
             drop(value);
             Some(thrown)
@@ -319,7 +327,7 @@ fn error_cases() {
         (before, held, after),
     );
     // A callback that panics: `SdkPanic`, as today's back end.
-    let r = apply_sync(|_x: i64| -> i64 { panic!("callback panicked") }, 1);
+    let r = futures::executor::block_on(apply(|_x: i64| -> i64 { panic!("callback panicked") }, 1));
     check(
         "panicking callback",
         panic_class(&r).as_deref() == Some("baml.panics.SdkPanic")
@@ -327,7 +335,7 @@ fn error_cases() {
                 if message.ends_with("host callable panicked during invocation: panicked with message \"callback panicked\"")),
         &r,
     );
-    let r = apply_sync(
+    let r = futures::executor::block_on(apply(
         |x: i64| async move {
             if x > 0 {
                 panic!("future panicked");
@@ -335,14 +343,14 @@ fn error_cases() {
             x
         },
         1,
-    );
+    ));
     check(
         "panicking callback future",
         panic_class(&r).as_deref() == Some("baml.panics.SdkPanic"),
         &r,
     );
     // A runtime panic keeps its class, and its message is today's.
-    let r = divide_sync(1, 0);
+    let r = futures::executor::block_on(divide(1, 0));
     check(
         "panic with a class",
         panic_class(&r).as_deref() == Some("baml.panics.DivisionByZero")
@@ -351,7 +359,7 @@ fn error_cases() {
     );
     // An index out of range and a missing map key are panics of their
     // `baml.panics` classes, with their fields, as today.
-    let r = index_of_sync(vec![1, 2], 5);
+    let r = futures::executor::block_on(index_of(vec![1, 2], 5));
     check(
         "index out of range is a panic with a class",
         panic_class(&r).as_deref() == Some("baml.panics.IndexOutOfBounds")
@@ -363,7 +371,7 @@ fn error_cases() {
                 }),
         &r,
     );
-    let r = value_at_sync(Default::default(), "zz".into());
+    let r = futures::executor::block_on(value_at(Default::default(), "zz".into()));
     check(
         "missing map key is a panic with a class",
         panic_class(&r).as_deref() == Some("baml.panics.MapKeyNotFound")
@@ -377,15 +385,16 @@ fn error_cases() {
     );
     // A class of the program's own thrown through a callback where it is
     // not declared: named as today, under `user.`.
-    let r = nested_divide_sync(
-        |x: i64| -> Result<i64, rt::Error<MyError>> {
-            call_typed_sync(
+    let r = futures::executor::block_on(nested_divide(
+        |x: i64| async move {
+            call_typed(
                 |y: i64| -> Result<i64, MyError> { Err(MyError::new(y, "inner".into())) },
                 x,
             )
+            .await
         },
         4,
-    );
+    ));
     check(
         "undeclared class keeps its qualified name",
         matches!(&r, Err(rt::Error::Runtime { class_name, message, .. })
@@ -393,12 +402,10 @@ fn error_cases() {
         &r,
     );
     // A nested call's deadline passed through: the Cancelled panic, as today.
-    let r = nested_divide_sync(
-        |x: i64| -> Result<i64, rt::Error<std::convert::Infallible>> {
-            nap_sync_with_options(x, BamlOptions::new().timeout_ms(10))
-        },
+    let r = futures::executor::block_on(nested_divide(
+        |x: i64| async move { nap_with_options(x, BamlOptions::new().timeout_ms(10)).await },
         2000,
-    );
+    ));
     check(
         "nested deadline leaves the call as Cancelled",
         is_deadline(&r),
@@ -406,10 +413,10 @@ fn error_cases() {
     );
     // A BAML panic in a nested call, forwarded by the callback, stays a
     // panic (reply status 3).
-    let r = nested_divide_sync(
-        |x: i64| -> Result<i64, rt::Error<std::convert::Infallible>> { divide_sync(x, 0) },
+    let r = futures::executor::block_on(nested_divide(
+        |x: i64| async move { divide(x, 0).await },
         1,
-    );
+    ));
     check(
         "nested panic leaves the call as that panic",
         panic_class(&r).as_deref() == Some("baml.panics.DivisionByZero"),
@@ -445,42 +452,12 @@ fn thrown<E: std::fmt::Debug>(r: Result<i64, rt::Error<E>>) -> Result<i64, E> {
 /// effect, or is `HostCallable`: BAML catches the member it was.
 fn forward_cases() {
     for (w, want_ab, want_num) in [(0, "ErrA 11", "int 7"), (1, "ErrB bee", "float 2.5")] {
-        let r = outer_ab_sync(|x: i64| thrown(inner_ab_sync(x)).map_err(ab), w);
-        check(
-            &format!("forwarded union, other order, sync, {want_ab}"),
-            r.as_deref().ok() == Some(want_ab),
-            &r,
-        );
-        let r = outer_num_sync(|x: i64| thrown(inner_num_sync(x)).map_err(num), w);
-        check(
-            &format!("forwarded int | float as float | int, sync, {want_num}"),
-            r.as_deref().ok() == Some(want_num),
-            &r,
-        );
-        let r = outer_any_sync(|x: i64| inner_ab_sync(x), w);
-        check(
-            &format!("forwarded Error at an effect site, {want_ab}"),
-            r.as_deref().ok() == Some(want_ab),
-            &r,
-        );
-        let r = outer_any_sync(|x: i64| inner_num_sync(x), w);
-        check(
-            &format!("forwarded Error at an effect site, {want_num}"),
-            r.as_deref().ok() == Some(want_num),
-            &r,
-        );
-        let r = outer_host_sync(|x: i64| inner_ab_sync(x), w);
-        check(
-            &format!("forwarded throw outside a HostCallable site is a contract violation (w={w})"),
-            panic_class(&r).as_deref() == Some("baml.panics.HostContractViolation"),
-            &r,
-        );
         let r = futures::executor::block_on(outer_ab(
             |x: i64| async move { thrown(inner_ab(x).await).map_err(ab) },
             w,
         ));
         check(
-            &format!("forwarded union, other order, async, {want_ab}"),
+            &format!("forwarded union, other order, {want_ab}"),
             r.as_deref().ok() == Some(want_ab),
             &r,
         );
@@ -489,43 +466,57 @@ fn forward_cases() {
             w,
         ));
         check(
-            &format!("forwarded int | float as float | int, async, {want_num}"),
+            &format!("forwarded int | float as float | int, {want_num}"),
             r.as_deref().ok() == Some(want_num),
             &r,
         );
         let r =
             futures::executor::block_on(outer_any(|x: i64| async move { inner_ab(x).await }, w));
         check(
-            &format!("forwarded Error at an effect site, async, {want_ab}"),
+            &format!("forwarded Error at an effect site, {want_ab}"),
             r.as_deref().ok() == Some(want_ab),
             &r,
         );
+        let r =
+            futures::executor::block_on(outer_any(|x: i64| async move { inner_num(x).await }, w));
+        check(
+            &format!("forwarded Error at an effect site, {want_num}"),
+            r.as_deref().ok() == Some(want_num),
+            &r,
+        );
+        let r =
+            futures::executor::block_on(outer_host(|x: i64| async move { inner_ab(x).await }, w));
+        check(
+            &format!("forwarded throw outside a HostCallable site is a contract violation (w={w})"),
+            panic_class(&r).as_deref() == Some("baml.panics.HostContractViolation"),
+            &r,
+        );
     }
-    let r = outer_a_sync(
-        |x: i64| -> Result<i64, ErrA> {
-            match thrown(inner_ab_sync(x)) {
+    let r = futures::executor::block_on(outer_a(
+        |x: i64| async move {
+            match thrown(inner_ab(x).await) {
                 Ok(v) => Ok(v),
                 Err(ErrAOrErrB::ErrA(a)) => Err(a),
                 Err(other) => panic!("{other:?}"),
             }
         },
         0,
-    );
+    ));
     check(
         "forwarded member at a one-member site",
         r.as_deref().ok() == Some("ErrA 11"),
         &r,
     );
-    let r = outer_ac_sync(
-        |x: i64| -> Result<i64, ErrAOrErrC> {
-            match thrown(inner_ab_sync(x)) {
+    let r = futures::executor::block_on(outer_ac(
+        |x: i64| async move {
+            match thrown(inner_ab(x).await) {
                 Ok(v) => Ok(v),
                 Err(ErrAOrErrB::ErrA(a)) => Err(ErrAOrErrC::ErrA(a)),
                 Err(other) => panic!("{other:?}"),
             }
         },
         0,
-    );
+    ));
     check(
         "forwarded member at another union's site",
         r.as_deref().ok() == Some("ErrA 11"),
@@ -534,7 +525,7 @@ fn forward_cases() {
 }
 
 fn function_value_cases() {
-    let add = make_adder_sync(10).unwrap();
+    let add = futures::executor::block_on(make_adder(10)).unwrap();
     check(
         "function value sync",
         add.call_sync((5,)).ok() == Some(15),
@@ -545,7 +536,7 @@ fn function_value_cases() {
         add.call_sync((7,)).ok() == Some(17),
         (),
     );
-    let greet = make_greeter_sync("hi".into()).unwrap();
+    let greet = futures::executor::block_on(make_greeter("hi".into())).unwrap();
     check(
         "function value two args",
         greet.call_sync(("Ada".into(), 2)).ok().as_deref() == Some("hi Ada;hi Ada;"),
@@ -553,51 +544,54 @@ fn function_value_cases() {
     );
     check(
         "function value sent back",
-        use_adder_sync(add.clone(), 1).ok() == Some(11),
+        futures::executor::block_on(use_adder(add.clone(), 1)).ok() == Some(11),
         (),
     );
-    let napper = make_napper_sync().unwrap();
+    let napper = futures::executor::block_on(make_napper()).unwrap();
     let r = napper.call_sync_with_options((2000,), BamlOptions::new().timeout_ms(50));
     check("function value with a deadline", is_deadline(&r), &r);
 }
 
 fn handle_cases() {
-    let d = make_duration_sync(5).unwrap();
+    let d = futures::executor::block_on(make_duration(5)).unwrap();
     check(
         "handle sent back",
-        nap_for_sync(&d).ok().as_deref() == Some("slept"),
+        futures::executor::block_on(nap_for(&d)).ok().as_deref() == Some("slept"),
         (),
     );
     check(
         "handle read",
-        duration_ms_sync(&d).ok() == Some(5.into()),
+        futures::executor::block_on(duration_ms(&d)).ok() == Some(5.into()),
         (),
     );
     // Handles inside function types: a callback gets one, and returns one.
-    let r = apply_duration_sync(
-        |d: BamlDuration, k: i64| -> i64 {
-            let ms: i64 = duration_ms_sync(&d).unwrap().try_into().unwrap();
+    let r = futures::executor::block_on(apply_duration(
+        |d: BamlDuration, k: i64| async move {
+            let ms: i64 = duration_ms(&d).await.unwrap().try_into().unwrap();
             ms * 1000 + k
         },
         8,
-    );
+    ));
     check(
         "callback gets a handle then an int",
         r.ok() == Some(8009),
         (),
     );
-    let r = make_duration_cb_sync(|ms: i64| make_duration_sync(ms * 2).unwrap(), 21);
+    let r = futures::executor::block_on(make_duration_cb(
+        |ms: i64| async move { make_duration(ms * 2).await.unwrap() },
+        21,
+    ));
     check("callback returns a handle", r.ok() == Some(42.into()), ());
-    let stretch = make_stretcher_sync().unwrap();
+    let stretch = futures::executor::block_on(make_stretcher()).unwrap();
     let r = stretch.call_sync((d.clone(), 3));
     check(
         "function value takes and returns a handle",
         r.as_ref()
-            .is_ok_and(|d| duration_ms_sync(d).ok() == Some(8.into())),
+            .is_ok_and(|d| futures::executor::block_on(duration_ms(d)).ok() == Some(8.into())),
         &r,
     );
     // A function value holding a host function.
-    let h = make_holder_sync(|x: i64| x * 100).unwrap();
+    let h = futures::executor::block_on(make_holder(|x: i64| x * 100)).unwrap();
     let r = h.call_sync((3,));
     check(
         "function value holding a callback",
@@ -612,28 +606,28 @@ fn handle_cases() {
 /// Methods of interface implementations, plain where BAML's `obj.method()`
 /// reaches them (`review/interface-methods.md`).
 fn interface_method_cases() {
-    let dog = make_dog_sync("rex".to_string()).unwrap();
-    let own = dog.speak_sync();
+    let dog = futures::executor::block_on(make_dog("rex".to_string())).unwrap();
+    let own = futures::executor::block_on(dog.speak());
     check(
         "interface methods: the own method keeps the plain name",
         own.as_deref().ok() == Some("own rex"),
         &own,
     );
-    let greet = dog.greet_sync("ann".to_string());
+    let greet = futures::executor::block_on(dog.greet("ann".to_string()));
     check(
         "interface methods: a default method is plain",
         greet.as_deref().is_ok_and(|g| g.starts_with("hello ann")),
         &greet,
     );
-    let cyborg = make_cyborg_sync(7).unwrap();
-    let greet = cyborg.greet_sync("bo".to_string());
+    let cyborg = futures::executor::block_on(make_cyborg(7)).unwrap();
+    let greet = futures::executor::block_on(cyborg.greet("bo".to_string()));
     check(
         "interface methods: an implementation's own method is plain",
         greet.as_deref().ok() == Some("cyborg greets bo"),
         &greet,
     );
-    let crate_ = make_crate_int_sync(5).unwrap();
-    let into = crate_.into_sync();
+    let crate_ = futures::executor::block_on(make_crate_int(5)).unwrap();
+    let into = futures::executor::block_on((&crate_).into());
     check(
         "interface methods: a generic implementor's method",
         into.as_ref().ok() == Some(&5),
@@ -642,10 +636,10 @@ fn interface_method_cases() {
     // Through the interface's trait (BAML's `upcast<I>()`): every method,
     // with the interface's signature.
     let views = (
-        Animal::speak_sync(&dog),
-        Animal::speak_sync(&cyborg),
-        Robot::speak_sync(&cyborg),
-        Animal::speak_sync(&crate_),
+        futures::executor::block_on(Animal::speak(&dog)),
+        futures::executor::block_on(Animal::speak(&cyborg)),
+        futures::executor::block_on(Robot::speak(&cyborg)),
+        futures::executor::block_on(Animal::speak(&crate_)),
     );
     check(
         "interface methods: trait views where the plain name is the own method or ambiguous",
@@ -655,10 +649,10 @@ fn interface_method_cases() {
             && views.3.as_deref().ok() == Some("crate"),
         &views,
     );
-    let num = make_num_sync(5).unwrap();
+    let num = futures::executor::block_on(make_num(5)).unwrap();
     let intos = (
-        <Num as baml_sdk::Into<String>>::into_sync(&num),
-        <Num as baml_sdk::Into<i64>>::into_sync(&num),
+        futures::executor::block_on(<Num as baml_sdk::Into<String>>::into(&num)),
+        futures::executor::block_on(<Num as baml_sdk::Into<i64>>::into(&num)),
     );
     check(
         "interface methods: one interface at two arguments, through both traits",
@@ -667,8 +661,8 @@ fn interface_method_cases() {
     );
     // Host code over the trait: one generic function, two implementors.
     fn speak_twice<A: Animal>(a: &A) -> Option<String> {
-        let one = a.speak_sync().ok()?;
-        Some(format!("{one}/{}", a.greet_sync("z".to_string()).ok()?))
+        let one = futures::executor::block_on(a.speak()).ok()?;
+        Some(format!("{one}/{}", futures::executor::block_on(a.greet("z".to_string())).ok()?))
     }
     let generic = (speak_twice(&cyborg), speak_twice(&crate_));
     check(
@@ -678,9 +672,9 @@ fn interface_method_cases() {
         &generic,
     );
     // csv.Reader is an Iterator: `next()` from the host.
-    let reader = csv_reader_sync("a,b\n1,2\n".to_string()).unwrap();
-    let first = reader.next_sync();
-    let second = reader.next_sync();
+    let reader = futures::executor::block_on(csv_reader("a,b\n1,2\n".to_string())).unwrap();
+    let first = futures::executor::block_on(reader.next());
+    let second = futures::executor::block_on(reader.next());
     check(
         "interface methods: csv.Reader.next yields its record, then Done",
         format!("{first:?}").contains("Record") && format!("{second:?}").contains("Done"),
@@ -696,9 +690,9 @@ fn interface_method_cases() {
         socket.read_exact(&mut buf).unwrap();
         socket.write_all(&buf).unwrap();
     });
-    let stream = tcp_open_sync(addr).unwrap();
-    let wrote = stream.write_sync("ping".to_string());
-    let read = stream.read_sync(4);
+    let stream = futures::executor::block_on(tcp_open(addr)).unwrap();
+    let wrote = futures::executor::block_on(stream.write("ping".to_string()));
+    let read = futures::executor::block_on(stream.read(4));
     echo.join().unwrap();
     check(
         "interface methods: TcpStream.write and read",
@@ -712,7 +706,7 @@ fn interface_method_cases() {
 fn function_field_cases() {
     // A function value inside a value is issued under the field's declared
     // type: the host calls it, and sends the instance back.
-    let c = make_callbacks_sync(3, true).unwrap();
+    let c = futures::executor::block_on(make_callbacks(3, true)).unwrap();
     let scaled = c.scale.call_sync((7,));
     check(
         "a function field called from Rust",
@@ -725,12 +719,12 @@ fn function_field_cases() {
         matches!(&described, Some(Ok(s)) if s == "x=5"),
         &described,
     );
-    let back = use_callbacks_sync(&c, 4);
+    let back = futures::executor::block_on(use_callbacks(&c, 4));
     check("a class with function fields sent back", back.as_ref().ok() == Some(&12), &back);
-    let without = make_callbacks_sync(2, false).unwrap();
+    let without = futures::executor::block_on(make_callbacks(2, false)).unwrap();
     check(
         "an absent optional function field",
-        without.describe.is_none() && use_callbacks_sync(&without, 5).ok() == Some(10),
+        without.describe.is_none() && futures::executor::block_on(use_callbacks(&without, 5)).ok() == Some(10),
         &without,
     );
     // A class the host builds with its own closure: BAML calls it.
@@ -739,7 +733,7 @@ fn function_field_cases() {
         scale: rt::BamlFunction::host(|x: i64| x * 10),
         describe: None,
     };
-    let r = use_callbacks_sync(&host_made, 5);
+    let r = futures::executor::block_on(use_callbacks(&host_made, 5));
     check("a host closure inside a class, called by BAML", r.as_ref().ok() == Some(&50), &r);
     drop((c, without, host_made));
     // A csv.Reader made with an `on_skip` host closure, used afterwards:
@@ -753,8 +747,8 @@ fn function_field_cases() {
         })),
         ..baml::csv::ReaderOptions::new()
     };
-    let reader = csv_reader_with_sync("a,b\n1,2\n3\n4,5\n".to_string(), options).unwrap();
-    let rows: Vec<String> = (0..3).map(|_| format!("{:?}", reader.next_sync())).collect();
+    let reader = futures::executor::block_on(csv_reader_with("a,b\n1,2\n3\n4,5\n".to_string(), options)).unwrap();
+    let rows: Vec<String> = (0..3).map(|_| format!("{:?}", futures::executor::block_on(reader.next()))).collect();
     check(
         "csv.Reader with an on_skip closure skips the ragged record and reports it",
         rows[0].contains("Record")
@@ -763,25 +757,25 @@ fn function_field_cases() {
             && skips.load(std::sync::atomic::Ordering::SeqCst) == 1,
         (&rows, skips.load(std::sync::atomic::Ordering::SeqCst)),
     );
-    let first_skipped = reader.skipped_sync();
-    let first_count = reader.skipped_count_sync();
+    let first_skipped = futures::executor::block_on(reader.skipped());
+    let first_count = futures::executor::block_on(reader.skipped_count());
     // `baml.csv.Reader` crosses by its fields, `_on_skip` (an optional
     // function) included, and its methods (including `rust function`s) work natively.
-    let reader = csv_reader_sync("a,b\n1,2\n".to_string()).unwrap();
-    let headers = reader.headers_sync();
+    let reader = futures::executor::block_on(csv_reader("a,b\n1,2\n".to_string())).unwrap();
+    let headers = futures::executor::block_on(reader.headers());
     check(
         "csv.Reader.headers",
         matches!(&headers, Ok(Some(h)) if h == &["a".to_string(), "b".to_string()]),
         &headers,
     );
-    let skipped = reader.skipped_sync();
+    let skipped = futures::executor::block_on(reader.skipped());
     check(
         "csv.Reader.skipped (a rust function)",
         first_skipped.as_ref().is_ok_and(|v| v.len() == 1)
             && skipped.as_ref().is_ok_and(Vec::is_empty),
         (&first_skipped, &skipped),
     );
-    let count = reader.skipped_count_sync();
+    let count = futures::executor::block_on(reader.skipped_count());
     check(
         "csv.Reader.skipped_count (a rust function)",
         first_count.as_ref().ok() == Some(&1) && count.as_ref().ok() == Some(&0),
@@ -794,18 +788,18 @@ fn function_field_cases() {
 /// equal exactly when they are one object, they hash alike, and each one
 /// received is one count the library gets back once.
 fn identity_cases() {
-    let h = make_hasher_sync().unwrap();
-    let back = same_hasher_sync(&h).unwrap();
+    let h = futures::executor::block_on(make_hasher()).unwrap();
+    let back = futures::executor::block_on(same_hasher(&h)).unwrap();
     check("identity: an object passed back is equal", back == h, (&back, &h));
     let set: std::collections::HashSet<baml::hash::DefaultHasher> =
         [h.clone(), back.clone()].into_iter().collect();
     check("identity: one object hashes alike", set.len() == 1, set.len());
-    let other = make_hasher_sync().unwrap();
+    let other = futures::executor::block_on(make_hasher()).unwrap();
     check("identity: two objects are two references", other != h, (&other, &h));
     // The same object crossing ten more times is one handle in the library;
     // each reference received gives its count back when dropped.
     let before = stats()["handles"].as_i64();
-    let copies: Vec<_> = (0..10).map(|_| same_hasher_sync(&h).unwrap()).collect();
+    let copies: Vec<_> = (0..10).map(|_| futures::executor::block_on(same_hasher(&h)).unwrap()).collect();
     let held = stats()["handles"].as_i64();
     let all_equal = copies.iter().all(|c| *c == h);
     drop(copies);
@@ -819,10 +813,10 @@ fn identity_cases() {
     // and dropping them all gives every count back.
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen_in = std::sync::Arc::clone(&seen);
-    let sink = make_hasher_sink_sync(move |x: baml::hash::DefaultHasher| -> i64 {
+    let sink = futures::executor::block_on(make_hasher_sink(move |x: baml::hash::DefaultHasher| -> i64 {
         seen_in.lock().unwrap().push(x);
         1
-    })
+    }))
     .unwrap();
     let before = stats()["handles"].as_i64();
     let r = sink.call_sync((h.clone(), 50));
@@ -839,10 +833,10 @@ fn identity_cases() {
     // Soak: 2,000 objects, each crossing four times, all dropped.
     let before = stats()["handles"].as_i64();
     for _ in 0..2_000 {
-        let fresh = make_hasher_sync().unwrap();
-        let a = same_hasher_sync(&fresh).unwrap();
-        let b = same_hasher_sync(&a).unwrap();
-        let c = same_hasher_sync(&b).unwrap();
+        let fresh = futures::executor::block_on(make_hasher()).unwrap();
+        let a = futures::executor::block_on(same_hasher(&fresh)).unwrap();
+        let b = futures::executor::block_on(same_hasher(&a)).unwrap();
+        let c = futures::executor::block_on(same_hasher(&b)).unwrap();
         assert!(a == fresh && b == fresh && c == fresh);
     }
     let after = stats()["handles"].as_i64();
@@ -851,41 +845,41 @@ fn identity_cases() {
 }
 
 fn method_cases() {
-    let c = Counter::zero_sync().unwrap();
+    let c = futures::executor::block_on(Counter::zero()).unwrap();
     check("static method", c.n == 0, &c);
-    let c = c.bump_sync(5).unwrap();
+    let c = futures::executor::block_on(c.bump(5)).unwrap();
     check("instance method", c.n == 5, &c);
     check(
         "instance method with a callback",
-        c.visit_sync(|n: i64| n * 2).ok() == Some(10),
+        futures::executor::block_on(c.visit(|n: i64| n * 2)).ok() == Some(10),
         (),
     );
 }
 
 fn host_value_cases() {
     let v = rt::HostValue::new(String::from("mine"));
-    let back = echo_host_value_sync(v.clone()).unwrap();
+    let back = futures::executor::block_on(echo_host_value(v.clone())).unwrap();
     check(
         "host value round trip",
         back == v && back.downcast_ref::<String>().map(String::as_str) == Some("mine"),
         (),
     );
-    let both = twice_host_value_sync(v.clone()).unwrap();
+    let both = futures::executor::block_on(twice_host_value(v.clone())).unwrap();
     check(
         "host values in a list",
         both.len() == 2 && both.iter().all(|x| *x == v),
         (),
     );
-    let r = host_value_through_callback_sync(|x: rt::HostValue| x, v.clone());
+    let r = futures::executor::block_on(host_value_through_callback(|x: rt::HostValue| x, v.clone()));
     check(
         "host value through a callback",
         r.ok() == Some(v.clone()),
         (),
     );
-    collect_sync().unwrap();
+    futures::executor::block_on(collect()).unwrap();
     check(
         "host value after a collection",
-        echo_host_value_sync(back.clone()).ok() == Some(v),
+        futures::executor::block_on(echo_host_value(back.clone())).ok() == Some(v),
         (),
     );
 }
@@ -899,7 +893,7 @@ fn json_cases() {
         "n": null, "b": true, "i": i64::MIN, "u": u64::MAX, "f": 2.0,
         "s": "ü", "l": [1, [2, {"x": []}]], "m": {"": {}}
     });
-    let r = echo_json_sync(v.clone());
+    let r = futures::executor::block_on(echo_json(v.clone()));
     check(
         "json argument and result",
         r.as_ref().ok() == Some(&v) && r.as_ref().is_ok_and(|g| g["f"].is_f64() && g["u"].is_u64()),
@@ -911,7 +905,7 @@ fn json_cases() {
         jm: rt::Map::from_iter([("k".to_string(), v.clone())]),
         o: Some(json!(null)),
     };
-    let r = echo_json_holder_sync(h.clone());
+    let r = futures::executor::block_on(echo_json_holder(h.clone()));
     // `json?` holding JSON null comes back `None` (one BAML null), as today.
     check(
         "json in a class, a list, a map and an optional",
@@ -926,7 +920,7 @@ fn json_cases() {
         jm: rt::Map::new(),
         o: Some(v.clone()),
     };
-    let r = echo_json_holder_sync(h.clone());
+    let r = futures::executor::block_on(echo_json_holder(h.clone()));
     check(
         "json? field holding a value",
         r.as_ref().ok() == Some(&h),
@@ -938,16 +932,16 @@ fn json_cases() {
         jm: rt::Map::new(),
         o: None,
     };
-    let r = echo_json_holder_sync(h.clone());
+    let r = futures::executor::block_on(echo_json_holder(h.clone()));
     check("json? field holding null", r.as_ref().ok() == Some(&h), &r);
     let sent = v.clone();
-    let r = json_via_sync(
+    let r = futures::executor::block_on(json_via(
         move |x: rt::Json| {
             assert_eq!(x, sent);
             json!([x, u64::MAX])
         },
         v.clone(),
-    );
+    ));
     check(
         "json through a callback",
         r.as_ref().ok() == Some(&json!([v.clone(), u64::MAX])),
@@ -956,7 +950,7 @@ fn json_cases() {
     // A callback result too deep to send fails the call as today: the SDK's
     // own failure, `baml.panics.SdkPanic`, with today's message.
     let deep = (0..300).fold(json!(1), |inner, _| rt::Json::Array(vec![inner]));
-    let r = json_via_sync(move |_: rt::Json| deep.clone(), json!(null));
+    let r = futures::executor::block_on(json_via(move |_: rt::Json| deep.clone(), json!(null)));
     check(
         "a callback result too deep to send is an SdkPanic",
         matches!(&r, Err(rt::Error::Panic { class_name, message, .. })
@@ -964,13 +958,13 @@ fn json_cases() {
                 && message == "VM internal error: bridge failure: the callback's result cannot be sent: the value nests deeper than 256 levels"),
         &r,
     );
-    let r = json_kind_sync(json!({"a": [1]}));
+    let r = futures::executor::block_on(json_kind(json!({"a": [1]})));
     check(
         "json sent by the host narrows in BAML",
         r.as_deref().ok() == Some("object"),
         &r,
     );
-    let r = json_thrown_sync(v.clone());
+    let r = futures::executor::block_on(json_thrown(v.clone()));
     check(
         "json thrown",
         matches!(&r, Err(rt::Error::Thrown { value, .. }) if **value == v),
@@ -982,58 +976,58 @@ fn json_cases() {
 /// type arguments (once per library generation) and calls the derived
 /// function.
 fn generic_cases() {
-    let r = g_identity_sync(5i64);
+    let r = futures::executor::block_on(g_identity(5i64));
     check("generic: identity<int>", r.as_ref().ok() == Some(&5), &r);
-    let r = g_identity_sync(MyError::new(1, "m".into()));
+    let r = futures::executor::block_on(g_identity(MyError::new(1, "m".into())));
     check(
         "generic: identity<class>",
         r.as_ref().ok() == Some(&MyError::new(1, "m".into())),
         &r,
     );
-    let r = g_first_sync(vec!["a".to_string(), "b".to_string()]);
+    let r = futures::executor::block_on(g_first(vec!["a".to_string(), "b".to_string()]));
     check(
         "generic: first<string> (T in a list)",
         r.as_deref().ok() == Some("a"),
         &r,
     );
-    let r = g_none_sync::<i64>();
+    let r = futures::executor::block_on(g_none::<i64>());
     check(
         "generic: T only in the result",
         r.as_ref().ok() == Some(&None),
         &r,
     );
-    let r = g_wrap_sync(vec![1i64, 2]);
+    let r = futures::executor::block_on(g_wrap(vec![1i64, 2]));
     check(
         "generic: a generic class as the result",
         r.as_ref().ok() == Some(&GBox::new(vec![1, 2])),
         &r,
     );
-    let r = g_unwrap_sync(GBox::new(GBox::new("in".to_string())));
+    let r = futures::executor::block_on(g_unwrap(GBox::new(GBox::new("in".to_string()))));
     check(
         "generic: a generic class as an argument and a type argument",
         r.as_ref().ok() == Some(&GBox::new("in".to_string())),
         &r,
     );
-    let r = g_swap_sync(GPair::new(1i64, true));
+    let r = futures::executor::block_on(g_swap(GPair::new(1i64, true)));
     check(
         "generic: two type parameters",
         r.as_ref().ok() == Some(&GPair::new(true, 1)),
         &r,
     );
-    let r = g_apply_sync(|x: i64| format!("<{x}>"), 3i64);
+    let r = futures::executor::block_on(g_apply(|x: i64| format!("<{x}>"), 3i64));
     check(
         "generic: T and U in a function type (callback)",
         r.as_deref().ok() == Some("<3>"),
         &r,
     );
     let m = rt::Map::from_iter([("a".to_string(), 1.5f64), ("b".to_string(), 2.5)]);
-    let r = g_values_sync(m);
+    let r = futures::executor::block_on(g_values(m));
     check(
         "generic: T in a map",
         r.as_ref().ok() == Some(&vec![1.5, 2.5]),
         &r,
     );
-    let r = (g_or_sync(None, 9i64), g_or_sync(Some(4i64), 9));
+    let r = (futures::executor::block_on(g_or(None, 9i64)), futures::executor::block_on(g_or(Some(4i64), 9)));
     check(
         "generic: T in an optional",
         matches!(&r, (Ok(9), Ok(4))),
@@ -1042,9 +1036,9 @@ fn generic_cases() {
     // `T?` with `T = int?` is one optional (one presence byte), as the
     // library lays it out: `Some(None)` is null.
     let r = (
-        g_or_sync(Some(Some(5i64)), Some(9)),
-        g_or_sync(None::<Option<i64>>, Some(9)),
-        g_or_sync(Some(None::<i64>), Some(9)),
+        futures::executor::block_on(g_or(Some(Some(5i64)), Some(9))),
+        futures::executor::block_on(g_or(None::<Option<i64>>, Some(9))),
+        futures::executor::block_on(g_or(Some(None::<i64>), Some(9))),
     );
     check(
         "generic: T? with a nullable T is one optional",
@@ -1052,13 +1046,13 @@ fn generic_cases() {
         &r,
     );
     let r = (
-        g_opt_box_sync(GOpt {
+        futures::executor::block_on(g_opt_box(GOpt {
             v: Some(Some(3i64)),
-        }),
-        g_opt_box_sync(GOpt {
+        })),
+        futures::executor::block_on(g_opt_box(GOpt {
             v: Some(None::<i64>),
-        }),
-        g_opt_box_sync(GOpt::<Option<i64>> { v: None }),
+        })),
+        futures::executor::block_on(g_opt_box(GOpt::<Option<i64>> { v: None })),
     );
     check(
         "generic: a class field T? with T = int?",
@@ -1066,36 +1060,36 @@ fn generic_cases() {
         &r,
     );
     let r = (
-        g_opt_box_sync(GOpt {
+        futures::executor::block_on(g_opt_box(GOpt {
             v: Some(rt::serde_json::json!({"a": [1]})),
-        }),
-        g_opt_box_sync(GOpt::<rt::Json> { v: None }),
+        })),
+        futures::executor::block_on(g_opt_box(GOpt::<rt::Json> { v: None })),
     );
     check(
         "generic: a class field T? with T = json",
         matches!(&r, (Ok(a), Ok(b)) if a.v == Some(rt::serde_json::json!({"a": [1]})) && b.v.is_none()),
         &r,
     );
-    let r = p_pinned_sync(PText { text: "a".into() });
+    let r = futures::executor::block_on(p_pinned(PText { text: "a".into() }));
     check(
         "generic: a pinned projection's result",
         r.as_ref().ok().map(String::as_str) == Some("a"),
         &r,
     );
     // `T.Item`, typed by the `PSource` trait: `String` for `PText`.
-    let r: Result<String, _> = p_unpinned_sync(PText { text: "a".into() });
+    let r: Result<String, _> = futures::executor::block_on(p_unpinned(PText { text: "a".into() }));
     check(
         "generic: an unpinned projection's result",
         r.as_ref().ok().map(String::as_str) == Some("a"),
         &r,
     );
-    let r = g_either_sync(StringOrT::<i64>::T(7));
+    let r = futures::executor::block_on(g_either(StringOrT::<i64>::T(7)));
     check(
         "generic: T in a union",
         r.as_ref().ok() == Some(&StringOrT::T(7)),
         &r,
     );
-    let r = g_either_sync(StringOrT::<i64>::String("s".into()));
+    let r = futures::executor::block_on(g_either(StringOrT::<i64>::String("s".into())));
     check(
         "generic: the other arm of T | string",
         r.as_ref().ok() == Some(&StringOrT::String("s".into())),
@@ -1103,13 +1097,13 @@ fn generic_cases() {
     );
     // `T | string` with T = string is one member for the library: no member
     // number; a value read back goes to the first arm written, `T`.
-    let r = g_either_sync(StringOrT::<String>::String("x".into()));
+    let r = futures::executor::block_on(g_either(StringOrT::<String>::String("x".into())));
     check(
         "generic: T | string with T = string, sent as the string arm",
         r.as_ref().ok() == Some(&StringOrT::T("x".into())),
         &r,
     );
-    let r = g_either_sync(StringOrT::<String>::T("y".into()));
+    let r = futures::executor::block_on(g_either(StringOrT::<String>::T("y".into())));
     check(
         "generic: T | string with T = string, sent as the T arm",
         r.as_ref().ok() == Some(&StringOrT::T("y".into())),
@@ -1117,51 +1111,51 @@ fn generic_cases() {
     );
     // T = int? makes the union nullable: `int` is its member, null the
     // arm's own `None`.
-    let r = g_either_sync(StringOrT::<Option<i64>>::T(Some(3)));
+    let r = futures::executor::block_on(g_either(StringOrT::<Option<i64>>::T(Some(3))));
     check(
         "generic: T | string with T = int?, present",
         r.as_ref().ok() == Some(&StringOrT::T(Some(3))),
         &r,
     );
-    let r = g_either_sync(StringOrT::<Option<i64>>::T(None));
+    let r = futures::executor::block_on(g_either(StringOrT::<Option<i64>>::T(None)));
     check(
         "generic: T | string with T = int?, null",
         r.as_ref().ok() == Some(&StringOrT::T(None)),
         &r,
     );
-    let r = g_either_sync(StringOrT::<Option<i64>>::String("z".into()));
+    let r = futures::executor::block_on(g_either(StringOrT::<Option<i64>>::String("z".into())));
     check(
         "generic: T | string with T = int?, the string arm",
         r.as_ref().ok() == Some(&StringOrT::String("z".into())),
         &r,
     );
     // An arm instantiated as a union stands for several members: refused.
-    let r = g_either_sync(StringOrT::<rt::Json>::T(rt::serde_json::json!(1)));
+    let r = futures::executor::block_on(g_either(StringOrT::<rt::Json>::T(rt::serde_json::json!(1))));
     check(
         "generic: an arm instantiated as a union is refused",
         matches!(&r, Err(rt::Error::Argument(_))),
         &r,
     );
-    let r = g_throw_sync("boom".to_string());
+    let r = futures::executor::block_on(g_throw("boom".to_string()));
     check(
         "generic: a thrown T",
         matches!(&r, Err(rt::Error::Thrown { value, .. }) if **value == "boom"),
         &r,
     );
     let s = GStack::new(vec![1i64, 2, 3]);
-    let r = s.top_sync();
+    let r = futures::executor::block_on(s.top());
     check(
         "generic: method of a generic class",
         r.as_ref().ok() == Some(&Some(3)),
         &r,
     );
-    let r = s.map_to_sync(|x: i64| x * 10);
+    let r = futures::executor::block_on(s.map_to(|x: i64| x * 10));
     check(
         "generic: method with its own type parameter",
         r.as_ref().ok() == Some(&vec![10, 20, 30]),
         &r,
     );
-    let r = g_slow_sync_with_options("late".to_string(), 2000, BamlOptions::new().timeout_ms(50));
+    let r = futures::executor::block_on(g_slow_with_options("late".to_string(), 2000, BamlOptions::new().timeout_ms(50)));
     check(
         "generic: deadline on a derived function",
         is_deadline(&r),
@@ -1171,7 +1165,7 @@ fn generic_cases() {
     let handles: Vec<_> = (0..8i64)
         .map(|t| {
             std::thread::spawn(move || {
-                (0..300).all(|i| g_identity_sync(t * 1000 + i).ok() == Some(t * 1000 + i))
+                (0..300).all(|i| futures::executor::block_on(g_identity(t * 1000 + i)).ok() == Some(t * 1000 + i))
             })
         })
         .collect();
@@ -1206,18 +1200,18 @@ fn is_cancelled<T: std::fmt::Debug, E: std::fmt::Debug>(r: &Result<T, rt::Error<
 /// the options, as today.
 fn cancel_cases() {
     use baml::spawn::CancelToken;
-    let fresh = || CancelToken::new_sync().unwrap();
+    let fresh = || futures::executor::block_on(CancelToken::new()).unwrap();
     // Already fired: the call ends Cancelled before it runs, even one that
     // never waits.
     let t = fresh();
-    t.cancel_sync().unwrap();
-    let r = quick_sync_with_options(1, &t);
+    futures::executor::block_on(t.cancel()).unwrap();
+    let r = futures::executor::block_on(quick_with_options(1, &t));
     check(
         "cancel: a token fired before the call",
         is_cancelled(&r),
         &r,
     );
-    let r = t.is_cancelled_sync();
+    let r = futures::executor::block_on(t.is_cancelled());
     check(
         "cancel: is_cancelled reads it",
         r.as_ref().ok() == Some(&true),
@@ -1230,9 +1224,9 @@ fn cancel_cases() {
     let r = std::thread::scope(|scope| {
         scope.spawn(|| {
             std::thread::sleep(Duration::from_millis(50));
-            t.cancel_sync().unwrap();
+            futures::executor::block_on(t.cancel()).unwrap();
         });
-        nap_sync_with_options(60_000, BamlOptions::new().cancel(t.clone()))
+        futures::executor::block_on(nap_with_options(60_000, BamlOptions::new().cancel(t.clone())))
     });
     check(
         "cancel: a token fired during a wait, from another thread",
@@ -1244,16 +1238,16 @@ fn cancel_cases() {
     let r = std::thread::scope(|scope| {
         scope.spawn(|| {
             std::thread::sleep(Duration::from_millis(50));
-            t.cancel_sync().unwrap();
+            futures::executor::block_on(t.cancel()).unwrap();
         });
-        apply_sync_with_options(
+        futures::executor::block_on(apply_with_options(
             |x: i64| {
                 std::thread::sleep(Duration::from_millis(300));
                 x
             },
             1,
             &t,
-        )
+        ))
     });
     check(
         "cancel: a token fired during a callback",
@@ -1262,7 +1256,7 @@ fn cancel_cases() {
     );
     // Fired by BAML code, on the token the call carries.
     let t = fresh();
-    let r = cancel_own_sync_with_options(&t, 60_000, &t);
+    let r = futures::executor::block_on(cancel_own_with_options(&t, 60_000, &t));
     check("cancel: a token fired by BAML code", is_cancelled(&r), &r);
     // One token shared by several calls: firing it cancels them all.
     let t = fresh();
@@ -1287,13 +1281,13 @@ fn cancel_cases() {
     // Two tokens on one call: either fires it. Through `any` (today's
     // surface), and as two tokens in the options of a function value call.
     let (a, b) = (fresh(), fresh());
-    let both = CancelToken::any_sync(vec![a.clone(), b.clone()]).unwrap();
+    let both = futures::executor::block_on(CancelToken::any(vec![a.clone(), b.clone()])).unwrap();
     let r = std::thread::scope(|scope| {
         scope.spawn(|| {
             std::thread::sleep(Duration::from_millis(50));
-            b.cancel_sync().unwrap();
+            futures::executor::block_on(b.cancel()).unwrap();
         });
-        nap_sync_with_options(60_000, &both)
+        futures::executor::block_on(nap_with_options(60_000, &both))
     });
     check(
         "cancel: a composite token (any) fired by one source",
@@ -1302,15 +1296,15 @@ fn cancel_cases() {
     );
     check(
         "cancel: the other source stays unfired",
-        a.is_cancelled_sync().ok() == Some(false),
+        futures::executor::block_on(a.is_cancelled()).ok() == Some(false),
         (),
     );
     let (a, b) = (fresh(), fresh());
-    let napper = make_napper_sync().unwrap();
+    let napper = futures::executor::block_on(make_napper()).unwrap();
     let r = std::thread::scope(|scope| {
         scope.spawn(|| {
             std::thread::sleep(Duration::from_millis(50));
-            b.cancel_sync().unwrap();
+            futures::executor::block_on(b.cancel()).unwrap();
         });
         napper.call_sync_with_options((60_000,), rt::CallOptions::new().cancel(&a).cancel(&b))
     });
@@ -1325,13 +1319,13 @@ fn cancel_cases() {
     let r = rt_.block_on(async {
         tokio::time::timeout(Duration::from_millis(50), nap_with_options(60_000, &t)).await
     });
-    let r2 = nap_sync_with_options(60_000, BamlOptions::new().cancel(t.clone()).timeout_ms(50));
-    let r3 = nap_sync_with_options(5, &t);
+    let r2 = futures::executor::block_on(nap_with_options(60_000, BamlOptions::new().cancel(t.clone()).timeout_ms(50)));
+    let r3 = futures::executor::block_on(nap_with_options(5, &t));
     check(
         "cancel: a call cancelled by itself leaves its token untouched",
         r.is_err()
             && is_deadline(&r2)
-            && t.is_cancelled_sync().ok() == Some(false)
+            && futures::executor::block_on(t.is_cancelled()).ok() == Some(false)
             && r3.as_ref().ok() == Some(&5),
         (&r2, &r3),
     );
@@ -1354,13 +1348,13 @@ fn union_cases() {
             IntListOrStringList::StringList(vec!["a".into()]),
         ),
     ] {
-        let r = pick_lists_sync(value.clone());
+        let r = futures::executor::block_on(pick_lists(value.clone()));
         check(
             &format!("{label} keeps its member"),
             r.as_ref().ok() == Some(&value),
             &r,
         );
-        let items = pick_list_items_sync(vec![value.clone(), value.clone()]);
+        let items = futures::executor::block_on(pick_list_items(vec![value.clone(), value.clone()]));
         check(
             &format!("{label} keeps its member as a list element"),
             items
@@ -1387,7 +1381,7 @@ fn union_cases() {
             StringToIntMapOrStringToStringMap::StringToStringMap(strs.clone()),
         ),
     ] {
-        let r = pick_maps_sync(value.clone());
+        let r = futures::executor::block_on(pick_maps(value.clone()));
         check(
             &format!("{label} keeps its member"),
             r.as_ref().ok() == Some(&value),
@@ -1398,7 +1392,7 @@ fn union_cases() {
         IntListOrStringList::IntList(vec![]),
         StringToIntMapOrStringToStringMap::StringToStringMap(rt::Map::new()),
     );
-    let r = pick_box_sync(&boxed);
+    let r = futures::executor::block_on(pick_box(&boxed));
     check(
         "empty containers keep their members in a class field",
         r.as_ref().ok() == Some(&boxed),
@@ -1406,10 +1400,10 @@ fn union_cases() {
     );
     check(
         "same-length tuples",
-        pick_tuples_sync(IntStringTupleOrStringIntTuple::StringIntTuple((
+        futures::executor::block_on(pick_tuples(IntStringTupleOrStringIntTuple::StringIntTuple((
             "a".into(),
             1,
-        )))
+        ))))
         .ok()
             == Some(IntStringTupleOrStringIntTuple::StringIntTuple((
                 "a".into(),
@@ -1418,14 +1412,14 @@ fn union_cases() {
         (),
     );
     // A callback's result names its member too.
-    let r = lists_cb_sync(|| IntListOrStringList::IntList(vec![]));
+    let r = futures::executor::block_on(lists_cb(|| IntListOrStringList::IntList(vec![])));
     check(
         "empty list from a callback keeps its member",
         r.as_ref().ok() == Some(&IntListOrStringList::IntList(vec![])),
         &r,
     );
     // A function value's argument names its member too.
-    let echo = make_list_echo_sync().unwrap();
+    let echo = futures::executor::block_on(make_list_echo()).unwrap();
     let r = echo.call_sync((IntListOrStringList::IntList(vec![]),));
     check(
         "empty list through a function value keeps its member",
@@ -1433,26 +1427,26 @@ fn union_cases() {
         &r,
     );
     // A callback's argument names its member (the library to host).
-    let r = pass_empty_ints_sync(|x: IntListOrStringList| match x {
+    let r = futures::executor::block_on(pass_empty_ints(|x: IntListOrStringList| match x {
         IntListOrStringList::IntList(v) => format!("ints {}", v.len()),
         IntListOrStringList::StringList(v) => format!("strings {}", v.len()),
-    });
+    }));
     check(
         "empty list as a callback argument keeps its member",
         r.as_deref().ok() == Some("ints 0"),
         &r,
     );
-    let r = pass_empty_int_map_sync(|x: StringToIntMapOrStringToStringMap| match x {
+    let r = futures::executor::block_on(pass_empty_int_map(|x: StringToIntMapOrStringToStringMap| match x {
         StringToIntMapOrStringToStringMap::StringToIntMap(m) => format!("ints {}", m.len()),
         StringToIntMapOrStringToStringMap::StringToStringMap(m) => format!("strings {}", m.len()),
-    });
+    }));
     check(
         "empty map as a callback argument keeps its member",
         r.as_deref().ok() == Some("ints 0"),
         &r,
     );
     // The other member of the same union.
-    let r = pick_lists_sync(IntListOrStringList::StringList(vec![]));
+    let r = futures::executor::block_on(pick_lists(IntListOrStringList::StringList(vec![])));
     check(
         "empty string list keeps its member",
         r.as_ref().ok() == Some(&IntListOrStringList::StringList(vec![])),
@@ -1462,19 +1456,19 @@ fn union_cases() {
 
 fn deadline_cases() {
     let start = Instant::now();
-    let r = nap_sync_with_options(5000, BamlOptions::new().timeout_ms(50));
+    let r = futures::executor::block_on(nap_with_options(5000, BamlOptions::new().timeout_ms(50)));
     check(
         "deadline ends a waiting call",
         is_deadline(&r) && start.elapsed() < Duration::from_secs(3),
         (&r, start.elapsed()),
     );
-    let r = apply_sync_with_options(
+    let r = futures::executor::block_on(apply_with_options(
         |_x: i64| -> i64 { panic!("must not run") },
         1,
         BamlOptions::new().timeout_ms(0),
-    );
+    ));
     check("zero deadline does not run", is_deadline(&r), &r);
-    let r = echo_int_sync_with_options(1, BamlOptions::new().timeout_ms(2_147_483_648));
+    let r = futures::executor::block_on(echo_int_with_options(1, BamlOptions::new().timeout_ms(2_147_483_648)));
     check(
         "deadline over the limit refused",
         matches!(r, Err(rt::Error::Sdk(_))),
@@ -1482,19 +1476,19 @@ fn deadline_cases() {
     );
     check(
         "computing call with a deadline keeps its value",
-        echo_int_sync_with_options(3, BamlOptions::new().timeout_ms(1)).ok() == Some(3),
+        futures::executor::block_on(echo_int_with_options(3, BamlOptions::new().timeout_ms(1))).ok() == Some(3),
         (),
     );
     // A deadline while a callback runs: the call ends, the reply is dropped.
     let start = Instant::now();
-    let r = apply_sync_with_options(
+    let r = futures::executor::block_on(apply_with_options(
         |x: i64| {
             std::thread::sleep(Duration::from_millis(300));
             x
         },
         1,
         BamlOptions::new().timeout_ms(50),
-    );
+    ));
     check(
         "deadline during a sync callback",
         is_deadline(&r),
@@ -1585,7 +1579,7 @@ fn sync_host_values_released() {
     let mut sent = true;
     for _ in 0..20 {
         let v = rt::HostValue::new(CountDrop(Arc::clone(&dropped)));
-        sent &= echo_host_value_sync(v.clone()).map(|x| x == v).ok() == Some(true);
+        sent &= futures::executor::block_on(echo_host_value(v.clone())).map(|x| x == v).ok() == Some(true);
     }
     check(
         "host values of sync calls only are let go",
@@ -1623,10 +1617,10 @@ fn lifetime_cases() {
     let started = first.as_mut().poll(&mut cx).is_pending();
     std::thread::sleep(Duration::from_millis(200));
     for _ in 0..5 {
-        let _ = collect_sync();
+        let _ = futures::executor::block_on(collect());
         std::thread::sleep(Duration::from_millis(50));
     }
-    let again = echo_host_value_sync(v.clone());
+    let again = futures::executor::block_on(echo_host_value(v.clone()));
     let decoded = match first.as_mut().poll(&mut cx) {
         Poll::Ready(r) => Some(r.map(|x| x == v).map_err(|e| e.to_string())),
         Poll::Pending => None,
@@ -1645,7 +1639,7 @@ fn lifetime_cases() {
     let s2 = Arc::clone(&stop);
     let collector = std::thread::spawn(move || {
         while !s2.load(Ordering::SeqCst) {
-            let _ = collect_sync();
+            let _ = futures::executor::block_on(collect());
         }
     });
     let (mut total, mut bad) = (0usize, Vec::new());
@@ -1698,7 +1692,7 @@ fn lifetime_cases() {
         })
         .collect();
     for _ in 0..rounds {
-        let d = make_duration_sync(1).unwrap();
+        let d = futures::executor::block_on(make_duration(1)).unwrap();
         for tx in &senders {
             tx.send(d.clone()).unwrap();
         }
@@ -1716,27 +1710,25 @@ fn lifetime_cases() {
     // whose own async callback waits: the outer wake comes while the
     // nested call waits on the same thread.
     let r = within(10, || {
-        apply_sync(
+        futures::executor::block_on(apply(
             |x: i64| async move {
                 let (tx, rx) = futures::channel::oneshot::channel::<i64>();
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(50));
                     let _ = tx.send(5);
                 });
-                let nested = async {
-                    apply_sync(
-                        |y: i64| async move {
-                            thread_sleep(200).await;
-                            y
-                        },
-                        1,
-                    )
-                };
+                let nested = apply(
+                    |y: i64| async move {
+                        thread_sleep(200).await;
+                        y
+                    },
+                    1,
+                );
                 let (a, b) = futures::join!(rx, nested);
                 x + a.unwrap() + b.unwrap()
             },
             100,
-        )
+        ))
         .ok()
     });
     check(
@@ -1748,11 +1740,11 @@ fn lifetime_cases() {
     // A sync call whose async callback never finishes ends at its deadline.
     let r = within(10, || {
         let start = Instant::now();
-        let r = apply_sync_with_options(
+        let r = futures::executor::block_on(apply_with_options(
             |_x: i64| async move { std::future::pending::<i64>().await },
             1,
             BamlOptions::new().timeout_ms(300),
-        );
+        ));
         (is_deadline(&r), start.elapsed())
     });
     check(
@@ -1765,14 +1757,14 @@ fn lifetime_cases() {
     // ends at its deadline.
     let r = within(10, || {
         let start = Instant::now();
-        let r = apply_sync_with_options(
+        let r = futures::executor::block_on(apply_with_options(
             |_x: i64| SelfWaking {
                 left: None,
                 value: 0,
             },
             1,
             BamlOptions::new().timeout_ms(300),
-        );
+        ));
         (is_deadline(&r), start.elapsed())
     });
     check(
@@ -1783,14 +1775,14 @@ fn lifetime_cases() {
     // One that wakes itself a few thousand times, then finishes before the
     // deadline: its value, not Cancelled.
     let r = within(10, || {
-        apply_sync_with_options(
+        futures::executor::block_on(apply_with_options(
             |x: i64| SelfWaking {
                 left: Some(5000),
                 value: x + 1,
             },
             41,
             BamlOptions::new().timeout_ms(5000),
-        )
+        ))
         .map_err(|e| e.to_string())
     });
     check(
@@ -1861,14 +1853,14 @@ fn lifetime_cases() {
     let start = Instant::now();
     for _ in 0..2 {
         let d = Arc::clone(&done);
-        let _ = call_later_sync(
+        let _ = futures::executor::block_on(call_later(
             move |ms: i64| {
                 std::thread::sleep(Duration::from_millis(800));
                 d.fetch_add(1, Ordering::SeqCst);
                 ms
             },
             10,
-        );
+        ));
     }
     let both = wait_until(10, || done.load(Ordering::SeqCst) == 2);
     check(
@@ -1899,18 +1891,18 @@ fn lifetime_cases() {
     // A capture and a host value whose `Drop` panics, let go by BAML: later
     // async calls still work.
     let guard = PanicOnDrop;
-    let r = apply_sync(
+    let r = futures::executor::block_on(apply(
         move |x: i64| {
             let _ = &guard;
             x + 1
         },
         1,
-    );
+    ));
     let hv = rt::HostValue::new(PanicOnDrop);
-    let echoed = echo_host_value_sync(hv.clone()).map(|x| x == hv);
+    let echoed = futures::executor::block_on(echo_host_value(hv.clone())).map(|x| x == hv);
     drop(hv);
     for _ in 0..10 {
-        let _ = collect_sync();
+        let _ = futures::executor::block_on(collect());
         std::thread::sleep(Duration::from_millis(20));
     }
     let later =
@@ -2078,7 +2070,7 @@ fn main() {
             let total = Arc::clone(&total);
             scope.spawn(move || {
                 for i in 0..50 {
-                    let v = apply_sync(move |x: i64| x + t, i).unwrap();
+                    let v = futures::executor::block_on(apply(move |x: i64| x + t, i)).unwrap();
                     total.fetch_add(usize::try_from(v).unwrap(), Ordering::Relaxed);
                 }
             });
@@ -2140,7 +2132,7 @@ fn main() {
     // A long-lived callback (kept by BAML) returning 100,000 handles: the
     // library's handle count comes back down while it is still registered
     // (the one left is the function value holding it).
-    let maker = make_hasher_maker_sync(|_i: i64| make_hasher_sync().unwrap()).unwrap();
+    let maker = futures::executor::block_on(make_hasher_maker(|_i: i64| futures::executor::block_on(make_hasher()).unwrap())).unwrap();
     let r = maker.call_sync((100_000,));
     let held_handles = stats()["handles"].as_i64();
     check(
@@ -2153,7 +2145,7 @@ fn main() {
     // Failures nobody awaited: today's Rust back end reports nothing.
     check(
         "failure nobody awaited",
-        fail_unawaited_sync(3).ok() == Some(0),
+        futures::executor::block_on(fail_unawaited(3)).ok() == Some(0),
         (),
     );
 
