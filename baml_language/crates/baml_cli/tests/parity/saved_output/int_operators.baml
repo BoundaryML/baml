@@ -66,7 +66,7 @@ function op15(a: int, b: int) -> string {
   `${a >= b}` catch_all_panics (e) { _ => "P" }
 }
 
-function main() -> string {
+function int_operators() -> string {
   let vs = vals();
   let out = "";
   out = out + "op +\n";

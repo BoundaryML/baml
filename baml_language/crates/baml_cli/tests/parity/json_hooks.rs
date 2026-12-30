@@ -48,8 +48,12 @@ function grows() -> string {
 function one() -> Id { Id { v: 1 } }
 function two() -> Id[] { [Id { v: 1 }, Id { v: 2 }] }
 function nested() -> Holder { Holder { id: Id { v: 3 }, n: 4 } }
+
+class Shown { v: int implements baml.ToString { function to_string(self) -> string { `shown-${self.v}` } } }
+function dates() -> baml.time.PlainDate[] { [baml.time.PlainDate.parse("2024-02-29"), baml.time.PlainDate.parse("2024-03-01")] }
+function throw_one() -> int { throw [Shown { v: 1 }] }
+function throw_two() -> int { throw [Shown { v: 1 }, Shown { v: 2 }] }
 "#,
-    own_hooks: true,
     rows: &[
         json!("one", "{}", prints(r#""id-1""#)),
         json!("two", "{}", prints(r#"["id-1","id-2"]"#)),
@@ -65,5 +69,8 @@ function nested() -> Holder { Holder { id: Id { v: 3 }, n: 4 } }
             prints(r#"[[[[[[["id-1",{"cents":1},[{"a":[{"b":1}]}]]]]]]]] [[[[[[[Id { v: 1 }, $1, [{"a": [{"b": 1}]}]]]]]]]]"#)
         )
         .env(&[("BAML_GC_STRESS", "1")]),
+        json!("dates", r#"{}"#, prints(r#"["2024-02-29","2024-03-01"]"#)),
+        json!("throw_one", r#"{}"#, throws("shown-1")),
+        json!("throw_two", r#"{}"#, throws("shown-2")),
     ],
 };

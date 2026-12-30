@@ -39,7 +39,6 @@ function long(n: int) -> null {
     throw [v, "end"]
 }
 "#,
-    own_hooks: false,
     rows: &[
         json!("bytes", "{}", throws("[[0, 255, 16]]\nTraceback")),
         json!("code", "{}", throws("[<function>]\nTraceback")),

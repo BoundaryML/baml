@@ -89,7 +89,7 @@ function defaults(a: int, b: int = 5, c: string = "z") -> string {
   `${a}-${b}-${c}`
 }
 
-function main() -> string {
+function control_flow() -> string {
   let out = nested(12) + "\n";
   out = out + defers(6) + "\n";
   out = out + `${early_in_loop([1, 2, 3, 4, 5, 6])}\n`;
