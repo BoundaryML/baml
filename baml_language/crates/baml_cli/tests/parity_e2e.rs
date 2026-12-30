@@ -1,0 +1,473 @@
+//! Native/wasm parity: one table of calls, run on three builds of the same
+//! BAML program, which must all give the outcome the table states.
+//!
+//! | build        | command             | JSON codec at the program's boundary   |
+//! |--------------|---------------------|----------------------------------------|
+//! | `Native`     | `baml build`        | the full one                           |
+//! | `WasmSmall`  | `baml build --wasm` | the small one (`embed_json.rs`)        |
+//! | `WasmFull`   | `baml build --wasm` | the full one, forced by a custom hook  |
+//!
+//! A wasm program links the full codec as soon as anything in it has a custom
+//! JSON hook (`needs_full_embed_codec`), which hides bugs in the small one. The
+//! suite therefore builds each program both ways and checks which codec it got.
+//!
+//! # Adding a row
+//!
+//! Each file in `tests/parity/` holds one [`Program`]: BAML source plus rows.
+//! Add the function to the source and a row to `rows`:
+//!
+//! ```ignore
+//! json("pick", r#"{"v":{"x":1,"y":2}}"#, prints("B")),
+//! ```
+//!
+//! If wasm still gets it wrong, state what it does today and why:
+//!
+//! ```ignore
+//! json("pick", r#"{"v":{"x":1,"y":2}}"#, prints("B"))
+//!     .known(WASM_SMALL, prints("A"), "takes the first member that fits"),
+//! ```
+//!
+//! Such a row fails as soon as the build stops behaving that way, so whoever
+//! fixes the difference deletes the `.known(..)`. Never mark `Native`: native
+//! is what the others are compared with, so a wrong native result is a wrong
+//! row or a native bug.
+//!
+//! For a new program, add a file and list it in `programs!` below. Program-wide
+//! switches hide bugs too: `is` checks and `baml.reflect` make wasm link the
+//! canonical type comparison, so keep them out of programs that test equality.
+//!
+//! # Running
+//!
+//! ```sh
+//! python3 scripts/baml-native-toolchain build-libs --target wasm32-unknown-unknown --out /tmp/wasm
+//! cd baml_language && BAML_WASM_E2E_REQUIRED=1 cargo test -p baml_cli --test parity_e2e
+//! ```
+//!
+//! The first command leaves the wasm archives where the tests look for them;
+//! run it again after every change to the wasm runtime.
+//! `BAML_PARITY_ONLY=<function>` runs one function's rows, and
+//! `BAML_PARITY_PRINT=1` prints what every build did.
+
+#![allow(clippy::print_stderr)]
+
+mod common;
+
+#[allow(dead_code)] // Shared helpers; this suite needs a subset.
+#[path = "common/native.rs"]
+mod native;
+
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use native::{baml_cli_cmd, ensure_native_built};
+
+macro_rules! programs {
+    ($($name:ident),* $(,)?) => {
+        mod parity {
+            $(pub(crate) mod $name;)*
+        }
+        $(
+            #[test]
+            fn $name() {
+                check(stringify!($name), &parity::$name::PROGRAM);
+            }
+        )*
+    };
+}
+
+programs!(
+    enum_names,
+    files,
+    json_args,
+    json_hooks,
+    json_results,
+    process_io,
+    type_equality,
+);
+
+// ============================================================================
+// The table
+// ============================================================================
+
+/// One BAML program and the calls to make on every build of it.
+pub(crate) struct Program {
+    pub(crate) source: &'static str,
+    /// The source has custom JSON hooks, so wasm always links the full codec
+    /// and there is no `WasmSmall` build.
+    pub(crate) own_hooks: bool,
+    pub(crate) rows: &'static [Row],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Build {
+    Native,
+    WasmSmall,
+    WasmFull,
+}
+
+pub(crate) const WASM_SMALL: &[Build] = &[Build::WasmSmall];
+#[allow(dead_code)] // For rows that only the full codec gets wrong.
+pub(crate) const WASM_FULL: &[Build] = &[Build::WasmFull];
+pub(crate) const WASM: &[Build] = &[Build::WasmSmall, Build::WasmFull];
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Outcome {
+    /// Exit 0 and exactly this on stdout, less one final newline.
+    Prints(&'static str),
+    /// This exit code, nothing on stdout, and this text within stderr.
+    Fails(i32, &'static str),
+}
+
+pub(crate) const fn prints(stdout: &'static str) -> Outcome {
+    Outcome::Prints(stdout)
+}
+
+/// The program refused an argument: exit 2.
+pub(crate) const fn refuses(stderr: &'static str) -> Outcome {
+    Outcome::Fails(2, stderr)
+}
+
+/// The program ran and failed: exit 1.
+pub(crate) const fn throws(stderr: &'static str) -> Outcome {
+    Outcome::Fails(1, stderr)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Known {
+    builds: &'static [Build],
+    outcome: Outcome,
+    why: &'static str,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Row {
+    function: &'static str,
+    args: &'static [&'static str],
+    env: &'static [(&'static str, &'static str)],
+    stdin: &'static str,
+    expected: Outcome,
+    known: [Option<Known>; 2],
+}
+
+/// Calls `function` with command-line arguments.
+pub(crate) const fn argv(
+    function: &'static str,
+    args: &'static [&'static str],
+    expected: Outcome,
+) -> Row {
+    Row {
+        function,
+        args,
+        env: &[],
+        stdin: "",
+        expected,
+        known: [None; 2],
+    }
+}
+
+/// Calls `function` with `--json-args`.
+macro_rules! json {
+    ($function:literal, $args:literal, $expected:expr $(,)?) => {
+        crate::argv($function, &["--json-args", $args], $expected)
+    };
+}
+pub(crate) use json;
+
+impl Row {
+    pub(crate) const fn env(mut self, env: &'static [(&'static str, &'static str)]) -> Self {
+        self.env = env;
+        self
+    }
+
+    pub(crate) const fn stdin(mut self, stdin: &'static str) -> Self {
+        self.stdin = stdin;
+        self
+    }
+
+    /// Records that `builds` get this row wrong today: what they do instead,
+    /// and why.
+    pub(crate) const fn known(
+        mut self,
+        builds: &'static [Build],
+        outcome: Outcome,
+        why: &'static str,
+    ) -> Self {
+        let slot = if self.known[0].is_none() { 0 } else { 1 };
+        assert!(self.known[slot].is_none(), "at most two `.known(..)`");
+        self.known[slot] = Some(Known {
+            builds,
+            outcome,
+            why,
+        });
+        self
+    }
+
+    fn known_on(&self, build: Build) -> Option<Known> {
+        self.known
+            .into_iter()
+            .flatten()
+            .find(|known| known.builds.contains(&build))
+    }
+}
+
+// ============================================================================
+// The runner
+// ============================================================================
+
+/// Added to every program, so that each has at least two exported functions and
+/// takes a subcommand. The full build's marker is the custom hook that makes
+/// wasm link the full codec.
+const MARKER: &str = "parity_codec_marker";
+const SMALL_MARKER: &str = "\nfunction parity_codec_marker(v: int) -> int { v }\n";
+const FULL_MARKER: &str = r#"
+class ParityHook {
+    x: int
+    implements baml.ToJson {
+        function to_json(self) -> baml.json.json { self.x }
+    }
+}
+function parity_codec_marker(v: int) -> ParityHook { ParityHook { x: v } }
+"#;
+
+struct Ran {
+    exit: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl Ran {
+    fn is(&self, outcome: Outcome) -> bool {
+        match outcome {
+            Outcome::Prints(text) => {
+                self.exit == Some(0)
+                    && self.stdout.strip_suffix('\n').unwrap_or(&self.stdout) == text
+            }
+            Outcome::Fails(exit, text) => {
+                self.exit == Some(exit) && self.stdout.is_empty() && self.stderr.contains(text)
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for Ran {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "exit {:?}, stdout {:?}, stderr {:?}",
+            self.exit, self.stdout, self.stderr
+        )
+    }
+}
+
+fn wasm_ready(name: &str) -> bool {
+    let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"),
+        PathBuf::from,
+    );
+    let archive = target.join("wasm32-unknown-unknown/wasm-runtime/libbex2_wasm_runtime.a");
+    let archives = archive.is_file();
+    let node = Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if archives && node {
+        return true;
+    }
+    assert!(
+        std::env::var("BAML_WASM_E2E_REQUIRED").as_deref() != Ok("1"),
+        "BAML_WASM_E2E_REQUIRED=1 but {name} cannot run (wasm archives: {archives}, node: {node})"
+    );
+    eprintln!("skipping {name}: prebuilt wasm archives or node not available");
+    false
+}
+
+/// Panics unless `command` runs a program with the JSON codec that `build`
+/// names. Without this, a custom hook in a program's source, or a change to
+/// `needs_full_embed_codec`, would silently stop covering the small codec.
+///
+/// Only the full decoder raises a `DecodeError`. Whoever makes the two codecs
+/// word their refusals alike must tell them apart here in another way.
+fn check_codec(build: Build, command: &[PathBuf]) {
+    let row = json!(
+        "parity_codec_marker",
+        r#"{"v":"x"}"#,
+        refuses("invalid value for parameter `v`")
+    );
+    let ran = run(command, &row);
+    let full = ran.stderr.contains("DecodeError");
+    assert!(
+        ran.is(row.expected) && full == (build != Build::WasmSmall),
+        "{build:?} has the wrong JSON codec (full: {full}). If the program has a custom JSON \
+         hook of its own, set `own_hooks`.\n{ran}"
+    );
+}
+
+/// Builds `program` and returns the command that runs it.
+fn build(dir: &Path, build: Build, program: &Program, functions: &BTreeSet<&str>) -> Vec<PathBuf> {
+    let dir = dir.join(format!("{build:?}"));
+    std::fs::create_dir(&dir).expect("create build dir");
+    let marker = match build {
+        Build::Native | Build::WasmSmall => SMALL_MARKER,
+        Build::WasmFull => FULL_MARKER,
+    };
+    // The file's name is the program's name in usage errors.
+    let source = dir.join("app.baml");
+    std::fs::write(&source, format!("{}{marker}", program.source)).expect("write program");
+    let out = dir.join(format!("app{}", std::env::consts::EXE_SUFFIX));
+
+    let mut command = baml_cli_cmd(&common::baml_cli(), &["build"]);
+    command.env("CI", "true");
+    if build != Build::Native {
+        command.arg("--wasm");
+    }
+    command.arg("--file").arg(&source);
+    for function in functions {
+        command.args(["-f", function]);
+    }
+    let built = command
+        .args(["-f", MARKER, "-o"])
+        .arg(&out)
+        .output()
+        .expect("run baml build");
+    assert!(
+        built.status.success(),
+        "{build:?} build failed:\n{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let command = if build == Build::Native {
+        vec![out]
+    } else {
+        vec!["node".into(), dir.join("app.mjs")]
+    };
+    check_codec(build, &command);
+    command
+}
+
+/// Runs one call in an empty directory of its own.
+fn run(program: &[PathBuf], row: &Row) -> Ran {
+    use std::io::Write as _;
+
+    let cwd = tempfile::tempdir().expect("tempdir");
+    let mut child = Command::new(&program[0])
+        .args(&program[1..])
+        .arg(row.function)
+        .args(row.args)
+        .envs(row.env.iter().copied())
+        .env("BAML_TELEMETRY", "off")
+        .current_dir(cwd.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run program");
+    // A program that does not read stdin may have closed it already.
+    let _ = child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(row.stdin.as_bytes());
+    let out = child.wait_with_output().expect("wait for program");
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace("\r\n", "\n");
+    Ran {
+        exit: out.status.code(),
+        stdout: text(&out.stdout),
+        stderr: text(&out.stderr),
+    }
+}
+
+/// Describes how `ran` breaks what the table says about `row` on `build`.
+fn problem(row: &Row, build: Build, ran: &Ran) -> Option<String> {
+    let what = match row.known_on(build) {
+        None if ran.is(row.expected) => return None,
+        None => format!("expected {:?}", row.expected),
+        Some(known) if ran.is(row.expected) => format!(
+            "now gives the right answer: delete its `.known(..)` ({})",
+            known.why
+        ),
+        Some(known) if ran.is(known.outcome) => return None,
+        Some(known) => format!(
+            "expected {:?}, or the known failure {:?} ({})",
+            row.expected, known.outcome, known.why
+        ),
+    };
+    Some(format!(
+        "{} {:?} on {build:?}: {what}\n    got {ran}",
+        row.function, row.args
+    ))
+}
+
+fn check(name: &str, program: &Program) {
+    if !wasm_ready(name) {
+        return;
+    }
+    ensure_native_built();
+    let only = std::env::var("BAML_PARITY_ONLY").ok();
+    let print = std::env::var_os("BAML_PARITY_PRINT").is_some();
+    let functions: BTreeSet<&str> = program.rows.iter().map(|row| row.function).collect();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (dir, functions) = (tmp.path(), &functions);
+
+    let builds: &[Build] = if program.own_hooks {
+        &[Build::Native, Build::WasmFull]
+    } else {
+        &[Build::Native, Build::WasmSmall, Build::WasmFull]
+    };
+    let commands = std::thread::scope(|scope| {
+        let threads: Vec<_> = builds
+            .iter()
+            .map(|&which| scope.spawn(move || build(dir, which, program, functions)))
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| thread.join().expect("build program"))
+            .collect::<Vec<_>>()
+    });
+
+    let calls: Vec<_> = program
+        .rows
+        .iter()
+        .filter(|row| only.as_deref().is_none_or(|only| only == row.function))
+        .flat_map(|row| builds.iter().zip(&commands).map(move |(b, c)| (row, *b, c)))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let problems = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((row, build, command)) = calls.get(index) else {
+                        break;
+                    };
+                    let ran = run(command, row);
+                    if print {
+                        eprintln!("{} {:?} on {build:?}: {ran}", row.function, row.args);
+                    }
+                    if let Some(problem) = problem(row, *build, &ran) {
+                        problems.lock().unwrap().push((index, problem));
+                    }
+                }
+            });
+        }
+    });
+    let mut problems = problems.into_inner().unwrap();
+    problems.sort();
+    assert!(
+        problems.is_empty(),
+        "{} of {} calls went wrong:\n{}",
+        problems.len(),
+        calls.len(),
+        problems
+            .into_iter()
+            .map(|(_, problem)| problem)
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
