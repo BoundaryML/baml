@@ -175,29 +175,6 @@ func TestHostValueResendRacingReleaseNeverSendsADeadKey(t *testing.T) {
 	}
 }
 
-// A host key the engine sent Go is sent back with one more reference, which a
-// rollback gives back; a key no longer registered is refused.
-func TestReceivedHostKeyIsResentWithAReference(t *testing.T) {
-	_, key := registerHostCell("received")
-	handle := &cffi.BamlOutboundHandle{Key: key, HandleType: cffi.BamlHandleType_HOST_VALUE_OPAQUE}
-	transaction := &inputTransaction{}
-	encoded, err := handleToInbound(handle, transaction)
-	if err != nil || encoded.GetHandle().GetKey() != key {
-		t.Fatalf("resent %v, %v", encoded, err)
-	}
-	if hostKeyCount(key) != 2 {
-		t.Fatalf("count after resend = %d, want 2", hostKeyCount(key))
-	}
-	transaction.rollback()
-	if hostKeyCount(key) != 1 {
-		t.Fatalf("count after rollback = %d, want 1", hostKeyCount(key))
-	}
-	releaseHostValue(key, 1)
-	if _, err := handleToInbound(handle, &inputTransaction{}); err == nil {
-		t.Fatal("a key no longer registered was sent")
-	}
-}
-
 // A result owns the pin of each host value it carries and releases it once;
 // the host value decodes to the cell that was sent.
 func TestResultReleasesHostValuePinOnce(t *testing.T) {
@@ -206,14 +183,11 @@ func TestResultReleasesHostValuePinOnce(t *testing.T) {
 	key, transaction := sendHostValue(t, value)
 	transaction.commit()
 	t.Cleanup(func() { releaseHostValue(key, 1) })
-	result, err := decodeResultEnvelope(&cffi.BamlOutboundResult{Result: &cffi.BamlOutboundResult_Ok{Ok: &cffi.BamlOutboundValue{
+	result := ownedValue(&cffi.BamlOutboundValue{
 		Value: &cffi.BamlOutboundValue_HandleValue{HandleValue: &cffi.BamlOutboundHandle{
 			Key: key, HandleType: cffi.BamlHandleType_HOST_VALUE_OPAQUE, Pin: 77,
 		}},
-	}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
 	decoded, err := result.HostValue()
 	if err != nil || decoded.cell != value.cell {
 		t.Fatalf("decoded %v, %v; want the cell that was sent", decoded, err)

@@ -4,13 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime"
 
 	"github.com/boundaryml/baml-go/internal/cffi"
 )
 
-// Function is an owned BAML closure returned to Go. It retains the captured
-// BAML environment and may be invoked repeatedly.
+// Function is the identity of a BAML function value returned to Go, which
+// sends the value back as itself. ReturnedFunction pairs it with a typed Call.
 type Function struct {
 	key        uint64
 	parameters []string
@@ -59,46 +58,16 @@ func (function Function) ParameterNames() []string {
 	return append([]string(nil), function.parameters...)
 }
 
-// Call invokes the closure through the native handle table.
-func (function Function) Call(ctx context.Context, args map[string]Input, options ...CallOption) (Value, error) {
-	if function.key == 0 || function.owner == nil {
-		return Value{}, errors.New("call BAML function: invalid or released function handle")
-	}
-	prepared := ApplyInvocationOptions(args, nil, options...)
-	if prepared.options.err != nil {
-		return Value{}, prepared.options.err
-	}
-	if len(prepared.options.typeArgs) != 0 {
-		return Value{}, errors.New("specialized callable rejects type bindings")
-	}
-	value, err := callHandle(ctx, function.key, args, prepared.options.controls)
-	runtime.KeepAlive(function.owner)
-	return value, err
-}
-
-// CallPositional invokes the closure with required arguments in declaration
-// order and supplied optional arguments by name.
-func (function Function) CallPositional(
-	ctx context.Context,
-	required []Input,
-	optional map[string]Input,
-	options ...CallOption,
+// CallPositional always fails: it called a closure of the embedded engine.
+// The decoders generated for function-typed class fields name it; a function
+// value the native library returned is called through ReturnedFunction.Call.
+func (Function) CallPositional(
+	context.Context,
+	[]Input,
+	map[string]Input,
+	...CallOption,
 ) (Value, error) {
-	if len(required) > len(function.parameters) {
-		return Value{}, fmt.Errorf(
-			"call BAML function: received %d positional arguments for %d parameters",
-			len(required),
-			len(function.parameters),
-		)
-	}
-	arguments := make(map[string]Input, len(required)+len(optional))
-	for index, value := range required {
-		arguments[function.parameters[index]] = value
-	}
-	for name, value := range optional {
-		arguments[name] = value
-	}
-	return function.Call(ctx, arguments, options...)
+	return Value{}, errNoEngine
 }
 
 // ReturnedFunction preserves the owning callable identity alongside its typed Call surface.

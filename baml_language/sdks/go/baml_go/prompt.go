@@ -1,7 +1,6 @@
 package baml_go
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 
@@ -15,14 +14,6 @@ import (
 // passed into a different BAML runtime without retaining engine identity.
 type Prompt struct {
 	value *cffi.BamlValuePromptAst
-}
-
-// PromptMessage is the structural view returned by Prompt.Messages.
-type PromptMessage struct {
-	Role     string
-	Content  string
-	Parts    []any
-	Metadata map[string]any
 }
 
 func (prompt Prompt) BAMLInput() Input { return PromptInput(prompt) }
@@ -86,66 +77,4 @@ func (value Value) Prompt() (Prompt, error) {
 		return Prompt{}, fmt.Errorf("expected BAML Prompt, got %T", unwrapped.value.Value)
 	}
 	return Prompt{value: proto.Clone(item.PromptAstValue).(*cffi.BamlValuePromptAst)}, nil
-}
-
-// Text renders this portable prompt through the canonical ai.Prompt method.
-// The prompt remains reusable because every call sends a fresh payload copy.
-func (prompt Prompt) Text(ctx context.Context, options ...CallOption) (string, error) {
-	value, err := Call(ctx, "ai.Prompt.text", map[string]Input{"self": prompt.BAMLInput()}, options...)
-	if err != nil {
-		return "", err
-	}
-	return value.String()
-}
-
-// Messages returns the canonical structural message projection.
-func (prompt Prompt) Messages(ctx context.Context, options ...CallOption) ([]PromptMessage, error) {
-	value, err := Call(ctx, "ai.Prompt.messages", map[string]Input{"self": prompt.BAMLInput()}, options...)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeList(value, decodePromptMessage)
-}
-
-func decodePromptMessage(value Value) (PromptMessage, error) {
-	class, err := value.Class("ai.PromptMessage")
-	if err != nil {
-		return PromptMessage{}, err
-	}
-	role, err := class.String("role")
-	if err != nil {
-		return PromptMessage{}, err
-	}
-	content, err := class.String("content")
-	if err != nil {
-		return PromptMessage{}, err
-	}
-	partsValue, err := class.Field("parts")
-	if err != nil {
-		return PromptMessage{}, err
-	}
-	parts, err := DecodeList(partsValue, func(part Value) (any, error) {
-		return decodeDynamicValue(part, "ai.PromptMessage.parts", 0)
-	})
-	if err != nil {
-		return PromptMessage{}, err
-	}
-	metadataValue, err := class.Field("metadata")
-	if err != nil {
-		return PromptMessage{}, err
-	}
-	metadata, err := metadataValue.JSON()
-	if err != nil {
-		return PromptMessage{}, err
-	}
-	metadataMap, ok := metadata.(map[string]any)
-	if !ok {
-		return PromptMessage{}, fmt.Errorf("ai.PromptMessage metadata has Go type %T", metadata)
-	}
-	return PromptMessage{
-		Role:     role,
-		Content:  content,
-		Parts:    parts,
-		Metadata: metadataMap,
-	}, nil
 }

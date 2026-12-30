@@ -98,11 +98,7 @@ func (hooks *tupleMediaHooks) awaitReleased(t *testing.T, want []uint64) {
 func tupleResult(t *testing.T, tupleType BAMLType, items ...*cffi.BamlOutboundValue) Value {
 	t.Helper()
 	tuple := carriedTuple(tupleType, items...)
-	value, err := decodeResultEnvelope(&cffi.BamlOutboundResult{Result: &cffi.BamlOutboundResult_Ok{Ok: tuple.value}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return value
+	return ownedValue(tuple.value)
 }
 
 func TestTupleLaterSlotFailureReleasesEarlierSlotHandles(t *testing.T) {

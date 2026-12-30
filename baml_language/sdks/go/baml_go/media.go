@@ -67,11 +67,6 @@ func ownOutboundHandleKeys(keys []uint64) *resultOwner {
 	return owner
 }
 
-func releaseOutboundHandles(value *cffi.BamlOutboundValue) {
-	owner := ownOutboundHandles(value)
-	releaseResultOwner(owner)
-}
-
 func releaseResultOwner(owner *resultOwner) {
 	if owner == nil {
 		return
@@ -197,36 +192,6 @@ func (operation mediaAccessor) String() string {
 	default:
 		return fmt.Sprintf("read BAML media (operation %d)", operation)
 	}
-}
-
-func nativeHandleStatus(operation string, status uint32) error {
-	if status == 0 {
-		return nil
-	}
-	detail := "unknown status"
-	switch status {
-	case 1:
-		detail = "invalid handle"
-	case 2:
-		detail = "handle type mismatch"
-	case 3:
-		detail = "unsupported handle type"
-	case 4:
-		detail = "internal error"
-	case 5:
-		detail = "unexpected null pointer"
-	}
-	return fmt.Errorf("%s: %s (%d)", operation, detail, status)
-}
-
-func validateNativeMediaBuffer(hasPointer bool, length uint64) error {
-	if !hasPointer && length != 0 {
-		return fmt.Errorf("BAML media accessor returned a nil buffer with length %d", length)
-	}
-	if length > uint64(1<<31-1) {
-		return fmt.Errorf("BAML media accessor returned an oversized buffer of %d bytes", length)
-	}
-	return nil
 }
 
 func mediaConstructorKind(kind mediaKind) cffi.MediaTypeEnum {
@@ -433,14 +398,9 @@ func (media mediaValue) access(kind mediaKind, operation mediaAccessor) (*string
 	return value, err
 }
 
-// mediaFromFile calls from_file of the BAML media class for kind. Reading a
-// file is the engine's work: nothing in this package or the native library
-// reads one.
-func mediaFromFile(kind mediaKind, file string, mimeType *string) (Value, error) {
-	return Call(context.Background(), mediaClassName(kind)+".from_file", map[string]Input{
-		"file":      String(file),
-		"mime_type": Optional(mimeType, String),
-	})
+// mediaFromFile always fails: reading a file was the embedded engine's work.
+func mediaFromFile(mediaKind, string, *string) (Value, error) {
+	return Value{}, errNoEngine
 }
 
 func newImage(operation mediaConstructor, value string, mimeType *string) (Image, error) {
