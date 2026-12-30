@@ -174,6 +174,11 @@ impl ProgramEscape {
         self.summaries = vec![None; funcs.len()];
         let graph = CallGraph::new(funcs);
         for mut component in graph.components() {
+            // A function that never calls itself reads only settled summaries.
+            let recursive = match component[..] {
+                [only] => graph.edges[only].contains(&only),
+                _ => true,
+            };
             component.retain(|&fid| {
                 let (pkg, func) = &funcs[fid];
                 is_final(*pkg)
@@ -199,7 +204,7 @@ impl ProgramEscape {
                         changed = true;
                     }
                 }
-                if !changed {
+                if !changed || !recursive {
                     break;
                 }
             }
