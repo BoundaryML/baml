@@ -1043,7 +1043,6 @@ impl<'db> InferenceContext<'db> {
                         &interface,
                         receiver,
                         name,
-                        false,
                     )
                     .map(|member| (interface, member))
                 })
@@ -1129,7 +1128,6 @@ impl<'db> InferenceContext<'db> {
             &implemented,
             receiver,
             name,
-            false,
         )?;
         Some((member, instantiation))
     }

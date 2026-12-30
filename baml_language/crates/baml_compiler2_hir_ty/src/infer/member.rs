@@ -476,7 +476,7 @@ impl<'db> InferenceContext<'db> {
         if !provided {
             return None;
         }
-        member_on_interface(self.db, &self.facts, &target, &self_ty, member, false)
+        member_on_interface(self.db, &self.facts, &target, &self_ty, member)
     }
 
     /// If `name` is a FIELD declared by an interface this class

@@ -930,15 +930,13 @@ fn virtual_member<'db>(
     }
 }
 
-/// The member `target` DIRECTLY declares, instantiated for `receiver`; an
-/// `existential` receiver has no member that breaks the one-`Self` rule.
+/// The member `target` DIRECTLY declares, instantiated for `receiver`.
 pub(crate) fn member_on_interface<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     facts: &Facts<'db>,
     target: &InferInterface,
     receiver: &Ty,
     name: &Name,
-    existential: bool,
 ) -> Option<InterfaceMember<'db>> {
     let interface = interface_named(db, facts, &target.name)?;
     let declarer = Declarer {
@@ -947,9 +945,6 @@ pub(crate) fn member_on_interface<'db>(
         item: interface_item(db, interface, name)?,
         provider: None,
     };
-    if existential && declarer.item.self_restriction(db).is_some() {
-        return None;
-    }
     interface_member(db, declarer, receiver, name)
 }
 

@@ -1589,7 +1589,6 @@ impl PatCtx for InferenceContext<'_> {
                         &target,
                         ty,
                         field,
-                        true,
                     )
                     .map_or_else(Ty::error, |member| self.reduced_for_pattern(&member.ty))
                 };
