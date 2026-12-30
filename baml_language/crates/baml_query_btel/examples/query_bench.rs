@@ -1,4 +1,4 @@
-//! Same-process query benchmark, run by `tools/btel_query_bench.py`.
+//! Same-process query benchmark over any project that has BTEL recordings.
 //!
 //! `PROJECT ITERATIONS SQL...`: opens one `Index` for `PROJECT` and keeps it,
 //! as the playground does. Reports the first refresh, then for each SQL
