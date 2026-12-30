@@ -568,7 +568,8 @@ impl<'db> InferenceContext<'db> {
                     let Some(resolved) = self.settled(&ty) else {
                         continue;
                     };
-                    if includes_null(&resolved) {
+                    // An alias of a nullable type is nullable.
+                    if includes_null(&self.matrix_scrut(&resolved)) {
                         self.report(PendingDiag::InterpolatedMaybeNull {
                             expr: *expr,
                             ty: resolved,
