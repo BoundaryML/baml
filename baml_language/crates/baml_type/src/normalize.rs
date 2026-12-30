@@ -528,7 +528,7 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
         }
         // Cheap definite-mismatch filter. MIR impl dispatch probes every
         // candidate impl's pattern against the receiver through `equivalent`
-        // (`match_ty_pattern_into`), so the overwhelmingly common case is a
+        // (`match_pattern`), so the overwhelmingly common case is a
         // miss between two nominal types with different names — decidable from
         // the outermost constructor alone, without the two allocation-heavy
         // canonicalization walks below.

@@ -172,7 +172,7 @@ pub fn package_coherence_diagnostics(
             // own × own — each unordered pair once; the later impl carries the error.
             for other in &explicit_own[i + 1..] {
                 if let Some(indeterminate) =
-                    overlap_violation(impls_conflict(db, pkg_id, own_impl, other, aliases))
+                    overlap_violation(impls_conflict(db, own_impl, other, aliases))
                 {
                     violations.push(CoherenceViolation {
                         primary: other.span,
@@ -184,7 +184,7 @@ pub fn package_coherence_diagnostics(
             // own × dependency — the owning package's impl carries the error.
             for dep in &explicit_dep {
                 if let Some(indeterminate) =
-                    overlap_violation(impls_conflict(db, pkg_id, own_impl, dep, aliases))
+                    overlap_violation(impls_conflict(db, own_impl, dep, aliases))
                 {
                     violations.push(CoherenceViolation {
                         primary: own_impl.span,
@@ -275,7 +275,6 @@ impl<'db> PreparedImpl<'db> {
 /// specialization to rescue them). Distinct interfaces never conflict.
 fn impls_conflict<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    pkg_id: baml_base::SourceRoot,
     a: &PreparedImpl<'db>,
     b: &PreparedImpl<'db>,
     aliases: &std::collections::HashMap<DeclName, Ty>,
@@ -322,13 +321,29 @@ fn impls_conflict<'db>(
             ) {
                 return Overlap::Yes;
             }
-            match crate::interfaces::lookup_implements_block(db, pkg_id, witness, &bound, aliases) {
-                crate::interfaces::ImplLookup::Found(_) => Overlap::Yes,
-                crate::interfaces::ImplLookup::NotFound => Overlap::No,
-                crate::interfaces::ImplLookup::Exhausted => Overlap::Unknown,
-            }
+            bound_holds(db, witness, &bound)
         },
     )
+}
+
+/// Whether `witness` satisfies the realized `bound`. `Unknown` when the search
+/// found no answer: it ran out of depth, or every proof is circular.
+fn bound_holds(
+    db: &dyn baml_compiler2_hir::Db,
+    witness: &Ty,
+    bound: &baml_type::Interface,
+) -> Overlap {
+    match crate::impls::resolve_impl_checked(
+        db,
+        &crate::impls::interned_ty(witness),
+        &InferInterface::from_constraint(bound),
+    ) {
+        crate::impls::ImplResolution::Resolved(_) => Overlap::Yes,
+        crate::impls::ImplResolution::NotFound => Overlap::No,
+        crate::impls::ImplResolution::Cyclic | crate::impls::ImplResolution::Exhausted => {
+            Overlap::Unknown
+        }
+    }
 }
 
 /// One side of an overlap check: an impl's generic params with their
@@ -397,15 +412,7 @@ pub fn source_mounted_impl_conflict(
             if !bound.tys().all(|t| RealizedTy::try_from(t).is_ok()) {
                 return Overlap::Yes;
             }
-            match crate::impls::resolve_impl_checked(
-                db,
-                &crate::impls::interned_ty(witness),
-                &InferInterface::from_constraint(&bound),
-            ) {
-                crate::impls::ImplResolution::Resolved(_) => Overlap::Yes,
-                crate::impls::ImplResolution::NotFound => Overlap::No,
-                crate::impls::ImplResolution::Exhausted => Overlap::Unknown,
-            }
+            bound_holds(db, witness, &bound)
         },
     )
 }

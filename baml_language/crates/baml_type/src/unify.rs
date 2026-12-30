@@ -31,14 +31,13 @@ use crate::{
 /// membership or `requires`, no type-variable bounds, no associated-type bounds,
 /// and no projection reduction.
 ///
-/// This is the context for the impl-head *matcher* (the impl-head matcher (`interfaces::match_ty_patterns` in the compiler)),
-/// coherence unification, and MIR dispatch matching — every site that asks "do these
-/// two already-lowered impl-head / dispatch shapes denote the same type?". It is
-/// deliberately fact-poor for two reasons:
+/// This is the context for coherence unification and MIR dispatch matching — every
+/// site that asks "do these two already-lowered impl-head / dispatch shapes denote
+/// the same type?". It is deliberately fact-poor for two reasons:
 ///
 /// 1. **Termination.** Resolving a projection or an interface membership here would
 ///    re-enter impl resolution (`project`/`implements_interface` →
-///    `get_implements_block` → the matcher → here) with no bound — the matcher is
+///    `resolve_impl` → the matcher → here) with no bound — the matcher is
 ///    itself a link in that chain. Union-member absorption inside
 ///    [`crate::normalize`]'s canonicalizer reaches `implements_interface`, so a
 ///    context that answered it would loop, not merely mis-answer.

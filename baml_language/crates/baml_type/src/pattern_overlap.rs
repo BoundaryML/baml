@@ -35,7 +35,7 @@ pub type TypeVarBoundsMap = rustc_hash::FxHashMap<ParamTy, Vec<Interface>>;
 /// How the oracle answers "does this realized type implement this interface?" —
 /// abstracted from the impl registry so the oracle stays db-free (unit-testable);
 /// production callers close over
-/// the compiler's `get_implements_block`. Consulted only
+/// the compiler's `resolve_impl`. Consulted only
 /// with fully-realized inputs, and only to *refute*: `false` must mean "provably
 /// does not implement", which is sound even under dynamic loading — the orphan rule
 /// prevents a later-loaded package from adding an impl for an already-loaded

@@ -2042,7 +2042,9 @@ impl<'db> InferenceContext<'db> {
                 let qtn = layout::interface_head(self.db, interface);
                 crate::impls::interface_default_impl(self.db, &qtn).is_some()
                     || crate::impls::is_compare_interface(self.db, &qtn)
-                    || !crate::impls::impl_candidates(self.db, ty, &qtn).is_empty()
+                    || crate::impls::impl_candidates(self.db, ty, &qtn)
+                        .next()
+                        .is_some()
             }
             Some(DestructuredHead::Other) | None => true,
         }
