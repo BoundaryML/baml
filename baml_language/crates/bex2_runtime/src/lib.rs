@@ -8,6 +8,7 @@
 //!   non-moving `BytesObject`, two's-complement `BigIntObject`, equality, type tests,
 //!   open-world virtual dispatch, exceptions, and core I/O ([`ops`]).
 //! - JSON parsing and serialization with custom BAML hooks ([`json`]).
+//! - The command-line rules that native and wasm programs share ([`cli_args`]).
 //! - Packed-executable CLI dispatch and optional C `main` entry (`cli_entry`, stackful
 //!   builds only), and the embedding API of the stackless model (`embed`).
 //! - The output writer for `print`/`eprintln` ([`output`]).
@@ -21,6 +22,7 @@
 )]
 
 pub mod alloc_abi;
+pub mod cli_args;
 #[cfg(not(stackless))]
 pub mod cli_entry;
 pub mod dynamic;

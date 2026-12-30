@@ -10,30 +10,30 @@
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 use std::ffi::c_void;
 use std::{
-    collections::HashMap,
     ffi::{CStr, c_char, c_int},
     io::Write,
     ptr,
     sync::Arc,
 };
 
-use baml_type::{Literal, RealizedTy};
 use bex2_abi::{
-    EXPORT_TABLE_VERSION, ExportTable, ExportedFunc, ExportedParam, HOOK_STEP_DONE,
-    HOOK_STEP_TAIL_CALL, HookStepOut, OSWorker, PACK_FLAG_SINGLE_THREADED, PACK_MODE_LIBRARY,
-    PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, ProgramInitFn, TrampolineFn,
+    EXPORT_TABLE_VERSION, ExportTable, ExportedParam, HOOK_STEP_DONE, HOOK_STEP_TAIL_CALL,
+    HookStepOut, OSWorker, PACK_FLAG_SINGLE_THREADED, PackDispatch, ProgramInitFn, TrampolineFn,
     UnwindTable, WellKnownClass, array_storage_data_ptr, instance_slots_ptr, value_as_raw_ptr,
     value_layout, value_to_parts,
 };
 use bex2_heap::StackMaps;
 use bex2_heap_types::{
-    ArrayObject, EnumObject, InstanceObject, ObjectLayout, TypeHead, TypeObject, Value,
-    usize_from_u64,
+    ArrayObject, InstanceObject, ObjectLayout, TypeObject, Value, usize_from_u64,
 };
 use bex2_scheduler::Scheduler;
 
 use crate::{
-    json::{JsonReadOpts, parse_enum_variant_str},
+    cli_args::{
+        CliScan, CliStep, CliTarget, exported_params, func_usage, json_step_type, param_name,
+        plan_value, resolve_target, scan_args,
+    },
+    json::JsonReadOpts,
     ops::{
         format_stack_trace_value, format_value_to_string, raw_str, read_inst_slot, read_str,
         snapshot_array_len_and_storage,
@@ -320,111 +320,35 @@ pub unsafe fn run_packed_cli(
         }
     };
 
-    let targets = if dispatch.target_count == 0 || dispatch.targets_ptr.is_null() {
-        &[]
-    } else {
-        unsafe {
-            std::slice::from_raw_parts(
-                dispatch.targets_ptr.get(),
-                usize_from_u64(dispatch.target_count),
-            )
-        }
-    };
-    let funcs = if table.func_count == 0 || table.funcs_ptr.is_null() {
-        &[]
-    } else {
-        unsafe {
-            std::slice::from_raw_parts(table.funcs_ptr.get(), usize_from_u64(table.func_count))
-        }
-    };
-
     // 2. Resolve dispatch mode -> selected ExportedFunc, optional subcommand name, and remaining argv.
-    let (func, subcmd_label, func_args): (&ExportedFunc, Option<&str>, &[String]) = match dispatch
-        .mode
-    {
-        PACK_MODE_LIBRARY => {
-            let _ = writeln!(
-                stderr,
-                "error: `{prog_name}` was built as a library (no CLI entrypoint)"
-            );
-            return 2;
-        }
-        PACK_MODE_SINGLE => {
-            let Some(target) = targets.first() else {
-                let _ = writeln!(
-                    stderr,
-                    "error: `{prog_name}` has no configured entry target"
-                );
-                return 2;
-            };
-            let Some(func) = funcs.get(usize_from_u64(target.func_index)) else {
-                let _ = writeln!(
-                    stderr,
-                    "error: invalid entry function index {}",
-                    target.func_index
-                );
-                return 2;
-            };
-            let rest = args.get(1..).unwrap_or(&[]);
-            (func, None, rest)
-        }
-        PACK_MODE_SUBCOMMANDS => {
-            let Some(sub) = args.get(1) else {
-                unsafe { print_program_usage(prog_name, targets, funcs, stdout) };
-                return 0;
-            };
-            if sub == "--help" || sub == "-h" {
-                unsafe { print_program_usage(prog_name, targets, funcs, stdout) };
+    let rest = args.get(1..).unwrap_or(&[]);
+    let (func, subcmd_label, func_args) =
+        match unsafe { resolve_target(dispatch, table, prog_name, rest) } {
+            CliTarget::Call {
+                func,
+                subcommand,
+                args,
+            } => (func, subcommand, args),
+            CliTarget::Help(usage) => {
+                let _ = writeln!(stdout, "{usage}");
                 return 0;
             }
-            let matched = targets.iter().find(|t| {
-                let name =
-                    unsafe { raw_str(t.subcommand_ptr.get(), usize_from_u64(t.subcommand_len)) };
-                name == sub
-            });
-            let Some(target) = matched else {
-                let _ = writeln!(stderr, "error: unknown subcommand `{sub}`");
-                unsafe { print_program_usage(prog_name, targets, funcs, stderr) };
+            CliTarget::Error(msg) => {
+                let _ = writeln!(stderr, "error: {msg}");
                 return 2;
-            };
-            let Some(func) = funcs.get(usize_from_u64(target.func_index)) else {
-                let _ = writeln!(
-                    stderr,
-                    "error: invalid function index {}",
-                    target.func_index
-                );
-                return 2;
-            };
-            let sub_name = unsafe {
-                raw_str(
-                    target.subcommand_ptr.get(),
-                    usize_from_u64(target.subcommand_len),
-                )
-            };
-            let rest = args.get(2..).unwrap_or(&[]);
-            (func, Some(sub_name), rest)
-        }
-        other => {
-            let _ = writeln!(stderr, "error: unsupported pack dispatch mode `{other}`");
-            return 2;
-        }
-    };
+            }
+        };
 
     // 3. Parse CLI flags + optional `--json-args`.
-    let params = if func.param_count == 0 || func.params_ptr.is_null() {
-        &[]
-    } else {
-        unsafe {
-            std::slice::from_raw_parts(func.params_ptr.get(), usize_from_u64(func.param_count))
-        }
-    };
+    let params = unsafe { exported_params(func) };
 
     let mark = worker.root_mark();
     let parsed_indices = match unsafe { parse_cli_arguments(scheduler, worker, params, func_args) }
     {
         Ok(CliParseOutcome::HelpRequested) => {
             worker.pop_roots_to(mark);
-            unsafe { print_func_usage(prog_name, subcmd_label, func, stdout) };
+            let usage = unsafe { func_usage(prog_name, subcmd_label, func) };
+            let _ = writeln!(stdout, "{usage}");
             return 0;
         }
         Ok(CliParseOutcome::Args(indices)) => indices,
@@ -515,111 +439,16 @@ enum CliParseOutcome {
     Args(Vec<Option<usize>>),
 }
 
-fn is_bool_or_optional_bool_ty(ty: &RealizedTy<TypeHead>) -> bool {
-    match ty {
-        RealizedTy::Bool => true,
-        RealizedTy::Union(members) => {
-            let non_null: Vec<&RealizedTy<TypeHead>> =
-                members.iter().filter(|m| !m.is_null()).collect();
-            non_null.len() == 1 && is_bool_or_optional_bool_ty(non_null[0])
-        }
-        _ => false,
-    }
-}
-
-unsafe fn is_bool_or_optional_bool(ty: *const TypeObject) -> bool {
-    if ty.is_null() {
-        return false;
-    }
-    is_bool_or_optional_bool_ty(unsafe { &(*ty).ty })
-}
-
 unsafe fn parse_cli_arguments(
     scheduler: &Arc<Scheduler>,
     worker: &mut OSWorker,
     params: &[ExportedParam],
     raw_args: &[String],
 ) -> Result<CliParseOutcome, String> {
-    // Parameterless targets own their argv, including --help and --json-args.
-    if params.is_empty() {
-        return Ok(CliParseOutcome::Args(Vec::new()));
-    }
-
-    let mut name_to_idx: HashMap<&str, usize> = HashMap::with_capacity(params.len());
-    for (i, p) in params.iter().enumerate() {
-        let name = unsafe { raw_str(p.name_ptr.get(), usize_from_u64(p.name_len)) };
-        name_to_idx.insert(name, i);
-    }
-
-    let mut json_args_raw: Option<String> = None;
-    let mut flag_values: HashMap<usize, String> = HashMap::new();
-
-    let mut i = 0;
-    while i < raw_args.len() {
-        let arg = &raw_args[i];
-        if arg == "--help" || arg == "-h" {
-            return Ok(CliParseOutcome::HelpRequested);
-        }
-        if arg == "--json-args" {
-            if json_args_raw.is_some() {
-                return Err("duplicate `--json-args` option".to_string());
-            }
-            let val = raw_args
-                .get(i + 1)
-                .ok_or_else(|| "missing JSON payload after `--json-args`".to_string())?;
-            if val.starts_with("--") {
-                return Err("missing JSON payload after `--json-args`".to_string());
-            }
-            json_args_raw = Some(val.clone());
-            i += 2;
-            continue;
-        }
-        if let Some(rest) = arg.strip_prefix("--json-args=") {
-            if json_args_raw.is_some() {
-                return Err("duplicate `--json-args` option".to_string());
-            }
-            json_args_raw = Some(rest.to_string());
-            i += 1;
-            continue;
-        }
-        if let Some(flag_body) = arg.strip_prefix("--") {
-            if let Some((flag_name, flag_val)) = flag_body.split_once('=') {
-                let Some(&p_idx) = name_to_idx.get(flag_name) else {
-                    return Err(format!("unknown argument `--{flag_name}`"));
-                };
-                if flag_values.insert(p_idx, flag_val.to_string()).is_some() {
-                    return Err(format!("duplicate argument `--{flag_name}`"));
-                }
-                i += 1;
-                continue;
-            }
-            let Some(&p_idx) = name_to_idx.get(flag_body) else {
-                return Err(format!("unknown argument `--{flag_body}`"));
-            };
-            let is_bool = unsafe { is_bool_or_optional_bool(params[p_idx].ty.get()) };
-            let next = raw_args.get(i + 1);
-            let next_is_missing_or_long_flag = next.is_none_or(|n| n.starts_with("--"));
-            if is_bool && next_is_missing_or_long_flag {
-                if flag_values.insert(p_idx, "true".to_string()).is_some() {
-                    return Err(format!("duplicate argument `--{flag_body}`"));
-                }
-                i += 1;
-            } else {
-                let Some(val) = next else {
-                    return Err(format!("missing value for `--{flag_body}`"));
-                };
-                if val.starts_with("--") {
-                    return Err(format!("missing value for `--{flag_body}`"));
-                }
-                if flag_values.insert(p_idx, val.clone()).is_some() {
-                    return Err(format!("duplicate argument `--{flag_body}`"));
-                }
-                i += 2;
-            }
-            continue;
-        }
-        return Err(format!("unexpected positional argument `{arg}`"));
-    }
+    let (flags, json_args_raw) = match scan_args(params, raw_args)? {
+        CliScan::Help => return Ok(CliParseOutcome::HelpRequested),
+        CliScan::Args { flags, json_args } => (flags, json_args),
+    };
 
     let json_obj: Option<serde_json::Map<String, serde_json::Value>> = match json_args_raw {
         Some(raw) => {
@@ -629,7 +458,7 @@ unsafe fn parse_cli_arguments(
                 return Err("`--json-args` must be a JSON object".to_string());
             };
             for k in map.keys() {
-                if !name_to_idx.contains_key(k.as_str()) {
+                if !params.iter().any(|p| param_name(p) == k) {
                     return Err(format!("unknown parameter `{k}` in `--json-args`"));
                 }
             }
@@ -639,11 +468,11 @@ unsafe fn parse_cli_arguments(
     };
 
     let mut root_indices = Vec::with_capacity(params.len());
-    for (idx, param) in params.iter().enumerate() {
-        let name = unsafe { raw_str(param.name_ptr.get(), usize_from_u64(param.name_len)) };
-        let val = if let Some(raw_val) = flag_values.get(&idx) {
+    for (param, flag) in params.iter().zip(&flags) {
+        let name = param_name(param);
+        let val = if let Some(raw_val) = flag {
             Some(
-                unsafe { parse_cli_scalar_or_json(scheduler, worker, raw_val, param.ty.get()) }
+                unsafe { parse_cli_flag(scheduler, worker, raw_val, param.ty.get()) }
                     .map_err(|e| format!("invalid value for `--{name}`: {e}"))?,
             )
         } else if let Some(node) = json_obj.as_ref().and_then(|m| m.get(name)) {
@@ -663,95 +492,28 @@ unsafe fn parse_cli_arguments(
     Ok(CliParseOutcome::Args(root_indices))
 }
 
-unsafe fn parse_cli_scalar_or_json_ty(
-    scheduler: &Arc<Scheduler>,
-    worker: &mut OSWorker,
-    raw: &str,
-    ty: &RealizedTy<TypeHead>,
-    outer_ty_obj: *const TypeObject,
-) -> Result<Value, String> {
-    match ty {
-        RealizedTy::String => Ok(worker.alloc_string_val(raw)),
-        RealizedTy::Null => {
-            if raw == "null" {
-                Ok(Value::NULL)
-            } else {
-                Err(format!("expected `null`, got `{raw}`"))
-            }
-        }
-        RealizedTy::Bool => match raw {
-            "true" | "1" => Ok(Value::boolean(true)),
-            "false" | "0" => Ok(Value::boolean(false)),
-            _ => Err(format!("expected `true` or `false`, got `{raw}`")),
-        },
-        RealizedTy::Int => raw
-            .parse::<i64>()
-            .map(Value::int)
-            .map_err(|e| format!("expected integer: {e}")),
-        RealizedTy::Float => raw
-            .parse::<f64>()
-            .map(Value::float)
-            .map_err(|e| format!("expected float: {e}")),
-        RealizedTy::Literal(Literal::String(expected), _) => {
-            if raw == expected {
-                return Ok(worker.alloc_string_val(raw));
-            }
-            unsafe { cli_parse_json_str(scheduler, worker, raw, outer_ty_obj) }
-        }
-        RealizedTy::Enum(head) => {
-            let en = unsafe { head.declaration().cast::<EnumObject>() };
-            if let Ok(v) = unsafe { parse_enum_variant_str(en, raw, false) } {
-                return Ok(v);
-            }
-            unsafe { cli_parse_json_str(scheduler, worker, raw, outer_ty_obj) }
-        }
-        RealizedTy::Union(members) => {
-            let has_null = members.iter().any(RealizedTy::is_null);
-            if has_null && raw == "null" {
-                return Ok(Value::NULL);
-            }
-            if !outer_ty_obj.is_null()
-                && let Ok(v) = unsafe { cli_parse_json_str(scheduler, worker, raw, outer_ty_obj) }
-            {
-                return Ok(v);
-            }
-            let _ = worker.take_exception();
-            for member in members {
-                if member.is_null() {
-                    continue;
-                }
-                // Interned, so every type object a value can name lives until the
-                // heap drops (`WorkerRuntimeHeader::type_template_cache` and `virtual_cache`
-                // rely on it).
-                let member_obj = worker
-                    .alloc_type(None, member.clone())
-                    .addr()
-                    .as_ptr()
-                    .cast::<TypeObject>()
-                    .cast_const();
-                if let Ok(v) = unsafe {
-                    parse_cli_scalar_or_json_ty(scheduler, worker, raw, member, member_obj)
-                } {
-                    return Ok(v);
-                }
-                let _ = worker.take_exception();
-            }
-            Err(format!("value `{raw}` did not match any union variant"))
-        }
-        _ => unsafe { cli_parse_json_str(scheduler, worker, raw, outer_ty_obj) },
-    }
-}
-
-unsafe fn parse_cli_scalar_or_json(
+unsafe fn parse_cli_flag(
     scheduler: &Arc<Scheduler>,
     worker: &mut OSWorker,
     raw: &str,
     ty: *const TypeObject,
 ) -> Result<Value, String> {
-    if ty.is_null() {
-        return Ok(worker.alloc_string_val(raw));
+    let plan = unsafe { plan_value(raw, ty) };
+    let mut last_error = String::new();
+    for step in &plan.steps {
+        let result = if let CliStep::Json(json_ty) = step {
+            let json_ty = unsafe { json_step_type(worker, json_ty, ty) };
+            unsafe { cli_parse_json_str(scheduler, worker, raw, json_ty) }
+        } else {
+            step.value(worker, raw)
+                .expect("only JSON steps need a decoder")
+        };
+        match result {
+            Ok(v) => return Ok(v),
+            Err(e) => last_error = e,
+        }
     }
-    unsafe { parse_cli_scalar_or_json_ty(scheduler, worker, raw, &(*ty).ty, ty) }
+    Err(plan.error.unwrap_or(last_error))
 }
 
 unsafe fn write_return_value(
@@ -926,114 +688,6 @@ unsafe fn report_exception(
     }
 
     worker.pop_roots_to(mark);
-}
-
-unsafe fn print_program_usage(
-    prog_name: &str,
-    targets: &[PackTarget],
-    funcs: &[ExportedFunc],
-    out: &mut dyn Write,
-) {
-    let _ = writeln!(out, "Usage: {prog_name} <subcommand> [OPTIONS]");
-    let _ = writeln!(out, "\nSubcommands:");
-    for t in targets {
-        let sub = unsafe { raw_str(t.subcommand_ptr.get(), usize_from_u64(t.subcommand_len)) };
-        let doc = funcs
-            .get(usize_from_u64(t.func_index))
-            .map_or("", |f| unsafe {
-                raw_str(f.doc_ptr.get(), usize_from_u64(f.doc_len))
-            });
-        if doc.is_empty() {
-            let _ = writeln!(out, "  {sub}");
-        } else {
-            let _ = writeln!(out, "  {sub:<20} {doc}");
-        }
-    }
-    let _ = writeln!(
-        out,
-        "\nRun `{prog_name} <subcommand> --help` for parameter details."
-    );
-}
-
-unsafe fn print_func_usage(
-    prog_name: &str,
-    subcommand: Option<&str>,
-    func: &ExportedFunc,
-    out: &mut dyn Write,
-) {
-    let fname = unsafe { raw_str(func.name_ptr.get(), usize_from_u64(func.name_len)) };
-    let doc = unsafe { raw_str(func.doc_ptr.get(), usize_from_u64(func.doc_len)) };
-    if let Some(sub) = subcommand {
-        let _ = writeln!(
-            out,
-            "Usage: {prog_name} {sub} [OPTIONS]  (function: {fname})"
-        );
-    } else {
-        let _ = writeln!(out, "Usage: {prog_name} [OPTIONS]  (function: {fname})");
-    }
-    if !doc.is_empty() {
-        let _ = writeln!(out, "\n{doc}");
-    }
-    let params = if func.param_count == 0 || func.params_ptr.is_null() {
-        &[]
-    } else {
-        unsafe {
-            std::slice::from_raw_parts(func.params_ptr.get(), usize_from_u64(func.param_count))
-        }
-    };
-    if !params.is_empty() {
-        let _ = writeln!(out, "\nOptions:");
-        for p in params {
-            let pname = unsafe { raw_str(p.name_ptr.get(), usize_from_u64(p.name_len)) };
-            let ty_desc = unsafe { describe_type(p.ty.get()) };
-            let opt = if p.has_default != 0 {
-                " [default]"
-            } else {
-                " (required)"
-            };
-            let _ = writeln!(out, "  --{pname} <{ty_desc}>{opt}");
-        }
-    }
-    let _ = writeln!(
-        out,
-        "  --json-args <JSON>   Pass all parameters as a JSON object"
-    );
-    let _ = writeln!(out, "  -h, --help           Show this help message");
-}
-
-unsafe fn describe_type(ty: *const TypeObject) -> &'static str {
-    if ty.is_null() {
-        return "any";
-    }
-    match unsafe { &(*ty).ty } {
-        RealizedTy::Null => "null",
-        RealizedTy::Bool => "bool",
-        RealizedTy::Int => "int",
-        RealizedTy::Float => "float",
-        RealizedTy::String => "string",
-        RealizedTy::Uint8Array => "uint8array",
-        RealizedTy::Bigint => "bigint",
-        RealizedTy::Class(..) => "json-object",
-        RealizedTy::Enum(..) | RealizedTy::EnumVariant(..) => "enum",
-        RealizedTy::Interface(..) => "interface",
-        RealizedTy::List(..) => "json-array",
-        RealizedTy::Map { .. } => "json-map",
-        RealizedTy::Tuple(..) => "json-tuple",
-        RealizedTy::Union(members) => {
-            if members.len() == 2 && members.iter().any(RealizedTy::is_null) {
-                "optional"
-            } else {
-                "union"
-            }
-        }
-        RealizedTy::Literal(..) => "literal",
-        RealizedTy::Function { .. } => "function",
-        RealizedTy::Future(..) => "future",
-        RealizedTy::Unknown => "json",
-        RealizedTy::Never => "never",
-        RealizedTy::Type => "type",
-        RealizedTy::Resource | RealizedTy::PromptAst | RealizedTy::TypeAlias(..) => "json",
-    }
 }
 
 /// Async-signal-safe fatal crash diagnostic handler (`SIGSEGV`, `SIGBUS`,
