@@ -1756,6 +1756,7 @@ fn lower_interface_export<'db>(
 
     let self_ty = baml_type::Ty::TypeVar(self_param.clone());
     let mut requires: Vec<baml_type::Interface> = Vec::new();
+    let mut listed: FxHashSet<baml_type::Interface> = FxHashSet::default();
     for &required in &data.requires {
         let Some(root) = crate::lower::reject_holes(&ctx.lower_type_ref_at(
             &data.type_refs,
@@ -1765,12 +1766,10 @@ fn lower_interface_export<'db>(
         .as_interface() else {
             continue;
         };
-        if !requires.contains(&root) {
-            requires.push(root.clone());
-        }
-        for inherited in crate::impls::direct_requires_closure_plain(db, &root, &self_ty) {
-            if !requires.contains(&inherited) {
-                requires.push(inherited);
+        let inherited = crate::impls::direct_requires_closure_plain(db, &root, &self_ty);
+        for interface in std::iter::once(root).chain(inherited) {
+            if listed.insert(interface.clone()) {
+                requires.push(interface);
             }
         }
     }
