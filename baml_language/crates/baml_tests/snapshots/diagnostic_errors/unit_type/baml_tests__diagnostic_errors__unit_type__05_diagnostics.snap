@@ -416,10 +416,229 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0001
 
   × mismatched types
+    ╭─[spelling.baml:15:32]
+ 15 │ ╭─▶ function literal_unit() -> int {
+ 16 │ │       ()
+ 17 │ ├─▶ }
+    · ╰──── expected `int`, found `()`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:19:32]
+ 19 │ ╭─▶ function literal_null() -> int {
+ 20 │ │       null
+ 21 │ ├─▶ }
+    · ╰──── expected `int`, found `null`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:24:12]
+ 24 │     return 5;
+    ·            ┬
+    ·            ╰── expected `()`, found `5`
+    ╰────
+
+  [type] E0167
+
+  ⚠ this condition is always truthy: a value of type `true` can never be falsy
+    ╭─[spelling.baml:28:9]
+ 28 │     if (true) { 5 } else { null }
+    ·         ────             ────┬───
+    ·           │                  ╰── this branch is unreachable
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:28:17]
+ 28 │     if (true) { 5 } else { null }
+    ·                 ┬
+    ·                 ╰── expected `void`, found `5`; end this with `;` to discard the value
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:31:37]
+ 31 │ ╭─▶ function returns_optional() -> int? {
+ 32 │ │       "s"
+ 33 │ ├─▶ }
+    · ╰──── expected `int?`, found `"s"`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:35:40]
+ 35 │ ╭─▶ function returns_union() -> int | null {
+ 36 │ │       "s"
+ 37 │ ├─▶ }
+    · ╰──── expected `int | null`, found `"s"`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:40:18]
+ 40 │     let a: int = takes_unit(());
+    ·                  ───────┬──────
+    ·                         ╰── expected `int`, found `()`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:41:18]
+ 41 │     let b: int = takes_void(null);
+    ·                  ────────┬───────
+    ·                          ╰── expected `int`, found `void`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:42:16]
+ 42 │     takes_unit(1);
+    ·                ┬
+    ·                ╰── expected `()`, found `1`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:43:16]
+ 43 │     takes_void(2);
+    ·                ┬
+    ·                ╰── expected `void`, found `2`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:47:33]
+ 47 │ ╭─▶ function bindings(p: ()) -> int {
+ 48 │ │       let v: void = "s";
+ 49 │ │       let u: () = null;
+ 50 │ │       let w: string = u;
+ 51 │ │       p
+ 52 │ ├─▶ }
+    · ╰──── expected `int`, found `()`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:48:19]
+ 48 │     let v: void = "s";
+    ·                   ─┬─
+    ·                    ╰── expected `void`, found `"s"`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:50:21]
+ 50 │     let w: string = u;
+    ·                     ┬
+    ·                     ╰── expected `string`, found `()`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:55:30]
+ 55 │     let f = (x: int) -> () { "s" };
+    ·                              ─┬─
+    ·                               ╰── expected `()`, found `"s"`; end this with `;` to discard the value
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:61:21]
+ 61 │     let xs: ()[] = [1];
+    ·                     ┬
+    ·                     ╰── expected `null`, found `1`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:63:21]
+ 63 │     let s: string = inferred;
+    ·                     ────┬───
+    ·                         ╰── expected `string`, found `null`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:64:21]
+ 64 │     generic<()>((), 5);
+    ·                     ┬
+    ·                     ╰── expected `null`, found `5`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:65:18]
+ 65 │ ╭─▶     if (x is ()) {
+ 66 │ │           x
+ 67 │ ├─▶     } else {
+    · ╰──── expected `int`, found `null`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:73:44]
+ 73 │ ╭─▶ function function_type(f: () -> ()) -> int {
+ 74 │ │       f
+ 75 │ ├─▶ }
+    · ╰──── expected `int`, found `() -> null throws callback`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:78:30]
+ 78 │ ╭─▶ function other_file() -> int {
+ 79 │ │       elsewhere(1);
+ 80 │ │       elsewhere(())
+ 81 │ ├─▶ }
+    · ╰──── expected `int`, found `null`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:79:15]
+ 79 │     elsewhere(1);
+    ·               ┬
+    ·               ╰── expected `null`, found `1`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:85:18]
+ 85 │     `${ if (a) { "one" } }`
+    ·                  ──┬──
+    ·                    ╰── an `if` without `else` evaluates to `null`, so its branch cannot produce `"one"`; add an `else` branch, or end this with `;` to discard the value
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
     ╭─[unit_expected.baml:10:3]
  10 │   produce()
     ·   ────┬────
-    ·       ╰── expected `null`, found `int`; end this with `;` to discard the value
+    ·       ╰── expected `void`, found `int`; end this with `;` to discard the value
     ╰────
 
   [type] E0001
@@ -437,7 +656,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[unit_expected.baml:19:5]
  19 │     produce()
     ·     ────┬────
-    ·         ╰── expected `null`, found `int`; end this with `;` to discard the value
+    ·         ╰── expected `void`, found `int`; end this with `;` to discard the value
     ╰────
 
   [type] E0001
@@ -446,7 +665,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[unit_expected.baml:24:24]
  24 │   let f = () -> void { produce() };
     ·                        ────┬────
-    ·                            ╰── expected `null`, found `int`; end this with `;` to discard the value
+    ·                            ╰── expected `void`, found `int`; end this with `;` to discard the value
     ╰────
 
   [type] E0001
@@ -455,7 +674,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[unit_expected.baml:31:12]
  31 │     1 => { produce() },
     ·            ────┬────
-    ·                ╰── expected `null`, found `int`; end this with `;` to discard the value
+    ·                ╰── expected `void`, found `int`; end this with `;` to discard the value
     ╰────
 
   [type] E0001
@@ -464,7 +683,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[unit_expected.baml:37:12]
  37 │   if (c) { produce() } else { produce(); }
     ·            ────┬────
-    ·                ╰── expected `null`, found `int`; end this with `;` to discard the value
+    ·                ╰── expected `void`, found `int`; end this with `;` to discard the value
     ╰────
 
   [type] E0001
@@ -473,7 +692,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[unit_expected.baml:42:19]
  42 │   let u: void = { produce() };
     ·                   ────┬────
-    ·                       ╰── expected `null`, found `int`; end this with `;` to discard the value
+    ·                       ╰── expected `void`, found `int`; end this with `;` to discard the value
     ╰────
 
   [type] E0001
@@ -491,7 +710,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[unit_expected.baml:53:10]
  53 │   return 42;
     ·          ─┬
-    ·           ╰── expected `null`, found `42`
+    ·           ╰── expected `void`, found `42`
     ╰────
 
   [type] E0001
@@ -500,7 +719,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[unit_expected.baml:57:17]
  57 │   let u: void = 1;
     ·                 ┬
-    ·                 ╰── expected `null`, found `1`
+    ·                 ╰── expected `void`, found `1`
     ╰────
 
   [type] E0001
@@ -536,7 +755,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[unit_expected.baml:80:12]
  80 │   if (a) { produce() } else if (b) { produce() }
     ·            ────┬────
-    ·                ╰── expected `null`, found `int`; end this with `;` to discard the value
+    ·                ╰── expected `void`, found `int`; end this with `;` to discard the value
     ╰────
 
   [type] E0001
@@ -554,7 +773,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[unit_expected.baml:84:5]
  84 │   { produce() } catch (e) {
     ·     ────┬────
-    ·         ╰── expected `null`, found `int`; end this with `;` to discard the value
+    ·         ╰── expected `void`, found `int`; end this with `;` to discard the value
     ╰────
 
   [type] E0001
@@ -563,7 +782,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[unit_expected.baml:85:12]
  85 │     _ => { produce() },
     ·            ────┬────
-    ·                ╰── expected `null`, found `int`; end this with `;` to discard the value
+    ·                ╰── expected `void`, found `int`; end this with `;` to discard the value
     ╰────
 
   [type] E0001
@@ -572,5 +791,5 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[unit_expected.baml:95:3]
  95 │   make<T>()
     ·   ────┬────
-    ·       ╰── expected `null`, found `T[]`; end this with `;` to discard the value
+    ·       ╰── expected `void`, found `T[]`; end this with `;` to discard the value
     ╰────

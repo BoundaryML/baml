@@ -36,7 +36,7 @@ As of writing, no concrete types have subtyping relationships with each other. T
 
 #### Unit Type
 
-`null` is the unit type in BAML. It has one value which is also spelt `null`. `void` and `()` are other spellings of the unit type, and `()` is also another spelling of its value, as an expression and as a pattern. All three lower to the same type, which diagnostics and reflection print as `null`. The unit type has the special property that functions whose return type is exactly `null` (or, equivalently, `void` or `()`) may omit a return value and just write `return;` as a shorthand for `return null;` or omit a tail expression. Similarly, blocks with no tail expression implicitly have the unit type.
+`null` is the unit type in BAML. It has one value which is also spelt `null`. `void` and `()` are other spellings of the unit type, and `()` is also another spelling of its value, as an expression and as a pattern. All three lower to the same type, which prints as `null`. A type mismatch instead prints a type the way the source writes it (`()`, `void`, `int?`) when the type is one written in the same file; an inferred, narrowed or instantiated type is written nowhere and prints canonically. The unit type has the special property that functions whose return type is exactly `null` (or, equivalently, `void` or `()`) may omit a return value and just write `return;` as a shorthand for `return null;` or omit a tail expression. Similarly, blocks with no tail expression implicitly have the unit type.
 
 #### Standard Library Builtins
 

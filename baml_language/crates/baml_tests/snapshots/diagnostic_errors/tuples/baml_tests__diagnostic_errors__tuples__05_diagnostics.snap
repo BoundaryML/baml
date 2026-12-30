@@ -224,7 +224,7 @@ source: crates/baml_tests/src/generated_tests.rs
  45 │ │       let fresh: (int?, string) = (1, "a");
  46 │ │       t
  47 │ ├─▶ }
-    · ╰──── expected `(int | null, string)`, found `(int, string)`
+    · ╰──── expected `(int?, string)`, found `(int, string)`
     ╰────
 
   [type] E0001
