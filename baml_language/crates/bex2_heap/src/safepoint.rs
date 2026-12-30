@@ -604,6 +604,29 @@ impl SafepointCoordinator {
         self.with_stop_the_world_raw(initiator, |stw, _mutators| op(stw))
     }
 
+    /// Like [`Self::with_stop_the_world`], but returns `None` without running
+    /// `op` unless every other mutator is idle (`SAFEPOINT_IDLE`): none runs BAML
+    /// code, native code or a collection's leftover work.
+    pub fn with_peers_idle<Ext: MutatorExt, R>(
+        &self,
+        initiator: &mut Mutator<Ext>,
+        op: impl FnOnce(&mut StwGuard<'_>) -> R,
+    ) -> Option<R> {
+        let initiator_id = ptr::from_mut(initiator).cast::<u8>();
+        self.with_stop_the_world_raw(initiator, |stw, mutators| {
+            mutators
+                .iter()
+                .filter(|m| m.identity != initiator_id)
+                .all(|m| {
+                    // SAFETY: a registered mutator's state outlives its registration.
+                    let state = unsafe { &*m.safepoint_state }.load(Ordering::SeqCst);
+                    state & !SAFEPOINT_STW_HOLD == SAFEPOINT_IDLE
+                })
+                .then(|| op(stw))
+        })
+        .flatten()
+    }
+
     /// Like [`Self::with_stop_the_world`], additionally exposing every registered
     /// mutator whose extension type matches `Ext` (`&mut Ext`) while the world
     /// is stopped. Registered mutators with other extension types (such as

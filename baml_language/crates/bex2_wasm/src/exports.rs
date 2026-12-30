@@ -963,6 +963,28 @@ pub(crate) extern "C" fn baml_wasm_discard(handle: u32) {
 
 // ── Driver ───────────────────────────────────────────────────────────────────
 
+/// `baml_wasm_deadlock(out) -> i32`: called when no host operation or timer is
+/// pending. If the program can never go on, writes the message to report as
+/// `(ptr, len)` at `out` and returns `OK`. Returns `YIELDED` if tasks became
+/// ready, and `NOT_FOUND` if a task waits for something other than BAML code.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn baml_wasm_deadlock(out: *mut u32) -> i32 {
+    clear_alloc_fail();
+    let (deadlocked, ready) = EMBEDDING.with(|slot| {
+        slot.borrow_mut().as_mut().map_or((false, false), |emb| {
+            (emb.is_deadlocked(), emb.has_ready_tasks())
+        })
+    });
+    if deadlocked {
+        // SAFETY: the host passes 8 writable bytes at `out`.
+        unsafe { write_result(out, bex2_scheduler::DEADLOCK_MESSAGE.as_bytes()) }
+    } else if ready {
+        status::YIELDED
+    } else {
+        status::NOT_FOUND
+    }
+}
+
 /// `baml_wasm_tick(budget_ns, deadline_out) -> i32`: runs ready tasks without
 /// holding a `STATE` borrow across host callbacks.
 #[unsafe(no_mangle)]

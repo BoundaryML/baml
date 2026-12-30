@@ -144,7 +144,7 @@ pub use task::{
     TASK_RUNNABLE, TASK_RUNNING, TASKS_PER_SLAB, pack_state_gen, pack_task_handle,
     set_task_embedder_data, task_embedder_data, unpack_state_gen, unpack_task_handle,
 };
-pub use task_report::{StuckTask, TaskReport, Waiting, WaitsOn};
+pub use task_report::{DEADLOCK_MESSAGE, StuckTask, TaskReport, Waiting, WaitsOn};
 #[cfg(stackless)]
 pub use task_stack::{
     BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, MAX_POOLED_STACKS,

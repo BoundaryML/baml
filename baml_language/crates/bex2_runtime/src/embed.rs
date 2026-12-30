@@ -557,6 +557,19 @@ impl Embedding {
         unsafe { &mut *self.worker }
     }
 
+    /// Whether the program has deadlocked, for a host that has no operation of
+    /// the program pending and makes no other call to end the wait.
+    pub fn is_deadlocked(&mut self) -> bool {
+        // SAFETY: the worker lives for the process.
+        let worker = unsafe { &mut *self.worker };
+        self.scheduler.is_deadlocked(worker)
+    }
+
+    /// Whether tasks are ready to run.
+    pub fn has_ready_tasks(&self) -> bool {
+        self.scheduler.has_queued_items()
+    }
+
     /// Runs scheduled tasks until idle, `budget_ns` expires, or `stop()` returns
     /// `true`.
     pub fn run_or_stop(&mut self, budget_ns: Option<u64>, stop: &dyn Fn() -> bool) -> DriverStatus {
