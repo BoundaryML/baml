@@ -266,7 +266,6 @@ fn block_associated_bindings<'db>(
     let canonical = baml_compiler2_hir_ty::interfaces::impl_data(db, impl_loc)
         .as_ref()
         .ok();
-    let loc_free = baml_compiler2_hir_ty::impls::impl_facts(db, impl_loc).for_display();
     let lower = |id: TypeRefId| -> Ty {
         baml_compiler2_hir_ty::lower::reject_holes(
             &baml_compiler2_hir_ty::lower::lower_ctx_for_file(db, impl_loc.file(db))
@@ -284,15 +283,6 @@ fn block_associated_bindings<'db>(
                         .iter()
                         .find(|(name, _)| *name == binding.name)
                         .map(|(_, ty)| ty.clone())
-                })
-                .or_else(|| {
-                    loc_free.and_then(|facts| {
-                        facts
-                            .associated_types
-                            .iter()
-                            .find(|(name, _)| *name == binding.name)
-                            .map(|(_, ty)| ty.to_plain())
-                    })
                 })
                 .or_else(|| binding.type_ref.map(lower))?;
             Some((

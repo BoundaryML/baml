@@ -1,7 +1,6 @@
 //! Interface coherence (I7): no two `implements` blocks of the same interface
-//! may overlap ([`package_coherence_diagnostics`] for source impls,
-//! [`source_mounted_impl_conflict`] for a source impl against a mounted
-//! dependency's export row).
+//! may overlap ([`package_coherence_diagnostics`]), wherever either is declared:
+//! a source block, or an exported row of a package served from its interface.
 //!
 //! Overlap between two impl subjects is decided by the shared
 //! equality-unification engine ([`baml_type::unify`]): both impls' generic
@@ -15,23 +14,23 @@
 use std::cell::OnceCell;
 
 use baml_base::{Name, Span};
-pub use baml_type::unify::Overlap;
+use baml_compiler2_hir::{item_data::impl_block_data, loc::DeclRef, package::lang_roots};
 use baml_type::{
-    DeclName, FunctionParamTy, ParamTy, RealizedTy, Ty,
+    DeclName, ParamTy, RealizedTy, Ty,
     interned::{ClosedInterface, InferInterface},
-    normalize::TypeContext as _,
     unify::{
-        AliasEquivCtx, EnumVariants, TupleElements, TypeBindings, chase_var,
-        contains_bound_typevar, nf, substitute_ty, unify_into, var_under_union_with_aliases,
+        AliasEquivCtx, EnumVariants, Overlap, TypeBindings, chase_var, contains_bound_typevar, nf,
+        substitute_ty, unify_into, var_under_union_with_aliases,
     },
 };
 
 use crate::{
-    impls::{ImplFacts, package_impl_locs},
-    interfaces::{
-        ImplData, enum_variant_names, impl_data, impl_data_source_map, interface_loc_qtn,
-        normalized_alias_map,
+    impls::{
+        ImplForHead, ImplHeader, ImplResolution, has_unconditional_default, impl_facts,
+        interned_ty, package_impl_candidates_for_interface_and_head, resolve_impl_checked,
+        source_impl_locs,
     },
+    interfaces::{enum_variant_names, impl_data_source_map, normalized_alias_map},
 };
 
 /// Map an overlap result to a reportable violation: `None` = disjoint (no
@@ -48,16 +47,28 @@ fn overlap_violation(overlap: Overlap) -> Option<bool> {
 /// A coherence violation: two implementations of the same interface that overlap,
 /// or that could not be proven disjoint. With no specialization, either is a hard
 /// error; `indeterminate` lets the caller word the diagnostic correctly.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoherenceViolation {
     /// The offending impl. Always owned by the package being checked, so the
     /// diagnostic lands on a file the user can edit.
     pub primary: Span,
     /// The impl it overlaps with. May live in a dependency package.
-    pub secondary: Span,
+    pub secondary: ConflictingImpl,
     /// `true` when overlap could be neither proven nor disproven (conservatively
     /// rejected) rather than a definite overlap.
     pub indeterminate: bool,
+}
+
+/// The other side of a [`CoherenceViolation`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConflictingImpl {
+    /// A source block, by the span coherence attributes to it.
+    Source(Span),
+    /// An exported row, which has no span to point at: its header instead.
+    External {
+        interface: baml_type::Interface,
+        for_ty: Ty,
+    },
 }
 
 /// Per-package interface coherence check.
@@ -72,123 +83,120 @@ pub fn package_coherence_diagnostics(
     db: &dyn baml_compiler2_hir::Db,
     pkg_id: baml_base::SourceRoot,
 ) -> Vec<CoherenceViolation> {
-    let mut own = package_impls_with_spans(db, pkg_id);
     // Every reported pair contains an implementation owned by this package.
-    // With none, dependency preparation and alias normalization cannot affect
-    // the result. Reading `own` still tracks later additions of local impls.
-    if own.is_empty() {
-        return Vec::new();
-    }
+    // With none, dependency impls and alias normalization cannot affect the
+    // result. Reading `source_impl_locs` still tracks later additions.
+    let mut own: Vec<(Span, bool, PreparedImpl<'_>)> = source_impl_locs(db, pkg_id)
+        .iter()
+        .filter_map(|&loc| {
+            // A header rejected on its own (E0138, E0135) selects nothing, so
+            // it cannot overlap: reporting one would stack a spurious E0132 on
+            // that rejection. This is the header's ONE validity decision, the
+            // same one selection reads.
+            let header = &impl_facts(db, loc).resolved()?.header;
+            Some((
+                impl_data_source_map(db, loc).impl_span,
+                impl_block_data(db, loc).is_default,
+                PreparedImpl::new(header),
+            ))
+        })
+        .collect();
     // Sort by source position so the overlap attribution tracks a stable textual order
     // rather than query iteration order, and stays stable when an unrelated item is
     // added. Key on `(file_id, start, end)`: a package spans multiple files, and keying
     // on the start offset alone makes two impls at the same offset in *different* files
     // tie and fall back to a nondeterministic order.
-    own.sort_by_key(|p| {
+    own.sort_by_key(|(span, ..)| {
         (
-            p.span.file_id.as_u32(),
-            u32::from(p.span.range.start()),
-            u32::from(p.span.range.end()),
+            span.file_id.as_u32(),
+            u32::from(span.range.start()),
+            u32::from(span.range.end()),
         )
     });
-    let deps = baml_compiler2_hir::package::package_dependency_closure(db, pkg_id);
 
-    // Partition own and dependency impls by implemented interface: impls of
-    // distinct interfaces can never overlap, so bucketing avoids O(O^2 + O*D)
-    // cross-interface scans and skips `normalized_alias_map` completely when
-    // every own impl has a unique interface with no dependency partner.
-    let mut own_by_iface: rustc_hash::FxHashMap<DeclName, Vec<&PreparedImpl<'_>>> =
+    // Partition by implemented interface: impls of distinct interfaces can
+    // never overlap, so only the dependency impls of these interfaces are read.
+    let mut own_by_iface: rustc_hash::FxHashMap<&DeclName, Vec<&(Span, bool, PreparedImpl<'_>)>> =
         rustc_hash::FxHashMap::default();
-    let mut iface_order: Vec<DeclName> = Vec::new();
+    let mut iface_order: Vec<&DeclName> = Vec::new();
     for own_impl in &own {
-        let Some(ref qtn) = own_impl.interface else {
-            continue;
-        };
+        let interface = &own_impl.2.header.interface.name;
         own_by_iface
-            .entry(qtn.clone())
+            .entry(interface)
             .or_insert_with(|| {
-                iface_order.push(qtn.clone());
+                iface_order.push(interface);
                 Vec::new()
             })
             .push(own_impl);
     }
-
-    let dep_impls: Vec<PreparedImpl<'_>> = deps
-        .iter()
-        .flat_map(|dep| package_impls_with_spans(db, *dep))
-        .filter(|dep| {
-            dep.interface
-                .as_ref()
-                .is_some_and(|q| own_by_iface.contains_key(q))
-        })
-        .collect();
-
-    let mut dep_by_iface: rustc_hash::FxHashMap<&DeclName, Vec<&PreparedImpl<'_>>> =
-        rustc_hash::FxHashMap::default();
-    for dep in &dep_impls {
-        if let Some(ref qtn) = dep.interface {
-            dep_by_iface.entry(qtn).or_default().push(dep);
-        }
-    }
-
-    let has_any_pair = iface_order.iter().any(|qtn| {
-        own_by_iface[qtn].len() >= 2 || dep_by_iface.get(qtn).is_some_and(|d| !d.is_empty())
-    });
-    if !has_any_pair {
-        return Vec::new();
-    }
-
-    // Type aliases (own package plus dependency exports), pre-normalized so
-    // alias-referencing for-types and interface args are compared by the same
-    // union laws as their spelled-out forms.
-    let aliases = normalized_alias_map(db, pkg_id);
+    let deps = baml_compiler2_hir::package::package_dependency_closure(db, pkg_id);
 
     let mut violations = Vec::new();
-    for qtn in &iface_order {
-        let own_group = &own_by_iface[qtn];
-        let dep_group = dep_by_iface.get(qtn).map_or(&[][..], Vec::as_slice);
+    for interface in iface_order {
         // BEP-104: `default implements` never overlaps with explicit `implements`
         // (Rule 2: explicit completely replaces default), and at most one
         // `default implements` may exist for an interface (uniqueness).
-        let (default_own, explicit_own): (Vec<_>, Vec<_>) = own_group
+        let (default_own, explicit_own): (Vec<_>, Vec<_>) = own_by_iface[interface]
             .iter()
             .copied()
-            .partition(|p| baml_compiler2_hir::item_data::impl_block_data(db, p.loc).is_default);
-        let explicit_dep: Vec<_> = dep_group
-            .iter()
-            .copied()
-            .filter(|p| !baml_compiler2_hir::item_data::impl_block_data(db, p.loc).is_default)
-            .collect();
-        if let Some(first_default) = default_own.first() {
-            for duplicate in &default_own[1..] {
+            .partition(|(_, is_default, _)| *is_default);
+        if let Some((first_default, ..)) = default_own.first() {
+            for (duplicate, ..) in &default_own[1..] {
                 violations.push(CoherenceViolation {
-                    primary: duplicate.span,
-                    secondary: first_default.span,
+                    primary: *duplicate,
+                    secondary: ConflictingImpl::Source(*first_default),
                     indeterminate: false,
                 });
             }
         }
-        for (i, own_impl) in explicit_own.iter().enumerate() {
+        if explicit_own.is_empty() {
+            continue;
+        }
+        // The impl index holds explicit impls only.
+        let dep_group: Vec<(ConflictingBlock<'_>, PreparedImpl<'_>)> = deps
+            .iter()
+            .flat_map(|&dep| {
+                package_impl_candidates_for_interface_and_head(db, dep, interface, None)
+            })
+            // The index also yields the blocks whose interface it could not name.
+            .filter(|dep| dep.interface.name == *interface)
+            .map(|dep| {
+                let block = match dep.block() {
+                    DeclRef::Source(loc) => ConflictingBlock::Source(loc),
+                    DeclRef::External(_) => ConflictingBlock::External,
+                };
+                (block, PreparedImpl::new(dep.header()))
+            })
+            .collect();
+        for (i, (own_span, _, own_impl)) in explicit_own.iter().enumerate() {
             // own × own — each unordered pair once; the later impl carries the error.
-            for other in &explicit_own[i + 1..] {
+            for (other_span, _, other) in &explicit_own[i + 1..] {
                 if let Some(indeterminate) =
-                    overlap_violation(impls_conflict(db, pkg_id, own_impl, other, aliases))
+                    overlap_violation(impls_conflict(db, pkg_id, own_impl, other))
                 {
                     violations.push(CoherenceViolation {
-                        primary: other.span,
-                        secondary: own_impl.span,
+                        primary: *other_span,
+                        secondary: ConflictingImpl::Source(*own_span),
                         indeterminate,
                     });
                 }
             }
             // own × dependency — the owning package's impl carries the error.
-            for dep in &explicit_dep {
+            for (block, dep) in &dep_group {
                 if let Some(indeterminate) =
-                    overlap_violation(impls_conflict(db, pkg_id, own_impl, dep, aliases))
+                    overlap_violation(impls_conflict(db, pkg_id, own_impl, dep))
                 {
                     violations.push(CoherenceViolation {
-                        primary: own_impl.span,
-                        secondary: dep.span,
+                        primary: *own_span,
+                        secondary: match block {
+                            ConflictingBlock::Source(loc) => {
+                                ConflictingImpl::Source(impl_data_source_map(db, *loc).impl_span)
+                            }
+                            ConflictingBlock::External => ConflictingImpl::External {
+                                interface: dep.header.interface.to_plain(),
+                                for_ty: dep.subject().for_ty.clone(),
+                            },
+                        },
                         indeterminate,
                     });
                 }
@@ -198,217 +206,97 @@ pub fn package_coherence_diagnostics(
     violations
 }
 
-/// The impls of `pkg` the overlap check compares, each prepared once, drawn from
-/// the canonical `impl_data` substrate.
-fn package_impls_with_spans(
-    db: &dyn baml_compiler2_hir::Db,
-    pkg_id: baml_base::SourceRoot,
-) -> Vec<PreparedImpl<'_>> {
-    package_impl_locs(db, pkg_id)
-        .iter()
-        .filter_map(|&loc| {
-            let data = impl_data(db, loc).as_ref().ok()?;
-            let span = impl_data_source_map(db, loc).impl_span;
-            Some(PreparedImpl {
-                data,
-                span,
-                interface: interface_loc_qtn(db, data.interface),
-                loc,
-                valid_subject: OnceCell::new(),
-            })
-        })
-        .collect()
+/// Where a dependency's impl is declared, kept until a violation needs it: a
+/// span is read only for a pair that conflicts, so a dependency edit that only
+/// moves its impls does not re-run the check.
+enum ConflictingBlock<'db> {
+    Source(baml_compiler2_hir::loc::ImplLoc<'db>),
+    External,
 }
 
-/// An impl prepared for the pairwise overlap loops: the pair-invariant facts —
-/// the resolved interface and the subject-validity gate — are computed (or
-/// lazily memoized) once per impl instead of recomputed for every pair the
-/// impl participates in.
+/// An impl prepared for the pairwise overlap loops: what the unifier needs is
+/// computed once per impl, and only for one that meets a partner it could
+/// overlap.
 struct PreparedImpl<'db> {
-    data: &'db ImplData<'db>,
-    span: Span,
-    /// The implemented interface, or `None` when it did not resolve (such an
-    /// impl conflicts with nothing).
-    interface: Option<DeclName>,
-    /// The block itself, so the subject gate can read the header's one
-    /// validity decision instead of re-deriving it.
-    loc: baml_compiler2_hir::loc::ImplLoc<'db>,
-    /// Memoized [`Self::valid_subject`]. Lazy because it is only ever
-    /// consulted for impls that meet a same-interface partner.
-    valid_subject: OnceCell<bool>,
+    header: &'db ImplHeader,
+    /// The for-target's fixed constructor, if it has one.
+    head: Option<ImplForHead>,
+    subject: OnceCell<ImplSubject>,
 }
 
 impl<'db> PreparedImpl<'db> {
-    /// Whether this impl's for-target is a valid implementor, judged on its
-    /// normalized spelling.
-    ///
-    /// An impl whose for-target is not a valid implementor (rejected by the E0138
-    /// concreteness gate — union, interface, literal, enum variant, or an error
-    /// type) must not contribute a coherence overlap, or it would stack a spurious
-    /// E0132 on top of that rejection. The gate MUST judge the same spelling
-    /// E0138 judges — the fully *normalized* for-type under the same fact
-    /// context — or the two gates disagree and an overlap escapes both: E0138
-    /// accepts `implements I for true | false` (it normalizes to the valid
-    /// subject `bool`) and `implements I for E.A | E.B` (a complete variant set
-    /// normalizes to `E`), so coherence rejecting those spellings on their raw
-    /// union heads would wave the pair `impl for bool` + `impl for true | false`
-    /// through with no E0132 — and at runtime both fully-realized patterns match
-    /// every `bool` receiver: ambiguous dispatch with no diagnostic. (Aliases and
-    /// collapses *under* a constructor are resolved later by
-    /// `is_same_normalized_type`; only the head matters here.)
-    fn valid_subject(&self, db: &'db dyn baml_compiler2_hir::Db) -> bool {
-        *self.valid_subject.get_or_init(|| {
-            // Read the header's ONE validity decision rather than re-deriving
-            // it. Re-deriving is what let this gate and E0138 disagree about
-            // the same block: whichever spelling each judged, an impl could
-            // be invalid to one and valid to the other, so an overlap either
-            // escaped both or got stacked on top of a rejection.
-            matches!(
-                crate::impls::impl_facts(db, self.loc),
-                crate::impls::ImplHeaderResolution::Resolved(_)
-            )
+    fn new(header: &'db ImplHeader) -> Self {
+        Self {
+            header,
+            head: ImplForHead::of(&header.for_ty_pattern),
+            subject: OnceCell::new(),
+        }
+    }
+
+    fn subject(&self) -> &ImplSubject {
+        self.subject.get_or_init(|| ImplSubject {
+            for_ty: self.header.for_ty_pattern.to_plain(),
+            args: self.header.interface.to_plain().generics,
         })
     }
 }
 
-/// True iff two impls of the *same* interface conflict (overlap with no
-/// specialization to rescue them). Distinct interfaces never conflict.
-fn impls_conflict<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    pkg_id: baml_base::SourceRoot,
-    a: &PreparedImpl<'db>,
-    b: &PreparedImpl<'db>,
-    aliases: &crate::interfaces::NormalizedAliasMap,
-) -> Overlap {
-    let (Some(a_qtn), Some(b_qtn)) = (&a.interface, &b.interface) else {
-        return Overlap::No;
-    };
-    if a_qtn != b_qtn {
-        return Overlap::No;
-    }
-    // The E0138-mirror gate — see [`PreparedImpl::valid_subject`] for why it
-    // must judge the normalized spelling under each impl's own bounds.
-    if !a.valid_subject(db) || !b.valid_subject(db) {
-        return Overlap::No;
-    }
-    // NOTE: same-class in-body duplicates are NOT excluded here. Their exclusion
-    // (deferring to a separate duplicate-block check) keyed that check on a Display
-    // string, which disagreed with coherence's canonicalized equality on reordered /
-    // dedupable unions (`Conv<int | string>` vs `Conv<string | int>` in one class) —
-    // letting such duplicates escape both checks. Reporting them here as an overlap
-    // (E0132) is correct: a duplicate is a degenerate overlap, matching Rust's
-    // conflicting-implementations error for exact duplicates.
-    let alias_ctx = AliasEquivCtx {
-        aliases,
-        lang: baml_compiler2_hir::package::lang_roots(db),
-        tuple_elements: TupleElements::StopAtDisjoint,
-    };
-    impls_overlap(
-        &a.data.subject(),
-        &b.data.subject(),
-        &alias_ctx,
-        &|qtn: &DeclName| enum_variant_names(db, qtn),
-        |witness, bound, param_witnesses| {
-            let bound = bound.map_tys(|t| substitute_ty(t, param_witnesses));
-            if !bound.tys().all(|t| RealizedTy::try_from(t).is_ok()) {
-                return Overlap::Yes;
-            }
-            // BEP-104: an interface with an unconditional `default implements`
-            // (source or mounted `.bmeta`) is satisfied by every concrete type,
-            // matching impl selection (`has_unconditional_default`).
-            if crate::impls::has_unconditional_default(
-                db,
-                &baml_type::interned::InferInterface::from_constraint(&bound),
-            ) {
-                return Overlap::Yes;
-            }
-            match crate::interfaces::lookup_implements_block(db, pkg_id, witness, &bound, aliases) {
-                crate::interfaces::ImplLookup::Found(_) => Overlap::Yes,
-                crate::interfaces::ImplLookup::NotFound => Overlap::No,
-                crate::interfaces::ImplLookup::Exhausted => Overlap::Unknown,
-            }
-        },
-    )
+/// An impl's subject: its for-type plus the interface args.
+struct ImplSubject {
+    for_ty: Ty,
+    args: Box<[Ty]>,
 }
 
-/// One side of an overlap check: an impl's generic params with their
-/// bounds, and its subject (for-type plus interface args).
-struct ImplSubject<'a, B> {
-    generic_params: &'a [(ParamTy, Vec<B>)],
-    for_ty: &'a Ty,
-    args: &'a [Ty],
-}
-
-impl ImplData<'_> {
-    fn subject(&self) -> ImplSubject<'_, baml_type::Interface> {
-        ImplSubject {
-            generic_params: &self.generic_params,
-            for_ty: &self.for_ty_pattern,
-            args: &self.interface_args,
-        }
-    }
-}
-
-/// Compare a source-owned impl with a span-less mounted export row. This is
-/// the declaration-diagnostic twin of the mounted candidate registry: the
-/// overlap engine receives the same normalized facts, but the caller keeps
-/// the mounted side structural because there is no legitimate `ImplLoc` to
-/// mint. Distinct interfaces never conflict.
-pub fn source_mounted_impl_conflict(
+/// Whether two impls of the *same* interface conflict (overlap with no
+/// specialization to rescue them).
+///
+/// Same-class in-body duplicates are included: a duplicate is a degenerate
+/// overlap, matching Rust's conflicting-implementations error for exact
+/// duplicates.
+fn impls_conflict(
     db: &dyn baml_compiler2_hir::Db,
-    source_package: baml_base::SourceRoot,
-    source: &ImplFacts<'_>,
-    mounted: &crate::package_interface::ExportedImpl,
+    pkg_id: baml_base::SourceRoot,
+    a: &PreparedImpl<'_>,
+    b: &PreparedImpl<'_>,
 ) -> Overlap {
-    let mounted = crate::impls::exported_impl_facts(mounted);
-    if source.interface.name != mounted.interface.name {
+    // Two different fixed constructors never unify.
+    if let (Some(a), Some(b)) = (&a.head, &b.head)
+        && a != b
+    {
         return Overlap::No;
     }
-    let (a_for, a_iface) = (
-        source.for_ty_pattern.to_plain(),
-        source.interface.to_plain(),
-    );
-    let (b_for, b_iface) = (
-        mounted.for_ty_pattern.to_plain(),
-        mounted.interface.to_plain(),
-    );
-    let facts = crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default());
     impls_overlap(
-        &ImplSubject {
-            generic_params: &source.generic_params,
-            for_ty: &a_for,
-            args: &a_iface.generics,
-        },
-        &ImplSubject {
-            generic_params: &mounted.generic_params,
-            for_ty: &b_for,
-            args: &b_iface.generics,
-        },
+        a,
+        b,
         &AliasEquivCtx {
-            aliases: normalized_alias_map(db, source_package),
-            lang: baml_compiler2_hir::package::lang_roots(db),
-            tuple_elements: TupleElements::All,
+            aliases: normalized_alias_map(db, pkg_id),
+            lang: lang_roots(db),
         },
-        &|qtn: &DeclName| facts.enum_variants(qtn),
-        |witness, bound: &ClosedInterface, param_witnesses| {
+        &|qtn: &DeclName| enum_variant_names(db, qtn),
+        &|witness, bound, param_witnesses| {
             let bound = bound
                 .to_plain()
-                .map_tys(|t| substitute_plain(t, param_witnesses));
-            if !bound.tys().all(|t| RealizedTy::try_from(t).is_ok()) {
+                .map_tys(|ty| substitute_ty(ty, param_witnesses));
+            if !bound.tys().all(|ty| RealizedTy::try_from(ty).is_ok()) {
                 return Overlap::Yes;
             }
-            match crate::impls::resolve_impl_checked(
-                db,
-                &crate::impls::interned_ty(witness),
-                &InferInterface::from_constraint(&bound),
-            ) {
-                crate::impls::ImplResolution::Resolved(_) => Overlap::Yes,
-                crate::impls::ImplResolution::NotFound => Overlap::No,
-                crate::impls::ImplResolution::Exhausted => Overlap::Unknown,
+            let bound = InferInterface::from_constraint(&bound);
+            // Asked first, as selection does: resolution finds explicit impls only.
+            if has_unconditional_default(db, &bound) {
+                return Overlap::Yes;
+            }
+            match resolve_impl_checked(db, &interned_ty(witness), &bound) {
+                ImplResolution::Resolved(_) => Overlap::Yes,
+                ImplResolution::NotFound => Overlap::No,
+                ImplResolution::Exhausted => Overlap::Unknown,
             }
         },
     )
 }
+
+/// Judges one bound at a realized witness, given what every param of its impl
+/// takes at the common instance.
+type CheckBound<'a> = &'a dyn Fn(&Ty, &ClosedInterface, &TypeBindings) -> Overlap;
 
 /// Conservative symmetric overlap test over two impls of the same interface.
 ///
@@ -427,22 +315,22 @@ pub fn source_mounted_impl_conflict(
 /// with a new discriminant (negative bounds, specialization priority, …)
 /// obligates extending the key in the same change; the decompose link-key
 /// uniqueness hard-error is the backstop that fires if the two ever drift.
-fn impls_overlap<B>(
-    a: &ImplSubject<'_, B>,
-    b: &ImplSubject<'_, B>,
+fn impls_overlap(
+    a: &PreparedImpl<'_>,
+    b: &PreparedImpl<'_>,
     aliases: &AliasEquivCtx<'_>,
     enum_variants: EnumVariants,
-    check_bound: impl Fn(&Ty, &B, &TypeBindings) -> Overlap,
+    check_bound: CheckBound<'_>,
 ) -> Overlap {
     let (a_for, a_args) = renamed_subject(a, 'a', enum_variants);
     let (b_for, b_args) = renamed_subject(b, 'b', enum_variants);
     if a_args.len() != b_args.len() {
         return Overlap::No;
     }
-    let mut vars: Vec<ParamTy> =
-        Vec::with_capacity(a.generic_params.len() + b.generic_params.len());
-    vars.extend((0..a.generic_params.len()).map(|i| renamed_var('a', i)));
-    vars.extend((0..b.generic_params.len()).map(|i| renamed_var('b', i)));
+    let (a_params, b_params) = (&a.header.generic_params, &b.header.generic_params);
+    let mut vars: Vec<ParamTy> = Vec::with_capacity(a_params.len() + b_params.len());
+    vars.extend((0..a_params.len()).map(|i| renamed_var('a', i)));
+    vars.extend((0..b_params.len()).map(|i| renamed_var('b', i)));
 
     let mut bindings = TypeBindings::default();
     // Unify the for-type and each interface arg. A provably-disjoint part
@@ -466,8 +354,8 @@ fn impls_overlap<B>(
     let a_subject: Vec<&Ty> = std::iter::once(&a_for).chain(a_args.iter()).collect();
     let b_subject: Vec<&Ty> = std::iter::once(&b_for).chain(b_args.iter()).collect();
     for outcome in [
-        bounds_hold_at_common_instance(a, 'a', &vars, &bindings, &a_subject, aliases, &check_bound),
-        bounds_hold_at_common_instance(b, 'b', &vars, &bindings, &b_subject, aliases, &check_bound),
+        bounds_hold_at_common_instance(a, 'a', &vars, &bindings, &a_subject, aliases, check_bound),
+        bounds_hold_at_common_instance(b, 'b', &vars, &bindings, &b_subject, aliases, check_bound),
     ] {
         match outcome {
             Overlap::No => return Overlap::No,
@@ -484,18 +372,19 @@ fn impls_overlap<B>(
 /// `check_bound` judges each instantiated bound (`No` = violated, `Unknown` =
 /// exhausted, `Yes` = satisfied). An unpinned witness is undecidable in an open
 /// world and assumed satisfiable.
-fn bounds_hold_at_common_instance<B>(
-    side: &ImplSubject<'_, B>,
+fn bounds_hold_at_common_instance(
+    side: &PreparedImpl<'_>,
     prefix: char,
     vars: &[ParamTy],
     bindings: &TypeBindings,
     subject: &[&Ty],
     aliases: &AliasEquivCtx<'_>,
-    check_bound: &impl Fn(&Ty, &B, &TypeBindings) -> Overlap,
+    check_bound: CheckBound<'_>,
 ) -> Overlap {
     // Each of this impl's params, resolved to the ground type it takes at the
     // common instance (following the unifier's binding chains).
     let param_witnesses: TypeBindings = side
+        .header
         .generic_params
         .iter()
         .enumerate()
@@ -508,7 +397,7 @@ fn bounds_hold_at_common_instance<B>(
         .collect();
 
     let mut outcome = Overlap::Yes;
-    for (i, (param, bounds)) in side.generic_params.iter().enumerate() {
+    for (i, (param, bounds)) in side.header.generic_params.iter().enumerate() {
         if bounds.is_empty() {
             continue;
         }
@@ -549,92 +438,24 @@ fn renamed_var(prefix: char, idx: usize) -> ParamTy {
 /// The impl's subject — for-type and interface args — normalized (CNF) with its generic
 /// params renamed to side-`prefix` unification variables. Associated bindings are
 /// dropped (interface outputs, not part of overlap).
-fn renamed_subject<B>(
-    side: &ImplSubject<'_, B>,
+fn renamed_subject(
+    side: &PreparedImpl<'_>,
     prefix: char,
     enum_variants: EnumVariants,
 ) -> (Ty, Vec<Ty>) {
     let rename: TypeBindings = side
+        .header
         .generic_params
         .iter()
         .enumerate()
         .map(|(i, (param, _bounds))| (param.clone(), Ty::TypeVar(renamed_var(prefix, i))))
         .collect();
-    let for_ty = nf(&substitute_ty(side.for_ty, &rename), enum_variants);
-    let args = side
+    let subject = side.subject();
+    let for_ty = nf(&substitute_ty(&subject.for_ty, &rename), enum_variants);
+    let args = subject
         .args
         .iter()
         .map(|arg| nf(&substitute_ty(arg, &rename), enum_variants))
         .collect();
     (for_ty, args)
-}
-
-/// Substitute `bindings` into a plain type by param identity.
-fn substitute_plain(ty: &Ty, bindings: &TypeBindings) -> Ty {
-    match ty {
-        Ty::TypeVar(param) => bindings.get(param).cloned().unwrap_or_else(|| ty.clone()),
-        Ty::Union(members) => Ty::Union(
-            members
-                .iter()
-                .map(|m| substitute_plain(m, bindings))
-                .collect(),
-        ),
-        Ty::Tuple(elements) => Ty::Tuple(
-            elements
-                .iter()
-                .map(|e| substitute_plain(e, bindings))
-                .collect(),
-        ),
-        Ty::Class(name, args) => Ty::Class(
-            name.clone(),
-            args.iter().map(|a| substitute_plain(a, bindings)).collect(),
-        ),
-        Ty::GenericTypeAlias(name, args) => Ty::GenericTypeAlias(
-            name.clone(),
-            args.iter().map(|a| substitute_plain(a, bindings)).collect(),
-        ),
-        Ty::Interface(name, args, assoc) => Ty::Interface(
-            name.clone(),
-            args.iter().map(|a| substitute_plain(a, bindings)).collect(),
-            assoc
-                .iter()
-                .map(|(n, t)| (n.clone(), substitute_plain(t, bindings)))
-                .collect(),
-        ),
-        Ty::List(inner) => Ty::List(Box::new(substitute_plain(inner, bindings))),
-        Ty::Map { key, value } => Ty::Map {
-            key: Box::new(substitute_plain(key, bindings)),
-            value: Box::new(substitute_plain(value, bindings)),
-        },
-        Ty::Future(value, error) => Ty::Future(
-            Box::new(substitute_plain(value, bindings)),
-            Box::new(substitute_plain(error, bindings)),
-        ),
-        Ty::AssociatedTypeProjection {
-            base,
-            interface,
-            member,
-        } => Ty::AssociatedTypeProjection {
-            base: Box::new(substitute_plain(base, bindings)),
-            interface: Box::new(interface.map_tys(|t| substitute_plain(t, bindings))),
-            member: member.clone(),
-        },
-        Ty::Function {
-            params,
-            ret,
-            throws,
-        } => Ty::Function {
-            params: params
-                .iter()
-                .map(|p| FunctionParamTy {
-                    name: p.name.clone(),
-                    ty: substitute_plain(&p.ty, bindings),
-                    mode: p.mode,
-                })
-                .collect(),
-            ret: Box::new(substitute_plain(ret, bindings)),
-            throws: Box::new(substitute_plain(throws, bindings)),
-        },
-        _ => ty.clone(),
-    }
 }

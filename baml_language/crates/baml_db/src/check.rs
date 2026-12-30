@@ -904,17 +904,18 @@ fn parse_error_tainted_scopes(
 ///
 /// check.rs owns none of the validation here — tir2 computes it and this
 /// function only maps each span-free diagnostic origin onto a source range.
-/// Three complementary families are surfaced (this is the *only* place any of
-/// them reaches the LSP):
+/// Every family covers an implemented interface, and a conflicting impl,
+/// whether it is declared in source or served from a package's interface. This
+/// is the *only* place any of them reaches the LSP:
 ///
-/// 1. **Structural impl diagnostics** — `impl_data(loc).diagnostics`: the
-///    name/membership checks (unknown interface member, missing/extra override,
-///    field-link and associated-binding hygiene). `impl_data` owns these even
-///    when the impl fails to fully resolve.
-/// 2. **Coherence (E0132)** — `package_coherence_diagnostics`: overlapping
+/// 1. **Coherence (E0132)** — `package_coherence_diagnostics`: overlapping
 ///    `implements` for the same receiver/interface. A per-package property over
 ///    the whole dependency closure, computed once and filtered to the impls in
 ///    this file.
+/// 2. **Structural impl diagnostics** — `impl_data(loc).diagnostics`: the
+///    name/membership checks (unknown interface member, missing/extra override,
+///    field-link and associated-binding hygiene). `impl_data` owns these even
+///    when the impl fails to fully resolve.
 /// 3. **Signature / type conformance** — `validate_impl_signatures(loc)`: field
 ///    and method *type* mismatches (E0116 / E0120), missing-required-interface,
 ///    non-concrete target, unconstrained/orphan params, cyclic impl headers, and
@@ -925,7 +926,9 @@ fn check_interfaces(
     file: SourceFile,
     file_id: FileId,
 ) -> Vec<Diagnostic> {
-    use baml_compiler2_hir_ty::interfaces::ImplDataError;
+    use std::fmt::Write as _;
+
+    use baml_compiler2_hir_ty::interfaces::{ConflictingImpl, ImplDataError};
 
     let mut diagnostics = Vec::new();
     let vp = baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file);
@@ -942,86 +945,46 @@ fn check_interfaces(
         // at its partner. A cross-file pair is reported once per file (each anchored on
         // its own impl), so neither offending file is left unmarked — checking only the
         // `primary` side left the file holding the `secondary` impl looking clean.
-        let (primary, secondary) = if violation.primary.file_id == file_id {
-            (violation.primary, violation.secondary)
-        } else if violation.secondary.file_id == file_id {
-            (violation.secondary, violation.primary)
-        } else {
-            continue;
+        let (primary, secondary) = match &violation.secondary {
+            ConflictingImpl::Source(secondary) if secondary.file_id == file_id => {
+                if violation.primary.file_id == file_id {
+                    (violation.primary, Some(*secondary))
+                } else {
+                    (*secondary, Some(violation.primary))
+                }
+            }
+            _ if violation.primary.file_id != file_id => continue,
+            ConflictingImpl::Source(secondary) => (violation.primary, Some(*secondary)),
+            ConflictingImpl::External { .. } => (violation.primary, None),
         };
         // A definite overlap and an undecidable one are both rejected (overlap
         // can't be ruled out, and the resolver assumes ≤1 impl), but the message
         // distinguishes them so the user knows whether it's a proven conflict or a
         // type too complex to analyze.
-        let message: &str = if violation.indeterminate {
+        let mut message = if violation.indeterminate {
             "these interface implementations are too complex to prove disjoint; \
              simplify the types involved so coherence can be decided"
+                .to_string()
         } else {
-            "overlapping interface implementations for the same receiver/interface"
+            "overlapping interface implementations for the same receiver/interface".to_string()
         };
-        diagnostics.push(
-            Diagnostic::error(DiagnosticId::OverlappingImplements, message)
-                .with_primary_span(primary)
-                .with_secondary(secondary, "conflicting implementation is here")
-                .with_phase(DiagnosticPhase::Type),
-        );
-    }
-    // Mounted impls have no source span and therefore cannot enter the legacy
-    // loc-paired coherence report above.  Compare each source impl against the
-    // exported rows with hir_ty's shared overlap engine, anchoring only the
-    // editable source side and retaining a structural description of its
-    // mounted partner in the message.
-    for &impl_loc in baml_compiler2_hir::item_data::file_impls(db, file) {
-        if baml_compiler2_hir::item_data::impl_block_data(db, impl_loc).is_default {
-            continue;
+        // An exported impl has no span to label, so the message says which it is.
+        if let ConflictingImpl::External { interface, for_ty } = &violation.secondary {
+            write!(
+                message,
+                " (conflicts with the mounted dependency's `implement {} for {}`)",
+                interface.to_ty().render_with(&vp),
+                for_ty.render_with(&vp)
+            )
+            .expect("writing to a String cannot fail");
         }
-        let Some(source) = baml_compiler2_hir_ty::impls::impl_facts(db, impl_loc).resolved() else {
-            continue;
-        };
-        for &mounted_package in baml_compiler2_hir::package::package_dependency_closure(db, pkg_id)
-        {
-            // Precompiled stdlib rows are rehydrated like source-backed
-            // facts and take the ordinary coherence road above.
-            if baml_compiler2_hir::package::is_precompiled_stdlib(db, mounted_package) {
-                continue;
-            }
-            let Some(interface) =
-                baml_compiler2_hir_ty::package_interface::mounted_interface(db, mounted_package)
-            else {
-                continue;
-            };
-            for mounted in &interface.impls {
-                let overlap = baml_compiler2_hir_ty::coherence::source_mounted_impl_conflict(
-                    db, pkg_id, source, mounted,
-                );
-                if overlap == baml_compiler2_hir_ty::coherence::Overlap::No {
-                    continue;
-                }
-                let partner = format!(
-                    "implement {} for {}",
-                    vp.path(&mounted.interface.name),
-                    mounted.for_ty_pattern.render_with(&vp)
-                );
-                let message = if overlap == baml_compiler2_hir_ty::coherence::Overlap::Unknown {
-                    format!(
-                        "these interface implementations are too complex to prove disjoint; \
-simplify the types involved so coherence can be decided (conflicts with the mounted \
-dependency's `{partner}`)"
-                    )
-                } else {
-                    format!(
-                        "overlapping interface implementations for the same receiver/interface \
-(conflicts with the mounted dependency's `{partner}`)"
-                    )
-                };
-                let range = baml_compiler2_hir::item_data::impl_block_source_map(db, impl_loc).span;
-                diagnostics.push(
-                    Diagnostic::error(DiagnosticId::OverlappingImplements, message)
-                        .with_primary_span(Span::new(file_id, range))
-                        .with_phase(DiagnosticPhase::Type),
-                );
-            }
+        let mut diagnostic = Diagnostic::error(DiagnosticId::OverlappingImplements, message)
+            .with_primary_span(primary)
+            .with_phase(DiagnosticPhase::Type);
+        if let Some(secondary) = secondary {
+            diagnostic = diagnostic.with_secondary(secondary, "conflicting implementation is here");
         }
+        diagnostics.push(diagnostic);
     }
 
     // ── 2 + 3. Per-impl structural + signature/conformance diagnostics ────────
@@ -1032,105 +995,6 @@ dependency's `{partner}`)"
     // map; a `Method` / field-link / binding location may mark several sites.
     for &impl_loc in baml_compiler2_hir::item_data::file_impls(db, file) {
         let sm = baml_compiler2_hir_ty::interfaces::impl_data_source_map(db, impl_loc);
-        // The loc-based declaration validator cannot open a source-less
-        // interface declaration. Replay its name-level conformance from the
-        // exported row so mounted and source dependency modes retain the same
-        // required/default/override surface.
-        if let Some(source) = baml_compiler2_hir_ty::impls::impl_facts(db, impl_loc).resolved()
-            && let Some(baml_compiler2_hir_ty::package_interface::ExportedType::Interface {
-                fields,
-                required_methods,
-                default_methods,
-                in_class_only,
-                ..
-            }) = baml_compiler2_hir_ty::package_interface::mounted_type_row(
-                db,
-                &source.interface.name,
-            )
-        {
-            let block = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc);
-            let override_names: Vec<Name> = block
-                .methods
-                .iter()
-                .map(|method| {
-                    baml_compiler2_hir::item_data::function_data(db, *method)
-                        .name
-                        .clone()
-                })
-                .collect();
-            let default_names: Vec<&Name> =
-                default_methods.iter().map(|method| &method.name).collect();
-            let mut mounted_structural = Vec::new();
-            for required in required_methods {
-                if !override_names.contains(&required.name)
-                    && !default_names.iter().any(|name| **name == required.name)
-                {
-                    mounted_structural.push((
-                        TirTypeError::MissingInterfaceMethod {
-                            interface: source.interface.name.clone(),
-                            method: required.name.clone(),
-                        },
-                        baml_compiler2_hir_ty::interfaces::ImplDiagnosticLocation::InterfaceTarget,
-                    ));
-                }
-            }
-            for (index, name) in override_names.iter().enumerate() {
-                if override_names[..index].contains(name) {
-                    continue;
-                }
-                let known = required_methods.iter().any(|method| method.name == *name)
-                    || default_names.iter().any(|default| **default == *name);
-                if !known {
-                    mounted_structural.push((
-                        TirTypeError::UnknownInterfaceMember {
-                            interface: source.interface.name.clone(),
-                            member: name.clone(),
-                        },
-                        baml_compiler2_hir_ty::interfaces::ImplDiagnosticLocation::Method(
-                            name.clone(),
-                        ),
-                    ));
-                }
-            }
-            let out_of_body = block.origin == baml_compiler2_ast::ImplOrigin::OutOfBody;
-            if out_of_body && (*in_class_only || !fields.is_empty()) {
-                mounted_structural.push((
-                    TirTypeError::OutOfBodyImplementsInClassOnlyInterface {
-                        interface: source.interface.name.clone(),
-                        in_class_only: *in_class_only,
-                    },
-                    baml_compiler2_hir_ty::interfaces::ImplDiagnosticLocation::InterfaceTarget,
-                ));
-            }
-            if !out_of_body
-                && baml_compiler2_hir_ty::layout::cleanup_interface_head(db).as_ref()
-                    == Some(&source.interface.name)
-                && let Some(class) =
-                    baml_compiler2_hir::item_data::impl_enclosing_class(db, impl_loc)
-            {
-                let class_data = baml_compiler2_hir::item_data::class_data(db, class);
-                if class_data.rust_type.is_some() {
-                    mounted_structural.push((
-                        TirTypeError::RustClassImplementsCleanup {
-                            class_name: class_data.name.clone(),
-                        },
-                        baml_compiler2_hir_ty::interfaces::ImplDiagnosticLocation::InterfaceTarget,
-                    ));
-                }
-            }
-            for (error, loc) in &mounted_structural {
-                for span in impl_diagnostic_spans(loc, sm) {
-                    diagnostics.push(
-                        Diagnostic::error(
-                            tir_type_error_to_diagnostic_id(error),
-                            error.render(&vp),
-                        )
-                        .with_primary_span(span)
-                        .with_phase(DiagnosticPhase::Type),
-                    );
-                }
-            }
-        }
         // `impl_data` owns an impl's structural diagnostics whether or not it
         // fully resolves: an unresolved interface target still carries the
         // diagnostics it lowered (the bad target, the for-target, the bounds). A

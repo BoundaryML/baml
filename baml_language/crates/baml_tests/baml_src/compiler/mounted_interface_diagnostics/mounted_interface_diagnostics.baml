@@ -55,8 +55,9 @@ test "foreign interface and foreign receiver violate local ownership" {
 
     // The runtime compiler adds source stubs for linkability. Those stubs
     // must retain the semantic metadata from the mounted package interface:
-    // transitive requirements still reject an incomplete implementor, while
-    // an associated-type default keeps its binding optional.
+    // an incomplete implementor is rejected, naming the interface the clause
+    // declares as it would with source, while an associated-type default keeps
+    // its binding optional.
     let contracts = root.compiler.CompileFixturePackage(
         {
             "contracts.baml": `
@@ -85,7 +86,7 @@ test "foreign interface and foreign receiver violate local ownership" {
     );
     assert.is_true(
         transitive_diagnostics.some((diagnostic) -> bool {
-            diagnostic.message.includes("contracts.Base")
+            diagnostic.message.includes("contracts.Child")
         }),
     );
     root.compiler.AssertCompiles(

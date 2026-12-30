@@ -34,7 +34,7 @@ fn check_orphans(source: &str, expected: &[Option<&str>]) {
     let mut db = crate::compiler2_tir::support::make_db();
     let file = db.file("test.baml", source);
     let pkg = user_package(&db, file);
-    let got: Vec<Option<String>> = baml_compiler2_hir_ty::impls::package_impl_locs(&db, pkg)
+    let got: Vec<Option<String>> = baml_compiler2_hir_ty::impls::source_impl_locs(&db, pkg)
         .iter()
         .flat_map(|&loc| baml_compiler2_hir_ty::interfaces::validate_impl_signatures(&db, loc))
         .filter_map(|(error, _)| match error {

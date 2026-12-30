@@ -23,10 +23,10 @@ use baml_compiler2_hir::{
 use baml_type::{DeclName, Interface, ParamTy, Ty};
 
 use crate::extern_loc::{
-    AliasRef, ClassRef, ClassRowBody, EnumRef, ImplRef, InterfaceRef, extern_alias_loc,
-    extern_alias_row, extern_class_loc, extern_class_row, extern_enum_row, extern_impl_row,
-    extern_interface_loc, extern_interface_row, mounted_alias_loc, mounted_class_loc,
-    mounted_enum_loc, mounted_interface_loc,
+    AliasRef, ClassRef, ClassRowBody, EnumRef, FunctionRef, ImplRef, InterfaceRef,
+    extern_alias_loc, extern_alias_row, extern_class_loc, extern_class_row, extern_enum_row,
+    extern_impl_row, extern_interface_loc, extern_interface_method, extern_interface_row,
+    mounted_alias_loc, mounted_class_loc, mounted_enum_loc, mounted_interface_loc,
 };
 
 // ── Head → ref ───────────────────────────────────────────────────────────────
@@ -1098,6 +1098,72 @@ pub fn interface_method_names<'db>(
                 .map(|method| method.name.clone())
                 .collect()
         }
+    }
+}
+
+/// The methods `interface`'s own declaration names without ever giving a
+/// body: the ones an implementation has to supply itself.
+pub fn interface_bodyless_method_names<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+) -> Vec<Name> {
+    match interface {
+        DeclRef::Source(interface) => {
+            let data = baml_compiler2_hir::item_data::interface_data(db, interface);
+            let has_body = |name: &Name| {
+                data.default_methods.iter().any(|&method| {
+                    baml_compiler2_hir::item_data::function_data(db, method).name == *name
+                })
+            };
+            data.required_methods
+                .iter()
+                .map(|method| &method.name)
+                .filter(|name| !has_body(name))
+                .cloned()
+                .collect()
+        }
+        DeclRef::External(interface) => {
+            let row = extern_interface_row(db, interface);
+            row.required_methods
+                .iter()
+                .map(|method| &method.name)
+                .filter(|name| !row.default_methods.iter().any(|m| m.name == **name))
+                .cloned()
+                .collect()
+        }
+    }
+}
+
+/// The method `name` of `interface`'s own declaration, required or default.
+pub fn interface_method<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+    name: &Name,
+) -> Option<FunctionRef<'db>> {
+    match interface {
+        DeclRef::Source(interface) => baml_compiler2_hir::item_data::interface_data(db, interface)
+            .methods
+            .iter()
+            .copied()
+            .find(|&method| baml_compiler2_hir::item_data::function_data(db, method).name == *name)
+            .map(DeclRef::Source),
+        DeclRef::External(interface) => {
+            extern_interface_method(db, interface.head(db), name).map(DeclRef::External)
+        }
+    }
+}
+
+/// Whether only a class body may implement `interface`
+/// (`//baml:in_class_only`).
+pub fn interface_in_class_only<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+) -> bool {
+    match interface {
+        DeclRef::Source(interface) => {
+            baml_compiler2_hir::item_data::interface_data(db, interface).in_class_only
+        }
+        DeclRef::External(interface) => extern_interface_row(db, interface).in_class_only,
     }
 }
 

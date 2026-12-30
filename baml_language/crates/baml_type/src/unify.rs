@@ -31,14 +31,13 @@ use crate::{
 /// membership or `requires`, no type-variable bounds, no associated-type bounds,
 /// and no projection reduction.
 ///
-/// This is the context for the impl-head *matcher* (the impl-head matcher (`interfaces::match_ty_patterns` in the compiler)),
-/// coherence unification, and MIR dispatch matching — every site that asks "do these
-/// two already-lowered impl-head / dispatch shapes denote the same type?". It is
-/// deliberately fact-poor for two reasons:
+/// This is the context for coherence unification and MIR dispatch matching — every
+/// site that asks "do these two already-lowered impl-head / dispatch shapes denote
+/// the same type?". It is deliberately fact-poor for two reasons:
 ///
 /// 1. **Termination.** Resolving a projection or an interface membership here would
 ///    re-enter impl resolution (`project`/`implements_interface` →
-///    `get_implements_block` → the matcher → here) with no bound — the matcher is
+///    the impl resolver → its matcher → here) with no bound — the matcher is
 ///    itself a link in that chain. Union-member absorption inside
 ///    [`crate::normalize`]'s canonicalizer reaches `implements_interface`, so a
 ///    context that answered it would loop, not merely mis-answer.
@@ -63,21 +62,6 @@ pub struct AliasEquivCtx<'a> {
     /// Which roots hold the language packages, so the well-known `reflect`
     /// heads resolve by identity.
     pub lang: LangRoots,
-    /// How [`unify_into`] unifies the elements of two tuples.
-    pub tuple_elements: TupleElements,
-}
-
-/// How [`unify_into`] unifies the elements of two same-arity tuples. The
-/// verdict is the same either way; only the bindings left behind by a `No`
-/// differ, and `cover`'s conservative `Yes` for an interface member opposite
-/// an alias of that interface keeps them for the rest of the covering search.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TupleElements {
-    /// Stop at the first disjoint element, as for every other constructor.
-    StopAtDisjoint,
-    /// Unify every element, also after a disjoint one: how coherence decides
-    /// a source impl against a mounted dependency's impl row.
-    All,
 }
 
 /// A type-alias environment: the target each alias head expands to. Any map
@@ -746,15 +730,9 @@ fn unify_into_at(
             ))
         }
         (Ty::List(xi), Ty::List(yi)) => unify_into_at(xi, yi, vars, env, bindings, depth + 1),
-        (Ty::Tuple(xs), Ty::Tuple(ys)) if xs.len() == ys.len() => match env.tuple_elements {
-            TupleElements::StopAtDisjoint => unify_all(xs, ys, vars, env, bindings, depth + 1),
-            TupleElements::All => xs
-                .iter()
-                .zip(ys.iter())
-                .fold(Overlap::Yes, |result, (x, y)| {
-                    result.and(unify_into_at(x, y, vars, env, bindings, depth + 1))
-                }),
-        },
+        (Ty::Tuple(xs), Ty::Tuple(ys)) if xs.len() == ys.len() => {
+            unify_all(xs, ys, vars, env, bindings, depth + 1)
+        }
         (
             Ty::Map {
                 key: xk, value: xv, ..
@@ -1945,11 +1923,10 @@ mod tests {
     }
 
     #[test]
-    fn tuple_elements_all_keeps_bindings_after_a_disjoint_element() {
+    fn a_disjoint_tuple_element_leaves_later_ones_unbound() {
         // `I<(string, T)>` opposite `AI = I<(int, string)>`: the tuples are
         // disjoint at their first element, and `cover` still answers `Yes`
-        // (an interface member opposite an alias). `All` binds `T := string`
-        // from the second element on the way; `StopAtDisjoint` binds nothing.
+        // (an interface member opposite an alias), binding nothing.
         let ai = crate::test_roots::local(Name::new("AI"));
         let mut aliases = std::collections::HashMap::new();
         aliases.insert(
@@ -1961,31 +1938,18 @@ mod tests {
             vec![Ty::Tuple(Box::new([Ty::string(), Ty::type_var("T")]))],
         );
         let vars = vec![param("T")];
-        for (tuple_elements, expected) in [
-            (TupleElements::StopAtDisjoint, None),
-            (TupleElements::All, Some(Ty::string())),
-        ] {
-            let env = AliasEquivCtx {
-                tuple_elements,
-                ..crate::test_roots::alias_ctx(&aliases)
-            };
-            let mut bindings = TypeBindings::default();
-            assert_eq!(
-                cover(
-                    &member,
-                    &Ty::TypeAlias(ai.clone()),
-                    &vars,
-                    &env,
-                    &mut bindings
-                ),
-                Overlap::Yes
-            );
-            assert_eq!(
-                bindings.get(&param("T")),
-                expected.as_ref(),
-                "{tuple_elements:?}"
-            );
-        }
+        let mut bindings = TypeBindings::default();
+        assert_eq!(
+            cover(
+                &member,
+                &Ty::TypeAlias(ai),
+                &vars,
+                &crate::test_roots::alias_ctx(&aliases),
+                &mut bindings
+            ),
+            Overlap::Yes
+        );
+        assert_eq!(bindings.get(&param("T")), None);
     }
 
     #[test]
@@ -2575,7 +2539,6 @@ mod tests {
             AliasEquivCtx {
                 aliases: self,
                 lang: crate::test_roots::lang(),
-                tuple_elements: TupleElements::StopAtDisjoint,
             }
         }
     }

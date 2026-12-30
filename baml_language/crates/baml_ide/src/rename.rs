@@ -990,15 +990,20 @@ fn class_impls<'db>(
 }
 
 /// The interface an `implements` block implements, or `None` when its
-/// header does not resolve to one.
+/// header does not resolve to one written in source (a served one cannot be
+/// renamed from here).
 fn block_interface<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     block: ImplLoc<'db>,
 ) -> Option<InterfaceLoc<'db>> {
-    baml_compiler2_hir_ty::interfaces::impl_data(db, block)
+    match baml_compiler2_hir_ty::interfaces::impl_data(db, block)
         .as_ref()
-        .ok()
-        .map(|data| data.interface)
+        .ok()?
+        .interface
+    {
+        DeclRef::Source(interface) => Some(interface),
+        DeclRef::External(_) => None,
+    }
 }
 
 /// Every `implements` block naming `iface`, from every workspace

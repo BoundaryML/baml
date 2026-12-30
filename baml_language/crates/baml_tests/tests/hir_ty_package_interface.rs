@@ -12,7 +12,7 @@ use baml_compiler2_hir_ty::{
         extern_function_named, extern_function_row, extern_impl_block, extern_impl_method,
         extern_interface_method, extern_signature_ty, impl_identity,
     },
-    impls::{ResolvedImplFacts, impl_facts, package_impl_locs},
+    impls::{ResolvedImplFacts, impl_facts, source_impl_locs},
     package_interface::{
         BcuMeta, ExportedClassBody, ExportedFunction, ExportedImpl, ExportedImplOrigin,
         ExportedType, PackageInterface, ReExport, ResolvedValue, export_interface,
@@ -819,7 +819,7 @@ implement Marker for Bar<string | int> {
     );
 
     let app = app_root(&db);
-    let identities: Vec<_> = package_impl_locs(&db, app)
+    let identities: Vec<_> = source_impl_locs(&db, app)
         .iter()
         .map(|&block| {
             let facts = impl_facts(&db, block)
@@ -1703,7 +1703,7 @@ fn impl_identity_agrees_between_a_source_block_and_its_exported_row() {
     for source in [LIBRARY, GENERIC_IMPL_LIBRARY] {
         let db = dependency_db(source);
         let app = app_root(&db);
-        let from_source: Vec<_> = package_impl_locs(&db, app)
+        let from_source: Vec<_> = source_impl_locs(&db, app)
             .iter()
             .map(|&block| {
                 let facts = impl_facts(&db, block)

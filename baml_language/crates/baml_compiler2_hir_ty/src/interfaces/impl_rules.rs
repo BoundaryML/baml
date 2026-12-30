@@ -1,21 +1,25 @@
 use std::collections::HashMap;
 
 use baml_base::{Name, Span};
-use baml_compiler2_hir::{contributions::Definition, package::lang_roots};
+use baml_compiler2_hir::{contributions::Definition, loc::DeclRef, package::lang_roots};
 use baml_type::{
     DeclName, ParamTy, Ty,
     normalize::TypeContext,
     pattern_overlap::TypeVarBoundsMap,
     unify::{TypeBindings, substitute_ty},
 };
-use baml_type_runtime::contains_typevar;
 
 use super::{
-    InterfaceImplOrigin, LowerScope, PatternMatchResult, interface_declared_param_bounds,
-    lower_interface_associated_bindings, lower_ref_in, lower_ref_in_at, match_ty_patterns,
-    match_ty_patterns_checked, normalized_arg_implements_bound, resolve_ref_to_interface,
+    InterfaceImplOrigin, LowerScope, lower_associated_bindings, lower_ref_in, lower_ref_in_at,
+    normalized_arg_implements_bound, resolve_ref_to_interface_name,
 };
-use crate::{diagnostics::TirTypeError, impls::package_impl_locs, lower::qualify_def};
+use crate::{
+    callable::{callable_signature, callable_throws_of, callable_user_generic_params},
+    diagnostics::TirTypeError,
+    extern_loc::{FunctionRef, InterfaceRef},
+    layout,
+    lower::qualify_def,
+};
 
 /// Fully-resolved data for one `implements` block, keyed by its stable
 /// [`ImplLoc`](baml_compiler2_hir::loc::ImplLoc).
@@ -27,7 +31,7 @@ use crate::{diagnostics::TirTypeError, impls::package_impl_locs, lower::qualify_
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImplData<'db> {
     /// The implemented interface's resolved head identity.
-    pub interface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
+    pub interface: InterfaceRef<'db>,
     /// The interface's generic input args (`<int>` in `Container<int>`).
     pub interface_args: Box<[Ty]>,
     /// The resolved implementor pattern (may carry `Ty::TypeVar`s).
@@ -101,7 +105,7 @@ pub struct ImplDataSourceMap {
     pub associated_binding_spans: HashMap<Name, Vec<Span>>,
 }
 
-/// The qualified name of a resolved interface loc (head identity for building a
+/// The qualified name of a source interface loc (head identity for building a
 /// `Ty::Interface`). Always `Some` for a genuine loc; the `Option` shape is kept
 /// for its many callers.
 pub fn interface_loc_qtn<'db>(
@@ -303,11 +307,12 @@ pub fn impl_data<'db>(
         Box::new([])
     };
 
-    // Resolve the interface head to its loc *after* lowering, so a bad interface
-    // target still surfaces its diagnostics.
-    let Some(iface_loc) =
-        resolve_ref_to_interface(db, &block.type_refs, block.interface_target, pkg_items, ns)
-    else {
+    // Resolve the interface head to its declaration *after* lowering, so a bad
+    // interface target still surfaces its diagnostics.
+    let resolved_interface =
+        resolve_ref_to_interface_name(db, &block.type_refs, block.interface_target, pkg_items, ns)
+            .and_then(|head| Some((layout::interface_ref_of(db, &head)?, head)));
+    let Some((interface, iface_qtn)) = resolved_interface else {
         let head_diags: Vec<_> = match &lowered_interface {
             Ty::Class(qtn, ..) | Ty::Enum(qtn, ..) => vec![(
                 TirTypeError::ImplTargetNotInterface {
@@ -335,273 +340,266 @@ pub fn impl_data<'db>(
             .collect();
         return Err(ImplDataError::InterfaceUnresolved { diagnostics });
     };
-    let iface_data = baml_compiler2_hir::item_data::interface_data(db, iface_loc);
+    let iface_fields = layout::interface_field_names(db, interface);
+    let iface_methods = layout::interface_method_names(db, interface);
+    let iface_assoc_types = layout::interface_assoc_decls(db, interface).members;
+    let in_class_only = layout::interface_in_class_only(db, interface);
 
     let mut assoc_diags = Vec::new();
     // The impl's own generic bounds, so a `T.member` projection in a binding value
     // (`type Item = T.Elem`) resolves through the impl generic's declared bound.
     let impl_bounds: TypeVarBoundsMap = generic_params.iter().cloned().collect();
-    let associated_types = lower_interface_associated_bindings(
-        db,
-        iface_loc,
-        iface_data,
+    let associated_types = lower_associated_bindings(
+        &LowerScope {
+            db,
+            package_items: pkg_items,
+            ns_context: ns,
+            generic_params: &generic_param_names,
+            bounds: &impl_bounds,
+            self_ty: None,
+        },
+        interface,
         &interface_args,
         &for_ty_pattern,
         &block.type_refs,
         &block.associated_type_bindings,
-        pkg_items,
-        ns,
-        &generic_param_names,
-        &impl_bounds,
         &mut assoc_diags,
     );
 
     // Conformance, computed alongside lowering: E0126/E0113/E0115 plus field-link
     // and associated-binding hygiene. (Signature conformance is phase 5.)
     let mut conformance_diags: Vec<(TirTypeError, ImplDiagnosticLocation)> = Vec::new();
-    if let Some(iface_qtn) = interface_loc_qtn(db, iface_loc) {
-        // BEP-062 (E0153): `reflect.AnyFunction`'s conformance is compiler-derived;
-        // a written impl is rejected outright.
-        if iface_qtn.is_lang_root_type(
-            lang_roots(db),
-            baml_base::LangPackage::Reflect,
-            "AnyFunction",
-        ) {
+    // BEP-062 (E0153): `reflect.AnyFunction`'s conformance is compiler-derived;
+    // a written impl is rejected outright.
+    if iface_qtn.is_lang_root_type(
+        lang_roots(db),
+        baml_base::LangPackage::Reflect,
+        "AnyFunction",
+    ) {
+        conformance_diags.push((
+            TirTypeError::BuiltinInterfaceNotImplementable {
+                interface: iface_qtn.clone(),
+            },
+            ImplDiagnosticLocation::InterfaceTarget,
+        ));
+    }
+    if matches!(origin, InterfaceImplOrigin::OutOfBody)
+        && (in_class_only || !iface_fields.is_empty())
+    {
+        conformance_diags.push((
+            TirTypeError::OutOfBodyImplementsInClassOnlyInterface {
+                interface: iface_qtn.clone(),
+                in_class_only,
+            },
+            ImplDiagnosticLocation::InterfaceTarget,
+        ));
+    }
+    if matches!(origin, InterfaceImplOrigin::InBodyClass { .. })
+        && crate::layout::cleanup_interface_head(db).as_ref() == Some(&iface_qtn)
+        && let Some(class) = baml_compiler2_hir::item_data::impl_enclosing_class(db, impl_loc)
+    {
+        let class_data = baml_compiler2_hir::item_data::class_data(db, class);
+        if class_data.rust_type.is_some() {
             conformance_diags.push((
-                TirTypeError::BuiltinInterfaceNotImplementable {
-                    interface: iface_qtn.clone(),
+                TirTypeError::RustClassImplementsCleanup {
+                    class_name: class_data.name.clone(),
                 },
                 ImplDiagnosticLocation::InterfaceTarget,
             ));
         }
-        if matches!(origin, InterfaceImplOrigin::OutOfBody)
-            && (iface_data.in_class_only || !iface_data.fields.is_empty())
-        {
+    }
+    let override_names: Vec<&Name> = block
+        .methods
+        .iter()
+        .map(|loc| &function_data(db, *loc).name)
+        .collect();
+    // E0113: a required method the impl neither provides nor the interface defaults.
+    for required in layout::interface_bodyless_method_names(db, interface) {
+        if !override_names.contains(&&required) {
             conformance_diags.push((
-                TirTypeError::OutOfBodyImplementsInClassOnlyInterface {
+                TirTypeError::MissingInterfaceMethod {
                     interface: iface_qtn.clone(),
-                    in_class_only: iface_data.in_class_only,
+                    method: required,
                 },
                 ImplDiagnosticLocation::InterfaceTarget,
             ));
         }
-        if matches!(origin, InterfaceImplOrigin::InBodyClass { .. })
-            && crate::layout::cleanup_interface_head(db).as_ref() == Some(&iface_qtn)
-            && let Some(class) = baml_compiler2_hir::item_data::impl_enclosing_class(db, impl_loc)
-        {
-            let class_data = baml_compiler2_hir::item_data::class_data(db, class);
-            if class_data.rust_type.is_some() {
-                conformance_diags.push((
-                    TirTypeError::RustClassImplementsCleanup {
-                        class_name: class_data.name.clone(),
-                    },
-                    ImplDiagnosticLocation::InterfaceTarget,
-                ));
-            }
+    }
+    // E0115: an override matching no required or default method. Reported
+    // once per name.
+    for (idx, &name) in override_names.iter().enumerate() {
+        if override_names[..idx].contains(&name) {
+            continue;
         }
-        let override_names: Vec<&Name> = block
-            .methods
-            .iter()
-            .map(|loc| &function_data(db, *loc).name)
-            .collect();
-        let default_names: Vec<&Name> = iface_data
-            .default_methods
-            .iter()
-            .map(|loc| &function_data(db, *loc).name)
-            .collect();
-        // E0113: a required method the impl neither provides nor the interface defaults.
-        for required in &iface_data.required_methods {
-            let provided = override_names.iter().any(|n| **n == required.name)
-                || default_names.iter().any(|n| **n == required.name);
-            if !provided {
-                conformance_diags.push((
-                    TirTypeError::MissingInterfaceMethod {
-                        interface: iface_qtn.clone(),
-                        method: required.name.clone(),
-                    },
-                    ImplDiagnosticLocation::InterfaceTarget,
-                ));
-            }
+        if !iface_methods.contains(name) {
+            conformance_diags.push((
+                TirTypeError::UnknownInterfaceMember {
+                    interface: iface_qtn.clone(),
+                    member: name.clone(),
+                },
+                ImplDiagnosticLocation::Method(name.clone()),
+            ));
         }
-        // E0115: an override matching no required or default method. Reported
-        // once per name.
-        for (idx, &name) in override_names.iter().enumerate() {
-            if override_names[..idx].contains(&name) {
-                continue;
-            }
-            let is_member = iface_data.required_methods.iter().any(|m| m.name == *name)
-                || default_names.iter().any(|n| **n == *name);
-            if !is_member {
-                conformance_diags.push((
-                    TirTypeError::UnknownInterfaceMember {
-                        interface: iface_qtn.clone(),
-                        member: name.clone(),
-                    },
-                    ImplDiagnosticLocation::Method(name.clone()),
-                ));
-            }
-        }
-        // Field-side conformance, in-body class impls only.
-        if let InterfaceImplOrigin::InBodyClass { class_qtn } = &origin
-            && let Some(class) = baml_compiler2_hir::item_data::impl_enclosing_class(db, impl_loc)
-            && (!block.field_links.is_empty() || !iface_data.fields.is_empty())
-        {
-            let class_fields = crate::lower::resolve_class_fields(db, class);
-            let is_iface_field =
-                |name: &Name| iface_data.fields.iter().any(|fld| fld.name == *name);
-            let is_class_field = |name: &Name| class_fields.iter().any(|(n, _)| n == name);
+    }
+    // Field-side conformance, in-body class impls only.
+    if let InterfaceImplOrigin::InBodyClass { class_qtn } = &origin
+        && let Some(class) = baml_compiler2_hir::item_data::impl_enclosing_class(db, impl_loc)
+        && (!block.field_links.is_empty() || !iface_fields.is_empty())
+    {
+        let class_fields = crate::lower::resolve_class_fields(db, class);
+        let is_iface_field = |name: &Name| iface_fields.contains(name);
+        let is_class_field = |name: &Name| class_fields.iter().any(|(n, _)| n == name);
 
-            // Interface-field side of each link, deduped by interface-field name.
-            // E0130: linked more than once. E0128: unknown interface field.
-            for (idx, link) in block.field_links.iter().enumerate() {
-                let iface_field = &link.interface_field;
-                if block.field_links[..idx]
-                    .iter()
-                    .any(|l| l.interface_field == *iface_field)
-                {
-                    continue;
-                }
-                if block.field_links[idx + 1..]
-                    .iter()
-                    .any(|l| l.interface_field == *iface_field)
-                {
-                    conformance_diags.push((
-                        TirTypeError::DuplicateInterfaceFieldLink {
-                            interface: iface_qtn.clone(),
-                            field: iface_field.clone(),
-                        },
-                        ImplDiagnosticLocation::InterfaceFieldLink(iface_field.clone()),
-                    ));
-                }
-                if !is_iface_field(iface_field) {
-                    conformance_diags.push((
-                        TirTypeError::UnknownInterfaceFieldLink {
-                            interface: iface_qtn.clone(),
-                            field: iface_field.clone(),
-                        },
-                        ImplDiagnosticLocation::InterfaceFieldLink(iface_field.clone()),
-                    ));
-                }
-            }
-            // Class-field side (E0129), only for links whose interface field is
-            // valid; deduped by class-field name among eligible links.
-            for (idx, link) in block.field_links.iter().enumerate() {
-                if !is_iface_field(&link.interface_field) {
-                    continue;
-                }
-                let class_field = &link.class_field;
-                if block.field_links[..idx]
-                    .iter()
-                    .any(|l| l.class_field == *class_field && is_iface_field(&l.interface_field))
-                {
-                    continue;
-                }
-                if !is_class_field(class_field) {
-                    conformance_diags.push((
-                        TirTypeError::UnknownClassFieldInInterfaceLink {
-                            class: class_qtn.name().clone(),
-                            interface: iface_qtn.clone(),
-                            field: class_field.clone(),
-                        },
-                        ImplDiagnosticLocation::ClassFieldLink(class_field.clone()),
-                    ));
-                }
-            }
-            // E0124: every interface field must be covered by a same-named class
-            // field or an explicit link.
-            for iface_field in &iface_data.fields {
-                let linked = block
-                    .field_links
-                    .iter()
-                    .any(|fl| fl.interface_field == iface_field.name);
-                if !linked && !is_class_field(&iface_field.name) {
-                    conformance_diags.push((
-                        TirTypeError::MissingInterfaceField {
-                            interface: iface_qtn.clone(),
-                            field: iface_field.name.clone(),
-                        },
-                        ImplDiagnosticLocation::InterfaceTarget,
-                    ));
-                }
-            }
-        }
-
-        // Associated-type binding hygiene, name-based.
-        let is_assoc = |name: &Name| iface_data.associated_types.iter().any(|a| a.name == *name);
-        for (idx, binding) in block.associated_type_bindings.iter().enumerate() {
-            if block.associated_type_bindings[..idx]
+        // Interface-field side of each link, deduped by interface-field name.
+        // E0130: linked more than once. E0128: unknown interface field.
+        for (idx, link) in block.field_links.iter().enumerate() {
+            let iface_field = &link.interface_field;
+            if block.field_links[..idx]
                 .iter()
-                .any(|b| b.name == binding.name)
+                .any(|l| l.interface_field == *iface_field)
             {
                 continue;
             }
-            // Duplicate: the same associated type is bound by a later sibling too.
-            if block.associated_type_bindings[idx + 1..]
+            if block.field_links[idx + 1..]
                 .iter()
-                .any(|b| b.name == binding.name)
+                .any(|l| l.interface_field == *iface_field)
             {
                 conformance_diags.push((
-                    TirTypeError::DuplicateAssociatedTypeBinding {
+                    TirTypeError::DuplicateInterfaceFieldLink {
                         interface: iface_qtn.clone(),
-                        name: binding.name.clone(),
+                        field: iface_field.clone(),
                     },
-                    ImplDiagnosticLocation::AssociatedBinding(binding.name.clone()),
+                    ImplDiagnosticLocation::InterfaceFieldLink(iface_field.clone()),
                 ));
             }
-            // Unknown: names no associated type of the interface.
-            if !is_assoc(&binding.name) {
+            if !is_iface_field(iface_field) {
                 conformance_diags.push((
-                    TirTypeError::UnknownAssociatedTypeBinding {
+                    TirTypeError::UnknownInterfaceFieldLink {
                         interface: iface_qtn.clone(),
-                        name: binding.name.clone(),
+                        field: iface_field.clone(),
                     },
-                    ImplDiagnosticLocation::AssociatedBinding(binding.name.clone()),
+                    ImplDiagnosticLocation::InterfaceFieldLink(iface_field.clone()),
                 ));
             }
         }
-        // Missing: an associated type with no default and no binding.
-        // BEP-104: `default implements` forbids associated types outright in v1
-        // (both abstract and defaulted, since projection/default-impl tables do
-        // not synthesize associated-type bindings for universal defaults).
-        for assoc in &iface_data.associated_types {
-            if block.is_default {
-                conformance_diags.push((
-                    TirTypeError::DefaultImplAbstractAssociatedType {
-                        interface: iface_qtn.clone(),
-                        name: assoc.name.clone(),
-                    },
-                    ImplDiagnosticLocation::InterfaceTarget,
-                ));
-            } else if assoc.default.is_none()
-                && !block
-                    .associated_type_bindings
-                    .iter()
-                    .any(|b| b.name == assoc.name)
+        // Class-field side (E0129), only for links whose interface field is
+        // valid; deduped by class-field name among eligible links.
+        for (idx, link) in block.field_links.iter().enumerate() {
+            if !is_iface_field(&link.interface_field) {
+                continue;
+            }
+            let class_field = &link.class_field;
+            if block.field_links[..idx]
+                .iter()
+                .any(|l| l.class_field == *class_field && is_iface_field(&l.interface_field))
             {
+                continue;
+            }
+            if !is_class_field(class_field) {
                 conformance_diags.push((
-                    TirTypeError::MissingImplAssociatedTypeBinding {
+                    TirTypeError::UnknownClassFieldInInterfaceLink {
+                        class: class_qtn.name().clone(),
                         interface: iface_qtn.clone(),
-                        name: assoc.name.clone(),
+                        field: class_field.clone(),
+                    },
+                    ImplDiagnosticLocation::ClassFieldLink(class_field.clone()),
+                ));
+            }
+        }
+        // E0124: every interface field must be covered by a same-named class
+        // field or an explicit link.
+        for iface_field in &iface_fields {
+            let linked = block
+                .field_links
+                .iter()
+                .any(|fl| fl.interface_field == *iface_field);
+            if !linked && !is_class_field(iface_field) {
+                conformance_diags.push((
+                    TirTypeError::MissingInterfaceField {
+                        interface: iface_qtn.clone(),
+                        field: iface_field.clone(),
                     },
                     ImplDiagnosticLocation::InterfaceTarget,
                 ));
             }
         }
-        // Bindings written on the `implements` target are rejected — the
-        // block's `type Name = …` is the only binding site.
-        if let baml_compiler2_hir::type_ref::TypeRefKind::Path {
-            associated_type_bindings,
-            ..
-        } = &block.type_refs[block.interface_target].kind
-            && !associated_type_bindings.is_empty()
+    }
+
+    // Associated-type binding hygiene, name-based.
+    let is_assoc = |name: &Name| iface_assoc_types.iter().any(|(assoc, _)| assoc == name);
+    for (idx, binding) in block.associated_type_bindings.iter().enumerate() {
+        if block.associated_type_bindings[..idx]
+            .iter()
+            .any(|b| b.name == binding.name)
+        {
+            continue;
+        }
+        // Duplicate: the same associated type is bound by a later sibling too.
+        if block.associated_type_bindings[idx + 1..]
+            .iter()
+            .any(|b| b.name == binding.name)
         {
             conformance_diags.push((
-                TirTypeError::AssociatedTypeBindingsOnImplementsTarget {
-                    interface: iface_qtn,
+                TirTypeError::DuplicateAssociatedTypeBinding {
+                    interface: iface_qtn.clone(),
+                    name: binding.name.clone(),
+                },
+                ImplDiagnosticLocation::AssociatedBinding(binding.name.clone()),
+            ));
+        }
+        // Unknown: names no associated type of the interface.
+        if !is_assoc(&binding.name) {
+            conformance_diags.push((
+                TirTypeError::UnknownAssociatedTypeBinding {
+                    interface: iface_qtn.clone(),
+                    name: binding.name.clone(),
+                },
+                ImplDiagnosticLocation::AssociatedBinding(binding.name.clone()),
+            ));
+        }
+    }
+    // Missing: an associated type with no default and no binding.
+    // BEP-104: `default implements` forbids associated types outright in v1
+    // (both abstract and defaulted, since projection/default-impl tables do
+    // not synthesize associated-type bindings for universal defaults).
+    for (assoc, default) in &iface_assoc_types {
+        if block.is_default {
+            conformance_diags.push((
+                TirTypeError::DefaultImplAbstractAssociatedType {
+                    interface: iface_qtn.clone(),
+                    name: assoc.clone(),
+                },
+                ImplDiagnosticLocation::InterfaceTarget,
+            ));
+        } else if default.is_none()
+            && !block
+                .associated_type_bindings
+                .iter()
+                .any(|b| b.name == *assoc)
+        {
+            conformance_diags.push((
+                TirTypeError::MissingImplAssociatedTypeBinding {
+                    interface: iface_qtn.clone(),
+                    name: assoc.clone(),
                 },
                 ImplDiagnosticLocation::InterfaceTarget,
             ));
         }
+    }
+    // Bindings written on the `implements` target are rejected — the
+    // block's `type Name = …` is the only binding site.
+    if let baml_compiler2_hir::type_ref::TypeRefKind::Path {
+        associated_type_bindings,
+        ..
+    } = &block.type_refs[block.interface_target].kind
+        && !associated_type_bindings.is_empty()
+    {
+        conformance_diags.push((
+            TirTypeError::AssociatedTypeBindingsOnImplementsTarget {
+                interface: iface_qtn,
+            },
+            ImplDiagnosticLocation::InterfaceTarget,
+        ));
     }
 
     // Tag each diagnostic with its origin. Deterministic order for stable output.
@@ -634,7 +632,7 @@ pub fn impl_data<'db>(
         .collect();
 
     Ok(ImplData {
-        interface: iface_loc,
+        interface,
         interface_args,
         for_ty_pattern,
         generic_params,
@@ -1029,7 +1027,7 @@ pub fn validate_impl_signatures<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     impl_loc: baml_compiler2_hir::loc::ImplLoc<'db>,
 ) -> Vec<(TirTypeError, ImplDiagnosticLocation)> {
-    use baml_compiler2_hir::item_data::{function_data, impl_block_data, interface_data};
+    use baml_compiler2_hir::item_data::{function_data, impl_block_data};
 
     let mut diags = Vec::new();
     let file = impl_loc.file(db);
@@ -1047,255 +1045,20 @@ pub fn validate_impl_signatures<'db>(
                 ImplDiagnosticLocation::ForTarget,
             )];
         }
-        // `ImplData::interface` is source-loc based, so a source impl whose
-        // target is a mounted interface cannot enter the declaration-body
-        // conformance path below. Its loc-free `impl_facts`, however, already
-        // owns the canonical lowered header used by selection/export. Replay
-        // the validations that depend only on those SAME facts: this preserves
-        // E0138/E0135/E0139 for out-of-body impls and applies the interface's
-        // `requires` obligations to both in-body and out-of-body impls. Return
-        // after this slice so the source-backed path cannot report anything
-        // twice.
-        Err(ImplDataError::InterfaceUnresolved { .. }) => {
-            use crate::impls::ImplHeaderResolution;
-
-            let out_of_body = block.origin == baml_compiler2_ast::ImplOrigin::OutOfBody;
-
-            let (facts, for_ty, validate_requires) = match crate::impls::impl_facts(db, impl_loc) {
-                ImplHeaderResolution::Unresolved => return diags,
-                ImplHeaderResolution::Poisoned { unconstrained } => {
-                    if out_of_body {
-                        for name in unconstrained {
-                            diags.push((
-                                TirTypeError::UnconstrainedImplTypeParam { name: name.clone() },
-                                ImplDiagnosticLocation::Bound,
-                            ));
-                        }
-                    }
-                    return diags;
-                }
-                ImplHeaderResolution::NotImplementor { target, facts } => {
-                    if out_of_body {
-                        diags.push((
-                            TirTypeError::ImplTargetNotConcrete {
-                                target: target.clone(),
-                            },
-                            ImplDiagnosticLocation::ForTarget,
-                        ));
-                    }
-                    (facts, target.clone(), false)
-                }
-                ImplHeaderResolution::Resolved(facts) => {
-                    (facts, facts.for_ty_pattern.to_plain(), true)
-                }
-            };
-            let interface = facts.interface.to_plain();
-            // A successful loc-free resolution with no source `InterfaceLoc`
-            // should mean exactly a mounted interface. Keep this guard
-            // fail-closed if another unresolved source shape is introduced.
-            let Some(crate::package_interface::ExportedType::Interface {
-                self_param: iface_self_param,
-                generic_params: iface_generic_params,
-                fields: iface_fields,
-                required_methods,
-                default_methods,
-                ..
-            }) = crate::package_interface::mounted_type_row(db, &interface.name)
-            else {
-                return diags;
-            };
-            if out_of_body {
-                if block.is_default {
-                    if interface.name.root() != current_package {
-                        diags.push((
-                            TirTypeError::DefaultImplOrphan {
-                                interface: interface.name.clone(),
-                            },
-                            ImplDiagnosticLocation::InterfaceTarget,
-                        ));
-                    }
-                } else {
-                    diags.extend(orphan_violation(
-                        current_package,
-                        &interface.name,
-                        &for_ty,
-                        &interface.generics,
-                    ));
-                }
-            }
-
-            let bounds: TypeVarBoundsMap = facts
-                .generic_params
-                .iter()
-                .map(|(param, bounds)| {
-                    (
-                        param.clone(),
-                        bounds
-                            .iter()
-                            .map(baml_type::interned::ClosedInterface::to_plain)
-                            .collect(),
-                    )
-                })
-                .collect();
-            let ctx = crate::facts::Facts::with_bounds(
-                db,
-                impl_loc.file(db).source_root(db),
-                bounds.clone().into_iter().collect(),
-            );
-            // E0125: mounted interface exports carry their transitive
-            // `requires` closure in symbolic form. Realize that closure with
-            // this impl's receiver and interface arguments, normalize any
-            // `Self.member` projections through the same fact oracle as the
-            // source-interface path, then ask the shared membership oracle.
-            if validate_requires {
-                for required in crate::impls::direct_requires_closure_plain(
-                    db,
-                    &interface,
-                    &for_ty,
-                    crate::impls::REQUIRES_CLOSURE_FUEL,
-                ) {
-                    let required_ty = baml_type::normalize::normalize(&required.to_ty(), &ctx);
-                    if baml_type::contains_error(&required_ty) {
-                        continue;
-                    }
-                    let Some(required) = required_ty.as_interface() else {
-                        continue;
-                    };
-                    let concrete = crate::impls::interned_ty(&for_ty);
-                    let required_interned =
-                        baml_type::interned::InferInterface::from_constraint(&required);
-                    if !crate::impls::implements_interface(db, &concrete, &required_interned) {
-                        diags.push((
-                            TirTypeError::MissingRequiredInterface {
-                                interface: interface.name.clone(),
-                                required,
-                            },
-                            ImplDiagnosticLocation::InterfaceTarget,
-                        ));
-                    }
-                }
-            }
-            // The source-interface path's binding-bound check, here over the
-            // header's realized bindings and the exported row's bound.
-            let realized_pins: Vec<(Name, baml_type::Ty)> = facts
-                .associated_types
-                .iter()
-                .map(|(name, ty)| (name.clone(), ty.to_plain()))
-                .collect();
-            diags.extend(associated_binding_violations(
-                &ctx,
-                &block.associated_type_bindings,
-                &interface.name,
-                &interface.generics,
-                &realized_pins,
-            ));
-
-            // E0116: field-type conformance (in-body impls of mounted interfaces).
-            if !iface_fields.is_empty()
-                && !out_of_body
-                && let Some(class) =
-                    baml_compiler2_hir::item_data::impl_enclosing_class(db, impl_loc)
-            {
-                let class_fields = crate::lower::resolve_class_fields(db, class);
-                let mut field_bindings =
-                    baml_type::unify::bind_type_vars(iface_generic_params, &interface.generics);
-                field_bindings.insert(iface_self_param.clone(), for_ty.clone());
-                for (iface_field_name, iface_field_ty, _) in iface_fields {
-                    let class_field_name = block
-                        .field_links
-                        .iter()
-                        .find(|l| l.interface_field == *iface_field_name)
-                        .map_or(iface_field_name, |l| &l.class_field);
-                    let Some((_, class_field_ty)) =
-                        class_fields.iter().find(|(n, _)| n == class_field_name)
-                    else {
-                        continue;
-                    };
-                    let declared = baml_type::normalize::normalize(
-                        &substitute_ty(iface_field_ty, &field_bindings),
-                        &ctx,
-                    );
-                    if !baml_type::normalize::equivalent(&declared, class_field_ty, &ctx) {
-                        diags.push((
-                            TirTypeError::InterfaceFieldTypeMismatch {
-                                interface: interface.name.clone(),
-                                field: iface_field_name.clone(),
-                                expected: declared,
-                                got: class_field_ty.clone(),
-                            },
-                            ImplDiagnosticLocation::InterfaceTarget,
-                        ));
-                    }
-                }
-            }
-
-            // E0120 / E0153: method signature & generic-bound conformance against
-            // the mounted interface's exported method signatures.
-            let impl_generic_names: Vec<ParamTy> = facts
-                .generic_params
-                .iter()
-                .map(|(n, _)| n.clone())
-                .collect();
-            let mut iface_bindings =
-                baml_type::unify::bind_type_vars(iface_generic_params, &interface.generics);
-            iface_bindings.insert(iface_self_param.clone(), for_ty.clone());
-            let self_bound = baml_type::Interface::new(
-                interface.name.clone(),
-                interface.generics.clone(),
-                Box::new([]),
-            );
-            let check = OverrideCheck {
-                db,
-                ctx: &ctx,
-                pkg_items: baml_compiler2_hir::package::package_items(db, pkg_id),
-                namespace: &pkg_info.namespace_path,
-                impl_generic_names: &impl_generic_names,
-                self_param: iface_self_param,
-                bounds: &bounds,
-                self_bound: &self_bound,
-                for_ty: &for_ty,
-                interface: &interface.name,
-            };
-            for &method_loc in &block.methods {
-                let method_name = function_data(db, method_loc).name.clone();
-                let Some(exported_method) = required_methods
-                    .iter()
-                    .chain(default_methods.iter())
-                    .find(|m| m.name == method_name)
-                else {
-                    continue; // unknown member → E0115
-                };
-                let raw_iface_fn = Ty::Function {
-                    params: exported_method.params.clone().into(),
-                    ret: Box::new(exported_method.return_type.clone()),
-                    throws: Box::new(exported_method.callable_throws.clone()),
-                };
-                check.check(
-                    &mut diags,
-                    method_loc,
-                    &exported_method.generic_params,
-                    &iface_bindings,
-                    |bindings| {
-                        baml_type::normalize::normalize(
-                            &substitute_ty(&raw_iface_fn, bindings),
-                            &ctx,
-                        )
-                    },
-                    &exported_method.generic_param_bounds,
-                );
-            }
+        // `impl_data`'s own diagnostics say why there is no header to judge.
+        Err(ImplDataError::InterfaceUnresolved { .. } | ImplDataError::Malformed) => {
             return diags;
         }
-        Err(ImplDataError::Malformed) => return diags,
     };
-    let Some(iface_qtn) = interface_loc_qtn(db, data.interface) else {
-        return diags;
-    };
+    let iface_qtn = layout::interface_head(db, data.interface);
+    // The implemented interface at the header's args. Its associated types stay
+    // unpinned: a signature naming one keeps it as `(X as I).Item`.
+    let implemented =
+        baml_type::Interface::new(iface_qtn.clone(), data.interface_args.clone(), Box::new([]));
 
     // The canonical algebra context: hir_ty's fact oracle carrying the impl's
     // own param env (TIR's `GlobalTypeContext` role).
     let pkg_items = baml_compiler2_hir::package::package_items(db, pkg_id);
-    let aliases = super::package_resolved_aliases(db, pkg_id);
     let bounds: TypeVarBoundsMap = data.generic_params.iter().cloned().collect();
     let ctx = crate::facts::Facts::with_bounds(
         db,
@@ -1303,66 +1066,42 @@ pub fn validate_impl_signatures<'db>(
         bounds.clone().into_iter().collect(),
     );
 
-    let iface_data = interface_data(db, data.interface);
-    let iface_self_param = super::interface_self_param(db, data.interface);
-    let iface_generic_params = crate::lower::interface_declared_params(db, data.interface);
-    let iface_pkg_info =
-        baml_compiler2_hir::file_package::file_package(db, data.interface.file(db));
-    let iface_pkg_items = baml_compiler2_hir::package::package_items(db, iface_pkg_info.root);
+    // The interface's declared types are written over its own frame; these
+    // realize them at this impl: its args, and `Self` = the for-type.
+    let iface_decls = layout::interface_assoc_decls(db, data.interface);
+    let mut iface_bindings =
+        baml_type::unify::bind_type_vars(&iface_decls.params, &data.interface_args);
+    iface_bindings.insert(iface_decls.self_param.clone(), data.for_ty_pattern.clone());
 
     // ── E0116: field-type conformance (in-body impls). ──
-    if !iface_data.fields.is_empty()
-        && matches!(data.origin, InterfaceImplOrigin::InBodyClass { .. })
+    if matches!(data.origin, InterfaceImplOrigin::InBodyClass { .. })
         && let Some(class) = baml_compiler2_hir::item_data::impl_enclosing_class(db, impl_loc)
     {
-        let class_fields = crate::lower::resolve_class_fields(db, class);
-        let iface_field_bounds = interface_declared_param_bounds(db, data.interface);
-        // Realize the interface's declared field types at the impl's interface args.
-        let iface_bindings =
-            baml_type::unify::bind_type_vars(&iface_generic_params, &data.interface_args);
-        // A field type may name `Self.Item`; realize it symbolically and
-        // substitute `Self -> for-type` last.
-        let self_bound =
-            baml_type::Interface::new(iface_qtn.clone(), data.interface_args.clone(), Box::new([]));
-        for iface_field in &iface_data.fields {
+        for (index, iface_field) in layout::interface_field_names(db, data.interface)
+            .iter()
+            .enumerate()
+        {
             // The satisfying class field: explicit link, else same name. Absent → E0124.
             let class_field_name = block
                 .field_links
                 .iter()
-                .find(|fl| fl.interface_field == iface_field.name)
-                .map_or(&iface_field.name, |fl| &fl.class_field);
-            let Some((_, class_field_ty)) = class_fields
+                .find(|fl| fl.interface_field == *iface_field)
+                .map_or(iface_field, |fl| &fl.class_field);
+            let Some((_, class_field_ty)) = crate::lower::resolve_class_fields(db, class)
                 .iter()
                 .find(|(name, _)| name == class_field_name)
             else {
                 continue;
             };
-            let mut lower_diags = Vec::new();
-            let declared = realize_with_symbolic_self(
-                db,
-                iface_pkg_items,
-                &iface_pkg_info.namespace_path,
-                &iface_generic_params,
-                &iface_self_param,
-                &iface_field_bounds,
-                &self_bound,
-                &data.for_ty_pattern,
-                &iface_bindings,
-                |scope| {
-                    lower_ref_in(
-                        scope,
-                        &iface_data.type_refs,
-                        iface_field.type_ref,
-                        &mut lower_diags,
-                    )
-                },
-            );
+            let declared = layout::interface_field_ty(db, data.interface, index)
+                .unwrap_or_else(|| unreachable!("a declared field has a type"));
+            let declared = substitute_ty(&declared, &iface_bindings);
             // Field types are invariant — the class field must be the same type.
             if !baml_type::normalize::equivalent(&declared, class_field_ty, &ctx) {
                 diags.push((
                     TirTypeError::InterfaceFieldTypeMismatch {
                         interface: iface_qtn.clone(),
-                        field: iface_field.name.clone(),
+                        field: iface_field.clone(),
                         expected: declared,
                         got: class_field_ty.clone(),
                     },
@@ -1469,135 +1208,50 @@ pub fn validate_impl_signatures<'db>(
     // lowered `Ty::Function` is a subtype of the interface method's realized
     // one. `Self` = for-type on both sides; the interface's generics bind to
     // `interface_args`. ──
-    let for_ty = data.for_ty_pattern.clone();
     let impl_generic_names: Vec<ParamTy> =
         data.generic_params.iter().map(|(n, _)| n.clone()).collect();
-    let iface_bindings =
-        baml_type::unify::bind_type_vars(&iface_generic_params, &data.interface_args);
-    let iface_bounds = interface_declared_param_bounds(db, data.interface);
-    let self_bound =
-        baml_type::Interface::new(iface_qtn.clone(), data.interface_args.clone(), Box::new([]));
     let check = OverrideCheck {
         db,
         ctx: &ctx,
         pkg_items,
         namespace: &pkg_info.namespace_path,
         impl_generic_names: &impl_generic_names,
-        self_param: &iface_self_param,
+        self_param: &iface_decls.self_param,
         bounds: &bounds,
-        self_bound: &self_bound,
-        for_ty: &for_ty,
-        interface: &iface_qtn,
+        implemented: &implemented,
+        for_ty: &data.for_ty_pattern,
+        iface_bindings: &iface_bindings,
     };
     for &method_loc in &data.methods {
-        let method_name = function_data(db, method_loc).name.clone();
-
-        // The interface method this override targets.
-        let iface_spec = if let Some(sig) = iface_data
-            .required_methods
-            .iter()
-            .find(|m| m.name == method_name)
-        {
-            InterfaceMethodSpec::from_required(iface_data, sig)
-        } else if let Some(&default_loc) = iface_data
-            .default_methods
-            .iter()
-            .find(|loc| function_data(db, **loc).name == method_name)
-        {
-            InterfaceMethodSpec::from_default(db, default_loc)
-        } else {
-            continue; // unknown member → E0115 (impl_data)
-        };
-
-        // The interface method's function type, realized at `interface_args`.
-        let iface_scope_generics =
-            super::append_params(&iface_generic_params, &iface_spec.generic_param_names());
-        let iface_method_bounds = method_generic_bound_interfaces(
-            db,
-            data.interface.file(db),
-            &iface_scope_generics,
-            &iface_bounds,
-            &iface_spec,
-        )
-        .into_iter()
-        .map(|(_, bounds)| bounds)
-        .collect::<Vec<_>>();
-        check.check(
-            &mut diags,
-            method_loc,
-            &iface_scope_generics[iface_generic_params.len()..],
-            &iface_bindings,
-            |bindings| {
-                realize_with_symbolic_self(
-                    db,
-                    iface_pkg_items,
-                    &iface_pkg_info.namespace_path,
-                    &iface_scope_generics,
-                    &iface_self_param,
-                    &iface_bounds,
-                    &self_bound,
-                    &for_ty,
-                    bindings,
-                    |scope| iface_spec.to_function_ty(scope, &mut Vec::new()),
-                )
-            },
-            &iface_method_bounds,
-        );
+        let method_name = &function_data(db, method_loc).name;
+        // An unknown member is E0115 (impl_data).
+        if let Some(iface_method) = layout::interface_method(db, data.interface, method_name) {
+            check.check(&mut diags, method_loc, iface_method);
+        }
     }
 
     // ── E0125: the for-type must implement each interface the implemented one
-    // `requires`. ──
-    {
-        // Diagnostics from re-lowering the clause are dropped on purpose: the
-        // interface's own declaration owns them.
-        let mut d = Vec::new();
-        for &required_ref in &iface_data.requires {
-            // A `requires` clause may project `Self.member`; realize it with
-            // `Self` bound to the implemented interface and `Self -> for_ty` last.
-            let required = realize_with_symbolic_self(
-                db,
-                iface_pkg_items,
-                &iface_pkg_info.namespace_path,
-                &iface_generic_params,
-                &iface_self_param,
-                &iface_bounds,
-                &self_bound,
-                &for_ty,
-                &iface_bindings,
-                |scope| {
-                    lower_ref_in_at(
-                        scope,
-                        &iface_data.type_refs,
-                        required_ref,
-                        crate::lower::TypePosition::ConstraintHead,
-                        &mut d,
-                    )
-                },
-            );
+    // `requires`. A for-type that did not lower is already diagnosed. ──
+    if !baml_type::contains_error(&data.for_ty_pattern) {
+        for required in crate::impls::owed_requires(db, &implemented, &data.for_ty_pattern) {
             // Reduce any `Self.member` projection in the realized obligation so
             // the associated pins below are concrete.
-            let required = baml_type::normalize::normalize(&required, &ctx);
-            let Ty::Interface(qtn, generics, assoc) = &required else {
-                continue;
-            };
+            let required = baml_type::normalize::normalize(&required.to_ty(), &ctx);
             // An ill-formed clause realizes to an obligation carrying the
             // error sentinel — a cascade off an error already reported at the
             // interface declaration.
             if baml_type::contains_error(&required) {
                 continue;
             }
-            let required_iface = baml_type::Interface {
-                name: qtn.clone(),
-                generics: generics.clone(),
-                associated_types: assoc.clone(),
+            let Some(required) = required.as_interface() else {
+                continue;
             };
-            if !implements_interface(db, &for_ty, &required_iface, aliases, |a, b| {
-                baml_type::normalize::is_subtype(a, b, &ctx)
-            }) {
+            if !crate::impls::implements_interface_in_env(db, &ctx, &data.for_ty_pattern, &required)
+            {
                 diags.push((
                     TirTypeError::MissingRequiredInterface {
                         interface: iface_qtn.clone(),
-                        required: required_iface,
+                        required,
                     },
                     ImplDiagnosticLocation::InterfaceTarget,
                 ));
@@ -1662,27 +1316,23 @@ struct OverrideCheck<'a, 'db> {
     impl_generic_names: &'a [ParamTy],
     self_param: &'a ParamTy,
     bounds: &'a TypeVarBoundsMap,
-    self_bound: &'a baml_type::Interface,
+    /// The implemented interface at the impl's args, unpinned.
+    implemented: &'a baml_type::Interface,
     for_ty: &'a Ty,
-    interface: &'a DeclName,
+    /// The interface's own frame (`Self` included) at this impl.
+    iface_bindings: &'a TypeBindings,
 }
 
 impl<'db> OverrideCheck<'_, 'db> {
     /// Check one override against the interface method it targets: E0120 (its
     /// function type must be a subtype of the interface method's, with the same
     /// generic arity) and E0276 (it may not add a generic bound the interface
-    /// method does not declare). `iface_method_params` are the interface
-    /// method's own generic params; `iface_fn` realizes its function type and
-    /// `iface_method_bounds` are its per-param bound conjunctions, both before
-    /// `iface_bindings` plus the method-param pairing are applied.
+    /// method does not declare).
     fn check(
         &self,
         diags: &mut Vec<(TirTypeError, ImplDiagnosticLocation)>,
         method_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
-        iface_method_params: &[ParamTy],
-        iface_bindings: &TypeBindings,
-        iface_fn: impl FnOnce(&TypeBindings) -> Ty,
-        iface_method_bounds: &[Vec<baml_type::Interface>],
+        iface_method: FunctionRef<'db>,
     ) {
         let method_name = &baml_compiler2_hir::item_data::function_data(self.db, method_loc).name;
         // The override's function type: Self = for-type; impl + method generics
@@ -1698,7 +1348,7 @@ impl<'db> OverrideCheck<'_, 'db> {
             &impl_scope_generics,
             self.self_param,
             self.bounds,
-            self.self_bound,
+            self.implemented,
             self.for_ty,
             &TypeBindings::default(),
             |scope| impl_spec.to_function_ty(scope, &mut Vec::new()),
@@ -1707,20 +1357,26 @@ impl<'db> OverrideCheck<'_, 'db> {
             **throws = crate::callable::callable_throws(self.db, method_loc).0;
         }
 
+        let iface_method_params = callable_user_generic_params(self.db, iface_method);
         let method_generic_arity_matches = impl_method_params.len() == iface_method_params.len();
-        let mut iface_method_bindings = iface_bindings.clone();
+        let mut iface_method_bindings = self.iface_bindings.clone();
         if method_generic_arity_matches {
             iface_method_bindings.extend(iface_method_params.iter().zip(impl_method_params).map(
-                |(iface_param, impl_param)| (iface_param.clone(), Ty::TypeVar(impl_param.clone())),
+                |((iface_param, _), impl_param)| {
+                    (iface_param.clone(), Ty::TypeVar(impl_param.clone()))
+                },
             ));
         }
-        let iface_fn = iface_fn(&iface_method_bindings);
+        let iface_fn = substitute_ty(
+            &interface_method_fn_ty(self.db, iface_method),
+            &iface_method_bindings,
+        );
         if !method_generic_arity_matches
             || !baml_type::normalize::is_subtype(&impl_fn, &iface_fn, self.ctx)
         {
             diags.push((
                 TirTypeError::InterfaceMethodSignatureMismatch {
-                    interface: self.interface.clone(),
+                    interface: self.implemented.name.clone(),
                     method: method_name.clone(),
                     expected: iface_fn,
                     got: impl_fn,
@@ -1739,10 +1395,10 @@ impl<'db> OverrideCheck<'_, 'db> {
             &impl_spec,
         );
         for (i, (param, impl_conjunction)) in impl_bounds.iter().enumerate() {
-            let iface_conjunction: Vec<baml_type::Interface> = iface_method_bounds
+            let iface_conjunction: Vec<baml_type::Interface> = iface_method_params
                 .get(i)
                 .into_iter()
-                .flatten()
+                .flat_map(|(_, bounds)| bounds)
                 .map(|bound| bound.map_tys(|ty| substitute_ty(ty, &iface_method_bindings)))
                 .collect();
             for impl_bound in impl_conjunction {
@@ -1753,7 +1409,7 @@ impl<'db> OverrideCheck<'_, 'db> {
                 if !entailed {
                     diags.push((
                         TirTypeError::InterfaceMethodAddsGenericBound {
-                            interface: self.interface.clone(),
+                            interface: self.implemented.name.clone(),
                             method: method_name.clone(),
                             param: param.clone(),
                             bound: impl_bound.clone(),
@@ -1766,561 +1422,54 @@ impl<'db> OverrideCheck<'_, 'db> {
     }
 }
 
-/// One `implements` block resolved for a specific *realized* `(interface, type)`
-/// pair, returned by [`get_implements_block`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedImpl<'db> {
-    /// The unique impl block — coherence guarantees at most one per realized
-    /// `(interface, type)`.
-    pub impl_loc: baml_compiler2_hir::loc::ImplLoc<'db>,
-    /// The impl's own generic params bound to the realized type arguments.
-    pub bindings: TypeBindings,
-}
-
-/// Recursion budget for verifying generic bounds: a bounded blanket can itself
-/// be satisfied by *another* blanket, so bound-checking re-enters the resolver.
-const BLANKET_IMPL_BOUND_DEPTH: u32 = 16;
-
-/// Whether `ty` is a concrete receiver — a value whose runtime type pins a
-/// single static impl. A bare blanket `implement<T> I for T` applies ONLY to
-/// these.
-fn is_concrete_receiver(ty: &Ty) -> bool {
-    matches!(
-        ty,
-        Ty::Class(..)
-            | Ty::Enum(..)
-            | Ty::Int
-            | Ty::Bigint
-            | Ty::Float
-            | Ty::String
-            | Ty::Bool
-            | Ty::Null
-            | Ty::Uint8Array
-            | Ty::List(..)
-            | Ty::Map { .. }
-            | Ty::Future(..)
-            | Ty::Type
-            | Ty::Resource
-            | Ty::PromptAst
-    )
-}
-
-/// Substitute an interface bound's own generics + associated types through
-/// `bindings` — a bound may reference sibling impl params.
-pub fn substitute_interface(
-    iface: &baml_type::Interface,
-    bindings: &TypeBindings,
-) -> baml_type::Interface {
-    baml_type::Interface {
-        name: iface.name.clone(),
-        generics: iface
-            .generics
-            .iter()
-            .map(|g| substitute_ty(g, bindings))
-            .collect(),
-        associated_types: iface
-            .associated_types
-            .iter()
-            .map(|(name, ty)| (name.clone(), substitute_ty(ty, bindings)))
-            .collect(),
-    }
-}
-
-/// Three-valued outcome of looking up an `implements` block for a realized
-/// `(interface, concrete implementor)` pair.
-///
-/// Distinguishes a proved absence (`NotFound`) from alias-expansion exhaustion
-/// (`Exhausted`) so coherence checks never refute an overlap on an exhausted
-/// match.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ImplLookup<'db> {
-    /// A unique matching `implements` block was found.
-    Found(ResolvedImpl<'db>),
-    /// Every candidate `implements` block was provably refuted.
-    NotFound,
-    /// At least one candidate could neither be matched nor refuted because
-    /// alias expansion or blanket-bound recursion hit its limit.
-    Exhausted,
-}
-
-/// Three-valued [`get_implements_block`] distinguishing proved non-existence
-/// from alias-expansion exhaustion.
-pub fn lookup_implements_block<'db>(
+/// The function type an interface method declares, over the interface's frame
+/// plus the method's own generics.
+fn interface_method_fn_ty<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    pkg_id: baml_base::SourceRoot,
-    concrete_ty: &Ty,
-    requested_iface: &baml_type::Interface,
-    aliases: &dyn baml_type::unify::AliasMap,
-) -> ImplLookup<'db> {
-    lookup_implements_block_within_depth(
-        db,
-        pkg_id,
-        concrete_ty,
-        requested_iface,
-        aliases,
-        BLANKET_IMPL_BOUND_DEPTH,
-    )
-}
-
-/// The unique `implements` block by which a fully *realized* concrete type
-/// implements a fully *realized* interface — the canonical
-/// `(interface, concrete implementor)` → impl lookup.
-pub fn get_implements_block<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    pkg_id: baml_base::SourceRoot,
-    concrete_ty: &Ty,
-    requested_iface: &baml_type::Interface,
-    aliases: &dyn baml_type::unify::AliasMap,
-) -> Option<ResolvedImpl<'db>> {
-    match lookup_implements_block(db, pkg_id, concrete_ty, requested_iface, aliases) {
-        ImplLookup::Found(resolved) => Some(resolved),
-        ImplLookup::NotFound | ImplLookup::Exhausted => None,
-    }
-}
-
-/// Collect the package of every qualified type name occurring in `ty`.
-fn collect_ty_packages(ty: &Ty, out: &mut Vec<baml_base::SourceRoot>) {
-    let push = |qtn: &DeclName, out: &mut Vec<baml_base::SourceRoot>| {
-        if !out.contains(&qtn.root()) {
-            out.push(qtn.root());
+    method: FunctionRef<'db>,
+) -> Ty {
+    let signature = callable_signature(db, method);
+    // Exported rows already carry ground projections reduced.
+    let reduce = |ty: &Ty| crate::impls::reduce_ground_projections_plain(db, ty, 8);
+    let throws = match method {
+        // An interface method must write its `throws`; one that does not is
+        // reported at its declaration.
+        DeclRef::Source(function)
+            if baml_compiler2_hir::item_data::function_data(db, function)
+                .throws
+                .is_none() =>
+        {
+            Ty::error()
         }
+        DeclRef::Source(_) | DeclRef::External(_) => callable_throws_of(db, method).clone(),
     };
-    match ty {
-        Ty::Class(qtn, args) | Ty::GenericTypeAlias(qtn, args) => {
-            push(qtn, out);
-            for a in args {
-                collect_ty_packages(a, out);
-            }
-        }
-        Ty::Interface(qtn, args, assoc) => {
-            push(qtn, out);
-            for a in args {
-                collect_ty_packages(a, out);
-            }
-            for (_, t) in assoc {
-                collect_ty_packages(t, out);
-            }
-        }
-        Ty::Enum(qtn) | Ty::EnumVariant(qtn, _) | Ty::TypeAlias(qtn) => push(qtn, out),
-        Ty::List(inner) => {
-            collect_ty_packages(inner, out);
-        }
-        Ty::Map { key, value, .. } | Ty::Future(key, value) => {
-            collect_ty_packages(key, out);
-            collect_ty_packages(value, out);
-        }
-        Ty::Union(members) | Ty::Tuple(members) => {
-            for m in members {
-                collect_ty_packages(m, out);
-            }
-        }
-        Ty::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            for p in params {
-                collect_ty_packages(&p.ty, out);
-            }
-            collect_ty_packages(ret, out);
-            collect_ty_packages(throws, out);
-        }
-        Ty::AssociatedTypeProjection {
-            base, interface, ..
-        } => {
-            collect_ty_packages(base, out);
-            collect_interface_packages(interface, out);
-        }
-        // No qualified name: primitives, literals, type variables, sentinels.
-        Ty::Int
-        | Ty::Bigint
-        | Ty::Float
-        | Ty::String
-        | Ty::Bool
-        | Ty::Null
-        | Ty::Uint8Array
-        | Ty::Literal(..)
-        | Ty::TypeVar(..)
-        | Ty::Type
-        | Ty::Resource
-        | Ty::PromptAst
-        | Ty::Unknown
-        | Ty::Never
-        | Ty::Error => {}
-    }
-}
-
-/// [`collect_ty_packages`] for an interface constraint.
-fn collect_interface_packages(iface: &baml_type::Interface, out: &mut Vec<baml_base::SourceRoot>) {
-    if !out.contains(&iface.name.root()) {
-        out.push(iface.name.root());
-    }
-    for g in &iface.generics {
-        collect_ty_packages(g, out);
-    }
-    for (_, t) in &iface.associated_types {
-        collect_ty_packages(t, out);
-    }
-}
-
-/// Universal (∀) interface membership — the single seam every membership
-/// consumer calls. True iff EVERY realized instantiation of `concrete`
-/// implements `interface`. FROZEN CONTRACT: callers depend only on this
-/// signature.
-pub fn implements_interface(
-    db: &dyn baml_compiler2_hir::Db,
-    concrete: &Ty,
-    interface: &baml_type::Interface,
-    aliases: &HashMap<DeclName, Ty>,
-    mut is_subtype: impl FnMut(&Ty, &Ty) -> bool,
-) -> bool {
-    // Derived capabilities have no source impl block to find. The normalizer
-    // proves their membership using the caller's parameter environment.
-    if interface
-        .name
-        .is_lang_root_type(lang_roots(db), baml_base::LangPackage::Reflect, "AnyClass")
-        || crate::impls::is_compare_interface(db, &interface.name)
-        || (interface.generics.is_empty()
-            && interface.associated_types.is_empty()
-            && crate::impls::interface_default_impl(db, &interface.name).is_some())
-    {
-        return is_subtype(concrete, &interface.to_ty());
-    }
-
-    // The orphan rule keeps a legal impl of `(concrete, interface)` in the
-    // package of some type that *appears in the query*.
-    let mut roots = Vec::new();
-    collect_ty_packages(concrete, &mut roots);
-    collect_interface_packages(interface, &mut roots);
-
-    let realized = baml_type::RealizedTy::try_from(concrete).is_ok()
-        && baml_type::RealizedTy::try_from(&interface.to_ty()).is_ok();
-    for pkg_id in roots {
-        let found = if realized {
-            get_implements_block(db, pkg_id, concrete, interface, aliases).is_some()
-        } else {
-            type_implements_interface(db, pkg_id, concrete, interface, aliases, &mut is_subtype)
-        };
-        if found {
-            return true;
-        }
-    }
-    false
-}
-
-/// Symbolic universal membership — the type-var-bearing backend of
-/// [`implements_interface`].
-pub fn type_implements_interface(
-    db: &dyn baml_compiler2_hir::Db,
-    pkg_id: baml_base::SourceRoot,
-    concrete: &Ty,
-    interface: &baml_type::Interface,
-    aliases: &HashMap<DeclName, Ty>,
-    mut is_subtype: impl FnMut(&Ty, &Ty) -> bool,
-) -> bool {
-    let mut packages = vec![pkg_id];
-    packages.extend(baml_compiler2_hir::package::package_dependency_closure(
-        db, pkg_id,
-    ));
-    for pkg in packages {
-        for &impl_loc in package_impl_locs(db, pkg) {
-            let Ok(data) = impl_data(db, impl_loc).as_ref() else {
-                continue;
-            };
-            let ImplHeadMatch::Matched(bindings) =
-                match_impl_head(db, data, concrete, interface, aliases)
-            else {
-                continue;
-            };
-            if impl_bounds_hold_symbolic(data, &bindings, &mut is_subtype) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// [`lookup_implements_block`] with an explicit recursion budget.
-fn lookup_implements_block_within_depth<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    pkg_id: baml_base::SourceRoot,
-    concrete_ty: &Ty,
-    requested_iface: &baml_type::Interface,
-    aliases: &dyn baml_type::unify::AliasMap,
-    depth: u32,
-) -> ImplLookup<'db> {
-    debug_assert!(
-        !contains_typevar(concrete_ty)
-            && requested_iface
-                .generics
-                .iter()
-                .all(|arg| !contains_typevar(arg))
-            && requested_iface
-                .associated_types
-                .iter()
-                .all(|(_, ty)| !contains_typevar(ty)),
-        "get_implements_block requires a fully-realized (interface, type); an unrealized \
-         receiver dispatches dynamically via a runtime virtual call, never here"
-    );
-
-    let mut packages = vec![pkg_id];
-    packages.extend(baml_compiler2_hir::package::package_dependency_closure(
-        db, pkg_id,
-    ));
-
-    let mut saw_exhausted = false;
-    for pkg in packages {
-        for &impl_loc in package_impl_locs(db, pkg) {
-            let Ok(data) = impl_data(db, impl_loc).as_ref() else {
-                continue;
-            };
-            // Structural match: exact interface head, the bare-blanket guard,
-            // joint for-type + interface-arg unification, and associated pins.
-            let bindings = match match_impl_head(db, data, concrete_ty, requested_iface, aliases) {
-                ImplHeadMatch::Matched(bindings) => bindings,
-                ImplHeadMatch::Mismatch => continue,
-                ImplHeadMatch::Exhausted => {
-                    saw_exhausted = true;
-                    continue;
-                }
-            };
-
-            // Generic bounds must hold: a bound `T extends I` is satisfied iff
-            // the bound type itself implements `I` — possibly via another
-            // blanket impl, hence the bounded re-entry.
-            let mut bound_failed = false;
-            let mut bound_exhausted = false;
-            'bounds: for (name, bounds) in &data.generic_params {
-                let Some(actual) = bindings.get(name) else {
-                    continue;
-                };
-                for bound in bounds {
-                    let bound = substitute_interface(bound, &bindings);
-                    // A bound still mentioning an unbound param can't be checked
-                    // statically here; treat it as vacuously satisfied.
-                    if bound.generics.iter().any(contains_typevar)
-                        || bound
-                            .associated_types
-                            .iter()
-                            .any(|(_, ty)| contains_typevar(ty))
-                    {
-                        continue;
-                    }
-                    if depth == 0 {
-                        bound_exhausted = true;
-                        continue;
-                    }
-                    match lookup_implements_block_within_depth(
-                        db,
-                        pkg_id,
-                        actual,
-                        &bound,
-                        aliases,
-                        depth - 1,
-                    ) {
-                        ImplLookup::Found(_) => {}
-                        ImplLookup::NotFound => {
-                            bound_failed = true;
-                            break 'bounds;
-                        }
-                        ImplLookup::Exhausted => {
-                            bound_exhausted = true;
-                        }
-                    }
-                }
-            }
-            if bound_failed {
-                continue;
-            }
-            if bound_exhausted {
-                saw_exhausted = true;
-                continue;
-            }
-
-            // Unique by coherence — the first full match is the only match.
-            return ImplLookup::Found(ResolvedImpl { impl_loc, bindings });
-        }
-    }
-    if saw_exhausted {
-        ImplLookup::Exhausted
-    } else {
-        ImplLookup::NotFound
-    }
-}
-
-enum ImplHeadMatch {
-    Matched(TypeBindings),
-    Mismatch,
-    Exhausted,
-}
-
-/// Structurally match one impl against a requested `(concrete, interface)`.
-/// Declared generic *bounds* are NOT checked here.
-fn match_impl_head<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    data: &ImplData<'db>,
-    concrete: &Ty,
-    requested_iface: &baml_type::Interface,
-    aliases: &dyn baml_type::unify::AliasMap,
-) -> ImplHeadMatch {
-    if interface_loc_qtn(db, data.interface).as_ref() != Some(&requested_iface.name)
-        || data.interface_args.len() != requested_iface.generics.len()
-    {
-        return ImplHeadMatch::Mismatch;
-    }
-    let alias_ctx = baml_type::unify::AliasEquivCtx {
-        aliases,
-        lang: lang_roots(db),
-        tuple_elements: baml_type::unify::TupleElements::StopAtDisjoint,
+    let (required, optional): (Vec<_>, Vec<_>) = signature
+        .params
+        .iter()
+        .partition(|param| param.mode == baml_type::FunctionParamMode::Required);
+    let function = Ty::Function {
+        params: required
+            .into_iter()
+            .chain(optional)
+            .map(|param| baml_type::FunctionParamTy {
+                name: param.name.clone(),
+                ty: reduce(&param.ty),
+                mode: param.mode,
+            })
+            .collect(),
+        ret: Box::new(reduce(&signature.return_type)),
+        throws: Box::new(throws),
     };
-    let param_names: Vec<ParamTy> = data
+    // An override is not handed the effect a caller infers for a callback with
+    // no `throws`; as a callback it has to accept, one that never throws is the
+    // weakest demand.
+    let effects: TypeBindings = signature
         .generic_params
         .iter()
-        .map(|(name, _)| name.clone())
+        .filter(|param| baml_type::is_synthetic_effect_param(param.name()))
+        .map(|param| (param.clone(), Ty::never()))
         .collect();
-    let mut steps = super::MAX_ALIAS_STEPS;
-    let Some(for_ty_pattern) =
-        super::expand_alias_head_for_match(&data.for_ty_pattern, &alias_ctx, &mut steps)
-    else {
-        return ImplHeadMatch::Exhausted;
-    };
-    let Some(concrete) = super::expand_alias_head_for_match(concrete, &alias_ctx, &mut steps)
-    else {
-        return ImplHeadMatch::Exhausted;
-    };
-    if let Ty::TypeVar(name) = for_ty_pattern.as_ref()
-        && param_names.contains(name)
-        && !is_concrete_receiver(concrete.as_ref())
-    {
-        return ImplHeadMatch::Mismatch;
-    }
-    let mut pairs: Vec<(&Ty, &Ty)> = Vec::with_capacity(1 + requested_iface.generics.len());
-    pairs.push((for_ty_pattern.as_ref(), concrete.as_ref()));
-    pairs.extend(data.interface_args.iter().zip(&requested_iface.generics));
-    let bindings = match match_ty_patterns_checked(&pairs, &param_names, &alias_ctx) {
-        PatternMatchResult::Matched(bindings) => bindings,
-        PatternMatchResult::Mismatch => return ImplHeadMatch::Mismatch,
-        PatternMatchResult::Exhausted => return ImplHeadMatch::Exhausted,
-    };
-
-    let associated_types_agree =
-        requested_iface
-            .associated_types
-            .iter()
-            .all(|(name, requested_ty)| {
-                match data.associated_types.iter().find(|(n, _)| n == name) {
-                    Some((_, impl_ty)) => {
-                        alias_ctx.equivalent(&substitute_ty(impl_ty, &bindings), requested_ty)
-                    }
-                    None => true,
-                }
-            });
-    if associated_types_agree {
-        ImplHeadMatch::Matched(bindings)
-    } else {
-        ImplHeadMatch::Mismatch
-    }
-}
-
-/// Whether every declared bound the match *pinned* holds, discharged through
-/// `is_subtype`. A param the match left free, or a bound still mentioning a
-/// free param, is deferred.
-fn impl_bounds_hold_symbolic(
-    data: &ImplData<'_>,
-    bindings: &TypeBindings,
-    is_subtype: &mut impl FnMut(&Ty, &Ty) -> bool,
-) -> bool {
-    data.generic_params.iter().all(|(name, bounds)| {
-        let Some(actual) = bindings.get(name) else {
-            return true;
-        };
-        bounds.iter().all(|bound| {
-            let bound = substitute_interface(bound, bindings);
-            if bound.generics.iter().any(contains_typevar)
-                || bound
-                    .associated_types
-                    .iter()
-                    .any(|(_, ty)| contains_typevar(ty))
-            {
-                return true;
-            }
-            is_subtype(actual, &bound.to_ty())
-        })
-    })
-}
-
-/// When `concrete` *almost* implements the interface `requested` via some impl
-/// block — the implementor shape matches but a concrete generic bound fails —
-/// return the first failing `(param, required_bound_as_ty, actual_arg)`.
-/// Diagnostic-only.
-pub fn first_failing_impl_bound(
-    db: &dyn baml_compiler2_hir::Db,
-    pkg_id: baml_base::SourceRoot,
-    concrete: &Ty,
-    requested: &Ty,
-    aliases: &HashMap<DeclName, Ty>,
-    mut is_subtype: impl FnMut(&Ty, &Ty) -> bool,
-) -> Option<(Name, Ty, Ty)> {
-    let Ty::Interface(requested_qtn, requested_args, _) = requested else {
-        return None;
-    };
-    let mut packages = vec![pkg_id];
-    packages.extend(baml_compiler2_hir::package::package_dependency_closure(
-        db, pkg_id,
-    ));
-    for pkg in packages {
-        for &impl_loc in package_impl_locs(db, pkg) {
-            let Ok(data) = impl_data(db, impl_loc).as_ref() else {
-                continue;
-            };
-            // Only an impl of the requested interface can "almost" satisfy it.
-            if interface_loc_qtn(db, data.interface).as_ref() != Some(requested_qtn) {
-                continue;
-            }
-            let param_names: Vec<ParamTy> = data
-                .generic_params
-                .iter()
-                .map(|(name, _)| name.clone())
-                .collect();
-            let mut pairs: Vec<(&Ty, &Ty)> = vec![(&data.for_ty_pattern, concrete)];
-            if data.interface_args.len() == requested_args.len() {
-                pairs.extend(data.interface_args.iter().zip(requested_args));
-            }
-            let Some(bindings) = match_ty_patterns(
-                &pairs,
-                &param_names,
-                &baml_type::unify::AliasEquivCtx {
-                    aliases,
-                    lang: lang_roots(db),
-                    tuple_elements: baml_type::unify::TupleElements::StopAtDisjoint,
-                },
-            ) else {
-                continue;
-            };
-            for (name, bounds) in &data.generic_params {
-                let Some(actual) = bindings.get(name) else {
-                    continue;
-                };
-                for bound in bounds {
-                    let bound = substitute_interface(bound, &bindings);
-                    if bound.generics.iter().any(contains_typevar)
-                        || bound
-                            .associated_types
-                            .iter()
-                            .any(|(_, ty)| contains_typevar(ty))
-                    {
-                        continue;
-                    }
-                    let bound_ty = bound.to_ty();
-                    if !is_subtype(actual, &bound_ty) {
-                        return Some((name.name().clone(), bound_ty, actual.clone()));
-                    }
-                }
-            }
-        }
-    }
-    None
+    substitute_ty(&function, &effects)
 }
 
 #[cfg(test)]
@@ -2405,41 +1554,6 @@ mod tests {
     }
 
     #[test]
-    fn collect_ty_packages_covers_head_and_nested_covered_args() {
-        let ty = Ty::Class(
-            qtn("user", "Box"),
-            Box::new([Ty::Enum(qtn("dep", "Meters"))]),
-        );
-        let mut out = Vec::new();
-        collect_ty_packages(&ty, &mut out);
-        assert!(
-            out.contains(&crate::test_heads::root("user")),
-            "for-type head package, got {out:?}"
-        );
-        assert!(
-            out.contains(&crate::test_heads::root("dep")),
-            "nested covered-arg package, got {out:?}"
-        );
-    }
-
-    #[test]
-    fn collect_interface_packages_covers_head_args_and_pins() {
-        let iface = baml_type::Interface::new(
-            qtn("ifacepkg", "Conv"),
-            Box::new([Ty::Class(qtn("argpkg", "Meters"), Box::new([]))]),
-            Box::new([(Name::new("Out"), Ty::Enum(qtn("pinpkg", "Unit")))]),
-        );
-        let mut out = Vec::new();
-        collect_interface_packages(&iface, &mut out);
-        for pkg in ["ifacepkg", "argpkg", "pinpkg"] {
-            assert!(
-                out.contains(&crate::test_heads::root(pkg)),
-                "missing {pkg}, got {out:?}"
-            );
-        }
-    }
-
-    #[test]
     fn coherence_detects_overlap_through_nested_generic_alias_in_impl_pattern() {
         let (db, root) = crate::test_heads::make_test_db(
             r#"
@@ -2480,9 +1594,9 @@ implement<T> Ready for Box<{wrap65_t}> {{}}
 implement<T extends Ready> Marker for T {{}}
 implement Marker for Box<{int_lists65}> {{}}
 implement<T> CyclicIface for Loop<T> {{}}
-implement<T> BadIface for Bad<T> {{}}
+implement<T> BadIface for Box<Bad<T>> {{}}
 implement<T extends BadIface> CyclicMarker for T {{}}
-implement CyclicMarker for int {{}}
+implement CyclicMarker for Box<int> {{}}
 "#
         );
         let (db, root) = crate::test_heads::make_test_db(&source);
@@ -2490,12 +1604,11 @@ implement CyclicMarker for int {{}}
         assert_eq!(
             violations.len(),
             2,
-            "expected Wrap^65 definite overlap + Bad<T> exhausted-bound indeterminate overlap, got {violations:?}"
+            "expected Wrap^65 definite overlap + Box<Bad<T>> exhausted-bound indeterminate overlap, got {violations:?}"
         );
         assert!(!violations[0].indeterminate);
         assert!(violations[1].indeterminate);
 
-        let aliases = crate::interfaces::normalized_alias_map(&db, root);
         let loop_int = Ty::GenericTypeAlias(
             DeclName::in_root(root, Vec::new(), Name::new("Loop")),
             Box::new([Ty::Int]),
@@ -2505,9 +1618,13 @@ implement CyclicMarker for int {{}}
             Box::new([]),
             Box::new([]),
         );
-        assert_eq!(
-            lookup_implements_block(&db, root, &loop_int, &cyclic_iface, aliases),
-            ImplLookup::Exhausted
-        );
+        assert!(matches!(
+            crate::impls::resolve_impl_checked(
+                &db,
+                &crate::impls::interned_ty(&loop_int),
+                &baml_type::interned::InferInterface::from_constraint(&cyclic_iface),
+            ),
+            crate::impls::ImplResolution::Exhausted
+        ));
     }
 }

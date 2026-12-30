@@ -53,9 +53,10 @@ use baml_compiler2_ast::ast::FunctionOrigin;
 use baml_compiler2_hir::{
     contributions::Definition,
     item_data,
-    loc::{ClassLoc, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc},
+    loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc},
     namespace::NamespaceId,
 };
+use baml_compiler2_hir_ty::layout;
 use baml_type::{
     DeclName, Interface as InterfaceBound, ParamTy, PrimitiveType, QualifiedTypeName, RuntimeTy, Ty,
 };
@@ -341,7 +342,7 @@ impl SymbolId {
     fn impl_owner(db: &Db, viewer: SourceRoot, imp: ImplLoc<'_>) -> Option<Owner> {
         let data = impl_facts(db, imp)?;
         let vp = baml_compiler2_hir_ty::render::Viewpoint::user_facing(db, viewer);
-        let mut interface = vp.labelled_path(&interface_qtn(db, data.interface));
+        let mut interface = vp.labelled_path(&layout::interface_head(db, data.interface));
         if !data.interface_args.is_empty() {
             let args: Vec<String> = data
                 .interface_args
@@ -712,15 +713,6 @@ fn function_name(db: &Db, func: FunctionLoc<'_>) -> Name {
     item_data::function_data(db, func).name.clone()
 }
 
-fn interface_qtn(db: &Db, iface: InterfaceLoc<'_>) -> DeclName {
-    let pkg = baml_compiler2_hir::file_package::file_package(db, iface.file(db));
-    DeclName::in_root(
-        pkg.root,
-        pkg.namespace_path,
-        item_data::interface_data(db, iface).name.clone(),
-    )
-}
-
 fn class_qtn(db: &Db, class: ClassLoc<'_>) -> DeclName {
     let pkg = baml_compiler2_hir::file_package::file_package(db, class.file(db));
     DeclName::in_root(
@@ -961,7 +953,9 @@ impl<'db> ImplIndex<'db> {
         let mut ids: Vec<String> = self
             .exports
             .iter()
-            .filter(|(imp, _)| impl_facts(db, *imp).is_some_and(|data| data.interface == iface))
+            .filter(|(imp, _)| {
+                impl_facts(db, *imp).is_some_and(|data| data.interface == DeclRef::Source(iface))
+            })
             .map(|(_, export)| export.id.clone())
             .collect();
         ids.sort();
@@ -1180,7 +1174,7 @@ fn required_method_export(
 
 fn export_impl(db: &Db, viewer: SourceRoot, imp: ImplLoc<'_>) -> Option<ImplExport> {
     let data = impl_facts(db, imp)?;
-    let iface_qtn = interface_qtn(db, data.interface);
+    let iface_qtn = layout::interface_head(db, data.interface);
     let pkg = crate::render::package_label(
         db,
         viewer,
@@ -1201,14 +1195,19 @@ fn export_impl(db: &Db, viewer: SourceRoot, imp: ImplLoc<'_>) -> Option<ImplExpo
     let id = format!("X:{pkg}.impl[{iface_display} for {}]", for_ty.display);
 
     // Every method the impl supplies, rustdoc-style: the block's own
-    // overrides plus the interface's default methods it did not override.
+    // overrides plus the interface's default methods it did not override. A
+    // served interface has no source to list its defaults from.
     let mut methods: Vec<FunctionExport> = data
         .methods
         .iter()
         .map(|&loc| function_export(db, viewer, loc, false, Some(imp)))
         .collect();
     let overridden: Vec<String> = methods.iter().map(|m| m.name.clone()).collect();
-    for &default_loc in &item_data::interface_data(db, data.interface).default_methods {
+    let defaults = match data.interface {
+        DeclRef::Source(interface) => &item_data::interface_data(db, interface).default_methods[..],
+        DeclRef::External(_) => &[],
+    };
+    for &default_loc in defaults {
         if !overridden.contains(&function_name(db, default_loc).to_string()) {
             methods.push(function_export(db, viewer, default_loc, true, Some(imp)));
         }
@@ -1221,9 +1220,20 @@ fn export_impl(db: &Db, viewer: SourceRoot, imp: ImplLoc<'_>) -> Option<ImplExpo
         docstring: block_data.docstring.clone(),
         interface: baml_compiler2_hir_ty::render::Viewpoint::user_facing(db, viewer)
             .labelled_path(&iface_qtn),
-        interface_id: SymbolId::of_definition(db, viewer, Definition::Interface(data.interface))
-            .map(|id| id.to_string())
-            .unwrap_or_default(),
+        interface_id: SymbolId {
+            kind: IdKind::Type,
+            owner: Owner::Path {
+                package: crate::render::package_label(db, viewer, iface_qtn.root()).to_string(),
+                namespace: iface_qtn
+                    .namespace()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                name: iface_qtn.name().to_string(),
+            },
+            member: None,
+        }
+        .to_string(),
         interface_args: data
             .interface_args
             .iter()

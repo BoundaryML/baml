@@ -28,7 +28,7 @@ pub fn json_overrides(
     package: SourceRoot,
 ) -> Vec<(DeclName, &'static str)> {
     let mut overrides = Vec::new();
-    for &block in crate::impls::package_impl_locs(db, package) {
+    for &block in crate::impls::source_impl_locs(db, package) {
         let Some(facts) = crate::impls::impl_facts(db, block).resolved() else {
             continue;
         };

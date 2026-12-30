@@ -2071,7 +2071,7 @@ fn exported_impl_pairs(
     pkg_id: baml_base::SourceRoot,
 ) -> Vec<(baml_compiler2_hir::loc::ImplLoc<'_>, ExportedImpl)> {
     let mut rows = Vec::new();
-    for &block in crate::impls::package_impl_locs(db, pkg_id) {
+    for &block in crate::impls::source_impl_locs(db, pkg_id) {
         if baml_compiler2_hir::item_data::impl_block_data(db, block).is_default {
             continue;
         }
