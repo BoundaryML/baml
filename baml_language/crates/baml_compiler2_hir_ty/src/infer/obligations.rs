@@ -580,7 +580,12 @@ impl<'db> InferenceContext<'db> {
             // itself.
             let mut heads: Vec<InferInterface> = Vec::new();
             for reference in &references {
-                for head in crate::impls::requires_heads(self.db, reference, goal, 8) {
+                for head in crate::impls::requires_heads(
+                    self.db,
+                    reference,
+                    goal,
+                    crate::impls::REQUIRES_CLOSURE_FUEL,
+                ) {
                     if !heads.contains(&head) {
                         heads.push(head);
                     }
@@ -970,7 +975,7 @@ impl<'db> InferenceContext<'db> {
             return None;
         }
         let lang = baml_compiler2_hir::package::lang_roots(self.db);
-        let candidates: Vec<&'db crate::impls::ImplFacts<'db>> =
+        let mut candidates: Vec<&'db crate::impls::ImplFacts<'db>> =
             crate::impls::all_impl_facts(self.db, self.viewer())
                 .into_iter()
                 .filter(|facts| {
@@ -978,9 +983,33 @@ impl<'db> InferenceContext<'db> {
                         && !crate::impls::is_concrete_type_member(lang, &facts.interface.name, name)
                 })
                 .collect();
+        candidates.retain(|facts| {
+            let probe = self.probe();
+            let applies = self.probe_candidate(receiver, name, facts).is_some();
+            self.rollback_probe(probe);
+            applies
+        });
+        // An interface shadows the members of those it requires.
+        let shadowed = |interface: &InferInterface| {
+            candidates.iter().any(|facts| {
+                facts.interface.name != interface.name
+                    && crate::impls::interface_requires(
+                        self.db,
+                        facts.interface.as_reference(),
+                        interface,
+                        receiver,
+                        crate::impls::REQUIRES_CLOSURE_FUEL,
+                    )
+            })
+        };
+        let visible: Vec<_> = candidates
+            .iter()
+            .filter(|facts| !shadowed(facts.interface.as_reference()))
+            .copied()
+            .collect();
         // A default colliding with the confirmed impl undoes it.
         let probe = self.probe();
-        let explicit = self.confirm_unique(&candidates, |this, facts| {
+        let explicit = self.confirm_unique(&visible, |this, facts| {
             this.probe_candidate(receiver, name, facts)
         });
         // Check directly visible `default implements` interfaces alongside
@@ -1003,7 +1032,7 @@ impl<'db> InferenceContext<'db> {
                                 &facts.interface,
                                 interface,
                                 receiver,
-                                8,
+                                crate::impls::REQUIRES_CLOSURE_FUEL,
                             )
                     })
                 })
@@ -1124,7 +1153,13 @@ impl<'db> InferenceContext<'db> {
             let eq = crate::impls::AliasOnlyFacts::new(self.db);
             return references.iter().any(|have| {
                 crate::impls::head_satisfies(self.db, have, interface, &eq)
-                    || crate::impls::interface_requires(self.db, have, interface, ty, 8)
+                    || crate::impls::interface_requires(
+                        self.db,
+                        have,
+                        interface,
+                        ty,
+                        crate::impls::REQUIRES_CLOSURE_FUEL,
+                    )
             });
         }
         // A reducible projection reduces inside the canonical algebra; a
