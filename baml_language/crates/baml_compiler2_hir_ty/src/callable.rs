@@ -73,8 +73,8 @@ pub(crate) fn settle_throws(
 }
 
 /// What `function` throws: the declared clause when written, else the
-/// union its body's effect channel infers. Mutual recursion iterates to
-/// fixpoint from `never`.
+/// union its body and its parameter defaults infer (a default runs in the
+/// callee). Mutual recursion iterates to fixpoint from `never`.
 #[salsa::tracked(
     returns(clone),
     cycle_initial = callable_throws_cycle_initial,
@@ -97,9 +97,11 @@ pub fn callable_throws<'db>(
         // The body run's finalize unions any named members with the
         // inferred set.
         DeclaredThrows::Partial { .. } | DeclaredThrows::Omitted => {
-            crate::infer::infer_body(db, BodyOwnerId::Function(function))
-                .throws
-                .clone()
+            let body = &crate::infer::infer_body(db, BodyOwnerId::Function(function)).throws;
+            match crate::infer::parameter_defaults_throws(db, function) {
+                Some(defaults) => crate::infer::plain_union(vec![body.clone(), defaults.clone()]),
+                None => body.clone(),
+            }
         }
     })
 }

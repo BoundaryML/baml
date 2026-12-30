@@ -242,34 +242,9 @@ fn checked_declaration<'db>(
     let arg_index = |expr| args.iter().position(|arg| arg.expr == expr);
     context.enter_frame(super::frames::FrameKind::Template { params: inputs });
     let result = context.check_call_args(&body, call, callee, &hook_ty, false, &args);
-    // Defaults have a separate inference owner and are not part of the
-    // callable's body throws type. This synthetic call omits every optional
-    // argument, so their effects must also satisfy the hook's `throws never`.
-    let default_effect = source_hook.map(|hook| {
-        let defaults = super::infer_body(db, BodyOwnerId::ParameterDefaults(hook));
-        let type_args = context
-            .result
-            .call_plans
-            .get(&call)
-            .map_or(&[][..], |plan| plan.type_args.as_slice());
-        let throws = crate::lower::substitute_params(&Ty::from_plain(&defaults.throws), type_args);
-        context.record_throw(call, &throws);
-        // Preserve this instantiated effect through writeback so diagnostics
-        // can distinguish a throwing default from the hook body's effects.
-        let effect = body.exprs.alloc(Expr::Missing);
-        context.result.type_of_expr.insert(effect, throws);
-        effect
-    });
     let result = context.check_inferred(call, result, &expected);
     context.result.type_of_expr.insert(call, result);
     let result = context.finish(Some(&body));
-    let default_only_throws = matches!(
-        result.type_of_expr.get(&callee),
-        Some(baml_type::Ty::Function { throws, .. }) if **throws == baml_type::Ty::Never
-    ) && default_effect
-        .and_then(|expr| result.type_of_expr.get(&expr))
-        .is_some_and(|ty| *ty != baml_type::Ty::Never);
-
     // An input the hook does not accept, with the declarations that disagree.
     let input_mismatch = |index: usize, expected: &baml_type::Ty, got: &baml_type::Ty| {
         let expected = expected.spell(&viewpoint);
@@ -330,21 +305,11 @@ fn checked_declaration<'db>(
                         got.spell(&viewpoint)
                     )
                 }
-                TirTypeError::ThrowsContractViolation { extra, .. } => {
-                    let (source, inside) = if default_only_throws {
-                        (
-                            "hook's omitted default expressions",
-                            "the default expressions",
-                        )
-                    } else {
-                        ("hook", "the hook or its default expressions")
-                    };
-                    format!(
-                        "The {source} may throw `{}`, but trace hooks require `throws never`.\n\
-                         help: Handle these errors inside {inside}.",
-                        extra.spell(&viewpoint)
-                    )
-                }
+                TirTypeError::ThrowsContractViolation { extra, .. } => format!(
+                    "The hook may throw `{}`, but trace hooks require `throws never`.\n\
+                     help: Handle these errors inside the hook or its default expressions.",
+                    extra.spell(&viewpoint)
+                ),
                 TirTypeError::UnresolvedName { .. } => format!(
                     "Cannot resolve `{hook_name}` in the target's declaration scope.\n\
                      help: Define the hook or use its qualified function name in \

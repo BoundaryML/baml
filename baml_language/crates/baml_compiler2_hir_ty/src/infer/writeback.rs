@@ -734,9 +734,11 @@ impl<'db> InferenceContext<'db> {
     /// The owner's thrown type. A closed clause IS the surface, VERBATIM:
     /// the written member order is kept, so it is not finalized. An open or
     /// omitted one is the inferred set, which an open clause's named part
-    /// joins (callers see declared + inferred).
+    /// joins (callers see declared + inferred). Parameter defaults have no
+    /// surface of their own: theirs is what they throw, for the function's.
     fn owner_throws(&mut self) -> Ty {
         let named = match self.throws_channels[0].clause.clone() {
+            _ if matches!(self.owner, BodyOwnerId::ParameterDefaults(_)) => None,
             ThrowsClause::Closed(declared) => return declared,
             ThrowsClause::Open { named } => Some(named),
             ThrowsClause::Inferred => None,
@@ -776,9 +778,15 @@ impl<'db> InferenceContext<'db> {
             && let ThrowsClause::Closed(declared) = self.throws_channels[0].clause.clone()
             && let Some(root) = self.body_root
         {
+            let mut contributions = std::mem::take(&mut self.throws_channels[0].contributions);
+            if let Some(function) = self.owner_function()
+                && let Some(defaults) = parameter_defaults_throws(self.db, function)
+            {
+                contributions.push((root, Ty::from_plain(defaults)));
+            }
             self.throws_contracts.push(ThrowsContract {
                 declared,
-                contributions: std::mem::take(&mut self.throws_channels[0].contributions),
+                contributions,
                 at: root,
             });
         }
