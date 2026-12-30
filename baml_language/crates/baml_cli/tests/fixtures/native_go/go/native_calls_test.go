@@ -591,9 +591,10 @@ func TestDeadlines(t *testing.T) {
 		t.Fatalf("WithOptions timeout = %#v", failure)
 	}
 	// A call that only computes past a WithOptions timeout returns its
-	// value, as today.
-	n, err := baml_sdk.Spin(context.Background(), 30_000_000, baml_sdk.WithOptions(baml_sdk.BamlOptions{Timeout: time.Millisecond}))
-	if err != nil || n != 30_000_000 {
+	// value, as today. The timeout leaves a busy machine time to start the
+	// call: one that ends before the call starts cancels it.
+	n, err := baml_sdk.Spin(context.Background(), 300_000_000, baml_sdk.WithOptions(baml_sdk.BamlOptions{Timeout: 50 * time.Millisecond}))
+	if err != nil || n != 300_000_000 {
 		t.Fatalf("Spin past a WithOptions timeout = %d, %v", n, err)
 	}
 	// A context deadline or cancel ends the wait for a call that only
