@@ -1,0 +1,730 @@
+"""Static ownership checker for the rules in ownership.md.
+
+State: each name has a mode (own / look / mut) and a status (live / moved / dropped), and there is a
+list of open loans (path, kind, holder). A path is a root name plus fields, cut off at the first
+array index with '*', because positions in an array are not told apart.
+
+Every rule is guarded by `self.on(rule)` so that evidence.py can switch one off and show that
+the interpreter then finds a real failure.
+"""
+import copy
+from syntax import N, parse, Fn, Cls
+
+RULES = {
+    'use-after-give': 'a name is dead once its value was given away or dropped',
+    'read-lent-mut': 'nobody else reads a place lent for change',
+    'write-lent': 'nobody else changes, gives away or drops a place that is lent',
+    'need-mut': 'changing something needs an owner or a `mut` borrow',
+    'give-borrowed': 'only an owner can give a value away',
+    'take-part': 'a field or element cannot be taken by naming it',
+    'frozen-field': 'a field without `mut` never changes',
+    'own-view': 'an object made of borrows cannot be owned',
+    'view-mut-from-look': 'a `mut` field cannot be filled from a look under `borrow mut`',
+    'loans-clause': 'everything loaned is listed in `loans`',
+    'loan-local': 'something that ends here cannot be loaned out',
+    'result-mut': 'a changeable result needs `mut` on the result or on every source',
+    'escape-block': 'a borrow cannot leave the block its source lives in',
+    'store-borrow': 'a borrow cannot be stored',
+    'scope-holds': 'a task keeps its borrows until the scope ends',
+    'task-local': 'a task cannot borrow what was made inside its scope',
+    'detached-borrow': 'a detached task cannot borrow',
+    'once': 'a closure that gives something away is called once',
+    'guard': 'a lock stays with the name that took it, in the function that took it',
+    'mark': '`own` / `mut` must be written at the call',
+    'capture-mut': 'a closure lists what it changes',
+}
+COPY = ('int', 'string', 'bool', 'void', 'float')
+UNK = ('?',)
+
+
+def is_copy(t): return t[0] in COPY
+
+
+def overlap(a, b):
+    if a[0] != b[0]: return False
+    for x, y in zip(a[1], b[1]):
+        if x == '*' or y == '*': return True
+        if x != y: return False
+    return True
+
+
+class Var:
+    def __init__(s, uid, name, mode, ty, depth, param=False):
+        s.uid, s.name, s.mode, s.ty, s.depth, s.param = uid, name, mode, ty, depth, param
+        s.status, s.why, s.allowed, s.frozen_own, s.guard = 'live', '', None, False, False
+
+
+class Loan:
+    __slots__ = ('path', 'mut', 'holder', 'what')
+    def __init__(s, path, mut, holder, what): s.path, s.mut, s.holder, s.what = path, mut, holder, what
+    def key(s): return (s.path, s.mut, s.holder)
+
+
+class Val:
+    """Result of an expression that isn't a plain place."""
+    def __init__(s, ty, srcs=(), mut=True, fn=None): s.ty, s.srcs, s.mut, s.fn, s.lent = ty, list(srcs), mut, fn, False; s.guard = ''
+
+
+class Checker:
+    def __init__(self, src='', prelude='', off=()):
+        self.cls, self.fns, self.main = {}, {}, []
+        self.off, self.errs, self.uid = set(off), [], 0
+        self.quiet = False
+        if prelude: self.load(prelude)
+        self.quiet = False
+        if src: self.load(src)
+
+    def load(self, src):
+        c, f, self.main = parse(src) if isinstance(src, str) else src
+        self.cls.update(c); self.fns.update(f)
+        self.new = [m for k in c.values() for m in k.methods.values()] + list(f.values())
+
+    def on(self, r):
+        assert r in RULES, r
+        return r not in self.off
+
+    def err(self, line, rule, msg):
+        if self.on(rule) and not any(l == line for l, _, _ in self.errs):
+            self.errs.append((line, rule, msg))
+
+    # ---------------------------------------------------------------- driver
+    def check(self, globals_=None):
+        for f in self.new: self.check_fn(f)
+        self.start()
+        for n, t in (globals_ or {}).items(): self.declare(n, 'own', t)
+        self.fn = None
+        self.stmts(self.main)
+        return self.errs
+
+    def start(self):
+        self.vars, self.loans, self.depth, self.scopes, self.frames = {}, [], 0, [], [[]]
+        self.names = [{}]
+
+    def check_fn(self, f):
+        self.start(); self.fn = f
+        for mode, n, t in f.params:
+            v = self.declare(n, mode, t); v.param = True
+        if f.loans is not None:
+            for m, r, fs in f.loans:
+                v = self.look(r)
+                if v and v.mode == 'own': self.err(f.line, 'loan-local', f'`{r}` ends with the function')
+                if m and v and (v.mode != 'mut' or not self.mutable_fields(v.ty, fs)):
+                    self.err(f.line, 'need-mut', f'`mut {r}` in loans needs `mut` all the way')
+        self.push()
+        t = self.stmts(f.body.ss, want=f)
+        self.pop(f.body.end)
+
+    # ---------------------------------------------------------------- names
+    def declare(self, n, mode, ty, line=0):
+        self.uid += 1
+        v = Var(self.uid, n, mode, ty or UNK, self.depth)
+        self.vars[v.uid] = v; self.names[-1][n] = v.uid; self.frames[-1].append(v.uid)
+        return v
+
+    def look(self, n):
+        for d in reversed(self.names):
+            if n in d: return self.vars[d[n]]
+
+    def push(self):
+        self.depth += 1; self.names.append({}); self.frames.append([])
+
+    def pop(self, line):
+        for u in reversed(self.frames.pop()):
+            self.end_var(self.vars[u], line, 'escape-block')
+        self.names.pop(); self.depth -= 1
+
+    def end_var(self, v, line, rule):
+        if v.status == 'live':
+            for l in self.loans:
+                if l.path[0] == v.uid and l.holder != v.uid:
+                    self.err(line, rule, f'`{v.name}` is lent to {l.what}')
+        self.loans = [l for l in self.loans if l.holder != v.uid]
+        if v.status == 'live': v.status, v.why = 'dead', 'ended'
+
+    def snap(self): return ({u: (v.status, v.why) for u, v in self.vars.items()}, list(self.loans))
+
+    def restore(self, s):
+        for u, (st, w) in s[0].items(): self.vars[u].status, self.vars[u].why = st, w
+        self.loans = list(s[1])
+
+    def join(self, s):
+        for u, (st, w) in s[0].items():
+            if st != 'live': self.vars[u].status, self.vars[u].why = st, w
+        ks = {l.key() for l in self.loans}
+        self.loans += [l for l in s[1] if l.key() not in ks]
+
+    # ---------------------------------------------------------------- types
+    def ftype(self, t, f):
+        c = self.cls.get(t[0])
+        if not c or f not in c.fields: return (False, UNK) if c else (True, UNK)
+        m, ft = c.fields[f]
+        return m, self.sub(ft, dict(zip(c.tparams, t[1:])))
+
+    def sub(self, t, m):
+        if not isinstance(t, tuple): return t
+        if len(t) == 1 and t[0] in m: return m[t[0]]
+        return (t[0],) + tuple(self.sub(x, m) if isinstance(x, tuple) else x for x in t[1:])
+
+    def unify(self, a, b, m):
+        if not (isinstance(a, tuple) and isinstance(b, tuple)): return
+        if len(a) == 1 and len(a[0]) == 1 and a[0].isupper(): m.setdefault(a[0], b); return
+        if a[0] == b[0]:
+            for x, y in zip(a[1:], b[1:]): self.unify(x, y, m)
+
+    def mutable_fields(self, t, fs):
+        for f in fs:
+            m, t = self.ftype(t, f)
+            if not m: return False
+        return True
+
+    # ---------------------------------------------------------------- places
+    def place(self, e):
+        """(path, type, frozen, var) for a place expression, else None"""
+        if e.k == 'var':
+            v = self.look(e.x)
+            return ((v.uid, ()), v.ty, False, v, ()) if v else None
+        if e.k == 'field':
+            p = self.place(e.e)
+            if not p: return None
+            m, t = self.ftype(p[1], e.f)
+            c = self.cls.get(p[1][0])
+            if (c and e.f not in c.fields) or p[1][0] in ('arr', 'fn') + COPY: self.errs.append((e.line, 'type', f'no field `{e.f}`'))
+            path = p[0] if p[0][1][-1:] == ('*',) else (p[0][0], p[0][1] + (e.f,))
+            return (path, t, p[2] or not m, p[3], p[4] + (e.f,))
+        if e.k == 'index':
+            p = self.place(e.e)
+            if not p: return None
+            self.value(e.i)
+            t = p[1][1] if p[1][0] == 'arr' else UNK
+            path = p[0] if p[0][1][-1:] == ('*',) else (p[0][0], p[0][1] + ('*',))
+            return (path, t, p[2], p[3], p[4] + ('*',))
+        return None
+
+    def pname(self, p): return '.'.join([p[3].name] + [f for f in p[4] if f != '*'])
+
+    def access(self, p, write, line, holder=None, rule=None):
+        if p is None: self.errs.append((line, 'unknown', 'no such name')); return
+        path, _, frozen, v = p[:4]
+        nm = self.pname(p)
+        if v.status != 'live':
+            self.err(line, 'use-after-give', f'`{v.name}` {v.why or v.status}')
+        for l in self.loans:
+            if l.holder == holder: continue
+            if overlap(l.path, path):
+                if write: self.err(line, 'write-lent', f'`{nm}` is lent to {l.what}')
+                elif l.mut: self.err(line, 'read-lent-mut', f'`{nm}` is lent to {l.what} for change')
+        if write == 'change':
+            if v.allowed is not None and not any(overlap((0, a), (0, path[1])) and len(a) <= len(path[1]) for a in v.allowed):
+                self.err(line, 'capture-mut', f'list `|mut {nm}|`')
+            elif v.mode == 'look': self.err(line, 'need-mut', f'`{v.name}` is only a look')
+            if frozen: self.err(line, 'frozen-field', f'`{nm}` goes through a frozen field')
+            if v.frozen_own: self.err(line, 'frozen-field', f'`{v.name}` is owned by the closure and frozen')
+
+    def writable(self, p): return p[3].mode != 'look' and not p[2] and not p[3].frozen_own
+
+    def give(self, p, line, to):
+        """move a non-copy place"""
+        v = p[3]
+        if v.mode != 'own': self.err(line, 'give-borrowed', f'`{v.name}` is borrowed, not owned')
+        elif p[4]: self.err(line, 'take-part', f'`{self.pname(p)}` is still owned by `{v.name}`')
+        self.access(p, 'give', line)
+        if v.mode == 'own' and not p[4]:
+            v.status, v.why = 'moved', f'was given to {to}'
+            self.gave.append(v.uid) if hasattr(self, 'gave') else None
+
+    # ---------------------------------------------------------------- expressions
+    def owned(self, e, to, need_mark=False, mark=''):
+        """evaluate e where an owned value is needed; returns its type"""
+        p = self.place(e)
+        if p:
+            if is_copy(p[1]) or p[1][0] == 'Handle':
+                self.access(p, False, e.line); return p[1]
+            if need_mark and mark != 'own' and p[3].mode == 'own' and not p[4]:
+                self.err(e.line, 'mark', f'write `own {p[3].name}`')
+            self.give(p, e.line, to); return p[1]
+        if e.k == 'array':
+            t = UNK
+            for m, x in e.es: t = self.owned(x, to)
+            return ('arr', t)
+        if e.k == 'lit': return self.lit_owned(e)
+        if e.k == 'lambda':
+            v = self.lam(e)
+            if v.srcs: self.err(e.line, 'own-view', 'this closure borrows')
+            return v.ty
+        v = self.value(e)
+        if (v.srcs or v.lent) and not is_copy(v.ty): self.err(e.line, 'store-borrow', 'this is a borrow, it cannot be kept')
+        return v.ty
+
+    def lit_owned(self, e):
+        c = self.cls[e.c]; m = {}
+        for n, mk, x in e.fs:
+            t = self.owned(x, f'`{e.c}`'); self.unify(c.fields[n][1], t, m)
+        return (e.c,) + tuple(m.get(t, UNK) for t in c.tparams)
+
+    def value(self, e, line=None):
+        """evaluate as an rvalue. Places are read."""
+        p = self.place(e)
+        if p:
+            self.access(p, False, e.line)
+            return Val(p[1])
+        k = e.k
+        if k == 'int': return Val(('int',))
+        if k == 'str': return Val(('string',))
+        if k == 'bin':
+            a = self.value(e.l); self.value(e.r)
+            return Val(a.ty if e.op in '+-*/%' else ('bool',))
+        if k in ('array', 'lit'): return Val(self.owned(e, ''))
+        if k == 'call': return self.call(e, self.fns.get(e.f), None)
+        if k == 'method': return self.method(e)
+        if k == 'field' or k == 'index':       # part of a temporary, e.g. foo.get(0).name
+            v = self.value(e.e)
+            t = self.ftype(v.ty, e.f)[1] if k == 'field' else (v.ty[1] if v.ty[0] == 'arr' else UNK)
+            r = Val(t, v.srcs, v.mut); r.guard, r.lent = v.guard and 'part', v.lent
+            return r
+        if k == 'block': return self.block_value(e)
+        if k == 'await':
+            q = self.place(e.e)
+            if q:
+                self.give(q, e.line, '`await`'); t = q[1]
+            else: t = self.value(e.e).ty
+            return Val(t[1] if t[0] == 'Future' else UNK)
+        if k == 'spawn': return self.spawn(e)
+        if k == 'lambda': return self.lam(e)
+        if k == 'var': self.errs.append((e.line, 'unknown', f'no name `{e.x}`')); return Val(UNK)
+        raise Exception(f'value {k}')
+
+    def block_value(self, e, want=None):
+        self.push()
+        v = self.stmts(e.ss, value=True) or Val(('void',))
+        v = self.lift(v, e.ss[-1].line if e.ss else e.line)
+        self.pop(e.end)
+        return v
+
+    def lift(self, v, line):
+        """rewrite sources rooted in this block's names to what they came from"""
+        out = []
+        for path, m, in v.srcs:
+            out += self.resolve(path, m, line, 'escape-block', lambda u: u.depth < self.depth)
+        return Val(v.ty, out, v.mut, v.fn)
+
+    def resolve(self, path, m, line, rule, stop):
+        u = self.vars[path[0]]
+        if stop(u): return [(path, m)]
+        if u.mode == 'own' or (u.param and u.mode == 'own'):
+            self.err(line, rule, f'`{u.name}` ends here'); return []
+        if u.guard: self.err(line, 'guard', f'the lock held by `{u.name}` ends here')
+        out = []
+        for l in self.loans:
+            if l.holder == u.uid: out += self.resolve(l.path, l.mut, line, rule, stop)
+        return out
+
+    # ---- calls
+    def call(self, e, f, recv):
+        name = e.f if e.k == 'call' else e.name
+        if f is None and e.k == 'call':
+            v = self.look(name)
+            if v: return self.call_closure(e, v)
+            self.args_read(e.args); return Val(UNK if name not in ('print', 'log') else ('void',))
+        params = list(f.params); binds = {}; tys = {}; tmp = 'tmp%d' % self.uid; self.uid += 1
+        items = []
+        if recv is not None:
+            items.append((params.pop(0), ('recv', recv)))
+        items += list(zip(params, e.args))
+        # values first, then gives, then borrows: xs.push(xs.length()) is fine
+        borrows = []; guards = set()
+        for (mode, n, t), (mk, x) in items:
+            p = self.place(x)
+            if mode == 'own':
+                ty = self.owned(x, f'`{name}`', need_mark=mk != 'recv', mark=mk)
+                self.unify(t, ty, tys); binds[n] = ('val', [])
+            elif p:
+                self.unify(t, p[1], tys); borrows.append((mode, n, mk, x, p))
+            elif x.k == 'lambda': borrows.append((mode, n, mk, x, None))
+            else:
+                if x.k == 'lit': v = self.view(x, mode == 'mut')
+                else: v = self.value(x)
+                self.unify(t, v.ty, tys)
+                if mode == 'mut' and v.srcs and not v.mut: self.err(x.line, 'need-mut', 'only a look')
+                for s, m in v.srcs: self.add_loan(s, m, tmp, 'this call', x.line)
+                binds[n] = ('val', v.srcs); guards |= {n} if v.guard else set()
+        borrows.sort(key=lambda b: b[4] is None)
+        for mode, n, mk, x, p in borrows:
+            if p is None:
+                v = self.lam(x)
+                for s, m in v.srcs: self.add_loan(s, m, tmp, 'this call', x.line)
+                binds[n] = ('val', v.srcs); continue
+            fnm = next((t for mo, nn, t in f.params if nn == n), UNK)
+            if mode == 'mut' and mk != 'recv' and mk != 'mut': self.err(x.line, 'mark', f'write `mut {self.pname(p)}`')
+            self.access(p, 'change' if mode == 'mut' else False, x.line)
+            self.loans.append(Loan(p[0], mode == 'mut', tmp, 'this call'))
+            binds[n] = ('place', p)
+        self.loans = [l for l in self.loans if l.holder != tmp]
+        rt = self.sub(f.ret, tys)
+        if f.loans is None: return Val(rt)
+        srcs = []
+        for m, r, fs in f.loans:
+            k, b = binds[r]
+            if k == 'place':
+                path = b[0]
+                for x in fs:
+                    if path[1][-1:] == ('*',): break
+                    path = (path[0], path[1] + (x,))
+                srcs.append((path, m))
+            else: srcs += [(s, mm or m) for s, mm in b]
+        mut = f.ret_mut or (bool(f.loans) and all(m for m, _, _ in f.loans))
+        if not mut and not self.on('result-mut'): mut = True
+        r = Val(rt, srcs, mut); r.lent = True
+        if any(q in guards for _, q, _ in f.loans): r.guard = 'part'
+        return r
+
+    def args_read(self, args):
+        for m, x in args:
+            if m == 'own': self.owned(x, 'a call', True, m)
+            else: self.value(x)
+
+    def call_closure(self, e, v):
+        self.args_read(e.args)
+        k = v.ty[1] if v.ty[0] == 'fn' else 'look'
+        if v.ty[0] != 'fn' and v.ty != UNK: self.errs.append((e.line, 'type', 'not a closure'))
+        p = self.place(N('var', e.line, x=v.name))
+        if k == 'mut': self.access(p, 'change', e.line)
+        elif k == 'once':
+            if self.on('once'): self.give(p, e.line, 'its first call')
+            else: self.access(p, False, e.line)
+        else: self.access(p, False, e.line)
+        return Val(v.ty[3] if v.ty[0] == 'fn' else UNK)
+
+    BUILTIN = {
+        ('arr', 'length'): ('look', [], ('int',)), ('arr', 'push'): ('mut', ['own'], ('void',)),
+        ('arr', 'remove'): ('mut', ['look'], 'T'), ('arr', 'pop'): ('mut', [], 'T'),
+        ('arr', 'swap'): ('mut', ['look', 'look'], ('void',)),
+        ('arr', 'for_each'): ('look', ['fn'], ('void',)), ('arr', 'par_each'): ('look', ['fnlook'], ('void',)),
+        ('Channel', 'sender'): ('look', [], ('Sender',)), ('Sender', 'send'): ('look', ['own'], ('void',)),
+        ('Channel', 'receive'): ('look', [], ('Future', UNK)),
+    }
+
+    def method(self, e):
+        if e.r.k == 'var' and not self.look(e.r.x):          # Class.fn(...)
+            if e.r.x == 'Mutex': return Val(('Handle', self.owned(e.args[0][1], '`Mutex`')))
+            if e.r.x == 'Channel': return Val(('Channel',))
+            if e.r.x not in self.cls or e.name not in self.cls[e.r.x].methods: return self.value(e.r)
+            return self.call(e, self.cls[e.r.x].methods[e.name], None)
+        p = self.place(e.r)
+        rv = None
+        if p: rt = p[1]
+        else: rv = self.value(e.r); rt = rv.ty
+        if e.name == 'copy':
+            if p: self.access(p, False, e.line)
+            return Val(rt)
+        if rt[0] == 'Handle' and e.name == 'lock':
+            if p: self.access(p, False, e.line)
+            r = Val(rt[1], [(p[0], False)] if p else rv.srcs, True); r.guard, r.lent = 'whole', True
+            return r
+        c = self.cls.get(rt[0])
+        if c and e.name in c.methods:
+            r = self.call(e, c.methods[e.name], e.r)
+            if rv and rv.guard: r.guard = 'part'
+            return r
+        b = self.BUILTIN.get((rt[0], e.name))
+        if not b:
+            if (c or rt[0] in ('arr', 'fn') + COPY) and rt != UNK: self.errs.append((e.line, 'type', f'no method `{e.name}`'))
+            if p: self.access(p, False, e.line)
+            self.args_read(e.args); return Val(UNK)
+        mode, ps, ret = b
+        f = Fn(e.name, [(mode, 'self', rt)] + [('look' if m.startswith('fn') else m, f'a{i}', UNK) for i, m in enumerate(ps)],
+               rt[1] if ret == 'T' else ret, False, None, None, e.line, False)
+        if rt[0] == 'arr':
+            for m, x in e.args:
+                if x.k == 'lambda' and x.ps and x.ps[0][1] is None: x.ps = [(x.ps[0][0], rt[1])] + x.ps[1:]
+        if ps == ['fnlook'] and e.args[0][1].k == 'lambda':
+            if self.lam(e.args[0][1]).ty[1] != 'look': self.err(e.line, 'need-mut', 'needs a closure that only looks')
+        return self.call(e, f, e.r)
+
+    # ---- closures: a view over the names used
+    def free(self, b, bound):
+        """places used in b whose root is an outer name: [(expr)]"""
+        out = []
+        def go(x, bd):
+            if isinstance(x, list):
+                for y in x: go(y, bd)
+            elif isinstance(x, tuple):
+                for y in x: go(y, bd)
+            elif isinstance(x, N):
+                if x.k == 'block':
+                    bd = set(bd)
+                    for s in x.ss: go(s, bd); self.binds(s, bd)
+                    return
+                if x.k == 'for':
+                    go(x.e, bd); b2 = set(bd); self.pnames(x.pat, b2); go(x.b, b2); return
+                if x.k in ('lambda', 'spawn'):
+                    go(x.b, set(bd) | {n for n, _ in getattr(x, 'ps', [])}); return
+                r = x
+                while r.k in ('field', 'index'):
+                    if r.k == 'index': go(r.i, bd)
+                    r = r.e
+                if x.k in ('var', 'field', 'index') and r.k == 'var':
+                    if r.x not in bd and self.look(r.x): out.append(x)
+                    return
+                if x.k == 'call' and x.f not in bd and x.f not in self.fns and self.look(x.f): out.append(N('var', x.line, x=x.f))
+                if x.k == 'drop' and x.x not in bd and self.look(x.x): out.append(N('var', x.line, x=x.x))
+                for a, y in x.__dict__.items():
+                    if a not in ('k', 'line'): go(y, bd)
+        go(b, set(bound))
+        return out
+
+    def pnames(self, pt, s):
+        if pt[0] == 'var': s.add(pt[1])
+        elif pt[0] == 'tuple': s.update(pt[1])
+        else: s.update(n for _, n in pt[2])
+
+    def binds(self, s, bd):
+        if s.k == 'own': bd.add(s.x)
+        elif s.k == 'borrow': self.pnames(s.pat, bd)
+
+    def lam(self, e, spawn=False):
+        ps = getattr(e, 'ps', [])
+        srcs, kind = [], 'look'
+        listed = {}
+        for m, n, fs in e.caps: listed.setdefault(n, []).append((m, fs))
+        uses = self.free(e.b, {n for n, _ in ps})
+        inner, copies = {}, set()
+        for n, cs in listed.items():
+            v = self.look(n)
+            for m, fs in cs:
+                x = N('var', e.line, x=n)
+                for f in fs: x = N('field', e.line, e=x, f=f)
+                p = self.place(x)
+                if not p: self.access(p, False, e.line); continue
+                if m == 'own':
+                    self.owned(x, 'the closure'); inner[n] = ('own', v.ty, None)
+                else:
+                    kind = 'mut'; self.access(p, 'change', e.line)
+                    if not p: continue
+                    srcs.append((p[0], True))
+                    old = inner.get(n)
+                    inner[n] = ('mut', v.ty, (old[2] if old else []) + [p[0][1]])
+        for x in uses:
+            p = self.place(x); v = p[3]
+            r = x
+            while r.k != 'var': r = r.e
+            if r.x in listed:
+                if any(m == 'own' or (overlap((0, p[0][1]), (0, self.trunc(fs)))) for m, fs in listed[r.x]): continue
+            elif is_copy(p[1]) and not p[4]:
+                self.access(p, False, x.line); inner[r.x] = ('look', v.ty, []); continue
+            else: inner.setdefault(r.x, ('look', v.ty, []))
+            self.access(p, False, x.line); srcs.append((p[0], False))
+        # body, in its own world
+        sub = Checker(off=self.off); sub.cls, sub.fns, sub.errs = self.cls, self.fns, self.errs
+        sub.start(); sub.fn = None; sub.gave = []; sub.uid = self.uid + 1000
+        for n, (m, t, allowed) in inner.items():
+            w = sub.declare(n, m, t); w.param = True
+            w.allowed = allowed if m != 'own' else None
+            w.frozen_own = m == 'own' and not spawn
+        owned = {w.uid for w in sub.vars.values() if w.mode == 'own'}
+        for n, t in ps: sub.declare(n, 'look' if t and not is_copy(t) else 'own', t)
+        sub.push(); r = sub.stmts(e.b.ss, value=True) or Val(('void',)); sub.pop(e.b.end)
+        self.uid = sub.uid + 1
+        if owned & set(sub.gave): kind = 'once'
+        if r.srcs and not is_copy(r.ty): self.err(e.b.line, 'store-borrow', 'a closure cannot return a borrow')
+        uniq = list(dict.fromkeys(srcs))
+        return Val(('fn', kind, tuple(t for _, t in ps), r.ty), uniq, kind == 'mut' or True)
+
+    def trunc(self, fs): return tuple(fs)
+
+    def spawn(self, e):
+        v = self.lam(e, True)
+        if e.detached:
+            if v.srcs: self.err(e.line, 'detached-borrow', 'a detached task cannot borrow')
+        else:
+            if not self.scopes: self.err(e.line, 'escape-block', '`spawn` needs a `scope`')
+            else:
+                sid, d = self.scopes[-1]
+                for path, m in v.srcs:
+                    u = self.vars[path[0]]
+                    if u.depth >= d:
+                        self.err(e.line, 'task-local', f'`{u.name}` ends before the task might')
+                        continue
+                    if self.on('scope-holds'): self.loans.append(Loan(path, m, sid, 'a task until the scope ends'))
+        return Val(('Future', v.ty[3]))
+
+    # ---- views
+    def view(self, e, mut):
+        """a literal built under borrow: named non-copy places are borrowed"""
+        c = self.cls[e.c]; srcs, m = [], {}; tmp = 'view%d' % self.uid; self.uid += 1
+        for n, mk, x in e.fs:
+            fm, ft = c.fields[n]; p = self.place(x)
+            if p and mk == 'mut':
+                self.access(p, 'change', x.line); s = [(p[0], True)]; self.unify(ft, p[1], m)
+            elif p and mk != 'own' and not is_copy(p[1]):
+                self.access(p, False, x.line)
+                if fm and mut: self.err(x.line, 'view-mut-from-look', f'`{n}` can change, `{self.pname(p)}` is only a look')
+                s = [(p[0], False)]; self.unify(ft, p[1], m)
+            elif x.k == 'lit':
+                v = self.view(x, mut and fm); s = v.srcs; self.unify(ft, v.ty, m)
+            elif x.k in ('call', 'method'):
+                v = self.value(x); self.err(x.line, 'guard', 'name the lock first') if v.guard and not is_copy(v.ty) else None; s = [] if is_copy(v.ty) else v.srcs; self.unify(ft, v.ty, m)
+                if s and fm and mut and not v.mut: self.err(x.line, 'view-mut-from-look', f'`{n}` can change, this is only a look')
+            else: s = []; self.unify(ft, self.owned(x, f'`{e.c}`'), m)
+            for path, k in s:
+                self.loans.append(Loan(path, k, tmp, 'this object')); srcs.append((path, k))
+        self.loans = [l for l in self.loans if l.holder != tmp]
+        return Val((e.c,) + tuple(m.get(t, UNK) for t in c.tparams), srcs, True)
+
+    def add_loan(self, path, mut, holder, what, line):
+        for l in self.loans:
+            if l.holder != holder and overlap(l.path, path) and (mut or l.mut):
+                self.err(line, 'write-lent' if mut else 'read-lent-mut', f'already lent to {l.what}')
+        self.loans.append(Loan(path, mut, holder, what))
+
+    def borrowed(self, e, mut):
+        """evaluate e under borrow / borrow mut: Val with sources"""
+        p = self.place(e)
+        if p:
+            self.access(p, 'change' if mut else False, e.line)
+            return Val(p[1], [(p[0], mut)], mut)
+        if e.k == 'lit': return self.view(e, mut)
+        v = self.value(e)
+        if v.guard == 'part' and (v.srcs or v.lent): self.err(e.line, 'guard', 'name the lock first')
+        if mut and not v.mut: self.err(e.line, 'result-mut', 'this result is only a look')
+        return v
+
+    # ---------------------------------------------------------------- statements
+    def stmts(self, ss, want=None, value=False):
+        r = None
+        for i, s in enumerate(ss):
+            last = i == len(ss) - 1
+            r = self.stmt(s, want if last else None, value and last)
+        return r
+
+    def body(self, b, want=None):
+        self.push(); r = self.stmts(b.ss, want); self.pop(b.end); return r
+
+    def stmt(self, s, want=None, value=False):
+        k, line = s.k, s.line
+        if k == 'expr':
+            if want is not None and s.tail and want.ret != ('void',): return self.ret(s, want)
+            if value and s.tail: return self.tail_value(s.e)
+            self.value(s.e)
+        elif k == 'own':
+            t = self.owned(s.e, f'`{s.x}`'); self.declare(s.x, 'own', s.ty or t)
+        elif k == 'borrow' and s.pat[0] == 'cls' and self.place(s.e):
+            vs = [(m, n, self.borrowed(N('field', line, e=s.e, f=n), m)) for m, n in s.pat[2]]
+            for m, n, v in vs: self.bind(('var', n), m, v, line)
+        elif k == 'borrow':
+            self.bind(s.pat, s.m, self.borrowed(s.e, s.m), line)
+        elif k == 'drop':
+            v = self.look(s.x); p = self.place(N('var', line, x=s.x))
+            if not p: self.value(N('var', line, x=s.x)); return
+            self.access(p, 'drop', line)
+            self.end_var(v, line, 'write-lent'); v.status, v.why = 'dropped', 'was dropped'
+        elif k == 'assign':
+            t = self.owned(s.r, 'an assignment') if s.op == '=' else self.value(s.r).ty
+            p = self.place(s.l)
+            if not p:
+                v = self.value(s.l)
+                if v.srcs and not v.mut: self.err(line, 'need-mut', 'this is only a look')
+                return
+            if s.op == '=' and p[3].status == 'moved' and p[3].mode == 'own' and not p[4]:
+                p[3].status = 'live'           # refilling an empty name
+            self.access(p, 'change', line)
+        elif k == 'if':
+            self.value(s.c); s0 = self.snap()
+            self.body(s.a, want); s1 = self.snap(); self.restore(s0)
+            if s.b: self.body(s.b, want)
+            self.join(s1)
+        elif k == 'while':
+            for _ in range(2):
+                self.value(s.c); s0 = self.snap(); self.body(s.b); self.join(s0)
+            self.value(s.c)
+        elif k == 'for': self.for_(s)
+        elif k == 'scope':
+            sid = 'scope%d' % self.uid; self.uid += 1
+            self.scopes.append((sid, self.depth + 1)); self.body(s.b); self.scopes.pop()
+            self.loans = [l for l in self.loans if l.holder != sid]
+        elif k == 'blockstmt': self.body(s.b, want)
+        elif k == 'loan': self.loan(s, self.fn)
+        else: raise Exception(k)
+
+    def tail_value(self, e):
+        p = self.place(e)
+        if p and is_copy(p[1]): self.access(p, False, e.line); return Val(p[1])
+        if p and p[3].mode != 'own':
+            self.access(p, False, e.line); return Val(p[1], [(p[0], p[3].mode == 'mut')], self.writable(p))
+        if p: return Val(self.owned(e, 'the caller'))
+        return self.value(e)
+
+    def ret(self, s, f):
+        if f.loans is not None:
+            self.err(s.line, 'store-borrow', 'use `loan`'); return
+        self.owned(s.e, 'the caller')
+
+    def bind(self, pat, mut, v, line, what=None):
+        if pat[0] == 'var':
+            w = self.declare(pat[1], 'mut' if mut else 'look', v.ty); w.guard = v.guard == 'whole'
+            for path, m in v.srcs: self.add_loan(path, m, w.uid, f'`{pat[1]}`', line)
+        elif pat[0] == 'cls':                   # borrow C { a, mut b } = place   (handled per field)
+            holders = []
+            for m, n in pat[2]:
+                fm, ft = self.ftype(v.ty, n)
+                if m and not fm: self.err(line, 'frozen-field', f'`{n}` is frozen')
+                w = self.declare(n, 'mut' if m else 'look', ft); holders.append((w, m, n))
+            for path, pm in v.srcs:
+                if m and not self.writable_path(path): self.err(line, 'need-mut', 'only a look')
+                for w, m, n in holders:
+                    q = path if path[1][-1:] == ('*',) else (path[0], path[1] + (n,))
+                    self.loans.append(Loan(q, m, w.uid, f'`{n}`'))
+        else:
+            for n in pat[1]:
+                w = self.declare(n, 'mut' if mut else 'look', UNK)
+                for path, m in v.srcs: self.loans.append(Loan(path, m, w.uid, f'`{n}`'))
+
+    def writable_path(self, path): return self.vars[path[0]].mode != 'look'
+
+    def for_(self, s):
+        hid = 'loop%d' % self.uid; self.uid += 1
+        p = self.place(s.e)
+        t = p[1] if p else UNK
+        et = t[1] if t[0] == 'arr' else UNK
+        if s.mode == 'own': t = self.owned(s.e, 'the loop'); et = t[1] if t[0] == 'arr' else UNK; srcs = []
+        else:
+            it = t[0] not in ('arr', '?')            # an iterator is stepped, so it must be changeable
+            v = self.borrowed(s.e, s.mode == 'mut' or it); srcs = v.srcs
+            for path, m in srcs: self.add_loan(path, m, hid, 'the loop', s.line)
+        for _ in range(2):
+            s0 = self.snap(); self.push()
+            if s.mode == 'own': self.declare(s.pat[1], 'own', et)
+            else:
+                names = [s.pat[1]] if s.pat[0] == 'var' else s.pat[1]
+                for n in names: self.declare(n, 'mut' if s.mode == 'mut' else 'look', et)
+            self.body(s.b); self.pop(s.b.end); self.join(s0)
+        self.loans = [l for l in self.loans if l.holder != hid]
+
+    def loan(self, s, f):
+        if f is None or f.loans is None:
+            self.err(s.line, 'loans-clause', 'no `loans` in the signature'); return
+        all_mut = bool(f.loans) and all(m for m, _, _ in f.loans)
+        need = f.ret_mut or all_mut
+        p = self.place(s.e)
+        if p and p[3].mode != 'own' and not p[4] and not p[3].param:       # a named borrow is passed on whole
+            v0 = p[3]; self.access(p, False, s.line)
+            v = Val(p[1], [(l.path, l.mut) for l in self.loans if l.holder == v0.uid], v0.mode == 'mut')
+        else:
+            covered = need if f.ret_mut or all_mut else p and any(m and overlap((q[0], q[1]), p[0]) for m, q in self.clause(f))
+            if p and need and not self.writable(p):
+                self.err(s.line, 'result-mut', f'`{self.pname(p)}` is only a look, the result says `mut`')
+                v = Val(p[1], [(p[0], False)], True)
+            else: v = self.borrowed(s.e, bool(covered and self.writable(p)) if p else need)
+            if p and p[3].param and p[3].mode == 'mut' and need: v.srcs = [(p[0], True)]
+        if p and p[3].guard or v.guard: self.err(s.line, 'guard', 'a lock cannot leave the function that took it')
+        if need and not v.mut: self.err(s.line, 'result-mut', 'this is only a look, the result says `mut`')
+        for path, m in v.srcs:
+            for q, qm in self.resolve(path, m, s.line, 'loan-local', lambda u: u.param and u.mode != 'own'):
+                ok = any(cq[0] == q[0] and cq[1] == q[1][:len(cq[1])] and (cm or not qm) for cm, cq in self.clause(f))
+                if not ok: self.err(s.line, 'loans-clause', f'`{self.vars[q[0]].name}` is not in `loans`')
+
+    def clause(self, f):
+        return [(m, (self.look(r).uid, fs)) for m, r, fs in f.loans]
+
+
+def check(src, prelude='', globals_=None, off=()):
+    return Checker(src, prelude, off).check(globals_)
