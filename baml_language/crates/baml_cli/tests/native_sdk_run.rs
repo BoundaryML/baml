@@ -1497,3 +1497,221 @@ fn main() {
     assert_eq!(line(&stdout, "add"), "42", "{stdout}");
     assert_eq!(line(&stdout, "add_async"), "123", "{stdout}");
 }
+
+#[test]
+fn two_different_generated_rust_sdks_are_fully_isolated() {
+    let libs = ensure_static_libraries();
+    let dir = scratch("two_rust_sdks");
+    let _ = fs::remove_dir_all(&dir);
+
+    let alpha_dir = dir.join("proj_alpha");
+    fs::create_dir_all(alpha_dir.join("baml_src")).unwrap();
+    fs::write(
+        alpha_dir.join("baml.toml"),
+        "[package]\nname = \"alpha\"\n\n\
+         [bridge.rust]\nlanguage = \"rust\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_alpha\"\nbackend = \"native\"\ndestination = \"sdk\"\n",
+    )
+    .unwrap();
+    fs::write(
+        alpha_dir.join("baml_src/main.baml"),
+        "class Tag {\n\
+             label: string\n\
+             count: int\n\
+         }\n\
+         function describe(t: Tag) -> string {\n\
+             `alpha:${t.label}:${t.count}`\n\
+         }\n\
+         function apply(x: int, cb: (int) -> int) -> int {\n\
+             cb(x) + 100\n\
+         }\n\
+         function read_env(key: string) -> string? {\n\
+             baml.env.get(key)\n\
+         }\n",
+    )
+    .unwrap();
+
+    let beta_dir = dir.join("proj_beta");
+    fs::create_dir_all(beta_dir.join("baml_src")).unwrap();
+    fs::write(
+        beta_dir.join("baml.toml"),
+        "[package]\nname = \"beta\"\n\n\
+         [bridge.rust]\nlanguage = \"rust\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_beta\"\nbackend = \"native\"\ndestination = \"sdk\"\n",
+    )
+    .unwrap();
+    fs::write(
+        beta_dir.join("baml_src/main.baml"),
+        "class Tag {\n\
+             code: int\n\
+             active: bool\n\
+         }\n\
+         function describe(t: Tag) -> string {\n\
+             `beta:${t.code}:${t.active}`\n\
+         }\n\
+         function apply(x: int, cb: (int) -> int) -> int {\n\
+             cb(x) + 200\n\
+         }\n\
+         function read_env(key: string) -> string? {\n\
+             baml.env.get(key)\n\
+         }\n",
+    )
+    .unwrap();
+
+    for (name, proj) in [("alpha", &alpha_dir), ("beta", &beta_dir)] {
+        let out = baml_with(
+            &["bridge", "build", "--project-dir", proj.to_str().unwrap()],
+            &[
+                ("BAML_BOUNDARY_LIB", libs.boundary.to_str().unwrap()),
+                ("BAML_NATIVE_STD_LIB_DIR", libs.std_dir.to_str().unwrap()),
+            ],
+        );
+        assert_ran(&out, &format!("baml bridge build ({name})"));
+    }
+
+    let krate = dir.join("host");
+    fs::create_dir_all(krate.join("src")).unwrap();
+    fs::write(
+        krate.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"two_rust_sdks_host\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n\
+             [workspace]\n\n[dependencies]\n\
+             sdk_alpha = {{ path = \"{}\" }}\n\
+             sdk_beta = {{ path = \"{}\" }}\n\
+             futures = {{ version = \"0.3\", features = [\"executor\"] }}\n",
+            alpha_dir.join("sdk/sdk_alpha").display(),
+            beta_dir.join("sdk/sdk_beta").display(),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        krate.join("src/main.rs"),
+        r#"
+use std::collections::HashMap;
+
+fn main() {
+    sdk_alpha::init_with_config(
+        sdk_alpha::baml_bridge::InitConfig::new().with_env_overrides(HashMap::from([(
+            "SDK_TAG".to_string(),
+            "from-alpha".to_string(),
+        )])),
+    )
+    .expect("init sdk_alpha");
+    sdk_beta::init_with_config(
+        sdk_beta::baml_bridge::InitConfig::new().with_env_overrides(HashMap::from([(
+            "SDK_TAG".to_string(),
+            "from-beta".to_string(),
+        )])),
+    )
+    .expect("init sdk_beta");
+
+    let handles: Vec<_> = (0..4)
+        .map(|i| {
+            std::thread::spawn(move || {
+                futures::executor::block_on(async move {
+                    let d_a = sdk_alpha::describe(sdk_alpha::Tag {
+                        label: "hi".to_string(),
+                        count: i,
+                    })
+                    .await
+                    .expect("alpha describe");
+                    assert_eq!(d_a, format!("alpha:hi:{i}"));
+
+                    let d_b = sdk_beta::describe(sdk_beta::Tag {
+                        code: i,
+                        active: true,
+                    })
+                    .await
+                    .expect("beta describe");
+                    assert_eq!(d_b, format!("beta:{i}:true"));
+
+                    let app_a = sdk_alpha::apply(i, |x| Ok::<i64, std::convert::Infallible>(x * 2))
+                        .await
+                        .expect("alpha apply");
+                    assert_eq!(app_a, i * 2 + 100);
+
+                    let app_b = sdk_beta::apply(i, |x| Ok::<i64, std::convert::Infallible>(x * 3))
+                        .await
+                        .expect("beta apply");
+                    assert_eq!(app_b, i * 3 + 200);
+
+                    let env_a = sdk_alpha::read_env("SDK_TAG".to_string())
+                        .await
+                        .expect("alpha env");
+                    assert_eq!(env_a.as_deref(), Some("from-alpha"));
+
+                    let env_b = sdk_beta::read_env("SDK_TAG".to_string())
+                        .await
+                        .expect("beta env");
+                    assert_eq!(env_b.as_deref(), Some("from-beta"));
+                });
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().expect("worker thread");
+    }
+
+    // Pointing sdk_beta's runtime at sdk_alpha's already-initialized library
+    // must fail loudly instead of starting a conflicting second event reader.
+    static EMPTY_PROG: sdk_beta::baml_bridge::Program = sdk_beta::baml_bridge::Program {
+        functions: &[],
+        types: &[],
+    };
+    let alpha_lib = std::env::var("ALPHA_LIB_PATH").expect("ALPHA_LIB_PATH");
+    let err = sdk_beta::baml_bridge::Library::load(std::path::Path::new(&alpha_lib), &EMPTY_PROG)
+        .err()
+        .expect("loading alpha's already-initialized library from beta must fail");
+    assert!(
+        err.to_string()
+            .contains("already initialized in this process by another SDK"),
+        "unexpected error: {err}"
+    );
+    println!("ok: isolated");
+}
+"#,
+    )
+    .unwrap();
+    fs::copy(
+        workspace_root().join("Cargo.lock"),
+        krate.join("Cargo.lock"),
+    )
+    .unwrap();
+    let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("native_sdk_run/target");
+    let build = |offline: bool| {
+        let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string()));
+        cmd.args(["build", "--message-format", "short"])
+            .current_dir(&krate)
+            .env("CARGO_TARGET_DIR", &target)
+            .env_remove("RUSTC_WORKSPACE_WRAPPER");
+        if offline {
+            cmd.arg("--offline");
+        }
+        cmd.output().unwrap()
+    };
+    let mut out = build(true);
+    if !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("offline") {
+        out = build(false);
+    }
+    assert_ran(&out, "cargo build of two_rust_sdks_host");
+    let exe_dir = match std::env::var("CARGO_BUILD_TARGET") {
+        Ok(triple) if !triple.is_empty() => target.join(triple).join("debug"),
+        _ => target.join("debug"),
+    };
+    let alpha_lib = fs::read_dir(alpha_dir.join("sdk/sdk_alpha"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            matches!(
+                p.extension().and_then(|e| e.to_str()),
+                Some("so" | "dylib" | "dll")
+            )
+        })
+        .expect("find sdk_alpha shared library");
+    let run = Command::new(exe_dir.join("two_rust_sdks_host"))
+        .env_remove("BAML_SDK_LIBRARY")
+        .env("ALPHA_LIB_PATH", &alpha_lib)
+        .output()
+        .expect("run two_rust_sdks_host");
+    assert_ran(&run, "two_rust_sdks_host");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(line(&stdout, "ok"), "isolated", "{stdout}");
+}

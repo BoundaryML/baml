@@ -201,12 +201,37 @@ pub fn generate_native(
     naming_convention: NamingConvention,
     client_mode: ClientMode,
 ) -> GeneratedPythonSdk {
-    to_source_code_internal(
+    generate_native_with_lib_stem(pool, user_baml_files, naming_convention, client_mode, None)
+}
+
+/// Like [`generate_native`], with an optional library filename stem (without
+/// extension) baked into `_baml_native.py` so multiple generated SDKs in the
+/// same process load distinct library filenames on every OS (including
+/// Windows, where `LoadLibraryW` matches loaded DLLs by basename).
+pub fn generate_native_with_lib_stem(
+    pool: &SymbolPool,
+    user_baml_files: &[UserBamlFile],
+    naming_convention: NamingConvention,
+    client_mode: ClientMode,
+    lib_stem: Option<&str>,
+) -> GeneratedPythonSdk {
+    let mut generated = to_source_code_internal(
         pool,
         RuntimePayload::Native(user_baml_files),
         naming_convention,
         client_mode,
-    )
+    );
+    if let Some(stem) = lib_stem
+        && let Some(runtime) = generated.files.get_mut(&PathBuf::from("_baml_native.py"))
+    {
+        let marker = "_DEFAULT_LIB_STEM = \"baml_program\"";
+        assert!(
+            runtime.contains(marker),
+            "native_runtime.py missing _DEFAULT_LIB_STEM marker"
+        );
+        *runtime = runtime.replace(marker, &format!("_DEFAULT_LIB_STEM = {stem:?}"));
+    }
+    generated
 }
 
 fn to_source_code_internal(
