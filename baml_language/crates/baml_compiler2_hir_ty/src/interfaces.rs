@@ -897,68 +897,37 @@ pub enum Determination {
         subject: Ty,
         qualifier: baml_type::Interface,
     },
+    QualifierNotInterface,
     InvalidBase,
     Poisoned,
 }
 
 /// Determine which interface declares `member` for `base`, in `ns` - the
-/// namespace-blind core both item-projection roads share. `scope_bounds` is
-/// the enclosing scope's PLAIN param env (a type variable base resolves
-/// through it).
+/// namespace-blind core both item-projection roads share. `facts` is the
+/// enclosing scope's (a type variable base resolves through its bounds).
+/// `viewer` is the asking package: the impls that can declare the member are
+/// the ones it can see.
 ///
 /// A written `explicit_interface` that is not an interface at all is rejected
-/// here, so callers never have to re-check the qualifier: the returned
-/// [`Determination::Poisoned`] carries the diagnostic (or none, when the
-/// qualifier was already an error type and must not double-report).
+/// here, so callers never have to re-check the qualifier.
 pub fn determine_member_interface(
-    db: &dyn baml_compiler2_hir::Db,
-    viewer: baml_base::SourceRoot,
-    scope_bounds: &rustc_hash::FxHashMap<ParamTy, Vec<baml_type::Interface>>,
-    base: &Ty,
-    explicit_interface: Option<Ty>,
-    member: &Name,
-    ns: MemberNamespace,
-) -> (Determination, Vec<TirTypeError>) {
-    let facts = crate::facts::Facts::with_bounds(db, viewer, scope_bounds.clone());
-    determine_member_interface_with_facts(viewer, &facts, base, explicit_interface, member, ns)
-}
-
-/// [`determine_member_interface`] against an ALREADY-BUILT fact oracle. A
-/// caller that holds one (inference does) reuses it rather than rebuilding
-/// the param env per projection. `viewer` is the asking package: the impls
-/// that can declare the member are the ones it can see.
-pub fn determine_member_interface_with_facts(
     viewer: baml_base::SourceRoot,
     facts: &crate::facts::Facts<'_>,
     base: &Ty,
     explicit_interface: Option<Ty>,
     member: &Name,
     ns: MemberNamespace,
-) -> (Determination, Vec<TirTypeError>) {
-    let explicit = match explicit_interface {
+) -> Determination {
+    let explicit = match explicit_interface.map(|qualifier| facts.unfold_alias(qualifier)) {
         None => None,
-        Some(iface_ty) => {
-            let iface_ty = facts.unfold_alias(iface_ty);
-            match iface_ty.as_interface() {
-                Some(interface) => Some(interface),
-                // `unknown` is a real type and no interface: it is reported
-                // like any other qualifier that names none.
-                None if matches!(iface_ty, Ty::Error) => {
-                    return (Determination::Poisoned, Vec::new());
-                }
-                None => {
-                    return (
-                        Determination::Poisoned,
-                        vec![TirTypeError::NonInterfaceProjectionQualifier],
-                    );
-                }
-            }
-        }
+        // Reported where the qualifier was lowered.
+        Some(Ty::Error) => return Determination::Poisoned,
+        Some(qualifier) => match qualifier.as_interface() {
+            Some(interface) => Some(interface),
+            None => return Determination::QualifierNotInterface,
+        },
     };
-    (
-        determine_interface(viewer, facts, base, explicit, member, ns),
-        Vec::new(),
-    )
+    determine_interface(viewer, facts, base, explicit, member, ns)
 }
 
 /// Lower `base.member` or `(base as explicit).member` to its canonical
@@ -1001,7 +970,7 @@ pub fn lower_projection(
     });
     let explicit_interface = header.as_ref().or(explicit_interface);
     let determine = |base: &Ty| {
-        determine_member_interface_with_facts(
+        determine_member_interface(
             viewer,
             facts,
             base,
@@ -1010,7 +979,7 @@ pub fn lower_projection(
             MemberNamespace::Type,
         )
     };
-    let (mut determination, mut diagnostics) = determine(&base);
+    let mut determination = determine(&base);
     // `Q.A.B` with `Q.A` left as a projection: the bound `A` declares may not
     // say which interface has `B`, while the type `Q.A` stands for does.
     if matches!(base, Ty::AssociatedTypeProjection { .. })
@@ -1025,9 +994,10 @@ pub fn lower_projection(
             && let value = value.to_plain()
             && value != base
         {
-            (determination, diagnostics) = determine(&value);
+            determination = determine(&value);
         }
     }
+    let mut diagnostics = Vec::new();
     let ty = match determination {
         Determination::Determined(interface) => {
             if let Some(qualifier) = deferred_pins {
@@ -1080,6 +1050,10 @@ pub fn lower_projection(
                 value_type: subject,
                 interface: qualifier.to_ty(),
             });
+            Ty::Error
+        }
+        Determination::QualifierNotInterface => {
+            diagnostics.push(TirTypeError::NonInterfaceProjectionQualifier);
             Ty::Error
         }
         // A subject that can declare no associated type at all (a primitive,

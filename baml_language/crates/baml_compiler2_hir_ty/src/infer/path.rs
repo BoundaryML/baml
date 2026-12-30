@@ -559,7 +559,7 @@ impl<'db> InferenceContext<'db> {
         // determined once `Self` is known.
         let qself_plain = self.materialize_ty(&qself);
         let interface_plain = self.materialize_ty(&interface);
-        let (determination, diagnostics) = crate::interfaces::determine_member_interface_with_facts(
+        let determination = crate::interfaces::determine_member_interface(
             self.viewer(),
             &self.facts,
             &qself_plain,
@@ -567,9 +567,6 @@ impl<'db> InferenceContext<'db> {
             member,
             crate::interfaces::MemberNamespace::Value,
         );
-        for error in diagnostics {
-            self.report_error(anchors.interface, error);
-        }
         let value = match determination {
             Determination::Determined(realized) => {
                 self.determined_item_value(qself, &realized, member, own, expr, expr)
@@ -588,6 +585,13 @@ impl<'db> InferenceContext<'db> {
             Determination::Undeclared { .. }
             | Determination::Ambiguous(_)
             | Determination::InvalidBase => None,
+            Determination::QualifierNotInterface => {
+                self.report_error(
+                    anchors.interface,
+                    TirTypeError::NonInterfaceProjectionQualifier,
+                );
+                return Ty::error();
+            }
             // An already-poisoned input was reported where it was lowered.
             Determination::Poisoned => return Ty::error(),
         };
@@ -808,7 +812,7 @@ impl<'db> InferenceContext<'db> {
         if matches!(qself.kind(), InferTy::EnumVariant(..)) {
             return None;
         }
-        let (determination, _) = crate::interfaces::determine_member_interface_with_facts(
+        let determination = crate::interfaces::determine_member_interface(
             self.viewer(),
             &self.facts,
             &rendered_plain(&qself),
@@ -838,6 +842,7 @@ impl<'db> InferenceContext<'db> {
             }
             Determination::Undeclared { .. }
             | Determination::SubjectDoesNotImplementQualifier { .. }
+            | Determination::QualifierNotInterface
             | Determination::InvalidBase
             | Determination::Poisoned => None,
         }

@@ -3934,15 +3934,14 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         use baml_compiler2_hir_ty::interfaces::{
             Determination, MemberNamespace, determine_member_interface,
         };
-        let (determination, _) = determine_member_interface(
+        let viewer = baml_compiler2_hir::file_package::file_package(self.db, self.file).root;
+        let facts = baml_compiler2_hir_ty::facts::Facts::with_bounds(
             self.db,
-            baml_compiler2_hir::file_package::file_package(self.db, self.file).root,
-            &self.enclosing_generic_param_bounds(),
-            ty,
-            None,
-            member,
-            MemberNamespace::Value,
+            viewer,
+            self.enclosing_generic_param_bounds(),
         );
+        let determination =
+            determine_member_interface(viewer, &facts, ty, None, member, MemberNamespace::Value);
         match determination {
             Determination::Determined(view) => {
                 Some((view.name, view.generics, view.associated_types))
