@@ -11016,8 +11016,11 @@ pub unsafe extern "C" fn baml_rt_eval_type_template(
             arg.map(|ptr| key[2 + i] = ptr.addr().as_ptr() as usize)
                 .is_some()
         });
-    let key = &key[..2 + ntypeargs];
-    if cacheable && let Some(&ty) = w.ext.type_template_cache.get(key) {
+    // `key` has room for the arguments only when the result is cacheable.
+    let key = cacheable.then(|| &key[..2 + ntypeargs]);
+    if let Some(key) = key
+        && let Some(&ty) = w.ext.type_template_cache.get(key)
+    {
         if !out.is_null() {
             unsafe { *out = type_obj_val(ty) };
         }
@@ -11042,7 +11045,7 @@ pub unsafe extern "C" fn baml_rt_eval_type_template(
         })
         .unwrap_or(RealizedTy::Unknown);
     let ty = w.alloc_type(None, realized);
-    if cacheable {
+    if let Some(key) = key {
         let cache = &mut w.ext.type_template_cache;
         if cache.len() >= TYPE_TEMPLATE_CACHE_LIMIT {
             cache.clear();
