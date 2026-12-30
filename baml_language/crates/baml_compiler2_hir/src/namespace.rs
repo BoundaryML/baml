@@ -1,17 +1,15 @@
 //! Namespace-level cross-file symbol aggregation.
 //!
-//! `namespace_items` merges `FileSymbolContributions` for all files that
-//! belong to a given (package, namespace-path) pair.
-//!
-//! Files are sorted alphabetically by path before merging so the "first
-//! definition wins" rule is deterministic. Duplicate names are recorded in
-//! `NamespaceItems::conflicts` but do not prevent resolution — downstream
-//! layers always see a resolved symbol (the first one).
+//! A namespace is the files of one package whose folders name one path. The
+//! first declaration of a name, by file path, wins; the others are recorded
+//! as conflicts, so downstream layers always see a resolved symbol.
+
+use std::collections::BTreeMap;
 
 use baml_base::{Name, SourceFile, SourceRoot, Span};
 use baml_compiler_diagnostics::diagnostic::{Diagnostic, DiagnosticId, DiagnosticPhase};
-use indexmap::{IndexMap, IndexSet};
-use text_size::TextRange;
+use indexmap::IndexMap;
+use rustc_hash::FxHashMap;
 
 use crate::contributions::{Contribution, Definition};
 
@@ -20,43 +18,66 @@ use crate::contributions::{Contribution, Definition};
 pub struct NamespaceId<'db> {
     #[returns(clone)]
     pub package: SourceRoot,
-    #[returns(clone)]
+    #[returns(ref)]
     pub path: Vec<Name>,
+}
+
+/// The files of `package` by the namespace they are in: the namespaces in the
+/// order the package's files first name them, the files of each by path.
+#[salsa::tracked(returns(ref))]
+pub(crate) fn namespace_files(
+    db: &dyn crate::Db,
+    package: SourceRoot,
+) -> Vec<(Vec<Name>, Vec<SourceFile>)> {
+    let mut namespaces: IndexMap<Vec<Name>, Vec<SourceFile>> = IndexMap::new();
+    for &file in package.files(db) {
+        let namespace = crate::file_package::file_package(db, file).namespace_path;
+        namespaces.entry(namespace).or_default().push(file);
+    }
+    for files in namespaces.values_mut() {
+        files.sort_by_key(|file| file.path(db));
+    }
+    // A list and not the map, whose equality ignores its order.
+    namespaces.into_iter().collect()
+}
+
+fn files_of<'db>(db: &'db dyn crate::Db, namespace_id: NamespaceId<'db>) -> &'db [SourceFile] {
+    let path = namespace_id.path(db);
+    namespace_files(db, namespace_id.package(db))
+        .iter()
+        .find(|(namespace, _)| namespace == path)
+        .map_or(&[], |(_, files)| files)
 }
 
 /// The name of every item the files of `namespace_id` declare, read off
 /// their ASTs — a layer below the semantic index, so the index builder may
 /// ask while it runs. Sorted, for [`namespace_declares`].
 #[salsa::tracked(returns(ref))]
-pub fn namespace_item_names<'db>(
+pub(crate) fn namespace_item_names<'db>(
     db: &'db dyn crate::Db,
     namespace_id: NamespaceId<'db>,
 ) -> Vec<Name> {
-    let package = namespace_id.package(db);
-    let ns_path = namespace_id.path(db);
-    let mut names: Vec<Name> = package
-        .files(db)
+    let mut names: Vec<Name> = files_of(db, namespace_id)
         .iter()
-        .copied()
-        .filter(|file| crate::file_package::file_package(db, *file).namespace_path == ns_path)
-        .flat_map(|file| crate::file_ast(db, file).items.iter().filter_map(item_name))
+        .flat_map(|&file| crate::file_ast(db, file).items.iter().filter_map(item_name))
+        .cloned()
         .collect();
-    names.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    names.sort_unstable();
     names.dedup();
     names
 }
 
 /// The name an item declares, if it declares one (an `implements` block
 /// declares none).
-fn item_name(item: &baml_compiler2_ast::Item) -> Option<Name> {
+fn item_name(item: &baml_compiler2_ast::Item) -> Option<&Name> {
     use baml_compiler2_ast::Item;
     match item {
-        Item::Function(f) => Some(f.name.clone()),
-        Item::Class(c) => Some(c.name.clone()),
-        Item::Enum(e) => Some(e.name.clone()),
-        Item::TypeAlias(ta) => Some(ta.name.clone()),
-        Item::Let(l) => Some(l.name.clone()),
-        Item::Interface(i) => Some(i.name.clone()),
+        Item::Function(f) => Some(&f.name),
+        Item::Class(c) => Some(&c.name),
+        Item::Enum(e) => Some(&e.name),
+        Item::TypeAlias(ta) => Some(&ta.name),
+        Item::Let(l) => Some(&l.name),
+        Item::Interface(i) => Some(&i.name),
         Item::ImplementsFor(_) => None,
     }
 }
@@ -70,80 +91,49 @@ pub fn namespace_declares(
     name: &Name,
 ) -> bool {
     namespace_item_names(db, NamespaceId::new(db, package, namespace.to_vec()))
-        .binary_search_by(|candidate| candidate.as_str().cmp(name.as_str()))
+        .binary_search(name)
         .is_ok()
-}
-
-/// One entry in a namespace conflict — the definition + its name span.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ConflictEntry<'db> {
-    pub definition: Definition<'db>,
-    pub name_span: TextRange,
 }
 
 /// A name defined more than once within a namespace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameConflict<'db> {
     pub name: Name,
-    /// All definitions for this name, in alphabetical file order.
-    pub entries: Vec<ConflictEntry<'db>>,
+    /// Its declarations, types and values alike, by file path and position.
+    pub entries: Vec<Contribution<'db>>,
 }
 
 impl<'db> NameConflict<'db> {
     /// Convert to a `Diagnostic` with cross-file span annotations.
     pub fn to_diagnostic(&self, db: &'db dyn crate::Db) -> Diagnostic {
-        let first = &self.entries[0];
-        let rest = &self.entries[1..];
-
+        let (first, rest) = (&self.entries[0], &self.entries[1..]);
         let first_kind = first.definition.kind();
-        let kinds_match = rest.iter().all(|e| e.definition.kind() == first_kind);
-        let message = if kinds_match {
+        let message = if rest.iter().all(|e| e.definition.kind() == first_kind) {
             format!("duplicate {} `{}`", first_kind, self.name)
         } else {
-            let kind_list: Vec<&str> = self
-                .entries
-                .iter()
+            let kinds: Vec<&str> = (self.entries.iter())
                 .map(|e| e.definition.kind_name())
                 .collect();
             format!(
                 "name `{}` defined {} times as: {}",
                 self.name,
-                self.entries.len(),
-                kind_list.join(", ")
+                kinds.len(),
+                kinds.join(", ")
             )
         };
-
-        let mut diag = Diagnostic::error(DiagnosticId::DuplicateName, message);
-
-        let first_file_id = first.definition.file(db).file_id(db);
-        diag = diag.with_secondary(
-            Span {
-                file_id: first_file_id,
-                range: first.name_span,
-            },
-            format!("first defined as {} here", first.definition.kind_name()),
-        );
-
-        for entry in rest {
-            let file_id = entry.definition.file(db).file_id(db);
-            diag = diag.with_primary(
-                Span {
-                    file_id,
-                    range: entry.name_span,
-                },
-                format!("duplicate {} definition", entry.definition.kind_name()),
-            );
-        }
-
-        diag.with_phase(DiagnosticPhase::Validation)
+        let span = |entry: &Contribution<'db>| Span {
+            file_id: entry.definition.file(db).file_id(db),
+            range: entry.name_span,
+        };
+        let diag = Diagnostic::error(DiagnosticId::DuplicateName, message)
+            .with_secondary(span(first), format!("first defined as {first_kind} here"));
+        rest.iter()
+            .fold(diag, |diag, entry| {
+                let kind = entry.definition.kind_name();
+                diag.with_primary(span(entry), format!("duplicate {kind} definition"))
+            })
+            .with_phase(DiagnosticPhase::Validation)
     }
-}
-
-/// Rare/optional data for `NamespaceItems`. Heap-allocated only when
-/// at least one conflict exists, avoiding allocation in the common case.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NamespaceItemsExtra<'db> {
-    pub conflicts: Vec<NameConflict<'db>>,
 }
 
 /// Merged symbol contributions for all files within a namespace.
@@ -155,16 +145,13 @@ pub struct NamespaceItems<'db> {
     /// Value-namespace items (functions, clients, etc.).
     /// First definition (alphabetically by file path) wins.
     pub values: IndexMap<Name, Definition<'db>>,
-    /// Conflicts and other rare data. `None` when no conflicts exist.
-    pub extra: Option<Box<NamespaceItemsExtra<'db>>>,
+    conflicts: Vec<NameConflict<'db>>,
 }
 
 impl<'db> NamespaceItems<'db> {
+    /// The names declared more than once, by name.
     pub fn conflicts(&self) -> &[NameConflict<'db>] {
-        self.extra
-            .as_ref()
-            .map(|e| e.conflicts.as_slice())
-            .unwrap_or(&[])
+        &self.conflicts
     }
 }
 
@@ -175,114 +162,54 @@ impl<'db> NamespaceItems<'db> {
 #[allow(unsafe_code)]
 unsafe impl salsa::SalsaValue for NamespaceItems<'_> {}
 
-/// Merges `file_symbol_contributions` for all files within a namespace.
-///
-/// Files are sorted alphabetically by path for deterministic "first wins"
-/// ordering. Keyed by `NamespaceId` so Salsa caches per namespace. Uses
-/// `PartialEq` for early-cutoff: downstream queries only re-run when the
-/// merged symbol set actually changes.
+/// Merges the `symbol_contributions` of all files within a namespace. A
+/// comment-only edit re-runs this and yields an equal value, so nothing
+/// downstream re-runs.
 #[salsa::tracked(returns(ref))]
 pub fn namespace_items<'db>(
     db: &'db dyn crate::Db,
     namespace_id: NamespaceId<'db>,
 ) -> NamespaceItems<'db> {
-    let package = namespace_id.package(db);
-    let ns_path = namespace_id.path(db);
-
-    // Collect matching files from the package's own root, then sort
-    // alphabetically by path — so edits to another package's file set never
-    // invalidate this namespace.
-    let mut matching_files: Vec<SourceFile> = package
-        .files(db)
-        .iter()
-        .copied()
-        .filter(|file| {
-            let pkg_info = crate::file_package::file_package(db, *file);
-            pkg_info.namespace_path == *ns_path
-        })
-        .collect();
-    matching_files.sort_by_key(|a| a.path(db));
-
-    // Accumulate all contributions per name (preserving file order).
-    let mut type_defs: IndexMap<Name, Vec<Contribution<'db>>> = IndexMap::new();
-    let mut value_defs: IndexMap<Name, Vec<Contribution<'db>>> = IndexMap::new();
-
-    for file in &matching_files {
-        let contributions = crate::file_symbol_contributions(db, *file);
-        for (name, contrib) in &contributions.types {
-            type_defs.entry(name.clone()).or_default().push(*contrib);
-        }
-        for (name, contrib) in &contributions.values {
-            value_defs.entry(name.clone()).or_default().push(*contrib);
-        }
-    }
-
-    // Lookup keeps type and value declarations separate, but BAML source does
-    // not: all namespace-level declarations with the same spelling contribute
-    // to one conflict. Build that conflict once so mixed declaration kinds do
-    // not also produce redundant type-only or value-only diagnostics.
     let mut types: IndexMap<Name, Definition<'db>> = IndexMap::new();
     let mut values: IndexMap<Name, Definition<'db>> = IndexMap::new();
-    let mut conflicts: Vec<NameConflict<'db>> = Vec::new();
-
-    let declaration_names: IndexSet<_> =
-        type_defs.keys().chain(value_defs.keys()).cloned().collect();
-    for name in declaration_names {
-        let mut entries: Vec<_> = type_defs
-            .get(&name)
-            .into_iter()
-            .flatten()
-            .chain(value_defs.get(&name).into_iter().flatten())
-            .copied()
-            .collect();
-
-        if entries.len() < 2 {
-            continue;
+    // Lookup keeps types and values apart, but BAML source does not: all
+    // declarations of one spelling are one conflict.
+    let mut first: FxHashMap<&Name, Contribution<'db>> = FxHashMap::default();
+    let mut repeated: BTreeMap<&Name, Vec<Contribution<'db>>> = BTreeMap::new();
+    for &file in files_of(db, namespace_id) {
+        let declared = &crate::file_semantic_index(db, file).symbol_contributions;
+        for (table, names) in [
+            (&mut types, &declared.types),
+            (&mut values, &declared.values),
+        ] {
+            for (name, contribution) in names {
+                table.entry(name.clone()).or_insert(contribution.definition);
+                if let Some(first) = first.get(name) {
+                    let entries = repeated.entry(name).or_insert_with(|| vec![*first]);
+                    entries.push(*contribution);
+                } else {
+                    first.insert(name, *contribution);
+                }
+            }
         }
-
-        entries.sort_by(|left, right| {
-            left.definition
-                .file(db)
-                .path(db)
-                .cmp(right.definition.file(db).path(db))
-                .then_with(|| left.name_span.start().cmp(&right.name_span.start()))
-                .then_with(|| {
-                    left.definition
-                        .kind_name()
-                        .cmp(right.definition.kind_name())
-                })
-        });
-        conflicts.push(NameConflict {
-            name,
-            entries: entries
-                .into_iter()
-                .map(|entry| ConflictEntry {
-                    definition: entry.definition,
-                    name_span: entry.name_span,
-                })
-                .collect(),
-        });
     }
-
-    for (name, contribs) in type_defs {
-        types.insert(name, contribs[0].definition);
-    }
-    for (name, contribs) in value_defs {
-        values.insert(name, contribs[0].definition);
-    }
-
-    // Sort conflicts by name for deterministic output.
-    conflicts.sort_by(|a, b| a.name.cmp(&b.name));
-
-    let extra = if conflicts.is_empty() {
-        None
-    } else {
-        Some(Box::new(NamespaceItemsExtra { conflicts }))
-    };
-
+    let conflicts = repeated
+        .into_iter()
+        .map(|(name, mut entries)| {
+            entries.sort_by_key(|entry| {
+                let definition = entry.definition;
+                let path = definition.file(db).path(db);
+                (path, entry.name_span.start(), definition.kind_name())
+            });
+            NameConflict {
+                name: name.clone(),
+                entries,
+            }
+        })
+        .collect();
     NamespaceItems {
         types,
         values,
-        extra,
+        conflicts,
     }
 }
