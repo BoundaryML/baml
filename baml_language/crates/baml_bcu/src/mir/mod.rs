@@ -349,7 +349,9 @@ pub struct RuntimeSignature {
 }
 
 /// Loc-free, templated form of one declared generic interface bound.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, BorshSerialize, BorshDeserialize,
+)]
 pub struct RuntimeInterfaceBound {
     pub interface: TypeDefId,
     pub args: Vec<TyTemplate>,

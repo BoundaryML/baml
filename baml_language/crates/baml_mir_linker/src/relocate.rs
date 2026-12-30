@@ -1,7 +1,7 @@
 //! Phase 1 prefix sums + canonical export maps, and Phase 2 parallel relocation
 //! into a global-ID-addressed [`LinkedMirProgram`].
 
-use std::{cmp::Ordering, ops::Range};
+use std::ops::Range;
 
 use baml_base::Name;
 use baml_bcu::{
@@ -9,7 +9,6 @@ use baml_bcu::{
     TypeDefId, WellKnownType, WireRef,
     mir::{
         FuncUse, GlobalUse, ImplKey, ImplRule, MirVisitorMut, RuntimeInterfaceBound, TyTemplate,
-        TyTemplateInterface,
     },
 };
 use baml_type::wire::Digest;
@@ -337,152 +336,8 @@ fn resolve_map<K, L>(
     Ok(map)
 }
 
-fn template_discriminant(t: &TyTemplate) -> u8 {
-    match t {
-        TyTemplate::Int => 0,
-        TyTemplate::Bigint => 1,
-        TyTemplate::Float => 2,
-        TyTemplate::String => 3,
-        TyTemplate::Bool => 4,
-        TyTemplate::Null => 5,
-        TyTemplate::Uint8Array => 6,
-        TyTemplate::Literal(..) => 7,
-        TyTemplate::List(_) => 8,
-        TyTemplate::Map { .. } => 9,
-        TyTemplate::Union(_) => 10,
-        TyTemplate::Tuple(_) => 11,
-        TyTemplate::Class(..) => 12,
-        TyTemplate::Interface(..) => 13,
-        TyTemplate::Enum(_) => 14,
-        TyTemplate::EnumVariant(..) => 15,
-        TyTemplate::Function { .. } => 16,
-        TyTemplate::Future(..) => 17,
-        TyTemplate::Type => 19,
-        TyTemplate::Resource => 20,
-        TyTemplate::PromptAst => 21,
-        TyTemplate::TypeAlias(_) => 22,
-        TyTemplate::TypeArgRef(_) => 23,
-        TyTemplate::AssociatedTypeProjection { .. } => 24,
-        TyTemplate::Unknown => 25,
-        TyTemplate::Never => 26,
-    }
-}
-
-fn cmp_template_slice(a: &[TyTemplate], b: &[TyTemplate]) -> Ordering {
-    for (x, y) in a.iter().zip(b.iter()) {
-        let ord = cmp_template(x, y);
-        if ord != Ordering::Equal {
-            return ord;
-        }
-    }
-    a.len().cmp(&b.len())
-}
-
-fn cmp_assoc_slice(a: &[(Name, TyTemplate)], b: &[(Name, TyTemplate)]) -> Ordering {
-    for ((na, ta), (nb, tb)) in a.iter().zip(b.iter()) {
-        let ord = na.cmp(nb).then_with(|| cmp_template(ta, tb));
-        if ord != Ordering::Equal {
-            return ord;
-        }
-    }
-    a.len().cmp(&b.len())
-}
-
-fn cmp_template_interface(a: &TyTemplateInterface, b: &TyTemplateInterface) -> Ordering {
-    a.name
-        .cmp(&b.name)
-        .then_with(|| cmp_template_slice(&a.generics, &b.generics))
-        .then_with(|| cmp_assoc_slice(&a.associated_types, &b.associated_types))
-}
-
-/// Deterministic structural total ordering over [`TyTemplate`] in global
-/// `TypeDefId` space (zero allocations).
-fn cmp_template(a: &TyTemplate, b: &TyTemplate) -> Ordering {
-    let ord = template_discriminant(a).cmp(&template_discriminant(b));
-    if ord != Ordering::Equal {
-        return ord;
-    }
-    match (a, b) {
-        (TyTemplate::Literal(la, fa), TyTemplate::Literal(lb, fb)) => la.cmp(lb).then(fa.cmp(fb)),
-        (TyTemplate::List(xa), TyTemplate::List(xb)) => cmp_template(xa, xb),
-        (TyTemplate::Map { key: ka, value: va }, TyTemplate::Map { key: kb, value: vb }) => {
-            cmp_template(ka, kb).then_with(|| cmp_template(va, vb))
-        }
-        (TyTemplate::Union(xa), TyTemplate::Union(xb))
-        | (TyTemplate::Tuple(xa), TyTemplate::Tuple(xb)) => cmp_template_slice(xa, xb),
-        (TyTemplate::Class(na, xa), TyTemplate::Class(nb, xb)) => {
-            na.cmp(nb).then_with(|| cmp_template_slice(xa, xb))
-        }
-        (TyTemplate::Interface(na, xa, aa), TyTemplate::Interface(nb, xb, ab)) => na
-            .cmp(nb)
-            .then_with(|| cmp_template_slice(xa, xb))
-            .then_with(|| cmp_assoc_slice(aa, ab)),
-        (TyTemplate::Enum(na), TyTemplate::Enum(nb))
-        | (TyTemplate::TypeAlias(na), TyTemplate::TypeAlias(nb)) => na.cmp(nb),
-        (TyTemplate::EnumVariant(na, va), TyTemplate::EnumVariant(nb, vb)) => {
-            na.cmp(nb).then_with(|| va.cmp(vb))
-        }
-        (
-            TyTemplate::Function {
-                params: pa,
-                ret: ra,
-                throws: ta,
-            },
-            TyTemplate::Function {
-                params: pb,
-                ret: rb,
-                throws: tb,
-            },
-        ) => {
-            for (x, y) in pa.iter().zip(pb.iter()) {
-                let ord = x
-                    .name
-                    .cmp(&y.name)
-                    .then_with(|| x.mode.cmp(&y.mode))
-                    .then_with(|| cmp_template(&x.ty, &y.ty));
-                if ord != Ordering::Equal {
-                    return ord;
-                }
-            }
-            pa.len()
-                .cmp(&pb.len())
-                .then_with(|| cmp_template(ra, rb))
-                .then_with(|| cmp_template(ta, tb))
-        }
-        (TyTemplate::Future(va, ea), TyTemplate::Future(vb, eb)) => {
-            cmp_template(va, vb).then_with(|| cmp_template(ea, eb))
-        }
-        (TyTemplate::TypeArgRef(ia), TyTemplate::TypeArgRef(ib)) => ia.cmp(ib),
-        (
-            TyTemplate::AssociatedTypeProjection {
-                base: ba,
-                interface: ia,
-                member: ma,
-            },
-            TyTemplate::AssociatedTypeProjection {
-                base: bb,
-                interface: ib,
-                member: mb,
-            },
-        ) => cmp_template(ba, bb)
-            .then_with(|| cmp_template_interface(ia, ib))
-            .then_with(|| ma.cmp(mb)),
-        _ => Ordering::Equal,
-    }
-}
-
-/// Deterministic structural total ordering over [`RuntimeInterfaceBound`] in
-/// global `TypeDefId` space.
-fn cmp_bound(a: &RuntimeInterfaceBound, b: &RuntimeInterfaceBound) -> Ordering {
-    a.interface
-        .cmp(&b.interface)
-        .then_with(|| cmp_template_slice(&a.args, &b.args))
-        .then_with(|| cmp_assoc_slice(&a.assoc, &b.assoc))
-}
-
 /// Recursively canonicalize a [`TyTemplate`] in global `TypeDefId` space:
-/// sort union members with structural [`cmp_template`] and sort interface
-/// associated-type bindings by `Name`.
+/// sort union members and sort interface associated-type bindings by `Name`.
 fn canonicalize_template(tmpl: &mut TyTemplate) {
     match tmpl {
         TyTemplate::List(inner) => canonicalize_template(inner),
@@ -494,7 +349,7 @@ fn canonicalize_template(tmpl: &mut TyTemplate) {
             for part in parts.iter_mut() {
                 canonicalize_template(part);
             }
-            parts.sort_by(cmp_template);
+            parts.sort();
         }
         TyTemplate::Tuple(parts) | TyTemplate::Class(_, parts) => {
             for part in parts.iter_mut() {
@@ -571,7 +426,7 @@ fn canonicalize_bound(bound: &mut RuntimeInterfaceBound) {
 
 /// Canonicalize an [`ImplKey`] into global `TypeDefId` space: recursively sort
 /// `TyTemplate::Union` members, sort `bound.assoc` by `Name`, and sort each
-/// generic parameter's bound conjunction using structural [`cmp_bound`].
+/// generic parameter's bound conjunction.
 fn canonicalize_impl_key(key: &ImplKey, type_map: &[TypeDefId]) -> ImplKey {
     let mut relocated = key.clone();
     TypeMap(type_map).visit_impl_key(&mut relocated);
@@ -595,7 +450,7 @@ fn canonicalize_param_bounds(param_bounds: &mut [Vec<RuntimeInterfaceBound>]) {
         for bound in bounds.iter_mut() {
             canonicalize_bound(bound);
         }
-        bounds.sort_by(cmp_bound);
+        bounds.sort();
     }
 }
 

@@ -25,9 +25,6 @@ pub(crate) mod inline;
 pub(crate) mod scalar_replace;
 pub(crate) mod type_tests;
 
-use std::cmp::Ordering;
-
-use baml_base::Name;
 pub(crate) use baml_bcu::mir::passes::{
     count_local_defs, count_local_uses, defines, for_each_place_in_statement,
     for_each_place_in_terminator, for_each_read_local_in_statement, predecessors,
@@ -514,7 +511,7 @@ pub(crate) fn normalize_runtime_union(members: Vec<RuntimeTy>) -> RuntimeTy {
     if has_unknown {
         return RuntimeTy::Unknown;
     }
-    flat.sort_by(cmp_runtime_ty);
+    flat.sort();
     flat.dedup();
     match flat.len() {
         0 => RuntimeTy::Never,
@@ -590,142 +587,5 @@ pub(crate) fn canonicalize_runtime_ty(ty: RuntimeTy) -> RuntimeTy {
             member,
         },
         other => other,
-    }
-}
-
-fn runtime_ty_discriminant(t: &RuntimeTy) -> u8 {
-    match t {
-        RuntimeTy::Int => 0,
-        RuntimeTy::Bigint => 1,
-        RuntimeTy::Float => 2,
-        RuntimeTy::String => 3,
-        RuntimeTy::Bool => 4,
-        RuntimeTy::Null => 5,
-        RuntimeTy::Uint8Array => 6,
-        RuntimeTy::Literal(..) => 7,
-        RuntimeTy::List(_) => 8,
-        RuntimeTy::Map { .. } => 9,
-        RuntimeTy::Union(_) => 10,
-        RuntimeTy::Tuple(_) => 11,
-        RuntimeTy::Class(..) => 12,
-        RuntimeTy::Interface(..) => 13,
-        RuntimeTy::Enum(_) => 14,
-        RuntimeTy::EnumVariant(..) => 15,
-        RuntimeTy::Function { .. } => 16,
-        RuntimeTy::Future(..) => 17,
-        RuntimeTy::Type => 19,
-        RuntimeTy::Resource => 20,
-        RuntimeTy::PromptAst => 21,
-        RuntimeTy::TypeAlias(_) => 22,
-        RuntimeTy::TypeVar(_) => 23,
-        RuntimeTy::AssociatedTypeProjection { .. } => 24,
-        RuntimeTy::Unknown => 25,
-        RuntimeTy::Never => 26,
-    }
-}
-
-fn cmp_runtime_ty_slice(a: &[RuntimeTy], b: &[RuntimeTy]) -> Ordering {
-    for (x, y) in a.iter().zip(b.iter()) {
-        let ord = cmp_runtime_ty(x, y);
-        if ord != Ordering::Equal {
-            return ord;
-        }
-    }
-    a.len().cmp(&b.len())
-}
-
-fn cmp_runtime_assoc_slice(a: &[(Name, RuntimeTy)], b: &[(Name, RuntimeTy)]) -> Ordering {
-    for ((na, ta), (nb, tb)) in a.iter().zip(b.iter()) {
-        let ord = na.cmp(nb).then_with(|| cmp_runtime_ty(ta, tb));
-        if ord != Ordering::Equal {
-            return ord;
-        }
-    }
-    a.len().cmp(&b.len())
-}
-
-fn cmp_runtime_interface(a: &RuntimeInterface, b: &RuntimeInterface) -> Ordering {
-    a.name
-        .cmp(&b.name)
-        .then_with(|| cmp_runtime_ty_slice(&a.generics, &b.generics))
-        .then_with(|| cmp_runtime_assoc_slice(&a.associated_types, &b.associated_types))
-}
-
-/// Deterministic structural total ordering over [`RuntimeTy`] in global
-/// `TypeDefId` space.
-pub(crate) fn cmp_runtime_ty(a: &RuntimeTy, b: &RuntimeTy) -> Ordering {
-    let ord = runtime_ty_discriminant(a).cmp(&runtime_ty_discriminant(b));
-    if ord != Ordering::Equal {
-        return ord;
-    }
-    match (a, b) {
-        (RuntimeTy::Literal(la, fa), RuntimeTy::Literal(lb, fb)) => la.cmp(lb).then(fa.cmp(fb)),
-        (RuntimeTy::List(xa), RuntimeTy::List(xb)) => cmp_runtime_ty(xa, xb),
-        (RuntimeTy::Map { key: ka, value: va }, RuntimeTy::Map { key: kb, value: vb }) => {
-            cmp_runtime_ty(ka, kb).then_with(|| cmp_runtime_ty(va, vb))
-        }
-        (RuntimeTy::Union(xa), RuntimeTy::Union(xb))
-        | (RuntimeTy::Tuple(xa), RuntimeTy::Tuple(xb)) => cmp_runtime_ty_slice(xa, xb),
-        (RuntimeTy::Class(na, xa), RuntimeTy::Class(nb, xb)) => {
-            na.cmp(nb).then_with(|| cmp_runtime_ty_slice(xa, xb))
-        }
-        (RuntimeTy::Interface(na, xa, aa), RuntimeTy::Interface(nb, xb, ab)) => na
-            .cmp(nb)
-            .then_with(|| cmp_runtime_ty_slice(xa, xb))
-            .then_with(|| cmp_runtime_assoc_slice(aa, ab)),
-        (RuntimeTy::Enum(na), RuntimeTy::Enum(nb))
-        | (RuntimeTy::TypeAlias(na), RuntimeTy::TypeAlias(nb)) => na.cmp(nb),
-        (RuntimeTy::EnumVariant(na, va), RuntimeTy::EnumVariant(nb, vb)) => {
-            na.cmp(nb).then_with(|| va.cmp(vb))
-        }
-        (
-            RuntimeTy::Function {
-                params: pa,
-                ret: ra,
-                throws: ta,
-            },
-            RuntimeTy::Function {
-                params: pb,
-                ret: rb,
-                throws: tb,
-            },
-        ) => {
-            for (x, y) in pa.iter().zip(pb.iter()) {
-                let ord = x
-                    .name
-                    .cmp(&y.name)
-                    .then_with(|| x.mode.cmp(&y.mode))
-                    .then_with(|| cmp_runtime_ty(&x.ty, &y.ty));
-                if ord != Ordering::Equal {
-                    return ord;
-                }
-            }
-            pa.len()
-                .cmp(&pb.len())
-                .then_with(|| cmp_runtime_ty(ra, rb))
-                .then_with(|| cmp_runtime_ty(ta, tb))
-        }
-        (RuntimeTy::Future(va, ea), RuntimeTy::Future(vb, eb)) => {
-            cmp_runtime_ty(va, vb).then_with(|| cmp_runtime_ty(ea, eb))
-        }
-        (RuntimeTy::TypeVar(pa), RuntimeTy::TypeVar(pb)) => pa
-            .index()
-            .cmp(&pb.index())
-            .then_with(|| pa.name().cmp(pb.name())),
-        (
-            RuntimeTy::AssociatedTypeProjection {
-                base: ba,
-                interface: ia,
-                member: ma,
-            },
-            RuntimeTy::AssociatedTypeProjection {
-                base: bb,
-                interface: ib,
-                member: mb,
-            },
-        ) => cmp_runtime_ty(ba, bb)
-            .then_with(|| cmp_runtime_interface(ia, ib))
-            .then_with(|| ma.cmp(mb)),
-        _ => Ordering::Equal,
     }
 }
