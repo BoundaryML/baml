@@ -848,10 +848,8 @@ impl InferenceContext<'_> {
                 };
                 let rhs = self.infer_expr(body, value, &Expectation::None);
                 let result = self.compound_op_result(value, op, &lhs, &rhs);
-                if !admitted.has_error() && !self.sub(&result, &admitted) {
-                    self.result
-                        .type_mismatches
-                        .insert(value, (admitted, result.clone()));
+                if !admitted.has_error() {
+                    self.check_fits(value, &result, &admitted);
                 }
                 result
             }

@@ -54,6 +54,46 @@ class Coin {
             rhs.n + COIN_BASE
         }
     }
+
+    implements baml.ops.Add<Other> {
+        type Output = int;
+
+        function add(self, rhs: Other) -> int throws never {
+            rhs.n + COIN_BASE
+        }
+    }
+}
+
+class Other {
+    n: int,
+}
+
+// Compared, and printed, by what a container of it does.
+class Tag {
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            LIMIT == 10
+        }
+
+        function hash(self, state: baml.hash.Hasher) -> void throws never {}
+    }
+
+    implements baml.ToString {
+        function to_string(self) -> string throws never {
+            LABEL
+        }
+    }
+}
+
+// `x == null` calls no method, so this one reading `ABSENT` is no cycle.
+class Unasked {
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            ABSENT
+        }
+
+        function hash(self, state: baml.hash.Hasher) -> void throws never {}
+    }
 }
 
 class Tally {
@@ -112,6 +152,24 @@ function either(coin: Coin | Money) -> int throws never {
     coin + Money { n: 1 }
 }
 
+type Either = Coin | Money;
+
+function either_alias(either: Either) -> int throws never {
+    either + Money { n: 1 }
+}
+
+function either_argument(coin: Coin, rhs: Money | Other) -> int throws never {
+    coin + rhs
+}
+
+function optional_index(money: Money?) -> int throws never {
+    money?.[1] ?? 0
+}
+
+function is_absent(x: Unasked?) -> bool throws never {
+    x == null
+}
+
 const SUM: int = Money { n: 1 } + Money { n: 2 };
 const NEGATED: int = -Money { n: 1 };
 const INDEXED: int = Money { n: 1 }[3];
@@ -120,6 +178,14 @@ const TEXT: string = `is ${if (SUM > 0)}${Money { n: 1 }}${endif}`;
 const STEPS: int = total_steps();
 const COMPOUND: int = compound();
 const EITHER: int = either(Coin {});
+const EITHER_ALIAS: int = either_alias(Money { n: 1 });
+const EITHER_ARGUMENT: int = either_argument(Coin {}, Other { n: 1 });
+const OPTIONAL_INDEX: int = optional_index(Money { n: 1 });
+const TUPLE_COMPARED: bool = (Money { n: 1 }, 1) > (Money { n: 5 }, 1);
+const TUPLE_EQUAL: bool = (Tag {}, 1) == (Tag {}, 1);
+const LIST_EQUAL: bool = [Tag {}] == [Tag {}];
+const LIST_TEXT: string = `${[Tag {}]}`;
+const ABSENT: bool = is_absent(null);
 const CALLED: int = (() -> int { Money { n: 3 } + Money { n: 4 } })();
 
 const BASE: int = "abcdefghij".length() * 10;
@@ -138,6 +204,14 @@ testset "globals read by methods that syntax calls" {
         assert.equal(STEPS, 21);
         assert.equal(COMPOUND, 103);
         assert.equal(EITHER, 51);
+        assert.equal(EITHER_ALIAS, 102);
+        assert.equal(EITHER_ARGUMENT, 51);
+        assert.equal(OPTIONAL_INDEX, 101);
+        assert.is_true(TUPLE_COMPARED);
+        assert.is_true(TUPLE_EQUAL);
+        assert.is_true(LIST_EQUAL);
+        assert.equal(LIST_TEXT, "[MONEY]");
+        assert.is_true(ABSENT);
         assert.equal(CALLED, 107)
     }
 }

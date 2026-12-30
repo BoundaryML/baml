@@ -875,7 +875,7 @@ impl InferenceContext<'_> {
     }
 
     /// Whether `ty` is known to be the uninhabited `never`, written as such
-    /// or through an alias.
+    /// or through an alias, which can name a union of types without values.
     fn is_never_ty(&mut self, ty: &Ty) -> bool {
         let head = self.table.shallow_resolve(ty);
         match head.kind() {
@@ -884,9 +884,7 @@ impl InferenceContext<'_> {
             _ => return false,
         }
         let resolved = self.table.resolve_completely(&head);
-        self.union_members(&resolved)
-            .iter()
-            .all(|member| matches!(member.kind(), InferTy::Never))
+        !resolved.has_infer() && self.provable_subtype(&resolved, &Ty::never())
     }
 
     pub(super) fn infer_expr(

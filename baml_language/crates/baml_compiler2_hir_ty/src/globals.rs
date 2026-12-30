@@ -47,12 +47,12 @@ use baml_compiler2_hir::{
     item_data::{self, MethodOwner, file_lets, let_data},
     loc::{DeclRef, FunctionLoc, LetLoc},
 };
-use baml_type::interned::InferTy;
+use baml_type::interned::{InferTy, Ty};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     diagnostics::TirTypeError,
-    impls::{resolve_impl, try_interned_ty},
+    impls::{AliasOnlyFacts, expand_alias_head, resolve_impl, try_interned_ty},
     infer::{InferenceResult, MemberResolution, MethodCallee, infer_body},
     ops,
 };
@@ -189,8 +189,10 @@ fn syntax_callees<'db>(
     // Each receiver, the interface it is used through, and the operand that
     // fills the interface's parameter.
     let mut uses: Vec<(ExprId, &[&str], &str, Option<ExprId>)> = Vec::new();
-    for (_, expr) in body.exprs.iter() {
+    for (id, expr) in body.exprs.iter() {
         match expr {
+            // `x == null` tests a type and calls no method.
+            Expr::Binary { .. } if inference.equality_tests.contains_key(&id) => {}
             Expr::Binary { op, lhs, rhs } => {
                 if let Some(dispatch) = ops::binary_operator(*op) {
                     // `Equals` and `Compare` take no parameter.
@@ -203,7 +205,7 @@ fn syntax_callees<'db>(
                     uses.push((*expr, &["ops"], dispatch.interface, None));
                 }
             }
-            Expr::Index { base, index } => {
+            Expr::Index { base, index } | Expr::OptionalIndex { base, index } => {
                 uses.push((*base, &["ops"], ops::INDEX_DISPATCH.interface, Some(*index)));
             }
             Expr::Template {
@@ -236,34 +238,71 @@ fn syntax_callees<'db>(
         }
     }
 
-    let operand = |expr: ExprId| {
-        let ty = try_interned_ty(inference.type_of_expr.get(&expr)?)?;
-        Some(ty.widen_literal())
+    let facts = AliasOnlyFacts::new(db);
+    let operands = |expr: ExprId, elements: bool| {
+        let mut types = Vec::new();
+        if let Some(ty) = inference.type_of_expr.get(&expr).and_then(try_interned_ty) {
+            collect_operands(&facts, &ty, elements, &mut types);
+        }
+        types
     };
     let mut callees = Vec::new();
     for (receiver, namespace, interface, argument) in uses {
-        let Some(ty) = operand(receiver) else {
-            continue;
+        // Comparing or printing a tuple, list or map does so to what it holds.
+        let elements = matches!(interface, "Equals" | "Compare" | "ToString");
+        let receivers = operands(receiver, elements);
+        let arguments = match argument {
+            Some(argument) => operands(argument, false).into_iter().map(Some).collect(),
+            None => vec![None],
         };
-        let argument = argument.and_then(operand);
-        let Some(goal) = ops::lang_interface_goal(db, namespace, interface, argument.as_ref())
-        else {
-            continue;
-        };
-        let members = match ty.kind() {
-            InferTy::Union(members) => members.to_vec(),
-            _ => vec![ty],
-        };
-        for member in members {
-            if let Some(resolved) = resolve_impl(db, &member, &goal)
-                && let DeclRef::Source(block) = resolved.block
-            {
-                let methods = &baml_compiler2_hir::item_data::impl_block_data(db, block).methods;
-                callees.extend(methods.iter().map(|&method| (receiver, method)));
+        for argument in &arguments {
+            let Some(goal) = ops::lang_interface_goal(db, namespace, interface, argument.as_ref())
+            else {
+                continue;
+            };
+            for ty in &receivers {
+                if let Some(resolved) = resolve_impl(db, ty, &goal)
+                    && let DeclRef::Source(block) = resolved.block
+                {
+                    let methods =
+                        &baml_compiler2_hir::item_data::impl_block_data(db, block).methods;
+                    callees.extend(methods.iter().map(|&method| (receiver, method)));
+                }
             }
         }
     }
     callees
+}
+
+/// The types a value of type `ty` can have where an operator picks its
+/// implementation: `ty`, or each member of the union it names, and with
+/// `elements` those of what a tuple, list or map holds.
+fn collect_operands(facts: &AliasOnlyFacts<'_>, ty: &Ty, elements: bool, types: &mut Vec<Ty>) {
+    /// Ends the walk of an alias that names a larger type at every step.
+    const MAX_OPERANDS: usize = 256;
+    let ty = expand_alias_head(ty, facts).widen_literal();
+    if types.len() == MAX_OPERANDS || types.contains(&ty) {
+        return;
+    }
+    types.push(ty.clone());
+    match ty.kind() {
+        InferTy::Union(members) => {
+            for member in members {
+                collect_operands(facts, member, elements, types);
+            }
+        }
+        InferTy::Tuple(held) if elements => {
+            for held in held {
+                collect_operands(facts, held, elements, types);
+            }
+        }
+        InferTy::List(held) if elements => collect_operands(facts, held, elements, types),
+        InferTy::Map { key, value } if elements => {
+            collect_operands(facts, key, elements, types);
+            collect_operands(facts, value, elements, types);
+        }
+        _ => {}
+    }
 }
 
 /// What a global's initializer refers to.

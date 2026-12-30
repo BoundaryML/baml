@@ -353,3 +353,18 @@ implement Has for int {{ {bindings} }}
     );
     assert_eq!(messages(&source("type B = int")), [] as [String; 0]);
 }
+
+/// An associated type's default may name its own interface as long as the
+/// reference pins every member: no default is needed to complete it.
+#[test]
+fn an_associated_default_may_name_its_own_interface() {
+    let messages = messages(
+        r#"
+interface Node {
+    type Value
+    type Peer = Node<Value = int, Peer = int>
+}
+"#,
+    );
+    assert_eq!(messages, [] as [String; 0]);
+}

@@ -526,11 +526,15 @@ impl InferenceTable {
     }
 
     /// Defaults every still-unsolved effect class to `never`, except the
-    /// classes rooted in `keep_open` (a class that also holds a slot the
+    /// classes of `keep_open` (a class that also holds a slot the
     /// program must determine is not an effect's to default). Returns
     /// whether any class was defaulted: a quiescence tier of the
     /// fulfillment loop, after which obligations re-run.
     pub fn default_unsolved_effects_to_never(&mut self, keep_open: &[InferVar]) -> bool {
+        let keep_open: Vec<InferVar> = keep_open
+            .iter()
+            .map(|&var| self.vars.find(VarKey(var)).0)
+            .collect();
         let mut defaulted = false;
         for (root, class) in self.open_classes() {
             if class.policy == VarPolicy::Effect && !keep_open.contains(&root) {
@@ -1260,6 +1264,19 @@ mod tests {
         table.rollback_to(snapshot);
         let plain = table.new_var();
         assert_eq!(table.unsolved_policy(plain), Some(VarPolicy::Value));
+    }
+
+    #[test]
+    fn an_effect_class_is_kept_open_by_any_of_its_variables() {
+        let mut table = InferenceTable::new();
+        let vars = [table.new_var(), table.new_var()];
+        let [slot, effect] = vars.map(Ty::infer_var);
+        table.unify(&slot, &effect).unwrap();
+        table.promote_to_effect(vars[1]);
+        for var in vars {
+            assert!(!table.default_unsolved_effects_to_never(&[var]));
+        }
+        assert!(table.default_unsolved_effects_to_never(&[]));
     }
 
     #[test]
