@@ -264,6 +264,15 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
+            e2e_baml_suite_patterns_new_runtime:
+                root = "baml_src",
+                suite = "patterns_new_runtime",
+                files = ["patterns_new_runtime/patterns_new_runtime.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
             e2e_baml_typesys_literal_pattern_membership:
                 root = "baml_src",
                 suite = "literal_pattern_membership",

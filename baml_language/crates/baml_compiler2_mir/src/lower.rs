@@ -14779,28 +14779,31 @@ impl LoweringContext<'_, '_> {
         Ok(true)
     }
 
-    /// The body of `arm` once `pattern` (the arm's pattern or one of its
-    /// alternatives) took `scrutinee`: bind its names, test the guard (on
-    /// failure, on to `bb_next`), and lower the body into `dest`, then on to
-    /// `join`.
-    fn lower_arm_body(
+    /// Test `arm`'s pattern and guard, going on to `bb_next` when either
+    /// fails, then lower its body into `dest` and go on to `join`. The
+    /// alternatives of an or-pattern bind the same names, so they share one
+    /// guard and one body.
+    fn lower_tested_arm(
         &mut self,
         scrutinee: Local,
-        pattern: AstPatId,
         arm: &baml_compiler2_ast::MatchArm,
         bb_next: BlockId,
         dest: &Place,
         join: BlockId,
     ) -> Lowered<()> {
+        let site = DefinitionSite::PatternBinding(arm.pattern);
         let keep_alive_depth = self.keep_alive_stack.len();
         let arm_temp_depth = self.temp_keep_alives.len();
-        self.bind_pattern_inner(
-            scrutinee,
-            pattern,
-            arm.pattern,
-            DefinitionSite::PatternBinding(arm.pattern),
-        )?;
-        self.push_keep_alive_for_pattern(arm.pattern, DefinitionSite::PatternBinding(arm.pattern));
+        if let AstPattern::Or(parts) = self.body.patterns[arm.pattern].clone() {
+            self.declare_or_pattern_bindings(arm.pattern, arm.pattern, site)?;
+            self.lower_or_pattern_assign_existing(scrutinee, &parts, arm.pattern, site, bb_next)?;
+        } else {
+            let bb_body = self.builder.create_block();
+            self.lower_pattern_test(scrutinee, arm.pattern, bb_body, bb_next)?;
+            self.builder.set_current_block(bb_body);
+            self.bind_pattern(scrutinee, arm.pattern, site)?;
+        }
+        self.push_keep_alive_for_pattern(arm.pattern, site);
         if let Some(guard) = arm.guard {
             let bb_guarded = self.builder.create_block();
             self.lower_condition(guard, bb_guarded, bb_next)?;
@@ -14892,38 +14895,8 @@ impl LoweringContext<'_, '_> {
             return Ok(());
         }
 
-        if let AstPattern::Or(parts) = self.body.patterns[arm.pattern].clone() {
-            let bb_next = self.builder.create_block();
-            for (idx, part) in parts.iter().copied().enumerate() {
-                let bb_body = self.builder.create_block();
-                let bb_alt_next = if idx + 1 == parts.len() {
-                    bb_next
-                } else {
-                    self.builder.create_block()
-                };
-
-                self.lower_pattern_test(scrutinee, part, bb_body, bb_alt_next)?;
-
-                self.builder.set_current_block(bb_body);
-                self.lower_arm_body(scrutinee, part, arm, bb_next, &dest, join)?;
-
-                if idx + 1 < parts.len() {
-                    self.builder.set_current_block(bb_alt_next);
-                }
-            }
-
-            self.builder.set_current_block(bb_next);
-            self.lower_match_chain(scrutinee, rest, dest, join, exhaustive, backstop_last_arm)?;
-            return Ok(());
-        }
-
-        let bb_body = self.builder.create_block();
         let bb_next = self.builder.create_block();
-
-        self.lower_pattern_test(scrutinee, arm.pattern, bb_body, bb_next)?;
-
-        self.builder.set_current_block(bb_body);
-        self.lower_arm_body(scrutinee, arm.pattern, arm, bb_next, &dest, join)?;
+        self.lower_tested_arm(scrutinee, arm, bb_next, &dest, join)?;
 
         self.builder.set_current_block(bb_next);
         self.lower_match_chain(scrutinee, rest, dest, join, exhaustive, backstop_last_arm)?;
@@ -16192,22 +16165,7 @@ impl LoweringContext<'_, '_> {
         // match-arm's pattern, etc.), never by the inner Bind. To wire up
         // closure capture lookups correctly, we register the local against
         // that root.
-        self.bind_pattern_inner(scrutinee, pat_id, pat_id, site)
-    }
-
-    fn bind_pattern_inner(
-        &mut self,
-        scrutinee: Local,
-        pat_id: AstPatId,
-        root: AstPatId,
-        site: DefinitionSite,
-    ) -> Lowered<()> {
-        let scrutinee = self
-            .tested_pattern_values
-            .get(&self.pat_metadata_key(pat_id))
-            .copied()
-            .unwrap_or(scrutinee);
-        self.bind_pattern_parts(scrutinee, pat_id, root, site, PatternBindMode::Declare)
+        self.bind_pattern_parts(scrutinee, pat_id, pat_id, site, PatternBindMode::Declare)
     }
 
     /// Bind the names `pat_id` introduces from `scrutinee`. `Declare`
@@ -16221,53 +16179,54 @@ impl LoweringContext<'_, '_> {
         site: DefinitionSite,
         mode: PatternBindMode,
     ) -> Lowered<()> {
-        let recurse = |this: &mut Self, part: Local, part_pat: AstPatId| match mode {
-            PatternBindMode::Declare => this.bind_pattern_inner(part, part_pat, root, site),
-            PatternBindMode::Assign => {
-                this.bind_pattern_parts(part, part_pat, root, site, PatternBindMode::Assign)
-            }
+        // Where the pattern's test left the value, at the type it proved.
+        let scrutinee = self
+            .tested_pattern_values
+            .get(&self.pat_metadata_key(pat_id))
+            .copied()
+            .unwrap_or(scrutinee);
+        let recurse = |this: &mut Self, part: Local, part_pat: AstPatId| {
+            this.bind_pattern_parts(part, part_pat, root, site, mode)
         };
         match self.body.patterns[pat_id].clone() {
-            AstPattern::Bind { name, subpat } => match mode {
-                PatternBindMode::Declare => {
-                    let bound_scrutinee = subpat
-                        .and_then(|subpat| {
-                            self.tested_pattern_values
-                                .get(&self.pat_metadata_key(subpat))
-                                .copied()
-                        })
-                        .unwrap_or(scrutinee);
-                    // For Or-patterns we look up `pat_types` against the
-                    // inner bind's `pat_id`, not the outer `root`. That's safe
-                    // because TIR rejects Or-branches whose shared bindings
-                    // disagree on type (`OrPatternBindingTypeMismatch`), so by
-                    // the time we reach MIR every alternative's bind for
-                    // `name` carries the same type. If you ever loosen that
-                    // TIR invariant, switch this lookup to `root` so we don't
-                    // over-narrow.
-                    let ty = self.pat_ty(pat_id)?;
-                    let local = self.declare_binding(root, site, &name, ty)?;
-                    let value = self.value_place(local);
-                    self.assign_place(value, Place::Local(bound_scrutinee));
-                    // Recurse into the sub-pattern so inner bindings (e.g.
-                    // `let x: let y` or `let x: Class { f }`) get emitted too.
-                    if let Some(sp) = subpat {
-                        self.bind_pattern_inner(bound_scrutinee, sp, root, site)?;
+            AstPattern::Bind { name, subpat } => {
+                let bound_scrutinee = subpat
+                    .and_then(|subpat| {
+                        self.tested_pattern_values
+                            .get(&self.pat_metadata_key(subpat))
+                            .copied()
+                    })
+                    .unwrap_or(scrutinee);
+                let local = match mode {
+                    PatternBindMode::Declare => {
+                        // For Or-patterns we look up `pat_types` against the
+                        // inner bind's `pat_id`, not the outer `root`. That's safe
+                        // because TIR rejects Or-branches whose shared bindings
+                        // disagree on type (`OrPatternBindingTypeMismatch`), so by
+                        // the time we reach MIR every alternative's bind for
+                        // `name` carries the same type. If you ever loosen that
+                        // TIR invariant, switch this lookup to `root` so we don't
+                        // over-narrow.
+                        let ty = self.pat_ty(pat_id)?;
+                        self.declare_binding(root, site, &name, ty)?
                     }
-                }
-                PatternBindMode::Assign => {
-                    let local = self
+                    PatternBindMode::Assign => self
                         .binding_id_for_pattern_site_name(root, site, &name)
-                        .and_then(|binding_id| self.binding_locals.get(&binding_id).copied());
-                    let Some(local) = local else {
-                        unreachable!(
-                            "or-pattern binding `{name}` was not declared ahead of its alternatives"
-                        )
-                    };
-                    let value = self.value_place(local);
-                    self.assign_operand(value, Operand::Copy(Place::Local(scrutinee)));
+                        .and_then(|binding_id| self.binding_locals.get(&binding_id).copied())
+                        .unwrap_or_else(|| {
+                            unreachable!(
+                                "or-pattern binding `{name}` was not declared ahead of its alternatives"
+                            )
+                        }),
+                };
+                let value = self.value_place(local);
+                self.assign_place(value, Place::Local(bound_scrutinee));
+                // Recurse into the sub-pattern so inner bindings (e.g.
+                // `let x: let y` or `let x: Class { f }`) get emitted too.
+                if let Some(sp) = subpat {
+                    recurse(self, bound_scrutinee, sp)?;
                 }
-            },
+            }
             AstPattern::Or(parts) => {
                 if mode == PatternBindMode::Declare {
                     let mut bindings = Vec::new();
@@ -16277,7 +16236,12 @@ impl LoweringContext<'_, '_> {
                     }
                     self.declare_or_pattern_bindings(pat_id, root, site)?;
                 }
-                self.lower_or_pattern_assign_existing(scrutinee, &parts, root, site)?;
+                let failure = self.builder.create_block();
+                self.lower_or_pattern_assign_existing(scrutinee, &parts, root, site, failure)?;
+                let matched = self.builder.current_block();
+                self.builder.set_current_block(failure);
+                self.throw_no_arm_matched();
+                self.builder.set_current_block(matched);
             }
             AstPattern::Class { fields, .. } => {
                 for f in fields {
@@ -16313,10 +16277,8 @@ impl LoweringContext<'_, '_> {
                 }
                 if let Some(rest) = rest
                     && let Some(rest_pat) = rest.pat
-                    // Wildcard rests bind nothing; declaring skips the slice
-                    // copy.
-                    && !(mode == PatternBindMode::Declare
-                        && matches!(self.body.patterns[rest_pat], AstPattern::Wildcard))
+                    // A rest that binds nothing skips the slice copy.
+                    && self.pattern_binds_names(rest_pat)
                 {
                     let rest_local = self.tested_part(rest_pat, |this| {
                         this.project_array_pattern_rest(
@@ -16474,20 +16436,18 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
+    /// Find the first alternative that takes `scrutinee`, assign it to the
+    /// names [`Self::declare_or_pattern_bindings`] declared, and go on in one
+    /// block whichever it was. When none does, branch to `failure`.
     fn lower_or_pattern_assign_existing(
         &mut self,
         scrutinee: Local,
         parts: &[AstPatId],
         root: AstPatId,
         site: DefinitionSite,
+        failure: BlockId,
     ) -> Lowered<()> {
-        if parts.is_empty() {
-            self.builder.unreachable();
-            return Ok(());
-        }
-
         let join = self.builder.create_block();
-        let failure = self.builder.create_block();
 
         for (idx, part) in parts.iter().copied().enumerate() {
             let body = self.builder.create_block();
@@ -16509,8 +16469,6 @@ impl LoweringContext<'_, '_> {
             }
         }
 
-        self.builder.set_current_block(failure);
-        self.throw_no_arm_matched();
         self.builder.set_current_block(join);
         Ok(())
     }
