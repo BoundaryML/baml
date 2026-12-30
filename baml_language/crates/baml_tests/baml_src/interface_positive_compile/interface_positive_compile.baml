@@ -1045,3 +1045,18 @@ test "requires_reaches_every_ancestor" {
         },
     )
 }
+
+test "bound_member_shadows_the_one_it_requires" {
+    root.compiler.AssertCompiles(
+        {
+            "bound_member_shadows_the_one_it_requires.baml": `
+                function first<T extends baml.iter.Iterator>(it: T) -> T.Item? throws T.Error {
+                    match (it.next()) {
+                        baml.iter.Done => null,
+                        let item: T.Item => item,
+                    }
+                }
+            `,
+        },
+    )
+}

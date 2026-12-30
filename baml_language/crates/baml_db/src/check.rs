@@ -1564,17 +1564,13 @@ fn validate_ambiguous_typevar_associated_projection_in_type_expr(
                             db, roots, member,
                         )
                         .into_iter()
-                        .filter_map(|loc| {
-                            baml_compiler2_hir_ty::interfaces::interface_loc_qtn(db, loc).map(
-                                |qtn| {
-                                    baml_compiler2_hir_ty::render::Viewpoint::for_namespace(
-                                        db,
-                                        pkg_items.root,
-                                        std::borrow::Cow::Borrowed(namespace_path),
-                                    )
-                                    .path(&qtn)
-                                },
+                        .map(|qtn| {
+                            baml_compiler2_hir_ty::render::Viewpoint::for_namespace(
+                                db,
+                                pkg_items.root,
+                                std::borrow::Cow::Borrowed(namespace_path),
                             )
+                            .path(&qtn)
                         })
                         .collect();
                     if sources.is_empty() {

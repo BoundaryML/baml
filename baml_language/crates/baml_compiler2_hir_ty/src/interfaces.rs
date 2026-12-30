@@ -19,19 +19,6 @@ use rustc_hash::FxHashSet;
 pub use crate::coherence::{CoherenceViolation, package_coherence_diagnostics};
 use crate::{diagnostics::TirTypeError, lower::qualify_def};
 
-pub type AssociatedBindings = Vec<(Name, Ty)>;
-pub type InterfaceClosureEntry<'db> = (
-    baml_compiler2_hir::loc::InterfaceLoc<'db>,
-    Vec<Ty>,
-    AssociatedBindings,
-);
-type InterfaceClosureQueueEntry<'db> = (
-    baml_compiler2_hir::loc::InterfaceLoc<'db>,
-    Vec<Ty>,
-    AssociatedBindings,
-    FxHashSet<baml_compiler2_hir::loc::InterfaceLoc<'db>>,
-);
-
 // ── The one lowering seam ──────────────────────────────────────────────────
 //
 // TIR's `ScopeCtx` + `lower_type_ref` pair, re-expressed over hir_ty's
@@ -135,13 +122,10 @@ pub(crate) fn interface_self_param(
 pub(crate) fn collapse_self_assoc_projections(
     ty: &Ty,
     self_tys: &[&Ty],
-    iface: Option<&DeclName>,
+    iface: &DeclName,
     iface_args: &[Ty],
     pins: &[(Name, Ty)],
 ) -> Ty {
-    let Some(iface) = iface else {
-        return ty.clone();
-    };
     if pins.is_empty() {
         return ty.clone();
     }
@@ -330,27 +314,6 @@ pub fn normalized_alias_map(
     }
 }
 
-// ── Relocated module body ──────────────────────────────────────────────────
-
-struct InterfaceTypeAssocLowering<'a, 'db> {
-    db: &'db dyn baml_compiler2_hir::Db,
-    iface_loc: baml_compiler2_hir::loc::InterfaceLoc<'db>,
-    iface: &'a baml_compiler2_hir::item_data::InterfaceData<'db>,
-    interface_args: &'a [Ty],
-    explicit_associated_bindings: &'a [baml_compiler2_hir::type_ref::AssociatedTypeBindingRef],
-    /// The arena the explicit bindings' `ty` ids index — the *requiring* item's
-    /// `type_refs` (the bindings are written at the `requires` site).
-    binding_type_refs: &'a baml_compiler2_hir::type_ref::TypeRefStore,
-    binding_pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
-    binding_namespace_path: &'a [Name],
-    outer_bindings: &'a TypeBindings,
-    /// The requiring interface as a constraint (its associated types pinned to the realized
-    /// bindings), so an explicit binding `Item = Self.Item` resolves `Self.Item` onto it —
-    /// collapsing to the realized value (or a symbolic projection when unpinned). `None` only if
-    /// that interface's qtn can't be resolved.
-    self_bound: Option<baml_type::Interface>,
-}
-
 /// Where an interface implementation rule was written: in a class body, or out-of-body.
 /// Diagnostic metadata ONLY — it MUST NOT drive resolution/dispatch/coherence. A simple
 /// `implement I for C` on a concrete class is merged onto `C` for resolution, but is written
@@ -451,7 +414,7 @@ fn resolve_associated_members(
         let ty = collapse_self_assoc_projections(
             &ty,
             &[&self_var, &self_ty],
-            Some(interface),
+            interface,
             interface_args,
             &resolved,
         );
@@ -525,83 +488,79 @@ pub(crate) fn lower_impl_associated_bindings<'db>(
     )
 }
 
-pub(crate) fn complete_interface_associated_bindings_from_tys<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    iface_loc: baml_compiler2_hir::loc::InterfaceLoc<'db>,
-    iface: &baml_compiler2_hir::item_data::InterfaceData<'db>,
-    interface_args: &[Ty],
-    associated_bindings: &[(Name, Ty)],
-    // When false, an unbound associated type is left absent rather than filled
-    // with its declared default. Callers resolving through a *rigid* `Self` pass
-    // false: the eventual implementor may override the default, so `Self.X` must
-    // stay a symbolic projection instead of collapsing to the interface's default.
-    fill_defaults: bool,
-) -> Vec<(Name, Ty)> {
-    let frame = crate::lower::interface_frame(db, iface_loc);
-    let self_param = frame
-        .first()
-        .cloned()
-        .expect("interface frame starts with Self");
-    let iface_params = crate::lower::interface_declared_params(db, iface_loc);
-    let iface_qtn = interface_loc_qtn(db, iface_loc);
-    let bindings = baml_type::unify::bind_type_vars(&iface_params, interface_args);
-    let self_var = Ty::TypeVar(self_param.clone());
-    // The members resolved so far, in declaration order — a later member's
-    // `Self.X` projection collapses through them.
-    let mut resolved_pins: Vec<(Name, Ty)> = Vec::new();
+/// `interface` with its omitted associated types filled from their defaults:
+/// the one type an existential spelling it denotes. `Self` in a default is
+/// that existential, with the members resolved so far.
+fn complete_associated_types(
+    db: &dyn baml_compiler2_hir::Db,
+    interface: baml_type::Interface,
+) -> baml_type::Interface {
+    let Some(declared) = crate::layout::interface_ref_of(db, &interface.name) else {
+        return interface;
+    };
+    let decls = crate::layout::interface_assoc_decls(db, declared);
+    let baml_type::Interface {
+        name,
+        generics,
+        associated_types: written,
+    } = interface;
+    let associated_types = resolve_associated_members(
+        &decls,
+        &name,
+        &generics,
+        true,
+        |resolved| Ty::Interface(name.clone(), generics.clone(), resolved.into()),
+        |member, _| {
+            let (_, ty) = written.iter().find(|(name, _)| name == member)?;
+            Some(ty.clone())
+        },
+    );
+    baml_type::Interface {
+        name,
+        generics,
+        associated_types: associated_types.into(),
+    }
+}
 
-    iface
-        .associated_types
-        .iter()
-        .filter_map(|assoc| {
-            if let Some((_, ty)) = associated_bindings
-                .iter()
-                .find(|(name, _)| name == &assoc.name)
-            {
-                let ty = baml_type::unify::substitute_ty(ty, &bindings);
-                let ty = collapse_self_assoc_projections(
-                    &ty,
-                    &[&self_var],
-                    iface_qtn.as_ref(),
-                    interface_args,
-                    &resolved_pins,
-                );
-                resolved_pins.push((assoc.name.clone(), ty.clone()));
-                return Some((assoc.name.clone(), ty));
-            }
-            if !fill_defaults {
-                return None;
-            }
-            // Fill the default eagerly at this interface realized on the receiver: `Self` is
-            // that existential (its generic args plus the bindings resolved so far), so a
-            // Self-referencing default (`type Items = Self.Item[]`) reduces against them. The
-            // default is lowered once (symbolic `Self`) by the shared query.
-            let (default, _diags) =
-                interface_associated_type_default(db, iface_loc, assoc.name.clone())?;
-            let self_ty = Ty::Interface(
-                iface_qtn.clone()?,
-                interface_args.into(),
-                resolved_pins.clone().into(),
-            );
-            let realized = realize_associated_default(
-                &default,
-                &iface_params,
-                interface_args,
-                &self_param,
-                &self_ty,
-            );
-            let ty = baml_type::unify::substitute_ty(&realized, &bindings);
-            let ty = collapse_self_assoc_projections(
-                &ty,
-                &[&self_var, &self_ty],
-                iface_qtn.as_ref(),
-                interface_args,
-                &resolved_pins,
-            );
-            resolved_pins.push((assoc.name.clone(), ty.clone()));
-            Some((assoc.name.clone(), ty))
-        })
-        .collect()
+/// `root` and every interface it requires, realized for `subject`, a type
+/// known to implement `root` with the pins `root` writes.
+///
+/// An existential root denotes one complete instantiation, so
+/// `fill_defaults` completes each interface. A rigid subject (a bound's type
+/// parameter) leaves the omitted members out: the implementor may override a
+/// default.
+fn realized_requires_closure(
+    db: &dyn baml_compiler2_hir::Db,
+    root: &baml_type::Interface,
+    subject: &Ty,
+    fill_defaults: bool,
+) -> Vec<baml_type::Interface> {
+    let mut closure: Vec<baml_type::Interface> = Vec::new();
+    let required = crate::impls::direct_requires_closure_plain(db, root, subject);
+    for interface in std::iter::once(root.clone()).chain(required) {
+        // `requires Parent<Item = Self.Item>` reads the pin off an interface
+        // that comes before `Parent` here.
+        let interface = closure.iter().fold(interface, |interface, known| {
+            interface.map_tys(|ty| {
+                collapse_self_assoc_projections(
+                    ty,
+                    &[subject],
+                    &known.name,
+                    &known.generics,
+                    &known.associated_types,
+                )
+            })
+        });
+        let interface = if fill_defaults {
+            complete_associated_types(db, interface)
+        } else {
+            interface
+        };
+        if !closure.contains(&interface) {
+            closure.push(interface);
+        }
+    }
+    closure
 }
 
 /// Owned ingredients for lowering a type written inside an interface's own
@@ -860,118 +819,6 @@ pub fn realize_associated_default(
     baml_type::unify::substitute_ty(default, &bindings)
 }
 
-fn lower_interface_type_associated_bindings(
-    ctx: &InterfaceTypeAssocLowering<'_, '_>,
-    diagnostics: &mut Vec<TirTypeError>,
-) -> Vec<(Name, Ty)> {
-    let frame = crate::lower::interface_frame(ctx.db, ctx.iface_loc);
-    let self_param = frame
-        .first()
-        .cloned()
-        .expect("interface frame starts with Self");
-    let iface_params = crate::lower::interface_declared_params(ctx.db, ctx.iface_loc);
-    let mut bindings = baml_type::unify::bind_type_vars(&iface_params, ctx.interface_args);
-    for (param, ty) in ctx.outer_bindings {
-        bindings.entry(param.clone()).or_insert_with(|| ty.clone());
-    }
-    // The interface's declared parameter bounds, so a `T.member` projection in a
-    // binding value or default resolves `T`'s declaring interface.
-    let iface_bounds = interface_declared_param_bounds(ctx.db, ctx.iface_loc);
-    let iface_qtn = interface_loc_qtn(ctx.db, ctx.iface_loc);
-    let self_var = Ty::TypeVar(self_param.clone());
-    // The members resolved so far, in declaration order — a later member's
-    // `Self.X` projection collapses through them.
-    let mut resolved_pins: Vec<(Name, Ty)> = Vec::new();
-
-    ctx.iface
-        .associated_types
-        .iter()
-        .filter_map(|assoc| {
-            if let Some(binding) = ctx
-                .explicit_associated_bindings
-                .iter()
-                .find(|binding| binding.name == assoc.name)
-            {
-                // The binding value may project `Self.Assoc` onto the requiring interface (a
-                // `requires I<Item = Self.Item>` clause), so lower it through a context that
-                // resolves `Self`, then substitute the realized generics / associated types.
-                let ty = if let Some(self_bound) = &ctx.self_bound {
-                    let mut bounds = iface_bounds.clone();
-                    bounds.insert(self_param.clone(), vec![self_bound.clone()]);
-                    let mut generic_params: Vec<ParamTy> = bindings.keys().cloned().collect();
-                    if !generic_params.contains(&self_param) {
-                        generic_params.push(self_param.clone());
-                    }
-                    let scope = LowerScope {
-                        db: ctx.db,
-                        package_items: ctx.binding_pkg_items,
-                        ns_context: ctx.binding_namespace_path,
-                        generic_params: &generic_params,
-                        bounds: &bounds,
-                        self_ty: Some(Ty::TypeVar(self_param.clone())),
-                    };
-                    baml_type::unify::substitute_ty(
-                        &lower_ref_in(&scope, ctx.binding_type_refs, binding.ty, diagnostics),
-                        &bindings,
-                    )
-                } else {
-                    let generic_params: Vec<_> = bindings.keys().cloned().collect();
-                    baml_type::unify::substitute_ty(
-                        &lower_ref_in(
-                            &LowerScope {
-                                db: ctx.db,
-                                package_items: ctx.binding_pkg_items,
-                                ns_context: ctx.binding_namespace_path,
-                                generic_params: &generic_params,
-                                bounds: &iface_bounds,
-                                self_ty: None,
-                            },
-                            ctx.binding_type_refs,
-                            binding.ty,
-                            diagnostics,
-                        ),
-                        &bindings,
-                    )
-                };
-                let ty = collapse_self_assoc_projections(
-                    &ty,
-                    &[&self_var],
-                    iface_qtn.as_ref(),
-                    ctx.interface_args,
-                    &resolved_pins,
-                );
-                resolved_pins.push((assoc.name.clone(), ty.clone()));
-                return Some((assoc.name.clone(), ty));
-            }
-            // Fill the omitted default eagerly at this interface realized on the receiver.
-            let (default, _diags) =
-                interface_associated_type_default(ctx.db, ctx.iface_loc, assoc.name.clone())?;
-            let self_ty = Ty::Interface(
-                iface_qtn.clone()?,
-                ctx.interface_args.into(),
-                resolved_pins.clone().into(),
-            );
-            let realized = realize_associated_default(
-                &default,
-                &iface_params,
-                ctx.interface_args,
-                &self_param,
-                &self_ty,
-            );
-            let ty = baml_type::unify::substitute_ty(&realized, &bindings);
-            let ty = collapse_self_assoc_projections(
-                &ty,
-                &[&self_var, &self_ty],
-                iface_qtn.as_ref(),
-                ctx.interface_args,
-                &resolved_pins,
-            );
-            resolved_pins.push((assoc.name.clone(), ty.clone()));
-            Some((assoc.name.clone(), ty))
-        })
-        .collect()
-}
-
 /// Resolve a `TypeExprKind::Path` to an interface declaration and its fully
 /// qualified identity. Returns `None` when the path doesn't resolve to an
 /// interface. The paths resolved here are `requires` / `implements` targets —
@@ -1121,212 +968,38 @@ pub fn interface_requires_cycle<'db>(
     None
 }
 
-/// Walk the transitive `extends` closure of `root_iface` and return every
-/// interface in it (including `root_iface` itself), in BFS order. Cycles are
-/// skipped silently — they are reported elsewhere (E0118).
-pub fn interface_closure_locs<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    root_iface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
-) -> Vec<baml_compiler2_hir::loc::InterfaceLoc<'db>> {
-    let mut out: Vec<baml_compiler2_hir::loc::InterfaceLoc<'db>> = Vec::new();
-    let mut seen: FxHashSet<baml_compiler2_hir::loc::InterfaceLoc<'db>> = FxHashSet::default();
-    let mut queue: std::collections::VecDeque<baml_compiler2_hir::loc::InterfaceLoc<'db>> =
-        std::collections::VecDeque::new();
-    queue.push_back(root_iface);
-    while let Some(loc) = queue.pop_front() {
-        if !seen.insert(loc) {
-            continue;
-        }
-        out.push(loc);
-        let iface = baml_compiler2_hir::item_data::interface_data(db, loc);
-        let pkg_info = baml_compiler2_hir::file_package::file_package(db, loc.file(db));
-        let parent_pkg_items = baml_compiler2_hir::package::package_items(db, pkg_info.root);
-        for &parent in &iface.requires {
-            if let Some(parent_loc) = resolve_ref_to_interface(
-                db,
-                &iface.type_refs,
-                parent,
-                parent_pkg_items,
-                &pkg_info.namespace_path,
-            ) {
-                queue.push_back(parent_loc);
-            }
-        }
-    }
-    out
-}
-
-/// Every interface reachable from `roots` (each root plus its transitive
-/// `requires` closure) that declares an associated type named `member`.
+/// The interfaces that declare the associated type `T.member` can mean, for a
+/// `T` bounded by `roots`: every declarer among the roots and what they
+/// require, except one that another declarer requires (`Iterator requires
+/// Iterable<Item = Self.Item>` makes `T.Item` the `Iterator`'s).
 ///
-/// `roots` is a *conjunction* — the bounds of one type variable (`T extends A &
-/// B`). Deduplication is shared across all of them, so a declarer two conjuncts
-/// both reach through `requires` is counted **once**: that is one declarer, not
-/// an ambiguity. Deduplicating per root and pooling afterwards is the bug this
-/// exists to prevent.
-///
-/// Order is stable — roots in the order given, each root's closure in BFS order
-/// — so a caller rendering these into a diagnostic gets a deterministic list.
+/// Order is stable: roots in the order given, each root's closure in BFS order.
 pub fn interfaces_declaring_associated_type<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     roots: impl IntoIterator<Item = baml_compiler2_hir::loc::InterfaceLoc<'db>>,
     member: &Name,
-) -> Vec<baml_compiler2_hir::loc::InterfaceLoc<'db>> {
-    let mut out = Vec::new();
-    let mut seen: FxHashSet<baml_compiler2_hir::loc::InterfaceLoc<'db>> = FxHashSet::default();
+) -> Vec<DeclName> {
+    let closure_of = |interface| crate::layout::interface_requires_closure(db, interface);
+    let mut declarers = Vec::new();
     for root in roots {
-        for loc in interface_closure_locs(db, root) {
-            if !seen.insert(loc) {
-                continue;
-            }
-            if baml_compiler2_hir::item_data::interface_data(db, loc)
-                .associated_types
-                .iter()
-                .any(|assoc| assoc.name == *member)
+        for interface in closure_of(baml_compiler2_hir::loc::DeclRef::Source(root)) {
+            let name = crate::layout::interface_head(db, interface);
+            if !declarers.iter().any(|(known, _)| *known == interface)
+                && interface_declares_member(db, &name, member, MemberNamespace::Type)
             {
-                out.push(loc);
+                declarers.push((interface, name));
             }
         }
     }
-    out
-}
-
-/// Walk the transitive `requires` closure of `root_iface`, carrying generic
-/// arguments and associated type bindings for each interface in the closure.
-pub fn interface_closure_locs_with_args_and_assoc<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    root_iface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
-    root_args: &[Ty],
-    root_associated_bindings: &[(Name, Ty)],
-    // Whether to fill an unbound associated type with its declared default. Callers
-    // resolving through a *rigid* `Self` pass false so an overridable associated type
-    // stays a symbolic `(Self as I).X` projection.
-    fill_associated_defaults: bool,
-) -> Vec<InterfaceClosureEntry<'db>> {
-    let mut out: Vec<InterfaceClosureEntry<'db>> = Vec::new();
-    let mut seen: FxHashSet<InterfaceClosureEntry<'db>> = FxHashSet::default();
-    let mut queue: std::collections::VecDeque<InterfaceClosureQueueEntry<'db>> =
-        std::collections::VecDeque::new();
-    queue.push_back((
-        root_iface,
-        root_args.to_vec(),
-        root_associated_bindings.to_vec(),
-        FxHashSet::default(),
-    ));
-
-    while let Some((loc, args, associated_bindings, ancestors)) = queue.pop_front() {
-        if ancestors.contains(&loc) {
-            continue;
-        }
-        let iface = baml_compiler2_hir::item_data::interface_data(db, loc);
-        let pkg_info = baml_compiler2_hir::file_package::file_package(db, loc.file(db));
-        let parent_pkg_items = baml_compiler2_hir::package::package_items(db, pkg_info.root);
-        let mut diags = Vec::new();
-        let associated_bindings = complete_interface_associated_bindings_from_tys(
-            db,
-            loc,
-            iface,
-            &args,
-            &associated_bindings,
-            fill_associated_defaults,
-        );
-        if !seen.insert((loc, args.clone(), associated_bindings.clone())) {
-            continue;
-        }
-        out.push((loc, args.clone(), associated_bindings.clone()));
-        let mut child_ancestors = ancestors.clone();
-        child_ancestors.insert(loc);
-
-        // Only the declared params bind: associated types are projection-only
-        // (`Self.X`), resolved through `self_bound`'s pins below, and a bare
-        // assoc name in a parent argument is ban-illegal.
-        let iface_params = crate::lower::interface_declared_params(db, loc);
-        let bindings = baml_type::unify::bind_type_vars(&iface_params, &args);
-
-        // This interface as a constraint (its associated types pinned to the realized
-        // bindings) — so a required interface's `Item = Self.Item` resolves `Self.Item` here.
-        let self_bound = interface_loc_qtn(db, loc).map(|qtn| {
-            baml_type::Interface::new(qtn, args.clone().into(), associated_bindings.clone().into())
-        });
-        // The requiring interface's declared parameter bounds, so a `T.member`
-        // projection in a parent's generic arguments resolves `T`'s declaring
-        // interface.
-        let iface_bounds = interface_declared_param_bounds(db, loc);
-
-        for &parent in &iface.requires {
-            let Some(parent_loc) = resolve_ref_to_interface(
-                db,
-                &iface.type_refs,
-                parent,
-                parent_pkg_items,
-                &pkg_info.namespace_path,
-            ) else {
-                continue;
-            };
-            let parent_args = match &iface.type_refs[parent].kind {
-                baml_compiler2_hir::type_ref::TypeRefKind::Path { generic_args, .. } => {
-                    let mut arg_diags = Vec::new();
-                    generic_args
-                        .iter()
-                        .map(|&arg| {
-                            let generic_params: Vec<_> = bindings.keys().cloned().collect();
-                            baml_type::unify::substitute_ty(
-                                &lower_ref_in(
-                                    &LowerScope {
-                                        db,
-                                        package_items: parent_pkg_items,
-                                        ns_context: &pkg_info.namespace_path,
-                                        generic_params: &generic_params,
-                                        bounds: &iface_bounds,
-                                        self_ty: None,
-                                    },
-                                    &iface.type_refs,
-                                    arg,
-                                    &mut arg_diags,
-                                ),
-                                &bindings,
-                            )
-                        })
-                        .collect()
-                }
-                _ => Vec::new(),
-            };
-            let parent_iface = baml_compiler2_hir::item_data::interface_data(db, parent_loc);
-            let (parent_explicit_assoc, parent_binding_ns): (
-                &[baml_compiler2_hir::type_ref::AssociatedTypeBindingRef],
-                &[Name],
-            ) = match &iface.type_refs[parent].kind {
-                baml_compiler2_hir::type_ref::TypeRefKind::Path {
-                    associated_type_bindings,
-                    ..
-                } => (associated_type_bindings, &pkg_info.namespace_path),
-                _ => (&[][..], &pkg_info.namespace_path),
-            };
-            let parent_assoc = lower_interface_type_associated_bindings(
-                &InterfaceTypeAssocLowering {
-                    db,
-                    iface_loc: parent_loc,
-                    iface: parent_iface,
-                    interface_args: &parent_args,
-                    explicit_associated_bindings: parent_explicit_assoc,
-                    binding_type_refs: &iface.type_refs,
-                    binding_pkg_items: parent_pkg_items,
-                    binding_namespace_path: parent_binding_ns,
-                    outer_bindings: &bindings,
-                    self_bound: self_bound.clone(),
-                },
-                &mut diags,
-            );
-            queue.push_back((
-                parent_loc,
-                parent_args,
-                parent_assoc,
-                child_ancestors.clone(),
-            ));
-        }
-    }
-
-    out
+    declarers
+        .iter()
+        .filter(|(interface, _)| {
+            !declarers
+                .iter()
+                .any(|(other, _)| other != interface && closure_of(*other).contains(interface))
+        })
+        .map(|(_, name)| name.clone())
+        .collect()
 }
 
 // ── Written-type well-formedness: generic-argument bounds ──────────────────
@@ -1780,7 +1453,7 @@ fn determine_interface<'db>(
             let mut roots = vec![root];
             append_default_roots(db, viewer, &mut roots);
             resolve_via_roots(
-                db, viewer, facts, roots, explicit, member, undeclared, &base, true, ns,
+                db, facts, roots, explicit, member, undeclared, &base, true, ns,
             )
         }
         Ty::TypeVar(param) => {
@@ -1803,7 +1476,7 @@ fn determine_interface<'db>(
                 }
             } else {
                 resolve_via_roots(
-                    db, viewer, facts, bounds, explicit, member, undeclared, &base, false, ns,
+                    db, facts, bounds, explicit, member, undeclared, &base, false, ns,
                 )
             }
         }
@@ -1859,7 +1532,7 @@ fn determine_interface<'db>(
             let mut roots = root.into_iter().collect();
             append_default_roots(db, viewer, &mut roots);
             resolve_via_roots(
-                db, viewer, facts, roots, explicit, member, container, &base, false, ns,
+                db, facts, roots, explicit, member, container, &base, false, ns,
             )
         }
         Ty::Error => Determination::Poisoned,
@@ -1890,7 +1563,6 @@ fn append_default_roots(
 #[allow(clippy::too_many_arguments)]
 fn resolve_via_roots<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    _viewer: baml_base::SourceRoot,
     facts: &crate::facts::Facts<'db>,
     roots: Vec<baml_type::Interface>,
     explicit: Option<baml_type::Interface>,
@@ -1906,7 +1578,8 @@ fn resolve_via_roots<'db>(
 ) -> Determination {
     match explicit {
         None => {
-            let result = resolve_through_roots(db, roots, member, undeclared, fill_defaults, ns);
+            let result =
+                resolve_through_roots(db, roots, member, undeclared, subject, fill_defaults, ns);
             if let Determination::Ambiguous(mut candidates) = result {
                 // A bound's `requires` closure can reach `baml.Concrete`
                 // (`baml.ops.Add requires root.Concrete`); its `type` yields.
@@ -1949,7 +1622,14 @@ fn resolve_via_roots<'db>(
             }
         }
         Some(qualifier) => {
-            match realize_qualifier_through_roots(db, facts, &roots, &qualifier, fill_defaults) {
+            match realize_qualifier_through_roots(
+                db,
+                facts,
+                &roots,
+                &qualifier,
+                subject,
+                fill_defaults,
+            ) {
                 Some(realized) => Determination::Determined(realized),
                 None if crate::impls::has_unconditional_default(
                     db,
@@ -1967,190 +1647,26 @@ fn resolve_via_roots<'db>(
     }
 }
 
-fn realize_qualifier_through_roots<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    facts: &crate::facts::Facts<'db>,
+/// `qualifier` as one of `roots` proves it: every written position equivalent
+/// to the root's (a type parameter only to itself) and every written pin
+/// present. The written generics ride; the proof supplies the pins the
+/// qualifier left out.
+fn realize_qualifier_through_roots(
+    db: &dyn baml_compiler2_hir::Db,
+    facts: &crate::facts::Facts<'_>,
     roots: &[baml_type::Interface],
     qualifier: &baml_type::Interface,
+    subject: &Ty,
     fill_defaults: bool,
 ) -> Option<baml_type::Interface> {
-    for root in roots {
-        // A mounted interface has no `InterfaceLoc`, but its exported row is
-        // still a complete root for qualifier proof. In particular, associated
-        // binding lowering gives symbolic `Self` a progressively pinned mounted
-        // bound; proving `(Self as dep.I).Item` from that bound must stay on the
-        // loc-free requires surface rather than fall through to concrete impl
-        // selection (which would re-enter the impl currently being built).
-        if matches!(
-            crate::package_interface::mounted_type_row(db, &root.name),
-            Some(crate::package_interface::ExportedType::Interface { .. })
-        ) {
-            let subject = root.to_ty();
-            for candidate in std::iter::once(root.clone()).chain(
-                crate::impls::direct_requires_closure_plain(db, root, &subject),
-            ) {
-                if candidate.name != qualifier.name {
-                    continue;
-                }
-                let candidate =
-                    complete_qualifier_candidate_associated_bindings(db, &candidate, fill_defaults);
-                if written_qualifier_proven_by(facts, qualifier, &candidate) {
-                    return Some(baml_type::Interface {
-                        name: candidate.name,
-                        generics: qualifier.generics.clone(),
-                        associated_types: candidate.associated_types,
-                    });
-                }
-            }
-            continue;
-        }
-        let Some(root_loc) = projection_interface_loc(db, &root.name) else {
-            continue;
-        };
-        for entry in interface_closure_locs_with_args_and_assoc(
-            db,
-            root_loc,
-            &root.generics,
-            &root.associated_types,
-            fill_defaults,
-        ) {
-            let (loc, args, assoc) = entry;
-            if let Some(qtn) = interface_loc_qtn(db, loc)
-                && qtn == qualifier.name
-            {
-                let candidate = baml_type::Interface::new(qtn, args.into(), assoc.into());
-                if written_qualifier_proven_by(facts, qualifier, &candidate) {
-                    // The WRITTEN generics ride (they are equivalent to the
-                    // candidate's, rigid vars included); the candidate
-                    // supplies what the qualifier left unwritten.
-                    return Some(baml_type::Interface {
-                        name: candidate.name,
-                        generics: qualifier.generics.clone(),
-                        associated_types: candidate.associated_types,
-                    });
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Fill an existential qualifier candidate's omitted associated defaults in
-/// declaration order. Source-backed candidates use the ordinary declaration
-/// helper; mounted candidates perform its loc-free twin from the exported row.
-/// A later default may project through an earlier pin on symbolic `Self`, so
-/// each completed member must be visible while the next one is realized.
-///
-/// Rigid roots deliberately pass `fill_defaults = false`; their eventual
-/// implementor may override a declared default, so those candidates retain
-/// only the pins written by the bound.
-fn complete_qualifier_candidate_associated_bindings(
-    db: &dyn baml_compiler2_hir::Db,
-    candidate: &baml_type::Interface,
-    fill_defaults: bool,
-) -> baml_type::Interface {
-    if !fill_defaults {
-        return candidate.clone();
-    }
-    let Some(crate::package_interface::ExportedType::Interface {
-        self_param,
-        generic_params,
-        associated_types,
-        ..
-    }) = crate::package_interface::mounted_type_row(db, &candidate.name)
-    else {
-        let Some(loc) = projection_interface_loc(db, &candidate.name) else {
-            return candidate.clone();
-        };
-        let data = baml_compiler2_hir::item_data::interface_data(db, loc);
-        return baml_type::Interface {
-            name: candidate.name.clone(),
-            generics: candidate.generics.clone(),
-            associated_types: complete_interface_associated_bindings_from_tys(
-                db,
-                loc,
-                data,
-                &candidate.generics,
-                &candidate.associated_types,
-                true,
-            )
-            .into(),
-        };
-    };
-
-    let generic_bindings = baml_type::unify::bind_type_vars(generic_params, &candidate.generics);
-    let self_var = Ty::TypeVar(self_param.clone());
-    let mut resolved_pins: Vec<(Name, Ty)> = Vec::new();
-
-    for associated_type in associated_types {
-        let self_ty = Ty::Interface(
-            candidate.name.clone(),
-            candidate.generics.clone(),
-            resolved_pins.clone().into(),
-        );
-        let ty = if let Some((_, written)) = candidate
-            .associated_types
-            .iter()
-            .find(|(name, _)| name == &associated_type.name)
-        {
-            baml_type::unify::substitute_ty(written, &generic_bindings)
-        } else if let Some(default) = &associated_type.default {
-            realize_associated_default(
-                default,
-                generic_params,
-                &candidate.generics,
-                self_param,
-                &self_ty,
-            )
-        } else {
-            continue;
-        };
-        let ty = collapse_self_assoc_projections(
-            &ty,
-            &[&self_var, &self_ty],
-            Some(&candidate.name),
-            &candidate.generics,
-            &resolved_pins,
-        );
-        resolved_pins.push((associated_type.name.clone(), ty));
-    }
-
-    baml_type::Interface {
-        name: candidate.name.clone(),
-        generics: candidate.generics.clone(),
-        associated_types: resolved_pins.into(),
-    }
-}
-
-/// Every written qualifier constraint must be consistent with the
-/// realization the roots prove; symbolic positions fail open.
-/// Whether a bound-closure `candidate` PROVES the written qualifier: every
-/// written position must be equivalent — a rigid type variable is equivalent
-/// to itself and to nothing else — and written associated pins must match.
-/// Nothing fails open: a symbolic position either proves rigidly or the
-/// qualifier is unproven and the caller reports it.
-fn written_qualifier_proven_by(
-    facts: &crate::facts::Facts<'_>,
-    written: &baml_type::Interface,
-    candidate: &baml_type::Interface,
-) -> bool {
-    let equivalent = |a: &Ty, b: &Ty| baml_type::normalize::equivalent(a, b, facts);
-    if written.generics.len() != candidate.generics.len() {
-        return false;
-    }
-    if !written
-        .generics
+    let proof = roots
         .iter()
-        .zip(&candidate.generics)
-        .all(|(written, real)| equivalent(written, real))
-    {
-        return false;
-    }
-    written.associated_types.iter().all(|(name, written_ty)| {
-        candidate
-            .associated_types
-            .iter()
-            .any(|(real_name, real_ty)| real_name == name && equivalent(written_ty, real_ty))
+        .flat_map(|root| realized_requires_closure(db, root, subject, fill_defaults))
+        .find(|candidate| carried_bound_satisfies(facts, candidate, qualifier))?;
+    Some(baml_type::Interface {
+        name: proof.name,
+        generics: qualifier.generics.clone(),
+        associated_types: proof.associated_types,
     })
 }
 
@@ -2163,6 +1679,7 @@ fn resolve_through_roots(
     roots: Vec<baml_type::Interface>,
     member: &Name,
     undeclared: crate::diagnostics::AssocContainer,
+    subject: &Ty,
     fill_defaults: bool,
     ns: MemberNamespace,
 ) -> Determination {
@@ -2177,35 +1694,10 @@ fn resolve_through_roots(
             push(&mut declarers, root);
             continue;
         }
-        let subject = root.to_ty();
-        if crate::package_interface::mounted_type_row(db, &root.name).is_some() {
-            for inherited in crate::impls::direct_requires_closure_plain(db, &root, &subject) {
-                if interface_declares_member(db, &inherited.name, member, ns) {
-                    push(&mut declarers, inherited);
-                }
+        for interface in realized_requires_closure(db, &root, subject, fill_defaults) {
+            if interface_declares_member(db, &interface.name, member, ns) {
+                push(&mut declarers, interface);
             }
-            continue;
-        }
-        let Some(root_loc) = projection_interface_loc(db, &root.name) else {
-            continue;
-        };
-        for (loc, args, assoc) in interface_closure_locs_with_args_and_assoc(
-            db,
-            root_loc,
-            &root.generics,
-            &root.associated_types,
-            fill_defaults,
-        ) {
-            if !interface_declares_member_at(db, loc, member, ns) {
-                continue;
-            }
-            let Some(qtn) = interface_loc_qtn(db, loc) else {
-                continue;
-            };
-            push(
-                &mut declarers,
-                baml_type::Interface::new(qtn, args.into(), assoc.into()),
-            );
         }
     }
     match declarers.len() {
@@ -2344,29 +1836,7 @@ pub fn interface_declares_member(
     member: &Name,
     ns: MemberNamespace,
 ) -> bool {
-    if let Some(row @ crate::package_interface::ExportedType::Interface { .. }) =
-        crate::package_interface::mounted_type_row(db, qtn)
-    {
-        return mounted_declares_member(row, member, ns);
-    }
-    projection_interface_loc(db, qtn)
-        .is_some_and(|loc| interface_declares_member_at(db, loc, member, ns))
-}
-
-fn interface_declares_member_at(
-    db: &dyn baml_compiler2_hir::Db,
-    loc: baml_compiler2_hir::loc::InterfaceLoc<'_>,
-    member: &Name,
-    ns: MemberNamespace,
-) -> bool {
-    let data = baml_compiler2_hir::item_data::interface_data(db, loc);
-    match ns {
-        MemberNamespace::Type => data
-            .associated_types
-            .iter()
-            .any(|assoc| &assoc.name == member),
-        MemberNamespace::Value => source_declared_value_kind(db, data, member).is_some(),
-    }
+    interface_declared_kind(db, qtn, member, ns).is_some()
 }
 
 /// The value-namespace kind an interface declares `name` as, reading a
@@ -2385,16 +1855,6 @@ fn source_declared_value_kind(
         .iter()
         .any(|&method| baml_compiler2_hir::item_data::function_data(db, method).name == *name)
         .then_some(ValueMemberKind::Method)
-}
-
-/// The same question against a MOUNTED package row, which splits what source
-/// keeps in one `methods` list into required and defaulted halves.
-fn mounted_declares_member(
-    row: &crate::package_interface::ExportedType,
-    member: &Name,
-    ns: MemberNamespace,
-) -> bool {
-    mounted_declared_kind(row, member, ns).is_some()
 }
 
 /// The mounted-row twin of [`source_declared_value_kind`], generalized over

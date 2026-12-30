@@ -467,7 +467,7 @@ impl TypeContext for Facts<'_> {
                     let collapsed = crate::interfaces::collapse_self_assoc_projections(
                         ty,
                         &[&symbolic_self],
-                        Some(&interface.name),
+                        &interface.name,
                         &interface.generics,
                         &interface.associated_types,
                     );
