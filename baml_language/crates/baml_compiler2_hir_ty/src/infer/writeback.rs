@@ -865,7 +865,11 @@ impl<'db> InferenceContext<'db> {
                 ty: self.materialize_ty(value),
             });
         }
-        let bound = self.first_failing_blanket_bound(value, interface)?;
+        let bound = crate::impls::first_failing_bound(
+            &self.facts,
+            value,
+            &InferInterface::of_ty(interface)?,
+        )?;
         Some(TirTypeError::BlanketBoundNotSatisfied {
             value_type: self.materialize_ty(value),
             bound,
