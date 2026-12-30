@@ -11,6 +11,9 @@
 //! Counting mode runs only when asked for; while no rule is asserted the
 //! verifier never looks at these rules.
 
+use std::{convert::Infallible, ops::ControlFlow};
+
+use baml_bcu::mir::visit::MirVisitor;
 use baml_compiler2_hir::loc::{DeclRef, LetLoc};
 use baml_compiler2_hir_ty::render::Viewpoint;
 use baml_type::{DeclName, Literal, Ty, normalize::TypeContext};
@@ -2361,108 +2364,42 @@ fn place_locals(place: &Place) -> Vec<Local> {
     }
 }
 
-/// Every operand a statement reads.
-fn for_each_statement_operand<'o>(statement: &'o StatementKind, f: &mut impl FnMut(&'o Operand)) {
-    match statement {
-        StatementKind::Assign { value, .. } => match value {
-            Rvalue::Use(operand)
-            | Rvalue::Narrow(operand)
-            | Rvalue::Widen(operand)
-            | Rvalue::UnaryOp { operand, .. }
-            | Rvalue::Convert { operand, .. }
-            | Rvalue::IsType { operand, .. }
-            | Rvalue::IsTypeTag { operand, .. }
-            | Rvalue::SatisfiesBound { ty: operand, .. }
-            | Rvalue::MakeBoundMethod {
-                receiver: operand, ..
-            }
-            | Rvalue::MakeVirtualBoundMethod {
-                receiver: operand, ..
-            }
-            | Rvalue::VirtualFieldAccess {
-                receiver: operand, ..
-            }
-            | Rvalue::MakeGenericFunctionFromValue { value: operand, .. } => f(operand),
-            Rvalue::BinaryOp { left, right, .. } => {
-                f(left);
-                f(right);
-            }
-            Rvalue::ConcatStrings(operands)
-            | Rvalue::Array(_, operands)
-            | Rvalue::Aggregate {
-                fields: operands, ..
-            }
-            | Rvalue::MakeClosure {
-                captures: operands, ..
-            }
-            | Rvalue::MakeVirtualFunction {
-                type_args: operands,
-                ..
-            } => operands.iter().for_each(f),
-            Rvalue::Map(_, _, entries) => {
-                for (key, value) in entries {
-                    f(key);
-                    f(value);
-                }
-            }
-            Rvalue::Heap { args, .. } => {
-                args.iter().for_each(f);
-            }
-            Rvalue::TraceHookSettings { .. }
-            | Rvalue::Uint8Array(_)
-            | Rvalue::Discriminant(_)
-            | Rvalue::TypeTag(_)
-            | Rvalue::Len(_)
-            | Rvalue::IsOmitted(_)
-            | Rvalue::Take(_)
-            | Rvalue::MakeGenericFunction { .. }
-            | Rvalue::LoadType { .. }
-            | Rvalue::Site(_)
-            | Rvalue::PackageConst(_) => {}
-        },
-        StatementKind::Intrinsic { args, .. } => args.iter().for_each(f),
-        StatementKind::VirtualFieldStore {
-            receiver, value, ..
-        } => {
-            f(receiver);
-            f(value);
-        }
-        StatementKind::StoreGlobal { value, .. } => f(value),
-        StatementKind::Drop(_) | StatementKind::FreshCell { .. } | StatementKind::Nop => {}
+/// Reports every operand it visits.
+struct Operands<F>(F);
+
+impl<'o, F: FnMut(&'o Operand)> MirVisitor<'o> for Operands<F> {
+    fn visit_operand(&mut self, operand: &'o Operand) -> ControlFlow<Infallible> {
+        (self.0)(operand);
+        ControlFlow::Continue(())
     }
 }
 
+/// Every operand a statement reads.
+fn for_each_statement_operand<'o>(statement: &'o StatementKind, f: &mut impl FnMut(&'o Operand)) {
+    let ControlFlow::Continue(()) = Operands(f).visit_statement_kind(statement);
+}
+
 /// Every operand a terminator reads, apart from a call's arguments.
+///
+/// Lists every terminator, so that a new one has to say whether its operands
+/// are call arguments.
 fn for_each_terminator_operand<'o>(terminator: &'o Terminator, f: &mut impl FnMut(&'o Operand)) {
     match terminator {
         Terminator::Call { callee, .. } | Terminator::CallValue { callee, .. } => f(callee),
-        Terminator::Branch {
-            condition: operand, ..
-        }
-        | Terminator::NarrowBind {
-            source: operand, ..
-        }
-        | Terminator::Switch {
-            discriminant: operand,
-            ..
-        }
-        | Terminator::Spawn { plan: operand, .. }
-        | Terminator::Throw { value: operand } => f(operand),
-        Terminator::Rethrow { value, context } => {
-            f(value);
-            f(context);
-        }
-        Terminator::HeapCall {
-            type_args, args, ..
-        } => {
-            type_args.iter().for_each(&mut *f);
-            args.iter().for_each(f);
-        }
-        Terminator::VirtualCall { .. }
-        | Terminator::Goto { .. }
+        Terminator::VirtualCall { .. } => {}
+        Terminator::Goto { .. }
+        | Terminator::Branch { .. }
+        | Terminator::NarrowBind { .. }
+        | Terminator::Switch { .. }
         | Terminator::Return
         | Terminator::Unreachable
-        | Terminator::Await { .. } => {}
+        | Terminator::Spawn { .. }
+        | Terminator::Await { .. }
+        | Terminator::Throw { .. }
+        | Terminator::Rethrow { .. }
+        | Terminator::HeapCall { .. } => {
+            let ControlFlow::Continue(()) = Operands(f).visit_terminator(terminator);
+        }
     }
 }
 
