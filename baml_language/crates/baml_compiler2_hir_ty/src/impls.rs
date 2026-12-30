@@ -2435,12 +2435,12 @@ pub(crate) fn unfold_aliases_against(pattern: &Ty, target: &Ty, aliases: &impl T
             return target;
         }
         let mut pattern_children = pattern_children.iter();
-        Ty::intern(target.kind().map_children(|child| {
+        target.map_children(|child| {
             let pattern = pattern_children
                 .next()
                 .unwrap_or_else(|| unreachable!("the target was counted to the pattern's arity"));
             go(pattern, child, aliases, steps)
-        }))
+        })
     }
     go(pattern, target, aliases, &mut { MAX_ALIAS_STEPS })
 }
@@ -2803,17 +2803,13 @@ fn reduce_closed_projections_inner(
         return (ty.clone(), false);
     }
     let mut children_changed = false;
-    let mapped = ty.kind().map_children(|child| {
+    let mapped = ty.map_children(|child| {
         let (reduced, changed) =
             reduce_closed_projections_inner(facts, child, fuel, alias_budget, active_aliases);
         children_changed |= changed;
         reduced
     });
-    let rebuilt = if children_changed {
-        Ty::intern(mapped)
-    } else {
-        ty.clone()
-    };
+    let rebuilt = if children_changed { mapped } else { ty.clone() };
     let expanded_alias = match rebuilt.kind() {
         InferTy::TypeAlias(name) if alias_budget > 0 && !active_aliases.contains(name) => facts
             .alias_def(name)

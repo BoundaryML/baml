@@ -635,6 +635,24 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0001
 
   × mismatched types
+    ╭─[spelling.baml:90:18]
+ 90 │     let a: int = returns_optional();
+    ·                  ─────────┬────────
+    ·                           ╰── expected `int`, found `int?`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[spelling.baml:91:18]
+ 91 │     let b: int = first_or_none<string>(["x"]);
+    ·                  ──────────────┬─────────────
+    ·                                ╰── expected `int`, found `string?`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
     ╭─[unit_expected.baml:10:3]
  10 │   produce()
     ·   ────┬────

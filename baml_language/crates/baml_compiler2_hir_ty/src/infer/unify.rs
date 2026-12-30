@@ -602,10 +602,7 @@ impl InferenceTable {
         if !ty.has_infer() {
             return ty;
         }
-        Ty::intern(
-            ty.kind()
-                .map_children(|child| self.resolve_completely(child)),
-        )
+        ty.map_children(|child| self.resolve_completely(child))
     }
 
     /// Eagerly unifies `left` and `right` structurally, solving variables.

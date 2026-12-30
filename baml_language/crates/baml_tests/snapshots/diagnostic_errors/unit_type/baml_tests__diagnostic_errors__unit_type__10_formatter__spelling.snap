@@ -91,3 +91,14 @@ function other_file() -> int {
 function interpolated(a: bool) -> string {
     `${ if (a) { "one" } }`
 }
+
+// `T?` survives being the result of a call, and a generic one.
+function optional_results() -> int {
+    let a: int = returns_optional();
+    let b: int = first_or_none<string>(["x"]);
+    0
+}
+
+function first_or_none<T>(xs: T[]) -> T? {
+    null
+}

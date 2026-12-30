@@ -335,7 +335,15 @@ pub(crate) fn union_of_tys(facts: &crate::facts::Facts<'_>, members: &[Ty]) -> T
         .map(baml_type::interned::ClosedTy::try_from)
         .collect();
     match closed {
-        Ok(closed) => canonical_union_interned(&closed, facts).into_ty(),
+        Ok(closed) => {
+            let joined = canonical_union_interned(&closed, facts).into_ty();
+            // A join that is one of its members keeps that member's spelling.
+            members
+                .iter()
+                .find(|member| **member == joined)
+                .cloned()
+                .unwrap_or(joined)
+        }
         Err(baml_type::interned::OpenTy) => syntactic_union(members),
     }
 }
@@ -16402,17 +16410,21 @@ impl<'db> InferenceContext<'db> {
 
     fn deduped_unions_memo(&mut self, ty: &Ty, memo: &mut FxHashMap<Ty, Ty>) -> Ty {
         if let Some(cached) = memo.get(ty) {
-            return cached.clone();
+            // The memo is keyed by type, whatever its spelling was.
+            return if cached == ty {
+                ty.clone()
+            } else {
+                cached.clone()
+            };
         }
         let resolved = self.table.resolve_completely(ty);
         let deduped = if resolved.has_union() {
-            let rebuilt = Ty::intern(
-                resolved
-                    .kind()
-                    .map_children(|child| self.deduped_unions_memo(child, memo)),
-            );
+            let rebuilt = resolved.map_children(|child| self.deduped_unions_memo(child, memo));
             match rebuilt.kind() {
-                InferTy::Union(members) => syntactic_union(members),
+                InferTy::Union(members) => {
+                    let deduped = syntactic_union(members);
+                    if deduped == rebuilt { rebuilt } else { deduped }
+                }
                 _ => rebuilt,
             }
         } else {
@@ -17374,7 +17386,7 @@ fn skolemize_infer(ty: &Ty) -> Ty {
             baml_type::Name::new(format!("?{}", var.index())),
         )));
     }
-    Ty::intern(ty.kind().map_children(skolemize_infer))
+    ty.map_children(skolemize_infer)
 }
 
 /// Every unsolved inference var occurring in `ty`, for structural
@@ -18014,7 +18026,7 @@ fn initializer_binding_name(body: &ExprBody, initializer: ExprId) -> Option<baml
 fn diagnostic_example_ty(ty: &Ty) -> Ty {
     match ty.kind() {
         InferTy::Error | InferTy::InferVar { .. } => Ty::int(),
-        kind => Ty::intern(kind.map_children(diagnostic_example_ty)),
+        _ => ty.map_children(diagnostic_example_ty),
     }
 }
 
@@ -18104,7 +18116,7 @@ fn erase_infer(ty: &Ty) -> ClosedTy {
         if matches!(ty.kind(), InferTy::InferVar { .. }) {
             return Ty::error();
         }
-        Ty::intern(ty.kind().map_children(erase))
+        ty.map_children(erase)
     }
     // The function's own postcondition, checked in O(1): every variable
     // was just replaced.
@@ -18146,7 +18158,7 @@ fn infer_to_diagnostic_unknown(ty: &Ty) -> Ty {
     if matches!(ty.kind(), InferTy::InferVar { .. }) {
         return Ty::intern(InferTy::Unknown);
     }
-    Ty::intern(ty.kind().map_children(infer_to_diagnostic_unknown))
+    ty.map_children(infer_to_diagnostic_unknown)
 }
 
 /// A fresh literal widens to its base at binding sites (the spec's

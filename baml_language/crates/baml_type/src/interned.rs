@@ -220,6 +220,22 @@ impl Ty {
         })
     }
 
+    /// Rebuilds the node with each child mapped through `f`: the one way to
+    /// rewrite a type in place, because it keeps the node's own spelling.
+    /// `T?` with `T` replaced is still an optional. Interning a mapped
+    /// [`kind`](Self::kind) instead would forget that.
+    pub fn map_children(&self, f: impl FnMut(&Ty) -> Ty) -> Ty {
+        let mapped = Ty::intern(self.kind().map_children(f));
+        match self.spelling() {
+            // A leaf's spelling has no children to depend on.
+            Some(spelling @ (Spelling::Unit | Spelling::Void)) => mapped.spelled(spelling),
+            Some(Spelling::Optional) if mapped.optional_inner().is_some() => {
+                mapped.spelled(Spelling::Optional)
+            }
+            Some(Spelling::Optional) | None => mapped,
+        }
+    }
+
     /// How source spelled this node, when it used a spelling other than the
     /// canonical one.
     pub fn spelling(&self) -> Option<Spelling> {
@@ -1120,11 +1136,11 @@ impl ClosedTy {
     /// node's head is this node's head, which the closed invariant says
     /// is not a variable.
     pub fn map_children(&self, mut f: impl FnMut(&ClosedTy) -> ClosedTy) -> ClosedTy {
-        ClosedTy::closed_by_construction(Ty::intern(
-            self.0.kind().map_children(|child| {
+        ClosedTy::closed_by_construction(
+            self.0.map_children(|child| {
                 f(&ClosedTy::closed_by_construction(child.clone())).into_ty()
             }),
-        ))
+        )
     }
 }
 
@@ -1169,8 +1185,8 @@ impl TyVocabulary for Ty {
         self
     }
 
-    fn map_children(&self, mut f: impl FnMut(&Ty) -> Ty) -> Ty {
-        Ty::intern(self.kind().map_children(|child| f(child)))
+    fn map_children(&self, f: impl FnMut(&Ty) -> Ty) -> Ty {
+        Ty::map_children(self, f)
     }
 }
 
@@ -1455,6 +1471,23 @@ mod tests {
             panic!("a list");
         };
         assert_eq!(element.spelling(), Some(Spelling::Unit));
+    }
+
+    #[test]
+    fn rebuilding_a_node_keeps_its_spelling() {
+        let optional = Ty::union([Ty::int(), Ty::null()]).spelled(Spelling::Optional);
+        assert!(optional.map_children(Ty::clone).same_spelling(&optional));
+        let replaced = optional.map_children(|child| match child.kind() {
+            InferTy::Int => Ty::string(),
+            _ => child.clone(),
+        });
+        assert_eq!(replaced, Ty::union([Ty::string(), Ty::null()]));
+        assert_eq!(replaced.spelling(), Some(Spelling::Optional));
+        // No longer something `T?` can write.
+        let not_optional = optional.map_children(|_| Ty::int());
+        assert_eq!(not_optional.spelling(), None);
+        let void = Ty::null().spelled(Spelling::Void);
+        assert!(void.map_children(Ty::clone).same_spelling(&void));
     }
 
     #[test]

@@ -1727,10 +1727,7 @@ pub fn substitute_params(ty: &baml_type::interned::Ty, args: &[baml_type::intern
     {
         return replacement.clone();
     }
-    Ty::intern(
-        ty.kind()
-            .map_children(|child| substitute_params(child, args)),
-    )
+    ty.map_children(|child| substitute_params(child, args))
 }
 
 /// [`substitute_params`] for one arm of a union `Self`. `args` binds `Self`
@@ -1752,9 +1749,7 @@ pub(crate) fn substitute_params_through_arm(
         InferTy::TypeVar(param) if args.get(param.index() as usize).is_some() => {
             args[param.index() as usize].clone()
         }
-        kind => Ty::intern(
-            kind.map_children(|child| substitute_params_through_arm(child, args, arm_args)),
-        ),
+        _ => ty.map_children(|child| substitute_params_through_arm(child, args, arm_args)),
     }
 }
 
