@@ -429,7 +429,7 @@ impl InferenceContext<'_> {
     // expanded first, so a test sees through them.
 
     /// The members of `ty` as a union, through the aliases that spell it.
-    fn union_members(&self, ty: &Ty) -> Vec<Ty> {
+    pub(super) fn union_members(&self, ty: &Ty) -> Vec<Ty> {
         fn go(this: &InferenceContext<'_>, ty: &Ty, fuel: u8, out: &mut Vec<Ty>) {
             let expanded = crate::impls::expand_alias_head(ty, &this.facts);
             match expanded.kind() {

@@ -1116,89 +1116,61 @@ impl<'db> InferenceContext<'db> {
             && baml_type::unify::all_typevars_within(&scrut_plain, vars)
             && self.pattern_overlap_verdict(&pat_plain, &scrut_plain)
                 == baml_type::unify::Overlap::No;
-        // Ground pairs ADDITIONALLY take TIR's bidirectional-subtyping
-        // strictness, against the whole scrutinee or any union member:
-        // the oracle alone answers Yes for any existential pair, but two
-        // same-interface existentials with differing pins share no value
-        // (pins are invariant).
-        let ground = !pat_ty.has_typevar()
-            && !scrut.has_typevar()
-            && !pat_ty.has_projection()
-            && !scrut.has_projection();
-        oracle_no
-            || (ground
-                && !self.pattern_matchable(&pat_plain, &scrut_plain)
-                && !self.pattern_overlaps_scrut_member(&pat_plain, &scrut_plain))
+        // A ground pair has one more check, since the oracle answers Yes for
+        // any two interface types: two instantiations of one interface that
+        // differ only in an associated type share no value.
+        let ground = |ty: &Ty| !ty.has_typevar() && !ty.has_projection();
+        oracle_no || (ground(pat_ty) && ground(scrut) && !self.may_overlap(pat_ty, scrut, 8))
     }
 
-    /// Whether an arm with natural type `pat` is *plausible* against a
-    /// scrutinee of type `scrut` - TIR's arm-validity over-approximation.
-    /// Container element positions recurse laxly (a structural pattern's
-    /// element type embeds its sub-patterns); a bare interface head places
-    /// no pin constraint (it destructures any realization); non-container
-    /// pairs use bidirectional subtyping (either direction is a possible
-    /// match - `Dog` matches an `Animal` scrutinee, and vice-versa).
-    fn pattern_matchable(&self, pat: &baml_type::Ty, scrut: &baml_type::Ty) -> bool {
-        use baml_type::Ty as P;
-        let pat = self.facts.unfold_alias(pat.clone(), 64);
-        let scrut = self.facts.unfold_alias(scrut.clone(), 64);
-        match (&pat, &scrut) {
-            (P::Never, _) => true,
-            (P::List(a), P::List(b)) => self.pattern_matchable(a, b),
-            (P::Tuple(_), P::Tuple(_)) => {
-                baml_type::normalize::equivalent(&pat, &scrut, &self.facts)
-            }
+    /// Whether a value of `a` may also be a value of `b`: some member of one
+    /// may share a value with some member of the other. `fuel` ends the walk
+    /// through a recursive alias, where nothing is ruled out.
+    fn may_overlap(&self, a: &Ty, b: &Ty, fuel: u8) -> bool {
+        if fuel == 0 || a == b {
+            return true;
+        }
+        let b_members = self.union_members(b);
+        self.union_members(a).iter().any(|a| {
+            b_members
+                .iter()
+                .any(|b| self.members_may_overlap(a, b, fuel - 1))
+        })
+    }
+
+    /// [`Self::may_overlap`] for two types that are not unions.
+    fn members_may_overlap(&self, a: &Ty, b: &Ty, fuel: u8) -> bool {
+        match (a.kind(), b.kind()) {
+            (InferTy::Never, _) => true,
+            (InferTy::List(a), InferTy::List(b)) => self.may_overlap(a, b, fuel),
             (
-                P::Map {
-                    key: ka, value: va, ..
+                InferTy::Map {
+                    key: a_key,
+                    value: a_value,
                 },
-                P::Map {
-                    key: kb, value: vb, ..
+                InferTy::Map {
+                    key: b_key,
+                    value: b_value,
                 },
-            ) => self.pattern_matchable(ka, kb) && self.pattern_matchable(va, vb),
-            (
-                P::Interface(pat_qtn, pat_args, pat_assoc),
-                P::Interface(scrut_qtn, scrut_args, _),
-            ) if pat_qtn == scrut_qtn
-                && pat_assoc.is_empty()
-                && (pat_args.is_empty()
-                    || (pat_args.len() == scrut_args.len()
-                        && pat_args.iter().zip(scrut_args.iter()).all(|(a, b)| {
-                            baml_type::normalize::equivalent(a, b, &self.facts)
-                        }))) =>
+            ) => self.may_overlap(a_key, b_key, fuel) && self.may_overlap(a_value, b_value, fuel),
+            (InferTy::Tuple(_), InferTy::Tuple(_)) => self.cached_equivalent(a, b),
+            // A function that accepts more, or returns less, has both types.
+            (InferTy::Function { .. }, InferTy::Function { .. }) => true,
+            // One type may implement two interfaces, and one interface at
+            // two argument lists. At one argument list its associated types
+            // are fixed; a pattern that writes none takes them all.
+            (InferTy::Interface(a_name, a_args, a_pins), InferTy::Interface(b_name, b_args, _))
+                if a_name != b_name
+                    || a_pins.is_empty()
+                    || a_args.len() != b_args.len()
+                    || !a_args
+                        .iter()
+                        .zip(b_args)
+                        .all(|(a, b)| self.cached_equivalent(a, b)) =>
             {
                 true
             }
-            // Two interfaces: one class may implement both, so a value of
-            // one may be a value of the other.
-            (P::Interface(pat_qtn, ..), P::Interface(scrut_qtn, ..)) if pat_qtn != scrut_qtn => {
-                true
-            }
-            _ => {
-                baml_type::normalize::is_subtype(&pat, &scrut, &self.facts)
-                    || baml_type::normalize::is_subtype(&scrut, &pat, &self.facts)
-            }
-        }
-    }
-
-    /// A match arm is valid if its pattern overlaps ANY member of a
-    /// union/optional scrutinee - the arm matches that member's values
-    /// even when other members don't.
-    fn pattern_overlaps_scrut_member(&self, pat: &baml_type::Ty, scrut: &baml_type::Ty) -> bool {
-        let members = self.flatten_union_members(scrut);
-        members.len() > 1
-            && members
-                .iter()
-                .any(|member| self.pattern_matchable(pat, member))
-    }
-
-    fn flatten_union_members(&self, ty: &baml_type::Ty) -> Vec<baml_type::Ty> {
-        match self.facts.unfold_alias(ty.clone(), 64) {
-            baml_type::Ty::Union(members) => members
-                .iter()
-                .flat_map(|member| self.flatten_union_members(member))
-                .collect(),
-            other => vec![other],
+            _ => self.provable_subtype(a, b) || self.provable_subtype(b, a),
         }
     }
 
@@ -1217,28 +1189,33 @@ impl<'db> InferenceContext<'db> {
             };
         }
         let covers = self.provable_subtype(scrut, pat_ty);
-        let dpat = match scrut.kind() {
+        let column = self.expand_alias_ty(scrut);
+        let dpat = match column.kind() {
             // A union column: the pattern claims the members it provably
-            // overlaps, each as its own branch.
+            // overlaps, each as its own branch. Each member of a union
+            // pattern claims for itself: the others may match nothing here.
             InferTy::Union(members) if !covers => {
                 let scrut_plain = dpat_ty(scrut);
-                let mut claims: Vec<DPat> = members
-                    .iter()
-                    .filter_map(|member| {
-                        let inner = if self.provable_subtype(member, pat_ty) {
-                            DPat::wildcard(dpat_ty(member))
-                        } else if self.provable_subtype(pat_ty, member) {
-                            self.dpat_for_type(pat_ty, member)
-                        } else {
-                            return None;
-                        };
-                        Some(DPat::union_member(
+                let tested = self.union_members(pat_ty);
+                let mut claims: Vec<DPat> = Vec::new();
+                for member in members {
+                    let mut claim = |inner| {
+                        claims.push(DPat::union_member(
                             dpat_ty(member),
                             inner,
                             scrut_plain.clone(),
-                        ))
-                    })
-                    .collect();
+                        ));
+                    };
+                    if self.provable_subtype(member, pat_ty) {
+                        claim(DPat::wildcard(dpat_ty(member)));
+                        continue;
+                    }
+                    for tested in &tested {
+                        if self.provable_subtype(tested, member) {
+                            claim(self.dpat_for_type(tested, member));
+                        }
+                    }
+                }
                 match claims.len() {
                     // Nothing provably claimed: possible-but-not-covering.
                     0 => DPat::type_test(dpat_ty(pat_ty), scrut_plain),
