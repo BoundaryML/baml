@@ -1570,3 +1570,23 @@ test "own_generic_bound_after_associated_type_still_rejects_at_call" {
     }
     assert.equal(found, true)
 }
+
+test "associated_type_naming_its_own_impl_is_error" {
+    root.compiler.AssertHasMessage(
+        {
+            "associated_type_naming_its_own_impl_is_error.baml": `
+                interface Source {
+                    type Item
+                    type Items
+                }
+                class A {
+                    implements Source {
+                        type Item = int
+                        type Items = (A as Source).Item[]
+                    }
+                }
+            `,
+        },
+        "a concrete associated-type projection in an impl header is illegal here",
+    )
+}

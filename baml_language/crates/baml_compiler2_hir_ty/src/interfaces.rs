@@ -2305,7 +2305,6 @@ fn resolve_via_roots<'db>(
                                     other,
                                     &target_inf,
                                     &subject_ty,
-                                    8,
                                 )
                         })
                     });
@@ -2357,14 +2356,9 @@ fn realize_qualifier_through_roots<'db>(
             Some(crate::package_interface::ExportedType::Interface { .. })
         ) {
             let subject = root.to_ty();
-            for candidate in
-                std::iter::once(root.clone()).chain(crate::impls::direct_requires_closure_plain(
-                    db,
-                    root,
-                    &subject,
-                    crate::impls::REQUIRES_CLOSURE_FUEL,
-                ))
-            {
+            for candidate in std::iter::once(root.clone()).chain(
+                crate::impls::direct_requires_closure_plain(db, root, &subject),
+            ) {
                 if candidate.name != qualifier.name {
                     continue;
                 }
@@ -2555,12 +2549,7 @@ fn resolve_through_roots(
         }
         let subject = root.to_ty();
         if crate::package_interface::mounted_type_row(db, &root.name).is_some() {
-            for inherited in crate::impls::direct_requires_closure_plain(
-                db,
-                &root,
-                &subject,
-                crate::impls::REQUIRES_CLOSURE_FUEL,
-            ) {
+            for inherited in crate::impls::direct_requires_closure_plain(db, &root, &subject) {
                 if interface_declares_member(db, &inherited.name, member, ns) {
                     push(&mut declarers, inherited);
                 }
@@ -2643,7 +2632,7 @@ fn determine_concrete<'db>(
             .map(|head| {
                 !heads.iter().any(|other| {
                     other.name != head.name
-                        && crate::impls::interface_requires(db, other, head, &interned, 8)
+                        && crate::impls::interface_requires(db, other, head, &interned)
                 })
             })
             .collect();

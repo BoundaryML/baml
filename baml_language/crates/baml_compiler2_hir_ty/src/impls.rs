@@ -1046,12 +1046,9 @@ pub fn impl_views_for_type(
     views
 }
 
-/// The `requires`-closure traversal budget every consumer shares - one
-/// unit per queued interface, so it bounds ancestor DEPTH, not fan-out.
-/// One constant: a consumer with a smaller budget silently sees fewer
-/// ancestors than the exporter did (MIR once used 8 against 64 here, and a
-/// deep chain could lose the declaring interface of a virtual member).
-pub const REQUIRES_CLOSURE_FUEL: u32 = 64;
+/// How many interfaces a `requires` closure expands. Only a backstop: a
+/// `requires` cycle is rejected where it is declared.
+const REQUIRES_CLOSURE_FUEL: u32 = 64;
 
 /// [`direct_requires_closure`]'s PLAIN entry, same boundary discipline as
 /// [`impl_views_for_type`].
@@ -1059,11 +1056,10 @@ pub fn direct_requires_closure_plain(
     db: &dyn baml_compiler2_hir::Db,
     root: &baml_type::Interface,
     self_ty: &baml_type::Ty,
-    fuel: u32,
 ) -> Vec<baml_type::Interface> {
     let root = InferInterface::from_constraint(root);
     let self_ty = interned_ty(self_ty);
-    direct_requires_closure(db, &root, &self_ty, fuel)
+    direct_requires_closure(db, &root, &self_ty)
         .into_iter()
         .map(|reference| {
             baml_type::Interface::try_from(&reference)
@@ -2113,8 +2109,7 @@ pub(crate) fn derived_tuple_compare(
         let ty = expand_alias_head(ty, &eq);
         let proves = |bound: &baml_type::Interface| {
             let bound = InferInterface::from_constraint(bound);
-            head_matches(&bound, compare, &eq)
-                || interface_requires(db, &bound, compare, &ty, REQUIRES_CLOSURE_FUEL)
+            head_matches(&bound, compare, &eq) || interface_requires(db, &bound, compare, &ty)
         };
         match ty.kind() {
             InferTy::Tuple(slots) => {
@@ -3225,18 +3220,17 @@ fn bound_holds<'db>(
     }
 }
 
-/// [`bound_holds`] for a type no scope is needed to judge: whether `concrete`
-/// can stand for a parameter with `bound`.
-pub(crate) fn concrete_meets_bound<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    facts: &crate::facts::Facts<'db>,
-    concrete: &Ty,
+/// Whether `ty` can stand for a parameter with `bound`, for every value the
+/// type parameters in `scope` can take.
+pub(crate) fn meets_bound(
+    scope: &crate::facts::Facts<'_>,
+    ty: &Ty,
     bound: &InferInterface,
 ) -> BoundCheck {
     bound_holds(
-        db,
-        RigidBounds::Judge(facts),
-        concrete,
+        scope.db,
+        RigidBounds::Judge(scope),
+        ty,
         bound,
         BLANKET_IMPL_BOUND_DEPTH,
         &mut Vec::new(),
@@ -3270,10 +3264,9 @@ pub(crate) fn requires_heads(
     db: &dyn baml_compiler2_hir::Db,
     root: &InferInterface,
     self_ty: &Ty,
-    fuel: u32,
 ) -> Vec<InferInterface> {
     let mut heads = vec![root.clone()];
-    heads.extend(direct_requires_closure(db, root, self_ty, fuel));
+    heads.extend(direct_requires_closure(db, root, self_ty));
     heads
 }
 
@@ -3348,7 +3341,7 @@ pub(crate) fn head_satisfies(
 }
 
 /// The realized DIRECT-plus-transitive `requires` closure of an
-/// interface reference (excluding itself), fuel-bounded. `self_ty` is
+/// interface reference (excluding itself). `self_ty` is
 /// the SUBJECT the closure is elaborated for (the rigid var, the
 /// existential, the concrete receiver) - rustc's elaboration
 /// instantiates super-predicates with the subject's `Self`, which is
@@ -3361,11 +3354,10 @@ pub fn direct_requires_closure(
     db: &dyn baml_compiler2_hir::Db,
     root: &InferInterface,
     self_ty: &Ty,
-    fuel: u32,
 ) -> Vec<InferInterface> {
     let mut out = Vec::new();
     let mut queue = vec![root.clone()];
-    let mut budget = fuel;
+    let mut budget = REQUIRES_CLOSURE_FUEL;
     while let Some(current) = queue.pop() {
         if budget == 0 {
             break;
@@ -3385,7 +3377,7 @@ pub fn direct_requires_closure(
 /// `self_ty`: lowered in the full interface frame (so `Self` and
 /// sibling associated names resolve), realized by the shared positional
 /// instantiation.
-fn direct_requires(
+pub(crate) fn direct_requires(
     db: &dyn baml_compiler2_hir::Db,
     of: &InferInterface,
     self_ty: &Ty,
@@ -3435,56 +3427,20 @@ fn direct_requires(
         .collect()
 }
 
-/// The transitive `requires` closure: whether interface `sub` (with its
-/// realized args) requires `sup`, for subject `self_ty` (heads compare
-/// by name + args; pins are outputs, not part of the relation).
+/// Whether interface `sub` requires `sup`, directly or through another
+/// interface, for subject `self_ty`. A requirement discharges `sup` only with
+/// every pin `sup` demands: `requires Parent<Item = string>` does not give
+/// `Parent<Item = int>`, and a bare `requires Parent` gives no pin at all.
 pub fn interface_requires(
     db: &dyn baml_compiler2_hir::Db,
     sub: &InferInterface,
     sup: &InferInterface,
     self_ty: &Ty,
-    fuel: u32,
 ) -> bool {
-    interface_requires_inner(db, sub, sup, self_ty, fuel, &mut Vec::new())
-}
-
-fn interface_requires_inner(
-    db: &dyn baml_compiler2_hir::Db,
-    sub: &InferInterface,
-    sup: &InferInterface,
-    self_ty: &Ty,
-    fuel: u32,
-    visited: &mut Vec<InferInterface>,
-) -> bool {
-    if fuel == 0 {
-        return false;
-    }
-    // Cycle detection: a `requires` loop (rejected upstream as
-    // InterfaceRequiresCycle, guarded here as defense-in-depth) revisits
-    // a realized head - no new facts lie that way.
-    if visited.contains(sub) {
-        return false;
-    }
-    visited.push(sub.clone());
     let eq = AliasOnlyFacts::new(db);
-    let mut holds = false;
-    for required in direct_requires(db, sub, self_ty) {
-        // SATISFIES, not merely matches: a required reference discharges
-        // `sup` only if it also carries every pin `sup` demands. Comparing
-        // heads alone let `Child requires Parent<Item = string>` pass for
-        // `Parent<Item = int>`, and an unpinned `requires Parent` pass for
-        // any pin at all.
-        if head_satisfies(db, &required, sup, &eq) {
-            holds = true;
-            break;
-        }
-        if interface_requires_inner(db, &required, sup, self_ty, fuel - 1, visited) {
-            holds = true;
-            break;
-        }
-    }
-    visited.pop();
-    holds
+    direct_requires_closure(db, sub, self_ty)
+        .iter()
+        .any(|required| head_satisfies(db, required, sup, &eq))
 }
 
 #[cfg(test)]
@@ -3792,15 +3748,13 @@ interface ConcreteSubWriter requires Writer<int> {}
             &db,
             &iface0("SubWriter"),
             &w_int,
-            &my_writer,
-            8
+            &my_writer
         ));
         assert!(interface_requires(
             &db,
             &iface0("ConcreteSubWriter"),
             &w_alias,
-            &my_writer,
-            8
+            &my_writer
         ));
     }
 

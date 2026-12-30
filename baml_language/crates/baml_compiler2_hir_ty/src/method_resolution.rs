@@ -352,7 +352,7 @@ pub fn lookup_interface_member<'db>(
                     push(declarers, root, member);
                     continue;
                 }
-                for required in crate::impls::direct_requires_closure(db, root, receiver, 8) {
+                for required in crate::impls::direct_requires_closure(db, root, receiver) {
                     if concrete_type(&required) {
                         continue;
                     }
@@ -378,7 +378,7 @@ pub fn lookup_interface_member<'db>(
                 restricted_root = Some((root.clone(), position));
                 break;
             }
-            for required in crate::impls::direct_requires_closure(db, root, receiver, 8) {
+            for required in crate::impls::direct_requires_closure(db, root, receiver) {
                 if let Some(position) = declared_method_self_restriction(db, facts, &required, name)
                 {
                     restricted_root = Some((required, position));
@@ -404,7 +404,7 @@ pub fn lookup_interface_member<'db>(
         declarers.retain(|(target, _)| {
             !heads.iter().any(|other| {
                 other.name != target.name
-                    && crate::impls::interface_requires(db, other, target, receiver, 8)
+                    && crate::impls::interface_requires(db, other, target, receiver)
             })
         });
     }
@@ -756,7 +756,7 @@ fn lookup_impl_member<'db>(
         providers.retain(|(target, _)| {
             !heads.iter().any(|other| {
                 other.name != target.name
-                    && crate::impls::interface_requires(db, other, target, receiver, 8)
+                    && crate::impls::interface_requires(db, other, target, receiver)
             })
         });
     }
@@ -1348,7 +1348,7 @@ pub fn member_candidates<'db>(
         Some((roots, existential)) => {
             for root in &roots {
                 extend_from_interface(db, facts, &mut out, root, existential);
-                for required in crate::impls::direct_requires_closure(db, root, receiver, 8) {
+                for required in crate::impls::direct_requires_closure(db, root, receiver) {
                     extend_from_interface(db, facts, &mut out, &required, existential);
                 }
             }
@@ -1764,7 +1764,7 @@ pub fn lookup_union_member<'db>(
         declarers.retain(|(target, _)| {
             !heads.iter().any(|other| {
                 other.name != target.name
-                    && crate::impls::interface_requires(db, other, target, union_ty, 8)
+                    && crate::impls::interface_requires(db, other, target, union_ty)
             })
         });
     }
@@ -1971,7 +1971,7 @@ fn union_arm_interfaces<'db>(
         InferTy::Interface(qtn, args, pins) => {
             let root = InferInterface::new(qtn.clone(), args.clone(), pins.clone());
             let mut out = vec![root.clone()];
-            for required in crate::impls::direct_requires_closure(db, &root, arm, 8) {
+            for required in crate::impls::direct_requires_closure(db, &root, arm) {
                 if !out.contains(&required) {
                     out.push(required);
                 }
@@ -1985,7 +1985,7 @@ fn union_arm_interfaces<'db>(
                 if !out.contains(&root) {
                     out.push(root.clone());
                 }
-                for required in crate::impls::direct_requires_closure(db, &root, arm, 8) {
+                for required in crate::impls::direct_requires_closure(db, &root, arm) {
                     if !out.contains(&required) {
                         out.push(required);
                     }

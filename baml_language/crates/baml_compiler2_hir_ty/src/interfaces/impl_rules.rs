@@ -4,6 +4,7 @@ use baml_base::{Name, Span};
 use baml_compiler2_hir::{contributions::Definition, package::lang_roots};
 use baml_type::{
     DeclName, ParamTy, Ty,
+    interned::InferInterface,
     normalize::TypeContext,
     pattern_overlap::TypeVarBoundsMap,
     unify::{TypeBindings, substitute_ty},
@@ -1146,39 +1147,13 @@ pub fn validate_impl_signatures<'db>(
                 impl_loc.file(db).source_root(db),
                 bounds.clone().into_iter().collect(),
             );
-            // E0125: mounted interface exports carry their transitive
-            // `requires` closure in symbolic form. Realize that closure with
-            // this impl's receiver and interface arguments, normalize any
-            // `Self.member` projections through the same fact oracle as the
-            // source-interface path, then ask the shared membership oracle.
             if validate_requires {
-                for required in crate::impls::direct_requires_closure_plain(
-                    db,
-                    &interface,
+                diags.extend(missing_required_interfaces(
+                    &ctx,
+                    &interface.name,
                     &for_ty,
-                    crate::impls::REQUIRES_CLOSURE_FUEL,
-                ) {
-                    let required_ty = baml_type::normalize::normalize(&required.to_ty(), &ctx);
-                    if baml_type::contains_error(&required_ty) {
-                        continue;
-                    }
-                    let Some(required) = required_ty.as_interface() else {
-                        continue;
-                    };
-                    let concrete = crate::impls::interned_ty(&for_ty);
-                    let required_interned =
-                        baml_type::interned::InferInterface::from_constraint(&required);
-                    if !crate::impls::implements_interface(db, &ctx, &concrete, &required_interned)
-                    {
-                        diags.push((
-                            TirTypeError::MissingRequiredInterface {
-                                interface: interface.name.clone(),
-                                required,
-                            },
-                            ImplDiagnosticLocation::InterfaceTarget,
-                        ));
-                    }
-                }
+                    crate::impls::direct_requires_closure_plain(db, &interface, &for_ty),
+                ));
             }
             // The source-interface path's binding-bound check, here over the
             // header's realized bindings and the exported row's bound.
@@ -1300,7 +1275,6 @@ pub fn validate_impl_signatures<'db>(
     // The canonical algebra context: hir_ty's fact oracle carrying the impl's
     // own param env (TIR's `GlobalTypeContext` role).
     let pkg_items = baml_compiler2_hir::package::package_items(db, pkg_id);
-    let aliases = super::package_resolved_aliases(db, pkg_id);
     let bounds: TypeVarBoundsMap = data.generic_params.iter().cloned().collect();
     let ctx = crate::facts::Facts::with_bounds(
         db,
@@ -1551,64 +1525,19 @@ pub fn validate_impl_signatures<'db>(
     }
 
     // ── E0125: the for-type must implement each interface the implemented one
-    // `requires`. ──
-    {
-        // Diagnostics from re-lowering the clause are dropped on purpose: the
-        // interface's own declaration owns them.
-        let mut d = Vec::new();
-        for &required_ref in &iface_data.requires {
-            // A `requires` clause may project `Self.member`; realize it with
-            // `Self` bound to the implemented interface and `Self -> for_ty` last.
-            let required = realize_with_symbolic_self(
-                db,
-                iface_pkg_items,
-                &iface_pkg_info.namespace_path,
-                &iface_generic_params,
-                &iface_self_param,
-                &iface_bounds,
-                &self_bound,
-                &for_ty,
-                &iface_bindings,
-                |scope| {
-                    lower_ref_in_at(
-                        scope,
-                        &iface_data.type_refs,
-                        required_ref,
-                        crate::lower::TypePosition::ConstraintHead,
-                        &mut d,
-                    )
-                },
-            );
-            // Reduce any `Self.member` projection in the realized obligation so
-            // the associated pins below are concrete.
-            let required = baml_type::normalize::normalize(&required, &ctx);
-            let Ty::Interface(qtn, generics, assoc) = &required else {
-                continue;
-            };
-            // An ill-formed clause realizes to an obligation carrying the
-            // error sentinel — a cascade off an error already reported at the
-            // interface declaration.
-            if baml_type::contains_error(&required) {
-                continue;
-            }
-            let required_iface = baml_type::Interface {
-                name: qtn.clone(),
-                generics: generics.clone(),
-                associated_types: assoc.clone(),
-            };
-            if !implements_interface(db, &for_ty, &required_iface, aliases, |a, b| {
-                baml_type::normalize::is_subtype(a, b, &ctx)
-            }) {
-                diags.push((
-                    TirTypeError::MissingRequiredInterface {
-                        interface: iface_qtn.clone(),
-                        required: required_iface,
-                    },
-                    ImplDiagnosticLocation::InterfaceTarget,
-                ));
-            }
-        }
-    }
+    // `requires`. Only the direct ones: each of those answers for its own. ──
+    diags.extend(missing_required_interfaces(
+        &ctx,
+        &iface_qtn,
+        &for_ty,
+        crate::impls::direct_requires(
+            db,
+            &InferInterface::from_constraint(&self_bound),
+            &crate::impls::interned_ty(&for_ty),
+        )
+        .iter()
+        .filter_map(|required| baml_type::Interface::try_from(required).ok()),
+    ));
 
     diags.extend(associated_binding_violations(
         &ctx,
@@ -1618,6 +1547,43 @@ pub fn validate_impl_signatures<'db>(
         &data.associated_types,
     ));
     diags
+}
+
+/// E0125: the interfaces among `required` that `for_ty` does not implement
+/// under the impl's own bounds (`ctx`).
+fn missing_required_interfaces(
+    ctx: &crate::facts::Facts<'_>,
+    interface: &DeclName,
+    for_ty: &Ty,
+    required: impl IntoIterator<Item = baml_type::Interface>,
+) -> Vec<(TirTypeError, ImplDiagnosticLocation)> {
+    let concrete = crate::impls::interned_ty(for_ty);
+    required
+        .into_iter()
+        .filter_map(|required| {
+            // Reduces a `Self.member` the clause pins an associated type to.
+            let required = baml_type::normalize::normalize(&required.to_ty(), ctx);
+            // An ill-formed clause is reported where the interface is declared.
+            if baml_type::contains_error(&required) {
+                return None;
+            }
+            let required = required.as_interface()?;
+            let holds = crate::impls::meets_bound(
+                ctx,
+                &concrete,
+                &InferInterface::from_constraint(&required),
+            ) == crate::impls::BoundCheck::Holds;
+            (!holds).then(|| {
+                (
+                    TirTypeError::MissingRequiredInterface {
+                        interface: interface.clone(),
+                        required,
+                    },
+                    ImplDiagnosticLocation::InterfaceTarget,
+                )
+            })
+        })
+        .collect()
 }
 
 /// Associated-type binding bound satisfaction: an explicit `type Name = V`
@@ -2480,7 +2446,7 @@ implement CyclicMarker for Box<int> {{}}
             DeclName::in_root(root, Vec::new(), Name::new("Loop")),
             Box::new([Ty::Int]),
         ));
-        let cyclic_iface = baml_type::interned::InferInterface::new(
+        let cyclic_iface = InferInterface::new(
             DeclName::in_root(root, Vec::new(), Name::new("CyclicIface")),
             Box::new([]),
             Box::new([]),

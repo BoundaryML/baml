@@ -638,9 +638,7 @@ impl<'db> InferenceContext<'db> {
             let root =
                 baml_type::interned::InferInterface::new(qtn.clone(), args.clone(), pins.clone());
             let mut heads = vec![root.clone()];
-            heads.extend(crate::impls::direct_requires_closure(
-                self.db, &root, lhs, 8,
-            ));
+            heads.extend(crate::impls::direct_requires_closure(self.db, &root, lhs));
             let head = heads.into_iter().find(|head| {
                 self.lang()
                     .is(baml_base::LangPackage::Baml, head.name.root())

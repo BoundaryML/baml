@@ -731,7 +731,7 @@ impl<'db> InferenceContext<'db> {
             unreachable!("object selection is for an existential subject")
         };
         let subject_target = InferInterface::new(name.clone(), args.clone(), pins.clone());
-        let heads = crate::impls::requires_heads(self.db, &subject_target, subject, 8);
+        let heads = crate::impls::requires_heads(self.db, &subject_target, subject);
         let goal_target = goal.clone();
         let mut applicable = None;
         for head in &heads {
@@ -777,7 +777,6 @@ impl<'db> InferenceContext<'db> {
                 self.db,
                 &InferInterface::from_constraint(bound),
                 subject,
-                8,
             ) {
                 if !heads.contains(&head) {
                     heads.push(head);
@@ -1201,7 +1200,6 @@ impl<'db> InferenceContext<'db> {
                             &facts.interface,
                             iface,
                             receiver,
-                            8,
                         )
                 })
             })
@@ -1322,13 +1320,13 @@ impl<'db> InferenceContext<'db> {
                 carried.iter().any(|have| {
                     let have = InferInterface::from_constraint(have);
                     crate::impls::head_satisfies(self.db, &have, &target, &eq)
-                        || crate::impls::interface_requires(self.db, &have, &target, ty, 8)
+                        || crate::impls::interface_requires(self.db, &have, &target, ty)
                 })
             }
             InferTy::Interface(name, args, pins) => {
                 let have = InferInterface::new(name.clone(), args.clone(), pins.clone());
                 crate::impls::head_satisfies(self.db, &have, &target, &eq)
-                    || crate::impls::interface_requires(self.db, &have, &target, ty, 8)
+                    || crate::impls::interface_requires(self.db, &have, &target, ty)
             }
             // A projection: a reducible one reduces inside the canonical
             // algebra (the oracle is live since I5); a still-symbolic one

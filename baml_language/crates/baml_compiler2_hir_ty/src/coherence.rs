@@ -255,8 +255,7 @@ fn impls_conflict(
             if !bound.tys().all(|ty| RealizedTy::try_from(ty).is_ok()) {
                 return Overlap::Yes;
             }
-            match crate::impls::concrete_meets_bound(
-                db,
+            match crate::impls::meets_bound(
                 &facts,
                 &crate::impls::interned_ty(witness),
                 &InferInterface::from_constraint(&bound),
