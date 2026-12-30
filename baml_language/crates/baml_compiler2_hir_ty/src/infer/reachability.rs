@@ -3,24 +3,24 @@
 //! previous read or write of a shared field cannot prove its next value.
 
 use baml_compiler2_ast::{BinaryOp, Expr, ExprBody, ExprId, Stmt, StmtId, UnaryOp};
-use baml_type::interned::{ClosedTy, InferTy, Ty};
+use baml_type::interned::{ClosedTy, InferTy};
 
-use super::{WorkingResult, flow::LoopVerdicts, truthy::truthiness};
+use super::{InferenceContext, WorkingResult};
 use crate::diagnostics::{
     DiagnosticLocation, DiagnosticSeverity, RelatedLocation, RelatedNote, TirDiagnostic,
     TirTypeError,
 };
 
 pub(super) fn add_diagnostics<'db>(
+    cx: &InferenceContext<'db>,
     body: &ExprBody,
     result: &WorkingResult<'db>,
-    loop_verdicts: &LoopVerdicts,
     diagnostics: &mut Vec<TirDiagnostic<'db>>,
 ) {
     let mut reachability = Reachability {
+        cx,
         body,
         result,
-        loop_verdicts,
         diagnostics,
     };
     for (_, expr) in body.exprs.iter() {
@@ -80,9 +80,9 @@ pub(super) fn add_diagnostics<'db>(
 }
 
 struct Reachability<'a, 'db> {
+    cx: &'a InferenceContext<'db>,
     body: &'a ExprBody,
     result: &'a WorkingResult<'db>,
-    loop_verdicts: &'a LoopVerdicts,
     diagnostics: &'a mut Vec<TirDiagnostic<'db>>,
 }
 
@@ -115,7 +115,7 @@ impl<'db> Reachability<'_, 'db> {
         let Stmt::While { condition, .. } = &self.body.stmts[stmt] else {
             return None;
         };
-        (self.loop_verdicts.diverging_loops.contains(&stmt)
+        (self.cx.loop_verdicts.diverging_loops.contains(&stmt)
             && self.condition(*condition) == Some(true))
         .then(|| {
             RelatedNote::new(
@@ -128,7 +128,7 @@ impl<'db> Reachability<'_, 'db> {
     fn condition(&self, expr: ExprId) -> Option<bool> {
         static_condition(
             self.body,
-            &mut |expr| self.result.type_of_expr.get(&expr).cloned(),
+            &mut |expr| self.cx.truthiness(self.result.type_of_expr.get(&expr)?),
             expr,
         )
     }
@@ -149,7 +149,7 @@ impl<'db> Reachability<'_, 'db> {
         // The type is the reason only where it decides the value by itself.
         let ty = ClosedTy::try_from(ty)
             .ok()
-            .filter(|_| truthiness(ty) == Some(value))
+            .filter(|_| self.cx.truthiness(ty) == Some(value))
             .map(|ty| ty.to_plain());
         self.diagnostics.push(TirDiagnostic {
             error: TirTypeError::ConditionAlwaysConstant {
@@ -231,10 +231,10 @@ impl<'db> Reachability<'_, 'db> {
         match &self.body.stmts[stmt] {
             Stmt::Return(_) | Stmt::Throw { .. } => true,
             // A jump inference rejected (no loop takes it) is not a jump.
-            Stmt::Break | Stmt::Continue => !self.loop_verdicts.rejected_jumps.contains(&stmt),
+            Stmt::Break | Stmt::Continue => !self.cx.loop_verdicts.rejected_jumps.contains(&stmt),
             Stmt::Let { initializer, .. } => initializer.is_some_and(|expr| self.expr_exits(expr)),
             Stmt::While { .. } | Stmt::WhileLet { .. } => {
-                self.loop_verdicts.diverging_loops.contains(&stmt)
+                self.cx.loop_verdicts.diverging_loops.contains(&stmt)
             }
             // A `for let` collection runs before the loop opens: its exits
             // leave the enclosing code.
@@ -250,27 +250,27 @@ impl<'db> Reachability<'_, 'db> {
 }
 
 /// A condition's static value, when the types decide it: through `!`, `&&`
-/// and `||`, down to the truthiness of each operand's type as `type_of`
-/// reports it (`None` for an operand not typed yet). Inference asks this
+/// and `||`, down to the truthiness of each operand's type, which
+/// `truthiness` reports (`None` for an operand not typed yet). Inference asks this
 /// while it types a loop, to decide whether a `while` condition has a false
 /// edge; reachability asks it on the final types.
 pub(super) fn static_condition(
     body: &ExprBody,
-    type_of: &mut dyn FnMut(ExprId) -> Option<Ty>,
+    truthiness: &mut dyn FnMut(ExprId) -> Option<bool>,
     expr: ExprId,
 ) -> Option<bool> {
     match &body.exprs[expr] {
         Expr::Unary {
             op: UnaryOp::Not,
             expr,
-        } => static_condition(body, type_of, *expr).map(|value| !value),
+        } => static_condition(body, truthiness, *expr).map(|value| !value),
         Expr::Binary {
             op: op @ (BinaryOp::And | BinaryOp::Or),
             lhs,
             rhs,
         } => {
-            let lhs = static_condition(body, type_of, *lhs);
-            let rhs = static_condition(body, type_of, *rhs);
+            let lhs = static_condition(body, truthiness, *lhs);
+            let rhs = static_condition(body, truthiness, *rhs);
             // The operand value that decides the whole, whatever the other
             // operand is.
             let decisive = Some(*op == BinaryOp::Or);
@@ -280,6 +280,6 @@ pub(super) fn static_condition(
                 lhs.and(rhs)
             }
         }
-        _ => truthiness(&type_of(expr)?),
+        _ => truthiness(expr),
     }
 }

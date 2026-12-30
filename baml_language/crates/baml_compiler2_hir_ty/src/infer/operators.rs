@@ -406,12 +406,9 @@ impl<'db> InferenceContext<'db> {
         // (TIR's `try_fold_unary`, extended to the non-bool
         // literals truthiness admits), freshness preserved.
         let resolved = self.table.resolve_completely(&ty);
-        if let InferTy::Literal(_, freshness) = resolved.kind() {
-            let Some(truthy) = crate::infer::truthy::truthiness(&resolved) else {
-                return (Ty::bool(), facts);
-            };
-            let folded = Ty::intern(InferTy::Literal(Literal::Bool(!truthy), *freshness));
-            return (folded, facts);
+        if let InferTy::Literal(literal, freshness) = self.expand_alias_ty(&resolved).kind() {
+            let negated = Literal::Bool(!literal.is_truthy());
+            return (Ty::intern(InferTy::Literal(negated, *freshness)), facts);
         }
         (Ty::bool(), facts)
     }

@@ -2153,7 +2153,7 @@ impl<'db> InferenceContext<'db> {
                 });
             }
             if let Some(body) = body {
-                reachability::add_diagnostics(body, &result, &self.loop_verdicts, &mut diags);
+                reachability::add_diagnostics(&self, body, &result, &mut diags);
             }
             // Ban explicit user calls and method-value references to
             // `baml.Cleanup.cleanup` across every dispatch form (direct,

@@ -32,7 +32,7 @@ use baml_compiler2_hir::semantic_index::BindingId;
 use baml_type::interned::{InferTy, Ty};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{Diverges, Expectation, InferenceContext, truthy::truthiness};
+use super::{Diverges, Expectation, InferenceContext, truthy::member_truthiness};
 use crate::{diagnostics::LoopHeaderSlot, exhaustiveness::type_values};
 
 /// The narrowing overlay: a binding's flow type where a fact about it is in
@@ -224,7 +224,7 @@ impl InferenceContext<'_> {
         }
         let mut without = |dropped: bool| {
             let kept = self.refine_values(&scrut, |_, value| {
-                (truthiness(value) != Some(dropped)).then(|| value.clone())
+                (member_truthiness(value) != Some(dropped)).then(|| value.clone())
             });
             Flow::from_iter([(binding, kept)])
         };

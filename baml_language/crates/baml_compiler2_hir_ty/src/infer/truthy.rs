@@ -23,8 +23,9 @@ use super::{
 };
 use crate::diagnostics::{DiagnosticLocation, DiagnosticSeverity, TirDiagnostic, TirTypeError};
 
-/// The truthiness that every value of a resolved type has, if there is one.
-pub(super) fn truthiness(ty: &Ty) -> Option<bool> {
+/// The truthiness that every value of `ty`, a member of a resolved union, has,
+/// if there is one.
+pub(super) fn member_truthiness(ty: &Ty) -> Option<bool> {
     match ty.kind() {
         InferTy::Null => Some(false),
         InferTy::Literal(literal, _) => Some(literal.is_truthy()),
@@ -38,12 +39,6 @@ pub(super) fn truthiness(ty: &Ty) -> Option<bool> {
         | InferTy::Resource
         | InferTy::PromptAst
         | InferTy::Tuple(..) => Some(true),
-        // What all members agree on.
-        InferTy::Union(members) => {
-            let mut verdicts = members.iter().map(truthiness);
-            let first = verdicts.next()?;
-            first.filter(|_| verdicts.all(|verdict| verdict == first))
-        }
         // Types with both truthy and falsy values. An interface is one: a
         // primitive can implement it.
         InferTy::Bool
@@ -61,6 +56,7 @@ pub(super) fn truthiness(ty: &Ty) -> Option<bool> {
         | InferTy::AssociatedTypeProjection { .. }
         | InferTy::TypeAlias(..)
         | InferTy::GenericTypeAlias(..)
+        | InferTy::Union(..)
         | InferTy::Never
         | InferTy::Error
         | InferTy::InferVar { .. } => None,
@@ -68,6 +64,15 @@ pub(super) fn truthiness(ty: &Ty) -> Option<bool> {
 }
 
 impl<'db> InferenceContext<'db> {
+    /// The truthiness that every value of a resolved type has, if there is
+    /// one.
+    pub(super) fn truthiness(&self, ty: &Ty) -> Option<bool> {
+        let members = self.union_members(ty);
+        let mut verdicts = members.iter().map(member_truthiness);
+        let first = verdicts.next()?;
+        first.filter(|_| verdicts.all(|verdict| verdict == first))
+    }
+
     pub(super) fn uncalled_function_diagnostic(
         body: &ExprBody,
         expr: ExprId,
@@ -165,12 +170,12 @@ impl<'db> InferenceContext<'db> {
         is_literal: bool,
     ) -> Option<(ExprId, Box<[Adjustment<Ty>]>)> {
         if matches!(
-            ty.kind(),
+            self.expand_alias_ty(&ty).kind(),
             InferTy::Bool | InferTy::Literal(Literal::Bool(_), _) | InferTy::Never
         ) {
             return None;
         }
-        if !is_literal && let Some(always_true) = truthiness(&ty) {
+        if !is_literal && let Some(always_true) = self.truthiness(&ty) {
             self.report(PendingDiag::ConditionAlwaysConst {
                 expr: condition.expr,
                 ty,
