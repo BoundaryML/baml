@@ -211,7 +211,11 @@ impl InferenceContext<'_> {
                 } else {
                     ty
                 };
-                Returned { ty, units }
+                Returned {
+                    value: Some(value),
+                    ty,
+                    units,
+                }
             }
             // `return;` is shorthand for `return null;`.
             None => {
@@ -226,7 +230,7 @@ impl InferenceContext<'_> {
                 {
                     self.sub(&ty, expected);
                 }
-                Returned { ty, units }
+                Returned { value, ty, units }
             }
         };
         self.return_frame_mut().candidates.push(returned);

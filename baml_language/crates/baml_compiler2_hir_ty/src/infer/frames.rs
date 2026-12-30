@@ -13,7 +13,7 @@ use baml_type::interned::Ty;
 use rustc_hash::FxHashMap;
 
 use super::{
-    Diverges, FileScopeId, InferenceContext, StmtId, UnitSite, flow::LoopFrame,
+    Diverges, ExprId, FileScopeId, InferenceContext, StmtId, UnitSite, flow::LoopFrame,
     pending::PendingDiag,
 };
 use crate::diagnostics::{DiagnosticLocation, LoopControlBarrier, ReturnContext};
@@ -101,6 +101,8 @@ pub(super) struct ReturnFrame {
 /// when it closes ([`InferenceContext::join_units`]).
 #[derive(Debug, Clone)]
 pub(super) struct Returned {
+    /// The expression that gives the value; a bare `return;` has none.
+    pub value: Option<ExprId>,
     pub ty: Ty,
     pub units: Vec<UnitSite>,
 }

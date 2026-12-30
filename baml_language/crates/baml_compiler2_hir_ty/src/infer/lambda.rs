@@ -220,10 +220,31 @@ impl InferenceContext<'_> {
         let ty = self.check_against(body, lambda_body, expected.as_ref());
         let units = self.take_units(lambda_body);
         let mut candidates = std::mem::take(&mut self.return_frame_mut().candidates);
-        candidates.push(Returned { ty, units });
+        candidates.push(Returned {
+            value: Some(lambda_body),
+            ty,
+            units,
+        });
+        // An inferred return type publishes every value. One that was still
+        // open at its `return` may have solved since to a type its block
+        // closed.
+        if expected.is_none() {
+            for returned in &mut candidates {
+                if let Some(value) = returned.value
+                    && let Some(escaped) = self.escaping_scoped_param(&returned.ty)
+                {
+                    returned.ty = self.report_scoped_type_escape(
+                        value,
+                        &escaped,
+                        &returned.ty,
+                        ScopedTypeEscapeKind::Value,
+                    );
+                }
+            }
+        }
         let (tys, parts): (Vec<Ty>, Vec<_>) = candidates
             .into_iter()
-            .map(|Returned { ty, units }| (ty.clone(), (ty, units)))
+            .map(|Returned { ty, units, .. }| (ty.clone(), (ty, units)))
             .unzip();
         // With no expected return type, every value the lambda returns joins
         // the others.
