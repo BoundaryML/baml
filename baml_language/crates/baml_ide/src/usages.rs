@@ -183,15 +183,14 @@ fn find_local_usages(
         return Vec::new();
     };
 
-    let name = binding_name(index, target_binding, db, owner);
-    let Some(name) = name else {
+    let Some(name) = index.binding_name(target_binding) else {
         return Vec::new();
     };
 
     let mut collector = LocalUsageCollector {
         file,
         index,
-        name,
+        name: name.clone(),
         target_binding,
         results: Vec::new(),
     };
@@ -219,39 +218,6 @@ fn find_local_usages(
     }
 
     collector.results
-}
-
-/// The name a binding was declared under.
-fn binding_name(
-    index: &FileSemanticIndex<'_>,
-    binding: BindingId,
-    db: &dyn baml_compiler2_hir::Db,
-    owner: baml_compiler2_hir::body::BodyOwnerId<'_>,
-) -> Option<Name> {
-    use baml_compiler2_hir::semantic_index::BindingKind;
-    let scope_bindings = &index.scope_bindings[binding.scope.index() as usize];
-    match binding.kind {
-        BindingKind::Local(idx) => scope_bindings
-            .bindings
-            .get(idx as usize)
-            .map(|b| b.name.clone()),
-        BindingKind::Parameter(idx) => scope_bindings
-            .params
-            .iter()
-            .find(|(_, param_idx)| *param_idx == idx)
-            .map(|(name, _)| name.clone())
-            .or_else(|| {
-                // Lambda parameter scopes record params positionally; fall
-                // back to the function signature for the outer function.
-                let baml_compiler2_hir::body::BodyOwnerId::Function(func) = owner else {
-                    return None;
-                };
-                item_data::function_data(db, func)
-                    .params
-                    .get(idx)
-                    .map(|p| p.name.clone())
-            }),
-    }
 }
 
 struct LocalUsageCollector<'index, 'db> {

@@ -340,11 +340,11 @@ impl BodyWalker<'_, '_> {
     fn walk_lambda(&mut self, expr: ast::ExprId, lambda: &ast::LambdaDef) {
         let (body, source_map) = (self.body, self.source_map);
         self.with_lambda_scope(expr, |this, scope| {
-            for (idx, param) in lambda.params.iter().enumerate() {
+            for param in &lambda.params {
                 this.builder.reject_root_name(&param.name, param.name_span);
                 this.builder.index.scope_bindings[scope.index() as usize]
                     .params
-                    .push((param.name.clone(), idx));
+                    .push(param.name.clone());
             }
             this.builder
                 .emit_duplicate_param_diagnostics(&lambda.params);

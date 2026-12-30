@@ -319,11 +319,11 @@ impl<'db> SemanticIndexBuilder<'db> {
 
         self.push_item_scope(loc, ScopeKind::Function, Some(f.name.clone()), f.span);
         let scope_id = self.current_scope_id();
-        for (idx, param) in f.params.iter().enumerate() {
+        for param in &f.params {
             self.reject_root_name(&param.name, param.name_span);
             self.index.scope_bindings[scope_id.index() as usize]
                 .params
-                .push((param.name.clone(), idx));
+                .push(param.name.clone());
         }
         self.emit_duplicate_param_diagnostics(&f.params);
         self.walk_parameter_defaults(&f.params, &f.defaults);

@@ -572,12 +572,7 @@ impl InferenceContext<'_> {
         for ancestor in self.index.ancestor_scopes(scope) {
             let bindings = &self.index.scope_bindings[ancestor.index() as usize];
             names.extend(bindings.bindings.iter().map(|b| b.name.clone()));
-            names.extend(
-                bindings
-                    .params
-                    .iter()
-                    .map(|(name, _)| baml_type::Name::new(name.as_str())),
-            );
+            names.extend(bindings.params.iter().cloned());
         }
         names
     }

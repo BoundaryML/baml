@@ -3604,10 +3604,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 );
             }
             if scope_id == root_scope {
-                for (name, param_idx) in &scope.params {
+                for (param_idx, name) in scope.params.iter().enumerate() {
                     assert!(
                         self.binding_locals
-                            .contains_key(&BindingId::parameter(scope_id, *param_idx)),
+                            .contains_key(&BindingId::parameter(scope_id, param_idx)),
                         "lowering {} gave no local to parameter `{name}`",
                         self.interner
                             .inline_callee_short_name(self.builder.callee()),

@@ -1769,11 +1769,9 @@ pub fn target_definition<'db>(
         SymbolTarget::Local { owner, binding, .. } => {
             let file = owner.file(db);
             match binding.kind {
-                BindingKind::Local(idx) => {
+                BindingKind::Local(_) => {
                     let index = baml_compiler2_hir::file_semantic_index(db, file);
-                    let local = index.scope_bindings[binding.scope.index() as usize]
-                        .bindings
-                        .get(idx as usize)?;
+                    let local = index.local_binding(binding)?;
                     // `LocalBinding::name_range` is the whole pattern (`x: T`,
                     // and for a `let` the keyword too); a definition is the
                     // NAME. Synthesized binds have no name token, and nothing

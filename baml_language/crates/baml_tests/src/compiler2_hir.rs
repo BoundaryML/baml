@@ -456,20 +456,7 @@ mod tests {
         if let Some((i, _)) = func_scope_idx {
             // scope_bindings is directly accessible from the index (parallel vec)
             let bindings = &index.scope_bindings[i];
-            assert_eq!(bindings.params.len(), 2);
-            // params are in order: a=0, b=1
-            assert!(
-                bindings
-                    .params
-                    .iter()
-                    .any(|(n, idx)| n == &Name::new("a") && *idx == 0)
-            );
-            assert!(
-                bindings
-                    .params
-                    .iter()
-                    .any(|(n, idx)| n == &Name::new("b") && *idx == 1)
-            );
+            assert_eq!(bindings.params, [Name::new("a"), Name::new("b")]);
         } else {
             panic!("No Function scope found in index");
         }

@@ -696,13 +696,8 @@ fn local_target_type_info(
             let func = match owner {
                 BodyOwnerId::Function(func) if binding.scope == owner_scope => func,
                 _ => {
-                    let bindings = &index.scope_bindings[binding.scope.index() as usize];
-                    let (name, _) = bindings
-                        .params
-                        .iter()
-                        .find(|(_, param_idx)| *param_idx == idx)?;
                     return Some(TypeInfo::LocalVar {
-                        name: name.as_str().to_string(),
+                        name: index.binding_name(binding)?.as_str().to_string(),
                         ty: render::PENDING_INFERENCE.to_string(),
                         is_let: false,
                         owner: None,
@@ -728,10 +723,8 @@ fn local_target_type_info(
                 owner: None,
             })
         }
-        BindingKind::Local(idx) => {
-            let local = index.scope_bindings[binding.scope.index() as usize]
-                .bindings
-                .get(idx as usize)?;
+        BindingKind::Local(_) => {
+            let local = index.local_binding(binding)?;
             // `bind_pattern` is the per-name identity inference keys binding
             // types on; the ancestor-scope walk keeps `PatId` lookups inside
             // the use-site's own arena.

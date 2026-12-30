@@ -2268,7 +2268,7 @@ pub(crate) mod support {
                     parent.name.as_ref().map(|n| n.to_string())
                 })
                 .unwrap_or_else(|| "?".into());
-            let params: Vec<&str> = bindings.params.iter().map(|(n, _)| n.as_str()).collect();
+            let params: Vec<&str> = bindings.params.iter().map(|n| n.as_str()).collect();
             let capture_names: Vec<&str> =
                 bindings.captures.iter().map(|(n, _)| n.as_str()).collect();
             writeln!(
