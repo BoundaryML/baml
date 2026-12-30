@@ -75,6 +75,8 @@ class DecodeError {
 /// - `enum`: an enum variant that is `@skip` under `Naming.Aliased`, which
 ///   gives it no name.
 /// - `indent`: an `indent` that `stringify` does not take.
+/// - `too_large`: a value whose JSON would be over 512 MiB, or more than the
+///   memory there is.
 /// - `unserializable`: any other runtime object with no JSON form.
 class SerializationError {
     message: string,

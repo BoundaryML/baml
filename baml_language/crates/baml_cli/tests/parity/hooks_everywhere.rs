@@ -33,7 +33,6 @@ function fail_broken() -> int { throw Broken { v: 1 } }
 function sum(a: In, b: In) -> int { START + a.v * 10 + b.v }
 function first_two(list: In[]) -> int { list[0].v * 10 + list[1].v }
 "#,
-    own_hooks: true,
     rows: &[
         argv("sum", &["--a", "4", "--b", "2"], prints("42")),
         argv("sum", &["--json-args", r#"{"a":4,"b":2}"#], prints("42")),

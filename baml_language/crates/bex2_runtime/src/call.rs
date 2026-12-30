@@ -15,7 +15,6 @@ use std::sync::Arc;
 #[cfg(not(stackless))]
 use std::{cell::UnsafeCell, marker::PhantomData, ptr};
 
-use baml_type::RealizedTy;
 use bex2_abi::{
     ExportTable, ExportedFunc, ExportedParam, HOOK_STEP_DONE, HOOK_STEP_TAIL_CALL, HookStepOut,
     OSWorker, PackDispatch, TrampolineFn, WellKnownClass, array_storage_data_ptr,
@@ -31,13 +30,16 @@ use crate::{
         CliScan, CliStep, CliTarget, exported_params, func_usage, json_step_type, param_name,
         plan_value, resolve_target, scan_args,
     },
-    embed_json::{
-        JsonVal, decode_value_lean, encode_value_json_lean, format_value_display_lean, parse_json,
-    },
+    display::format_value_without_hooks,
+    json::{JsonNode, JsonReadOpts},
+    json_decode::{DecodeErr, decode_node, ty_at},
+    json_encode::{encode_text, throw_json_serialization_error},
+    json_text::parse_json,
     ops::{
         HookKind, format_float, format_stack_trace_value, instance_class_ref, lookup_class_hook,
         read_inst_slot, read_str,
     },
+    value_walk::HookLookup,
 };
 
 // ============================================================================
@@ -144,7 +146,7 @@ pub struct CallResult {
 /// The resumable JSON and `ToString` operations, which can call BAML hooks.
 #[derive(Clone, Copy)]
 struct FullCodec {
-    start_parse: unsafe fn(&mut OSWorker, &JsonVal, *const TypeObject, &mut HookStepOut) -> u8,
+    start_parse: unsafe fn(&mut OSWorker, &JsonNode, *const TypeObject, &mut HookStepOut) -> u8,
     start_stringify: unsafe fn(&mut OSWorker, Value, &mut HookStepOut) -> u8,
     start_to_string: unsafe fn(&mut OSWorker, Value, &mut HookStepOut) -> u8,
     resume: unsafe fn(&mut OSWorker, Value, Value, Value, &mut HookStepOut) -> u8,
@@ -153,14 +155,12 @@ struct FullCodec {
 const FULL_CODEC: FullCodec = {
     unsafe fn start_parse(
         w: &mut OSWorker,
-        node: &JsonVal,
+        node: &JsonNode,
         ty: *const TypeObject,
         step: &mut HookStepOut,
     ) -> u8 {
-        let opts = crate::json::JsonReadOpts::default();
-        unsafe {
-            crate::resumable::start_json_parse_from_node(w, node.to_serde_value(), ty, opts, step)
-        }
+        let opts = JsonReadOpts::default();
+        unsafe { crate::resumable::start_json_parse_from_node(w, node, ty, opts, step) }
     }
 
     unsafe fn start_stringify(w: &mut OSWorker, value: Value, step: &mut HookStepOut) -> u8 {
@@ -477,7 +477,7 @@ pub(crate) enum ArgInput {
     /// Not given, and the parameter has no default.
     Missing,
     /// A JSON value.
-    Node(JsonVal),
+    Node(JsonNode),
     /// The text of a command-line flag.
     Flag(String),
 }
@@ -636,10 +636,7 @@ impl Machine {
     }
 
     /// Decodes a JSON value as `ty`, which is null or never freed.
-    async fn decode(&self, node: &JsonVal, ty: *const TypeObject) -> Result<Value, String> {
-        if let Some(scalar) = try_decode_scalar(self.worker(), node, ty) {
-            return Ok(scalar);
-        }
+    async fn decode(&self, node: &JsonNode, ty: *const TypeObject) -> Result<Value, String> {
         if let Some(codec) = full_codec() {
             let mut step = HookStepOut::ZERO;
             let status = unsafe { (codec.start_parse)(self.worker(), node, ty, &mut step) };
@@ -648,13 +645,12 @@ impl Machine {
                 Err((exc, _)) => Err(self.error_text(exc).await),
             };
         }
-        let ty = if ty.is_null() {
-            &RealizedTy::Unknown
-        } else {
-            // SAFETY: parameter types are static and planned types are interned.
-            unsafe { &(*ty).ty }
-        };
-        decode_value_lean(self.worker(), node, ty, 0)
+        // SAFETY: parameter types are static and planned types are interned.
+        let ty = unsafe { ty_at(ty) };
+        let worker = self.worker();
+        let (result, deferred) = decode_node(worker, node, ty, JsonReadOpts::default(), None);
+        worker.pop_roots_to(deferred.r_pool);
+        result.map_err(DecodeErr::into_display_string)
     }
 
     // ------------------------------------------------------------------
@@ -704,9 +700,17 @@ impl Machine {
                 Err((exc, _)) => Err(self.error_text(exc).await),
             };
         }
-        let mut json = String::new();
-        unsafe { encode_value_json_lean(self.worker(), value, &mut json) }?;
-        Ok(json)
+        match encode_text(self.worker(), value, HookLookup::class_only()) {
+            Ok(Some(json)) => Ok(json),
+            Ok(None) => Err("this program was linked without support for custom to_json".into()),
+            Err(err) => {
+                throw_json_serialization_error(self.worker(), &err);
+                match self.worker().take_exception() {
+                    Some((exc, _)) => Err(self.error_text(exc).await),
+                    None => Err(err.message),
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -788,7 +792,7 @@ impl Machine {
             unsafe { self.run(hook, vec![value], type_args) }.await
         } else {
             // SAFETY: `value` is live.
-            return Some(unsafe { format_value_display_lean(self.worker(), value) });
+            return Some(unsafe { format_value_without_hooks(self.worker(), value) });
         };
         unsafe { read_str(text.ok()?) }.map(str::to_owned)
     }
@@ -910,31 +914,6 @@ fn exit_code(worker: &OSWorker, exc: Value) -> Option<i32> {
     Some(code as i32)
 }
 
-/// Decodes a simple scalar parameter (`null`, `bool`, `int`, `float`,
-/// `string`) without starting a resumable decode. `None` on a mismatch, so
-/// that the decoder reports the error.
-fn try_decode_scalar(
-    worker: &mut OSWorker,
-    node: &JsonVal,
-    ty: *const TypeObject,
-) -> Option<Value> {
-    if ty.is_null() {
-        return None;
-    }
-    // SAFETY: parameter types are static and planned types are interned.
-    let ty = unsafe { &(*ty).ty };
-    #[allow(clippy::cast_precision_loss)]
-    match (ty, node) {
-        (RealizedTy::Null, JsonVal::Null) => Some(Value::NULL),
-        (RealizedTy::Bool, JsonVal::Bool(b)) => Some(Value::boolean(*b)),
-        (RealizedTy::Int, JsonVal::Int(n)) => Some(Value::int(*n)),
-        (RealizedTy::Float, JsonVal::Float(f)) => Some(Value::float(*f)),
-        (RealizedTy::Float, JsonVal::Int(n)) => Some(Value::float(*n as f64)),
-        (RealizedTy::String, JsonVal::String(s)) => Some(worker.alloc_string_val(s)),
-        _ => None,
-    }
-}
-
 /// One input per parameter, or `None` if `args` ask for help.
 pub(crate) fn cli_inputs(
     params: &[ExportedParam],
@@ -946,11 +925,12 @@ pub(crate) fn cli_inputs(
     };
     let mut nodes = vec![None; params.len()];
     if let Some(raw) = json_args {
-        let parsed = parse_json(&raw).map_err(|e| format!("invalid `--json-args` JSON: {e}"))?;
-        let JsonVal::Object(entries) = parsed else {
+        let mut parsed =
+            parse_json(&raw).map_err(|e| format!("invalid `--json-args` JSON: {e}"))?;
+        let JsonNode::Object(entries) = &mut parsed else {
             return Err("`--json-args` must be a JSON object".into());
         };
-        for (key, node) in entries {
+        for (key, node) in std::mem::take(entries) {
             let Some(idx) = params.iter().position(|p| param_name(p) == key) else {
                 return Err(format!("unknown parameter `{key}` in `--json-args`"));
             };

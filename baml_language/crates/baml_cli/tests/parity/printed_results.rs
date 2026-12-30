@@ -13,7 +13,7 @@ function nan() -> float { 0.0 / 0.0 }
 function infinity(sign: float) -> float { sign / 0.0 }
 function nan_inside() -> float[] { [0.0 / 0.0] }
 function text(v: string) -> string { v }
-function nothing() -> null { null }
+function no_result() -> null { null }
 enum Color { Red, Green }
 function only_red(v: Color.Red) -> string { "red" }
 function greet(name: string, end: string = "!") -> string { `hello ${name}${end}` }
@@ -26,7 +26,6 @@ class Held {
 }
 const HELD: Held? = if (baml.env.get("PARITY_HOLD") == "yes") { Held { name: "cleaned up" } } else { null };
 "#,
-    own_hooks: false,
     rows: &[
         // Text can show every float, and JSON cannot.
         argv("nan", &[], prints("NaN")),
@@ -41,8 +40,8 @@ const HELD: Held? = if (baml.env.get("PARITY_HOLD") == "yes") { Held { name: "cl
         // `BAML_CLI_OUTPUT_FORMAT=json` prints every result as JSON.
         argv("text", &["--v", "a"], prints("a")),
         argv("text", &["--v", "a"], prints(r#""a""#)).env(JSON),
-        argv("nothing", &[], prints("")),
-        argv("nothing", &[], prints("null")).env(JSON),
+        argv("no_result", &[], prints("")),
+        argv("no_result", &[], prints("null")).env(JSON),
         // The text's own newline is not the final one.
         argv("text", &["--v", "a\n"], prints("a\n")),
         // Errors.
@@ -52,7 +51,7 @@ const HELD: Held? = if (baml.env.get("PARITY_HOLD") == "yes") { Held { name: "cl
             throws(
                 r#"error (uncaught exception): broken
 Traceback (most recent call last):
-  File "app.baml", line 4, in user.fail
+  File "baml_src/printed_results/printed_results.baml", line 4, in user.printed_results.fail
 broken
 "#,
             ),
@@ -63,14 +62,14 @@ broken
             throws(
                 r#"error (uncaught exception): second after first
 Traceback (most recent call last):
-  File "app.baml", line 5, in user.chain
-  File "app.baml", line 4, in user.fail
+  File "baml_src/printed_results/printed_results.baml", line 5, in user.printed_results.chain
+  File "baml_src/printed_results/printed_results.baml", line 4, in user.printed_results.fail
 first
 
 During handling of the above error, another error occurred:
 
 Traceback (most recent call last):
-  File "app.baml", line 5, in user.chain
+  File "baml_src/printed_results/printed_results.baml", line 5, in user.printed_results.chain
 second after first
 "#,
             ),
@@ -98,8 +97,8 @@ const INIT_FAILURE: crate::Outcome = throws(
     r#"error (initialization failed): no base
 Traceback (most recent call last):
   in user.$init
-  File "app.baml", line 2, in user.$global_init.BASE
-  File "app.baml", line 4, in user.fail
+  File "baml_src/printed_results/printed_results.baml", line 2, in user.$global_init.BASE
+  File "baml_src/printed_results/printed_results.baml", line 4, in user.printed_results.fail
 no base
 "#,
 );

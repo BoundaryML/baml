@@ -14,7 +14,7 @@ use bex2_abi::{
 };
 use bex2_heap_types::{EnumObject, TypeHead, TypeObject, Value, usize_from_u64};
 
-use crate::{json::parse_enum_variant_str, ops::raw_str};
+use crate::{json_decode::enum_variant, ops::raw_str};
 
 /// What the arguments of a packed program select.
 pub enum CliTarget<'t, 'a> {
@@ -315,7 +315,9 @@ impl CliStep<'_> {
             Self::Variant(head) => {
                 // SAFETY: the head of an enum type declares an enum.
                 let en = unsafe { head.declaration().cast::<EnumObject>() };
-                return Some(unsafe { parse_enum_variant_str(en, raw, false) });
+                return Some(
+                    enum_variant(en, raw, false).ok_or_else(|| format!("unknown variant `{raw}`")),
+                );
             }
             Self::Json(_) => return None,
         }))

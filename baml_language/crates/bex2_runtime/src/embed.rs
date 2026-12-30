@@ -49,7 +49,9 @@ use crate::{
 };
 pub use crate::{
     call::{CallResult, Failure, FailureKind, ResultFormat},
-    embed_json::{JsonVal, parse_json, parse_json_bytes, write_escaped_str},
+    json::JsonNode,
+    json_encode::write_escaped_str,
+    json_text::parse_json,
 };
 
 // ============================================================================
@@ -515,17 +517,17 @@ impl Embedding {
             .ok_or_else(|| EmbedError::UnknownFunction(name.to_owned()))?;
         // SAFETY: `func` points into the static export table.
         let params = unsafe { exported_params(func) };
-        let parsed: JsonVal = if json_args.trim().is_empty() {
-            JsonVal::Object(Vec::new())
+        let mut parsed = if json_args.trim().is_empty() {
+            JsonNode::Object(Vec::new())
         } else {
             parse_json(json_args).map_err(EmbedError::BadArguments)?
         };
-        let mut node_args: Vec<Option<JsonVal>> = Vec::with_capacity(params.len());
-        match parsed {
-            JsonVal::Object(entries) => {
+        let mut node_args: Vec<Option<JsonNode>> = Vec::with_capacity(params.len());
+        match &mut parsed {
+            JsonNode::Object(entries) => {
                 node_args.resize(params.len(), None);
                 let pnames: Vec<&str> = params.iter().map(param_name).collect();
-                for (k, v) in entries {
+                for (k, v) in std::mem::take(entries) {
                     if let Some(idx) = pnames.iter().position(|&pn| pn == k) {
                         node_args[idx] = Some(v);
                     } else {
@@ -533,7 +535,7 @@ impl Embedding {
                     }
                 }
             }
-            JsonVal::Array(items) => {
+            JsonNode::Array(items) => {
                 if items.len() > params.len() {
                     return Err(EmbedError::BadArguments(format!(
                         "expected at most {} arguments, got {}",
@@ -541,7 +543,7 @@ impl Embedding {
                         items.len()
                     )));
                 }
-                node_args.extend(items.into_iter().map(Some));
+                node_args.extend(std::mem::take(items).into_iter().map(Some));
                 node_args.resize(params.len(), None);
             }
             _ => {
