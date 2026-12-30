@@ -29,7 +29,7 @@ use std::{
 use bex2_abi::{
     DiagnosticSeverity, DynamicCompileRequest, MountedPackageNode, OSWorker, ProgramDescriptor,
     ProgramInitFn, Scion, ScionCode, ScionCompileResponse, UnitDiagnostic, rust_instance_to_value,
-    value_as_raw_ptr, value_layout,
+    value_as_raw_ptr, value_layout, write_out,
 };
 use bex2_heap_types::{
     Object, ObjectLayout, PackageKind, PackageObject, RustInstanceData, RustInstanceObject,
@@ -1496,9 +1496,7 @@ unsafe extern "C" fn finish_poll(
             Phase::Done => {
                 let pkg = op.package.expect("a finished load has a package");
                 let val = alloc_package_val(w, pkg);
-                if !out.is_null() {
-                    unsafe { *out = val };
-                }
+                unsafe { write_out(out, val) };
                 return NATIVE_ASYNC_DONE;
             }
         }
