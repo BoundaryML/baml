@@ -28,7 +28,7 @@ You are working in a BEP (BAML Enhancement Proposal) repository. Use the \`./bep
 
 ## Auth
 
-Write commands need \`BEP_API_TOKEN\` and \`./bep bcs\` commands need \`BCS_TOKEN\`. Some users store them in Infisical (project \`bdd280e2-259c-4750-9b16-a8597a67214c\`, env \`dev-humans\`, with local overrides for personal API tokens):
+\`./bep push\` and \`./bep reply\` need \`BEP_API_TOKEN\` (\`./bep new\` writes locally and needs no token), and \`./bep bcs\` server commands (\`pull\`, \`new\`, \`push\`, \`comments\`, \`reply\`) need \`BCS_TOKEN\`. Some users store them in Infisical (project \`bdd280e2-259c-4750-9b16-a8597a67214c\`, env \`dev-humans\`, with local overrides for personal API tokens):
 
 \`\`\`bash
 infisical run --projectId=bdd280e2-259c-4750-9b16-a8597a67214c --env=dev-humans -- ./bep <command>
