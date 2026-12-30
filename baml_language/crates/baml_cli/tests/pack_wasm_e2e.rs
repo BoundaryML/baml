@@ -2606,6 +2606,106 @@ fn bridge_add_and_build_package_selector_e2e() {
     assert_eq!(wrong_pkg.status.code(), Some(2));
 }
 
+/// A JSON argument whose class has a field typed by an associated type
+/// (`(T as Source).Item`) decodes as the type that `T` picks: the class
+/// instance is built, and a value of another type is rejected. Covers the
+/// projection as the whole field and nested in a list, a map, and a union.
+#[test]
+fn build_wasm_decodes_associated_type_fields_e2e() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let user = r#"{"name":"Ada"}"#;
+    // (field type, how `show` reads the user, how the JSON wraps a value)
+    let cases: [(&str, &str, &str, &str); 4] = [
+        ("(T as Source).Item", "page.first", "", ""),
+        ("((T as Source).Item)[]", "page.first[0]", "[", "]"),
+        (
+            "map<string, (T as Source).Item>",
+            r#"page.first["k"]"#,
+            r#"{"k":"#,
+            "}",
+        ),
+        ("(T as Source).Item | null", "page.first", "", ""),
+    ];
+    let tmp = tempfile::tempdir().expect("tempdir");
+    for (i, (field_ty, read, open, close)) in cases.into_iter().enumerate() {
+        let src = tmp.path().join(format!("app{i}.baml"));
+        let program = r#"
+interface Source {
+    type Item;
+    function tag(self) -> string throws never;
+}
+
+class User {
+    name: string,
+}
+
+class Users {
+    implements Source {
+        type Item = User;
+        function tag(self) -> string { "users" }
+    }
+}
+
+class Page<T extends Source> {
+    first: FIELD_TY,
+}
+
+function kind(v: unknown) -> string {
+    match (v) {
+        let u: User => `User ${u.name}`,
+        _ => "not a User",
+    }
+}
+
+function show(page: Page<Users>) -> string {
+    kind(READ)
+}
+"#
+        .replace("FIELD_TY", field_ty)
+        .replace("READ", read);
+        std::fs::write(&src, program).expect("write app.baml");
+        let out_base = tmp.path().join(format!("app{i}"));
+        let built = baml_cli_cmd()
+            .args(["build", "--wasm", "--file"])
+            .arg(&src)
+            .args(["-f", "show", "-o"])
+            .arg(&out_base)
+            .output()
+            .expect("run baml build --wasm");
+        assert!(
+            built.status.success(),
+            "`{field_ty}`: build failed:\n{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let show = |item: &str| {
+            Command::new("node")
+                .arg(out_base.with_extension("mjs"))
+                .args(["show", "--page"])
+                .arg(format!(r#"{{"first":{open}{item}{close}}}"#))
+                .output()
+                .expect("run node")
+        };
+
+        let good = show(user);
+        assert_eq!(
+            String::from_utf8_lossy(&good.stdout).trim(),
+            "User Ada",
+            "`{field_ty}`: stderr: {}",
+            String::from_utf8_lossy(&good.stderr)
+        );
+
+        let bad = show("42");
+        let bad_stderr = String::from_utf8_lossy(&bad.stderr);
+        assert!(
+            !bad.status.success() && bad_stderr.contains("field `first`"),
+            "`{field_ty}`: 42 is not a User, but got stdout {:?}, stderr {bad_stderr:?}",
+            String::from_utf8_lossy(&bad.stdout)
+        );
+    }
+}
+
 fn wasm_archives_dir() -> PathBuf {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
