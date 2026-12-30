@@ -732,10 +732,6 @@ impl<N: Clone> LoweringTy<N> {
     fn is_function(&self) -> bool {
         matches!(self, LoweringTy::Function { .. })
     }
-
-    fn needs_function_result_parens(&self) -> bool {
-        matches!(self, LoweringTy::Function { .. })
-    }
 }
 
 impl<N: Clone + HeadDisplay> LoweringTy<N> {
@@ -748,7 +744,7 @@ impl<N: Clone + HeadDisplay> LoweringTy<N> {
     }
 
     fn fmt_as_function_result(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.needs_function_result_parens() {
+        if self.is_function() {
             write!(f, "({self})")
         } else {
             write!(f, "{self}")
@@ -776,6 +772,11 @@ impl fmt::Display for NullSpelling {
             NullSpelling::Void => "void",
         })
     }
+}
+
+/// `s`, parenthesized where its position needs it.
+fn parens_if(wrap: bool, s: String) -> String {
+    if wrap { format!("({s})") } else { s }
 }
 
 pub fn render_tuple(elements: &[String]) -> String {
@@ -904,7 +905,10 @@ macro_rules! render_structure {
             $tree::Bool => $crate::PrimitiveType::Bool.to_string(),
             $tree::Null => $crate::PrimitiveType::Null.to_string(),
             $tree::Uint8Array => $crate::PrimitiveType::Uint8Array.to_string(),
-            $tree::List(inner) => format!("{}[]", inner.render_as_postfix_base($s)),
+            $tree::List(inner) => {
+                let element = inner.render_with($s);
+                format!("{}[]", $crate::parens_if(inner.needs_postfix_parens(), element))
+            }
             $tree::Map {
                 key: k, value: v, ..
             } => format!("map<{}, {}>", k.render_with($s), v.render_with($s)),
@@ -915,14 +919,7 @@ macro_rules! render_structure {
                 // as `((..) -> ..) | null`, not a function with `throws .. | null`.
                 members
                     .iter()
-                    .map(|m| {
-                        let rendered = m.render_with($s);
-                        if m.is_function() {
-                            format!("({rendered})")
-                        } else {
-                            rendered
-                        }
-                    })
+                    .map(|m| $crate::parens_if(m.is_function(), m.render_with($s)))
                     .collect::<Vec<_>>()
                     .join(" | ")
             }
@@ -951,7 +948,7 @@ macro_rules! render_structure {
                 format!(
                     "({}) -> {} throws {}",
                     ps.join(", "),
-                    ret.render_as_function_result($s),
+                    $crate::parens_if(ret.is_function(), ret.render_with($s)),
                     throws.render_with($s),
                 )
             }
@@ -994,26 +991,6 @@ macro_rules! render_structure {
 pub(crate) use render_structure;
 
 impl<N: Clone> LoweringTy<N> {
-    /// Render with parentheses if needed for postfix (`[]`/`?`) context.
-    fn render_as_postfix_base(&self, s: &dyn TyRenderStrategy<N>) -> String {
-        let inner = self.render_with(s);
-        if self.needs_postfix_parens() {
-            format!("({inner})")
-        } else {
-            inner
-        }
-    }
-
-    /// Render with parentheses if needed in a function-return position.
-    fn render_as_function_result(&self, s: &dyn TyRenderStrategy<N>) -> String {
-        let inner = self.render_with(s);
-        if self.needs_function_result_parens() {
-            format!("({inner})")
-        } else {
-            inner
-        }
-    }
-
     /// The single structural renderer. Walks the type, delegating every
     /// package-, type-var-, and presentation-policy decision to `s`. All type
     /// rendering — canonical dumps, user-facing diagnostics, LSP hover —

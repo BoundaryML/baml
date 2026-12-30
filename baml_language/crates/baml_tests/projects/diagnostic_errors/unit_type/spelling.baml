@@ -95,3 +95,35 @@ function optional_results() -> int {
 function first_or_none<T>(xs: T[]) -> T? {
     null
 }
+
+// A declared field and a declared global keep their spelling, read or written.
+class Fields {
+    unit ()
+    optional int?
+}
+
+let global: int? = "s";
+
+function fields(f: Fields) -> int {
+    let written = Fields { unit: 1, optional: "s" };
+    let a: int = f.unit;
+    let b: int = f.optional;
+    let c: int = global;
+    let Fields { optional: bound } = f;
+    bound
+}
+
+// The checker orders a union's members; each keeps its spelling, and so does
+// the `?` around them.
+function reordered(a: void | int, b: (string | int)?) -> bool {
+    let x: bool = a;
+    b
+}
+
+interface Source {
+    type Item
+}
+
+function pinned(source: Source<Item = void>) -> int {
+    source
+}

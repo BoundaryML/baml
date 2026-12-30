@@ -35,7 +35,7 @@ use baml_compiler2_hir::{
     body::BodyOwnerId,
     body_type_refs::{BodyTypeRefId, BodyTypeRefs},
     contributions::Definition,
-    loc::DeclRef,
+    loc::{DeclRef, FunctionLoc},
     package::PathHead,
     scope::FileScopeId,
     semantic_index::{
@@ -48,7 +48,7 @@ use baml_compiler2_hir::{
 pub(crate) use baml_type::SCOPED_PARAM_BIT;
 use baml_type::{
     Freshness, Literal, Name,
-    interned::{ClosedTy, InferInterface, InferTy, SpelledTy, Ty, TyVocabulary as _},
+    interned::{ClosedTy, InferInterface, InferTy, Spelled, SpelledTy, Ty, TyVocabulary as _},
     normalize::canonical_union_interned,
 };
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
@@ -2439,6 +2439,20 @@ fn checked_body_impl<'db>(
         .unwrap_or_else(|_| unreachable!("no recorded type carries the error sentinel")))
 }
 
+fn param_tys_as_written<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: FunctionLoc<'db>,
+) -> Vec<Ty> {
+    let data = baml_compiler2_hir::item_data::elaborated_function_data(db, function);
+    data.params
+        .iter()
+        .zip(&function_signature(db, function).params)
+        .map(|(written, param)| {
+            crate::lower::as_written(&data.type_refs, written.type_ref, &param.ty)
+        })
+        .collect()
+}
+
 fn infer_body_impl<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
@@ -2449,17 +2463,15 @@ fn infer_body_impl<'db>(
     // return expectation.
     let (frame, param_tys, return_ty, declared) = match owner {
         BodyOwnerId::Function(function) => {
-            let signature = function_signature(db, function);
-            let spelling = crate::lower::signature_spelling(db, function);
-            let return_ty = spelling.ret(&signature.ret);
+            let data = baml_compiler2_hir::item_data::elaborated_function_data(db, function);
+            let ret = &function_signature(db, function).ret;
+            let return_ty = match data.return_type {
+                Some(id) => crate::lower::as_written(&data.type_refs, id, ret),
+                None => Ty::from_plain(ret),
+            };
             (
                 function_generic_frame(db, function),
-                signature
-                    .params
-                    .iter()
-                    .enumerate()
-                    .map(|(index, param)| spelling.param(index, &param.ty))
-                    .collect(),
+                param_tys_as_written(db, function),
                 Some(return_ty),
                 // The owner checks its throw sites against the WRITTEN
                 // clause (a partial clause opens the contract), never the
@@ -2472,29 +2484,20 @@ fn infer_body_impl<'db>(
         // `T` in a default resolve; its parameter types are each
         // default's expectation) with no return expectation and no
         // declared throws clause of their own.
-        BodyOwnerId::ParameterDefaults(function) => {
-            let signature = function_signature(db, function);
-            let spelling = crate::lower::signature_spelling(db, function);
-            (
-                function_generic_frame(db, function),
-                signature
-                    .params
-                    .iter()
-                    .enumerate()
-                    .map(|(index, param)| spelling.param(index, &param.ty))
-                    .collect(),
-                None,
-                None,
-            )
-        }
+        BodyOwnerId::ParameterDefaults(function) => (
+            function_generic_frame(db, function),
+            param_tys_as_written(db, function),
+            None,
+            None,
+        ),
         // A global's initializer checks against its annotation the way a
         // function body checks against its declared return type.
         BodyOwnerId::Let(binding) => (
             Vec::new(),
             Vec::new(),
-            crate::lower::let_declared_type(db, binding)
+            crate::lower::let_type_as_written(db, binding)
                 .as_ref()
-                .map(crate::impls::interned_ty),
+                .map(|ty| ty.as_ty().clone()),
             None,
         ),
         BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
@@ -3713,17 +3716,11 @@ impl<'db> InferenceContext<'db> {
                 let base_ty = self.infer_expr(body, *base, &Expectation::None);
                 let target =
                     if let Some(target_ref) = self.type_refs.upcast_targets.get(&expr).copied() {
-                        let (lowered, diagnostics) = self.lower_body_type_ref_at(
+                        self.lower_expr_type_ref(
                             target_ref,
                             crate::lower::TypePosition::Existential,
-                            crate::lower::HolePolicy::Allowed,
-                        );
-                        self.queue_body_lowering_diagnostics(diagnostics);
-                        self.check_body_type_ref_wf(target_ref, &lowered);
-                        {
-                            let ty = self.reject_expr_position_holes(&lowered, expr);
-                            self.respell_body(target_ref, &ty)
-                        }
+                            expr,
+                        )
                     } else {
                         Ty::error()
                     };
@@ -8796,8 +8793,8 @@ impl<'db> InferenceContext<'db> {
             });
         }
         // The slot's interface at the frame's generics group (`Self` is slot 0).
-        let view = InferInterface::new(iface_qtn.clone(), instantiation[1..].into(), Box::new([]))
-            .existential();
+        let view =
+            InferInterface::new(iface_qtn.clone(), instantiation[1..].into(), Box::new([])).to_ty();
         let own_args = self.own_instantiation_with_bounds(
             own,
             own_params,
@@ -8876,26 +8873,17 @@ impl<'db> InferenceContext<'db> {
         };
         let member = member.clone();
 
-        let lower = |this: &mut Self, type_ref, position| {
-            let (ty, diagnostics) =
-                this.lower_body_type_ref_at(type_ref, position, crate::lower::HolePolicy::Allowed);
-            this.queue_body_lowering_diagnostics(diagnostics);
-            this.check_body_type_ref_wf(type_ref, &ty);
-            {
-                let ty = this.reject_expr_position_holes(&ty, expr);
-                this.respell_body(type_ref, &ty)
-            }
-        };
-        let qself = lower(self, anchors.qself, crate::lower::TypePosition::Existential);
+        let qself =
+            self.lower_expr_type_ref(anchors.qself, crate::lower::TypePosition::Existential, expr);
         // The qualifier is a CONSTRAINT HEAD, not an existential: its
         // associated types are determined by `Self` and need not be written,
         // exactly as in a bound (`T extends I`). The existential position's
         // pin-them-all demand would reject `(int as I)` for any interface
         // with an associated type.
-        let interface = lower(
-            self,
+        let interface = self.lower_expr_type_ref(
             anchors.interface,
             crate::lower::TypePosition::ConstraintHead,
+            expr,
         );
         if qself.has_error() || interface.has_error() {
             return Ty::error();
@@ -8915,7 +8903,7 @@ impl<'db> InferenceContext<'db> {
         // neither of which admits an unresolved inference variable. Both
         // halves are WRITTEN types, ground at lowering — the only way a
         // variable survives to here is a written hole (`(Wrapper<_> as I).m`)
-        // that `reject_expr_position_holes` already reported and replaced with
+        // that `ingest_expr_type_ref` already reported and replaced with
         // a fresh var. So this bail never introduces a silent `Ty::error()`:
         // the diagnostic invariant is upheld by construction, and the assert
         // pins that reading.
@@ -9304,17 +9292,11 @@ impl<'db> InferenceContext<'db> {
                 let args: Vec<Ty> = written
                     .iter()
                     .map(|type_ref| {
-                        let (lowered, diagnostics) = self.lower_body_type_ref_at(
+                        self.lower_expr_type_ref(
                             *type_ref,
                             crate::lower::TypePosition::Existential,
-                            crate::lower::HolePolicy::Allowed,
-                        );
-                        self.queue_body_lowering_diagnostics(diagnostics);
-                        self.check_body_type_ref_wf(*type_ref, &lowered);
-                        {
-                            let ty = self.reject_expr_position_holes(&lowered, anchor);
-                            self.respell_body(*type_ref, &ty)
-                        }
+                            anchor,
+                        )
                     })
                     .collect();
                 (args, true)
@@ -9808,11 +9790,7 @@ impl<'db> InferenceContext<'db> {
         for param in &alias.params {
             if let Some((type_ref, (lowered, diagnostics))) = lowered_iter.next() {
                 self.queue_body_lowering_diagnostics(diagnostics);
-                self.check_body_type_ref_wf(type_ref, &lowered);
-                alias_args.push({
-                    let ty = self.reject_expr_position_holes(&lowered, anchor);
-                    self.respell_body(type_ref, &ty)
-                });
+                alias_args.push(self.ingest_expr_type_ref(type_ref, &lowered, anchor));
             } else if !written.is_empty() {
                 alias_args.push(Ty::error());
             } else {
@@ -10403,11 +10381,7 @@ impl<'db> InferenceContext<'db> {
             } else {
                 self.queue_body_lowering_diagnostics(diagnostics);
             }
-            self.check_body_type_ref_wf(*type_ref, &lowered);
-            let ty = {
-                let ty = self.reject_expr_position_holes(&lowered, site);
-                self.respell_body(*type_ref, &ty)
-            };
+            let ty = self.ingest_expr_type_ref(*type_ref, &lowered, site);
             slots.push(CallTypeArgPlan {
                 ty: ty.clone(),
                 emission_ty: ty.clone(),
@@ -10810,7 +10784,7 @@ impl<'db> InferenceContext<'db> {
         if class_data.rust_type.is_some() {
             return self.refuse_opaque_construction(body, object, class_name, fields, spreads);
         }
-        let field_types = crate::lower::class_field_types(db, class);
+        let field_types = crate::lower::class_fields_as_written(db, class);
         let generic_count = class_data.generic_params.len();
         let generic_names: Vec<baml_type::ParamTy> = crate::lower::class_generic_frame(db, class);
         let through_alias = pinned.is_some();
@@ -10840,11 +10814,10 @@ impl<'db> InferenceContext<'db> {
             let value = field.value;
             match field_types.iter().find(|(field, _)| field == name) {
                 Some((_, field_ty)) => {
-                    let field_ty = crate::impls::interned_ty(field_ty);
                     self.check_object_field(
                         body,
                         value,
-                        &field_ty,
+                        field_ty.as_ty(),
                         &instantiation,
                         hints.as_deref(),
                     );
@@ -10864,11 +10837,10 @@ impl<'db> InferenceContext<'db> {
                         });
                         match field_types.iter().find(|(field, _)| *field == class_field) {
                             Some((_, field_ty)) => {
-                                let field_ty = crate::impls::interned_ty(field_ty);
                                 self.check_object_field(
                                     body,
                                     value,
-                                    &field_ty,
+                                    field_ty.as_ty(),
                                     &instantiation,
                                     hints.as_deref(),
                                 );
@@ -10900,7 +10872,7 @@ impl<'db> InferenceContext<'db> {
         self.report_missing_required_object_fields(
             object,
             &class_name,
-            &field_types,
+            crate::lower::resolve_class_fields(db, class),
             &instantiation,
             fields,
             !spreads.is_empty(),
@@ -11117,12 +11089,12 @@ impl<'db> InferenceContext<'db> {
         };
         if let Some(baml_compiler2_hir::contributions::Definition::Class(class)) =
             self.facts.definition_of(qtn)
-            && let Some((_, field_ty)) = crate::lower::class_field_types(self.db, class)
+            && let Some((_, field_ty)) = crate::lower::class_fields_as_written(self.db, class)
                 .iter()
                 .find(|(field, _)| field == member)
         {
             return Some((
-                substitute_params(&crate::impls::interned_ty(field_ty), args),
+                substitute_params(field_ty.as_ty(), args),
                 Some(MemberResolution::Field {
                     class: DeclRef::Source(class),
                     field: member.clone(),
@@ -11469,7 +11441,7 @@ impl<'db> InferenceContext<'db> {
                 field_index,
             } => Some(MemberResolution::InterfaceVirtualField {
                 interface: *interface,
-                view: realized.existential(),
+                view: realized.to_ty(),
                 field_index: *field_index,
                 field: member.clone(),
             }),
@@ -11480,7 +11452,7 @@ impl<'db> InferenceContext<'db> {
             } => Some(MemberResolution::Method {
                 callee: MethodCallee::Virtual {
                     interface: *interface,
-                    view: realized.existential(),
+                    view: realized.to_ty(),
                     method: member.clone(),
                 },
                 receiver,
@@ -12338,8 +12310,8 @@ impl<'db> InferenceContext<'db> {
                 ));
             }
         };
-        if let Some(declared) = crate::lower::let_declared_type(self.db, binding) {
-            return Some(Ty::from_plain(declared));
+        if let Some(declared) = crate::lower::let_type_as_written(self.db, binding) {
+            return Some(declared.as_ty().clone());
         }
         if self.owner == BodyOwnerId::Let(binding) || let_owner_is_in_flight(self.db, binding) {
             // A source global's type can only depend on itself through
@@ -12989,16 +12961,39 @@ impl<'db> InferenceContext<'db> {
         crate::lower::respell(&self.type_refs.store, self.type_refs.raw_id(type_ref), ty)
     }
 
-    /// [`Self::instantiate_holes`] for EXPRESSION-position type arguments
-    /// (turbofish, generic-apply values, upcast targets): a written `_`
-    /// there is a hard E0147 outright - TIR's rule; expression positions
-    /// have no annotation slot for inference to fill (`is Show<_>` /
+    /// An EXPRESSION-position type argument (turbofish, generic-apply value,
+    /// upcast target, qualified-path half), lowered at `position`, checked and
+    /// ingested as written.
+    fn lower_expr_type_ref(
+        &mut self,
+        type_ref: BodyTypeRefId,
+        position: crate::lower::TypePosition,
+        at: ExprId,
+    ) -> Ty {
+        let (lowered, diagnostics) =
+            self.lower_body_type_ref_at(type_ref, position, crate::lower::HolePolicy::Allowed);
+        self.queue_body_lowering_diagnostics(diagnostics);
+        self.ingest_expr_type_ref(type_ref, &lowered, at)
+    }
+
+    /// The second half of [`Self::lower_expr_type_ref`], for a caller that
+    /// lowers first and commits later.
+    ///
+    /// A written `_` here is a hard E0147 outright - TIR's rule; expression
+    /// positions have no annotation slot for inference to fill (`is Show<_>` /
     /// `.upcast<Show<_>>()` are ascriptions with no local source). The hole
     /// still instantiates as a fresh var so inference proceeds for
     /// RECOVERY, but the diagnostic is unconditional and immediate,
     /// never dependent on whether the var happens to solve.
-    fn reject_expr_position_holes(&mut self, ty: &baml_type::LoweringTy, at: ExprId) -> Ty {
-        self.ingest_lowered(ty, IngestHoles::ExprPosition(at))
+    fn ingest_expr_type_ref(
+        &mut self,
+        type_ref: BodyTypeRefId,
+        lowered: &baml_type::LoweringTy,
+        at: ExprId,
+    ) -> Ty {
+        self.check_body_type_ref_wf(type_ref, lowered);
+        let ty = self.ingest_lowered(lowered, IngestHoles::ExprPosition(at));
+        self.respell_body(type_ref, &ty)
     }
 
     /// `base catch (e) { arms }` / `catch_all` / `catch_all_panics`:
@@ -16082,8 +16077,9 @@ impl<'db> InferenceContext<'db> {
                         let expected = self.finalize_ty(&expected);
                         let got = self.finalize_ty(&found);
                         // A hole in the pattern's type, `[..let r: (_)[]]`,
-                        // was filled with what the pattern has to take.
-                        if expected == got {
+                        // was filled with what the pattern has to take. Compared
+                        // plain: a fresh enum variant prints as the variant.
+                        if expected.to_plain() == got.to_plain() {
                             continue;
                         }
                         diags.push(TirDiagnostic {
@@ -16313,7 +16309,7 @@ impl<'db> InferenceContext<'db> {
         let vp = self.viewpoint();
         let mut notes: Vec<crate::diagnostics::RelatedNote<'db>> = Vec::new();
         for goal in required_for.iter().rev() {
-            let interface = self.with_unsolved_pins_elided(&goal.interface.existential());
+            let interface = self.with_unsolved_pins_elided(&goal.interface.to_ty());
             let message = format!(
                 "required for `{}` to implement `{}`",
                 self.plain_finalized(&goal.subject).render_with(&vp),
@@ -16404,7 +16400,7 @@ impl<'db> InferenceContext<'db> {
     /// `Ty` is hash-consed, so a type that reaches the same child twice
     /// (`Pair<P, P>` holds ONE node under two handles) is a DAG whose tree
     /// unfolding is exponentially larger. `map_children` walks the tree, so
-    /// the descent is memoized per call on the interned handle: the DAG is
+    /// the descent is memoized per call on the interned handle, spelling and all: the DAG is
     /// visited once per node instead of once per path. The memo is local to
     /// one call because the walk RESOLVES as it goes, and the table may solve
     /// a variable between calls.
@@ -16413,29 +16409,22 @@ impl<'db> InferenceContext<'db> {
         self.deduped_unions_memo(ty, &mut memo)
     }
 
-    fn deduped_unions_memo(&mut self, ty: &Ty, memo: &mut FxHashMap<Ty, Ty>) -> Ty {
-        if let Some(cached) = memo.get(ty) {
-            // The memo is keyed by type, whatever its spelling was.
-            return if cached == ty {
-                ty.clone()
-            } else {
-                cached.clone()
-            };
+    fn deduped_unions_memo(&mut self, ty: &Ty, memo: &mut FxHashMap<Spelled<Ty>, Ty>) -> Ty {
+        let key = Spelled::from(ty.clone());
+        if let Some(cached) = memo.get(&key) {
+            return cached.clone();
         }
         let resolved = self.table.resolve_completely(ty);
         let deduped = if resolved.has_union() {
             let rebuilt = resolved.map_children(|child| self.deduped_unions_memo(child, memo));
             match rebuilt.kind() {
-                InferTy::Union(members) => {
-                    let deduped = syntactic_union(members);
-                    if deduped == rebuilt { rebuilt } else { deduped }
-                }
+                InferTy::Union(members) => syntactic_union(members).spelled_like(&rebuilt),
                 _ => rebuilt,
             }
         } else {
             resolved
         };
-        memo.insert(ty.clone(), deduped.clone());
+        memo.insert(key, deduped.clone());
         deduped
     }
 
@@ -16509,7 +16498,7 @@ impl<'db> InferenceContext<'db> {
             at,
             obligations::GoalPurpose::Coercion,
         ));
-        let existential = iterable.existential();
+        let existential = iterable.to_ty();
         let error = Ty::intern(InferTy::AssociatedTypeProjection {
             base: collection.clone(),
             interface: iterable.clone(),
@@ -16590,17 +16579,9 @@ impl<'db> InferenceContext<'db> {
     /// tier snapshots, so the convention applies at this crate's result
     /// boundary; it folds into the shared algebra at cutover (S16).
     fn canonicalize_unions(&self, ty: &ClosedTy) -> ClosedTy {
-        let canonical = self.canonicalize_unions_inner(ty);
-        // Already canonical: keep the handle, and with it the spelling a
-        // rebuilt node would lose.
-        if canonical == *ty {
-            ty.clone()
-        } else {
-            canonical
+        if !ty.has_union() {
+            return ty.clone();
         }
-    }
-
-    fn canonicalize_unions_inner(&self, ty: &ClosedTy) -> ClosedTy {
         match ty.kind() {
             InferTy::Union(..) => {
                 let mut members: Vec<ClosedTy> = Vec::new();
@@ -16621,27 +16602,33 @@ impl<'db> InferenceContext<'db> {
                         .iter()
                         .map(|member| member.as_ty().clone())
                         .collect();
-                    return ClosedTy::try_from(syntactic_union(&raw)).unwrap_or_else(|_| {
-                        unreachable!("a syntactic union of closed members is closed")
-                    });
+                    return ClosedTy::try_from(syntactic_union(&raw).spelled_like(ty))
+                        .unwrap_or_else(|_| {
+                            unreachable!("a syntactic union of closed members is closed")
+                        });
                 }
+                // The algebra works on canonical members: one it kept reads as
+                // it was written.
+                let as_written = |kept: &Ty| {
+                    members
+                        .iter()
+                        .find(|member| member.as_ty() == kept)
+                        .map_or_else(|| kept.clone(), |member| member.as_ty().clone())
+                };
                 let joined = canonical_union_interned(&members, &self.facts);
-                match joined.kind() {
+                let written = match joined.kind() {
                     InferTy::Union(members) => {
                         let (mut ordered, nulls): (Vec<Ty>, Vec<Ty>) = members
                             .iter()
-                            .cloned()
+                            .map(as_written)
                             .partition(|member| !matches!(member.kind(), InferTy::Null));
                         ordered.extend(nulls);
-                        ClosedTy::try_from(Ty::intern(InferTy::Union(ordered.into())))
-                            .unwrap_or_else(|_| {
-                                unreachable!(
-                                    "reordering a closed union's members preserves closedness"
-                                )
-                            })
+                        Ty::intern(InferTy::Union(ordered.into())).spelled_like(ty)
                     }
-                    _ => joined,
-                }
+                    _ => as_written(&joined),
+                };
+                ClosedTy::try_from(written)
+                    .unwrap_or_else(|_| unreachable!("a closed union's members are closed"))
             }
             _ => ty.map_children(|child| self.canonicalize_unions(child)),
         }
@@ -17847,26 +17834,23 @@ impl<'db> InferenceContext<'db> {
     /// a variable that could still solve): they construct `ClosedTy`
     /// themselves and pick a disposition on `Err` (defer, suppress, or
     /// rename-for-rendering).
-    fn materialize_ty(&mut self, ty: &Ty) -> baml_type::Ty {
-        match ClosedTy::try_from(ty) {
-            Ok(closed) => closed.to_plain(),
-            Err(_) => {
-                debug_assert!(
-                    false,
-                    "a type reached the plain boundary without passing finalize"
-                );
-                self.plain_finalized(ty)
-            }
-        }
+    fn materialize_closed(&mut self, ty: &Ty) -> ClosedTy {
+        ClosedTy::try_from(ty).unwrap_or_else(|_| {
+            debug_assert!(
+                false,
+                "a type reached the plain boundary without passing finalize"
+            );
+            self.finalize_ty(ty)
+        })
     }
 
-    /// [`materialize_ty`](Self::materialize_ty) for a payload that prints the
-    /// type as it was spelled.
+    fn materialize_ty(&mut self, ty: &Ty) -> baml_type::Ty {
+        self.materialize_closed(ty).to_plain()
+    }
+
+    /// For a payload that prints the type as it was spelled.
     fn materialize_spelled(&mut self, ty: &Ty) -> SpelledTy {
-        match ClosedTy::try_from(ty) {
-            Ok(closed) => closed.into(),
-            Err(_) => (&self.materialize_ty(ty)).into(),
-        }
+        self.materialize_closed(ty).into()
     }
 
     /// [`materialize_ty`](Self::materialize_ty)'s satellite twin, for
@@ -18340,6 +18324,28 @@ mod generic_alias_regression_tests {
             .iter()
             .map(|d| d.error.clone())
             .collect()
+    }
+
+    /// Two spellings of one type are one key to a map keyed by type, and the
+    /// first one's result must not answer for the second.
+    #[test]
+    fn deduplicating_unions_keeps_each_childs_spelling() {
+        use baml_type::NullSpelling;
+        let (db, root) = crate::test_heads::make_test_db("function f() -> int { 1 }");
+        let func = crate::lower::test_find_function(&db, root, "f");
+        let owner = BodyOwnerId::Function(func);
+        let lower = crate::lower::lower_ctx_for_file(&db, func.file(&db));
+        let mut ctx =
+            InferenceContext::new(&db, owner, lower, Vec::new(), None, ThrowsClause::Inferred);
+        let pair = |first: Ty, spelling| Ty::tuple([first, Ty::null_spelled(spelling)]);
+        let both = |first: Ty| {
+            Ty::tuple([
+                pair(first.clone(), NullSpelling::Unit),
+                pair(first, NullSpelling::Void),
+            ])
+        };
+        let deduped = ctx.deduped_unions(&both(Ty::union([Ty::int(), Ty::int()])));
+        assert!(deduped.same_spelling(&both(Ty::int())), "{deduped:?}");
     }
 
     #[test]

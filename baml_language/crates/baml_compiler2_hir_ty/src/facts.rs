@@ -436,7 +436,7 @@ impl TypeContext for Facts<'_> {
         // No better subject at this fact boundary: `Self` in `sub`'s
         // requires targets realizes as the existential itself (rustc's
         // `dyn A: B` elaboration).
-        let subject = sub.existential();
+        let subject = sub.to_ty();
         crate::impls::interface_requires(
             self.db,
             &sub,

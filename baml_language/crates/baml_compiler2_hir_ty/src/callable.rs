@@ -10,7 +10,10 @@ use std::borrow::Cow;
 
 use baml_base::Name;
 pub use baml_bcu::{ExternalCallTarget, ExternalLinkability};
-use baml_compiler2_hir::loc::{DeclRef, FunctionLoc};
+use baml_compiler2_hir::{
+    loc::{DeclRef, FunctionLoc},
+    type_ref::TypeRefId,
+};
 use baml_type::{DeclName, ParamTy};
 
 use crate::extern_loc::{
@@ -395,12 +398,19 @@ pub fn instantiate_callable_signature<'db>(
 ) -> baml_type::interned::Ty {
     use baml_type::interned::{InferFunctionParamTy, InferTy, Ty};
     let signature = callable_signature(db, callable);
-    let substitute =
-        |ty: &baml_type::Ty| crate::lower::substitute_params(&Ty::from_plain(ty), instantiation);
     // An exported row keeps types, not how its source spelled them.
-    let spelling = match callable {
-        DeclRef::Source(function) => Some(crate::lower::signature_spelling(db, function)),
+    let source = match callable {
+        DeclRef::Source(function) => Some(baml_compiler2_hir::item_data::elaborated_function_data(
+            db, function,
+        )),
         DeclRef::External(_) => None,
+    };
+    let instantiate = |written: Option<TypeRefId>, ty: &baml_type::Ty| {
+        let ty = match (source, written) {
+            (Some(source), Some(id)) => crate::lower::as_written(&source.type_refs, id, ty),
+            _ => Ty::from_plain(ty),
+        };
+        crate::lower::substitute_params(&ty, instantiation)
     };
     let params: Box<[InferFunctionParamTy]> = signature
         .params
@@ -408,28 +418,21 @@ pub fn instantiate_callable_signature<'db>(
         .enumerate()
         .map(|(index, param)| InferFunctionParamTy {
             name: param.name.clone(),
-            ty: spelling.map_or_else(
-                || substitute(&param.ty),
-                |spelling| {
-                    crate::lower::substitute_params(
-                        &spelling.param(index, &param.ty),
-                        instantiation,
-                    )
-                },
+            ty: instantiate(
+                source.and_then(|source| Some(source.params.get(index)?.type_ref)),
+                &param.ty,
             ),
             mode: param.mode,
         })
         .collect();
-    let ret = spelling.map_or_else(
-        || substitute(&signature.return_type),
-        |spelling| {
-            crate::lower::substitute_params(&spelling.ret(&signature.return_type), instantiation)
-        },
+    let ret = instantiate(
+        source.and_then(|source| source.return_type),
+        &signature.return_type,
     );
     Ty::intern(InferTy::Function {
         params,
         ret,
-        throws: substitute(callable_throws_of(db, callable)),
+        throws: instantiate(None, callable_throws_of(db, callable)),
     })
 }
 

@@ -46,9 +46,9 @@ use baml_compiler2_ast::LoweringDiagnostic;
 use baml_compiler2_hir::{file_semantic_index, scope::ScopeKind};
 use baml_compiler2_hir_ty::{
     diagnostics::{ScopedTypeEscapeKind, TirTypeError},
-    render::{Spell as _, Viewpoint},
+    render::{Spell, Viewpoint},
 };
-use baml_type::{Ty, interned::SpelledTy};
+use baml_type::Ty;
 use text_size::TextRange;
 
 use crate::ProjectDatabase;
@@ -2138,14 +2138,13 @@ fn rich_source_aware_tir_type_error_message(
     error: &TirTypeError,
 ) -> DiagnosticText {
     let vp = Viewpoint::for_file(db, file);
-    let ty = |ty: &Ty| display_ty_for_file(db, file, ty);
-    let spelled = |ty: &SpelledTy| ty.spell(&vp);
+    let ty = |ty: &dyn Spell| ty.spell(&vp);
     match error {
         TirTypeError::TypeMismatch { expected, got } => DiagnosticText::new()
             .text("expected ")
-            .type_expr(spelled(expected))
+            .type_expr(ty(expected))
             .text(", found ")
-            .type_expr(spelled(got)),
+            .type_expr(ty(got)),
         TirTypeError::UnresolvedName { name, suggestions } => {
             let text = DiagnosticText::new()
                 .text("unresolved name: ")
@@ -2211,10 +2210,12 @@ fn rich_source_aware_tir_type_error_message(
             expected,
             found,
         } => {
-            let (before, after) = context.around_found(&spelled(expected));
+            let [before, between, after] = context.around_types();
             DiagnosticText::new()
                 .text(before)
-                .type_expr(spelled(found))
+                .type_expr(ty(expected))
+                .text(between)
+                .type_expr(ty(found))
                 .text(after)
         }
         _ => DiagnosticText::from(source_aware_tir_type_error_message(db, file, error)),
@@ -2228,14 +2229,6 @@ fn source_aware_tir_type_error_message(
 ) -> String {
     let ty = |ty: &Ty| display_ty_for_file(db, file, ty);
     match error {
-        TirTypeError::TypeMismatch { expected, got } => {
-            let vp = Viewpoint::for_file(db, file);
-            format!(
-                "type mismatch: expected {}, got {}",
-                expected.spell(&vp),
-                got.spell(&vp)
-            )
-        }
         TirTypeError::UnresolvedMember {
             base_type: Ty::Unknown,
             member,

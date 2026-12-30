@@ -33,3 +33,8 @@ class CountSource {
 function take_any<T extends Source>(source: T) -> T.Item {
   source.get()
 }
+
+// A bare type parameter: the host infers `T` from the value it passes.
+function same<T>(x: T) -> T throws never {
+  x
+}

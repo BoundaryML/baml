@@ -30,7 +30,7 @@ use baml_compiler2_hir::{
 use baml_type::{
     DeclName, Freshness, LoweringFunctionParamTy, LoweringInterface, LoweringTy, Name, ParamTy,
     compiler_aliases::{self, AliasTarget},
-    interned::{ClosedTy, InferFunctionParamTy, InferTy, SpelledTy, Ty, TyVocabulary},
+    interned::{InferTy, SpelledTy, Spelling, Ty, TyVocabulary, for_each_child},
 };
 use rustc_hash::FxHashMap;
 
@@ -2252,65 +2252,74 @@ pub struct SignatureParam {
     pub has_default: bool,
 }
 
-/// `ty`, which `id` lowered to, with the spellings `id` was written with
-/// ([`baml_type::interned::Spelling`]).
-///
-/// A walk of the two trees side by side. A written node whose lowered form has
-/// another shape (an expanded alias, a reduced projection) has nothing to
-/// attach a spelling to and keeps its canonical one. The result is always the
-/// same type as `ty`.
-pub fn respell(store: &TypeRefStore, id: TypeRefId, ty: &Ty) -> Ty {
-    let spelled = respell_node(store, id, ty);
-    debug_assert!(spelled == *ty, "a spelling never changes the type");
-    spelled
+/// `ty`, the semantic type `id` lowered to, as `id` spells it: how a written
+/// type enters inference. Lowering and every query over it stay plain, so an
+/// edit from `void` to `()` changes none of them.
+pub fn as_written(store: &TypeRefStore, id: TypeRefId, ty: &baml_type::Ty) -> Ty {
+    respell(store, id, &Ty::from_plain(ty))
 }
 
-fn respell_node(store: &TypeRefStore, id: TypeRefId, ty: &Ty) -> Ty {
-    use baml_type::interned::Spelling;
-
-    let all = |ids: &[TypeRefId], tys: &[Ty]| -> Box<[Ty]> {
-        ids.iter()
-            .zip(tys)
-            .map(|(id, ty)| respell_node(store, *id, ty))
-            .collect()
-    };
-    let kind = match (&store[id].kind, ty.kind()) {
+/// `ty`, which `id` lowered to, with the spellings `id` was written with
+/// ([`Spelling`]). Always the same type as `ty`.
+///
+/// Walks the two trees side by side. A written node whose lowered form has
+/// another shape (an expanded alias, a reduced projection) has nothing to
+/// attach a spelling to and keeps its canonical one.
+pub fn respell(store: &TypeRefStore, id: TypeRefId, ty: &Ty) -> Ty {
+    let all =
+        |ids: &[TypeRefId]| -> Vec<Option<TypeRefId>> { ids.iter().copied().map(Some).collect() };
+    let mut optional = false;
+    // What was written for each child, in the order `for_each_child` visits
+    // them. Children past the last one have nothing written.
+    let written: Vec<Option<TypeRefId>> = match (&store[id].kind, ty.kind()) {
         (TypeRefKind::Null(spelling), InferTy::Null) => return Ty::null_spelled(*spelling),
-        (TypeRefKind::Optional { inner }, InferTy::Union(members)) => {
-            // `T?` appends `null` to `T`'s members, unless `T` had one.
-            let Some((null, rest)) = members.split_last() else {
-                return ty.clone();
-            };
-            if !matches!(null.kind(), InferTy::Null) {
-                return ty.clone();
-            }
-            let mut members: Vec<Ty> = match rest {
-                [only] => vec![respell_node(store, *inner, only)],
-                several => {
-                    let inner = respell_node(store, *inner, &Ty::union(several.iter().cloned()));
-                    match inner.kind() {
-                        InferTy::Union(members) => members.to_vec(),
-                        _ => return ty.clone(),
-                    }
-                }
-            };
-            members.push(null.clone());
-            return Ty::union(members).spelled(Spelling::Optional);
-        }
-        (TypeRefKind::List { inner }, InferTy::List(element)) => {
-            InferTy::List(respell_node(store, *inner, element))
-        }
-        (TypeRefKind::Map { key, value }, InferTy::Map { key: k, value: v }) => InferTy::Map {
-            key: respell_node(store, *key, k),
-            value: respell_node(store, *value, v),
-        },
-        (TypeRefKind::Union { variants }, InferTy::Union(members))
-            if variants.len() == members.len() =>
+        // `T?` appends `null` to `T`'s members, unless `T` had one.
+        (TypeRefKind::Optional { inner }, InferTy::Union(members))
+            if members.len() > 1 && matches!(members.last().map(Ty::kind), Some(InferTy::Null)) =>
         {
-            InferTy::Union(all(variants, members))
+            optional = true;
+            match &store[*inner].kind {
+                TypeRefKind::Union { variants } if variants.len() + 1 == members.len() => {
+                    all(variants)
+                }
+                _ if members.len() == 2 => all(&[*inner]),
+                // An alias of a union, whose members were written elsewhere.
+                _ => Vec::new(),
+            }
         }
-        (TypeRefKind::Tuple { elements }, InferTy::Tuple(tys)) if elements.len() == tys.len() => {
-            InferTy::Tuple(all(elements, tys))
+        (TypeRefKind::List { inner }, InferTy::List(_)) => all(&[*inner]),
+        (TypeRefKind::Map { key, value }, InferTy::Map { .. }) => all(&[*key, *value]),
+        (TypeRefKind::Union { variants: ids }, InferTy::Union(tys))
+        | (TypeRefKind::Tuple { elements: ids }, InferTy::Tuple(tys))
+        | (
+            TypeRefKind::Path {
+                generic_args: ids, ..
+            },
+            InferTy::Class(_, tys) | InferTy::GenericTypeAlias(_, tys),
+        ) if ids.len() == tys.len() => all(ids),
+        (
+            TypeRefKind::Path {
+                generic_args,
+                associated_type_bindings,
+                ..
+            },
+            InferTy::Interface(_, tys, pins),
+        ) if generic_args.len() == tys.len() => {
+            let pin = |(name, _): &(Name, Ty)| {
+                associated_type_bindings
+                    .iter()
+                    .find(|binding| binding.name == *name)
+                    .map(|binding| binding.ty)
+            };
+            all(generic_args)
+                .into_iter()
+                .chain(pins.iter().map(pin))
+                .collect()
+        }
+        (TypeRefKind::Path { generic_args, .. }, InferTy::Future(..))
+            if generic_args.len() == 2 =>
+        {
+            all(generic_args)
         }
         (
             TypeRefKind::Function {
@@ -2318,119 +2327,34 @@ fn respell_node(store: &TypeRefStore, id: TypeRefId, ty: &Ty) -> Ty {
                 ret,
                 throws,
             },
-            InferTy::Function {
-                params: param_tys,
-                ret: ret_ty,
-                throws: throws_ty,
-            },
-        ) if params.len() == param_tys.len() => InferTy::Function {
-            params: params
-                .iter()
-                .zip(param_tys)
-                .map(|(written, param)| InferFunctionParamTy {
-                    name: param.name.clone(),
-                    ty: respell_node(store, written.ty, &param.ty),
-                    mode: param.mode,
-                })
-                .collect(),
-            ret: respell_node(store, *ret, ret_ty),
-            throws: throws.map_or_else(
-                || throws_ty.clone(),
-                |throws| respell_node(store, throws, throws_ty),
-            ),
-        },
-        (TypeRefKind::Path { generic_args, .. }, InferTy::Class(name, args))
-            if generic_args.len() == args.len() =>
-        {
-            InferTy::Class(name.clone(), all(generic_args, args))
-        }
-        (TypeRefKind::Path { generic_args, .. }, InferTy::GenericTypeAlias(name, args))
-            if generic_args.len() == args.len() =>
-        {
-            InferTy::GenericTypeAlias(name.clone(), all(generic_args, args))
-        }
-        (TypeRefKind::Path { generic_args, .. }, InferTy::Interface(name, args, pins))
-            if generic_args.len() == args.len() =>
-        {
-            InferTy::Interface(name.clone(), all(generic_args, args), pins.clone())
-        }
-        (TypeRefKind::Path { generic_args, .. }, InferTy::Future(value, error)) => {
-            match &**generic_args {
-                [v, e] => InferTy::Future(
-                    respell_node(store, *v, value),
-                    respell_node(store, *e, error),
-                ),
-                _ => return ty.clone(),
-            }
-        }
+            InferTy::Function { params: tys, .. },
+        ) if params.len() == tys.len() => params
+            .iter()
+            .map(|param| param.ty)
+            .chain([*ret])
+            .chain(*throws)
+            .map(Some)
+            .collect(),
         _ => return ty.clone(),
     };
-    let respelled = Ty::intern(kind);
-    // An alias of the same shape as its reference (`type Pair<A> = Box<int>`)
-    // pairs with arguments it did not come from.
-    if respelled == *ty {
-        respelled
+    let mut written = written.into_iter();
+    let mut children = Vec::new();
+    for_each_child(ty.kind(), |child| {
+        children.push(match written.next().flatten() {
+            Some(id) => respell(store, id, child),
+            None => child.clone(),
+        });
+    });
+    let spelled = if children.iter().any(Ty::is_sugared) {
+        let mut children = children.into_iter();
+        ty.map_children(|_| children.next().expect("one per child"))
     } else {
         ty.clone()
-    }
-}
-
-/// How a function's own signature spells its types, where that differs from the
-/// canonical spelling; `None` elsewhere, and for the receiver, which is not a
-/// written type.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignatureSpelling {
-    params: Vec<Option<SpelledTy>>,
-    ret: Option<SpelledTy>,
-}
-
-impl SignatureSpelling {
-    /// Parameter `index`'s type as written; `ty`, its semantic type, otherwise.
-    pub fn param(&self, index: usize, ty: &baml_type::Ty) -> Ty {
-        Self::or_canonical(self.params.get(index).and_then(Option::as_ref), ty)
-    }
-
-    /// The return type as written; `ty`, the semantic type, otherwise.
-    pub fn ret(&self, ty: &baml_type::Ty) -> Ty {
-        Self::or_canonical(self.ret.as_ref(), ty)
-    }
-
-    fn or_canonical(spelled: Option<&SpelledTy>, ty: &baml_type::Ty) -> Ty {
-        let canonical = Ty::from_plain(ty);
-        match spelled {
-            Some(spelled) if *spelled.as_ty() == canonical => spelled.as_ty().clone(),
-            _ => canonical,
-        }
-    }
-}
-
-/// [`SignatureSpelling`] for `function`. A query of its own because
-/// [`function_signature`] is semantic: an edit from `void` to `()` leaves that
-/// one equal, so nothing downstream of it alone would see the new spelling.
-#[salsa::tracked(returns(ref))]
-pub fn signature_spelling<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    function: FunctionLoc<'db>,
-) -> SignatureSpelling {
-    let data = baml_compiler2_hir::item_data::elaborated_function_data(db, function);
-    let ctx = std::cell::OnceCell::new();
-    let spelled = |id: TypeRefId| {
-        if !data.type_refs.has_alternate_spelling(id) {
-            return None;
-        }
-        let ctx = ctx.get_or_init(|| signature_lower_ctx(db, function));
-        let ty = Ty::from_plain(&reject_holes(&ctx.lower_type_ref(&data.type_refs, id)));
-        ClosedTy::try_from(respell(&data.type_refs, id, &ty))
-            .ok()
-            .map(SpelledTy::from)
     };
-    SignatureSpelling {
-        params: data
-            .params
-            .iter()
-            .map(|param| spelled(param.type_ref))
-            .collect(),
-        ret: data.return_type.and_then(spelled),
+    if optional {
+        spelled.spelled(Spelling::Optional)
+    } else {
+        spelled
     }
 }
 
@@ -3630,6 +3554,37 @@ pub fn resolve_class_fields<'db>(
         .collect()
 }
 
+/// [`resolve_class_fields`] as the source spells them, for inference to read.
+/// A query of its own: `class_data` also changes with a doc comment or a
+/// method, and this result does not.
+#[salsa::tracked(returns(ref))]
+pub fn class_fields_as_written<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: ClassLoc<'db>,
+) -> Vec<(Name, SpelledTy)> {
+    let data = baml_compiler2_hir::item_data::class_data(db, class);
+    data.fields
+        .iter()
+        .zip(resolve_class_fields(db, class))
+        .map(|(field, (name, ty))| {
+            let written = as_written(&data.type_refs, field.type_ref, ty);
+            (name.clone(), SpelledTy::closed(&written))
+        })
+        .collect()
+}
+
+/// [`let_declared_type`] as the source spells it, for inference to read.
+#[salsa::tracked(returns(ref))]
+pub fn let_type_as_written<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    binding: baml_compiler2_hir::loc::LetLoc<'db>,
+) -> Option<SpelledTy> {
+    let data = baml_compiler2_hir::item_data::let_data(db, binding);
+    let ty = let_declared_type(db, binding).as_ref()?;
+    let written = as_written(&data.type_refs, data.annotation?, ty);
+    Some(SpelledTy::closed(&written))
+}
+
 /// The declared type of a top-level `let`: its written `: T`, or `None` for
 /// an unannotated binding, whose type is its initializer's.
 ///
@@ -3935,17 +3890,6 @@ fn lower_function_signature<'db>(
         },
         diagnostics: diagnostics.into_boxed_slice(),
     }
-}
-
-/// A class's field types: [`resolve_class_fields`] without the attributes.
-/// One lowering - in the class's frame AND its bounds, so a field typed by
-/// a projection on a class parameter (`v T.Out` under `T extends HasOut`)
-/// resolves its declaring interface here exactly as it does for emit.
-pub fn class_field_types<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    class: ClassLoc<'db>,
-) -> Vec<(Name, baml_type::Ty)> {
-    resolve_class_fields(db, class).clone()
 }
 
 #[salsa::tracked(returns(ref))]

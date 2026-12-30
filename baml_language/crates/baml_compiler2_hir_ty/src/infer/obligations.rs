@@ -880,7 +880,7 @@ impl<'db> InferenceContext<'db> {
         // have determined had it held is a cascade of this report, not a
         // "cannot infer" of its own.
         self.taint_goal_vars(&subject, interface);
-        let interface = interface.existential();
+        let interface = interface.to_ty();
         let already = self.journals.pending_diags.iter().any(|pending| {
             matches!(
                 pending,
@@ -947,7 +947,7 @@ impl<'db> InferenceContext<'db> {
             // As for a failed goal: the ambiguity report owns the slots
             // the selection would have decided.
             self.taint_goal_vars(&ty, &interface);
-            let interface = interface.existential();
+            let interface = interface.to_ty();
             self.report(super::PendingDiag::AmbiguousImplementation {
                 expr: at,
                 value: ty,
@@ -1336,7 +1336,7 @@ impl<'db> InferenceContext<'db> {
             // projection-subtype rule (`associated_type_bound`).
             // Fail-closed - TIR's vacuous rule retired with I5.
             InferTy::AssociatedTypeProjection { .. } => {
-                let existential = interface.existential();
+                let existential = interface.to_ty();
                 self.sub(ty, &existential)
             }
             _ => crate::impls::implements_interface(self.db, ty, &target),

@@ -2286,7 +2286,11 @@ impl<Ext: MutatorExt> Mutator<Ext> {
 
     /// Allocates a typed [`TupleObject`] containing `(ty, value)` pairs
     /// (all `ty` pointers and `value`s rooted across allocation).
+    ///
+    /// There is no tuple object without slots: that value is unit, which
+    /// `alloc_tuple_val` returns as null.
     pub fn alloc_tuple(&mut self, elems: &[(ThinPtr<TypeObject>, Value)]) -> ThinPtr<TupleObject> {
+        debug_assert!(!elems.is_empty(), "the tuple of nothing is the unit value");
         let mark = self.root_mark();
         let ext_mark = self.external_root_mark();
         let mut ty_words: Vec<usize> = elems

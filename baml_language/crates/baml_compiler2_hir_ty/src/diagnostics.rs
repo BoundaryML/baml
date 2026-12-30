@@ -191,25 +191,23 @@ pub enum UnitContext {
 }
 
 impl UnitContext {
-    /// The message, as the text before and after the type that was found.
-    pub fn around_found(self, expected: &str) -> (String, &'static str) {
+    /// The message, as the text before the expected type, between the two types
+    /// and after the found one.
+    pub fn around_types(self) -> [&'static str; 3] {
+        const IF: &str = "an `if` without `else` evaluates to ";
+        const BRANCH: &str = ", so its branch cannot produce ";
         match self {
-            Self::Block => (
-                format!("expected `{expected}`, found "),
+            Self::Block => [
+                "expected ",
+                ", found ",
                 "; end this with `;` to discard the value",
-            ),
-            Self::IfWithoutElse => (
-                format!(
-                    "an `if` without `else` evaluates to `{expected}`, so its branch cannot produce "
-                ),
+            ],
+            Self::IfWithoutElse => [
+                IF,
+                BRANCH,
                 "; add an `else` branch, or end this with `;` to discard the value",
-            ),
-            Self::UsedIfWithoutElse => (
-                format!(
-                    "an `if` without `else` evaluates to `{expected}`, so its branch cannot produce "
-                ),
-                "; add an `else` branch",
-            ),
+            ],
+            Self::UsedIfWithoutElse => [IF, BRANCH, "; add an `else` branch"],
         }
     }
 }
@@ -1968,8 +1966,9 @@ impl TirTypeError {
                     expected,
                     found,
                 } => {
-                    let (before, after) = context.around_found(&expected.spell(vp));
-                    write!(f, "{before}`{}`{after}", found.spell(vp))
+                    let [before, between, after] = context.around_types();
+                    let (expected, found) = (expected.spell(vp), found.spell(vp));
+                    write!(f, "{before}`{expected}`{between}`{found}`{after}")
                 }
                 TirTypeError::NotCallable { ty } => {
                     write!(

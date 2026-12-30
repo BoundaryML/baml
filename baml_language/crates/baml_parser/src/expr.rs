@@ -1129,81 +1129,35 @@ fn else_branch(p: &mut Parser<'_, '_>, r: Restrictions) -> Option<ElseBranch> {
 /// After `match`: `(x: T) { arms }` or `x { arms }`.
 fn match_expr(p: &mut Parser<'_, '_>, kw: Token!["match"], r: Restrictions) -> Id<MatchExpr> {
     let scrutinee = if let Some(l) = p.cur.eat::<punct::LParen>() {
-        // `match () { … }`: the parentheses are the unit value's own.
-        if p.cur.at(TokenKind::RParen) {
-            let unit = paren_or_tuple(p, l);
-            let lbrace = p.expect_as::<punct::LBrace>("'{' after match scrutinee");
-            return match_with_bare_tuple(p, kw, unit, lbrace);
-        }
-        let first = operand(p, Restrictions::empty());
-        let expr = if let Some(sep) = p.cur.eat::<punct::Comma>() {
-            let mut elements = Vec::new();
-            if let Ok(item) = first {
-                elements.push(SepItem {
-                    item,
-                    sep: Some(sep),
+        match paren_contents(p, l) {
+            ParenContents::Tuple(tuple) => Ok(AnyMatchScrutinee::Bare(tuple)),
+            ParenContents::Operand(expr) => {
+                let ascription = p.cur.eat::<punct::Colon>().map(|colon| {
+                    let ty = any_type(p);
+                    p.alloc(
+                        Mark::of(colon),
+                        TypeAscription {
+                            colon: Ok(colon),
+                            ty,
+                        },
+                    )
                 });
+                let r = p.expect::<punct::RParen>();
+                Ok(AnyMatchScrutinee::Paren(p.alloc(
+                    Mark::of(l),
+                    MatchParen {
+                        l,
+                        expr,
+                        ascription,
+                        r,
+                    },
+                )))
             }
-            while !p.cur.at(TokenKind::RParen) && !p.cur.at_end() {
-                let Ok(item) = operand(p, Restrictions::empty()) else {
-                    break;
-                };
-                let sep = p.cur.eat::<punct::Comma>();
-                elements.push(SepItem { item, sep });
-                if sep.is_none() {
-                    break;
-                }
-            }
-            let elements = p.out.alloc_list(elements);
-            let r = p.expect::<punct::RParen>();
-            let tuple = AnyExpr::Tuple(p.alloc(Mark::of(l), TupleExpr { l, elements, r }));
-            let lbrace = p.expect_as::<punct::LBrace>("'{' after match scrutinee");
-            return match_with_bare_tuple(p, kw, tuple, lbrace);
-        } else {
-            first
-        };
-        let ascription = p.cur.eat::<punct::Colon>().map(|colon| {
-            let ty = any_type(p);
-            p.alloc(
-                Mark::of(colon),
-                TypeAscription {
-                    colon: Ok(colon),
-                    ty,
-                },
-            )
-        });
-        let r = p.expect::<punct::RParen>();
-        Ok(AnyMatchScrutinee::Paren(p.alloc(
-            Mark::of(l),
-            MatchParen {
-                l,
-                expr,
-                ascription,
-                r,
-            },
-        )))
+        }
     } else {
         operand(p, r.before_body()).map(AnyMatchScrutinee::Bare)
     };
     let l = p.expect_as::<punct::LBrace>("'{' after match scrutinee");
-    match_with_scrutinee(p, kw, scrutinee, l)
-}
-
-fn match_with_bare_tuple(
-    p: &mut Parser<'_, '_>,
-    kw: Token!["match"],
-    tuple: AnyExpr,
-    l: Result<Token!["{"], Missing>,
-) -> Id<MatchExpr> {
-    match_with_scrutinee(p, kw, Ok(AnyMatchScrutinee::Bare(tuple)), l)
-}
-
-fn match_with_scrutinee(
-    p: &mut Parser<'_, '_>,
-    kw: Token!["match"],
-    scrutinee: Result<AnyMatchScrutinee, Missing>,
-    l: Result<Token!["{"], Missing>,
-) -> Id<MatchExpr> {
     let mut arms = Vec::new();
     let mut saw_line = false;
     if l.is_ok() {
@@ -1425,23 +1379,22 @@ pub(crate) fn with_clause(
     p.alloc(Mark::of(kw), WithClause { kw, items })
 }
 
-fn paren_or_tuple(p: &mut Parser<'_, '_>, l: Token!["("]) -> AnyExpr {
+/// What follows a `(`.
+enum ParenContents {
+    /// A whole tuple, `()` included.
+    Tuple(AnyExpr),
+    /// The one operand of a group, whose `)` the caller still has to read.
+    Operand(Result<AnyExpr, Missing>),
+}
+
+fn paren_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> ParenContents {
+    let mut elements = Vec::new();
     // `()` is the unit value: a tuple with no elements.
-    if let Some(r) = p.cur.eat::<punct::RParen>() {
-        let elements = p.out.alloc_list(Vec::new());
-        return AnyExpr::Tuple(p.alloc(
-            Mark::of(l),
-            TupleExpr {
-                l,
-                elements,
-                r: Ok(r),
-            },
-        ));
-    }
-    let first = operand(p, Restrictions::empty());
-    let comma = p.cur.eat::<punct::Comma>();
-    if let Some(sep) = comma {
-        let mut elements = Vec::new();
+    if !p.cur.at(TokenKind::RParen) {
+        let first = operand(p, Restrictions::empty());
+        let Some(sep) = p.cur.eat::<punct::Comma>() else {
+            return ParenContents::Operand(first);
+        };
         if let Ok(item) = first {
             elements.push(SepItem {
                 item,
@@ -1458,11 +1411,20 @@ fn paren_or_tuple(p: &mut Parser<'_, '_>, l: Token!["("]) -> AnyExpr {
                 break;
             }
         }
-        let elements = p.out.alloc_list(elements);
-        let r = p.expect::<punct::RParen>();
-        AnyExpr::Tuple(p.alloc(Mark::of(l), TupleExpr { l, elements, r }))
-    } else {
-        let r = p.expect::<punct::RParen>();
-        AnyExpr::Paren(p.alloc(Mark::of(l), ParenExpr { l, inner: first, r }))
+    }
+    let elements = p.out.alloc_list(elements);
+    let r = p.expect::<punct::RParen>();
+    ParenContents::Tuple(AnyExpr::Tuple(
+        p.alloc(Mark::of(l), TupleExpr { l, elements, r }),
+    ))
+}
+
+fn paren_or_tuple(p: &mut Parser<'_, '_>, l: Token!["("]) -> AnyExpr {
+    match paren_contents(p, l) {
+        ParenContents::Tuple(tuple) => tuple,
+        ParenContents::Operand(inner) => {
+            let r = p.expect::<punct::RParen>();
+            AnyExpr::Paren(p.alloc(Mark::of(l), ParenExpr { l, inner, r }))
+        }
     }
 }

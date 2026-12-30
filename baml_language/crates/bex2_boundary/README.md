@@ -131,7 +131,7 @@ A tag byte, then:
 | 6 | bigint | as the typed form |
 | 7 | list | `len`, then each element self-describing |
 | 8 | map | `len`, then each key and value self-describing |
-| 9 | tuple | `len`, then each item self-describing |
+| 9 | tuple | `len`, then each item self-describing. A tuple of length 0 is the unit value, `null`; where the declared type has a list member it is the empty list instead, since a tuple also stands for a list. A recursive alias with a list member and no tuple member (`json`) refuses it, as it refuses every tuple |
 | 10 | instance of a listed class | `u32` type id, then the fields in the **typed** form |
 | 11 | value of a listed enum | `u32` type id, `u32` variant index |
 | 12 | handle | `u64` handle, then `u8` kind: `0` function, `1` future, `2` object. Same layout both ways; the library ignores the kind it receives. Host → library, a function or future handle is accepted only where the self-describing value has a declared function or future type (a host function's result, an argument of a call through a function value, or inside those at a position the type reaches), checked as in the typed form; under `unknown` it carries no type to check and is refused (see Handles). Library → host, a function value or future at such a position is issued under its declared type. Instances of listed opaque classes use tag 10 instead (type id, then the handle) |
@@ -859,7 +859,8 @@ considering the members in the order the union is written at that place,
 with the rule of today's SDK:
 
 1. Rank each member by how the value's shape stands to it: *identity* (the
-   value's own type: an `int` under `int` or a matching literal, a tag 10
+   value's own type: an `int` under `int` or a matching literal, `null` or the
+   empty tuple under `null`, a tag 10
    instance under its class, a handle under its class or `future`), *natural*
    (the structural type of its shape: a list under `T[]` or a tuple of the same
    length, a map under `map<K, V>`, a function handle under a function type),

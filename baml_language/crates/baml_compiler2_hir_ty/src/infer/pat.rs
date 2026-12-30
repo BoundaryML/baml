@@ -2060,10 +2060,18 @@ impl<'db> InferenceContext<'db> {
         let Some(class) = layout::class_ref_of(self.db, qtn) else {
             return Vec::new();
         };
-        layout::class_fields(self.db, class)
-            .iter()
-            .map(|(_, field_ty)| self.pattern_field_ty(&crate::impls::interned_ty(field_ty), args))
-            .collect()
+        match class {
+            DeclRef::Source(class) => crate::lower::class_fields_as_written(self.db, class)
+                .iter()
+                .map(|(_, field_ty)| self.pattern_field_ty(field_ty.as_ty(), args))
+                .collect(),
+            DeclRef::External(_) => layout::class_fields(self.db, class)
+                .iter()
+                .map(|(_, field_ty)| {
+                    self.pattern_field_ty(&crate::impls::interned_ty(field_ty), args)
+                })
+                .collect(),
+        }
     }
 
     /// A declared field's type at a pattern's class arguments, as the

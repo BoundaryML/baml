@@ -922,6 +922,19 @@ def test_a_generic_result_typed_by_an_unpinned_projection():
     asyncio.run(main())
 
 
+def test_an_empty_tuple_is_the_unit_value():
+    async def main():
+        assert await s.same(None) is None
+        assert await s.same(()) is None
+        assert await s.same([()]) == [None]
+        assert await s.same([(), 1]) == [None, 1]
+        assert await s.same((1, ())) == (1, None)
+        # A tuple with a slot is still a tuple.
+        assert await s.same((1,)) == (1,)
+
+    asyncio.run(main())
+
+
 # -- identity ------------------------------------------------------------------------
 
 
