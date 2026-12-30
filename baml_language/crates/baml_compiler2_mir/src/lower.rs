@@ -111,7 +111,7 @@ struct ArmedDefer {
 
 // ─── Type conversion: TIR RuntimeTy → baml_type::RuntimeTy ────────────────────────────────
 
-use baml_type::{FunctionParamTy as Tir2FunctionParamTy, Ty as Tir2Ty, normalize::TypeContext};
+use baml_type::{Ty as Tir2Ty, normalize::TypeContext};
 
 /// Build the [`ResolvedAliases`] type-alias environment for a package: every
 /// alias visible to it (its own plus its dependency closure's), whichever lane
@@ -512,244 +512,81 @@ fn plain_interface_ty(bound: &baml_type::Interface) -> Tir2Ty {
     bound.to_ty()
 }
 
-/// Whether `ty` contains an associated-type projection node at any depth.
-///
-/// The companion of [`baml_type_runtime::contains_typevar`] for the
-/// other symbolic node kind: `contains_typevar` sees a projection only through
-/// its base/interface *type variables*, so a projection whose base is already
-/// concrete (`(int as Foo).Assoc` left unresolved by inference) slips past it.
-/// Template lowering must route either symbolic kind through the structured
-/// template arms rather than asserting realizedness.
-fn tir_contains_projection(ty: &Tir2Ty) -> bool {
-    match ty {
-        Tir2Ty::AssociatedTypeProjection { .. } => true,
-        Tir2Ty::List(inner) => tir_contains_projection(inner),
-        Tir2Ty::Map {
-            key: k, value: v, ..
-        } => tir_contains_projection(k) || tir_contains_projection(v),
-        Tir2Ty::Union(members) | Tir2Ty::Tuple(members) => {
-            members.iter().any(tir_contains_projection)
-        }
-        Tir2Ty::Class(_, type_args) => type_args.iter().any(tir_contains_projection),
-        Tir2Ty::Interface(_, type_args, associated_bindings) => {
-            type_args.iter().any(tir_contains_projection)
-                || associated_bindings
-                    .iter()
-                    .any(|(_, ty)| tir_contains_projection(ty))
-        }
-        Tir2Ty::Future(value, error) => {
-            tir_contains_projection(value) || tir_contains_projection(error)
-        }
-        Tir2Ty::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            params
-                .iter()
-                .any(|param| tir_contains_projection(&param.ty))
-                || tir_contains_projection(ret)
-                || tir_contains_projection(throws)
-        }
-        _ => false,
-    }
-}
-
-/// Whether `ty` contains any symbolic node — a type variable or an
-/// associated-type projection — that has no realized runtime form and must be
-/// lowered through the structured template arms.
-fn tir_contains_symbolic(ty: &Tir2Ty) -> bool {
-    baml_type_runtime::contains_typevar(ty) || tir_contains_projection(ty)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TemplateMode {
-    Value,
-    Pattern,
-}
-
-fn lower_tir_template(
-    ty: &Tir2Ty,
+/// `ty` as a template over `generic_layout`'s frame: a type variable becomes
+/// its frame slot, a projection stays structured, and every other leaf takes
+/// its run-time form, aliases expanded. Fails with the first type variable the
+/// frame has no slot for.
+fn lower_tir_template<'t>(
+    ty: &'t Tir2Ty,
     resolved: &RuntimeLowering<'_>,
     generic_layout: &RuntimeGenericLayout,
-    mode: TemplateMode,
-) -> Option<TyTemplate> {
-    match ty {
-        // An associated type is never a frame slot (`function_generic_frame`):
-        // `Self.X` stays a structured projection over the `Self` slot and
-        // reduces through the resolver at use. Looking `X` up in the layout by
-        // NAME would hand a same-named parameter appended after the frame — a
-        // block-scoped `type X = …` — the implementor's binding.
+) -> Result<TyTemplate, &'t ParamTy> {
+    let lower = |ty: &'t Tir2Ty| lower_tir_template(ty, resolved, generic_layout);
+    let lower_all = |tys: &'t [Tir2Ty]| tys.iter().map(lower).collect::<Result<Box<[_]>, _>>();
+    let lower_bindings = |bindings: &'t [(Name, Tir2Ty)]| {
+        bindings
+            .iter()
+            .map(|(name, ty)| Ok((name.clone(), lower(ty)?)))
+            .collect::<Result<Box<[_]>, _>>()
+    };
+    Ok(match ty {
+        // Always a projection template, never a frame slot: associated types
+        // are not frame slots (`function_generic_frame`), so `Self.X` stays a
+        // structured projection over the `Self` slot and reduces through the
+        // resolver at use. Looking `X` up in the layout by NAME would hand a
+        // same-named parameter — a generic `Item`, a block-scoped
+        // `type X = …` — the implementor's binding.
         Tir2Ty::AssociatedTypeProjection {
             base,
             interface,
             member,
-            ..
-        } => {
-            // Always a projection template, never a frame slot: associated
-            // types are not frame slots, so a `Self.X` here has no slot to
-            // reference. (A name-based slot shortcut for `member` lived
-            // here from the slotted era; after de-slotting it could only ever
-            // match a GENERIC that happens to share the member's name —
-            // `function pick<Item>(...) -> Self.Item` — silently substituting
-            // the own generic for the projection.)
-            Some(TyTemplate::AssociatedTypeProjection {
-                base: Box::new(lower_tir_template(base, resolved, generic_layout, mode)?),
-                interface: Box::new(TyTemplateInterface {
-                    name: interface.name.clone(),
-                    generics: interface
-                        .generics
-                        .iter()
-                        .map(|ty| lower_tir_template(ty, resolved, generic_layout, mode))
-                        .collect::<Option<Vec<_>>>()?
-                        .into(),
-                    associated_types: interface
-                        .associated_types
-                        .iter()
-                        .map(|(name, ty)| {
-                            Some((
-                                name.clone(),
-                                lower_tir_template(ty, resolved, generic_layout, mode)?,
-                            ))
-                        })
-                        .collect::<Option<Vec<_>>>()?
-                        .into(),
-                }),
-                member: member.clone(),
-            })
-        }
-        Tir2Ty::TypeVar(param) => {
-            if let Some(index) = generic_layout.slot(param) {
-                Some(TyTemplate::TypeArgRef(index))
-            } else if mode == TemplateMode::Value {
-                unreachable!("type variable not found in type args: {param}")
-            } else {
-                None
-            }
-        }
-        Tir2Ty::List(inner) => Some(TyTemplate::list(lower_tir_template(
-            inner,
-            resolved,
-            generic_layout,
-            mode,
-        )?)),
-        Tir2Ty::Map {
-            key: k, value: v, ..
-        } => Some(TyTemplate::map(
-            lower_tir_template(k, resolved, generic_layout, mode)?,
-            lower_tir_template(v, resolved, generic_layout, mode)?,
-        )),
-        Tir2Ty::Union(parts) => Some(TyTemplate::union(
-            parts
-                .iter()
-                .map(|ty| lower_tir_template(ty, resolved, generic_layout, mode))
-                .collect::<Option<Vec<_>>>()?,
-        )),
-        Tir2Ty::Tuple(parts) => Some(TyTemplate::Tuple(
-            parts
-                .iter()
-                .map(|ty| lower_tir_template(ty, resolved, generic_layout, mode))
-                .collect::<Option<Vec<_>>>()?
-                .into(),
-        )),
-        Tir2Ty::Class(qtn, type_args) => {
-            if mode == TemplateMode::Pattern || type_args.iter().any(tir_contains_symbolic) {
-                Some(TyTemplate::class(
-                    qtn.clone(),
-                    type_args
-                        .iter()
-                        .map(|ty| lower_tir_template(ty, resolved, generic_layout, mode))
-                        .collect::<Option<Vec<_>>>()?
-                        .into(),
-                ))
-            } else {
-                let resolved_args: Vec<RuntimeTy> =
-                    type_args.iter().map(|ty| resolved.convert(ty)).collect();
-                Some(realized_leaf_template(&RuntimeTy::Class(
-                    qtn.clone(),
-                    resolved_args.into(),
-                )))
-            }
-        }
-        Tir2Ty::Interface(qtn, type_args, associated_bindings) => {
-            if mode == TemplateMode::Pattern
-                || type_args.iter().any(tir_contains_symbolic)
-                || associated_bindings
-                    .iter()
-                    .any(|(_, ty)| tir_contains_symbolic(ty))
-            {
-                Some(TyTemplate::interface(
-                    qtn.clone(),
-                    type_args
-                        .iter()
-                        .map(|ty| lower_tir_template(ty, resolved, generic_layout, mode))
-                        .collect::<Option<Vec<_>>>()?
-                        .into(),
-                    associated_bindings
-                        .iter()
-                        .map(|(name, ty)| {
-                            Some((
-                                name.clone(),
-                                lower_tir_template(ty, resolved, generic_layout, mode)?,
-                            ))
-                        })
-                        .collect::<Option<Vec<_>>>()?
-                        .into(),
-                ))
-            } else {
-                let resolved_args: Vec<RuntimeTy> =
-                    type_args.iter().map(|ty| resolved.convert(ty)).collect();
-                let resolved_bindings = associated_bindings
-                    .iter()
-                    .map(|(name, ty)| (name.clone(), resolved.convert(ty)))
-                    .collect();
-                Some(realized_leaf_template(&RuntimeTy::Interface(
-                    qtn.clone(),
-                    resolved_args.into(),
-                    resolved_bindings,
-                )))
-            }
-        }
+        } => TyTemplate::AssociatedTypeProjection {
+            base: Box::new(lower(base)?),
+            interface: Box::new(TyTemplateInterface {
+                name: interface.name.clone(),
+                generics: lower_all(&interface.generics)?,
+                associated_types: lower_bindings(&interface.associated_types)?,
+            }),
+            member: member.clone(),
+        },
+        Tir2Ty::TypeVar(param) => TyTemplate::TypeArgRef(generic_layout.slot(param).ok_or(param)?),
+        Tir2Ty::List(inner) => TyTemplate::list(lower(inner)?),
+        Tir2Ty::Map { key, value } => TyTemplate::map(lower(key)?, lower(value)?),
+        Tir2Ty::Union(parts) => TyTemplate::Union(lower_all(parts)?),
+        Tir2Ty::Tuple(parts) => TyTemplate::Tuple(lower_all(parts)?),
+        Tir2Ty::Class(qtn, type_args) => TyTemplate::class(qtn.clone(), lower_all(type_args)?),
+        Tir2Ty::Interface(qtn, type_args, associated_bindings) => TyTemplate::interface(
+            qtn.clone(),
+            lower_all(type_args)?,
+            lower_bindings(associated_bindings)?,
+        ),
         Tir2Ty::Function {
             params,
             ret,
             throws,
-            ..
-        } => {
-            let mode = TemplateMode::Value;
-            Some(TyTemplate::Function {
-                params: params
-                    .iter()
-                    .map(|param| {
-                        Some(baml_type::TyTemplateFunctionParamTy {
-                            name: param.name.clone(),
-                            ty: lower_tir_template(&param.ty, resolved, generic_layout, mode)?,
-                            mode: param.mode,
-                        })
+        } => TyTemplate::Function {
+            params: params
+                .iter()
+                .map(|param| {
+                    Ok(baml_type::TyTemplateFunctionParamTy {
+                        name: param.name.clone(),
+                        ty: lower(&param.ty)?,
+                        mode: param.mode,
                     })
-                    .collect::<Option<Vec<_>>>()?
-                    .into(),
-                ret: Box::new(lower_tir_template(ret, resolved, generic_layout, mode)?),
-                throws: Box::new(lower_tir_template(throws, resolved, generic_layout, mode)?),
-            })
+                })
+                .collect::<Result<_, _>>()?,
+            ret: Box::new(lower(ret)?),
+            throws: Box::new(lower(throws)?),
+        },
+        Tir2Ty::Future(value, error) => {
+            TyTemplate::Future(Box::new(lower(value)?), Box::new(lower(error)?))
         }
-        Tir2Ty::Future(value, error) => Some(TyTemplate::Future(
-            Box::new(lower_tir_template(
-                value,
-                resolved,
-                generic_layout,
-                TemplateMode::Value,
-            )?),
-            Box::new(lower_tir_template(
-                error,
-                resolved,
-                generic_layout,
-                TemplateMode::Value,
-            )?),
-        )),
-        other => Some(realized_leaf_template(&resolved.convert(other))),
-    }
+        // A leaf, or an alias and all it expands to: no type variable in it.
+        leaf => TyTemplate::from(
+            RealizedTy::try_from(resolved.convert(leaf))
+                .unwrap_or_else(|e| unreachable!("a leaf template must be realized: {e}")),
+        ),
+    })
 }
 
 /// The checker → MIR crossing for one package: alias expansion, with every
@@ -797,6 +634,12 @@ fn is_slotless_effect_param(param: &ParamTy) -> bool {
     !param.is_scoped() && baml_type::is_synthetic_effect_param(param.name())
 }
 
+/// `ty` with every [slotless effect parameter](is_slotless_effect_param)
+/// `unknown`.
+fn erase_slotless_effect_params(ty: &Tir2Ty) -> Tir2Ty {
+    baml_type_runtime::erase_typevars_matching(ty, &is_slotless_effect_param)
+}
+
 /// Convert a `Tir2Ty` to `TyTemplate`, mapping each type variable to its
 /// canonical runtime frame index.
 pub fn tir2_to_template(
@@ -804,10 +647,10 @@ pub fn tir2_to_template(
     resolved: &RuntimeLowering<'_>,
     generic_params: &[ParamTy],
 ) -> TyTemplate {
-    let ty = baml_type_runtime::erase_typevars_matching(ty, &is_slotless_effect_param);
+    let ty = erase_slotless_effect_params(ty);
     let generic_layout = RuntimeGenericLayout::new(generic_params);
-    lower_tir_template(&ty, resolved, &generic_layout, TemplateMode::Value)
-        .unwrap_or_else(|| unreachable!("value template lowering is infallible"))
+    lower_tir_template(&ty, resolved, &generic_layout)
+        .unwrap_or_else(|param| unreachable!("type variable not found in type args: {param}"))
 }
 
 /// Lower a realized interface **constraint** to its template form: each generic
@@ -839,18 +682,6 @@ pub(crate) fn tir2_interface_to_template(
             .map(|(n, t)| (n.clone(), tir2_to_template(t, resolved, generic_params)))
             .collect(),
     }
-}
-
-/// A resolved `RuntimeTy` with no residual type variables, as a leaf template:
-/// it narrows to a [`RealizedTy`] (proving realizedness) and widens into a
-/// `Concrete`-equivalent `TyTemplate`. Panics if the type still contains a type
-/// variable — callers guarantee realizedness (see the `tir_contains_symbolic`
-/// gate), so a failure is a compiler invariant violation, not silent erasure.
-fn realized_leaf_template(ty: &RuntimeTy) -> TyTemplate {
-    TyTemplate::from(
-        RealizedTy::try_from(ty.clone())
-            .unwrap_or_else(|e| unreachable!("realized-leaf template must be realized: {e}")),
-    )
 }
 
 /// Whether every value of `ty` is a raw `int` — the precondition an integer
@@ -890,7 +721,7 @@ fn tir2_to_pattern_template(
     generic_params: &[ParamTy],
 ) -> Option<TyTemplate> {
     let generic_layout = RuntimeGenericLayout::new(generic_params);
-    lower_tir_template(ty, resolved, &generic_layout, TemplateMode::Pattern)
+    lower_tir_template(ty, resolved, &generic_layout).ok()
 }
 
 /// Convert an already-resolved `baml_type::RuntimeTy` into a complete
@@ -898,9 +729,7 @@ fn tir2_to_pattern_template(
 ///
 /// This is used for `IsType` pattern-matching where the pattern type comes
 /// through `convert_tir_ty_for_runtime`, which keeps type variables faithful —
-/// so a pattern like `(int) -> T` still carries `T` by name here. A realized
-/// type becomes a `Concrete`-equivalent leaf (the VM's tag / class-identity
-/// fast paths); a composite decomposes structurally.
+/// so a pattern like `(int) -> T` still carries `T` by name here.
 ///
 /// FIXME(typevar-templates): a residual `TypeVar`/projection yields `None` —
 /// validated here at construction, and emitted as a fail-closed branch by
@@ -912,83 +741,7 @@ fn tir2_to_pattern_template(
 /// instead. Once that is verified across every body kind, collapse this into
 /// the infallible realized conversion.
 pub(crate) fn ty_to_pattern_template_from_resolved_ty(ty: &RuntimeTy) -> Option<TyTemplate> {
-    match ty {
-        // See the FIXME above: an unresolved type variable or projection is
-        // reported at construction rather than smuggled by name.
-        RuntimeTy::TypeVar(..) | RuntimeTy::AssociatedTypeProjection { .. } => None,
-        RuntimeTy::List(inner) => Some(TyTemplate::list(ty_to_pattern_template_from_resolved_ty(
-            inner,
-        )?)),
-        RuntimeTy::Map { key, value, .. } => Some(TyTemplate::map(
-            ty_to_pattern_template_from_resolved_ty(key)?,
-            ty_to_pattern_template_from_resolved_ty(value)?,
-        )),
-        RuntimeTy::Union(members) => Some(TyTemplate::union(
-            members
-                .iter()
-                .map(ty_to_pattern_template_from_resolved_ty)
-                .collect::<Option<Vec<_>>>()?,
-        )),
-        RuntimeTy::Tuple(elements) => Some(TyTemplate::Tuple(
-            elements
-                .iter()
-                .map(ty_to_pattern_template_from_resolved_ty)
-                .collect::<Option<Vec<_>>>()?
-                .into(),
-        )),
-        RuntimeTy::Class(tn, args) if !args.is_empty() => Some(TyTemplate::class(
-            tn.clone(),
-            args.iter()
-                .map(ty_to_pattern_template_from_resolved_ty)
-                .collect::<Option<Vec<_>>>()?
-                .into(),
-        )),
-        // Interfaces decompose so the membership test keeps its instantiation
-        // (args + associated bindings).
-        RuntimeTy::Interface(tn, args, assoc) => Some(TyTemplate::interface(
-            tn.clone(),
-            args.iter()
-                .map(ty_to_pattern_template_from_resolved_ty)
-                .collect::<Option<Vec<_>>>()?
-                .into(),
-            assoc
-                .iter()
-                .map(|(name, ty)| {
-                    Some((name.clone(), ty_to_pattern_template_from_resolved_ty(ty)?))
-                })
-                .collect::<Option<Vec<_>>>()?
-                .into(),
-        )),
-        RuntimeTy::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => Some(TyTemplate::Function {
-            params: params
-                .iter()
-                .map(|p| {
-                    Some(baml_type::TyTemplateFunctionParamTy {
-                        name: p.name.clone(),
-                        ty: ty_to_pattern_template_from_resolved_ty(&p.ty)?,
-                        mode: p.mode,
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?
-                .into(),
-            ret: Box::new(ty_to_pattern_template_from_resolved_ty(ret)?),
-            throws: Box::new(ty_to_pattern_template_from_resolved_ty(throws)?),
-        }),
-        RuntimeTy::Future(value, error) => Some(TyTemplate::Future(
-            Box::new(ty_to_pattern_template_from_resolved_ty(value)?),
-            Box::new(ty_to_pattern_template_from_resolved_ty(error)?),
-        )),
-        // A realized leaf (incl. a monomorphic class): narrow and widen. A
-        // non-realized value would be a composite handled above or a residual
-        // type variable handled at the top — a failure is a compiler invariant
-        // violation, not silent erasure.
-        other => Some(realized_leaf_template(other)),
-    }
+    RealizedTy::try_from(ty.clone()).ok().map(TyTemplate::from)
 }
 
 /// The value an enclosing `match` scrutinizes, for the coarse-tag proofs.
@@ -3942,77 +3695,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // An effect parameter with no frame slot is erased first, so the
         // normal form is of the type MIR declares: a union the erasure gave
         // an `unknown` member is `unknown`.
-        let erased = Self::runtime_ready_ty(ty.clone());
+        // The error sentinel is not handled here: a checked world carries none
+        // (`baml_db::CheckedWorld`'s walker), and the conversion refuses one.
+        let erased = erase_slotless_effect_params(ty);
         self.runtime()
             .convert(&self.resolve_ty_projections(&erased))
-    }
-
-    /// A checked type's runtime representation: literal freshness is a
-    /// compile-time property and drops, and a slotless effect parameter has
-    /// no frame slot to name. The error sentinel is NOT handled here - a
-    /// checked world carries none (`baml_db::CheckedWorld`'s walker), and
-    /// one that slipped through is refused loudly by the conversion.
-    fn runtime_ready_ty(ty: Tir2Ty) -> Tir2Ty {
-        match ty {
-            Tir2Ty::TypeVar(param) if is_slotless_effect_param(&param) => Tir2Ty::Unknown,
-            Tir2Ty::Literal(lit, _freshness) => Tir2Ty::Literal(lit, baml_type::Freshness::Regular),
-            Tir2Ty::Class(name, args) => {
-                Tir2Ty::Class(name, args.into_iter().map(Self::runtime_ready_ty).collect())
-            }
-            Tir2Ty::Interface(name, args, bindings) => Tir2Ty::Interface(
-                name,
-                args.into_iter().map(Self::runtime_ready_ty).collect(),
-                bindings
-                    .into_iter()
-                    .map(|(name, ty)| (name, Self::runtime_ready_ty(ty)))
-                    .collect(),
-            ),
-            Tir2Ty::List(inner) => Tir2Ty::List(Box::new(Self::runtime_ready_ty(*inner))),
-            Tir2Ty::Map { key, value } => Tir2Ty::Map {
-                key: Box::new(Self::runtime_ready_ty(*key)),
-                value: Box::new(Self::runtime_ready_ty(*value)),
-            },
-            Tir2Ty::Union(types) => {
-                Tir2Ty::Union(types.into_iter().map(Self::runtime_ready_ty).collect())
-            }
-            Tir2Ty::Tuple(types) => {
-                Tir2Ty::Tuple(types.into_iter().map(Self::runtime_ready_ty).collect())
-            }
-            Tir2Ty::Function {
-                params,
-                ret,
-                throws,
-            } => Tir2Ty::Function {
-                params: params
-                    .into_iter()
-                    .map(|param| Tir2FunctionParamTy {
-                        name: param.name,
-                        ty: Self::runtime_ready_ty(param.ty),
-                        mode: param.mode,
-                    })
-                    .collect(),
-                ret: Box::new(Self::runtime_ready_ty(*ret)),
-                throws: Box::new(Self::runtime_ready_ty(*throws)),
-            },
-            Tir2Ty::Future(value, error) => Tir2Ty::Future(
-                Box::new(Self::runtime_ready_ty(*value)),
-                Box::new(Self::runtime_ready_ty(*error)),
-            ),
-            Tir2Ty::AssociatedTypeProjection {
-                base,
-                interface,
-                member,
-            } => Tir2Ty::AssociatedTypeProjection {
-                base: Box::new(Self::runtime_ready_ty(*base)),
-                // The interface annotation carries component types (generics and
-                // associated-type bindings); erase compiler-only types within them
-                // too, matching the `Tir2Ty::Interface` arm above. (The field is an
-                // `Interface` after the interface-object refactor, not a `Ty`.)
-                interface: Box::new(interface.map_tys(|ty| Self::runtime_ready_ty(ty.clone()))),
-                member,
-            },
-            other => other,
-        }
     }
 
     /// The interface *view* a receiver of this static type dispatches through, for
@@ -16991,7 +16678,7 @@ pub fn global_runtime_type<'db>(db: &'db dyn crate::Db, binding: LetLoc<'db>) ->
     let root = file_package(db, binding.file(db)).root;
     let facts = baml_compiler2_hir_ty::facts::Facts::new(db, root);
     let normalized = baml_type::normalize::normalize(&value, &facts);
-    Some(RuntimeLowering::of(db, root).convert(&LoweringContext::runtime_ready_ty(normalized)))
+    Some(RuntimeLowering::of(db, root).convert(&erase_slotless_effect_params(&normalized)))
 }
 
 /// A global's initializer lowered directly into `interner`: no parameters,
