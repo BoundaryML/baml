@@ -61,7 +61,7 @@ fn read_file(data: &[u8], format: Format, name: &str) -> Result<Vec<u8>, String>
     let wanted = archive_path(Path::new(name))?;
     let mut found = None;
     scan(data, format, |member, body| {
-        if member.kind == Kind::File && member.path == wanted {
+        if member.kind == Kind::File && member.is_utf8 && member.path == wanted {
             let mut bytes = Vec::new();
             append(body, &mut bytes)?;
             found = Some(bytes);
@@ -75,13 +75,8 @@ fn entries(data: &[u8], format: Format) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     scan(data, format, |member, _| {
         match member.kind {
-            Kind::File => names.push(
-                member
-                    .path
-                    .to_str()
-                    .ok_or("Path is not valid UTF-8")?
-                    .replace('\\', "/"),
-            ),
+            Kind::File if !member.is_utf8 => return Err("Path is not valid UTF-8".to_owned()),
+            Kind::File => names.push(member.path.to_string_lossy().replace('\\', "/")),
             Kind::Link => return Err("Unsafe archive link".to_owned()),
             Kind::Dir | Kind::Other => {}
         }

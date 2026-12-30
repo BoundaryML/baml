@@ -1,6 +1,6 @@
 //! `baml.archive`. Every call runs in an empty directory of its own.
 
-use crate::{Program, json, prints};
+use crate::{Program, json, prints, throws};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
@@ -13,8 +13,8 @@ function read_tar(data: string, name: string) -> int { baml.archive.read_file(ui
 
 "#,
     rows: &[
-        // Two entries of the same name.
-        json!("extract_zip", r#"{"data":"UEsDBBQAAAAAAAAAIQC379yDAQAAAAEAAAABAAAAYTFQSwMEFAAAAAAAAAAhAA2+1RoBAAAAAQAAAAEAAABhMlBLAQIUAxQAAAAAAAAAIQC379yDAQAAAAEAAAABAAAAAAAAAAAAAACkgQAAAABhUEsBAhQDFAAAAAAAAAAhAA2+1RoBAAAAAQAAAAEAAAAAAAAAAAAAAKSBIAAAAGFQSwUGAAAAAAIAAgBeAAAAQAAAAAAA"}"#, prints("1")),
+        // Two entries of the same name. Listing the names fails as well.
+        json!("extract_zip", r#"{"data":"UEsDBBQAAAAAAAAAIQC379yDAQAAAAEAAAABAAAAYTFQSwMEFAAAAAAAAAAhAA2+1RoBAAAAAQAAAAEAAABhMlBLAQIUAxQAAAAAAAAAIQC379yDAQAAAAEAAAABAAAAAAAAAAAAAACkgQAAAABhUEsBAhQDFAAAAAAAAAAhAA2+1RoBAAAAAQAAAAEAAAAAAAAAAAAAAKSBIAAAAGFQSwUGAAAAAAIAAgBeAAAAQAAAAAAA"}"#, throws("Archive contains duplicate entries")),
         json!("extract_zip", r#"{"data":"UEsDBBQAAAAAAAAAIQCGphA2BQAAAAUAAAAJAAAAZGlyL3gudHh0aGVsbG9QSwECFAMUAAAAAAAAACEAhqYQNgUAAAAFAAAACQAAAAAAAAAAAAAApAEAAAAAZGlyL3gudHh0UEsFBgAAAAABAAEANwAAACwAAAAAAA=="}"#, prints("1")),
         // A file last changed in 2001.
         json!("extract_mtime", r#"{"data":"H4sIAAAAAAAC/0tkoD0wAAIzExMwDQToNBAYMhiYG5uYmZqYQsTNDE0MGRQM6OA2htLiksQioJUMIxMYMoyCUTAKRsEoGIkAAH8/HIMACAAA"}"#, prints("10")),

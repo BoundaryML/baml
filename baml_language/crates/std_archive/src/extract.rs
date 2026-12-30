@@ -33,7 +33,7 @@ fn check(data: Vec<u8>, format: Format, needs_utf8: bool) -> std::result::Result
     let mut members = Vec::new();
     let mut kept = Vec::new();
     let paths = scan(&data, format, |mut member, contents| {
-        if needs_utf8 && member.path.to_str().is_none() {
+        if needs_utf8 && !member.is_utf8 {
             return Err("Path is not valid UTF-8".to_owned());
         }
         if let (Kind::File, Location::Tar { len, .. }) = (member.kind, member.body)
@@ -75,7 +75,7 @@ pub(crate) async fn extract(
     let destination = empty_dir(fs, destination).await?;
 
     // The whole archive is checked before any of it is written.
-    let needs_utf8 = matches!(fs, Fs::Host);
+    let needs_utf8 = matches!(fs, Fs::Host) || !cfg!(unix);
     let Checked {
         data,
         paths,

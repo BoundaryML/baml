@@ -183,8 +183,9 @@ impl Fs {
             #[cfg(target_family = "wasm")]
             sysop::Policy::Native => op(Self::Host).await,
             sysop::Policy::HostDelegated => op(Self::Host).await,
-            sysop::Policy::Denied => Err(Error::Unavailable(
-                "sysop 'filesystem' is disabled by host policy".to_owned(),
+            // Not a panic: SDK callers catch it like any other failed call.
+            sysop::Policy::Denied => Err(Error::other(
+                "sysop 'filesystem' is disabled by host policy",
             )),
         };
         result.map_err(|e| match e {

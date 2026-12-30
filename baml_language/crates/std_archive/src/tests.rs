@@ -247,3 +247,18 @@ fn sparse_members_are_skipped_without_reading_their_holes() {
     );
     assert_eq!(read_file(&data, Format::TarGz, "file").unwrap(), b"1");
 }
+
+/// Only what needs the name of a member fails for a name that is not UTF-8.
+#[test]
+fn names_that_are_not_utf8() {
+    let mut odd = tar_header("odd", tar::EntryType::Regular, 1);
+    odd.as_mut_bytes()[0] = 0xff;
+    odd.set_cksum();
+    let file = tar_header("file", tar::EntryType::Regular, 1);
+    let data = make_tar(&[(odd, b"1"), (file, b"2")]);
+    assert_eq!(read_file(&data, Format::TarGz, "file").unwrap(), b"2");
+    assert_eq!(
+        super::entries(&data, Format::TarGz).unwrap_err(),
+        "Path is not valid UTF-8"
+    );
+}

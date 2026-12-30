@@ -25,6 +25,9 @@ pub(crate) enum Kind {
 
 pub(crate) struct Member {
     pub(crate) path: PathBuf,
+    /// Whether the archive has `path` in UTF-8. Otherwise, only Unix can
+    /// represent it; elsewhere `path` has replacement characters.
+    pub(crate) is_utf8: bool,
     /// Its place in the [`ArchivePaths`] that [`scan`] returns.
     pub(crate) node: usize,
     pub(crate) kind: Kind,
@@ -77,6 +80,7 @@ fn scan_zip(data: &[u8], paths: &mut ArchivePaths, visit: Visit<'_>) -> Result<(
         let (path, node) = paths.add(Path::new(file.name()), is_dir)?;
         let member = Member {
             path,
+            is_utf8: true,
             node,
             kind: match file.unix_mode().unwrap_or(0) & 0o170_000 {
                 _ if is_dir => Kind::Dir,
@@ -148,11 +152,16 @@ fn scan_tar(data: &[u8], paths: &mut ArchivePaths, visit: Visit<'_>) -> Result<(
             || (entry_type.is_file()
                 && header.as_ustar().is_none()
                 && entry.path_bytes().ends_with(b"/"));
-        let (path, node) = paths
-            .add(&entry.path()?, is_dir)
-            .map_err(TarError::Member)?;
+        let name = entry.path_bytes();
+        let is_utf8 = std::str::from_utf8(&name).is_ok();
+        let (path, node) = match entry.path() {
+            Ok(path) => paths.add(&path, is_dir),
+            Err(_) => paths.add(Path::new(&*String::from_utf8_lossy(&name)), is_dir),
+        }
+        .map_err(TarError::Member)?;
         let member = Member {
             path,
+            is_utf8,
             node,
             kind: if is_dir {
                 Kind::Dir
