@@ -530,6 +530,7 @@ impl<'db> SemanticIndexBuilder<'db> {
     fn lower_type_alias(&mut self, ta: &ast::TypeAliasDef, index: usize) {
         let loc = self.alloc(&ta.name, TypeAliasLoc::new, ItemSource::Item(index), None);
         self.contribute(&ta.name, ta.name_span, Definition::TypeAlias(loc));
+        self.reject_root_generics(&ta.generic_params);
         self.push_item_scope(loc, ScopeKind::TypeAlias, Some(ta.name.clone()), ta.span);
         self.pop_scope();
     }
