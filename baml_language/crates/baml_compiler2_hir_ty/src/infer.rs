@@ -1618,6 +1618,14 @@ enum PendingDiag<'db> {
         pat: PatId,
         class_name: baml_type::Name,
     },
+    /// A destructure head written with a number of type arguments its
+    /// declaration does not take.
+    PatternTypeArgCount {
+        pat: PatId,
+        name: baml_type::Name,
+        expected: usize,
+        got: usize,
+    },
     RestNotBinding {
         pat: PatId,
     },
@@ -16116,6 +16124,24 @@ impl<'db> InferenceContext<'db> {
                             error: TirTypeError::TagArgNotConstant,
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(expr),
+                            related: Vec::new(),
+                        });
+                        continue;
+                    }
+                    PendingDiag::PatternTypeArgCount {
+                        pat,
+                        name,
+                        expected,
+                        got,
+                    } => {
+                        diags.push(TirDiagnostic {
+                            error: TirTypeError::WrongNumberOfTypeArgs {
+                                type_name: name,
+                                expected,
+                                got,
+                            },
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
+                            primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
                         });
                         continue;

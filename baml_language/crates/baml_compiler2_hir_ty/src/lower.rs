@@ -864,6 +864,8 @@ impl<'db> LowerCtx<'db> {
         if segments.len() == 1
             && let Some(param) = generic_head
         {
+            self.record_arity(short, args.len(), 0);
+            self.reject_non_interface_bindings(bindings);
             return LoweringTy::TypeVar(param.clone());
         }
         if segments.len() > 1
@@ -924,6 +926,8 @@ impl<'db> LowerCtx<'db> {
             && segments[0].as_str() == "Self"
             && let Some(self_ty) = &self.self_ty
         {
+            self.record_arity(short, args.len(), 0);
+            self.reject_non_interface_bindings(bindings);
             return self_ty.clone();
         }
 
