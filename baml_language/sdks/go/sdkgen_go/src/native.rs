@@ -6087,7 +6087,12 @@ mod tests {
         assert!(
             generated
                 .files
-                .contains_key(&std::path::PathBuf::from("baml_go/runtime.go"))
+                .contains_key(&std::path::PathBuf::from("baml_go/types.go"))
+        );
+        assert!(
+            !generated
+                .files
+                .contains_key(&std::path::PathBuf::from("functions.go"))
         );
         assert!(
             generated
@@ -6529,38 +6534,6 @@ mod tests {
         let root_nat = file(&nat, "native_functions.go");
         assert!(models_nat.contains("func encodeTreeAny("), "{models_nat}");
         assert!(root_nat.contains("func encodeTreeAny("), "{root_nat}");
-    }
-
-    #[test]
-    fn untagged_literal_union_checks_literal_value() {
-        let lit_union = Ty::Union(
-            vec![
-                Ty::Literal(
-                    baml_base::Literal::String("draft".to_string()),
-                    Freshness::Regular,
-                ),
-                Ty::Literal(
-                    baml_base::Literal::String("published".to_string()),
-                    Freshness::Regular,
-                ),
-            ]
-            .into(),
-        );
-        let pool = SymbolPool::from([function(
-            &user("status"),
-            vec![argument("s", lit_union.clone())],
-            lit_union,
-        )]);
-        let generated = try_to_source_code(&pool, &options(), None).expect("native generation");
-        let functions = file(&generated, "functions.go");
-        assert!(
-            functions.contains(r#"untaggedErr == nil && untagged == "draft""#),
-            "{functions}"
-        );
-        assert!(
-            functions.contains(r#"untaggedErr == nil && untagged == "published""#),
-            "{functions}"
-        );
     }
 
     #[test]

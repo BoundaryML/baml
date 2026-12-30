@@ -41,7 +41,7 @@ func canonicalJSONFixture(t *testing.T) map[string]any {
 type nestedJSONMarshaler struct{}
 
 func (nestedJSONMarshaler) BAMLInput() baml_go.Input {
-	return baml_go.String("must not bypass the JSON codec")
+	return baml_go.Input{}
 }
 
 func Test_canonical_json_round_trips_at_top_level_and_through_alias(t *testing.T) {

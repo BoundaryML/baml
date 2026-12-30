@@ -19,7 +19,6 @@ use sdk_test_harness_runner::fixtures;
 
 use crate::{CodegenCtx, Overlay, load_fixture, write_codegen_output};
 
-const RUNTIME_GO_SUM: &str = include_str!("../../../sdks/go/baml_go/go.sum");
 const NATIVE_RUNTIME_GO_SUM: &str = include_str!("../../../sdks/go/baml_go/bamllib/go.sum");
 
 fn ty_string() -> Ty {
@@ -155,9 +154,9 @@ fn stage_output(crate_dir: &Path, fixture: &str, output: sdkgen_go::Generated) {
     overlay.copy_tree(&customizable, "");
     overlay.file(
         "go.mod",
-        "module baml.local/sdk\n\ngo 1.26.0\n\nrequire (\n\tgithub.com/ebitengine/purego v0.11.3\n\tgoogle.golang.org/protobuf v1.36.6\n)\n",
+        "module baml.local/sdk\n\ngo 1.26.0\n\nrequire github.com/ebitengine/purego v0.11.3\n",
     );
-    overlay.file("go.sum", format!("{RUNTIME_GO_SUM}{NATIVE_RUNTIME_GO_SUM}"));
+    overlay.file("go.sum", NATIVE_RUNTIME_GO_SUM);
     overlay.install();
 }
 

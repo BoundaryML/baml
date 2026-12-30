@@ -1260,8 +1260,8 @@ func InstanceOf[K any](p *Program, fn int, stated map[string]baml_go.BAMLType, a
 		}
 		sort.Strings(names)
 		for _, name := range names {
-			proto, _ := baml_go.NativeTypeProto(stated[name])
-			key.stated += name + "=" + fmt.Sprint(proto) + ";"
+			desc, _ := baml_go.NativeTypeDesc(stated[name])
+			key.stated += name + "=" + desc.CacheKey() + ";"
 		}
 	}
 	if v, ok := p.instances.Load(key); ok && v.(*instanceEntry).lib == p.lib {
@@ -1278,11 +1278,11 @@ func InstanceOf[K any](p *Program, fn int, stated map[string]baml_go.BAMLType, a
 		typeArgs[i] = a.of
 		if t, ok := stated[a.name]; ok {
 			typeArgs[i] = func(p *Program) (any, error) {
-				proto, err := baml_go.NativeTypeProto(t)
+				desc, err := baml_go.NativeTypeDesc(t)
 				if err != nil {
 					return nil, err
 				}
-				return p.typeArgJSON(proto)
+				return p.typeArgJSON(desc)
 			}
 		}
 	}

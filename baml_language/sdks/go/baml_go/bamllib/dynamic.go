@@ -885,6 +885,9 @@ func (w *Writer) writeJSON(p *Program, v reflect.Value, active map[visitKey]bool
 		case baml_go.DynamicEnum:
 			w.Failf("encode baml.json.json at %s: BAML enums are not JSON", path)
 			return
+		case baml_go.DynamicType:
+			w.Failf("encode baml.json.json at %s: generated BAML values are not JSON", path)
+			return
 		}
 	}
 	switch v.Kind() {
