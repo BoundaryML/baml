@@ -46,11 +46,6 @@ export const MAX_VERSION_JSON_BYTES = 4_000_000;
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
-/** Refuses a call without the server secret. */
-function guard(secret: string) {
-  requireServerSecret(secret);
-}
-
 type PageFormat = typeof bcsPageFormat.type;
 type Outline = typeof bcsPageOutline.type;
 /** A page as an editor sends it: its title comes from its content. */
@@ -141,7 +136,7 @@ export async function byNumber(ctx: QueryCtx, number: number) {
 export const list = query({
   args: { secret: v.string() },
   handler: async (ctx, args) => {
-    guard(args.secret);
+    requireServerSecret(args.secret);
     const docs = await ctx.db.query("bcsDocs").withIndex("by_number").order("desc").collect();
     const people = new Set<string>();
     const proposals = [];
@@ -254,7 +249,7 @@ export const get = query({
     page: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    guard(args.secret);
+    requireServerSecret(args.secret);
     const doc = await byNumber(ctx, args.number);
     if (!doc) return null;
     const version = args.version ?? doc.currentVersion;
@@ -300,7 +295,7 @@ export const get = query({
 export const getAll = query({
   args: { secret: v.string(), number: v.number(), version: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    guard(args.secret);
+    requireServerSecret(args.secret);
     const doc = await byNumber(ctx, args.number);
     if (!doc) return null;
     const version = args.version ?? doc.currentVersion;
@@ -358,7 +353,7 @@ export const create = mutation({
     authorGithubId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    guard(args.secret);
+    requireServerSecret(args.secret);
     const title = args.title.trim();
     if (!title) fail("invalid", "A proposal needs a title.");
     const inputs =
@@ -479,7 +474,7 @@ export const save = mutation({
     implementedBy: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
-    guard(args.secret);
+    requireServerSecret(args.secret);
     const doc = await byNumber(ctx, args.number);
     if (!doc) fail("missing", "No such proposal.");
     if (args.baseVersion !== undefined && args.baseVersion !== doc.currentVersion) {
