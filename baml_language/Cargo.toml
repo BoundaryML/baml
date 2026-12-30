@@ -5,6 +5,12 @@ members = [
   "sdks/typescript/sdkgen_typescript_shared",
   "sdks/python/rust/*",
   "sdks/rust/*",
+  "sdk_tests/codegen",
+  "sdk_tests/harness_runner",
+  "sdk_tests/crates/python_pydantic2",
+  "sdk_tests/crates/typescript",
+  "sdk_tests/crates/go",
+  "sdk_tests/crates/rust",
   # Native RUSTC_WRAPPER shim (see tools_sccache/src/main.rs); the Windows
   # counterpart to the tools/baml-sccache POSIX script, built explicitly in CI.
   "tools_sccache",
@@ -261,6 +267,7 @@ walkdir = { version = "2.4" }
 wasm-encoder = { version = "0.244", default-features = false, features = [ "std" ] }
 wasmparser = { version = "0.244", default-features = false, features = [ "std", "validate", "features" ] }
 webbrowser = "1.0.5"
+stacker = "0.1"
 strum = { version = "0.26", features = [ "derive" ] }
 subenum = { version = "1.2.0" }
 wiremock = "0.6"

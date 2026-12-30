@@ -2420,6 +2420,10 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::DefaultParamForwardReference { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::ImplicitUnit { .. } => DiagnosticId::MissingReturnExpression,
         TirTypeError::AliasCycle { .. } => DiagnosticId::AliasCycle,
+        TirTypeError::CyclicAssociatedTypeBinding { .. }
+        | TirTypeError::AssociatedTypeBindingTooLarge { .. } => {
+            DiagnosticId::UnresolvableAssociatedTypeBinding
+        }
         TirTypeError::ClassCycle { .. } => DiagnosticId::ClassCycle,
         TirTypeError::NonExhaustiveMatch { .. } | TirTypeError::NonExhaustiveCatchAll { .. } => {
             DiagnosticId::NonExhaustiveMatch
@@ -2489,9 +2493,9 @@ fn tir_type_error_to_diagnostic_id(
         }
         TirTypeError::BuiltinInterfaceNotABound { .. } => DiagnosticId::BuiltinInterfaceNotABound,
         // A `_` placeholder in a non-inferable position.
-        TirTypeError::CannotInferType | TirTypeError::WildcardInProjectionSubject => {
-            DiagnosticId::WildcardTypeNotAllowed
-        }
+        TirTypeError::CannotInferType
+        | TirTypeError::WildcardInProjectionSubject
+        | TirTypeError::WildcardInAliasArgument => DiagnosticId::WildcardTypeNotAllowed,
         TirTypeError::TypeMustBeKnown { .. } => DiagnosticId::TypeMustBeKnown,
         TirTypeError::ReceiverTypeMustBeKnown { .. } => DiagnosticId::TypeMustBeKnown,
         TirTypeError::AmbiguousImplementation { .. } => DiagnosticId::TypeMustBeKnown,
@@ -2504,6 +2508,7 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::AssociatedTypeConflictsWithGenericParam { .. } => {
             DiagnosticId::DuplicateField
         }
+        TirTypeError::TypeAliasUseTooLarge { .. } => DiagnosticId::TypeAliasUseTooLarge,
         // Generic type-argument constraints.
         TirTypeError::BoundedTypeArgNotConcrete { .. }
         | TirTypeError::MissingAssociatedTypeBindings { .. }

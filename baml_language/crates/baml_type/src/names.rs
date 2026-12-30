@@ -41,6 +41,7 @@ use baml_base::{LangItem, Name};
 use baml_base::{LangPackage, LangRoots, SourceRoot};
 use borsh::{BorshDeserialize, BorshSerialize};
 
+#[cfg(feature = "salsa")]
 use crate::{BuiltinTypeName, PrimitiveType};
 
 /// The wire's package key: which package a type is defined in, relative to the
@@ -218,6 +219,7 @@ impl<P> QualifiedTypeName<P> {
 
     /// The `[...namespace, name]` path inside the package, as borrowed
     /// strings — the builtin registries are keyed this way.
+    #[cfg(feature = "salsa")]
     fn path_in_package(&self) -> Vec<&str> {
         self.namespace
             .iter()

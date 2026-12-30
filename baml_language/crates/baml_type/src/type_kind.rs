@@ -5,11 +5,11 @@ use baml_base::{LangItem, lang_item};
 use baml_base::{LangPackage, LangRoots, SourceRoot};
 
 #[cfg(feature = "salsa")]
-use crate::DeclName;
 use crate::{
-    Name, QualifiedTypeName, RealizedTy, TypeName,
+    DeclName,
     compiler_aliases::{self, CompilerAlias, Construction},
 };
+use crate::{Name, QualifiedTypeName, RealizedTy, TypeName};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TypeKind {
@@ -229,6 +229,7 @@ pub fn builtin_companion_of_decl(lang: LangRoots, name: &DeclName) -> Option<Bui
     companion(compiler_aliases::by_definition(lang, name)?)
 }
 
+#[cfg(feature = "salsa")]
 fn companion(alias: &CompilerAlias) -> Option<BuiltinCompanion> {
     match alias.construction {
         Construction::Builtin {

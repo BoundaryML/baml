@@ -1371,7 +1371,7 @@ fn collect_interface_impls(
                     ClaimedMention::InterfaceHead,
                 )),
                 associated_types: facts
-                    .associated_types
+                    .associated_types(db)
                     .iter()
                     .map(|(name, ty)| {
                         (

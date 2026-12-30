@@ -337,7 +337,7 @@ enum Dyn<'a> {
     Bigint(bool, Vec<u64>),
     List(Vec<Dyn<'a>>),
     Map(Vec<(Dyn<'a>, Dyn<'a>)>),
-    Tuple(Vec<Dyn<'a>>),
+    Tuple(Vec<Dyn<'a>>, Option<Vec<Ty>>),
     /// An instance of listed class `id` (with the type arguments it was read
     /// under, for a generic class), its fields read in the typed form.
     Instance(TypeId, Vec<Ty>, Vec<Dyn<'a>>),
@@ -400,7 +400,7 @@ impl Dyn<'_> {
             Dyn::Bigint(..) => "bigint",
             Dyn::List(_) => "list",
             Dyn::Map(_) => "map",
-            Dyn::Tuple(_) => "tuple",
+            Dyn::Tuple(..) => "tuple",
             Dyn::Instance(..) => "class instance",
             Dyn::Enum(..) => "enum value",
             Dyn::Handle(..) => "handle",
@@ -1079,10 +1079,31 @@ impl<'a, 'c> Decoder<'a, 'c> {
                     _ => self.read_dyn(depth),
                 }
             }
-            Ty::List(elem) if matches!(next, Some(dyn_tag::LIST | dyn_tag::TUPLE)) => {
+            Ty::List(elem)
+                if matches!(
+                    next,
+                    Some(dyn_tag::LIST | dyn_tag::TUPLE | dyn_tag::TYPED_TUPLE)
+                ) =>
+            {
                 self.enter(depth)?;
                 let tag = self.r.u8()?;
+                let carried = if tag == dyn_tag::TYPED_TUPLE {
+                    let Ty::Tuple(slot_tys) = self.read_type_description()? else {
+                        return Err("typed tuple carries a non-tuple type".to_string());
+                    };
+                    Some(slot_tys)
+                } else {
+                    None
+                };
                 let (n, cap) = self.r.count()?;
+                if let Some(ref slot_tys) = carried
+                    && slot_tys.len() != n
+                {
+                    return Err(format!(
+                        "typed tuple arity {n} does not match carried type arity {}",
+                        slot_tys.len()
+                    ));
+                }
                 let mut items = Vec::with_capacity(cap);
                 for _ in 0..n {
                     items.push(self.read_dyn_as(elem, depth + 1)?);
@@ -1090,13 +1111,34 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 Ok(if tag == dyn_tag::LIST {
                     Dyn::List(items)
                 } else {
-                    Dyn::Tuple(items)
+                    Dyn::Tuple(items, carried)
                 })
             }
-            Ty::Tuple(types) if matches!(next, Some(dyn_tag::LIST | dyn_tag::TUPLE)) => {
+            Ty::Tuple(types)
+                if matches!(
+                    next,
+                    Some(dyn_tag::LIST | dyn_tag::TUPLE | dyn_tag::TYPED_TUPLE)
+                ) =>
+            {
                 self.enter(depth)?;
                 let tag = self.r.u8()?;
+                let carried = if tag == dyn_tag::TYPED_TUPLE {
+                    let Ty::Tuple(slot_tys) = self.read_type_description()? else {
+                        return Err("typed tuple carries a non-tuple type".to_string());
+                    };
+                    Some(slot_tys)
+                } else {
+                    None
+                };
                 let (n, cap) = self.r.count()?;
+                if let Some(ref slot_tys) = carried
+                    && slot_tys.len() != n
+                {
+                    return Err(format!(
+                        "typed tuple arity {n} does not match carried type arity {}",
+                        slot_tys.len()
+                    ));
+                }
                 let mut items = Vec::with_capacity(cap);
                 for i in 0..n {
                     // Past the declared items the value does not fit; `build` says so.
@@ -1105,7 +1147,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 Ok(if tag == dyn_tag::LIST {
                     Dyn::List(items)
                 } else {
-                    Dyn::Tuple(items)
+                    Dyn::Tuple(items, carried)
                 })
             }
             Ty::Map(kt, vt) if next == Some(dyn_tag::MAP) => {
@@ -1172,8 +1214,25 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 if t == dyn_tag::LIST {
                     Dyn::List(items)
                 } else {
-                    Dyn::Tuple(items)
+                    Dyn::Tuple(items, None)
                 }
+            }
+            dyn_tag::TYPED_TUPLE => {
+                let Ty::Tuple(slot_tys) = self.read_type_description()? else {
+                    return Err("typed tuple carries a non-tuple type".to_string());
+                };
+                let (n, cap) = self.r.count()?;
+                if slot_tys.len() != n {
+                    return Err(format!(
+                        "typed tuple arity {n} does not match carried type arity {}",
+                        slot_tys.len()
+                    ));
+                }
+                let mut items = Vec::with_capacity(cap);
+                for _ in 0..n {
+                    items.push(self.read_dyn(depth + 1)?);
+                }
+                Dyn::Tuple(items, Some(slot_tys))
             }
             dyn_tag::MAP => {
                 let (n, cap) = self.r.count()?;
@@ -1520,7 +1579,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 for it in items {
                     values.push(self.read_typed_dyn(it, depth + 1)?);
                 }
-                Dyn::Tuple(values)
+                Dyn::Tuple(values, None)
             }
             Ty::Function(fn_ty) => match self.r.u8()? {
                 FUNCTION_ARG_HANDLE => {
@@ -1716,11 +1775,15 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 ))),
             },
             Ty::List(elem) => match d {
-                Dyn::List(items) | Dyn::Tuple(items) => self.build_list(items, Some(elem), depth),
+                Dyn::List(items) | Dyn::Tuple(items, _) => {
+                    self.build_list(items, Some(elem), depth)
+                }
                 _ => Err(mismatch("list".to_string())),
             },
             Ty::Tuple(types) => match d {
-                Dyn::List(items) | Dyn::Tuple(items) => self.build_tuple(items, Some(types), depth),
+                Dyn::List(items) | Dyn::Tuple(items, _) => {
+                    self.build_tuple(items, Some(types), depth)
+                }
                 _ => Err(mismatch("tuple".to_string())),
             },
             Ty::Map(kt, vt) => match d {
@@ -1814,7 +1877,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
             Dyn::Bigint(neg, limbs) => self.alloc_bigint(*neg, limbs),
             Dyn::List(items) => self.build_list(items, None, depth)?,
             Dyn::Map(entries) => self.build_map(entries, None, depth)?,
-            Dyn::Tuple(items) => self.build_tuple(items, None, depth)?,
+            Dyn::Tuple(items, carried) => self.build_tuple(items, carried.as_deref(), depth)?,
             Dyn::Instance(id, args, fields) => self.build_instance(*id, args, fields, depth)?,
             Dyn::Enum(id, idx) => self.enum_value(*id, *idx)?,
             Dyn::Handle(id, _) => self.handle_value(*id)?,
@@ -2406,8 +2469,8 @@ fn rank(program: &Program, d: &Dyn<'_>, m: &Ty, depth: usize) -> Option<Rank> {
         {
             Some(Rank::Identity)
         }
-        (Dyn::List(_) | Dyn::Tuple(_), Ty::List(_)) => Some(Rank::Natural),
-        (Dyn::List(items) | Dyn::Tuple(items), Ty::Tuple(ts)) if items.len() == ts.len() => {
+        (Dyn::List(_) | Dyn::Tuple(..), Ty::List(_)) => Some(Rank::Natural),
+        (Dyn::List(items) | Dyn::Tuple(items, _), Ty::Tuple(ts)) if items.len() == ts.len() => {
             Some(Rank::Natural)
         }
         (Dyn::Map(_), Ty::Map(..)) => Some(Rank::Natural),
@@ -2550,7 +2613,7 @@ fn fits(
             }
             Ok(Some(omitted))
         }
-        (Dyn::List(items) | Dyn::Tuple(items), Ty::List(elem)) => {
+        (Dyn::List(items) | Dyn::Tuple(items, _), Ty::List(elem)) => {
             let mut total = 0;
             for x in items {
                 let Some(n) = fits(program, x, elem, depth + 1, budget)? else {
@@ -2560,7 +2623,7 @@ fn fits(
             }
             Ok(Some(total))
         }
-        (Dyn::List(items) | Dyn::Tuple(items), Ty::Tuple(types)) => {
+        (Dyn::List(items) | Dyn::Tuple(items, _), Ty::Tuple(types)) => {
             if items.len() != types.len() {
                 return Ok(None);
             }
@@ -2648,7 +2711,7 @@ fn natural(program: &Program, d: &Dyn<'_>, m: &Ty, depth: usize) -> bool {
         // No single value's natural type is a union.
         (_, Ty::Optional(_) | Ty::Union(_)) => false,
         (Dyn::List(items), Ty::List(elem)) => elements_natural(program, items.iter(), elem, depth),
-        (Dyn::Tuple(items), Ty::Tuple(types)) => {
+        (Dyn::Tuple(items, _), Ty::Tuple(types)) => {
             items.len() == types.len()
                 && items
                     .iter()
@@ -2694,7 +2757,7 @@ fn elements_natural<'x, 'a: 'x>(
     depth: usize,
 ) -> bool {
     let is_hole = |x: &Dyn<'_>| match x {
-        Dyn::List(v) | Dyn::Tuple(v) => v.is_empty(),
+        Dyn::List(v) | Dyn::Tuple(v, _) => v.is_empty(),
         Dyn::Map(e) => e.is_empty(),
         _ => false,
     };
@@ -2835,7 +2898,7 @@ fn closest_member<'m>(
 fn value_text(program: &Program, d: &Dyn<'_>) -> String {
     match d {
         Dyn::List(items) => format!("list of length {}", items.len()),
-        Dyn::Tuple(items) => format!("tuple of length {}", items.len()),
+        Dyn::Tuple(items, _) => format!("tuple of length {}", items.len()),
         Dyn::Map(entries) => format!("map of {} entries", entries.len()),
         Dyn::Instance(c, ..) | Dyn::Enum(c, _) => {
             format!("a `{}`", program.type_def(*c).qualified_name)
@@ -2927,7 +2990,7 @@ fn accepts_null(ty: &Ty) -> bool {
 /// value of a recursive alias that has no tuple member (`json`'s lists are
 /// lists).
 fn alias_tuple_check(program: &Program, d: &Dyn<'_>, i: u32, body: &Ty) -> Result<(), String> {
-    if matches!(d, Dyn::Tuple(_)) && !flat_view(body).0.iter().any(|m| matches!(m, Ty::Tuple(_))) {
+    if matches!(d, Dyn::Tuple(..)) && !flat_view(body).0.iter().any(|m| matches!(m, Ty::Tuple(_))) {
         return Err(format!(
             "a tuple is not a `{}` value (a list is sent as a list, tag 7)",
             program.alias_name(i)
@@ -2980,7 +3043,7 @@ fn own_type_matches(program: &Program, d: &Dyn<'_>, ty: &Ty) -> bool {
         | (Dyn::Bigint(..), Ty::Bigint)
         | (Dyn::List(_), Ty::List(_))
         | (Dyn::Map(_), Ty::Map(..)) => true,
-        (Dyn::Tuple(items), Ty::Tuple(ts)) => items.len() == ts.len(),
+        (Dyn::Tuple(items, _), Ty::Tuple(ts)) => items.len() == ts.len(),
         (Dyn::Bool(b), Ty::Literal(Lit::Bool(l))) => b == l,
         (Dyn::Int(i), Ty::Literal(Lit::Int(l))) => i == l,
         (Dyn::Float(f), Ty::Literal(Lit::Float(l))) => {

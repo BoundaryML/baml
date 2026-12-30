@@ -519,9 +519,13 @@ pub fn interface_head_is_panic(db: &dyn baml_compiler2_hir::Db, head: &DeclName)
 /// (`type A_i<T> = A_{i-1}<L<T>> | A_{i-1}<R<T>>` with `A_0<T> = Panic<T>`).
 const MAX_SUMMARY_PANICS: usize = 32;
 
+/// The largest panic type, in nodes, that [`collect_panic_members`] reports by
+/// name.
+const MAX_PANIC_WITNESS_NODES: usize = 64;
+
 /// Result of [`collect_panic_members`]: the leaf panic types discovered in a
-/// `throws` type, plus whether any per-alias summary hit `MAX_SUMMARY_PANICS`
-/// (or a substitution node cap) so additional panic types may have been omitted.
+/// `throws` type, plus whether any was left out: a per-alias summary hit
+/// `MAX_SUMMARY_PANICS`, or a type is larger than `MAX_PANIC_WITNESS_NODES`.
 pub struct PanicMembers {
     pub members: Vec<Ty>,
     pub truncated: bool,
@@ -629,9 +633,19 @@ pub fn collect_panic_members(
         &mut out,
         &mut truncated,
     );
+    // A panic type is written out in a diagnostic, so one too large to read
+    // is left out and counted as omitted.
+    let shown = out.len();
+    out.retain(|member| {
+        let mut nodes: usize = 0;
+        !member.as_lowering_ty().any_node(&mut |_| {
+            nodes += 1;
+            nodes > MAX_PANIC_WITNESS_NODES
+        })
+    });
     PanicMembers {
+        truncated: truncated || out.len() < shown,
         members: out,
-        truncated,
     }
 }
 
@@ -687,20 +701,6 @@ fn discover_reachable_aliases(
                             body,
                         });
                         stack.push(Step::Visit(body_to_visit));
-                    }
-                }
-                Ty::GenericTypeAlias(qtn, args) => {
-                    if !summaries.contains_key(&qtn)
-                        && discovering.insert(qtn.clone())
-                        && let Some((params, body)) =
-                            crate::facts::uncached_generic_alias_template(db, &qtn)
-                    {
-                        let body_to_visit = body.clone();
-                        stack.push(Step::Finalize { qtn, params, body });
-                        stack.push(Step::Visit(body_to_visit));
-                    }
-                    for arg in args.into_iter().rev() {
-                        stack.push(Step::Visit(arg));
                     }
                 }
                 Ty::Union(members) => {
@@ -764,45 +764,6 @@ fn eval_alias_body_panics(
                 }
             }
         }
-        Ty::GenericTypeAlias(qtn, args) => {
-            if let Some(summary) = summaries.get(qtn) {
-                if summary.truncated {
-                    *truncated = true;
-                }
-                // Once `own_panics` is full AND truncation is already known,
-                // skip concrete witness substitution (still evaluating
-                // forwarded arguments below).
-                if !(*truncated && own_panics.len() >= MAX_SUMMARY_PANICS) {
-                    for p in &summary.own_panics {
-                        if *truncated && own_panics.len() >= MAX_SUMMARY_PANICS {
-                            break;
-                        }
-                        if summary.params.is_empty() {
-                            push_summary_panic(own_panics, truncated, p.clone());
-                        } else if let Some(sub) = crate::facts::bounded_substitute_ty(
-                            &summary.params,
-                            p,
-                            args,
-                            crate::facts::MAX_PLAIN_TY_NODES,
-                        ) {
-                            push_summary_panic(own_panics, truncated, sub);
-                        } else {
-                            // Do not store an uninstantiated template containing
-                            // the callee alias's `ParamTy`s; record truncation so
-                            // callers still reject the clause cleanly.
-                            *truncated = true;
-                        }
-                    }
-                }
-                for (j, arg) in args.iter().enumerate() {
-                    if summary.forwarded.get(j).copied().unwrap_or(false) {
-                        eval_alias_body_panics(
-                            db, arg, params, summaries, own_panics, forwarded, truncated,
-                        );
-                    }
-                }
-            }
-        }
         Ty::Union(members) => {
             for member in members {
                 eval_alias_body_panics(
@@ -843,46 +804,6 @@ fn collect_panic_members_from_summaries(
                     *truncated = true;
                 }
                 out.extend(summary.own_panics.iter().cloned());
-            }
-        }
-        Ty::GenericTypeAlias(qtn, args) => {
-            if !seen_alias_apps.insert(ty.clone()) {
-                return;
-            }
-            if let Some(summary) = summaries.get(qtn) {
-                if summary.truncated {
-                    *truncated = true;
-                }
-                for p in &summary.own_panics {
-                    if summary.params.is_empty() {
-                        out.push(p.clone());
-                    } else if let Some(sub) = crate::facts::bounded_substitute_ty(
-                        &summary.params,
-                        p,
-                        args,
-                        crate::facts::MAX_PLAIN_TY_NODES,
-                    ) {
-                        out.push(sub);
-                    } else {
-                        // Do not emit an uninstantiated template containing
-                        // unbound `ParamTy`s; `truncated = true` guarantees
-                        // the caller still diagnoses the clause.
-                        *truncated = true;
-                    }
-                }
-                for (j, arg) in args.iter().enumerate() {
-                    if summary.forwarded.get(j).copied().unwrap_or(false) {
-                        collect_panic_members_from_summaries(
-                            db,
-                            bounds,
-                            arg,
-                            summaries,
-                            seen_alias_apps,
-                            out,
-                            truncated,
-                        );
-                    }
-                }
             }
         }
         Ty::Union(members) => {

@@ -17,8 +17,8 @@ use borsh::{BorshDeserialize, BorshSerialize};
 /// Deliberately implements no equality and no `Hash`: a declaration's name is
 /// never its identity, so there is nothing sound to compare. Code that needs
 /// "same declaration?" compares `TypeTag`s (or pointers); code that genuinely
-/// needs "same declared spelling?" unwraps [`declared`](Self::declared) and
-/// compares the `TypeName`s it gets — visibly scoped to compiled declarations.
+/// needs "same declared spelling?" matches
+/// [`Self::Declared`] and compares the `TypeName`s it gets — visibly scoped to compiled declarations.
 #[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
 pub enum DeclarationName {
     /// Declared in source: its path, spelled under its package's display

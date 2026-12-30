@@ -77,9 +77,14 @@ impl Cx {
 pub enum Outcome {
     /// The function returned this value (valid until the next allocation).
     Returned(Value),
-    /// The function threw (or raised a panic, `Value::is_panic`). `cancelled`
+    /// The function threw (or raised a panic, `Value::is_panic`). `context`
+    /// is the live `baml.errors.Context` (or `Value::NULL`). `cancelled`
     /// is true when it is the scheduler's cancellation exception.
-    Threw { value: Value, cancelled: bool },
+    Threw {
+        value: Value,
+        context: Value,
+        cancelled: bool,
+    },
     /// The arguments were refused, or the library failed before the function
     /// ran; the function never ran.
     Refused(String),
@@ -521,7 +526,15 @@ impl RootCall for BoundaryRootCall {
         } else {
             match end {
                 RootCallEnd::Returned(v) => Outcome::Returned(v),
-                RootCallEnd::Threw { value, cancelled } => Outcome::Threw { value, cancelled },
+                RootCallEnd::Threw {
+                    value,
+                    context,
+                    cancelled,
+                } => Outcome::Threw {
+                    value,
+                    context,
+                    cancelled,
+                },
                 RootCallEnd::NotStarted => Outcome::Refused("call did not start".to_string()),
                 RootCallEnd::CancelledBeforeStart => Outcome::CancelledBeforeStart,
             }
@@ -591,9 +604,13 @@ fn run_inline_call(worker: *mut OSWorker, mut body: Box<dyn CallBody>) {
     drop(type_args);
 
     let outcome = match cx.worker().take_exception() {
-        Some((value, _ctx)) => {
+        Some((value, context)) => {
             let cancelled = cx.embed_worker().is_cancellation(value);
-            Outcome::Threw { value, cancelled }
+            Outcome::Threw {
+                value,
+                context,
+                cancelled,
+            }
         }
         None => Outcome::Returned(out),
     };

@@ -30,7 +30,7 @@ use crate::{
 };
 
 /// A writable `.bss` pointer table populated at startup by
-/// `baml_rt_init_static_metadata` and described by [`StaticRuntimeTables`].
+/// `baml_rt_init_static_metadata` and described by [`bex2_abi::StaticRuntimeTables`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeTable {
     Classes,

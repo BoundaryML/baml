@@ -12,6 +12,8 @@ ENV_VARS.md
 
 # Test documentation
 crates/baml_tests/BENCHMARKS.md
+sdk_tests/DEVELOPMENT.md
+sdk_tests/crates/parity_analysis.md
 
 # Test instructions
 TEST_INSTRUCTIONS.md
