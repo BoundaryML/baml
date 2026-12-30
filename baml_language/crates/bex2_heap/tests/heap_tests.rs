@@ -296,7 +296,7 @@ fn small_string_shared_string_slice_and_bytes_sweep() {
     };
     let r_long = mutator.push_root(val_obj(long_obj));
 
-    // 3. StringSliceObject (both convenience and sub-slice parts).
+    // 3. StringSliceObject (whole backing and sub-slice).
     let backing = SharedStr::from("prefix-sliced-content-suffix-0123456789");
     let slice_obj = mutator.alloc_string_slice_parts(backing, 7, 14, 14);
     unsafe {
@@ -307,7 +307,8 @@ fn small_string_shared_string_slice_and_bytes_sweep() {
     }
     let r_slice = mutator.push_root(val_obj(slice_obj));
 
-    let full_slice = mutator.alloc_string_slice("owned-slice-content");
+    let full_slice =
+        mutator.alloc_string_slice_parts(SharedStr::from("owned-slice-content"), 0, 19, 19);
     unsafe {
         assert_eq!(
             read_string_object_str(full_slice.cast::<Object>()),
@@ -323,7 +324,12 @@ fn small_string_shared_string_slice_and_bytes_sweep() {
 
     // 5. Unreachable droppables get entombed post-STW.
     let _dead_str = mutator.alloc_string(&"dead-".repeat(20));
-    let _dead_slice = mutator.alloc_string_slice("dead-slice-backing-0123456789");
+    let _dead_slice = mutator.alloc_string_slice_parts(
+        SharedStr::from("dead-slice-backing-0123456789"),
+        0,
+        29,
+        29,
+    );
     let _dead_bytes = mutator.alloc_bytes(&vec![0xCDu8; 4096]);
 
     // First Major GC promotes live Nursery objects into Old-Gen Immix.
@@ -630,7 +636,16 @@ fn closure_8b_captures_trace_both_type_objects_and_cells() {
             .cast::<CellObject>()
     };
 
-    let clo = unsafe { mutator.alloc_closure(func, &[ty0_cur, ty1_cur], &[c0_cur, c1_cur]) };
+    let clo = unsafe {
+        let (layout, entry) = (func.as_ref().layout, func.as_ref().entry);
+        mutator.alloc_closure_with_entry(
+            layout,
+            entry,
+            func,
+            &[ty0_cur, ty1_cur],
+            &[c0_cur, c1_cur],
+        )
+    };
 
     // Root ONLY the closure (drop roots to ty0, ty1, cell0, cell1)!
     // Every single capture MUST survive solely via ClosureObject tracing!
@@ -929,7 +944,16 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
             .unwrap()
             .cast::<TypeObject>()
     };
-    let bm = unsafe { mutator.alloc_bound_method(func, mutator.get_root(r_cell), &[dyn_ty_cur]) };
+    let (func_layout, func_entry) = unsafe { (func.as_ref().layout, func.as_ref().entry) };
+    let bm = unsafe {
+        mutator.alloc_bound_method_with_entry(
+            func_layout,
+            func_entry,
+            func,
+            mutator.get_root(r_cell),
+            &[dyn_ty_cur],
+        )
+    };
     let r_bm = mutator.push_root(val_obj(bm));
 
     let dyn_ty_cur2 = unsafe {
@@ -939,12 +963,14 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
             .unwrap()
             .cast::<TypeObject>()
     };
-    let rf = unsafe { mutator.alloc_realized_function(func, &[dyn_ty_cur2]) };
+    let rf = unsafe {
+        mutator.alloc_realized_function_with_entry(func_layout, func_entry, func, &[dyn_ty_cur2])
+    };
     let r_rf = mutator.push_root(val_obj(rf));
 
     // 4. Future (64B) with task pointer, value, and trace.
     let fake_task = 0xDEAD_BEE0u64;
-    let fut = mutator.alloc_future(fake_task);
+    let fut = mutator.alloc_future_typed(fake_task, None);
     let r_fut = mutator.push_root(val_obj(fut));
     let fut_res = mutator.alloc_string("future-result-012345678901234567890");
     let r_fres = mutator.push_root(val_obj(fut_res));
@@ -958,12 +984,13 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
             .addr()
             .as_ptr()
             .cast::<FutureObject>();
-        mutator.heap().write_future_settlement(
-            mutator.no_gc(),
-            fut_ptr,
-            mutator.get_root(r_fres),
-            Some(fut_trace),
-        );
+        mutator
+            .heap()
+            .store_slot(mutator.no_gc(), &(*fut_ptr).value, mutator.get_root(r_fres));
+        (*fut_ptr).trace = Some(fut_trace.cast::<Object>());
+        mutator
+            .heap()
+            .dirty_card_range(fut_ptr as usize, size_of::<FutureObject>());
     }
 
     // 5. BigInt.
@@ -1413,10 +1440,12 @@ fn stack_maps_roundtrip_and_extra_root_visitor() {
     unsafe {
         mutator
             .safepoint()
-            .set_extra_root_visitor(Some((visit_slot, (&raw const ext).cast::<c_void>())));
+            .add_extra_root_visitor(visit_slot, (&raw const ext).cast::<c_void>());
     }
     mutator.collect(0);
-    mutator.safepoint().clear_extra_root_visitors();
+    mutator
+        .safepoint()
+        .remove_extra_root_visitor(visit_slot, (&raw const ext).cast::<c_void>());
 
     if old_nursery {
         assert_ne!(ext.0.as_ptr().unwrap().addr(), old_addr);
@@ -2323,12 +2352,13 @@ fn intern_type_deduplicates_and_survives_minor_and_major_gc_immortally() {
     let int_ty = mutator.alloc_type(None, RealizedTy::Int);
     assert_eq!(int_ty, mutator.sentinels().int_type);
 
-    // Compound types deduplicate across `Mutator::alloc_type` and `Heap::intern_type`.
+    // Compound types deduplicate across `Mutator::alloc_type` and
+    // `Heap::intern_type_with_id`.
     let list_int_a = mutator.alloc_type(None, RealizedTy::list(RealizedTy::Int));
     let list_int_b = mutator.alloc_type(None, RealizedTy::list(RealizedTy::Int));
     let list_int_c = mutator
         .heap()
-        .intern_type(RealizedTy::list(RealizedTy::Int));
+        .intern_type_with_id(None, RealizedTy::list(RealizedTy::Int));
     assert_eq!(list_int_a, list_int_b);
     assert_eq!(list_int_a, list_int_c);
 
@@ -2352,7 +2382,7 @@ fn intern_type_deduplicates_and_survives_minor_and_major_gc_immortally() {
     // Re-interning still returns the exact same pointer, and the TupleSlot still points to it.
     let list_int_after = mutator
         .heap()
-        .intern_type(RealizedTy::list(RealizedTy::Int));
+        .intern_type_with_id(None, RealizedTy::list(RealizedTy::Int));
     assert_eq!(list_int_after, list_int_a);
     unsafe {
         let cur_tup = mutator
@@ -2406,8 +2436,8 @@ fn large_object_bytes_since_major_proactively_triggers_major_gc() {
 fn free_large_object_releases_exactly_one_object() {
     const SIZE: usize = 64 * 1024;
     let heap = Heap::new();
-    let first = heap.alloc_large_object(SIZE, true);
-    let second = heap.alloc_large_object(SIZE, true);
+    let first = heap.try_alloc_large_object(SIZE, true).unwrap();
+    let second = heap.try_alloc_large_object(SIZE, true).unwrap();
     unsafe {
         ptr::write_bytes(first, 0xAB, SIZE);
         ptr::write_bytes(second, 0xCD, SIZE);
@@ -2422,7 +2452,7 @@ fn free_large_object_releases_exactly_one_object() {
     unsafe { heap.free_large_object(first as usize) };
     assert_eq!(heap.large_object_live_bytes(), SIZE);
 
-    let third = heap.alloc_large_object(SIZE, true);
+    let third = heap.try_alloc_large_object(SIZE, true).unwrap();
     assert_eq!(third, first, "the freed extent is reused");
     let bytes = |start: *mut u8| unsafe { std::slice::from_raw_parts(start, SIZE) };
     assert!(bytes(third).iter().all(|&b| b == 0));
