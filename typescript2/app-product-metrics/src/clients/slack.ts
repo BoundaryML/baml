@@ -71,7 +71,6 @@ async function slackApi<T extends SlackApiResponse = SlackPostResponse>(
   return result;
 }
 
-/** Return a channel ID directly, or resolve a public channel name using pagination. */
 export async function resolveSlackChannelId(
   token: string,
   channelName: string,

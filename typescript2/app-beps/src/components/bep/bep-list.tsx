@@ -73,7 +73,6 @@ export function BepList() {
 
   return (
     <div className="space-y-6">
-      {/* Filters */}
       <div className="flex flex-col gap-4">
         <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
           {viewMode === "list" && (
@@ -136,7 +135,6 @@ export function BepList() {
         </div>
       </div>
 
-      {/* Content */}
       {beps === undefined ? (
         <div className="flex flex-col gap-1">
           <Skeleton className="h-24 w-full" />

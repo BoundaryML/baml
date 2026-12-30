@@ -1,6 +1,3 @@
-// Decisions and open issues on BCS proposals, as on BEPs: what was decided and why, and what is
-// left to settle. Either can come from a comment thread. Like bcs.ts, every function takes the
-// server secret, so only the app's server, after checking the viewer, can reach them.
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
@@ -24,7 +21,6 @@ async function docOrFail(ctx: MutationCtx, number: number) {
   return doc;
 }
 
-/** A comment thread of this proposal, from any of its comments: the first comment's id and its authors. */
 async function thread(ctx: MutationCtx, docId: Id<"bcsDocs">, commentId: string) {
   const id = ctx.db.normalizeId("bcsComments", commentId);
   const found = id ? await ctx.db.get(id) : null;
@@ -46,7 +42,6 @@ async function countOpenIssues(ctx: MutationCtx, docId: Id<"bcsDocs">) {
   await ctx.db.patch(docId, { openIssues: issues.filter((each) => !each.resolved).length });
 }
 
-/** A proposal's decisions, newest first, and its issues, open ones first. */
 export const list = query({
   args: { secret: v.string(), number: v.number() },
   handler: async (ctx, args) => {
@@ -93,7 +88,6 @@ export const list = query({
   },
 });
 
-/** Records a decision, from a comment thread when one is named; its authors become participants. */
 export const decide = mutation({
   args: {
     secret: v.string(),
@@ -129,7 +123,6 @@ export const decide = mutation({
   },
 });
 
-/** Removes a decision recorded by mistake. */
 export const removeDecision = mutation({
   args: { secret: v.string(), number: v.number(), decisionId: v.string() },
   handler: async (ctx, args) => {
@@ -142,7 +135,6 @@ export const removeDecision = mutation({
   },
 });
 
-/** Opens an issue, from a comment thread when one is named. */
 export const openIssue = mutation({
   args: {
     secret: v.string(),
@@ -177,7 +169,6 @@ export const openIssue = mutation({
   },
 });
 
-/** Resolves an issue with a resolution, or reopens it; or changes who it is assigned to. */
 export const updateIssue = mutation({
   args: {
     secret: v.string(),
@@ -222,7 +213,6 @@ export const updateIssue = mutation({
   },
 });
 
-/** Removes an issue opened by mistake; an open one updates the Slack overview's count. */
 export const removeIssue = mutation({
   args: {
     secret: v.string(),

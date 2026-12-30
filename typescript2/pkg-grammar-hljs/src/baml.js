@@ -46,7 +46,6 @@ export default function baml(hljs) {
     $pattern: /\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*/,
     built_in: ['env', 'root', 'baml'],
     keyword: [
-      // top-level declaration keywords (lexer TokenKind)
       'class',
       'enum',
       'interface',
@@ -58,7 +57,6 @@ export default function baml(hljs) {
       'test',
       'testset|3',
       'type',
-      // control flow keywords
       'if',
       'else',
       'for',
@@ -78,10 +76,7 @@ export default function baml(hljs) {
       'macro',
       'await',
       'defer|2',
-      // other keywords
       'is',
-      // contextual keywords (`x.upcast<T>()`, `field as class_field`,
-      // `spawn ... with`, `test ... with`)
       'as',
       'upcast',
       'with',
@@ -104,8 +99,6 @@ export default function baml(hljs) {
     'variable.language': ['self', '_'],
   };
 
-  // --- Strings ---------------------------------------------------------------
-
   // Escapes, matching the compiler (baml_base::escape). Every literal kind
   // shares one set; strings add ASCII \xHH and \uHHHH / \u{H...}, byte strings
   // take any \xHH. Any other backslash pair is a compile error: it is consumed
@@ -123,7 +116,6 @@ export default function baml(hljs) {
   };
   const OTHER_BACKSLASH = { match: /\\./, relevance: 0 };
 
-  // Byte string: b"...".
   const BYTE_STRING = {
     begin: /\bb"/,
     contains: [BYTE_ESCAPE, OTHER_BACKSLASH],
@@ -140,7 +132,6 @@ export default function baml(hljs) {
     scope: 'string',
   };
 
-  // Plain double-quoted string.
   const QUOTED_STRING = {
     begin: /"/,
     contains: [STRING_ESCAPE, OTHER_BACKSLASH],
@@ -169,8 +160,6 @@ export default function baml(hljs) {
     scope: 'subst',
   };
 
-  // Backtick strings: `...`, ``...``, ```...``` (multi-tick delimiters let a
-  // shorter tick run appear as content). Same escapes as quoted strings.
   const backtickString = (ticks) => {
     const t = '`'.repeat(ticks);
     return {
@@ -185,8 +174,6 @@ export default function baml(hljs) {
     backtickString(2),
     backtickString(1),
   ];
-
-  // --- Numbers -----------------------------------------------------------------
 
   // bigint (42n) before float (1.5, 1e10, 1.5e-3) before integer, mirroring the
   // lexer's ordering. No leading-dot floats in BAML (`.5` is not a float).
@@ -208,44 +195,32 @@ export default function baml(hljs) {
     relevance: 0,
   };
 
-  // --- Attributes ----------------------------------------------------------------
-
-  // Attributes @sap.Alias(...) / @trace.Redact. Dotted paths are part of the
-  // attribute name.
   const ATTRIBUTE = {
     match: /@\$?[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*/,
     relevance: 0,
     scope: 'meta',
   };
 
-  // --- env.VAR references ------------------------------------------------------
-
   const ENV_VAR = {
     match: [/\benv\b/, /\./, IDENT],
     scope: { 1: 'built_in', 3: 'variable.constant' },
   };
 
-  // --- Declarations (titles) -----------------------------------------------------
-
-  // class / enum / interface Name
   const TYPE_DECL = {
     match: [/\b(?:class|enum|interface)\b/, /\s+/, IDENT],
     scope: { 1: 'keyword', 3: 'title.class' },
   };
 
-  // type Alias = ... (also `type Item` associated types in interfaces)
   const TYPE_ALIAS_DECL = {
     match: [/\btype\b/, /\s+/, IDENT],
     scope: { 1: 'keyword', 3: 'title.class' },
   };
 
-  // function Name(...) -> Ret
   const FUNCTION_DECL = {
     match: [/\bfunction\b/, /\s+/, IDENT],
     scope: { 1: 'keyword', 3: 'title.function' },
   };
 
-  // testset / test Name { ... }
   const NAMED_BLOCK_DECL = {
     match: [/\b(?:testset|test)\b/, /\s+/, IDENT],
     scope: { 1: 'keyword', 3: 'title' },
@@ -257,10 +232,6 @@ export default function baml(hljs) {
     scope: 'operator',
   };
 
-  // Shared contents of an interpolated expression. The list includes
-  // NESTED_BRACES, and NESTED_BRACES reuses the list, so arbitrarily deep
-  // `{ ... }` nesting inside `${ ... }` is tracked and only the balancing `}`
-  // closes the interpolation.
   const INTERPOLATION_CONTAINS = [
     hljs.C_LINE_COMMENT_MODE,
     hljs.C_BLOCK_COMMENT_MODE,

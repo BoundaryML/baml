@@ -1,4 +1,3 @@
-// The `bep bcs` CLI's routes: list every proposal, and create one.
 import { NextRequest } from "next/server";
 import { api } from "../../../../../convex/_generated/api";
 import { bcsCall } from "@/lib/bcs-convex";
@@ -29,10 +28,6 @@ export async function GET(request: NextRequest) {
   });
 }
 
-/**
- * Creates a proposal: `{ title, pages, status? }`, where pages holds the main page (slug "") and
- * any sub-pages; `{ title, html }` (an HTML main page) still works for older `bep` scripts.
- */
 export async function POST(request: NextRequest) {
   const viewer = authenticate(request);
   if (!("login" in viewer)) return viewer;
