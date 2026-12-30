@@ -87,7 +87,6 @@ fn create_project_with_go_generator(dir: &Path, source: &str) {
          language = \"go\"\n\
          destination = \".\"\n\
          naming_convention = \"language\"\n\
-         client_mode = \"sync\"\n\
          sdk_import_path = \"example.com/test-project/baml_sdk\"\n",
     )
     .unwrap();
