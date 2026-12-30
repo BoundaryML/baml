@@ -27,7 +27,7 @@ use baml_type::{
 use ena::unify as ut;
 use rustc_hash::FxHashMap;
 
-use super::{collect_infer_vars, scoped_params_in};
+use super::{collect_infer_vars, function_param_pairs, scoped_params_in};
 
 /// Local ena key for [`InferVar`] (orphan rules keep `UnifyKey` out of
 /// `baml_type`).
@@ -202,6 +202,44 @@ pub(super) fn invariant_child_pairs(left: &Ty, right: &Ty) -> Option<Vec<(Ty, Ty
             Some(vec![(lv.clone(), rv.clone()), (le.clone(), re.clone())])
         }
         _ => None,
+    }
+}
+
+/// The child pairs that must be equal for two types with the same constructor
+/// to be: [`invariant_child_pairs`], and for interfaces and functions every
+/// component. A function's required parameters pair by position whatever they
+/// are called, its optional ones by name. `None` when the heads differ, and
+/// for unions, which are sets.
+pub(super) fn equal_child_pairs(left: &Ty, right: &Ty) -> Option<Vec<(Ty, Ty)>> {
+    match (left.kind(), right.kind()) {
+        (InferTy::Interface(ln, la, l_pins), InferTy::Interface(rn, ra, r_pins))
+            if ln == rn
+                && l_pins.len() == r_pins.len()
+                && l_pins.iter().zip(r_pins).all(|((l, _), (r, _))| l == r) =>
+        {
+            let mut pairs = zip_equal(la, ra)?;
+            let pins = l_pins.iter().zip(r_pins);
+            pairs.extend(pins.map(|((_, l), (_, r))| (l.clone(), r.clone())));
+            Some(pairs)
+        }
+        (
+            InferTy::Function {
+                params: lp,
+                ret: lr,
+                throws: le,
+            },
+            InferTy::Function {
+                params: rp,
+                ret: rr,
+                throws: re,
+            },
+        ) if lp.len() == rp.len() => {
+            let mut pairs = function_param_pairs(rp, lp)?;
+            pairs.push((lr.clone(), rr.clone()));
+            pairs.push((le.clone(), re.clone()));
+            Some(pairs)
+        }
+        _ => invariant_child_pairs(left, right),
     }
 }
 
@@ -609,8 +647,8 @@ impl InferenceTable {
     }
 
     /// Opens a revertible point: relate freely, then discard the attempt with
-    /// [`InferenceTable::rollback_to`]. Nothing commits one: every probe is
-    /// discarded, and what it learned is applied outside it.
+    /// [`InferenceTable::rollback_to`] or keep it with
+    /// [`InferenceTable::commit`].
     pub fn snapshot(&mut self) -> Snapshot {
         Snapshot {
             vars: self.vars.snapshot(),
@@ -805,48 +843,7 @@ impl InferenceTable {
     fn unify_kinds(&mut self, left: &Ty, right: &Ty) -> Result<(), UnifyError> {
         let pairs = match (left.kind(), right.kind()) {
             (InferTy::Union(l), InferTy::Union(r)) => zip_equal(l, r),
-            (InferTy::Interface(ln, la, l_pins), InferTy::Interface(rn, ra, r_pins))
-                if ln == rn
-                    && la.len() == ra.len()
-                    && l_pins.len() == r_pins.len()
-                    && l_pins.iter().zip(r_pins).all(|((l, _), (r, _))| l == r) =>
-            {
-                let pins = l_pins.iter().zip(r_pins);
-                Some(
-                    la.iter()
-                        .zip(ra)
-                        .chain(pins.map(|((_, l), (_, r))| (l, r)))
-                        .map(|(l, r)| (l.clone(), r.clone()))
-                        .collect(),
-                )
-            }
-            (
-                InferTy::Function {
-                    params: lp,
-                    ret: lr,
-                    throws: le,
-                },
-                InferTy::Function {
-                    params: rp,
-                    ret: rr,
-                    throws: re,
-                },
-            ) if lp.len() == rp.len()
-                && lp
-                    .iter()
-                    .zip(rp)
-                    .all(|(l, r)| l.name == r.name && l.mode == r.mode) =>
-            {
-                Some(
-                    lp.iter()
-                        .zip(rp)
-                        .map(|(l, r)| (&l.ty, &r.ty))
-                        .chain([(lr, rr), (le, re)])
-                        .map(|(l, r)| (l.clone(), r.clone()))
-                        .collect(),
-                )
-            }
-            _ => invariant_child_pairs(left, right),
+            _ => equal_child_pairs(left, right),
         };
         let Some(pairs) = pairs else {
             return Err(UnifyError {

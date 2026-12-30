@@ -17,24 +17,6 @@ impl<'db> InferenceContext<'db> {
         crate::impls::expand_alias_head(ty, &self.facts)
     }
 
-    /// Recursively expands `GenericTypeAlias` occurrences (bounded by `fuel`)
-    /// so structural unification in `eq_piece` sees through transparent
-    /// generic aliases without touching non-generic (potentially recursive)
-    /// `TypeAlias` heads.
-    pub(super) fn expand_generic_aliases_deep(&self, ty: &Ty, fuel: u8) -> Ty {
-        if fuel == 0 {
-            return ty.clone();
-        }
-        if matches!(ty.kind(), InferTy::GenericTypeAlias(..)) {
-            let expanded = self.expand_alias_ty(ty);
-            if expanded == *ty {
-                return expanded;
-            }
-            return self.expand_generic_aliases_deep(&expanded, fuel - 1);
-        }
-        ty.map_children(|child| self.expand_generic_aliases_deep(child, fuel))
-    }
-
     /// The sole concrete function type at a callback root: `ty` itself, or
     /// the unique function member nested through unions and type aliases.
     ///

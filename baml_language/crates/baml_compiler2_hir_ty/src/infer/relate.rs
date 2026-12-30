@@ -27,6 +27,14 @@ fn same_head_constructor(source: &Ty, target: &Ty) -> bool {
     }
 }
 
+/// The members of a union, or the type itself.
+fn top_members(ty: &Ty) -> &[Ty] {
+    match ty.kind() {
+        InferTy::Union(members) => members,
+        _ => std::slice::from_ref(ty),
+    }
+}
+
 /// The one candidate that shares `source`'s head constructor. Several are
 /// ambiguous, and a relation must not guess between them.
 fn unique_home(source: &Ty, candidates: impl Iterator<Item = Ty>) -> Option<Ty> {
@@ -298,10 +306,7 @@ impl<'db> InferenceContext<'db> {
     ///   Forced answers only; TS likewise refuses to partition a source
     ///   across several naked variables.
     fn sub_into_open_union(&mut self, actual: &Ty, expected: &Ty, members: &[Ty]) -> bool {
-        let sources: &[Ty] = match actual.kind() {
-            InferTy::Union(sources) => sources,
-            _ => std::slice::from_ref(actual),
-        };
+        let sources = top_members(actual);
         let (naked, targets): (Vec<Ty>, Vec<Ty>) = members.iter().cloned().partition(is_infer_var);
         if naked.is_empty() {
             let (open, closed): (Vec<Ty>, Vec<Ty>) =
@@ -441,11 +446,7 @@ impl<'db> InferenceContext<'db> {
             // A union is a subtype of an existential iff ALL members are
             // (spec: Variance rule 2.1) - and only concrete types implement,
             // so the goal decomposes per member before registration.
-            let goals: &[Ty] = match actual.kind() {
-                InferTy::Union(members) => members,
-                _ => std::slice::from_ref(&actual),
-            };
-            for goal in goals {
+            for goal in top_members(&actual) {
                 self.register_obligation(obligations::Obligation::implements(
                     goal.clone(),
                     interface.clone(),
@@ -486,8 +487,9 @@ impl<'db> InferenceContext<'db> {
     /// pair asks the canonical oracle (`equivalent` reduces projections,
     /// expands aliases, normalizes unions - `(C as I).Item` IS `int` when
     /// the impl binds it), since a structural verdict on it could record a
-    /// mismatch whose two sides finalize to the same type; a
-    /// variable-carrying pair unifies through the table.
+    /// mismatch whose two sides finalize to the same type. A pair carrying
+    /// variables descends, so that every ground piece in it gets the same
+    /// verdict, down to the variables the table solves.
     pub(super) fn eq_piece(&mut self, a: &Ty, b: &Ty) -> bool {
         let mut a = self.table.resolve_completely(a);
         let mut b = self.table.resolve_completely(b);
@@ -495,8 +497,15 @@ impl<'db> InferenceContext<'db> {
             return self.cached_equivalent(&a, &b);
         }
         if !is_infer_var(&a) && !is_infer_var(&b) {
-            a = self.expand_generic_aliases_deep(&a, 16);
-            b = self.expand_generic_aliases_deep(&b, 16);
+            a = self.expand_alias_ty(&a);
+            b = self.expand_alias_ty(&b);
+            if let Some(pairs) = unify::equal_child_pairs(&a, &b) {
+                let mut ok = true;
+                for (a, b) in pairs {
+                    ok &= self.eq_piece(&a, &b);
+                }
+                return ok;
+            }
         }
         // A projection whose base still carries variables cannot relate
         // structurally - rustc keeps the pair as a lazy `Projection`
@@ -507,36 +516,14 @@ impl<'db> InferenceContext<'db> {
             self.defer_eq(&a, &b);
             return true;
         }
-        // A union against a NON-union has no unification arm, and it cannot
-        // grow one: `A | B ≡ C` does not entail `A ≡ C` (`true | false` is
-        // `bool`). While a member carries a variable the union is the
-        // spelling `union_of` deferred, so the exact equality is not yet
-        // decidable — `[f(), g()]` joins two open members that resolution
-        // makes identical. What IS entailed is CONTAINMENT of every member,
-        // so relate those: that lands the bounds a demand point later needs
-        // (`?T` of `f<T>()` reaching the other side's slot), without guessing
-        // the equality. The pair itself defers both directions, and the
-        // finish drain judges it against the canonical spelling.
-        // Union-against-union keeps unifying positionally, which is what
-        // determines a `T?` target's slot. A union against a BARE variable
-        // is no such pair: equality entails exactly that the variable is the
-        // union, so it unifies - rustc equates an invariant argument the
-        // moment it relates (`Box<int | string> <: Box<?O>` solves `?O`
-        // there, not at the fixpoint).
-        let one_sided = match (a.kind(), b.kind()) {
-            (InferTy::Union(_), InferTy::Union(_)) => None,
-            (InferTy::Union(members), _) if !is_infer_var(&b) => Some((members, &b)),
-            (_, InferTy::Union(members)) if !is_infer_var(&a) => Some((members, &a)),
-            _ => None,
-        };
-        if let Some((members, other)) = one_sided {
-            for member in members {
-                // Report-only: the deferred pair below is the judge, so a
-                // failure here follows the anchorless-drop rule.
-                let _ = self.sub(member, other);
-            }
-            self.defer_eq(&a, &b);
-            return true;
+        // A union against a BARE variable falls through: equality entails
+        // exactly that the variable is the union, so it unifies - rustc
+        // equates an invariant argument the moment it relates
+        // (`Box<int | string> <: Box<?O>` solves `?O` there, not at the
+        // fixpoint).
+        let is_union = |ty: &Ty| matches!(ty.kind(), InferTy::Union(_));
+        if (is_union(&a) || is_union(&b)) && !is_infer_var(&a) && !is_infer_var(&b) {
+            return self.eq_unions(&a, &b);
         }
         let Err(error) = self.table.unify(&a, &b) else {
             return true;
@@ -558,6 +545,67 @@ impl<'db> InferenceContext<'db> {
             }
         }
         false
+    }
+
+    /// [`Self::eq_piece`] for a pair with a union on either side. A union is
+    /// a set, so the members both sides have are out of the question, and
+    /// each remaining one pairs with the other side's: by constructor where
+    /// that leaves one choice, else by position (which determines the slot
+    /// of a `T?`).
+    ///
+    /// Sides of unequal size have no pairing, and cannot grow one:
+    /// `A | B ≡ C` does not entail `A ≡ C` (`true | false` is `bool`). While
+    /// a member carries a variable the union is the spelling `union_of`
+    /// deferred, so the equality is not yet decidable - `[f(), g()]` joins
+    /// two open members that resolution makes identical. What IS entailed is
+    /// CONTAINMENT of every member, so relate those: that lands the bounds a
+    /// demand point later needs (`?T` of `f<T>()` reaching the other side's
+    /// slot), without guessing the equality. The pair itself defers both
+    /// directions, and the finish drain judges it against the canonical
+    /// spelling.
+    fn eq_unions(&mut self, a: &Ty, b: &Ty) -> bool {
+        let shared = |member: &Ty, others: &[Ty]| {
+            others
+                .iter()
+                .any(|other| member == other || self.cached_equivalent(member, other))
+        };
+        let (a_members, b_members) = (top_members(a), top_members(b));
+        let mut a_rest: Vec<Ty> = a_members
+            .iter()
+            .filter(|member| !shared(member, b_members))
+            .cloned()
+            .collect();
+        let mut b_rest: Vec<Ty> = b_members
+            .iter()
+            .filter(|member| !shared(member, a_members))
+            .cloned()
+            .collect();
+        if a_rest.len() != b_rest.len() {
+            // Report-only: the deferred pair is the judge, so a failure here
+            // follows the anchorless-drop rule.
+            for member in &a_rest {
+                let _ = self.sub(member, b);
+            }
+            for member in &b_rest {
+                let _ = self.sub(member, a);
+            }
+            self.defer_eq(a, b);
+            return true;
+        }
+        let mut ok = true;
+        for member in std::mem::take(&mut a_rest) {
+            match unique_home(&member, b_rest.iter().cloned()) {
+                Some(home) => {
+                    b_rest.retain(|other| *other != home);
+                    ok &= self.eq_piece(&member, &home);
+                }
+                None => a_rest.push(member),
+            }
+        }
+        for (member, other) in a_rest.iter().zip(&b_rest) {
+            ok &= self.eq_piece(member, other);
+        }
+        ok
     }
 
     /// rustc's universe check at a bound's deposit point: a variable minted
