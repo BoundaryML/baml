@@ -10,7 +10,7 @@ function probe_set(xs: int[], i: int) -> string {
   { xs[i] = 77; `${xs}` } catch_all_panics (e) { _ => "P" }
 }
 
-function main() -> string {
+function collections() -> string {
   let out = "";
   let xs: int[] = [];
   let n = 0;

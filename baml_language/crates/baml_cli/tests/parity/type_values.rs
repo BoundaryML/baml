@@ -27,8 +27,6 @@ function hash_number() -> int { hash_of(reflect.Type.of<int[]>()) }
 function bigint_hash_number() -> int { hash_of(reflect.Type.of<5n>()) }
 function names() -> string { `${reflect.Type.of<string | int>()}, ${reflect.Type.of<A>()}` }
 "#,
-    // `reflect.Type` has a `ToString` of its own.
-    own_hooks: true,
     rows: &[
         // Whether two types are equal, how many map entries they make, and
         // whether they hash alike.

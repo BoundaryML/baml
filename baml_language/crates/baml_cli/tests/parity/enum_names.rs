@@ -59,7 +59,6 @@ function stringify(c: Color) -> string { baml.json.stringify([c]) }
 
 function decode(s: string) -> string { declared(baml.json.decode<Color>(s)) }
 "#,
-    own_hooks: false,
     rows: &[
         // A variant goes by its rename, and not by its declared name.
         json!("echo", r#"{"c":"red"}"#, prints(r#""red""#)).known(WASM_SMALL, refuses("unknown variant `red` for enum `Color`"), NAMES),
