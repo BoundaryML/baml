@@ -106,7 +106,6 @@ impl HookLookup {
     }
 
     /// No hooks: every value gets its structural form.
-    #[cfg(stackless)]
     pub(crate) fn none() -> Self {
         Self(|_, _, _, _| false)
     }

@@ -46,7 +46,7 @@ use bex2_heap_types::{
 };
 
 use crate::{
-    display::{Formatted, Formatter},
+    display::{Formatted, Formatter, format_error_in_context},
     json::{
         DecodeErr, FastDecodeErr, JsonNode, JsonReadOpts, JsonTy, alloc_typed_map,
         alloc_typed_tuple_from_roots, check_map_key_type_decodable, empty_value_for_ty,
@@ -64,11 +64,11 @@ use crate::{
         DispatchBinaryFast, FastHashErr, HookKind, MAX_RECURSION_DEPTH, NeedsResumable,
         array_join_fast, array_push, array_truncate, compare_structural_depth_fast,
         compare_structural_fast, dispatch_binary_op_fast, find_equals_hash_method_idx,
-        finish_default_hasher_via_class, fold_hash_u32, format_error_value_structural,
-        format_stack_trace_value, format_value_fast, hash_structural_depth_fast,
-        hash_structural_fast, hash_value_depth_fast, hash_value_fast, instance_class_ref,
-        is_default_hasher, lock_container_rooted, lookup_class_hook, lookup_structural_iface,
-        map_capacity_locked, map_collect_locked_candidates, map_collect_seqlock_candidates_rooted,
+        finish_default_hasher_via_class, fold_hash_u32, format_stack_trace_value,
+        format_value_fast, hash_structural_depth_fast, hash_structural_fast, hash_value_depth_fast,
+        hash_value_fast, instance_class_ref, is_default_hasher, lock_container_rooted,
+        lookup_class_hook, lookup_structural_iface, map_capacity_locked,
+        map_collect_locked_candidates, map_collect_seqlock_candidates_rooted,
         map_entry_value_if_key_unchanged, map_finish_get_or_insert_locked,
         map_finish_remove_locked, map_finish_set_locked, map_get_fast, map_get_or_insert_fast,
         map_get_or_null_fast, map_has_fast, map_init_empty_locked, map_lookup_seqlock_fast,
@@ -4284,7 +4284,7 @@ pub unsafe extern "C" fn baml_rt_error_context_to_string_start(
         let trace_str = unsafe { format_stack_trace_value(w.get_root(r_trace)) };
         let _ = write!(text, "{trace_str}");
         let err_val = w.get_root(r_err);
-        let err_str = unsafe { format_error_value_structural(w, err_val) };
+        let err_str = unsafe { format_error_in_context(w, err_val) };
         let _ = write!(text, "\n{err_str}");
     }
     w.pop_roots_to(mark);

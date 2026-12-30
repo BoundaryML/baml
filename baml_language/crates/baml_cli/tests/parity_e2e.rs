@@ -83,6 +83,7 @@ macro_rules! programs {
 }
 
 programs!(
+    display,
     enum_names,
     files,
     json_args,
@@ -121,6 +122,8 @@ pub(crate) const WASM: &[Build] = &[Build::WasmSmall, Build::WasmFull];
 pub(crate) enum Outcome {
     /// Exit 0 and exactly this on stdout, less one final newline.
     Prints(&'static str),
+    /// Exit 0 and this many bytes on stdout, less one final newline.
+    PrintsBytes(usize),
     /// This exit code, nothing on stdout, and this text within stderr.
     Fails(i32, &'static str),
 }
@@ -249,6 +252,10 @@ impl Ran {
                 self.exit == Some(0)
                     && self.stdout.strip_suffix('\n').unwrap_or(&self.stdout) == text
             }
+            Outcome::PrintsBytes(count) => {
+                self.exit == Some(0)
+                    && self.stdout.strip_suffix('\n').unwrap_or(&self.stdout).len() == count
+            }
             Outcome::Fails(exit, text) => {
                 self.exit == Some(exit) && self.stdout.is_empty() && self.stderr.contains(text)
             }
@@ -258,10 +265,16 @@ impl Ran {
 
 impl std::fmt::Display for Ran {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let shown = |text: &str| match text.char_indices().nth(2000) {
+            Some((end, _)) => format!("{:?}... ({} bytes)", &text[..end], text.len()),
+            None => format!("{text:?}"),
+        };
         write!(
             f,
-            "exit {:?}, stdout {:?}, stderr {:?}",
-            self.exit, self.stdout, self.stderr
+            "exit {:?}, stdout {}, stderr {}",
+            self.exit,
+            shown(&self.stdout),
+            shown(&self.stderr)
         )
     }
 }

@@ -1,7 +1,7 @@
 //! Results whose classes write their own JSON. A program like this always gets
 //! the full codec, so both wasm builds run the same code.
 
-use crate::{Program, WASM, json, prints, throws};
+use crate::{Program, json, prints, throws};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
@@ -12,7 +12,39 @@ class Id {
     }
 }
 class Holder { id: Id, n: int }
+class Money {
+    cents: int
+    implements baml.ToString { function to_string(self) -> string { `$${self.cents}` } }
+}
+class Changer {
+    owner: Owner
+    implements baml.ToJson {
+        function to_json(self) -> baml.json.json { self.owner.after = "changed"; self.owner.list.push(9); "hook" }
+    }
+}
+class Owner { c: Changer?, after: string, list: int[] }
+class Refuser {
+    n: int
+    implements baml.ToJson {
+        function to_json(self) -> baml.json.json throws baml.json.SerializationError {
+            throw baml.json.SerializationError { message: "no", path: "", reason: "custom" }
+        }
+    }
+}
 
+function changed() -> Owner {
+    let o = Owner { c: null, after: "before", list: [1] };
+    o.c = Changer { owner: o };
+    o
+}
+function refused() -> map<string, unknown[]> { { "a": [1, Refuser { n: 1 }] } }
+function thrown() -> null { throw { "k": [Money { cents: 1 }, Money { cents: 2 }], "j": (Money { cents: 3 },) } }
+function grows() -> string {
+    let v: unknown = [Id { v: 1 }, Money { cents: 1 }, [{ "a": [{ "b": 1 }] }]];
+    let i = 0;
+    while (i < 6) { v = [v]; i += 1; }
+    `${baml.json.stringify(v)} ${string.from(v)}`
+}
 function one() -> Id { Id { v: 1 } }
 function two() -> Id[] { [Id { v: 1 }, Id { v: 2 }] }
 function nested() -> Holder { Holder { id: Id { v: 3 }, n: 4 } }
@@ -20,11 +52,18 @@ function nested() -> Holder { Holder { id: Id { v: 3 }, n: 4 } }
     own_hooks: true,
     rows: &[
         json!("one", "{}", prints(r#""id-1""#)),
-        json!("two", "{}", prints(r#"["id-1","id-2"]"#)).known(
-            WASM,
-            throws("deadlock"),
-            "waits for a hook that nobody runs",
-        ),
+        json!("two", "{}", prints(r#"["id-1","id-2"]"#)),
         json!("nested", "{}", prints(r#"{"id":"id-3","n":4}"#)),
+        // A list is read when the walk reaches it, a class when it is entered.
+        json!("changed", "{}", prints(r#"{"c":"hook","after":"before","list":[1,9]}"#)),
+        json!("refused", "{}", throws(r#"path: "[\"a\"][1]", reason: "unserializable""#)),
+        json!("thrown", "{}", throws(r#"{"k": [$1, $2], "j": ($3,)}"#)),
+        // The walk outgrows its first store of values after a hook ran.
+        json!(
+            "grows",
+            "{}",
+            prints(r#"[[[[[[["id-1",{"cents":1},[{"a":[{"b":1}]}]]]]]]]] [[[[[[[Id { v: 1 }, $1, [{"a": [{"b": 1}]}]]]]]]]]"#)
+        )
+        .env(&[("BAML_GC_STRESS", "1")]),
     ],
 };

@@ -18,8 +18,8 @@ use std::ptr::NonNull;
 use baml_type::{Literal, RealizedFunctionParamTy, RealizedTy, TyTemplate};
 use bex2_abi::{OSWorker, TAG_OBJ_TYPE, instance_slots_ptr, value_as_raw_ptr};
 use bex2_heap_types::{
-    ClassObject, EnumObject, EnumVariantObject, Object, ThinPtr, TypeAliasObject,
-    TypeHead, TypeObject, Value,
+    ClassObject, EnumObject, EnumVariantObject, Object, ThinPtr, TypeAliasObject, TypeHead,
+    TypeObject, Value,
 };
 
 use crate::{

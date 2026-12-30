@@ -214,9 +214,11 @@ fn write_float(f: f64, mut put: impl FnMut(&str)) {
     // At most 25 bytes: sign, 17 digits, point, and an exponent.
     let _ = write!(text, "{f:e}");
     // Two decimals can be equally short and equally close, such as
-    // 1658206780088562.2 and .3 for a float ending in .25. Rust takes the upper
-    // one. JavaScript and `serde_json` take the even one, as rounding the exact
-    // value to that many digits does. A tie needs 16 digits.
+    // 1658206780088562.2 and .3 for a float ending in .25. Rust writes the upper
+    // one. JavaScript and `serde_json` write the even one, which is also what
+    // rounding the exact value to that many digits gives. Floats are closer
+    // together just below a power of two, so there the result may be another
+    // float.
     let digits = text.as_str().bytes().take_while(|&b| b != b'e');
     let (count, last) = digits
         .filter(u8::is_ascii_digit)
@@ -224,8 +226,6 @@ fn write_float(f: f64, mut put: impl FnMut(&str)) {
     if count >= 16 && last % 2 == 1 {
         let mut even = Ascii::new();
         let _ = write!(even, "{f:.*e}", count - 1);
-        // Below a power of two floats are closer together, so there the rounded
-        // value can be a different float.
         if f.to_bits() << 12 != 0 || even.as_str().parse() == Ok(f) {
             text = even;
         }
@@ -494,7 +494,9 @@ impl JsonSink for JsonText {
     }
 
     fn failure(&self) -> Option<&'static str> {
-        self.failure
+        // Growing usually leaves more room than was asked for.
+        let too_large = self.out.len() > MAX_OUTPUT_BYTES;
+        self.failure.or(too_large.then_some(TOO_LARGE))
     }
 
     fn finish(&mut self, w: &mut OSWorker) -> Value {
@@ -508,7 +510,8 @@ pub(crate) struct JsonTree {
     /// The keys of the open objects whose member values are still to come.
     keys: Vec<String>,
     root: JsonNode,
-    /// Approximate size of the tree.
+    /// The least this would take as text, so that a tree is never refused
+    /// where text would not be.
     bytes: usize,
 }
 
@@ -523,7 +526,8 @@ impl JsonTree {
     }
 
     fn put(&mut self, node: JsonNode) {
-        self.bytes += size_of::<JsonNode>();
+        // A character and a comma.
+        self.bytes += 2;
         match self.open.last_mut() {
             Some(JsonNode::Array(items)) => items.push(node),
             Some(JsonNode::Object(entries)) => {
@@ -559,7 +563,10 @@ impl JsonSink for JsonTree {
     }
 
     unsafe fn bigint(&mut self, val: Value) {
-        self.put(JsonNode::BigInt(unsafe { bigint_to_num(val) }));
+        let num = unsafe { bigint_to_num(val) };
+        // Over three bits make a digit.
+        self.bytes += usize::try_from(num.bits() / 4).unwrap_or(usize::MAX);
+        self.put(JsonNode::BigInt(num));
     }
 
     fn string(&mut self, s: &str) {
@@ -582,7 +589,7 @@ impl JsonSink for JsonTree {
     }
 
     fn key(&mut self, key: &str) {
-        self.bytes += size_of::<String>() + key.len();
+        self.bytes += key.len() + 3;
         self.keys.push(key.to_owned());
     }
 
@@ -1066,7 +1073,9 @@ impl<S: JsonSink> Encoder<S> {
             }
             ObjectLayout::Map => {
                 let root = self.enter(w, roots, val, "map")?;
-                check_map_key_type_serializable(w, value_as_raw_ptr(val).cast())?;
+                // `enter` may have moved the map.
+                let map = value_as_raw_ptr(roots.get(w, root)).cast();
+                check_map_key_type_serializable(w, map)?;
                 let (first, len) = roots.push_map_entries(w, root);
                 let all_strings = (0..len).all(|i| {
                     let key = roots.get(w, first + 2 * i);

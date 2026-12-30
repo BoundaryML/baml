@@ -5,10 +5,12 @@
 //! `ToString` hook ([`Formatted::Hook`]); `resumable::FormatDriver` runs the
 //! hook and continues the walk.
 
-use std::{fmt::Write as _, sync::atomic::Ordering};
+use std::{borrow::Cow, fmt::Write as _, sync::atomic::Ordering};
 
 use bex2_abi::{OSWorker, value_as_raw_ptr, value_layout};
-use bex2_heap_types::{CellObject, EnumVariantObject, ObjectLayout, TypeObject, Value};
+use bex2_heap_types::{
+    CellObject, ClassObject, EnumVariantObject, ObjectLayout, Ref, TypeObject, Value,
+};
 
 use crate::{
     json_encode::write_bigint,
@@ -27,7 +29,7 @@ use crate::{
 const MAX_NODES: usize = 256;
 
 /// The most text one container shows. A string on its own is never cut.
-pub(crate) const FORMAT_MAX_BYTES: usize = 64 * 1024;
+const FORMAT_MAX_BYTES: usize = 64 * 1024;
 
 /// What stands for a cycle or for anything left out.
 const ELIDED: &str = "<...>";
@@ -77,6 +79,10 @@ struct Task {
 pub(crate) struct Formatter {
     out: String,
     hooks: HookLookup,
+    /// For the copy of an error under its traceback, which should stay short:
+    /// writes `user.Point` rather than `Point`, counts every value as a
+    /// container, and cuts a long string instead of leaving it out.
+    in_traceback: bool,
     frames: Vec<Frame>,
     active: ActiveContainers,
     /// Containers left before the text is cut.
@@ -92,6 +98,7 @@ impl Formatter {
         Self {
             out: String::new(),
             hooks,
+            in_traceback: false,
             frames: Vec::new(),
             active: ActiveContainers::new(),
             nodes: MAX_NODES,
@@ -159,6 +166,18 @@ impl Formatter {
 
     /// Writes a value with no parts, or [`ELIDED`] if it no longer fits.
     fn leaf(&mut self, s: &str) {
+        if self.in_traceback {
+            if self.nodes == 0 {
+                return self.elide();
+            }
+            self.nodes -= 1;
+            if s.len() > self.bytes {
+                self.out.push_str(&s[..s.floor_char_boundary(self.bytes)]);
+                self.out.push_str(ELIDED);
+                self.bytes = 0;
+                return;
+            }
+        }
         if self.frames.is_empty() {
             self.out.push_str(s);
         } else if s.len() <= self.bytes {
@@ -179,6 +198,10 @@ impl Formatter {
     fn elide(&mut self) {
         if !self.frames.is_empty() {
             self.bytes = self.bytes.saturating_sub(ELIDED.len());
+        }
+        if self.in_traceback && self.nodes == 0 {
+            // Say so once, not for every value left.
+            self.bytes = 0;
         }
         self.out.push_str(ELIDED);
     }
@@ -330,6 +353,10 @@ impl Formatter {
                 let s = unsafe { read_str(val) }.unwrap_or_default();
                 if !nested {
                     self.leaf(s);
+                } else if self.in_traceback {
+                    // Escaping makes it no shorter, so this is all that fits.
+                    let s = &s[..s.floor_char_boundary(self.bytes)];
+                    self.leaf(&format!("{s:?}"));
                 } else if s.len() + 2 > self.bytes {
                     // Does not fit even before escaping.
                     self.bytes = 0;
@@ -366,7 +393,7 @@ impl Formatter {
                     self.waiting = Some((root, nested));
                     return Some(Err(Formatted::Hook(root)));
                 }
-                self.leaf(cls.name());
+                self.leaf(&self.class_name(&cls));
             }
             ObjectLayout::Cell => {
                 if self.nodes == 0 {
@@ -374,9 +401,10 @@ impl Formatter {
                     return None;
                 }
                 self.nodes -= 1;
-                let cell = unsafe { &*value_as_raw_ptr(val).cast::<CellObject>() };
-                let inner = cell.value.get_relaxed();
                 let root = roots.push(w, val);
+                // The push may have moved the cell.
+                let cell = value_as_raw_ptr(roots.get(w, root)).cast::<CellObject>();
+                let inner = unsafe { &*cell }.value.get_relaxed();
                 self.push_frame(root, FrameKind::Cell);
                 return Some(Ok(Task {
                     val: inner,
@@ -444,16 +472,24 @@ impl Formatter {
                 }
                 if bare {
                     roots.truncate(w, root);
-                    self.leaf(cls.name());
+                    self.leaf(&self.class_name(&cls));
                     return None;
                 }
-                self.glue(cls.name());
+                self.glue(&self.class_name(&cls));
                 self.glue(" { ");
                 FrameKind::Instance
             }
         };
         self.push_frame(root, kind);
         None
+    }
+
+    fn class_name<'a>(&self, cls: &'a Ref<'_, ClassObject>) -> Cow<'a, str> {
+        if self.in_traceback {
+            Cow::Owned(qualified_class_name(*cls))
+        } else {
+            Cow::Borrowed(cls.name())
+        }
     }
 
     fn push_frame(&mut self, root: usize, kind: FrameKind) {
@@ -493,6 +529,27 @@ impl Formatter {
     }
 }
 
+/// Qualified class display name for diagnostic error rendering (`pkg.ns.Name`,
+/// preserving `user.` and `baml.` prefixes identically to `bex_vm`).
+fn qualified_class_name(cls_ref: Ref<'_, ClassObject>) -> String {
+    let pkg: Option<String> = cls_ref.package().and_then(|p| {
+        let pkg_ref = unsafe { p.as_ref() };
+        let name: &str = &pkg_ref.claimed_name;
+        (!name.is_empty()).then(|| name.to_owned())
+    });
+    let ns = cls_ref
+        .namespace_path()
+        .as_deref()
+        .filter(|s| !s.is_empty());
+    let name: &str = cls_ref.name();
+    match (pkg.as_deref(), ns) {
+        (Some(p), Some(n)) => format!("{p}.{n}.{name}"),
+        (Some(p), None) => format!("{p}.{name}"),
+        (None, Some(n)) => format!("{n}.{name}"),
+        (None, None) => name.to_owned(),
+    }
+}
+
 fn format_with(
     w: &mut OSWorker,
     val: Value,
@@ -528,6 +585,20 @@ pub(crate) unsafe fn format_value_fast(
 /// `val` must be a live value.
 pub unsafe fn format_value_to_string(w: &mut OSWorker, val: Value) -> Option<String> {
     unsafe { format_value_fast(w, val, false) }.ok()
+}
+
+/// Formats a caught error for `baml.errors.Context.to_string()`: no custom hooks,
+/// and qualified class names (`user.ns.MyError`, `baml.panics.DivisionByZero`).
+///
+/// # Safety
+/// `val` must be a live value.
+pub(crate) unsafe fn format_error_in_context(w: &mut OSWorker, val: Value) -> String {
+    let roots = WorkerRoots::new(w);
+    let mut formatter = Formatter::new(HookLookup::none());
+    formatter.in_traceback = true;
+    formatter.start(w, &roots, val, false);
+    roots.truncate(w, 0);
+    formatter.take_text()
 }
 
 /// Formats `val` by its structure alone, for places where no BAML code can run.
