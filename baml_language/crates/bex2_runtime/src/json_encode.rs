@@ -280,48 +280,72 @@ fn write_float(f: f64, mut put: impl FnMut(&str)) {
 
 /// Appends the base-10 text of canonical little-endian two's-complement limbs.
 pub(crate) fn write_twos_comp_decimal(limbs: &[u64], out: &mut String) {
-    const BASE: u64 = 1_000_000_000;
+    /// The most digits a limb holds.
+    const BASE: u64 = 10_u64.pow(19);
+    /// `floor((2^128 - 1) / BASE) - 2^64`, for dividing by multiplying.
+    #[allow(clippy::cast_possible_truncation)]
+    const INVERSE: u64 = (u128::MAX / BASE as u128) as u64;
+    /// Divides `high * 2^64 + low` by `BASE`, `high` being less than `BASE`:
+    /// Möller and Granlund, "Improved division by invariant integers",
+    /// algorithm 4. It needs the top bit of `BASE`, which is set.
+    #[inline]
+    fn divide(high: u64, low: u64) -> (u64, u64) {
+        let guess =
+            u128::from(INVERSE) * u128::from(high) + ((u128::from(high) << 64) | u128::from(low));
+        #[allow(clippy::cast_possible_truncation)]
+        let (mut quot, bound) = (((guess >> 64) as u64).wrapping_add(1), guess as u64);
+        let mut rem = low.wrapping_sub(quot.wrapping_mul(BASE));
+        if rem > bound {
+            quot = quot.wrapping_sub(1);
+            rem = rem.wrapping_add(BASE);
+        }
+        if rem >= BASE {
+            quot = quot.wrapping_add(1);
+            rem -= BASE;
+        }
+        (quot, rem)
+    }
+    if let [limb] = limbs {
+        let _ = write!(out, "{}", limb.cast_signed());
+        return;
+    }
     let negative = limbs.last().is_some_and(|&l| l >> 63 == 1);
     let mut carry = negative;
-    // The magnitude, most significant half first.
-    let mut halves: Vec<u32> = Vec::with_capacity(limbs.len() * 2);
-    for &limb in limbs {
-        let mut limb = limb;
-        if negative {
-            (limb, carry) = (!limb).overflowing_add(u64::from(carry));
+    let mut rest = limbs.to_vec();
+    if negative {
+        for limb in &mut rest {
+            (*limb, carry) = (!*limb).overflowing_add(u64::from(carry));
         }
-        #[allow(clippy::cast_possible_truncation)]
-        halves.extend([limb as u32, (limb >> 32) as u32]);
     }
-    halves.reverse();
-    // Nine digits per round, least significant first.
-    let mut chunks: Vec<u32> = Vec::new();
-    let mut top = 0;
+    // Least significant first.
+    let mut chunks: Vec<u64> = Vec::with_capacity(rest.len() + rest.len() / 64 + 1);
     loop {
-        while halves.get(top) == Some(&0) {
-            top += 1;
+        while rest.last() == Some(&0) {
+            rest.pop();
         }
-        if top == halves.len() {
+        if rest.is_empty() {
             break;
         }
-        let mut rem = 0u64;
-        for half in &mut halves[top..] {
-            let cur = (rem << 32) | u64::from(*half);
-            #[allow(clippy::cast_possible_truncation)]
-            {
-                *half = (cur / BASE) as u32;
+        // One pass divides several times over, which lets the processor work on
+        // the divisions in parallel.
+        let mut rems = [0; 4];
+        let rems = &mut rems[..if rest.len() < 8 { 1 } else { 4 }];
+        for limb in rest.iter_mut().rev() {
+            for rem in &mut *rems {
+                (*limb, *rem) = divide(*rem, *limb);
             }
-            rem = cur % BASE;
         }
-        #[allow(clippy::cast_possible_truncation)]
-        chunks.push(rem as u32);
+        chunks.extend_from_slice(rems);
+    }
+    while chunks.last() == Some(&0) {
+        chunks.pop();
     }
     if negative {
         out.push('-');
     }
     let _ = write!(out, "{}", chunks.pop().unwrap_or(0));
     for chunk in chunks.iter().rev() {
-        let _ = write!(out, "{chunk:09}");
+        let _ = write!(out, "{chunk:019}");
     }
 }
 
