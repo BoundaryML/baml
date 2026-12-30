@@ -962,12 +962,12 @@ jobs:
               -p baml_tests \
               --lib \
               --test core_tests \
-              --test dynamic_load_tests \
+              --test graft_scion_tests \
               --test wasm_abi_drift \
               --test wasm_differential_e2e \
               --test pack_wasm_e2e \
               --test wasm_e2e \
-              -E 'package(baml_wasm) | (package(bex2_runtime) & (binary(=dynamic_load_tests) | binary(=wasm_abi_drift))) | (package(baml_wasm_compiler) & kind(lib)) | package(baml_release) | (package(baml_cli) & (binary(=wasm_differential_e2e) | binary(=pack_wasm_e2e))) | (package(baml_tests) & binary(=wasm_e2e))'
+              -E 'package(baml_wasm) | (package(bex2_runtime) & (binary(=graft_scion_tests) | binary(=wasm_abi_drift))) | (package(baml_wasm_compiler) & kind(lib)) | package(baml_release) | (package(baml_cli) & (binary(=wasm_differential_e2e) | binary(=pack_wasm_e2e))) | (package(baml_tests) & binary(=wasm_e2e))'
           else
             cargo nextest run \
               -p baml_release \

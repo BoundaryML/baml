@@ -806,8 +806,6 @@ pub unsafe fn commit_prepared_scion(
             own_tags: prepared.own_tags,
             type_base: prepared.type_base,
             type_end: prepared.type_end,
-            global_base: prepared.global_base,
-            own_globals: prepared.own_globals,
             type_templates: templates,
             interface_assoc_names,
             interface_requires,
