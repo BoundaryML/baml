@@ -727,12 +727,6 @@ fn lower_local_funcs_parallel<'db>(
             let _ = interface_digest(db, pkg_root);
         }
     }
-    if let Some(seeded) = db.seeded_throw_facts() {
-        let _ = seeded.by_file(db);
-    }
-    if let Some(seeded) = db.seeded_callable_throws() {
-        let _ = seeded.by_file(db);
-    }
     if let Some(seeded) = db.seeded_stdlib_interface() {
         let _ = seeded.by_package(db);
     }
