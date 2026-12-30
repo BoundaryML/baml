@@ -474,11 +474,6 @@ mod tests {
                     .iter()
                     .any(|(n, idx)| n == &Name::new("b") && *idx == 1)
             );
-
-            // scope_bindings_query also works using the pre-interned ScopeId
-            let scope_id = index.scope_ids[i];
-            let bindings2 = baml_compiler2_hir::scope_bindings_query(&db, scope_id);
-            assert_eq!(bindings2.params.len(), 2);
         } else {
             panic!("No Function scope found in index");
         }

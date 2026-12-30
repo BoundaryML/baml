@@ -69,17 +69,9 @@ pub type HostValueHold = Arc<dyn Any + Send + Sync>;
 
 static CLASS: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
 
-/// Records the program's `baml.host.Value` class for [`new_host_value`].
+/// Records the program's `baml.host.Value` class for [`new_host_value_of`].
 pub fn set_host_value_class(class: ClassRef) {
     CLASS.store(class.addr().as_ptr().cast::<u8>(), Ordering::Release);
-}
-
-pub fn new_host_value(cx: &mut Cx, call: u64, token: u64) -> Result<Value, String> {
-    let class = CLASS.load(Ordering::Acquire);
-    if class.is_null() {
-        return Err("this library has no `baml.host.Value`".to_string());
-    }
-    Ok(new_host_value_of(cx, class.cast_const(), call, token))
 }
 
 pub fn new_host_value_of(cx: &mut Cx, class: *const u8, call: u64, token: u64) -> Value {

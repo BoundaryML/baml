@@ -563,12 +563,6 @@ pub fn bind<G: PackageGraph>(
 pub struct EdgePath(pub Vec<Name>);
 
 impl EdgePath {
-    /// The owning package itself.
-    #[must_use]
-    pub const fn own() -> Self {
-        Self(Vec::new())
-    }
-
     /// Whether this is the owning package itself.
     #[must_use]
     pub fn is_own(&self) -> bool {

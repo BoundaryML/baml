@@ -416,12 +416,6 @@ pub fn encode_with_format_for_test<T: BorshSerialize>(
         .map(|(artifact, _)| artifact)
 }
 
-/// Wrap an already-serialized payload in a versioned artifact envelope.
-pub fn encode_payload(kind: ArtifactKind, payload: &[u8]) -> Result<Vec<u8>, Error> {
-    encode_payload_with_metadata(FORMAT_VERSION, BUILD_FINGERPRINT, kind, payload)
-        .map(|(artifact, _)| artifact)
-}
-
 fn encode_payload_with_metadata(
     artifact_format: u32,
     build_fingerprint: &str,

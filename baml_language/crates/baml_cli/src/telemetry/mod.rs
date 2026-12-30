@@ -62,13 +62,6 @@ pub(crate) use storage::{InvocationGuard, Telemetry};
 /// CLI never has to change even if that target moves later.
 pub(crate) const TELEMETRY_URL: &str = "https://boundaryml.com/telemetry";
 
-/// Record a telemetry event from anywhere in the crate. Fire-and-forget:
-/// one atomic file append (~10µs), no HTTP, no guard to hold. See the
-/// module docs for how to add a new event type.
-pub(crate) fn record(event: TelemetryEvent) {
-    Telemetry::global().record(event);
-}
-
 /// Per-invocation wiring for `commands.rs::run`: prints the first-run
 /// notice if it's never been shown, records the `cli_invocation` event,
 /// and returns a guard whose drop seals the queue file and spawns the

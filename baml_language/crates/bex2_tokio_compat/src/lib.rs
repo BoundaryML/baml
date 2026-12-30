@@ -2,7 +2,7 @@
 //! that depend on third-party Tokio-coupled Rust crates (e.g., `sqlx`, `tonic`, `aws-sdk`).
 //!
 //! Never linked by `bex2_scheduler`, `bex2_runtime`, pure-compute binaries, or
-//! first-party `std_*` crates once migrated off `bex2_io_core`.
+//! first-party `std_*` crates.
 //!
 //! - **Native**: lazily initializes a slim multi-threaded Tokio runtime
 //!   (`"bex2-tokio-compat"`) on first call to [`TokioBridge::runtime_handle`],

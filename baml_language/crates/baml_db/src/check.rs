@@ -29,8 +29,7 @@
 //! ## Example
 //!
 //! ```ignore
-//! let result = db.check();
-//! for diag in &result.diagnostics {
+//! for diag in &collect_compiler2_diagnostics(&db) {
 //!     println!("{}", diag.message);
 //! }
 //! ```
@@ -51,17 +50,6 @@ use text_size::TextRange;
 use crate::ProjectDatabase;
 
 // ── Project-level collectors ─────────────────────────────────────────────────
-
-/// Result of checking a project, containing diagnostics and metadata for rendering.
-#[derive(Debug)]
-pub struct CheckResult {
-    /// The collected diagnostics.
-    pub diagnostics: Vec<Diagnostic>,
-    /// Maps `FileId` to source text for diagnostic rendering.
-    pub sources: HashMap<FileId, String>,
-    /// Maps `FileId` to file path (for URL generation).
-    pub file_paths: HashMap<FileId, std::path::PathBuf>,
-}
 
 /// Collect all diagnostics from a project using the compiler2 pipeline.
 ///
@@ -397,31 +385,6 @@ pub(crate) fn sort_diagnostics(diagnostics: &mut [Diagnostic]) {
 }
 
 impl ProjectDatabase {
-    /// Check the entire project and return all diagnostics.
-    ///
-    /// This is the centralized entry point for diagnostic collection, replacing
-    /// the duplicated logic in the LSP server and test infrastructure.
-    ///
-    /// Returns a `CheckResult` containing diagnostics and metadata for rendering
-    /// (sources and paths of every checked file, stdlib included).
-    pub fn check(&self) -> CheckResult {
-        let mut sources: HashMap<FileId, String> = HashMap::new();
-        let mut file_paths: HashMap<FileId, std::path::PathBuf> = HashMap::new();
-        for file in baml_compiler2_hir::compiler2_all_files(self) {
-            let file_id = file.file_id(self);
-            sources.insert(file_id, file.written_text(self).to_string());
-            file_paths.insert(file_id, self.file_location(file).to_path_buf());
-        }
-
-        let diagnostics = collect_compiler2_diagnostics(self);
-
-        CheckResult {
-            diagnostics,
-            sources,
-            file_paths,
-        }
-    }
-
     /// Check a single file and return diagnostics for that file only.
     ///
     /// Note: This still requires the full project context for type checking.
@@ -3226,8 +3189,7 @@ interface Pair<A, B> {
     fn test_check_parse_error() {
         let (db, _file) = single_file("class Foo {");
 
-        let result = db.check();
-        assert!(!result.diagnostics.is_empty());
+        assert!(!collect_compiler2_diagnostics(&db).is_empty());
     }
 
     #[test]

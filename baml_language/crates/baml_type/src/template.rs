@@ -130,46 +130,6 @@ impl<N: Clone + PartialEq> TyTemplateOrigins<N> {
         })
     }
 
-    /// Project these origins through a future's value type.
-    pub fn future_value(&self) -> Self {
-        self.project(|origin| match origin {
-            TyTemplate::Future(value, _) => Some(value.as_ref().clone()),
-            _ => None,
-        })
-    }
-
-    /// Project these origins through a future's error type.
-    pub fn future_error(&self) -> Self {
-        self.project(|origin| match origin {
-            TyTemplate::Future(_, error) => Some(error.as_ref().clone()),
-            _ => None,
-        })
-    }
-
-    /// Project these origins through a function parameter.
-    pub fn function_param(&self, index: usize) -> Self {
-        self.project(|origin| match origin {
-            TyTemplate::Function { params, .. } => params.get(index).map(|param| param.ty.clone()),
-            _ => None,
-        })
-    }
-
-    /// Project these origins through a function return type.
-    pub fn function_return(&self) -> Self {
-        self.project(|origin| match origin {
-            TyTemplate::Function { ret, .. } => Some(ret.as_ref().clone()),
-            _ => None,
-        })
-    }
-
-    /// Project these origins through a function throws type.
-    pub fn function_throws(&self) -> Self {
-        self.project(|origin| match origin {
-            TyTemplate::Function { throws, .. } => Some(throws.as_ref().clone()),
-            _ => None,
-        })
-    }
-
     fn project(&self, mut project: impl FnMut(&TyTemplate<N>) -> Option<TyTemplate<N>>) -> Self {
         Self(
             self.0

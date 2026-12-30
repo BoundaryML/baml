@@ -630,13 +630,6 @@ impl IngressScheduler {
         Ok(())
     }
 
-    #[must_use]
-    pub fn negotiated_capabilities(&self, session_id: SessionId) -> Option<Arc<serde_json::Value>> {
-        self.sessions
-            .get(&session_id)
-            .and_then(|session| session.capabilities.clone())
-    }
-
     /// Records an applied didOpen. Call this from the mutation handler's commit
     /// point, not merely when the notification is admitted.
     pub fn record_document_open(

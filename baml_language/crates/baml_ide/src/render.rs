@@ -186,12 +186,6 @@ impl TyRenderStrategy<DeclName> for IdeTyRender<'_, '_> {
     }
 }
 
-/// The canonical path of a declaration: every package spelled as the
-/// program spells it, nothing elided.
-pub fn canonical_path(db: &dyn baml_compiler2_hir::Db, qtn: &DeclName) -> String {
-    Viewpoint::canonical(db).path(qtn)
-}
-
 /// The addressable spelling of a declaration as `viewer`'s root namespace
 /// writes it: the shortest form that pastes back into `baml describe`, which
 /// resolves from there — a builtin companion's lowercase alias (`string`);
@@ -260,19 +254,6 @@ pub fn display_ty_canonical_for_file(
 ) -> String {
     ty.render_with(&IdeTyRender {
         viewpoint: &Viewpoint::for_file(db, file),
-        collapse_aliases: Some(lang_roots(db)),
-    })
-}
-
-/// Render `ty` for an owner line where no reader is looking (a symbol
-/// listing): full canonical paths, with builtin companion classes collapsed
-/// to their reader-facing alias (`baml.String` → `string`). Combined with
-/// `class_self_ty`'s builtin bridging this spells a method's container the
-/// way the reader writes the receiver: `T[]`, `map<K, V>`, `string`,
-/// `user.util.Widget<T>`.
-pub fn display_owner_ty(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> String {
-    ty.render_with(&IdeTyRender {
-        viewpoint: &Viewpoint::canonical(db),
         collapse_aliases: Some(lang_roots(db)),
     })
 }

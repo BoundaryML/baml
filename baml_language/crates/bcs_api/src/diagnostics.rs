@@ -170,9 +170,6 @@ pub struct Diagnostic {
 }
 
 impl Context {
-    pub fn connection_failed(&self, outcome: Outcome) -> Diagnostic {
-        self.diagnostic(FailureKind::Transport, outcome)
-    }
     pub fn rejected(&self, status: u16, outcome: Outcome) -> Diagnostic {
         self.diagnostic(FailureKind::from_status(status), outcome)
     }

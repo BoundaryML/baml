@@ -64,15 +64,6 @@ pub enum Product {
     Wrapper,
 }
 
-impl Product {
-    pub fn tag_prefix(self) -> &'static str {
-        match self {
-            Product::Toolchain => "baml-language",
-            Product::Wrapper => "baml-wrapper",
-        }
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum FetchError {
     #[error("network error fetching {url}: {source}")]
@@ -191,18 +182,6 @@ impl Fetcher {
         Ok(archive)
     }
 
-    /// Pull a single binary out of the release archive. Used by `baml pack`
-    /// (to embed `baml-pack-host`). Deliberately skips archive layout
-    /// validation: requiring the playground assets / vsix here would make
-    /// `baml pack` fail on an archive that has a perfectly good host binary.
-    /// Extraction itself errors with
-    /// `BinaryNotInArchive` if the requested binary is absent.
-    pub fn fetch_binary(&self, binary_name: &str) -> Result<Vec<u8>, FetchError> {
-        let url = self.artifact_url();
-        let archive = self.download_and_verify()?;
-        extract_binary_from_archive(&archive, &url, binary_name)
-    }
-
     /// Pull every regular file under `prefix` (a relative directory such as
     /// `lib/x86_64-unknown-linux-musl`) out of the release archive. Used by
     /// `--native --target <T>` to fetch the target's runtime and stdlib
@@ -272,36 +251,12 @@ pub fn validate_target_lib_triple(target: &str) -> Result<&str> {
     }
 }
 
-pub fn release_archive_filename(product: Product, version: &str, target: &str) -> String {
-    let ext = if target.ends_with("windows-msvc") {
-        "zip"
-    } else {
-        "tar.gz"
-    };
-    format!("{}-{version}-{target}.{ext}", product.tag_prefix())
-}
-
 pub fn validate_sha256(hash: &str) -> Result<String> {
     if hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
         Ok(hash.to_ascii_lowercase())
     } else {
         anyhow::bail!("invalid SHA-256 checksum `{hash}`")
     }
-}
-
-pub fn verify_release_archive_checksum_text(
-    archive_bytes: &[u8],
-    archive_url: &str,
-    checksum_text: &str,
-) -> Result<(), FetchError> {
-    let archive_name = archive_url.rsplit('/').next().unwrap_or(archive_url);
-    let expected = parse_release_checksum(checksum_text, archive_name).map_err(|_| {
-        FetchError::BinaryNotInArchive {
-            name: archive_name.to_string(),
-        }
-    })?;
-    let got = format!("{:x}", Sha256::digest(archive_bytes));
-    compare_sha256(archive_url, &expected, &got)
 }
 
 pub fn verify_sha256(
@@ -327,22 +282,6 @@ fn compare_sha256(archive_url: &str, expected: &str, got: &str) -> Result<(), Fe
         });
     }
     Ok(())
-}
-
-pub fn parse_release_checksum(checksum_text: &str, archive_name: &str) -> Result<String> {
-    for line in checksum_text.lines() {
-        let mut parts = line.split_whitespace();
-        let Some(hash) = parts.next() else {
-            continue;
-        };
-        let Some(name) = parts.next() else {
-            continue;
-        };
-        if name == archive_name {
-            return validate_sha256(hash);
-        }
-    }
-    anyhow::bail!("Checksum file did not contain an entry for {archive_name}")
 }
 
 /// Accept secure downloads and explicit loopback HTTP development servers.
@@ -450,61 +389,6 @@ fn download_bytes(url: &str) -> Result<Vec<u8>, FetchError> {
             status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
         })
     }
-}
-
-pub fn extract_binary_from_archive(
-    archive_bytes: &[u8],
-    url: &str,
-    binary_name: &str,
-) -> Result<Vec<u8>, FetchError> {
-    if archive_url_is_zip(url) {
-        extract_binary_from_zip(archive_bytes, binary_name)
-    } else {
-        extract_binary_from_tar_gz(archive_bytes, binary_name)
-    }
-}
-
-fn extract_binary_from_tar_gz(
-    archive_bytes: &[u8],
-    binary_name: &str,
-) -> Result<Vec<u8>, FetchError> {
-    let decoder = flate2::read::GzDecoder::new(Cursor::new(archive_bytes));
-    let mut archive = tar::Archive::new(decoder);
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        if entry
-            .path()
-            .ok()
-            .and_then(|path| path.file_name().map(|name| name == binary_name))
-            .unwrap_or(false)
-        {
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes)?;
-            return Ok(bytes);
-        }
-    }
-    Err(FetchError::BinaryNotInArchive {
-        name: binary_name.to_string(),
-    })
-}
-
-fn extract_binary_from_zip(archive_bytes: &[u8], binary_name: &str) -> Result<Vec<u8>, FetchError> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(archive_bytes))?;
-    for i in 0..archive.len() {
-        let mut file = archive.by_index(i)?;
-        if Path::new(file.name())
-            .file_name()
-            .map(|name| name == binary_name)
-            .unwrap_or(false)
-        {
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)?;
-            return Ok(bytes);
-        }
-    }
-    Err(FetchError::BinaryNotInArchive {
-        name: binary_name.to_string(),
-    })
 }
 
 /// Extract every regular file below `prefix` from a toolchain archive, keyed by
@@ -644,38 +528,6 @@ mod tests {
     }
 
     #[test]
-    fn test_release_archive_filename_uses_platform_extension() {
-        assert_eq!(
-            release_archive_filename(
-                Product::Toolchain,
-                "1.2.3-nightly.20260602.a",
-                "x86_64-unknown-linux-gnu"
-            ),
-            "baml-language-1.2.3-nightly.20260602.a-x86_64-unknown-linux-gnu.tar.gz"
-        );
-        assert_eq!(
-            release_archive_filename(Product::Wrapper, "0.1.0", "aarch64-pc-windows-msvc"),
-            "baml-wrapper-0.1.0-aarch64-pc-windows-msvc.zip"
-        );
-    }
-
-    #[test]
-    fn test_verify_release_archive_checksum_text() {
-        let archive_name = "baml-language-1.2.3-nightly.20260602.a-x86_64-unknown-linux-gnu.tar.gz";
-        let archive_url = format!("https://example.com/releases/{archive_name}");
-        let archive_bytes = b"fake archive bytes";
-        let digest = format!("{:x}", Sha256::digest(archive_bytes));
-        let checksum_text = format!("{digest}  {archive_name}\n");
-
-        verify_release_archive_checksum_text(archive_bytes, &archive_url, &checksum_text).unwrap();
-
-        let err =
-            verify_release_archive_checksum_text(b"different bytes", &archive_url, &checksum_text)
-                .unwrap_err();
-        assert!(format!("{err}").contains("sha256 mismatch"));
-    }
-
-    #[test]
     fn test_validate_release_target_triple_accepts_supported_targets() {
         for target in SUPPORTED_RELEASE_TARGETS {
             assert_eq!(validate_release_target_triple(target).unwrap(), *target);
@@ -688,59 +540,6 @@ mod tests {
         let msg = format!("{err}");
         assert!(msg.contains("unsupported release target"), "got: {msg}");
         assert!(msg.contains("aarch64-pc-windows-msvc"), "got: {msg}");
-    }
-
-    #[test]
-    fn test_extract_binary_from_tar_gz() {
-        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        {
-            let mut builder = tar::Builder::new(&mut gzip);
-            let bytes = b"fake host";
-            let mut header = tar::Header::new_gnu();
-            header.set_size(bytes.len() as u64);
-            header.set_mode(0o755);
-            header.set_cksum();
-            builder
-                .append_data(&mut header, "nested/baml-pack-host", &bytes[..])
-                .unwrap();
-            builder.finish().unwrap();
-        }
-        let archive = gzip.finish().unwrap();
-        assert_eq!(
-            extract_binary_from_archive(
-                &archive,
-                "https://example.com/baml-language-1.2.3-x86_64-unknown-linux-gnu.tar.gz",
-                "baml-pack-host"
-            )
-            .unwrap(),
-            b"fake host"
-        );
-    }
-
-    #[test]
-    fn test_extract_binary_from_zip() {
-        use std::io::Write;
-
-        let mut archive = Cursor::new(Vec::new());
-        {
-            let mut zip = zip::ZipWriter::new(&mut archive);
-            zip.start_file(
-                "nested/baml-pack-host.exe",
-                zip::write::SimpleFileOptions::default(),
-            )
-            .unwrap();
-            zip.write_all(b"fake windows host").unwrap();
-            zip.finish().unwrap();
-        }
-        assert_eq!(
-            extract_binary_from_archive(
-                &archive.into_inner(),
-                "https://example.com/baml-language-1.2.3-x86_64-pc-windows-msvc.zip",
-                "baml-pack-host.exe"
-            )
-            .unwrap(),
-            b"fake windows host"
-        );
     }
 
     #[test]

@@ -67,13 +67,6 @@ impl ObjectHeader {
         }
     }
 
-    pub const fn with_flags(layout: ObjectLayout, flags: ObjectHeaderFlags) -> Self {
-        Self {
-            layout,
-            flags: AtomicObjectHeaderFlags::new(flags),
-        }
-    }
-
     pub fn flags(&self) -> ObjectHeaderFlags {
         self.flags.load(Ordering::Relaxed)
     }
@@ -132,19 +125,6 @@ pub const unsafe fn write_header(ptr: *mut u8, layout: ObjectLayout) {
 pub unsafe fn try_lock_object(obj: *mut u8) -> bool {
     // SAFETY: every object starts with `ObjectHeader`, whose `flags` field is `AtomicU8`.
     unsafe { (&*obj.cast::<ObjectHeader>()).try_lock() }
-}
-
-/// Acquires the per-object spinlock in byte 1 ([`ObjectHeaderFlags::LOCKED`]),
-/// spinning until it becomes available.
-///
-/// # Safety
-///
-/// As for [`try_lock_object`].
-#[inline]
-#[expect(unsafe_code)]
-pub unsafe fn lock_object(obj: *mut u8) {
-    // SAFETY: caller's contract.
-    unsafe { (&*obj.cast::<ObjectHeader>()).lock() }
 }
 
 /// Releases the per-object spinlock in byte 1 ([`ObjectHeaderFlags::LOCKED`]).
@@ -221,10 +201,6 @@ impl AtomicObjectHeaderFlags {
         ObjectHeaderFlags::from_bits_retain(self.0.load(ordering))
     }
 
-    pub fn store(&self, flags: ObjectHeaderFlags, ordering: Ordering) {
-        self.0.store(flags.bits(), ordering);
-    }
-
     pub fn fetch_or(&self, flags: ObjectHeaderFlags, ordering: Ordering) -> ObjectHeaderFlags {
         ObjectHeaderFlags::from_bits_retain(self.0.fetch_or(flags.bits(), ordering))
     }
@@ -266,10 +242,6 @@ impl crate::Mut<'_, Object> {
     #[inline]
     pub const fn layout(&self) -> ObjectLayout {
         self.header().layout
-    }
-
-    pub fn flags(&self) -> ObjectHeaderFlags {
-        self.header().flags()
     }
 }
 
@@ -1164,7 +1136,7 @@ mod tests {
         unsafe { unlock_object(raw) };
         assert_eq!(obj.flags(), ObjectHeaderFlags::SLICE_MARK);
         // SAFETY: lock is free.
-        unsafe { lock_object(raw) };
+        assert!(unsafe { try_lock_object(raw) });
         assert!(obj.flags().contains(ObjectHeaderFlags::LOCKED));
         // SAFETY: this thread holds the lock.
         unsafe { unlock_object(raw) };

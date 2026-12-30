@@ -23,9 +23,6 @@
 //!      ↑              ↑
 //!      `ConcreteRealizedTy`
 //! ```
-//!
-//! `CodegenTy` reaches `RuntimeTy` through [`CodegenTy::to_runtime`], which gives
-//! an associated-type projection as `unknown`.
 
 use std::fmt;
 
@@ -43,7 +40,6 @@ mod crossing;
 #[cfg(feature = "salsa")]
 pub mod decl_cycles;
 mod declaration_name;
-mod defs;
 pub mod dynamic_compile;
 mod family;
 mod head;
@@ -60,7 +56,6 @@ mod primitive;
 mod realized_ty;
 pub mod refs;
 mod runtime_ty;
-pub mod simplify_sap;
 pub mod template;
 #[cfg(all(test, feature = "salsa"))]
 pub(crate) mod test_roots;
@@ -70,11 +65,9 @@ pub mod typetag;
 pub mod unify;
 pub mod user_facing;
 pub mod wire;
-mod wire_head;
 pub use call_layout::{CallLayout, LayoutMismatch};
 pub use crossing::{BoundaryClass, ClassCrossing};
 pub use declaration_name::DeclarationName;
-pub use defs::*;
 pub use family::*;
 pub use head::{Head, TaggedTypeName};
 pub use int::IntShiftError;
@@ -84,7 +77,6 @@ pub use primitive::*;
 pub use refs::{Boxed, CloneRef, ReadRef, RefLike, SameRepr};
 pub use runtime_ty::*;
 pub use template::SubstituteError;
-pub use wire_head::{WireHead, WireTy};
 
 /// Upper bound on the bit-length of a `bigint` value we are willing to
 /// materialize at runtime. ~268 million bits ≈ 80 million decimal digits ≈ 32

@@ -1,6 +1,5 @@
 use std::{
     ffi::c_void,
-    marker::{PhantomData, PhantomPinned},
     sync::atomic::{AtomicU32, AtomicU64},
 };
 
@@ -78,14 +77,6 @@ bitflags! {
         /// Single-writer settlement latch claimed before publishing `value` and `trace`.
         const SETTLING = 1 << 1;
     }
-}
-
-/// A task of the scheduler. Not a heap object: the collector leaves the
-/// address alone.
-#[repr(C)]
-pub struct OpaqueBexTask {
-    _opaque: [u8; 0],
-    _not_send_sync_unpin: PhantomData<(*mut u8, PhantomPinned)>,
 }
 
 /// A BAML call that a Rust function started, filled by `baml_native_rt_call_start`.

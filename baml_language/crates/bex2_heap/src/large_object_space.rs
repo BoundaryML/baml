@@ -11,7 +11,6 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    addr::HeapAddr,
     card_table::{CARD_CLEAN, CardTable},
     proofs::StwGuard,
     space::os_page_size,
@@ -59,23 +58,10 @@ impl LargeObjectSpace {
         }
     }
 
-    #[inline]
-    pub fn contains(&self, addr: usize) -> bool {
-        self.backing.contains(HeapAddr::new(addr), |a| {
-            self.entry_for_addr(a.as_usize()).is_some()
-        })
-    }
-
     /// Total byte size of currently live LOS objects.
     #[inline]
     pub fn total_live_bytes(&self) -> usize {
         self.objects.values().map(|e| e.obj_size).sum()
-    }
-
-    /// Total mapped OS bytes currently owned by live LOS objects.
-    #[inline]
-    pub fn total_mapped_bytes(&self) -> usize {
-        self.objects.values().map(|e| e.mapped_len).sum()
     }
 
     /// Attempts to allocate a zero-initialized `size`-byte object (16B-aligned,
@@ -141,32 +127,6 @@ impl LargeObjectSpace {
         self.bytes_allocated_since_major =
             self.bytes_allocated_since_major.saturating_add(mapped_len);
         Some(start as *mut u8)
-    }
-
-    /// Allocates a zero-initialized `size`-byte object (16B-aligned, `> LARGE_OBJECT_THRESHOLD`)
-    /// inside `[base, end)`, panicking if LOS virtual address space is exhausted.
-    pub fn alloc(
-        &mut self,
-        size: usize,
-        is_noscan: bool,
-        va: &HeapVaLayout,
-        cards: &CardTable,
-    ) -> *mut u8 {
-        self.try_alloc(size, is_noscan, va, cards)
-            .unwrap_or_else(|| {
-                va.exhausted("large object space", format_args!("requested {size} bytes"))
-            })
-    }
-
-    /// Returns the live [`LargeObjectEntry`] containing `addr`, if any.
-    #[inline]
-    pub fn entry_for_addr(&self, addr: usize) -> Option<&LargeObjectEntry> {
-        let (_, entry) = self.objects.range(..=addr).next_back()?;
-        if addr < entry.start + entry.obj_size {
-            Some(entry)
-        } else {
-            None
-        }
     }
 
     /// Marks the LOS object starting at `start` during Major GC.
