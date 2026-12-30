@@ -1,0 +1,48 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:19:9]
+ 19 │         Rock { weight } => weight,
+    ·         ───────┬───────
+    ·                ╰── expected `Dog`, found `Rock`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:26:9]
+ 26 │         Named {} => 1,
+    ·         ────┬───
+    ·             ╰── expected `int | string`, found `Named`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:33:9]
+ 33 │         Box<string> { v } => 1,
+    ·         ────────┬────────
+    ·                 ╰── expected `Box<int>`, found `Box<string>`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:39:14]
+ 39 │     if (x is Rock { weight: 0 }) {
+    ·              ─────────┬────────
+    ·                       ╰── expected `Dog | null`, found `Rock`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:42:12]
+ 42 │     if let Rock { weight } = x {
+    ·            ───────┬───────
+    ·                   ╰── expected `Dog | null`, found `Rock`
+    ╰────

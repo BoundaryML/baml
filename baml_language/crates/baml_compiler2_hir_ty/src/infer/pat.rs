@@ -797,7 +797,11 @@ impl<'db> InferenceContext<'db> {
                 self.lower_pattern(body, field_pat, &Ty::error());
             }
         }
-        let covers_type = fields_cover && self.provable_subtype(scrut, &head);
+        let head_covers = self.provable_subtype(scrut, &head);
+        if !head_covers {
+            self.check_pattern_type_overlap(pat, scrut, &head);
+        }
+        let covers_type = head_covers && fields_cover;
         let (ctor, recorded_ty) = match head.kind() {
             // The pattern records the interface it names, which its test and
             // field reads dispatch through whatever the scrutinee is (a class
