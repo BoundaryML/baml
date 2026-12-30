@@ -1113,6 +1113,27 @@ pub fn interface_method<'db>(
     }
 }
 
+/// The methods `interface`'s own declaration gives a body.
+pub fn interface_default_methods<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+) -> Vec<FunctionRef<'db>> {
+    match interface {
+        DeclRef::Source(interface) => baml_compiler2_hir::item_data::interface_data(db, interface)
+            .default_methods
+            .iter()
+            .copied()
+            .map(DeclRef::Source)
+            .collect(),
+        DeclRef::External(interface) => extern_interface_row(db, interface)
+            .default_methods
+            .iter()
+            .filter_map(|method| extern_interface_method(db, interface.head(db), &method.name))
+            .map(DeclRef::External)
+            .collect(),
+    }
+}
+
 /// Whether only a class body may implement `interface`
 /// (`//baml:in_class_only`).
 pub fn interface_in_class_only<'db>(

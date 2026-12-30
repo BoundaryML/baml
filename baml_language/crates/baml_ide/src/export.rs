@@ -56,7 +56,11 @@ use baml_compiler2_hir::{
     loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc},
     namespace::NamespaceId,
 };
-use baml_compiler2_hir_ty::layout;
+use baml_compiler2_hir_ty::{
+    callable,
+    extern_loc::{FunctionRef, extern_function_row},
+    layout,
+};
 use baml_type::{
     DeclName, Interface as InterfaceBound, ParamTy, PrimitiveType, QualifiedTypeName, RuntimeTy, Ty,
 };
@@ -357,6 +361,25 @@ impl SymbolId {
         })
     }
 
+    /// The id of a member of the type `owner`, wherever that is declared.
+    fn member_of(
+        db: &Db,
+        viewer: SourceRoot,
+        owner: &DeclName,
+        kind: IdKind,
+        member: &Name,
+    ) -> Self {
+        Self {
+            kind,
+            owner: Owner::Path {
+                package: crate::render::package_label(db, viewer, owner.root()).to_string(),
+                namespace: owner.namespace().iter().map(ToString::to_string).collect(),
+                name: owner.name().to_string(),
+            },
+            member: Some(member.to_string()),
+        }
+    }
+
     /// The id of a member of the named item declared in `owner_file`.
     fn member_id(
         db: &Db,
@@ -527,7 +550,10 @@ pub struct FunctionExport {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub from_default: bool,
     pub signature: SignatureExport,
-    pub source: SourceExport,
+    /// Absent for a default inherited from an interface of a precompiled
+    /// package, which has no source here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceExport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -777,7 +803,19 @@ fn definition_docstring<'db>(db: &'db Db, def: Definition<'db>) -> Option<&'db s
 /// A function's own generic parameters with their resolved interface bounds,
 /// in declaration order. The bounds map is sparse — an unbounded parameter
 /// has no entry and gets an empty conjunction.
-fn function_generics(db: &Db, func: FunctionLoc<'_>) -> Vec<(ParamTy, Vec<InterfaceBound>)> {
+fn function_generics(db: &Db, function: FunctionRef<'_>) -> Vec<(ParamTy, Vec<InterfaceBound>)> {
+    let func = match function {
+        DeclRef::Source(func) => func,
+        DeclRef::External(row) => {
+            let row = extern_function_row(db, row);
+            return row
+                .generic_params
+                .iter()
+                .cloned()
+                .zip(row.generic_param_bounds.iter().cloned())
+                .collect();
+        }
+    };
     let bounds = plain_bounds(baml_compiler2_hir_ty::lower::function_generic_bounds(
         db, func,
     ));
@@ -990,15 +1028,37 @@ fn is_synthetic_origin(origin: FunctionOrigin) -> bool {
 fn function_export(
     db: &Db,
     viewer: SourceRoot,
-    function: FunctionLoc<'_>,
+    function: FunctionRef<'_>,
     from_default: bool,
     via: Option<ImplLoc<'_>>,
 ) -> FunctionExport {
-    let sig = baml_compiler2_hir_ty::callable::function_signature_ty(db, function);
-    let data = item_data::function_data(db, function);
-    let name = data.name.clone();
-    let declared = SymbolId::of_definition(db, viewer, Definition::Function(function))
-        .map(|id| id.to_string());
+    let sig = callable::callable_signature(db, function);
+    let name = callable::callable_display_name(db, function);
+    let (declared, docstring, synthetic, throws, source) = match function {
+        DeclRef::Source(function) => {
+            let data = item_data::function_data(db, function);
+            let span = item_data::function_source_map(db, function).span;
+            (
+                SymbolId::of_definition(db, viewer, Definition::Function(function)),
+                &data.docstring,
+                is_synthetic_origin(data.metadata.origin),
+                &callable::callable_throws(db, function).0,
+                Some(source_export(db, function.file(db), span)),
+            )
+        }
+        DeclRef::External(row) => {
+            let data = extern_function_row(db, row);
+            (
+                callable::callable_owner_type(db, function)
+                    .map(|owner| SymbolId::member_of(db, viewer, &owner, IdKind::Method, name)),
+                &data.docstring,
+                data.is_auto_derived(),
+                &data.callable_throws,
+                None,
+            )
+        }
+    };
+    let declared = declared.map(|id| id.to_string());
     let (id, declared_by) = match via {
         // Reached through an impl block, so addressed through it, in the
         // qualified path a caller would actually write.
@@ -1022,13 +1082,12 @@ fn function_export(
         // A method of a named type: its declaration is its address.
         None => (declared.unwrap_or_default(), None),
     };
-    let source_map = item_data::function_source_map(db, function);
     FunctionExport {
         id,
         declared_by,
         name: name.to_string(),
-        docstring: data.docstring.clone(),
-        synthetic: is_synthetic_origin(data.metadata.origin),
+        docstring: docstring.clone(),
+        synthetic,
         from_default,
         signature: SignatureExport {
             generics: function_generics(db, function)
@@ -1048,13 +1107,9 @@ fn function_export(
                 })
                 .collect(),
             returns: TyRef::of(db, viewer, &sig.return_type),
-            throws: TyRef::of(
-                db,
-                viewer,
-                &baml_compiler2_hir_ty::callable::callable_throws(db, function).0,
-            ),
+            throws: TyRef::of(db, viewer, throws),
         },
-        source: source_export(db, function.file(db), source_map.span),
+        source,
     }
 }
 
@@ -1193,21 +1248,16 @@ fn export_impl(db: &Db, viewer: SourceRoot, imp: ImplLoc<'_>) -> Option<ImplExpo
     let id = format!("X:{pkg}.impl[{iface_display} for {}]", for_ty.display);
 
     // Every method the impl supplies, rustdoc-style: the block's own
-    // overrides plus the interface's default methods it did not override. A
-    // served interface has no source to list its defaults from.
+    // overrides plus the interface's default methods it did not override.
     let mut methods: Vec<FunctionExport> = data
         .methods
         .iter()
-        .map(|&loc| function_export(db, viewer, loc, false, Some(imp)))
+        .map(|&loc| function_export(db, viewer, DeclRef::Source(loc), false, Some(imp)))
         .collect();
     let overridden: Vec<String> = methods.iter().map(|m| m.name.clone()).collect();
-    let defaults = match data.interface {
-        DeclRef::Source(interface) => &item_data::interface_data(db, interface).default_methods[..],
-        DeclRef::External(_) => &[],
-    };
-    for &default_loc in defaults {
-        if !overridden.contains(&function_name(db, default_loc).to_string()) {
-            methods.push(function_export(db, viewer, default_loc, true, Some(imp)));
+    for default in layout::interface_default_methods(db, data.interface) {
+        if !overridden.contains(&callable::callable_display_name(db, default).to_string()) {
+            methods.push(function_export(db, viewer, default, true, Some(imp)));
         }
     }
     methods.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1281,7 +1331,7 @@ fn export_item<'db>(
             let mut methods: Vec<FunctionExport> = data
                 .methods
                 .iter()
-                .map(|&loc| function_export(db, viewer, loc, false, None))
+                .map(|&loc| function_export(db, viewer, DeclRef::Source(loc), false, None))
                 .collect();
             methods.sort_by(|a, b| a.name.cmp(&b.name));
             ItemDetail::Class {
@@ -1336,7 +1386,7 @@ fn export_item<'db>(
             let mut defaults: Vec<FunctionExport> = data
                 .default_methods
                 .iter()
-                .map(|&loc| function_export(db, viewer, loc, false, None))
+                .map(|&loc| function_export(db, viewer, DeclRef::Source(loc), false, None))
                 .collect();
             defaults.sort_by(|a, b| a.name.cmp(&b.name));
             ItemDetail::Interface {
@@ -1385,7 +1435,8 @@ fn export_item<'db>(
             ),
         },
         Definition::Function(function) => ItemDetail::Function {
-            signature: function_export(db, viewer, function, false, None).signature,
+            signature: function_export(db, viewer, DeclRef::Source(function), false, None)
+                .signature,
         },
         Definition::Let(_) => ItemDetail::Plain {},
     };

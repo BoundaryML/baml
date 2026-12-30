@@ -1241,6 +1241,11 @@ impl<N: Head> ExportedFunction<N> {
         self.origin == FunctionOrigin::Macro
     }
 
+    /// Whether the auto-derive pass wrote this, not a person.
+    pub fn is_auto_derived(&self) -> bool {
+        self.origin == FunctionOrigin::AutoDerive
+    }
+
     pub fn try_map_heads<M: Head, E>(
         &self,
         f: &mut impl FnMut(&N) -> Result<M, E>,

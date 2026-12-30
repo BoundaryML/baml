@@ -725,3 +725,79 @@ fn completion_on_a_precompiled_stdlib_type_offers_its_members() {
         );
     }
 }
+
+/// An implementation's export lists the methods it inherits, whether the
+/// interface's package is source or precompiled. Only the inherited method's
+/// `source` differs: a precompiled package has none.
+#[test]
+fn an_implementation_export_lists_defaults_inherited_from_a_mounted_interface() {
+    let library = r#"
+interface Named {
+    function name(self) -> string throws never
+}
+interface Greeter<T> {
+    function id(self) -> T throws never
+    /// Says hello.
+    function greet<N extends Named>(self, to: N, loud: bool = false) -> T[] throws string {
+        if (loud) { throw to.name() };
+        [self.id()]
+    }
+    function own(self) -> int throws never { 1 }
+}
+"#;
+    let consumer = r#"
+class C {
+    implements app.Greeter<int> {
+        function id(self) -> int throws never { 1 }
+        function own(self) -> int throws never { 2 }
+    }
+}
+"#;
+    let methods = |db: &ProjectDatabase, file: SourceFile| {
+        let root = baml_compiler2_hir::file_package::file_package(db, file).root;
+        let export = serde_json::to_value(crate::export_package(db, root, root))
+            .expect("the export serializes");
+        export["impls"][0]["methods"]
+            .as_array()
+            .expect("the implementation lists its methods")
+            .clone()
+    };
+
+    let mut db = ProjectDatabase::new();
+    let workspace = db.workspace(Path::new("/ide-mounted"));
+    let app = db
+        .add_source_root(baml_db::SourceRootSpec::new(
+            "/app",
+            baml_db::SourceRootKind::Dependency,
+        ))
+        .expect("a dependency root");
+    db.add_dependency(
+        workspace,
+        baml_base::Dependency {
+            name: baml_base::Name::new("app"),
+            root: app,
+        },
+    )
+    .expect("the workspace depends on it as `app`");
+    db.file(Path::new("/app/lib.baml"), library);
+    let file = db.file(Path::new("/ide-mounted/main.baml"), consumer);
+    let mut from_source = methods(&db, file);
+
+    let (db, file) = mounted_with(library, consumer);
+    let from_mounted = methods(&db, file);
+
+    let names: Vec<_> = from_mounted.iter().map(|m| m["name"].clone()).collect();
+    assert_eq!(names, ["greet", "id", "own"]);
+    let greet = &from_mounted[0];
+    assert_eq!(greet["from_default"], true);
+    assert_eq!(greet["declared_by"], "M:app.Greeter.greet");
+    assert_eq!(greet["docstring"], "Says hello.");
+    assert!(greet.get("source").is_none(), "{greet:#}");
+
+    from_source[0]
+        .as_object_mut()
+        .expect("a method is an object")
+        .remove("source")
+        .expect("a source default has a location");
+    assert_eq!(from_source, from_mounted);
+}
