@@ -355,6 +355,8 @@ pub struct RunArgs {
     pub include_generated: bool,
 
     /// Compile and run as WebAssembly (via `baml_wasm` + `baml-lld` + Node.js).
+    /// The heap is limited to 64 MiB; set `BAML_WASM_MAX_HEAP` to a number of
+    /// bytes to change that.
     #[arg(long, help_heading = "Build options")]
     pub wasm: bool,
 

@@ -102,7 +102,7 @@ batches! {
 
     /// Programs that link the full codec by themselves: they have custom JSON
     /// hooks, or use library types that do, such as those of `baml.fs`.
-    host: WASM_FULL { archives, files, json_hooks, process_io }
+    host: WASM_FULL { archives, deadlocks, files, json_hooks, process_io }
 }
 
 /// Batches of the programs in `tests/parity/saved_output/`. Each has one
@@ -480,12 +480,37 @@ fn run(program: &[PathBuf], row: &Row) -> Ran {
         .take()
         .expect("piped stdin")
         .write_all(row.stdin.as_bytes());
-    let out = child.wait_with_output().expect("wait for program");
+    // A program that hangs must fail its row, not the whole suite.
+    let (mut stdout, mut stderr) = (child.stdout.take(), child.stderr.take());
+    let read = |pipe: &mut dyn std::io::Read| {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes).expect("read output");
+        bytes
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let (status, stdout, stderr) = std::thread::scope(|scope| {
+        let out = scope.spawn(|| read(stdout.as_mut().expect("piped stdout")));
+        let err = scope.spawn(|| read(stderr.as_mut().expect("piped stderr")));
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("wait for program") {
+                break status;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        (
+            status,
+            out.join().expect("stdout"),
+            err.join().expect("stderr"),
+        )
+    });
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace("\r\n", "\n");
     Ran {
-        exit: out.status.code(),
-        stdout: text(&out.stdout),
-        stderr: text(&out.stderr),
+        exit: status.code(),
+        stdout: text(&stdout),
+        stderr: text(&stderr),
     }
 }
 

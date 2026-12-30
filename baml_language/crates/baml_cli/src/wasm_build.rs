@@ -1307,8 +1307,18 @@ export interface BamlInstantiateOptions {
   stdout?: (bytes: Uint8Array) => void;
   stderr?: (bytes: Uint8Array) => void;
   fs?: BamlFsProvider;
+  /**
+   * Largest BAML heap in bytes (default 64 MiB; `BAML_WASM_MAX_HEAP` sets it when a
+   * program runs under Node from the command line). A single value too large for it
+   * throws `baml.panics.AllocFailure`, which BAML code can catch. A heap filled up by
+   * many small values rejects the call with `BamlOutOfMemory` and closes the runtime.
+   */
   maxHeapBytes?: number;
   initialHeapBytes?: number;
+  /**
+   * Bytes a task's stack may grow to before `baml.panics.StackOverflow` (default 8 MiB
+   * for a call from the host and 1 MiB for a spawned task; a value applies to both).
+   */
   taskStackSize?: number;
   timeSliceMs?: number;
   fuel?: number;
