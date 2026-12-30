@@ -32,7 +32,7 @@ RULES = {
     'detached-borrow': 'a background task cannot borrow',
     'once': 'a closure that gives away or drops something is called once',
     'closure-kind': 'a closure that changes something is not passed where one that only looks is expected',
-    'no-copy': 'futures and closures cannot be copied',
+    'no-copy': 'only a type that implements `Clone` can be cloned',
     'guard': 'to keep a borrow, what it came from needs a name in the same block',
     'mark': '`own` / `mut` must be written at the call',
     'capture-mut': 'a closure lists what it changes',
@@ -42,11 +42,11 @@ RULES = {
 }
 DOC = ('defer-any-exit',)           # off by default; `second=True` turns it on
 PLAIN = DOC  # off=DOC checks exactly the documented rules
-COPY = ('int', 'string', 'bool', 'void', 'float')
+COPY = ('int', 'string', 'bool', 'void', 'float', 'null')
 UNK = ('?',)
 
 
-def is_copy(t): return t[0] in COPY
+def is_copy(t): return t[0] in COPY or t[0] == 'union' and all(is_copy(x) for x in t[1:])
 
 
 def overlap(a, b):
@@ -87,6 +87,7 @@ class Checker:
     def load(self, src):
         c, f, self.main = parse(src) if isinstance(src, str) else src
         self.cls.update(c); self.fns.update(f)
+        self.newc = [(k, src.count('\n', 0, src.find('class ' + k.name)) + 1 if isinstance(src, str) else 1) for k in c.values()]
         self.new = [m for k in c.values() for m in k.methods.values()] + list(f.values())
 
     def on(self, r):
@@ -103,6 +104,11 @@ class Checker:
         for s in self.main:
             if s.k == 'global':
                 t = self.owned(s.e, f'`{s.x}`'); self.imm[s.x] = t
+        for c, line in self.newc:
+            if not c.clone or 'clone' in c.methods: continue
+            if any(m.drops for m in c.methods.values()): self.err(line, 'no-copy', f'`{c.name}` has a `drop`, so write its `clone` yourself')
+            for n, (_, t) in c.fields.items():
+                if t[0] not in c.tparams and not self.cloneable(t): self.err(line, 'no-copy', f'field `{n}` does not implement `Clone`')
         for f in self.new: self.check_fn(f)
         self.start()
         for n, t in (globals_ or {}).items(): self.declare(n, 'own', t)
@@ -112,7 +118,7 @@ class Checker:
 
     def start(self):
         self.vars, self.loans, self.depth, self.scopes, self.frames = {}, [], 0, [], [[]]
-        self.names = [{}]; self.track = None; self.catches = []; self.immv = {}
+        self.dead, self.loops = False, []; self.names = [{}]; self.track = None; self.catches = []; self.immv = {}
 
     def check_fn(self, f):
         self.start(); self.fn = f
@@ -164,11 +170,11 @@ class Checker:
         self.names.pop(); self.depth -= 1
 
     def run_defer(self, body, names):
-        keep = self.names, self.scopes, self.fn, self.frames, self.depth
+        keep = self.names, self.scopes, self.fn, self.frames, self.depth, self.loops, self.dead; self.loops, self.dead = [], False
         self.names, self.scopes, self.fn, self.frames = names + [{}], [], None, [[]]
         self.depth += 1; nd, self.nodefer = self.nodefer, True
         self.body(body); self.nodefer = nd
-        self.names, self.scopes, self.fn, self.frames, self.depth = keep
+        self.names, self.scopes, self.fn, self.frames, self.depth, self.loops, self.dead = keep
 
     def after_loan(self, line):
         """a loan ends the function; what is left to run waits for the caller, so the clause must cover it"""
@@ -223,6 +229,38 @@ class Checker:
         if not self.on('defer-needs') or not any(v.uid in h for h in self.held): return False
         self.err(line, 'defer-needs', 'this is the last owner of `self`' if v.uid == self.last else f'a `defer` above still needs `{v.name}`'); return True
 
+    def cloneable(self, t):
+        if is_copy(t) or t[0] in ('Handle', '?', 'Sender', 'Clone'): return True      # `Clone`: checked by a `match` while running
+        if t[0] == 'arr': return self.cloneable(t[1])
+        if t[0] == 'union': return all(self.cloneable(x) for x in t[1:])
+        c = self.cls.get(t[0])
+        if c: return c.clone and all(self.cloneable(x) for x in t[1:] if isinstance(x, tuple))
+        return bool(self.fn and self.fn.bounds.get(t[0]) == 'Clone')
+
+    def leave(self, n, line):
+        """break, continue or return: end everything above frame n on the way out, and say what is left"""
+        s0, h0 = self.snap(), list(self.held); off = self.depth - (len(self.frames) - 1); sids = dict(self.scopes)
+        for i in range(len(self.frames) - 1, n - 1, -1):
+            for u in reversed(list(self.frames[i])):
+                if isinstance(u, tuple): self.held.pop(); self.run_defer(*u)
+                else: self.end_var(self.vars[u], line, 'escape-block')
+            self.loans = [l for l in self.loans if sids.get(l.holder, -1) != i + off]
+        r = self.snap(); self.restore(s0); self.held = h0; self.dead = True
+        return r
+
+    def loop(self, body, after=None, test=None):
+        """two passes are enough: the second sees everything the first left behind"""
+        out = []
+        for _ in range(2):
+            if test: test()
+            s0 = self.snap(); self.loops.append((len(self.frames), out, [])); body(); nexts = self.loops.pop()[2]
+            if self.dead: self.restore(nexts.pop() if nexts else s0)
+            for s in nexts: self.join(s)
+            if after and (nexts or not self.dead): self.dead = False; after()
+            self.dead = False; self.join(s0)
+        if test: test()
+        for s in out: self.join(s)
+
     def snap(self): return ({u: (v.status, v.why) for u, v in self.vars.items()}, list(self.loans))
 
     def restore(self, s):
@@ -237,6 +275,9 @@ class Checker:
 
     # ---------------------------------------------------------------- types
     def ftype(self, t, f):
+        if t[0] == 'union':
+            r = [self.ftype(x, f) for x in t[1:] if self.cls.get(x[0]) and f in self.cls[x[0]].fields]
+            return (all(m for m, _ in r), r[0][1] if r else UNK)
         c = self.cls.get(t[0])
         if not c or f not in c.fields: return (False, UNK) if c else (True, UNK)
         m, ft = c.fields[f]
@@ -288,6 +329,8 @@ class Checker:
             if (c and e.f not in c.fields) or p[1][0] in ('arr', 'fn') + COPY: self.errs.append((e.line, 'type', f'no field `{e.f}`'))
             path = p[0] if p[0][1][-1:] == ('*',) else (p[0][0], p[0][1] + (e.f,))
             return (path, t, p[2] or not m, p[3], p[4] + (e.f,))
+        if e.k == 'as':                                # the same place, seen as one member of a union
+            p = self.place(e.e); return p and (p[0], e.ty or p[1]) + p[2:]
         if e.k == 'index':
             p = self.place(e.e)
             if not p: return None
@@ -337,7 +380,7 @@ class Checker:
         """evaluate e where an owned value is needed; returns its type"""
         p = self.place(e)
         if p:
-            if is_copy(p[1]) or p[1][0] == 'Handle':
+            if is_copy(p[1]):
                 self.access(p, False, e.line); return p[1]
             if need_mark and mark != 'own' and p[3].mode == 'own' and not p[4]:
                 self.err(e.line, 'mark', f'write `own {p[3].name}`')
@@ -370,6 +413,7 @@ class Checker:
         k = e.k
         if k == 'int': return Val(('int',))
         if k == 'str': return Val(('string',))
+        if k == 'null': return Val(('null',))
         if k == 'bin':
             a = self.value(e.l); self.value(e.r)
             return Val(a.ty if e.op in '+-*/%' else ('bool',))
@@ -505,7 +549,7 @@ class Checker:
     BUILTIN = {
         ('arr', 'length'): ('look', [], ('int',)), ('arr', 'push'): ('mut', ['own'], ('void',)),
         ('arr', 'remove'): ('mut', ['look'], 'T'), ('arr', 'pop'): ('mut', [], 'T'),
-        ('arr', 'swap'): ('mut', ['look', 'look'], ('void',)),
+        ('arr', 'swap'): ('mut', ['look', 'look'], ('void',)), ('arr', 'take_all'): ('mut', [], 'L'),
         ('arr', 'for_each'): ('look', ['fn'], ('void',)), ('arr', 'par_each'): ('look', ['fnlook'], ('void',)),
         ('Channel', 'sender'): ('look', [], ('Sender',)), ('Sender', 'send'): ('look', ['own'], ('void',)),
         ('Channel', 'receive'): ('look', [], ('Future', UNK)),  # the element type of a declared `Channel<T>`
@@ -521,8 +565,8 @@ class Checker:
         rv = None
         if p: rt = p[1]
         else: rv = self.value(e.r); rt = rv.ty
-        if e.name == 'copy':
-            if self.holds(rt, ('Future', 'fn')): self.err(e.line, 'no-copy', 'a future cannot be copied' if not self.holds(rt, ('fn',)) else 'a closure cannot be copied')
+        if e.name == 'clone' and not (self.cls.get(rt[0]) and 'clone' in self.cls[rt[0]].methods):
+            if not self.cloneable(rt): self.err(e.line, 'no-copy', f'`{rt[0]}` does not implement `Clone`')
             if p: self.access(p, False, e.line)
             return Val(rt)
         if rt[0] == 'Handle' and e.name == 'lock':
@@ -542,7 +586,7 @@ class Checker:
         mode, ps, ret = b
         if rt[0] == 'Channel' and len(rt) > 1: ret = (ret[0], rt[1])
         f = Fn(e.name, [(mode, 'self', rt)] + [('look' if m.startswith('fn') else m, f'a{i}', UNK) for i, m in enumerate(ps)],
-               rt[1] if ret == 'T' else ret, False, None, None, e.line, False)
+               rt[1] if ret == 'T' else rt if ret == 'L' else ret, False, None, None, e.line, False)
         if rt[0] == 'arr':
             for m, x in e.args:
                 if x.k == 'lambda' and x.ps and x.ps[0][1] is None: x.ps = [(x.ps[0][0], rt[1])] + x.ps[1:]
@@ -566,6 +610,13 @@ class Checker:
                     return
                 if x.k == 'for':
                     go(x.e, bd); b2 = set(bd); self.pnames(x.pat, b2); go(x.b, b2); return
+                if x.k == 'walk':
+                    go(x.e, bd); b2 = set(bd) | {x.x}; go([x.c, x.n, x.b], b2); return
+                if x.k == 'match':
+                    go(x.e, bd)
+                    for pt, b in x.arms:
+                        b2 = set(bd); self.pnames(pt[2], b2) if len(pt) > 2 else None; go(b, b2)
+                    return
                 if x.k in ('lambda', 'spawn'):
                     go(x.b, set(bd) | {n for n, _ in getattr(x, 'ps', [])}); return
                 r = x
@@ -589,6 +640,7 @@ class Checker:
 
     def binds(self, s, bd):
         if s.k == 'own': bd.add(s.x)
+        elif s.k == 'ownpat': self.pnames(s.pat, bd)
         elif s.k == 'borrow': self.pnames(s.pat, bd)
 
     def lam(self, e, spawn=False):
@@ -746,28 +798,35 @@ class Checker:
             self.access(p, 'change', line)
         elif k == 'if':
             self.value(s.c); s0 = self.snap()
-            out = lambda b: bool(b and b.ss) and b.ss[-1].k == 'throw'  # a branch that throws never joins
-            self.body(s.a, want); s1 = self.snap(); self.restore(s0)
-            if s.b: self.body(s.b, want)
-            if out(s.a): pass
-            elif out(s.b): self.restore(s1)
-            else: self.join(s1)
+            self.branches([lambda: self.body(s.a, want), lambda: s.b and self.body(s.b, want)], s0)
+        elif k == 'match': self.match_(s, want)
+        elif k in ('break', 'continue'):
+            if not self.loops: self.errs.append((line, 'type', f'`{k}` outside a loop')); return
+            n, brk, nxt = self.loops[-1]; (brk if k == 'break' else nxt).append(self.leave(n, line))
+        elif k == 'return':
+            if not self.fn: self.errs.append((line, 'type', '`return` belongs in a function')); return
+            if s.e: self.ret(s, self.fn)
+            elif self.fn.loans is not None: self.err(line, 'store-borrow', 'use `lend`')
+            self.leave(0, line)
+        elif k == 'ownpat':
+            self.take_apart(s.e, s.pat, line)
+        elif k == 'walk': self.walk(s)
         elif k == 'throw':
             if self.nodefer: self.errs.append((line, 'type', 'a `defer` cannot throw'))
-            self.owned(s.e, 'the error'); self.exitpoint(line)
+            self.owned(s.e, 'the error'); self.exitpoint(line); self.dead = True
         elif k == 'try':
             s0 = self.snap(); self.catches.append((set(), {}))
-            self.body(s.b); gone, held = self.catches.pop(); s1 = self.snap(); self.restore(s0)
+            self.body(s.b); gone, held = self.catches.pop(); s1 = self.snap(); self.restore(s0); d1, self.dead = self.dead, False
             if self.on('catch-dead'):
                 for u in gone:
                     if u in s0[0] and self.vars[u].status == 'live': self.vars[u].status, self.vars[u].why = 'moved', 'may have been given away before the error'
             ks = {l.key() for l in self.loans}; open_ = {sid for sid, _ in self.scopes}
             self.loans += [l for k, l in held.items() if k not in ks and l.holder in open_]
-            self.body(s.c); self.join(s1)
+            self.body(s.c)
+            if self.dead: self.restore(s1); self.dead = d1
+            elif not d1: self.join(s1)
         elif k == 'while':
-            for _ in range(2):
-                self.value(s.c); s0 = self.snap(); self.body(s.b); self.join(s0)
-            self.value(s.c)
+            self.loop(lambda: self.body(s.b), test=lambda: self.value(s.c))
         elif k == 'for': self.for_(s)
         elif k == 'scope':
             sid = 'scope%d' % self.uid; self.uid += 1
@@ -784,6 +843,53 @@ class Checker:
             self.frames[-1].append((s.b, names)); self.held.append(used)
         elif k == 'loan': self.loan(s, self.fn)
         else: raise Exception(k)
+
+    def branches(self, bs, s0):
+        """a branch that leaves (throw, break, continue, return, lend) never joins"""
+        ends = []
+        for b in bs:
+            self.restore(s0); self.dead = False; b()
+            if not self.dead: ends.append(self.snap())
+        self.dead = not ends
+        if ends: self.restore(ends[0]); [self.join(e) for e in ends[1:]]
+
+    def take_apart(self, e, pat, line):
+        """own C { a, b }: the object is used up, its fields get new owners"""
+        t = self.owned(e, 'be taken apart'); c = self.cls.get(pat[1])
+        if c and any(m.drops for m in c.methods.values()): self.errs.append((line, 'type', f'`{pat[1]}` has a `drop`, borrow its parts instead'))
+        t = t if t[0] == pat[1] else (pat[1],)
+        for _, n in pat[2]: self.declare(n, 'own', self.ftype(t, n)[1])
+
+    def match_(self, s, want):
+        self.push(); e = s.e
+        if not self.place(e):                       # nobody named it, so the match holds it to its end
+            v = self.value(e); e = N('var', s.line, x='the matched value')
+            if (v.srcs or v.lent) and not is_copy(v.ty):
+                if v.guard == 'part': self.err(s.line, 'guard', 'name what this came from first')
+                self.bind(('var', e.x), v.mut, v, s.line)
+            else: self.declare(e.x, 'own', v.ty)
+        else: self.access(self.place(e), False, s.line)
+        def one(pt, b):
+            self.push(); line = b.line
+            if len(pt) > 2:
+                x = N('as', line, e=e, ty=pt[3])
+                if pt[0] == 'own' and pt[2][0] == 'cls': self.take_apart(x, pt[2], line)
+                elif pt[0] == 'own': self.declare(pt[2][1], 'own', self.owned(x, f'`{pt[2][1]}`'))
+                elif pt[2][0] == 'cls': self.stmt(N('borrow', line, m=False, pat=pt[2], e=x))
+                else: self.bind(pt[2], pt[1], self.borrowed(x, pt[1]), line)
+            self.body(b, want); self.pop(b.end)
+        self.branches([lambda pt=pt, b=b: one(pt, b) for pt, b in s.arms], self.snap())
+        self.pop(s.line)
+
+    def walk(self, s):
+        """for (borrow x = a; cond; borrow x = x.next): each pass has a new `x`, which holds all that the last one held"""
+        self.push(); self.bind(('var', s.x), s.m, self.borrowed(s.e, s.m), s.line); w = self.look(s.x)
+        def step():
+            v = self.borrowed(s.n, s.m); w.waits |= v.lent
+            if v.guard: self.err(s.line, 'guard', 'name what this came from first')
+            for path, m in v.srcs:
+                if path[0] != w.uid and not any(l.holder == w.uid and l.path == path and l.mut == m for l in self.loans): self.add_loan(path, m, w.uid, f'`{s.x}`', s.line)
+        self.loop(lambda: self.body(s.b), after=step, test=lambda: self.value(s.c)); self.pop(s.b.end)
 
     def tail_value(self, e):
         p = self.place(e)
@@ -832,15 +938,16 @@ class Checker:
             if not p and v.ty[0] == 'arr': et = v.ty[1]
             if v.lent: self.push(); w = self.declare('the loop', 'look', UNK); w.waits, hid = True, w.uid
             for path, m in srcs: self.add_loan(path, m, hid, 'the loop', s.line)
-        for _ in range(2):
-            s0 = self.snap(); self.push()
+        def once():
+            self.push()
             if s.mode == 'own': self.declare(s.pat[1], 'own', et)
             else:
                 names = [s.pat[1]] if s.pat[0] == 'var' else s.pat[1]
                 for n in names:
                     w = self.declare(n, 'mut' if s.mode == 'mut' else 'look', et)
                     self.loans += [Loan(path, m, w.uid, f'`{n}`') for path, m in srcs]
-            self.body(s.b); self.pop(s.b.end); self.join(s0)
+            self.body(s.b); self.pop(s.b.end)
+        self.loop(once)
         if s.mode != 'own' and v.lent: self.pop(s.b.end)
         self.loans = [l for l in self.loans if l.holder != hid]
 
@@ -865,7 +972,7 @@ class Checker:
             for q, qm in self.resolve(path, m, s.line, 'loans-clause', lambda u: u.param and u.mode != 'own'):
                 ok = any(cq[0] == q[0] and cq[1] == q[1][:len(cq[1])] and (cm or not qm) for cm, cq in self.clause(f))
                 if not ok: self.err(s.line, 'loans-clause', f'`{self.vars[q[0]].name}` is not in `lends`')
-        self.after_loan(s.line)
+        self.after_loan(s.line); self.dead = True
 
     def clause(self, f):
         return [(m, (self.look(r).uid, fs)) for m, r, fs in f.loans]

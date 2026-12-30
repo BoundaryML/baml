@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: 2fb188b7 scope {
+// doc: 42f63cea scope {
 fn f() {
     std::thread::scope(|s| {
         let job = s.spawn(|| vec![1, 2]);

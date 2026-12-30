@@ -76,7 +76,7 @@ class Gen:
              lambda: ('made()', A), lambda: (f'open(mut {g.pl("Foo")})', 'Car[]'), lambda: (f'tail({a()}, {a()})', A), lambda: (f'tail(made(), {a()})', A),
              lambda: (f'lent(Cursor {{ items: [3], at: 0 }}, {a()})', 'Cursor'), lambda: (f'lent(own {g.pl("Cursor")}, {a()})', 'Cursor'),
              lambda: r.choice([('mlock(mz)', 'Cursor'), ('mlock(mz).items', A), (f'open(mut {g.pl("Foo")})[0]', 'Car')]),
-             lambda: (f'grow(mut {a()})', A), lambda: (f'either(mut {a()}, mut {a()})', A), lambda: (f'{g.pl(A)}.copy()', A),
+             lambda: (f'grow(mut {a()})', A), lambda: (f'either(mut {a()}, mut {a()})', A), lambda: (f'{g.pl(A)}.clone()', A),
              lambda: (f'{g.pl("Car[]")}.remove(0)', 'Car'), lambda: ('m.lock()', A), lambda: ('mz.lock()', 'Cursor'), lambda: r.choice([('mz.lock().items', A),  ('mf.lock().get(0)', 'Car'), ('mf.lock().items', 'Car[]'), ('ident(mut mz.lock())', 'Cursor'), ('grow(mut m.lock())', A), ('Cursor { items: m.lock(), at: 0 }', 'Cursor')]), lambda: (f'Foo {{ items: {g.pl("Car[]")}, name: "w" }}', 'Foo')]
         w = lambda: r.choice(['', '', '', 'mut ', 'own '])
         c += 2 * [lambda: (f'[{w()}{a()}, {w()}{a()}]', 'int[][]'), lambda: (f'[{w()}{a()}]', 'int[][]'), lambda: (f'[{w()}{g.pl("Cursor")}, Cursor {{ items: {w()}{a()}, at: 0 }}]', 'Cursor[]'),

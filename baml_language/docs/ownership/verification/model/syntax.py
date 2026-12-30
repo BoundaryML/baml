@@ -28,6 +28,7 @@ class Fn:
     static: bool = True
     cls: str = None
     drops: bool = False     # the `drop` of `implements baml.Drop`
+    bounds: dict = field(default_factory=dict)      # type parameter -> interface
 
 
 @dataclass
@@ -36,6 +37,7 @@ class Cls:
     tparams: list
     fields: dict            # name -> (mut, type)
     methods: dict = field(default_factory=dict)
+    clone: bool = False     # `implements Clone`: the body is filled in unless it is written out
 
 
 class ParseError(Exception):
@@ -98,12 +100,11 @@ class P:
             if self.acc('<'):
                 while not self.acc('>'):
                     args.append(self.type()); self.acc(',')
-            t = ('Handle' if n == 'Mutex' else n,) + tuple(args)
+            t = ('arr', args[1]) if n == 'map' else ('Handle' if n == 'Mutex' else n,) + tuple(args)
         while True:
             if self.p() == '[' and self.p(1) == ']':
                 self.adv(); self.adv(); t = ('arr', t)
-            elif self.acc('?'):
-                t = ('opt', t)
+            elif self.acc('?'): pass                # `T?` follows the rules of `T`; reading a null field just stops the program
             else:
                 return t
 
@@ -129,9 +130,9 @@ class P:
             if self.p() == 'function':
                 f = self.fn(name); c.methods[f.name] = f
             elif self.acc('implements'):            # `implements baml.Drop { function drop(last self) ... }`
-                self.adv()
-                while self.acc('.'): self.adv()
-                self.exp('{')
+                i = self.adv()
+                while self.acc('.'): i = self.adv()
+                c.clone |= i == 'Clone'; self.exp('{')
                 while not self.acc('}'): f = self.fn(name); f.drops = f.name == 'drop'; c.methods[f.name] = f
             else:
                 m = self.acc('mut'); n = self.adv(); self.exp(':')
@@ -141,9 +142,10 @@ class P:
     def fn(self, cls):
         line = self.line
         self.exp('function'); name = self.adv()
+        bounds = {}
         if self.acc('<'):
             while not self.acc('>'):
-                self.adv()
+                t = self.adv(); bounds[t] = self.adv() if self.acc('extends') else ''; self.acc(',')
         self.exp('('); ps, static = [], True
         while not self.acc(')'):
             mode = 'last' if self.p(1) == 'self' and self.acc('last') else 'own' if self.acc('own') else 'mut' if self.acc('mut') else 'look'
@@ -164,7 +166,7 @@ class P:
                     fs.append(self.adv())
                 loans.append((m, r, tuple(fs))); self.acc(',')
         if self.acc('throws'): self.type()
-        return Fn(name, ps, ret, rmut, loans, self.block(), line, static, cls)
+        return Fn(name, ps, ret, rmut, loans, self.block(), line, static, cls, bounds=bounds)
 
     def block(self):
         line = self.line
@@ -193,6 +195,15 @@ class P:
 
     def stmt(self):
         line, t = self.line, self.p()
+        if t == 'own' and self.kind(1) == 'id' and self.p(2) == '{':       # own C { a, b } = e
+            self.adv(); pt = self.pat(); self.exp('='); e = self.expr(); self.acc(';')
+            return N('ownpat', line, pat=pt, e=e)
+        if t in ('break', 'continue'):
+            self.adv(); self.acc(';'); return N(t, line)
+        if t == 'return':
+            self.adv(); e = None if self.p() in (';', '}') else self.expr(); self.acc(';')
+            return N('return', line, e=e)
+        if t == 'match': return self.match()
         if t == 'own' and self.kind(1) == 'id':
             self.adv(); n = self.adv(); ty = None
             if self.acc(':'): ty = self.type()
@@ -214,7 +225,12 @@ class P:
             self.adv(); e = self.expr(); self.acc(';')
             return N('loan', line, e=e)
         if t == 'if':
-            self.adv(); self.exp('('); c = self.expr(); self.exp(')')
+            self.adv(); self.exp('(')
+            if self.p() in ('own', 'borrow'):           # if (borrow c: Circle = shape) { ... } is a two-armed match
+                pt = self.arm(); self.exp('='); e = self.expr(); self.exp(')'); a = self.block()
+                b = self.block() if self.acc('else') else N('block', self.line, ss=[], end=self.line)
+                return N('match', line, e=e, arms=[(pt, a), (('any',), b)])
+            c = self.expr(); self.exp(')')
             a = self.block(); b = None
             if self.acc('else'):
                 b = self.block() if self.p() != 'if' else N('block', self.line, ss=[self.stmt()], end=line)
@@ -225,7 +241,13 @@ class P:
         if t == 'for':
             self.adv(); self.exp('('); mode = self.adv()
             if mode == 'borrow' and self.acc('mut'): mode = 'mut'
-            pt = self.pat(); self.exp('in'); e = self.expr(); self.exp(')')
+            pt = self.pat()
+            if self.acc('='):                           # for (borrow x = a; cond; borrow x = x.next)
+                e = self.expr(); self.exp(';'); c = self.expr(); self.exp(';'); self.exp('borrow'); m = 'mut' if self.acc('mut') else 'borrow'
+                if self.adv() != pt[1] or m != mode: raise ParseError(f'line {line}: the last part borrows `{pt[1]}` again')
+                self.exp('='); n = self.expr(); self.exp(')')
+                return N('walk', line, x=pt[1], m=mode == 'mut', e=e, c=c, n=n, b=self.block())
+            self.exp('in'); e = self.expr(); self.exp(')')
             return N('for', line, mode=mode, pat=pt, e=e, b=self.block())
         if t == 'scope' and self.p(1) == '{':
             self.adv(); return N('scope', line, b=self.block())
@@ -242,6 +264,24 @@ class P:
             return N('assign', line, op=op, l=e, r=r)
         semi = self.acc(';')
         return N('expr', line, e=e, tail=not semi)
+
+    def arm(self):
+        """null | _ | own x[: T] | borrow [mut] x[: T] | own/borrow T { fields }"""
+        if self.acc('null'): return ('null',)
+        if self.acc('_'): return ('any',)
+        own = self.adv() == 'own'; m = not own and self.acc('mut')
+        pt = self.pat()
+        if pt[0] == 'cls': return ('own' if own else 'borrow', m, pt, (pt[1],))
+        return ('own' if own else 'borrow', m, pt, self.type() if self.acc(':') else None)
+
+    def match(self):
+        line = self.line
+        self.exp('match'); self.exp('('); e = self.expr(); self.exp(')'); self.exp('{'); arms = []
+        while not self.acc('}'):
+            pt = self.arm(); self.exp('=>'); l = self.line
+            b = self.block() if self.p() == '{' else N('block', l, ss=[self.stmt()], end=l)
+            arms.append((pt, b)); self.acc(',')
+        return N('match', line, e=e, arms=arms)
 
     # ---- expressions
     def expr(self, lvl=0):
@@ -318,6 +358,11 @@ class P:
             while not self.acc(']'):
                 es.append(self.marked()); self.acc(',')
             return N('array', line, es=es)
+        if v == '{' and self.kind(1) == 'str' and self.p(2) == ':':       # a map is a list whose places have names
+            self.adv(); es, ks = [], []
+            while not self.acc('}'):
+                ks.append(self.adv()[1:-1]); self.exp(':'); es.append(self.marked()); self.acc(',')
+            return N('array', line, es=es, keys=ks)
         if v == '{':
             return self.block()
         if v in ('spawn', 'global_spawn'):
@@ -325,6 +370,7 @@ class P:
             return N('spawn', line, detached=d, caps=cs, b=self.block())
         if k == 'id':
             self.adv()
+            if v == 'null': return N('null', line)
             if v in ('true', 'false'): return N('int', line, v=int(v == 'true'))
             if v[0].isupper() and self.p() == '{':
                 self.adv(); fs = []
