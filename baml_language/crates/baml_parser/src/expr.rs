@@ -686,11 +686,13 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
     Err(p.missing("expression"))
 }
 
-/// At `quote {`, unless the braces are the body of the construct around it
-/// (`if quote { … }`) or hold the fields of an object (`quote { a: 1 }`).
+/// At `quote {` on one line, unless the braces are the body of the construct
+/// around it (`if quote { … }`) or hold the fields of an object
+/// (`quote { a: 1 }`).
 fn at_quote(cur: Cursor<'_>, r: Restrictions) -> bool {
     cur.at(TokenKind::Quote)
         && cur.nth_is(1, TokenKind::LBrace)
+        && !cur.newline_between_sig(cur.pos(), cur.pos() + 1)
         && !(cur.kind(2).is_some_and(|kind| Ident::KINDS.contains(kind))
             && cur.nth_is(3, TokenKind::Colon))
         && r.brace_literal_allowed(cur, cur.pos() + 1)

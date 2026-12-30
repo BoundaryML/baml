@@ -3,11 +3,9 @@
 
 use std::fmt::Write as _;
 
-use baml_base::expansion::{Expansion, ExpansionPart, PartOrigin, marked_variable};
 use baml_syntax::token::TokenIdx;
-use text_size::{TextRange, TextSize};
 
-use crate::{parse, parse_expanded};
+use crate::parse;
 
 fn tree(text: &str) -> String {
     let parse = parse(text);
@@ -899,7 +897,6 @@ fn throws_and_implements_are_names_where_they_open_nothing() {
         "class Class {\n  methods: Function[]\n  implements: Implements[]\n  tags: Tag[]\n}",
         "class C { throws: int, implements: int }",
         "class C {\n  throws int\n  x: int\n}",
-        "class C {\n  implements int\n  x: int\n}",
         "interface I {\n  throws: int\n  implements: int\n}",
         "enum E { throws implements }",
         "enum E { implements A }",
@@ -946,6 +943,8 @@ fn throws_and_implements_still_open_their_clauses() {
             "{text}\n{tree}"
         );
     }
+    // Without its braces it is no field.
+    assert!(errors("class C {\n  implements I\n}").contains("'{'"));
     // The clause can follow its return type on the next line, and a field
     // named `throws` can follow a function-typed one.
     assert!(tree("function f() -> int\n  throws E { 1 }").contains("ThrowsClause"));
@@ -1035,33 +1034,8 @@ fn quoted_code_has_splices() {
     // Braces with fields construct an object, and a body stays a body.
     assert!(!tree("function f() -> int { quote { a: 1 } }").contains("QuoteExpr"));
     assert!(!tree("function f() -> int { if quote { 1 } else { 2 } }").contains("QuoteExpr"));
+    assert!(!tree("function f() -> int { let y = quote\n { 1 } }").contains("QuoteExpr"));
     // A splice ends with the quote.
     assert!(errors("function f() -> int { g(quote { $x }, $y) }").contains("`$y` is not a valid"));
     assert!(errors("function f() -> int { quote { quote { 1 } } }").contains("inside another"));
-}
-
-/// The names that macros give to their variables are only for macros.
-#[test]
-fn a_marked_name_is_an_error_where_no_macro_made_it() {
-    let name = marked_variable("total", 1);
-    let text = format!("function f() -> int {{ {name} }}\nfunction g() -> int {{ {name} }}\n");
-    let made = text.find("function g").unwrap();
-    let expansion = Expansion {
-        written: String::new(),
-        parts: vec![
-            ExpansionPart {
-                start: TextSize::from(0),
-                origin: PartOrigin::Written(TextSize::from(0)),
-            },
-            ExpansionPart {
-                start: TextSize::try_from(made).unwrap(),
-                origin: PartOrigin::Macro(TextRange::default()),
-            },
-        ],
-        failures: Vec::new(),
-    };
-    let errors = parse_expanded(&text, Some(&expansion)).errors;
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].to_string().contains("a name cannot contain `$`"));
-    assert_eq!(parse(&text).errors.len(), 2);
 }

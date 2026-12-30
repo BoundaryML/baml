@@ -671,10 +671,13 @@ dependencies = [
  "baml_db",
  "baml_parser",
  "baml_syntax",
+ "baml_type",
+ "dunce",
  "hex",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "text-size",
 ]
 

@@ -11,7 +11,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
@@ -24,7 +24,7 @@ use crate::{
     discovery::{LayoutProblem, LoadedRoot, NoFs, ProjectFs},
     error::LspError,
     executor::{Executor, Executors, ReadOutcome},
-    macros::{MacroExpander, ProjectCopy},
+    macros::{CancelOnDrop, MacroExpander, ProjectCopy},
     mutation::SourceMutation,
     paths,
     position_codec::PositionEncoding,
@@ -216,8 +216,8 @@ pub struct RootState {
     pub diagnostics_due: Option<Instant>,
     /// A diagnostics job is currently running on the pool.
     pub diagnostics_in_flight: bool,
-    /// The revision that the last diagnostics job started at.
-    pub diagnostics_revision: SourceRevision,
+    /// The running diagnostics job, until an edit makes it useless.
+    pub(crate) diagnostics_pass: Option<CancelOnDrop>,
     /// Sessions that have received the fence's `last_published` state. A
     /// session outside this set gets a full publication (every file), one
     /// inside it only the files that changed.
@@ -294,6 +294,7 @@ pub enum OwnerEvent {
     MacrosDue {
         root: SourceRoot,
         copy: ProjectCopy,
+        is_cancelled: Arc<AtomicBool>,
     },
     DiagnosticsResult {
         root: SourceRoot,
@@ -462,6 +463,14 @@ impl GlobalState {
     /// Run macros with `expander` before a package that uses them is checked.
     pub fn set_macro_expander(&mut self, expander: MacroExpander) {
         self.macros = Some(expander);
+    }
+
+    /// Stops the macros that are running, and calls `done` when they have.
+    pub fn stop_macros(&mut self, done: impl FnOnce() + Send + 'static) {
+        for root in self.root_state.values_mut() {
+            root.diagnostics_pass = None;
+        }
+        self.macros_executor().spawn_job(Box::new(done));
     }
 
     pub(crate) fn macro_expander(&self) -> Option<&MacroExpander> {
@@ -968,6 +977,7 @@ impl GlobalState {
         for &root in &applied.touched {
             if let Some(state) = self.root_state.get_mut(&root) {
                 state.last_mutated = self.revision;
+                state.diagnostics_pass = None;
                 state.fence.mark_dirty(self.revision);
                 state.diagnostics_due = Some(Instant::now() + DIAGNOSTICS_DEBOUNCE);
             }
@@ -982,6 +992,7 @@ impl GlobalState {
             let revision = self.revision;
             for state in self.root_state.values_mut() {
                 state.last_mutated = revision;
+                state.diagnostics_pass = None;
                 state.fence.mark_dirty(revision);
                 state.diagnostics_due = Some(Instant::now() + DIAGNOSTICS_DEBOUNCE);
             }

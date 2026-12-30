@@ -13,7 +13,7 @@ use baml_syntax::{
         ObjectLiteral, ParamList, PathExpr, QuoteExpr, StringLit, TestDef, UnaryExpr, WithClause,
     },
     ops,
-    token::{TokenIdx, TokenKind},
+    token::TokenKind,
     tree::{Id, List, Missing},
 };
 use text_size::{TextRange, TextSize};
@@ -864,72 +864,57 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
     }
 }
 
-/// `quote { a $b c }` as
-/// `baml.ast._quote(__FILE__, hash, ["a ", " c"], offsets, [b])`: the file, the text
-/// around the splices, where each piece of it starts in the file, and the
-/// variables spliced in. The code itself is not lowered; it is compiled where
-/// the macro's result is put.
+/// `quote { a $b c }` as `baml.ast._quote(__FILE__, hash, ["a ", " c"], [b])`:
+/// the file, the text around the splices, and the variables spliced in. The code
+/// itself is not lowered; it is compiled where the macro's result is put.
 fn quote_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<QuoteExpr>) -> ExprId {
     let node = *v.node(id);
     let span = v.range_of(id);
     let block = *v.node(node.body);
-    let tokens = v.tree.tokens();
-    let mut start = v.token_range(block.l.idx).end();
-    let (last, end) = match block.r {
-        Ok(r) => (r.idx, v.token_range(r.idx).start()),
-        Err(_) => (TokenIdx(block.l.idx.0 + 1), start),
-    };
+    let mut start = v.token_range(block.l.idx).start();
+    let end = (block.r).map_or(v.token_range(block.l.idx).end(), |r| {
+        v.token_range(r.idx).end()
+    });
     let mut texts = Vec::new();
-    let mut offsets = Vec::new();
     let mut splices = Vec::new();
-    let mut piece = |ctx: &mut LoweringContext, start: TextSize, end: TextSize| {
+    let mut text = |ctx: &mut LoweringContext, start: TextSize, end: TextSize| {
         let range = TextRange::new(start, end);
         let text = Literal::String(v.tree.text()[range].to_string());
         texts.push(ArrayExprElement::Item(
             ctx.alloc_expr(Expr::Literal(text), range),
         ));
-        let offset = Literal::Int(i64::from(u32::from(start)));
-        offsets.push(ArrayExprElement::Item(
-            ctx.alloc_expr(Expr::Literal(offset), range),
-        ));
     };
-    for token in (block.l.idx.0 + 1..last.0).map(TokenIdx) {
-        if tokens.kind(token) != TokenKind::Word {
-            continue;
-        }
-        let Some(name) = v.text(token).strip_prefix('$') else {
-            continue;
-        };
-        if name == "trace" && tokens.is_argument_label(token) {
-            continue;
-        }
+    for token in node.splices(v.tree) {
         let range = v.token_range(token);
-        piece(ctx, start, range.start());
+        text(ctx, start, range.start());
         start = range.end();
         let variable = TextRange::new(range.start() + TextSize::from(1), range.end());
         splices.push(ArrayExprElement::Item(ctx.alloc_expr(
-            Expr::Path(baml_base::Path::bare(Name::new(name))),
+            Expr::Path(baml_base::Path::bare(Name::new(&v.text(token)[1..]))),
             variable,
         )));
     }
-    piece(ctx, start, end);
+    text(ctx, start, end);
     let callee = ctx.alloc_expr(Expr::Path(baml_base::compiler_path!(baml.ast._quote)), span);
     let hash = Literal::String(baml_base::expansion::text_hash(v.tree.text()));
-    let place = [
+    let args = [
         Expr::SiteToken(crate::ast::SiteToken::File),
         Expr::Literal(hash),
+        Expr::Array { elements: texts },
+        Expr::Array { elements: splices },
     ]
     .map(|expr| CallArg::positional(ctx.alloc_expr(expr, span)));
-    let args = [texts, offsets, splices]
-        .map(|elements| CallArg::positional(ctx.alloc_expr(Expr::Array { elements }, span)));
-    ctx.alloc_expr(
+    let call = ctx.alloc_expr(
         Expr::Call {
             callee,
             type_args: vec![],
-            args: place.into_iter().chain(args).collect(),
+            args: args.into(),
         },
         span,
-    )
+    );
+    // The user wrote no call.
+    ctx.source_map.synthetic_exprs.insert(call);
+    call
 }
 
 /// One element of a list literal: a value, lowered by `value`, or a

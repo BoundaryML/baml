@@ -39,3 +39,23 @@ function origin() -> string {
 function origin_code() -> baml.ast.Block {
     quote { origin() }
 }
+
+class Entry {
+    name: string,
+}
+
+/// Uses a type of this package in a signature.
+macro function lists(f: baml.ast.Function) -> baml.ast.Item[] {
+    let name = f.name.to_string();
+    [
+        f,
+        baml.ast.Function.new(
+            `${name}_entries`,
+            [],
+            baml.ast.Type.of(quote {
+                let _: Entry[] = [];
+            }),
+            quote { [Entry { name: $name }] },
+        ),
+    ]
+}

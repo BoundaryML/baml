@@ -223,6 +223,8 @@ pub trait Visitor {
     /// An item of a separated list with no separator after it: the last
     /// item, in a list that parsed cleanly.
     fn unseparated(&mut self, _field: &'static str) {}
+    /// A list with nothing in it.
+    fn empty(&mut self, _field: &'static str) {}
     /// A run of tokens the node covers without reading them — a `Bogus`.
     /// Trivia inside it counts.
     fn range(&mut self, field: &'static str, range: TokenRange);
@@ -420,6 +422,9 @@ impl<T: PoolItem> std::fmt::Debug for List<T> {
 
 impl<A: HasPool<T>, T: PoolItem + Walk<A>> Walk<A> for List<T> {
     fn walk(&self, arena: &A, field: &'static str, visitor: &mut dyn Visitor) {
+        if self.is_empty() {
+            visitor.empty(field);
+        }
         for item in self.get(arena) {
             item.walk(arena, field, visitor);
         }

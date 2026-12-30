@@ -48,7 +48,7 @@ macro function described(item: baml.ast.Item, text: string) -> baml.ast.Item[] {
         let t: baml.ast.TypeAlias => [t.with_docs(text)],
         let l: baml.ast.Let => [l.with_docs(text)],
         let t: baml.ast.Test => [t.with_docs(text)],
-        _ => [item],
+        let a: baml.ast.AssocType => [a.with_docs(text)],
     }
 }
 

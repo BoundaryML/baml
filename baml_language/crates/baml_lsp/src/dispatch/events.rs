@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
 };
 
 use baml_base::SourceRoot;
@@ -14,7 +15,7 @@ use crate::{
     discovery::{LayoutProblem, LoadedRoot},
     error::LspError,
     executor::{ReadOutcome, spawn_read},
-    macros::ProjectCopy,
+    macros::{CancelOnDrop, ProjectCopy},
     mutation::SourceMutation,
     snapshot::{RequestCx, TaskFailure, guarded},
     state::{DiagnosticCandidate, Found, GlobalState, OwnerEvent},
@@ -45,7 +46,11 @@ impl GlobalState {
                 );
             }
             OwnerEvent::DiagnosticsDue { root } => self.on_diagnostics_due(root),
-            OwnerEvent::MacrosDue { root, copy } => self.on_macros_due(root, copy),
+            OwnerEvent::MacrosDue {
+                root,
+                copy,
+                is_cancelled,
+            } => self.on_macros_due(root, copy, is_cancelled),
             OwnerEvent::DiagnosticsResult { root, outcome } => {
                 self.on_diagnostics_result(root, outcome);
             }
@@ -77,7 +82,9 @@ impl GlobalState {
             return;
         }
         root_state.diagnostics_in_flight = true;
-        root_state.diagnostics_revision = root_state.last_mutated;
+        let pass = CancelOnDrop::default();
+        let is_cancelled = pass.flag();
+        root_state.diagnostics_pass = Some(pass);
         let snap = self.snapshot(RequestCx::default());
         let handle = self.handle();
         let runs_macros = self.macro_expander().is_some();
@@ -92,7 +99,11 @@ impl GlobalState {
             },
             move |outcome| {
                 handle.post(match outcome {
-                    Ok(Ok(Pass::RunMacros(copy))) => OwnerEvent::MacrosDue { root, copy },
+                    Ok(Ok(Pass::RunMacros(copy))) => OwnerEvent::MacrosDue {
+                        root,
+                        copy,
+                        is_cancelled,
+                    },
                     Ok(Ok(Pass::Done(candidate))) => OwnerEvent::DiagnosticsResult {
                         root,
                         outcome: Ok(Ok(candidate)),
@@ -112,13 +123,18 @@ impl GlobalState {
 
     /// The second half of a pass over a root that uses macros. The first is
     /// still in flight until this one reports.
-    fn on_macros_due(&mut self, root: SourceRoot, copy: ProjectCopy) {
+    fn on_macros_due(
+        &mut self,
+        root: SourceRoot,
+        copy: ProjectCopy,
+        is_cancelled: Arc<AtomicBool>,
+    ) {
         let Some(expander) = self.macro_expander().cloned() else {
             return;
         };
         let handle = self.handle();
         self.macros_executor().spawn_job(Box::new(move || {
-            let outcome = guarded(|| copy.check(&expander));
+            let outcome = guarded(|| copy.check(&expander, &is_cancelled));
             handle.post(OwnerEvent::DiagnosticsResult { root, outcome });
         }));
     }
@@ -133,15 +149,14 @@ impl GlobalState {
         };
         root_state.diagnostics_in_flight = false;
         // A pass that failed is not repeated on the same text. One that runs
-        // macros has no snapshot, so an edit can land without cancelling it.
-        let is_edited = root_state.last_mutated > root_state.diagnostics_revision;
+        // macros has no snapshot, so it fails on its own after an edit.
+        let is_edited = root_state.diagnostics_pass.take().is_none();
         match outcome {
             Ok(Ok(candidate)) => diagnostics::publish_candidate(self, &candidate),
+            Ok(Err(_)) if is_edited => {}
             Ok(Err(error)) => {
                 tracing::error!(?root, %error, "diagnostics pass failed; retry on the next edit");
-                if !is_edited {
-                    return;
-                }
+                return;
             }
             // A mutation landed: it re-armed the tail itself.
             //

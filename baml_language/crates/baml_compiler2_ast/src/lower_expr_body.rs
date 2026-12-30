@@ -445,6 +445,9 @@ impl LoweringContext {
         let mut parts: Vec<InterpPart> = Vec::with_capacity(segments.len());
         let mut any_stmts = false;
         for seg in segments {
+            let span = self
+                .segments_span(std::slice::from_ref(seg))
+                .unwrap_or(span);
             let part = match seg {
                 TemplateSegment::Text(s) => InterpPart::Value(
                     self.alloc_expr(Expr::Literal(Literal::String(s.clone())), span),
@@ -680,6 +683,61 @@ impl LoweringContext {
         }
     }
 
+    /// The place in the source of the code in `segments`, if there is any. What a
+    /// block tag declares is in scope only there.
+    fn segments_span(&self, segments: &[TemplateSegment]) -> Option<TextRange> {
+        let expr = |id: ExprId| self.source_map.expr_span(id);
+        let stmt = |id: StmtId| self.source_map.stmt_span(id);
+        let cover =
+            |spans: &[Option<TextRange>]| spans.iter().copied().flatten().reduce(TextRange::cover);
+        let spans: Vec<Option<TextRange>> = segments
+            .iter()
+            .map(|segment| match segment {
+                TemplateSegment::Text(_) => None,
+                TemplateSegment::Interp(block) | TemplateSegment::Effect { block, .. } => {
+                    Some(expr(*block))
+                }
+                TemplateSegment::For {
+                    binding,
+                    collection,
+                    body,
+                } => cover(&[
+                    Some(self.source_map.pattern_span(*binding)),
+                    Some(expr(*collection)),
+                    self.segments_span(body),
+                ]),
+                TemplateSegment::CStyleFor {
+                    init,
+                    cond,
+                    step,
+                    body,
+                } => cover(&[
+                    Some(stmt(*init)),
+                    Some(expr(*cond)),
+                    step.map(stmt),
+                    self.segments_span(body),
+                ]),
+                TemplateSegment::If {
+                    branches,
+                    else_body,
+                } => branches
+                    .iter()
+                    .flat_map(|branch| {
+                        [
+                            Some(expr(branch.condition)),
+                            self.segments_span(&branch.body),
+                        ]
+                    })
+                    .chain([else_body
+                        .as_ref()
+                        .and_then(|segments| self.segments_span(segments))])
+                    .flatten()
+                    .reduce(TextRange::cover),
+            })
+            .collect();
+        cover(&spans)
+    }
+
     /// Elaborate a `${for (p in c)}…${endfor}` to an accumulator block:
     /// `{ let acc = ""; for (p in c) { acc = acc + <body>; } acc }`.
     fn elaborate_default_for(
@@ -752,7 +810,7 @@ impl LoweringContext {
                 collection,
                 body: loop_body,
             },
-            after_span,
+            span,
         );
         let acc_tail = self.alloc_expr(Expr::Path(baml_base::Path::bare(acc_name)), after_span);
         self.alloc_expr(
@@ -857,11 +915,12 @@ impl LoweringContext {
         span: TextRange,
     ) -> ExprId {
         let mut current_else = match else_body {
-            Some(b) => self.elaborate_default_segments(b, span),
+            Some(b) => self.elaborate_default_segments(b, self.segments_span(b).unwrap_or(span)),
             None => self.alloc_expr(Expr::Literal(Literal::String(String::new())), span),
         };
         for branch in branches.iter().rev() {
-            let then_branch = self.elaborate_default_segments(&branch.body, span);
+            let body = self.segments_span(&branch.body).unwrap_or(span);
+            let then_branch = self.elaborate_default_segments(&branch.body, body);
             current_else = self.alloc_expr(
                 Expr::If {
                     condition: branch.condition,
@@ -968,6 +1027,9 @@ impl LoweringContext {
         span: TextRange,
     ) {
         for seg in segments {
+            let place = self
+                .segments_span(std::slice::from_ref(seg))
+                .unwrap_or(span);
             match seg {
                 TemplateSegment::Text(s) => {
                     // __tt_cur = __tt_cur + "<text>";
@@ -1010,7 +1072,7 @@ impl LoweringContext {
                             stmts: inner,
                             tail_expr: None,
                         },
-                        span,
+                        place,
                     );
                     stmts.push(self.alloc_stmt(
                         Stmt::For {
@@ -1018,7 +1080,7 @@ impl LoweringContext {
                             collection: *collection,
                             body: loop_body,
                         },
-                        span,
+                        place,
                     ));
                 }
                 TemplateSegment::CStyleFor {
@@ -1035,7 +1097,7 @@ impl LoweringContext {
                             stmts: inner,
                             tail_expr: None,
                         },
-                        span,
+                        place,
                     );
                     let while_stmt = self.alloc_stmt(
                         Stmt::While {
@@ -1044,7 +1106,7 @@ impl LoweringContext {
                             after: *step,
                             origin: LoopOrigin::For { init: *init },
                         },
-                        span,
+                        place,
                     );
                     // Wrap `init` + `while` in a block so the loop variable is
                     // scoped to the loop, not the surrounding flatten body.
@@ -1053,9 +1115,9 @@ impl LoweringContext {
                             stmts: vec![*init, while_stmt],
                             tail_expr: None,
                         },
-                        span,
+                        place,
                     );
-                    stmts.push(self.alloc_stmt(Stmt::Expr(block), span));
+                    stmts.push(self.alloc_stmt(Stmt::Expr(block), place));
                 }
                 TemplateSegment::If {
                     branches,
@@ -1066,23 +1128,25 @@ impl LoweringContext {
                     let mut current_else: Option<ExprId> = else_body.as_deref().map(|eb| {
                         let mut s: Vec<StmtId> = Vec::new();
                         self.elaborate_tagged_walk(eb, parts, values, cur, &mut s, span);
+                        let place = self.segments_span(eb).unwrap_or(span);
                         self.alloc_expr(
                             Expr::Block {
                                 stmts: s,
                                 tail_expr: None,
                             },
-                            span,
+                            place,
                         )
                     });
                     for branch in branches.iter().rev() {
                         let mut s: Vec<StmtId> = Vec::new();
                         self.elaborate_tagged_walk(&branch.body, parts, values, cur, &mut s, span);
+                        let place = self.segments_span(&branch.body).unwrap_or(span);
                         let then_branch = self.alloc_expr(
                             Expr::Block {
                                 stmts: s,
                                 tail_expr: None,
                             },
-                            span,
+                            place,
                         );
                         let if_expr = self.alloc_expr(
                             Expr::If {

@@ -1666,9 +1666,7 @@ impl<'a> ReachState<'a> {
                 continue;
             }
             match &lf.key {
-                FuncKey::Free(_)
-                    if !matches!(lf.body.origin, baml_bcu::mir::FunctionOrigin::Internal) =>
-                {
+                FuncKey::Free(_) if lf.body.origin.is_exported() => {
                     self.func_value(fid);
                 }
                 FuncKey::Method { .. }

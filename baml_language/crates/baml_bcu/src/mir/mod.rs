@@ -178,11 +178,19 @@ pub enum FunctionOrigin {
     Builtin,
     /// Synthesized by the auto-derive pass (e.g. `to_json` / `from_json`).
     AutoDerive,
+    /// A `macro function`: it runs before the program is compiled, and nothing
+    /// outside the program calls it.
+    Macro,
 }
 
 impl FunctionOrigin {
     pub const fn is_user_callable(self) -> bool {
         matches!(self, Self::UserDefined | Self::AutoDerive)
+    }
+
+    /// Whether code outside the program can find this function by its name.
+    pub const fn is_exported(self) -> bool {
+        !matches!(self, Self::Internal | Self::Macro)
     }
 
     pub const fn is_auto_derived(self) -> bool {

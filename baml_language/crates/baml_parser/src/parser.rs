@@ -7,7 +7,6 @@
 //! on how tokens are read arrives as a parameter of the functions that apply
 //! it.
 
-use baml_base::expansion::{Expansion, without_variable_marks};
 use baml_syntax::{
     Token,
     nodes::{Arenas, Name},
@@ -40,8 +39,6 @@ pub(crate) struct Parser<'t, 'a> {
     /// Whether this is the inside of a `quote { … }`, where a name that starts
     /// with `$` is a splice.
     pub in_quote: bool,
-    /// How the text was made, if macros made some of it.
-    pub expansion: Option<&'t Expansion>,
 }
 
 /// The deepest nesting of expressions (a prefix operator's or an `await`'s
@@ -67,13 +64,12 @@ where
 }
 
 impl<'t, 'a> Parser<'t, 'a> {
-    pub(crate) fn new(cur: Cursor<'t>, out: Sink<'a>, expansion: Option<&'t Expansion>) -> Self {
+    pub(crate) fn new(cur: Cursor<'t>, out: Sink<'a>) -> Self {
         Self {
             cur,
             out,
             depth: 0,
             in_quote: false,
-            expansion,
         }
     }
 
@@ -108,7 +104,7 @@ impl<'t, 'a> Parser<'t, 'a> {
     /// to the compiler.
     pub(crate) fn name(&mut self, token: Token![NameToken]) -> Id<Name> {
         let text = self.cur.text_of(token.idx);
-        if text.contains('$') && !self.is_splice(text) && !self.is_marked(token.idx) {
+        if text.contains('$') && !self.is_splice(text) {
             let range = self.cur.token_range(token.idx);
             self.error(
                 format!("`{text}` is not a valid name: a name cannot contain `$`"),
@@ -121,14 +117,6 @@ impl<'t, 'a> Parser<'t, 'a> {
     /// Whether `text` is the `$name` of a value that a quote gets.
     fn is_splice(&self, text: &str) -> bool {
         self.in_quote && text.starts_with('$')
-    }
-
-    /// Whether a macro made the name at `idx`, which has the mark of a variable
-    /// of a macro.
-    fn is_marked(&self, idx: TokenIdx) -> bool {
-        self.expansion
-            .is_some_and(|expansion| expansion.is_made(self.cur.token_range(idx).start()))
-            && !without_variable_marks(self.cur.text_of(idx)).contains('$')
     }
 
     /// The `$` name at the cursor, in a position that gives it a meaning.
@@ -324,7 +312,6 @@ impl<'t, 'a> Parser<'t, 'a> {
         let cur = self.cur;
         let depth = self.depth;
         let in_quote = self.in_quote;
-        let expansion = self.expansion;
         let (cur, result) = self.out.speculate(
             |out| {
                 let mut child = Parser {
@@ -332,7 +319,6 @@ impl<'t, 'a> Parser<'t, 'a> {
                     out,
                     depth,
                     in_quote,
-                    expansion,
                 };
                 let result = f(&mut child);
                 (child.cur, result)
@@ -361,14 +347,12 @@ impl<'t, 'a> Parser<'t, 'a> {
         let cur = self.cur;
         let depth = self.depth;
         let in_quote = self.in_quote;
-        let expansion = self.expansion;
         let (cur, result) = self.out.probe(|out| {
             let mut child = Parser {
                 cur,
                 out,
                 depth,
                 in_quote,
-                expansion,
             };
             let result = f(&mut child);
             (child.cur, result)
@@ -521,6 +505,7 @@ pub(crate) fn found_name(kind: TokenKind) -> String {
         K::BacktickStart | K::BacktickEnd => "'`'",
         K::DollarLBrace => "'$'",
         K::Error => "error",
+        K::Throws | K::Implements => kind.describe(),
         kind if kind.is_contextual_keyword() => "identifier",
         kind if kind.is_punct() => return format!("'{}'", kind.describe()),
         kind => kind.describe(),

@@ -544,7 +544,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
             FuncKey::Free(wn) => (
                 wn.name().as_str().to_owned(),
                 format_namespace_path(wn.namespace()),
-                lf.body.origin != baml_bcu::mir::FunctionOrigin::Internal,
+                lf.body.origin.is_exported(),
             ),
             FuncKey::Method { name, .. }
             | FuncKey::InterfaceDefault { name, .. }

@@ -29,7 +29,10 @@ mod package;
 mod project;
 mod sdk;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 use anyhow::{Context as _, Result, bail};
 use baml_db::{canonicalize_lossy, relative};
@@ -130,15 +133,41 @@ pub struct RustOptions {
     /// Compile without the network, with the Rust libraries that are already here.
     #[arg(long, help_heading = "Rust options")]
     pub offline: bool,
+
+    /// Whether this is for a program that runs macros, whose own folder the user
+    /// does not know.
+    #[arg(skip)]
+    pub for_macros: bool,
 }
 
+/// What the user asked for, for the Rust that macros need. A program is loaded in
+/// many places, and each of them runs its macros.
+static FOR_MACROS: OnceLock<RustOptions> = OnceLock::new();
+
 impl RustOptions {
+    pub(crate) fn for_macros() -> Self {
+        Self {
+            for_macros: true,
+            ..FOR_MACROS.get().copied().unwrap_or_default()
+        }
+    }
+
+    /// Makes [`Self::for_macros`] these. The macros of a program can be used while
+    /// the Rust of the program is unfinished, so `--strict` is not for them.
+    pub(crate) fn use_for_macros(self) {
+        let _ = FOR_MACROS.set(Self {
+            strict: false,
+            ..self
+        });
+    }
+
     /// What is turned on here or in `other`.
     pub(crate) fn or(self, other: Self) -> Self {
         Self {
             strict: self.strict || other.strict,
             locked: self.locked || other.locked,
             offline: self.offline || other.offline,
+            for_macros: self.for_macros || other.for_macros,
         }
     }
 

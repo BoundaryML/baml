@@ -10,6 +10,7 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
     process::{Command, Output},
+    sync::OnceLock,
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -785,7 +786,7 @@ pub fn host_target_triple() -> String {
 /// for another release target, the missing `lib/<target>/` directory is
 /// fetched once from that target's release archive and kept beside the host's.
 pub(crate) fn resolve_runtime_lib(explicit: Option<&Path>, target_triple: &str) -> Result<PathBuf> {
-    let env_val = non_empty_os_var(RUNTIME_LIB_ENV);
+    let env_val = target_os_var(RUNTIME_LIB_ENV, target_triple);
     let env = ToolchainEnv::from_process();
     let not_found = match resolve_runtime_lib_in(&env, explicit, env_val.as_deref(), target_triple)
     {
@@ -991,7 +992,7 @@ pub(crate) fn resolve_native_compiler_lib(
     runtime_lib: &Path,
     target_triple: &str,
 ) -> Result<PathBuf> {
-    let env_val = non_empty_os_var(NATIVE_COMPILER_LIB_ENV);
+    let env_val = target_os_var(NATIVE_COMPILER_LIB_ENV, target_triple);
     let env = ToolchainEnv::from_process();
     if let Some(raw) = env_val {
         let path = PathBuf::from(raw);
@@ -1032,7 +1033,7 @@ pub(crate) fn std_lib_search_dirs(
     runtime_lib_dir: Option<&Path>,
     target_triple: &str,
 ) -> Vec<PathBuf> {
-    let env_dir = non_empty_os_var(STD_LIB_DIR_ENV);
+    let env_dir = target_os_var(STD_LIB_DIR_ENV, target_triple);
     if let Some(dir) = explicit_dir
         .map(Path::to_path_buf)
         .or_else(|| env_dir.map(PathBuf::from))
@@ -1072,7 +1073,7 @@ pub(crate) fn resolve_std_libs<'a>(
     if crates.is_empty() {
         return Ok(Vec::new());
     }
-    let env_dir = non_empty_os_var(STD_LIB_DIR_ENV);
+    let env_dir = target_os_var(STD_LIB_DIR_ENV, target_triple);
     let env = ToolchainEnv::from_process();
     resolve_std_libs_in(
         &env,
@@ -1446,7 +1447,7 @@ pub(crate) fn find_executable_in_path(name: &str) -> Option<PathBuf> {
 /// Resolve the target sysroot directory containing CRT objects and C libraries
 /// (`crt1.o`/`libc.a` for musl, stub `.so`s / linker scripts for glibc).
 pub(crate) fn resolve_sysroot(target_triple: &str, runtime_lib: &Path) -> Result<PathBuf> {
-    let env_val = non_empty_os_var(BAML_SYSROOT_ENV);
+    let env_val = target_os_var(BAML_SYSROOT_ENV, target_triple);
     let mut env = ToolchainEnv::from_process();
     if env_val.is_none() && is_linux_musl(target_triple) {
         env = env.with_rustc_sysroot();
@@ -1595,7 +1596,7 @@ pub fn link_native_artifact(
 ) -> Result<()> {
     let host = host_target_triple();
     let is_host = target_triple == host;
-    let baml_cc = non_empty_os_var(BAML_CC_ENV);
+    let baml_cc = target_os_var(BAML_CC_ENV, target_triple);
     let linker_override = if is_linux(target_triple) && !is_host {
         // When cross-linking Linux targets from a non-Linux host (e.g. macOS),
         // do not let a host `CC=clang` hijack pure `baml-lld` cross-linking.
@@ -1862,8 +1863,8 @@ pub(crate) fn linker_override_is_valid(target_triple: &str) -> bool {
 fn resolve_linker_override(target_triple: &str) -> Option<OsString> {
     resolve_linker_override_from(
         target_triple,
-        non_empty_os_var(BAML_CC_ENV),
-        non_empty_os_var(CC_ENV),
+        target_os_var(BAML_CC_ENV, target_triple),
+        target_os_var(CC_ENV, target_triple),
     )
 }
 
@@ -2761,6 +2762,24 @@ fn format_linker_label(program: &OsStr, extra_args: &[OsString]) -> String {
         parts.extend(extra_args.iter().map(|a| a.to_string_lossy().into_owned()));
         parts.join(" ")
     }
+}
+
+/// The target that `baml build --target` names.
+static BUILD_TARGET: OnceLock<String> = OnceLock::new();
+
+/// Says that this command builds for `target_triple`.
+pub(crate) fn set_build_target(target_triple: &str) {
+    let _ = BUILD_TARGET.set(target_triple.to_string());
+}
+
+/// [`non_empty_os_var`] for one that names a tool or a library for a target. It is
+/// for the target of the command: the macros of a program run here, and are not
+/// linked with a cross linker.
+fn target_os_var(name: &str, target_triple: &str) -> Option<OsString> {
+    let is_of_command = BUILD_TARGET
+        .get()
+        .is_none_or(|target| target == target_triple);
+    is_of_command.then(|| non_empty_os_var(name)).flatten()
 }
 
 pub(crate) fn non_empty_os_var(name: &str) -> Option<OsString> {

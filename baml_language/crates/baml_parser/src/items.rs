@@ -130,15 +130,10 @@ fn at_inline_function(cur: Cursor<'_>) -> bool {
         || (cur.nth_is(1, TokenKind::Builtin) && cur.nth_is(2, TokenKind::Function))
 }
 
-/// At a field named `implements`: `implements: T`, or `implements T` with no body.
+/// At a field named `implements`. It needs its colon: `implements T` is a block
+/// that lacks its braces.
 fn at_implements_field(cur: Cursor<'_>) -> bool {
-    let mut ty = cur;
-    ty.set_pos(cur.pos() + 1);
-    cur.at(TokenKind::Implements)
-        && (ty.at(TokenKind::Colon)
-            || (is_at_type_start(ty)
-                && !cur.newline_between_sig(cur.pos(), ty.pos())
-                && !at_implements_head(cur)))
+    cur.at(TokenKind::Implements) && cur.nth_is(1, TokenKind::Colon)
 }
 
 /// At `default implements` or `default implement`: `default` is a name anywhere else.

@@ -254,7 +254,7 @@ impl LoweringDiagnostic {
             LoweringDiagnostic::UnexpandedMacro { span } => (
                 DiagnosticId::MacroError,
                 Severity::Error,
-                "`#[...]` macros do not run here yet: use the `baml` command".to_string(),
+                "`#[...]` macros do not run in code that is compiled at run time".to_string(),
                 *span,
                 "this macro was not run",
             ),

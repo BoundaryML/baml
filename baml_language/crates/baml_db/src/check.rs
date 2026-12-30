@@ -39,9 +39,10 @@ use std::collections::{HashMap, HashSet};
 
 use baml_base::{FileId, Name, SourceFile, Span};
 use baml_compiler_diagnostics::{
-    Diagnostic, DiagnosticId, DiagnosticIdentifierKind, DiagnosticPhase, DiagnosticText,
+    Diagnostic, DiagnosticId, DiagnosticIdentifierKind, DiagnosticPhase, DiagnosticText, Severity,
     runtime_type, typed_parse_error_diagnostic,
 };
+use baml_compiler2_ast::LoweringDiagnostic;
 use baml_compiler2_hir::{file_semantic_index, scope::ScopeKind};
 use baml_compiler2_hir_ty::diagnostics::{ScopedTypeEscapeKind, TirTypeError};
 use baml_type::Ty;
@@ -482,6 +483,13 @@ fn to_written_places(db: &dyn baml_compiler2_hir::Db, diagnostics: &mut Vec<Diag
                 .and_then(|file| file.expansion(db).as_ref())
                 .is_some_and(|expansion| expansion.is_made(span.range.start()))
         });
+        // `#[retry(debug = false)]` can make an `if (false)`, which is fine.
+        if is_made
+            && diagnostic.severity == Severity::Warning
+            && diagnostic.id == DiagnosticId::ConditionAlwaysConstant
+        {
+            continue;
+        }
         if is_made {
             // The place shown is only the `#[...]`.
             diagnostic
@@ -546,6 +554,13 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
     if let Some(extra) = &index.extra {
         // 2a. Lowering diagnostics (CST → AST structural errors)
         for ld in &extra.lowering_diagnostics {
+            // The macros of a file with a syntax error are not run, and that is
+            // the error to fix.
+            let is_noise = !parse_errors.is_empty()
+                && matches!(ld, LoweringDiagnostic::UnexpandedMacro { .. });
+            if is_noise {
+                continue;
+            }
             diagnostics.push(ld.to_diagnostic(file_id));
         }
         // 2b. HIR2 semantic diagnostics (duplicate definitions, etc.)

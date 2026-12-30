@@ -6147,7 +6147,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 generic_param_bounds: Vec::new(),
                 display_param_types: sig_display_param_types,
                 display_return_type: sig_display_return_type,
-                param_names: func_def.params.iter().map(|p| p.name.to_string()).collect(),
+                param_names: func_def
+                    .params
+                    .iter()
+                    .map(|p| baml_base::without_variable_marks(p.name.as_str()))
+                    .collect(),
                 param_has_default: func_def
                     .params
                     .iter()

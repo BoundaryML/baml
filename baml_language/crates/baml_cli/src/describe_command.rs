@@ -2282,9 +2282,6 @@ fn written_line(db: &ProjectDatabase, file: SourceFile, offset: TextSize) -> usi
 
 /// The lines of the file on which the declaration at `range` was written.
 fn written_lines(db: &ProjectDatabase, file: SourceFile, range: TextRange) -> (usize, usize) {
-    if file.expansion(db).is_none() {
-        return definition_line_range(file.text(db), range.start().into(), range.end().into());
-    }
     let written = file.written_range(db, range);
     definition_line_range(
         file.written_text(db),
@@ -2659,7 +2656,7 @@ fn description_to_json(
         _ => &[],
     };
     let implementations = kind_implementations(&desc.kind);
-    let mut json = serde_json::json!({
+    let json = serde_json::json!({
         "name": desc.name,
         "kind": desc.kind.definition_kind().as_str(),
         "file": file_path.to_string_lossy(),
@@ -2737,22 +2734,12 @@ fn description_to_json(
             })
         }),
     });
-    remove_variable_marks(&mut json);
-    json
-}
-
-/// Takes the marks out of the code in `json`, which is everything but the paths:
-/// they are only for the compiler.
-fn remove_variable_marks(json: &mut serde_json::Value) {
-    match json {
-        serde_json::Value::String(text) if text.contains(baml_db::VARIABLE_MARK) => {
-            *text = baml_db::without_variable_marks(text);
-        }
-        serde_json::Value::Array(values) => values.iter_mut().for_each(remove_variable_marks),
-        serde_json::Value::Object(fields) => fields
-            .iter_mut()
-            .filter(|(key, _)| *key != "file")
-            .for_each(|(_, value)| remove_variable_marks(value)),
-        _ => {}
+    // The marks of the variables of macros are only for the compiler.
+    let text = json.to_string();
+    if text.contains(baml_db::VARIABLE_MARK) {
+        serde_json::from_str(&baml_db::without_variable_marks(&text))
+            .unwrap_or_else(|_| unreachable!("a mark is inside a name"))
+    } else {
+        json
     }
 }

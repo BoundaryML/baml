@@ -1717,6 +1717,8 @@ pub enum FunctionOrigin {
     /// Synthesized by the auto-derive pass (e.g. `to_json` / `from_json`
     /// methods generated on every user class).
     AutoDerive,
+    /// A `macro function`, which only the compiler calls.
+    Macro,
     /// The per-file test registrar lowering synthesizes for a file with
     /// tests (`$init_test_<file>`): the function the file's
     /// `$tests_<file>` global holds.

@@ -13,20 +13,11 @@ pub(crate) struct Quoted {
     pub(crate) file: SourceFile,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Part {
-    length: TextSize,
-    origin: PartOrigin,
-    quoted: Option<Quoted>,
-}
-
 /// What stands in the new text for a range of the old one.
 #[derive(Debug, Clone)]
 pub(crate) enum Fragment {
     /// A range of the old text.
     Same(TextRange),
-    /// A range of the old text with a space for every byte but the line breaks.
-    Blank(TextRange),
     /// Text that the `#[...]` at `by` of the written text made.
     Made {
         text: String,
@@ -35,27 +26,29 @@ pub(crate) enum Fragment {
     },
 }
 
+/// A range of the old text, and what stands there in the new one.
+pub(crate) type Edit = (TextRange, Vec<Fragment>);
+
 #[derive(Debug, Clone)]
 pub(crate) struct FileText {
     pub(crate) file: SourceFile,
-    written: String,
     text: String,
-    parts: Vec<Part>,
-    pub(crate) failures: Vec<MacroFailure>,
+    expansion: Expansion,
+    /// The parts of the text that were written in a `quote`, in order.
+    quotes: Vec<(TextRange, Quoted)>,
 }
 
 impl FileText {
     pub(crate) fn new(file: SourceFile, text: String) -> Self {
         Self {
             file,
-            parts: vec![Part {
-                length: TextSize::of(text.as_str()),
-                origin: PartOrigin::Written(0.into()),
-                quoted: None,
-            }],
-            written: text.clone(),
+            expansion: Expansion {
+                written: text.clone(),
+                parts: vec![WHOLE],
+                failures: vec![],
+            },
             text,
-            failures: vec![],
+            quotes: vec![],
         }
     }
 
@@ -63,34 +56,15 @@ impl FileText {
         &self.text
     }
 
-    /// Whether anything is different from the written text.
-    pub(crate) fn is_changed(&self) -> bool {
-        self.text != self.written || !self.failures.is_empty()
-    }
-
-    pub(crate) fn expansion(&self) -> Expansion {
-        let mut start = TextSize::from(0);
-        let parts = self
-            .parts
-            .iter()
-            .map(|part| {
-                let part_start = start;
-                start += part.length;
-                ExpansionPart {
-                    start: part_start,
-                    origin: part.origin,
-                }
-            })
-            .collect();
-        Expansion {
-            written: self.written.clone(),
-            parts,
-            failures: self.failures.clone(),
-        }
+    /// How the text was made, or `None` when nothing is different from the
+    /// written text.
+    pub(crate) fn into_expansion(self) -> Option<Expansion> {
+        let is_changed = self.text != self.expansion.written || !self.expansion.failures.is_empty();
+        is_changed.then_some(self.expansion)
     }
 
     pub(crate) fn written_range(&self, range: TextRange) -> TextRange {
-        self.expansion().written_range(range)
+        self.expansion.written_range(range)
     }
 
     /// Records that the macro at `range` of the text has no result.
@@ -99,111 +73,126 @@ impl FileText {
             range: self.written_range(range),
             message: message.into(),
         };
-        if !self.failures.contains(&failure) {
-            self.failures.push(failure);
+        if !self.expansion.failures.contains(&failure) {
+            self.expansion.failures.push(failure);
         }
     }
 
     /// The quote that the text at `offset` was written in.
     pub(crate) fn quoted_at(&self, offset: TextSize) -> Option<Quoted> {
-        let mut end = TextSize::from(0);
-        for part in &self.parts {
-            end += part.length;
-            if offset < end {
-                return part.quoted;
-            }
-        }
-        None
+        let index = self
+            .quotes
+            .partition_point(|(range, _)| range.end() <= offset);
+        let (range, quoted) = self.quotes.get(index)?;
+        range.contains(offset).then_some(*quoted)
     }
 
     pub(crate) fn has_quoted(&self) -> bool {
-        self.parts.iter().any(|part| part.quoted.is_some())
+        !self.quotes.is_empty()
     }
 
     /// Takes the quoted text for text of the program from here on.
     pub(crate) fn forget_quotes(&mut self) {
-        for part in &mut self.parts {
-            part.quoted = None;
-        }
+        self.quotes.clear();
     }
 
-    /// Replaces ranges of the text. They are in order and do not overlap.
-    pub(crate) fn edit(&mut self, edits: Vec<(TextRange, Vec<Fragment>)>) {
+    /// Puts a space for every byte of `range` but the line breaks. Everything
+    /// else stays where it is.
+    pub(crate) fn blank(&mut self, range: TextRange) {
+        blank(&mut self.text, range);
+    }
+
+    /// Replaces ranges of the text that do not overlap.
+    pub(crate) fn edit(&mut self, mut edits: Vec<Edit>) {
         if edits.is_empty() {
             return;
         }
-        let mut text = String::with_capacity(self.text.len());
-        let mut parts: Vec<Part> = Vec::new();
+        edits.sort_by_key(|(range, _)| range.start());
+        let written = std::mem::take(&mut self.expansion.written);
+        let failures = std::mem::take(&mut self.expansion.failures);
+        let mut new = Self {
+            file: self.file,
+            text: String::with_capacity(self.text.len()),
+            expansion: Expansion {
+                written,
+                parts: vec![],
+                failures,
+            },
+            quotes: vec![],
+        };
         let mut done = TextSize::from(0);
         for (range, fragments) in edits {
-            self.copy(TextRange::new(done, range.start()), &mut text, &mut parts);
+            new.copy(self, TextRange::new(done, range.start()));
             for fragment in fragments {
                 match fragment {
-                    Fragment::Same(range) => self.copy(range, &mut text, &mut parts),
-                    Fragment::Blank(range) => {
-                        let start = text.len();
-                        self.copy(range, &mut text, &mut parts);
-                        let blank = blank(&text[start..]);
-                        text.replace_range(start.., &blank);
-                    }
-                    Fragment::Made {
-                        text: made,
-                        by,
-                        quoted,
-                    } => {
-                        parts.push(Part {
-                            length: TextSize::of(made.as_str()),
+                    Fragment::Same(range) => new.copy(self, range),
+                    Fragment::Made { text, by, quoted } => {
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let start = TextSize::of(new.text.as_str());
+                        let range = TextRange::at(start, TextSize::of(text.as_str()));
+                        new.expansion.parts.push(ExpansionPart {
+                            start,
                             origin: PartOrigin::Macro(by),
-                            quoted,
                         });
-                        text.push_str(&made);
+                        new.quotes.extend(quoted.map(|quoted| (range, quoted)));
+                        new.text.push_str(&text);
                     }
                 }
             }
             done = range.end();
         }
-        let rest = TextRange::new(done, TextSize::of(self.text.as_str()));
-        self.copy(rest, &mut text, &mut parts);
-        parts.retain(|part| part.length > 0.into());
-        if parts.is_empty() {
-            parts.push(Part {
-                length: 0.into(),
-                origin: PartOrigin::Written(0.into()),
-                quoted: None,
-            });
+        new.copy(self, TextRange::new(done, TextSize::of(self.text.as_str())));
+        if new.expansion.parts.is_empty() {
+            new.expansion.parts.push(WHOLE);
         }
-        self.text = text;
-        self.parts = parts;
+        *self = new;
     }
 
-    fn copy(&self, range: TextRange, text: &mut String, parts: &mut Vec<Part>) {
-        text.push_str(&self.text[range]);
-        let mut start = TextSize::from(0);
-        for part in &self.parts {
-            let all = TextRange::at(start, part.length);
-            start = all.end();
-            let Some(shared) = all.intersect(range) else {
-                continue;
-            };
-            if shared.is_empty() {
-                continue;
+    /// Appends the text at `range` of `old`.
+    fn copy(&mut self, old: &Self, range: TextRange) {
+        if range.is_empty() {
+            return;
+        }
+        let to = TextSize::of(self.text.as_str());
+        self.text.push_str(&old.text[range]);
+        let first = old.expansion.part_at(range.start());
+        for part in &old.expansion.parts[first..] {
+            if part.start >= range.end() {
+                break;
             }
-            let origin = match part.origin {
-                PartOrigin::Written(at) => PartOrigin::Written(at + (shared.start() - all.start())),
-                made @ PartOrigin::Macro(_) => made,
-            };
-            parts.push(Part {
-                length: shared.len(),
-                origin,
-                quoted: part.quoted,
+            let from = part.start.max(range.start());
+            self.expansion.parts.push(ExpansionPart {
+                start: to + (from - range.start()),
+                origin: match part.origin {
+                    PartOrigin::Written(at) => PartOrigin::Written(at + (from - part.start)),
+                    made @ PartOrigin::Macro(_) => made,
+                },
             });
+        }
+        let first = (old.quotes).partition_point(|(quote, _)| quote.end() <= range.start());
+        for (quote, quoted) in &old.quotes[first..] {
+            let Some(shared) = quote.intersect(range).filter(|shared| !shared.is_empty()) else {
+                break;
+            };
+            let start = to + (shared.start() - range.start());
+            self.quotes
+                .push((TextRange::at(start, shared.len()), *quoted));
         }
     }
 }
 
-/// `text` with a space for every byte but the line breaks.
-pub(crate) fn blank(text: &str) -> String {
-    text.bytes()
+const WHOLE: ExpansionPart = ExpansionPart {
+    start: TextSize::new(0),
+    origin: PartOrigin::Written(TextSize::new(0)),
+};
+
+/// Puts a space for every byte of `range` but the line breaks.
+pub(crate) fn blank(text: &mut String, range: TextRange) {
+    let spaces: String = text[range]
+        .bytes()
         .map(|byte| if byte == b'\n' { '\n' } else { ' ' })
-        .collect()
+        .collect();
+    text.replace_range(std::ops::Range::<usize>::from(range), &spaces);
 }

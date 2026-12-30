@@ -105,7 +105,7 @@ impl Executor for Inline {
     }
 }
 
-/// The owner's three job lanes, separated by what can block them.
+/// The owner's job lanes, separated by what can block them.
 ///
 /// Snapshot-holding jobs are bounded by query granularity (a mutation cancels
 /// them at the next query entry), but filesystem jobs are not bounded by

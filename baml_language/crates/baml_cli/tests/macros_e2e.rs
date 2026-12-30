@@ -15,7 +15,7 @@ use std::{
     process::{Output, Stdio},
     sync::mpsc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use native::{baml_cli_cmd, ensure_native_built};
@@ -149,17 +149,6 @@ fn a_macro_goes_where_its_parameter_says() {
         r#"macro function on_class(c: baml.ast.Class) -> baml.ast.Item[] { [c] }
 macro function on_function(f: baml.ast.Function, text: string) -> baml.ast.Item[] { [f] }
 function ordinary() -> int { 1 }
-macro function on_nothing(n: int) -> baml.ast.Item[] { [] }
-"#,
-        &[
-            "4: the first parameter of a macro is what the macro goes on: `baml.ast.Function`, \
-             `baml.ast.Class`, another declaration of `baml.ast`, or `baml.ast.Item` for any of them",
-        ],
-    );
-    check_reports(
-        r#"macro function on_class(c: baml.ast.Class) -> baml.ast.Item[] { [c] }
-macro function on_function(f: baml.ast.Function, text: string) -> baml.ast.Item[] { [f] }
-function ordinary() -> int { 1 }
 
 #[on_class]
 function a() -> int { 1 }
@@ -177,7 +166,7 @@ class C {
 }
 "#,
         &[
-            "5: `on_class` takes `baml.ast.Class`, and this is `baml.ast.Function`",
+            "5: `on_class` failed: mismatched types: expected `baml.ast.Class`, found `baml.ast.Function`",
             "7: `ordinary` is not a macro: declare it as `macro function`",
             "9: there is no macro `missing`",
             "11: the arguments of `on_function` must be constants: strings, numbers, booleans, \
@@ -236,27 +225,54 @@ function main() -> string { "" }
 }
 
 #[test]
-fn a_macro_cannot_use_the_rust_of_its_own_package() {
+fn a_macro_can_use_the_rust_of_its_own_package() {
     let folder = project(
-        r#"rust function secret() -> int
-macro function calls(f: baml.ast.Function) -> baml.ast.Item[] { secret(); [f] }
-macro function fine(f: baml.ast.Function) -> baml.ast.Item[] { [f] }
+        r#"rust function secret(order: Order) -> int
+rust function named(patch: ItemPatch) -> string
+
+class Order { id: int }
+
+macro function patch(c: baml.ast.Class) -> baml.ast.Item[] {
+    [c, c.with_name(`${c.name}Patch`)]
+}
+
+macro function calls(f: baml.ast.Function) -> baml.ast.Item[] {
+    let n = secret(Order { id: 40 });
+    [f.with_body(quote { $n })]
+}
+
+#[patch]
+class Item { id: int }
 
 #[calls]
-function a() -> int { 1 }
-#[fine]
-function b() -> int { 1 }
+function answer() -> int { 1 }
+
+function main() -> string {
+    `${answer()} ${named(ItemPatch { id: 7 })}`
+}
 "#,
     );
-    let printed = text(&run(folder.path(), &["check", "--output-preset", "agent"]));
+    // Creates the files for the Rust, which has no code yet.
+    let printed = text(&run(folder.path(), &["check", "--rust"]));
     assert!(
-        printed.contains("`calls` failed: a macro cannot use a `rust` function of its own package"),
+        printed.contains("`root.secret` isn't written yet"),
         "{printed}"
     );
-    assert!(!printed.contains("`fine` failed"), "{printed}");
-    // Rust files made from a part of the package would replace those of the user.
-    assert!(!folder.path().join("Cargo.toml").exists());
-    assert!(!folder.path().join(".baml/rust").exists());
+    let lib = folder.path().join("baml_src/lib.rs");
+    let source = fs::read_to_string(&lib).unwrap();
+    let written = source
+        .replace("baml_todo!(\"root.secret\")", "order.id() + 2")
+        .replace(
+            "baml_todo!(\"root.named\")",
+            "format!(\"item {}\", patch.id()).into()",
+        );
+    fs::write(&lib, &written).unwrap();
+    // `ItemPatch` is not there yet when the macros are compiled.
+    let printed = text(&run(folder.path(), &["run", "main"]));
+    assert!(printed.contains("42 item 7"), "{printed}\n{written}");
+    fs::write(&lib, written.replace("+ 2", "+ 3")).unwrap();
+    let printed = text(&run(folder.path(), &["run", "main"]));
+    assert!(printed.contains("43 item 7"), "{printed}");
 }
 
 #[test]
@@ -403,13 +419,17 @@ class C {
 /// `baml lsp`, which is stopped when this is dropped.
 struct Editor {
     server: std::process::Child,
+    /// The file that is open in it.
+    file: String,
+    version: i32,
     messages: mpsc::Receiver<serde_json::Value>,
 }
 
 impl Editor {
     fn open(project: &Path) -> Self {
+        let root = project.canonicalize().unwrap();
         let mut server = baml_cli_cmd(&ensure_native_built().baml_cli, &["lsp"])
-            .current_dir(project)
+            .current_dir(&root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -442,7 +462,48 @@ impl Editor {
                 }
             }
         });
-        Self { server, messages }
+        let uri = |path: &Path| url::Url::from_file_path(path).unwrap().to_string();
+        let mut editor = Self {
+            server,
+            file: uri(&root.join("baml_src/main.baml")),
+            version: 0,
+            messages,
+        };
+        editor.send(serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "processId": null,
+                "capabilities": {},
+                "workspaceFolders": [{ "uri": uri(&root), "name": "macros" }],
+            },
+        }));
+        let reply = editor.messages.recv_timeout(Duration::from_mins(1));
+        assert_eq!(reply.unwrap()["id"], 1);
+        editor.send(serde_json::json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
+        editor
+    }
+
+    /// Opens the file with `text`, or changes it to `text`.
+    fn set_text(&mut self, text: &str) {
+        self.version += 1;
+        let (uri, version) = (&self.file, self.version);
+        let message = if version == 1 {
+            serde_json::json!({
+                "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                "params": { "textDocument": {
+                    "uri": uri, "languageId": "baml", "version": version, "text": text,
+                } },
+            })
+        } else {
+            serde_json::json!({
+                "jsonrpc": "2.0", "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": { "uri": uri, "version": version },
+                    "contentChanges": [{ "text": text }],
+                },
+            })
+        };
+        self.send(message);
     }
 
     #[expect(clippy::needless_pass_by_value, reason = "it is called with json!")]
@@ -508,46 +569,60 @@ function empty() -> OrderPatch {
 }
 "#;
     let folder = project(wrong);
-    let root = folder.path().canonicalize().unwrap();
-    let uri = |path: &Path| url::Url::from_file_path(path).unwrap().to_string();
-    let file = uri(&root.join("baml_src/main.baml"));
-    let mut editor = Editor::open(&root);
-    editor.send(serde_json::json!({
-        "jsonrpc": "2.0", "id": 1, "method": "initialize",
-        "params": {
-            "processId": null,
-            "capabilities": {},
-            "workspaceFolders": [{ "uri": uri(&root), "name": "macros" }],
-        },
-    }));
-    let reply = editor.messages.recv_timeout(Duration::from_mins(1));
-    assert_eq!(reply.unwrap()["id"], 1);
-    editor.send(serde_json::json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
-    editor.send(serde_json::json!({
-        "jsonrpc": "2.0", "method": "textDocument/didOpen",
-        "params": { "textDocument": {
-            "uri": file, "languageId": "baml", "version": 1, "text": wrong,
-        } },
-    }));
+    let mut editor = Editor::open(folder.path());
+    editor.set_text(wrong);
     editor.shows(&["12: mismatched types: expected `int | null`, found `\"none\"`"]);
-    editor.send(serde_json::json!({
-        "jsonrpc": "2.0", "method": "textDocument/didChange",
-        "params": {
-            "textDocument": { "uri": file, "version": 2 },
-            "contentChanges": [{ "text": wrong.replace("\"none\"", "null") }],
-        },
-    }));
+    editor.set_text(&wrong.replace("\"none\"", "null"));
     editor.shows(&[]);
-    editor.send(serde_json::json!({
-        "jsonrpc": "2.0", "method": "textDocument/didChange",
-        "params": {
-            "textDocument": { "uri": file, "version": 3 },
-            "contentChanges": [{ "text": wrong.replace("#[patch]", "#[match_all]") }],
-        },
-    }));
+    editor.set_text(&wrong.replace("#[patch]", "#[match_all]"));
     editor.shows(&[
         "11: unresolved type: OrderPatch",
         "12: unresolved type: OrderPatch",
         "6: there is no macro `match_all`",
     ]);
+}
+
+#[test]
+fn the_editor_stops_macros_that_never_end() {
+    let source = r#"macro function ticks(f: baml.ast.Function) -> baml.ast.Item[] {
+    for (let i = 0; ; i += 1) {
+        baml.fs.write("ticks.txt", `${i}`);
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+    }
+    [f]
+}
+
+#[ticks]
+function a() -> int { 1 }
+"#;
+    let folder = project(source);
+    let ticks = folder.path().join("ticks.txt");
+    let starts = || {
+        let start = Instant::now();
+        while !ticks.exists() {
+            assert!(start.elapsed() < Duration::from_mins(1), "it never starts");
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let ends = || {
+        // Longer than it takes to stop the program.
+        thread::sleep(Duration::from_secs(1));
+        fs::remove_file(&ticks).unwrap();
+        thread::sleep(Duration::from_millis(500));
+        assert!(!ticks.exists(), "it still runs");
+    };
+    let mut editor = Editor::open(folder.path());
+    editor.set_text(source);
+    starts();
+    editor.set_text(&source.replace(
+        "#[ticks]\nfunction a() -> int { 1 }",
+        "function a() -> int { x }",
+    ));
+    editor.shows(&["9: unresolved name: x"]);
+    ends();
+    editor.set_text(source);
+    starts();
+    drop(editor.server.stdin.take());
+    editor.server.wait().unwrap();
+    ends();
 }

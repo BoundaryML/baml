@@ -982,6 +982,7 @@ fn is_synthetic_origin(origin: FunctionOrigin) -> bool {
     match origin {
         FunctionOrigin::AutoDerive => true,
         FunctionOrigin::UserDefined
+        | FunctionOrigin::Macro
         | FunctionOrigin::Internal
         | FunctionOrigin::TestInitializer => false,
     }

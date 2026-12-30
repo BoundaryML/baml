@@ -1468,7 +1468,7 @@ pub fn bake_dynamic_package_arena<C>(
         .filter_map(|(&fid, &ptr)| {
             let lf = &program.func(fid).1;
             if let FuncKey::Free(wn) = &lf.key
-                && lf.body.origin != baml_bcu::mir::FunctionOrigin::Internal
+                && lf.body.origin.is_exported()
             {
                 Some((
                     (

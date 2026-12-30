@@ -69,19 +69,20 @@ impl Expansion {
         )
     }
 
-    fn part_at(&self, offset: TextSize) -> usize {
+    /// The index of the part that `offset` is in.
+    pub fn part_at(&self, offset: TextSize) -> usize {
         self.parts
             .partition_point(|part| part.start <= offset)
             .saturating_sub(1)
     }
 }
 
-/// What [`marked_variable`] puts after a name. It is long so that it is not in
-/// the strings of a program, which are shown with the marks taken out too.
-pub const VARIABLE_MARK: &str = "$__macro";
+/// What [`marked_variable`] puts after a name. It is legal in a name, so that no
+/// phase of the compiler has to know of it, and nothing that a user writes.
+pub const VARIABLE_MARK: &str = "__baml_macro";
 
-/// What a variable that a macro declares is called in the new text: `total$__macro3`,
-/// where the number is that of the `#[...]`.
+/// What a variable that a macro declares is called in the new text:
+/// `total__baml_macro3`, where the number is that of the `#[...]`.
 pub fn marked_variable(name: &str, run: usize) -> String {
     format!("{name}{VARIABLE_MARK}{run}")
 }
@@ -89,20 +90,11 @@ pub fn marked_variable(name: &str, run: usize) -> String {
 /// `text` as a person should see it, with the variables of [`marked_variable`]
 /// called what the macro calls them.
 pub fn without_variable_marks(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(VARIABLE_MARK) {
-        let after = at + VARIABLE_MARK.len();
-        let digits = rest[after..].bytes().take_while(u8::is_ascii_digit).count();
-        out.push_str(&rest[..at]);
-        // A mark is always at the end of a name.
-        let is_after_name = out.ends_with(|c: char| c.is_alphanumeric() || c == '_');
-        if digits == 0 || !is_after_name {
-            out.push_str(VARIABLE_MARK);
-        }
-        rest = &rest[after..][if is_after_name { digits } else { 0 }..];
+    let mut parts = text.split(VARIABLE_MARK);
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        out.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit()));
     }
-    out.push_str(rest);
     out
 }
 
@@ -127,10 +119,9 @@ mod tests {
     fn marks_are_not_shown() {
         let marked = marked_variable("total", 12);
         assert_eq!(
-            without_variable_marks(&format!("`{marked}` is `a$m12`")),
-            "`total` is `a$m12`"
+            without_variable_marks(&format!("`{marked}` is `a`")),
+            "`total` is `a`"
         );
-        assert_eq!(without_variable_marks("\"$__macro12\""), "\"$__macro12\"");
     }
 
     #[test]

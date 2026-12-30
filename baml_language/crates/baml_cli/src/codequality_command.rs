@@ -343,8 +343,17 @@ impl View {
             .to_string()
     }
 
+    /// The first and the last line of a function, as the user wrote it.
+    fn lines(&self, f: &FunctionMetrics) -> (u32, u32) {
+        let lines = LineIndex::new(f.file.written_text(self.db()));
+        let span = f.file.written_range(self.db(), f.span);
+        // The span's end is exclusive.
+        let last = u32::from(span.end()).saturating_sub(1);
+        (lines.line(span.start().into()) + 1, lines.line(last) + 1)
+    }
+
     fn line(&self, f: &FunctionMetrics) -> u32 {
-        LineIndex::new(f.file.text(self.db())).line(f.span.start().into()) + 1
+        self.lines(f).0
     }
 
     /// Every function and file with every metric, for `--output-format json`.
@@ -355,13 +364,12 @@ impl View {
                 .functions
                 .iter()
                 .map(|f| {
-                    let lines = LineIndex::new(f.file.text(self.db()));
+                    let (start_line, end_line) = self.lines(f);
                     FunctionRow {
                         name: f.name.to_string(),
                         file: self.path(f.file),
-                        start_line: lines.line(f.span.start().into()) + 1,
-                        // The span's end is exclusive.
-                        end_line: lines.line(u32::from(f.span.end()).saturating_sub(1)) + 1,
+                        start_line,
+                        end_line,
                         lines: f.lines,
                         params: f.params,
                         cyclomatic: f.cyclomatic,

@@ -78,6 +78,7 @@ impl NativeBuildFlags {
     pub(crate) fn validate(&self, enabled: bool) -> Result<()> {
         self.rust
             .require("native, `--wasm`, or `--recipe`", enabled)?;
+        self.rust.use_for_macros();
         if !enabled {
             if self.runtime_lib.is_some() {
                 crate::usage_bail!(
@@ -463,6 +464,9 @@ impl PackArgs {
     /// link `.o` + the Rust of its packages + `libbex2_runtime.a` ->
     /// standalone executable.
     fn run_native(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
+        let target_triple_owned = self.resolved_native_target_triple()?;
+        let target_triple = target_triple_owned.as_str();
+        crate::native_link::set_build_target(target_triple);
         let (db, package, mut linked, needs_format_hint) = load_linked_mir_unoptimized(
             self.file.as_deref(),
             self.project_dir.as_deref(),
@@ -472,8 +476,6 @@ impl PackArgs {
             reporter.warning(crate::run_command::FORMAT_HINT);
         }
 
-        let target_triple_owned = self.resolved_native_target_triple()?;
-        let target_triple = target_triple_owned.as_str();
         let basename = self.resolve_output_basename()?;
 
         let config =

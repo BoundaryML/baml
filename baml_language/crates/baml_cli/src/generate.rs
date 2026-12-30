@@ -634,7 +634,7 @@ impl BridgeBuildArgs {
                 })?;
                 Ok((
                     relative_path.to_path_buf(),
-                    source_file.text(db).to_string(),
+                    source_file.written_text(db).to_string(),
                 ))
             })
             .collect::<Result<Vec<_>>>()?;

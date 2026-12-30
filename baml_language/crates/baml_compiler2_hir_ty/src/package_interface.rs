@@ -1412,6 +1412,7 @@ fn map_function_origin(
             baml_bcu::mir::FunctionOrigin::Internal
         }
         baml_compiler2_ast::FunctionOrigin::AutoDerive => baml_bcu::mir::FunctionOrigin::AutoDerive,
+        baml_compiler2_ast::FunctionOrigin::Macro => baml_bcu::mir::FunctionOrigin::Macro,
     }
 }
 

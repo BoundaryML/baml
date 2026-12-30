@@ -125,6 +125,10 @@ pub(crate) fn build(
             .flatten()
             .map(|hint| format!("\n{hint}"))
             .unwrap_or_default();
+        if config.rust.for_macros {
+            let stderr = with_real_paths(all, home, &stderr);
+            bail!("the Rust code does not compile\n\n{}", stderr.trim());
+        }
         let outside = outside_hint(all, home, &stderr);
         bail!(
             "the Rust code does not compile\n\n{}{hint}{outside}",
@@ -403,6 +407,15 @@ fn with_absolute_paths(patch: &toml::Value, home: &Path) -> toml::Value {
         }
     }
     patch
+}
+
+/// Names the files of packages outside the project by where they were copied from.
+fn with_real_paths(packages: &[RustPackage], home: &Path, stderr: &str) -> String {
+    let outside = RustDirs::of(home).outside();
+    packages.iter().fold(stderr.to_owned(), |text, package| {
+        let folder = outside.join(suffixed(&package.name, package.suffix.as_deref()));
+        text.replace(&slashes(&folder), &slashes(&package.dir))
+    })
 }
 
 /// Says which of the packages in an error are not the user's to fix.

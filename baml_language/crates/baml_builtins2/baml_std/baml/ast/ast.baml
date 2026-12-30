@@ -1,5 +1,9 @@
 //! Declarations as code: what a `macro function` takes and returns.
 //!
+//! A macro runs apart from the program: it keeps nothing from one use to the next,
+//! and `reflect.Package.current()` in it has only what the macros use. The compiler
+//! talks to it on its standard input, so a macro cannot read that.
+//!
 //! Code is kept as the pieces of source text it was put together from, so that
 //! the compiler can tell which file each part of a macro's result was written
 //! in. That decides what a name in it means, and where an error in it is shown.
@@ -7,14 +11,13 @@
 /// (internal) A piece of source text and where it was written.
 class _Piece {
     text: string,
-    /// Whether the text was written inside a `quote`, rather than in the code
-    /// the macro runs on.
-    quoted: bool,
-    /// The file of a quoted piece. Empty for any other.
+    /// The file of the `quote` that the text was written in. Empty for text that
+    /// is in none.
     file: string,
     /// The hash of the text of `file`: two packages can have a file with one path.
     hash: string,
-    /// Where the piece starts in its file. `-1` for text no file has.
+    /// Where the text starts in the file that the macro runs on. `-1` for text
+    /// that is not from there.
     at: int,
 }
 
@@ -22,7 +25,6 @@ class _Piece {
 function _made_up(text: string) -> _Piece throws never {
     _Piece {
         text: text,
-        quoted: false,
         file: "",
         hash: "",
         at: -1,
@@ -34,21 +36,22 @@ function _text(pieces: _Piece[]) -> string throws never {
     pieces.map((piece) -> { piece.text }).join("").trim()
 }
 
-/// (internal) Appends `pieces` to `out`.
-function _add(out: _Piece[], pieces: _Piece[]) -> void throws never {
-    for (let piece in pieces) {
-        out.push(piece);
-    }
+/// (internal) `lists` in a row, with `separator` between them.
+function _separated(lists: _Piece[][], separator: string) -> _Piece[] throws never {
+    let all = lists.flat_map((list) -> { [_made_up(separator), ...list] });
+    all.slice(1, all.length())
 }
 
-/// (internal) Appends each list of `lists` to `out`, with `separator` between them.
-function _add_separated(out: _Piece[], lists: _Piece[][], separator: string) -> void throws never {
-    for (let i = 0; i < lists.length(); i += 1) {
-        if (i > 0) {
-            out.push(root.ast._made_up(separator));
-        }
-        root.ast._add(out, lists[i]);
-    }
+/// (internal) The code that a user gave as `text`. A comment at its end must not
+/// go on in the code after it.
+function _code(text: string) -> _Piece[] throws never {
+    [
+        _made_up(if (text.includes("//")) {
+            text + "\n"
+        } else {
+            text
+        }),
+    ]
 }
 
 /// (internal) `text` as a BAML string literal.
@@ -71,13 +74,24 @@ class Name {
     /// A name with the given text.
     function new(text: string) -> Name throws never {
         Name {
-            _pieces: [root.ast._made_up(text)],
+            _pieces: [_made_up(text)],
+        }
+    }
+
+    /// Whether the code is the same text, wherever it was written.
+    implements root.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            self.to_string() == other.to_string()
+        }
+
+        function hash(self, state: root.hash.Hasher) -> void throws never {
+            self.to_string().hash(state)
         }
     }
 
     implements root.ToString {
         function to_string(self) -> string throws never {
-            root.ast._text(self._pieces)
+            _text(self._pieces)
         }
     }
 }
@@ -100,13 +114,44 @@ class Type {
     /// The type written as `text`.
     function new(text: string) -> Type throws never {
         Type {
-            _pieces: [root.ast._made_up(text)],
+            _pieces: _code(text),
+        }
+    }
+
+    /// The type of the first variable in `code`. A name in it means what it means
+    /// where the quote is written, so a macro can use a type of its own package in a
+    /// signature. A name in the text of `new` is looked up where the macro is used.
+    ///
+    /// # Examples
+    ///
+    /// ```baml
+    /// f.with_returns(baml.ast.Type.of(quote { let _: Entry[] = []; }))
+    /// ```
+    function of(code: Block) -> Type throws never {
+        code.all("TypePattern").at(0)?.get("type")?.to_type()
+            ?? root.sys.panic("no variable in this quote has a type")
+    }
+
+    /// The code as a tree, to look into it or to change a part of it. Panics when
+    /// the text is not a type.
+    function node(self) -> Node throws never {
+        _ask("a type", self._pieces)
+    }
+
+    /// Whether the code is the same text, wherever it was written.
+    implements root.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            self.to_string() == other.to_string()
+        }
+
+        function hash(self, state: root.hash.Hasher) -> void throws never {
+            self.to_string().hash(state)
         }
     }
 
     implements root.ToString {
         function to_string(self) -> string throws never {
-            root.ast._text(self._pieces)
+            _text(self._pieces)
         }
     }
 }
@@ -118,32 +163,106 @@ class Expr {
     /// The expression written as `text`.
     function new(text: string) -> Expr throws never {
         Expr {
-            _pieces: [root.ast._made_up(text)],
+            _pieces: _code(text),
+        }
+    }
+
+    /// The code as a tree, to look into it or to change a part of it. Panics when
+    /// the text is not an expression.
+    function node(self) -> Node throws never {
+        _ask("an expression", self._pieces)
+    }
+
+    /// Whether the code is the same text, wherever it was written.
+    implements root.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            self.to_string() == other.to_string()
+        }
+
+        function hash(self, state: root.hash.Hasher) -> void throws never {
+            self.to_string().hash(state)
         }
     }
 
     implements root.ToString {
         function to_string(self) -> string throws never {
-            root.ast._text(self._pieces)
+            _text(self._pieces)
         }
     }
 }
 
-/// The code between two braces: the body of a function, or a `quote { ... }`.
+/// Code in braces: the body of a function, or a `quote { ... }`.
+///
+/// A block that is spliced into a quote stays a block of its own, so a quote that
+/// adds one block after another to itself nests them. Blocks can be nested 128
+/// levels deep. All quotes that one use of a macro makes share their variables.
 class Block {
-    /// (internal) The code without its braces.
+    /// (internal) The code with its braces.
     _pieces: _Piece[],
+
+    /// The code as a tree, to look into it or to change a part of it.
+    function node(self) -> Node throws never {
+        _ask("a block", self._pieces)
+    }
+
+    /// The lines of the block: its statements, and the value at its end.
+    function lines(self) -> Node[] throws never {
+        self.node().lines()
+    }
+
+    /// Every node of a kind in it, but not in nodes of the kinds `skip`.
+    function all(self, kind: Kind, skip: Kind[] = []) -> Node[] throws never {
+        self.node().all(kind, skip = skip)
+    }
+
+    /// A copy with `change` of every node, inner ones first. See `Node.map`.
+    ///
+    /// # Examples
+    ///
+    /// ```baml
+    /// macro function renames_call(f: baml.ast.Function) -> baml.ast.Item[] {
+    ///     [f.with_body(f.body.map((n) -> {
+    ///         if (n.is_call("old_api")) { n.with_callee("new_api") } else { n }
+    ///     }))]
+    /// }
+    /// ```
+    function map<E>(self, change: (Node) -> Code? throws E, skip: Kind[] = []) -> Block throws E {
+        self.node().map(change, skip = skip).to_block()
+    }
+
+    /// A copy with other lines.
+    function with_lines(self, lines: Code[]) -> Block throws never {
+        self.node().with_lines(lines).to_block()
+    }
+
+    /// A copy in which the variable `from` is called `to`. Panics when that would
+    /// make some code mean something else.
+    function rename(self, from: string | Name, to: string | Name) -> Block throws never {
+        _renamed(self.node(), _name(from), _name(to)).to_block()
+    }
+
+    /// Whether the code is the same text, wherever it was written.
+    implements root.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            self.to_string() == other.to_string()
+        }
+
+        function hash(self, state: root.hash.Hasher) -> void throws never {
+            self.to_string().hash(state)
+        }
+    }
 
     implements root.ToString {
         function to_string(self) -> string throws never {
-            let inner = root.ast._text(self._pieces);
-            if (inner == "") {
-                "{ }"
-            } else {
-                `{ ${inner} }`
-            }
+            _text(self._pieces)
         }
     }
+}
+
+/// (internal) Whether a `?` or a `[]` after the type is only of its last part.
+function _is_open(t: Type) -> bool throws never {
+    let text = t.to_string();
+    text.includes("|") || text.includes("->")
 }
 
 /// `t?`: the type `t`, or null. A type that is already optional stays as it is.
@@ -171,14 +290,13 @@ function optional(t: Type) -> Type throws never {
     }
     // `?` binds to the last member of a union and to the return type of a
     // function type.
-    let simple = !text.includes("|") && !text.includes("->");
-    let out: _Piece[] = [];
-    if (!simple) {
-        out.push(root.ast._made_up("("));
-    }
-    root.ast._add(out, t._pieces);
-    out.push(root.ast._made_up(if (simple) { "?" } else { ")?" }));
-    Type { _pieces: out }
+    let simple = !_is_open(t) && !text.includes("//");
+    let pieces = if (simple) {
+        [...t._pieces, _made_up("?")]
+    } else {
+        [_made_up("("), ...t._pieces, _made_up(")?")]
+    };
+    Type { _pieces: pieces }
 }
 
 // ─── Parts of declarations ───────────────────────────────────────────────────
@@ -191,10 +309,10 @@ class Param {
     /// The default value, or null without one.
     default: Expr?,
 
-    /// A parameter with no default value.
-    function new(name: string | Name, type: Type) -> Param throws never {
+    /// A parameter with no default value. Only `self` has no type.
+    function new(name: string | Name, type: Type?) -> Param throws never {
         Param {
-            name: root.ast._name(name),
+            name: _name(name),
             type: type,
             default: null,
         }
@@ -203,15 +321,15 @@ class Param {
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Param throws never {
         Param {
-            ...self,
-            name: root.ast._name(name),
+            ...root.deep_copy(self),
+            name: _name(name),
         }
     }
 
     /// A copy with another type.
     function with_type(self, type: Type) -> Param throws never {
         Param {
-            ...self,
+            ...root.deep_copy(self),
             type: type,
         }
     }
@@ -219,7 +337,7 @@ class Param {
     /// A copy with another default value, or with none.
     function with_default(self, value: Expr?) -> Param throws never {
         Param {
-            ...self,
+            ...root.deep_copy(self),
             default: value,
         }
     }
@@ -246,7 +364,7 @@ class Tag {
     /// A tag with positional arguments.
     function new(name: string | Name, args: Expr[]) -> Tag throws never {
         Tag {
-            name: root.ast._name(name),
+            name: _name(name),
             args: args.map((value) -> {
                 TagArg {
                     name: null,
@@ -269,7 +387,7 @@ class Field {
     /// A field with no docs and no tags.
     function new(name: string | Name, type: Type) -> Field throws never {
         Field {
-            name: root.ast._name(name),
+            name: _name(name),
             type: type,
             docs: null,
             tags: [],
@@ -280,15 +398,15 @@ class Field {
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Field throws never {
         Field {
-            ...self,
-            name: root.ast._name(name),
+            ...root.deep_copy(self),
+            name: _name(name),
         }
     }
 
     /// A copy with another type.
     function with_type(self, type: Type) -> Field throws never {
         Field {
-            ...self,
+            ...root.deep_copy(self),
             type: type,
         }
     }
@@ -296,7 +414,7 @@ class Field {
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Field throws never {
         Field {
-            ...self,
+            ...root.deep_copy(self),
             docs: docs,
         }
     }
@@ -304,7 +422,7 @@ class Field {
     /// A copy with other tags.
     function with_tags(self, tags: Tag[]) -> Field throws never {
         Field {
-            ...self,
+            ...root.deep_copy(self),
             tags: tags,
         }
     }
@@ -321,7 +439,7 @@ class Variant {
     /// A variant with no docs and no tags.
     function new(name: string | Name) -> Variant throws never {
         Variant {
-            name: root.ast._name(name),
+            name: _name(name),
             docs: null,
             tags: [],
             _macros: [],
@@ -331,15 +449,15 @@ class Variant {
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Variant throws never {
         Variant {
-            ...self,
-            name: root.ast._name(name),
+            ...root.deep_copy(self),
+            name: _name(name),
         }
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Variant throws never {
         Variant {
-            ...self,
+            ...root.deep_copy(self),
             docs: docs,
         }
     }
@@ -347,7 +465,7 @@ class Variant {
     /// A copy with other tags.
     function with_tags(self, tags: Tag[]) -> Variant throws never {
         Variant {
-            ...self,
+            ...root.deep_copy(self),
             tags: tags,
         }
     }
@@ -358,30 +476,52 @@ class Variant {
 /// `function add(a: int, b: int) -> int { a + b }`, or a method of a class.
 class Function {
     name: Name,
+    /// The class that it is a method of, or null.
+    class_name: Name?,
     docs: string?,
     generics: Generic[],
     params: Param[],
     returns: Type,
     /// Null when the function has no `throws`.
     throws: Type?,
+    /// Empty, without braces, for a `rust` function and for a method of an interface
+    /// that has none.
     body: Block,
     /// (internal) `//baml:` lines and the macros still to run.
-    _macros: _Piece[],
-    /// (internal) `inline `, or nothing.
-    _prefix: string,
+    _head: _Piece[],
+    /// (internal) All from there to the name.
+    _keywords: _Piece[],
+
+    /// A function with no docs, no generic parameters and no `throws`.
+    function new(name: string | Name, params: Param[], returns: Type, body: Block) -> Function
+        throws never
+    {
+        Function {
+            name: _name(name),
+            class_name: null,
+            docs: null,
+            generics: [],
+            params: params,
+            returns: returns,
+            throws: null,
+            body: body,
+            _head: [],
+            _keywords: [_made_up("function ")],
+        }
+    }
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Function throws never {
         Function {
-            ...self,
-            name: root.ast._name(name),
+            ...root.deep_copy(self),
+            name: _name(name),
         }
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Function throws never {
         Function {
-            ...self,
+            ...root.deep_copy(self),
             docs: docs,
         }
     }
@@ -389,7 +529,7 @@ class Function {
     /// A copy with other parameters.
     function with_params(self, params: Param[]) -> Function throws never {
         Function {
-            ...self,
+            ...root.deep_copy(self),
             params: params,
         }
     }
@@ -397,7 +537,7 @@ class Function {
     /// A copy with another return type.
     function with_returns(self, returns: Type) -> Function throws never {
         Function {
-            ...self,
+            ...root.deep_copy(self),
             returns: returns,
         }
     }
@@ -405,16 +545,21 @@ class Function {
     /// A copy with another `throws` type, or with none.
     function with_throws(self, throws: Type?) -> Function throws never {
         Function {
-            ...self,
+            ...root.deep_copy(self),
             throws: throws,
         }
     }
 
-    /// A copy with another body.
+    /// A copy with another body. A `rust` function becomes one in BAML.
     function with_body(self, body: Block) -> Function throws never {
         Function {
-            ...self,
+            ...root.deep_copy(self),
             body: body,
+            _keywords: if (_text(self._keywords).starts_with("inline")) {
+                self._keywords
+            } else {
+                [_made_up("function ")]
+            },
         }
     }
 }
@@ -430,34 +575,34 @@ class Class {
     /// The `@` tags before the class.
     tags: Tag[],
     /// (internal)
-    _macros: _Piece[],
+    _head: _Piece[],
 
     /// A class with only fields.
     function new(name: string | Name, fields: Field[]) -> Class throws never {
         Class {
-            name: root.ast._name(name),
+            name: _name(name),
             docs: null,
             generics: [],
             fields: fields,
             methods: [],
             implements: [],
             tags: [],
-            _macros: [],
+            _head: [_made_up("class ")],
         }
     }
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Class throws never {
         Class {
-            ...self,
-            name: root.ast._name(name),
+            ...root.deep_copy(self),
+            name: _name(name),
         }
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Class throws never {
         Class {
-            ...self,
+            ...root.deep_copy(self),
             docs: docs,
         }
     }
@@ -465,7 +610,7 @@ class Class {
     /// A copy with other generic parameters.
     function with_generics(self, generics: Generic[]) -> Class throws never {
         Class {
-            ...self,
+            ...root.deep_copy(self),
             generics: generics,
         }
     }
@@ -473,7 +618,7 @@ class Class {
     /// A copy with other fields.
     function with_fields(self, fields: Field[]) -> Class throws never {
         Class {
-            ...self,
+            ...root.deep_copy(self),
             fields: fields,
         }
     }
@@ -481,7 +626,7 @@ class Class {
     /// A copy with other methods.
     function with_methods(self, methods: Function[]) -> Class throws never {
         Class {
-            ...self,
+            ...root.deep_copy(self),
             methods: methods,
         }
     }
@@ -489,7 +634,7 @@ class Class {
     /// A copy with other `implements` blocks.
     function with_implements(self, implements: Implements[]) -> Class throws never {
         Class {
-            ...self,
+            ...root.deep_copy(self),
             implements: implements,
         }
     }
@@ -497,7 +642,7 @@ class Class {
     /// A copy with other tags.
     function with_tags(self, tags: Tag[]) -> Class throws never {
         Class {
-            ...self,
+            ...root.deep_copy(self),
             tags: tags,
         }
     }
@@ -511,31 +656,31 @@ class Enum {
     /// The `@` tags before the enum.
     tags: Tag[],
     /// (internal)
-    _macros: _Piece[],
+    _head: _Piece[],
 
     /// An enum with no docs and no tags.
     function new(name: string | Name, variants: Variant[]) -> Enum throws never {
         Enum {
-            name: root.ast._name(name),
+            name: _name(name),
             docs: null,
             variants: variants,
             tags: [],
-            _macros: [],
+            _head: [_made_up("enum ")],
         }
     }
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Enum throws never {
         Enum {
-            ...self,
-            name: root.ast._name(name),
+            ...root.deep_copy(self),
+            name: _name(name),
         }
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Enum throws never {
         Enum {
-            ...self,
+            ...root.deep_copy(self),
             docs: docs,
         }
     }
@@ -543,7 +688,7 @@ class Enum {
     /// A copy with other variants.
     function with_variants(self, variants: Variant[]) -> Enum throws never {
         Enum {
-            ...self,
+            ...root.deep_copy(self),
             variants: variants,
         }
     }
@@ -551,7 +696,7 @@ class Enum {
     /// A copy with other tags.
     function with_tags(self, tags: Tag[]) -> Enum throws never {
         Enum {
-            ...self,
+            ...root.deep_copy(self),
             tags: tags,
         }
     }
@@ -569,15 +714,15 @@ class Interface {
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Interface throws never {
         Interface {
-            ...self,
-            name: root.ast._name(name),
+            ...root.deep_copy(self),
+            name: _name(name),
         }
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Interface throws never {
         Interface {
-            ...self,
+            ...root.deep_copy(self),
             docs: docs,
         }
     }
@@ -587,7 +732,7 @@ class Interface {
 /// at.
 class Implements {
     /// The interface: `Check`.
-    interface: Type,
+    interface_type: Type,
     /// The type that implements it, or null for a block in a class.
     target: Type?,
     docs: string?,
@@ -596,10 +741,28 @@ class Implements {
     /// (internal) Everything after the type, or after the interface.
     _rest: _Piece[],
 
+    /// `target` implementing `interface_type` with `methods`. Without a target, it
+    /// is a block for the `implements` of a class.
+    function new(interface_type: Type, target: Type?, methods: Function[]) -> Implements
+        throws never
+    {
+        Implements {
+            interface_type: interface_type,
+            target: target,
+            docs: null,
+            _head: [_made_up("implements ")],
+            _rest: [
+                _made_up(" {\n"),
+                ...methods.flat_map(_function),
+                _made_up("}"),
+            ],
+        }
+    }
+
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Implements throws never {
         Implements {
-            ...self,
+            ...root.deep_copy(self),
             docs: docs,
         }
     }
@@ -613,20 +776,31 @@ class TypeAlias {
     /// (internal)
     _head: _Piece[],
     /// (internal) `<T>`, or nothing.
-    _generics: _Piece[],
+    _rest: _Piece[],
+
+    /// `type name = type`
+    function new(name: string | Name, type: Type) -> TypeAlias throws never {
+        TypeAlias {
+            name: _name(name),
+            docs: null,
+            type: type,
+            _head: [_made_up("type ")],
+            _rest: [_made_up(" = ")],
+        }
+    }
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> TypeAlias throws never {
         TypeAlias {
-            ...self,
-            name: root.ast._name(name),
+            ...root.deep_copy(self),
+            name: _name(name),
         }
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> TypeAlias throws never {
         TypeAlias {
-            ...self,
+            ...root.deep_copy(self),
             docs: docs,
         }
     }
@@ -634,7 +808,7 @@ class TypeAlias {
     /// A copy that names another type.
     function with_type(self, type: Type) -> TypeAlias throws never {
         TypeAlias {
-            ...self,
+            ...root.deep_copy(self),
             type: type,
         }
     }
@@ -650,18 +824,29 @@ class Let {
     /// (internal)
     _head: _Piece[],
 
+    /// `const name: type = value`
+    function new(name: string | Name, type: Type, value: Expr) -> Let throws never {
+        Let {
+            name: _name(name),
+            docs: null,
+            type: type,
+            value: value,
+            _head: [_made_up("const ")],
+        }
+    }
+
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Let throws never {
         Let {
-            ...self,
-            name: root.ast._name(name),
+            ...root.deep_copy(self),
+            name: _name(name),
         }
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Let throws never {
         Let {
-            ...self,
+            ...root.deep_copy(self),
             docs: docs,
         }
     }
@@ -669,7 +854,7 @@ class Let {
     /// A copy with another value.
     function with_value(self, value: Expr) -> Let throws never {
         Let {
-            ...self,
+            ...root.deep_copy(self),
             value: value,
         }
     }
@@ -686,10 +871,21 @@ class Test {
     /// (internal) Everything between the name and the body.
     _with: _Piece[],
 
+    /// `test "name" { ... }`
+    function new(name: string, body: Block) -> Test throws never {
+        Test {
+            name: Expr.new(_string_literal(name)),
+            docs: null,
+            body: body,
+            _head: [_made_up("test ")],
+            _with: [_made_up(" ")],
+        }
+    }
+
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Test throws never {
         Test {
-            ...self,
+            ...root.deep_copy(self),
             docs: docs,
         }
     }
@@ -697,31 +893,69 @@ class Test {
     /// A copy with another body.
     function with_body(self, body: Block) -> Test throws never {
         Test {
-            ...self,
+            ...root.deep_copy(self),
             body: body,
         }
     }
 }
 
-/// `type Item` inside an `interface` or an `implements`.
+/// `type Item extends Bound = Default` in an interface, or `type Item = int` in an
+/// `implements`.
 class AssocType {
     name: Name,
     docs: string?,
+    /// What the type must implement, or null.
+    bound: Type?,
+    /// The type it stands for, or the default. Null without one.
+    type: Type?,
     /// (internal)
     _head: _Piece[],
-    /// (internal) Everything after the name.
-    _rest: _Piece[],
+
+    /// `type name = type`, or only `type name` in an interface.
+    function new(name: string | Name, type: Type?) -> AssocType throws never {
+        AssocType {
+            name: _name(name),
+            docs: null,
+            bound: null,
+            type: type,
+            _head: [_made_up("type ")],
+        }
+    }
+
+    /// A copy with another name.
+    function with_name(self, name: string | Name) -> AssocType throws never {
+        AssocType {
+            ...root.deep_copy(self),
+            name: _name(name),
+        }
+    }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> AssocType throws never {
         AssocType {
-            ...self,
+            ...root.deep_copy(self),
             docs: docs,
+        }
+    }
+
+    /// A copy with another bound, or with none.
+    function with_bound(self, bound: Type?) -> AssocType throws never {
+        AssocType {
+            ...root.deep_copy(self),
+            bound: bound,
+        }
+    }
+
+    /// A copy with another type, or with none.
+    function with_type(self, type: Type?) -> AssocType throws never {
+        AssocType {
+            ...root.deep_copy(self),
+            type: type,
         }
     }
 }
 
 /// Any declaration: what a macro returns a list of.
 ///
-/// A macro whose first parameter is a `baml.ast.Item` goes on every declaration.
+/// A macro whose first parameter is a `baml.ast.Item` goes on all of them.
 type Item = Function | Class | Enum | Interface | Implements | TypeAlias | Let | Test | AssocType;

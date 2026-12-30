@@ -16,7 +16,7 @@ use baml_syntax::{
         AnyInterfaceMember, AnyItem, AnyPattern, AnyType, ArgList, AssocTypeDecl, AssocTypeDef,
         Attribute, Block, ClassDef, DirectiveKind, EnumDef, EnumVariant, Field, FileTree,
         FunctionDef, GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef,
-        InterfaceFieldLink, LetItem, MethodSig, TestDef, TypeAliasDef, WithClause,
+        InterfaceFieldLink, LetItem, MacroAttribute, MethodSig, TestDef, TypeAliasDef, WithClause,
     },
     token::{TokenIdx, TokenKind},
     tree::{Id, List, Missing},
@@ -235,16 +235,10 @@ impl<'t> Items<'t> {
     /// Every `#[macro]` in the file, reported: the macros of a program are run
     /// before it is compiled, so one that is still there was not run.
     fn reject_unexpanded_macros(&mut self) {
-        let tokens = self.v.tree.tokens();
-        if !self.v.tree.text().contains("#[") {
-            return;
-        }
-        for token in tokens.iter() {
-            if tokens.kind(token) == TokenKind::Hash {
-                self.diags.push(LoweringDiagnostic::UnexpandedMacro {
-                    span: self.v.token_range(token),
-                });
-            }
+        for id in self.v.tree.arenas().ids::<MacroAttribute>() {
+            self.diags.push(LoweringDiagnostic::UnexpandedMacro {
+                span: self.v.range_of(id),
+            });
         }
     }
 
@@ -625,7 +619,11 @@ impl<'t> Items<'t> {
                 is_language_internal,
                 trace_passthrough: explicit_trace_passthrough,
                 explicit_trace_passthrough,
-                ..FunctionMetadata::user_facing(FunctionOrigin::UserDefined)
+                ..FunctionMetadata::user_facing(if func.macro_kw.is_some() {
+                    FunctionOrigin::Macro
+                } else {
+                    FunctionOrigin::UserDefined
+                })
             },
             docstring,
             is_inline,

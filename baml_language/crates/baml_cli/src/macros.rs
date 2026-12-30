@@ -1,90 +1,55 @@
 //! Builds the programs that run macros ([`baml_macros`]).
 
-use std::path::{Path, PathBuf};
+use std::{path::Path, sync::atomic::AtomicBool};
 
-use baml_bcu::ids::FuncId;
-use baml_db::{
-    CheckedWorld, ProjectDatabase, SourceRoot, SourceRootKind,
-    baml_compiler2_hir::package::world_files, collect_compiler2_diagnostics_narrowed,
-};
-use baml_macros::{BuildError, Builder, Built, Entry};
+use anyhow::Context as _;
+use baml_db::{CheckedWorld, ProjectDatabase, SourceRoot, SourceRootKind};
+use baml_macros::Built;
 
 use crate::{
     native_build::{NativeBuildConfig, NativeBuildProfile},
     project_session::CLI_OPT_LEVEL,
     reporter::Reporter,
+    rust,
 };
 
 /// Runs the macros of every package in `db`. A macro that fails is reported with
 /// the other errors of its file.
 pub(crate) fn expand(db: &mut ProjectDatabase) {
-    baml_macros::expand(db, &NativeBuilder);
+    expand_until(db, &AtomicBool::new(false));
 }
 
-struct NativeBuilder;
-
-impl Builder for NativeBuilder {
-    fn build(
-        &self,
-        db: &ProjectDatabase,
-        root: SourceRoot,
-        entry: &Entry,
-        output: &Path,
-    ) -> Result<Built, BuildError> {
-        build(db, root, entry, output)
-            .unwrap_or_else(|error| Err(BuildError::Other(format!("{error:#}"))))
-    }
-
-    fn cache(&self) -> Option<PathBuf> {
-        Some(baml_release::baml_home().join("cache").join("macros"))
-    }
+/// [`expand`], which stops when `is_cancelled`.
+pub(crate) fn expand_until(db: &mut ProjectDatabase, is_cancelled: &AtomicBool) {
+    let cache = baml_release::baml_home().join("cache").join("macros");
+    let build =
+        |db: &ProjectDatabase, root, world: &CheckedWorld<'_>, main: &str, output: &Path| {
+            build(db, root, world, main, output).map_err(|error| format!("{error:#}"))
+        };
+    baml_macros::expand(db, &cache, &build, is_cancelled);
 }
 
 fn build(
     db: &ProjectDatabase,
     root: SourceRoot,
-    entry: &Entry,
+    world: &CheckedWorld<'_>,
+    main: &str,
     output: &Path,
-) -> anyhow::Result<Result<Built, BuildError>> {
-    let world: std::collections::HashSet<_> = world_files(db, root)
-        .iter()
-        .copied()
-        .filter(|file| file.source_root(db).kind(db) != SourceRootKind::Stdlib)
-        .collect();
-    let diagnostics =
-        collect_compiler2_diagnostics_narrowed(db, &|file| world.contains(&file), vec![]);
-    let world = CheckedWorld::check(&diagnostics.merged, root)
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
+) -> anyhow::Result<Built> {
     let mut linked = world.compile_linked_mir(baml_bcu::mir::OptLevel::Zero)?;
     let callables = crate::pack_command::collect_native_callables(&linked);
-    let find = |name: &str| {
-        crate::pack_command::find_native_callable(&callables, name)?
-            .ok_or_else(|| anyhow::anyhow!("`{name}` was not compiled"))
+    let main = crate::pack_command::find_native_callable(&callables, main)?
+        .ok_or_else(|| anyhow::anyhow!("`{main}` was not compiled"))?;
+    let roots = baml_cranelift::CompileRoots {
+        funcs: vec![main.func_id],
+        types: Vec::new(),
+        globals: Vec::new(),
     };
-    let rust_of = |function: FuncId| {
-        baml_cranelift::reachable_user_rust_crates(&linked, &only(function))
-            .into_iter()
-            .map(|needed| needed.package)
-            .collect::<Vec<_>>()
-    };
-    let mut refused = Vec::new();
-    for (index, call) in entry.calls.iter().enumerate() {
-        // `db` has only the part of `root` that its macros use. baml writes Rust
-        // files for the user from what a package has, so they would lack the rest.
-        let function = find(call)?.func_id;
-        if rust_of(function).contains(&linked.func(function).0) {
-            let message = "a macro cannot use a `rust` function of its own package yet";
-            refused.push((index, message.to_string()));
-        }
-    }
-    if !refused.is_empty() {
-        return Ok(Err(BuildError::Calls(refused)));
-    }
-    let main = find(&entry.main)?;
-    let roots = only(main.func_id);
-    let built = if rust_of(main.func_id).is_empty() {
+    let built = if baml_cranelift::reachable_user_rust_crates(&linked, &roots).is_empty() {
         Built::FromBaml
     } else {
+        write_manifest(db, root)?;
+        start_rust(db, root)?;
         Built::WithRust
     };
     crate::native_build::optimize_for_roots(&mut linked, &roots, CLI_OPT_LEVEL);
@@ -107,17 +72,47 @@ fn build(
             opt_level: CLI_OPT_LEVEL,
             runtime_lib: None,
             std_lib_dir: None,
-            rust: crate::rust::RustOptions::default(),
+            rust: rust::RustOptions::for_macros(),
             reporter: &Reporter::quiet(),
         },
     )?;
-    Ok(Ok(built))
+    Ok(built)
 }
 
-fn only(function: FuncId) -> baml_cranelift::CompileRoots {
-    baml_cranelift::CompileRoots {
-        funcs: vec![function],
-        types: Vec::new(),
-        globals: Vec::new(),
+/// Makes the package at `root` one on disk. The Rust of the packages that it uses
+/// is then compiled as for any project that uses them: in its folder, not in theirs.
+fn write_manifest(db: &ProjectDatabase, root: SourceRoot) -> anyhow::Result<()> {
+    let folder = db.root_directory(root);
+    let mut dependencies = toml::Table::new();
+    for edge in root.dependencies(db) {
+        if edge.root.kind(db) == SourceRootKind::Stdlib {
+            continue;
+        }
+        let path = db.root_directory(edge.root).to_string_lossy().into_owned();
+        let source = toml::Table::from_iter([("path".to_string(), path.into())]);
+        dependencies.insert(edge.name.to_string(), source.into());
     }
+    let mut manifest = toml::toml! {
+        [package]
+        name = "macro_program"
+    };
+    manifest.insert("dependencies".to_string(), dependencies.into());
+    std::fs::create_dir_all(folder)
+        .and_then(|()| std::fs::write(folder.join("baml.toml"), manifest.to_string()))
+        // What nothing has used for long is removed.
+        .and_then(|()| std::fs::File::open(folder)?.set_modified(std::time::SystemTime::now()))
+        .with_context(|| format!("cannot write to {}", folder.display()))
+}
+
+/// Creates the Rust files of the user's packages that `root` depends on and that
+/// have none yet. `baml check` creates them when there are no errors, and until
+/// their Rust is written the macros that need it fail.
+fn start_rust(db: &ProjectDatabase, root: SourceRoot) -> anyhow::Result<()> {
+    for edge in root.dependencies(db) {
+        let is_new = !db.root_directory(edge.root).join("Cargo.toml").exists();
+        if edge.root.kind(db) == SourceRootKind::Workspace && is_new {
+            rust::sync_all(db, &[edge.root], &rust::home_of(db, edge.root))?;
+        }
+    }
+    Ok(())
 }

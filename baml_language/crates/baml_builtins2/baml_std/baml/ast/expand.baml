@@ -2,94 +2,94 @@
 // returned.
 
 /// (internal) What a `$name` in a `quote` can stand for.
-type _Splice = string | int | float | bool | Name | Type | Expr | Block;
+type _Splice = string | int | float | bool | Name | Type | Expr | Expr[] | Block | Node;
 
 /// (internal) The value of a `quote`. `texts` are the pieces around its splices,
-/// so there is one more of them, and `offsets` is where in `file` each starts.
-function _quote(
-    file: string,
-    hash: string,
-    texts: string[],
-    offsets: int[],
-    splices: _Splice[],
-) -> Block throws never {
+/// so there is one more of them. The first starts with the `{`.
+function _quote(file: string, hash: string, texts: string[], splices: _Splice[]) -> Block
+    throws never
+{
     let out: _Piece[] = [];
     for (let i = 0; i < texts.length(); i += 1) {
+        if (i > 0) {
+            for (let piece in _spliced(splices[i - 1], texts[i])) {
+                out.push(piece);
+            }
+        }
         out.push(_Piece {
             text: texts[i],
-            quoted: true,
             file: file,
             hash: hash,
-            at: offsets[i],
+            at: -1,
         });
-        if (i < splices.length()) {
-            root.ast._add(out, root.ast._spliced(splices[i]));
-        }
     }
     Block { _pieces: out }
 }
 
-/// (internal) The code that stands where a splice was.
-function _spliced(splice: _Splice) -> _Piece[] throws never {
+/// (internal) The code that stands where a splice was, before `next`.
+function _spliced(splice: _Splice, next: string) -> _Piece[] throws never {
     match (splice) {
-        let text: string => [root.ast._made_up(root.ast._string_literal(text))],
-        let number: int => [root.ast._made_up(number.to_string())],
-        let number: float => [root.ast._made_up(number.to_string())],
-        let value: bool => [root.ast._made_up(value.to_string())],
+        let text: string => [_made_up(_string_literal(text))],
+        let value: bool => [_made_up(`${value}`)],
+        let number: int | float => {
+            let text = `${number}`.replace_all("Infinity", "1e999");
+            // `-1.abs()` is `-(1.abs())`.
+            [
+                _made_up(if (text.starts_with("-")) {
+                    `(${text})`
+                } else {
+                    text
+                }),
+            ]
+        },
         let name: Name => name._pieces,
-        let type: Type => type._pieces,
-        let expr: Expr => root.ast._grouped(expr._pieces),
-        let block: Block => root.ast._braced(block),
+        let type: Type => {
+            let after = next.trim();
+            let continues = ["[", "?", "|"].some((c) -> { after.starts_with(c) });
+            if (continues && _is_open(type)) {
+                [_made_up("("), ...type._pieces, _made_up(")")]
+            } else {
+                type._pieces
+            }
+        },
+        // An operator next to it applies to all of it.
+        let expr: Expr => _in_parens(expr),
+        // The arguments of a call, or the elements of a list.
+        let exprs: Expr[] => _separated(exprs.map(_in_parens), ", "),
+        let block: Block => _statements(block),
+        let node: Node => if (node.kind == "Block") {
+            _statements(node.to_block())
+        } else if (_parentheses(node, null) == null) {
+            _pieces_of(node)
+        } else {
+            [_made_up("("), ..._pieces_of(node), _made_up(")")]
+        },
     }
 }
 
-/// (internal) `(expr)`, so that an operator next to it applies to all of it.
-function _grouped(pieces: _Piece[]) -> _Piece[] throws never {
-    let out = [root.ast._made_up("(")];
-    root.ast._add(out, pieces);
-    // On a line of its own when the code can end with a comment.
-    out.push(root.ast._made_up(if (root.ast._text(pieces).includes("//")) {
-        "\n)"
-    } else {
-        ")"
-    }));
-    out
+/// (internal)
+function _in_parens(expr: Expr) -> _Piece[] throws never {
+    [_made_up("("), ...expr._pieces, _made_up(")")]
 }
 
-/// (internal) `block` in the braces it was written in, or null when it was
-/// changed. With them, an error about the whole block is shown at the block.
-function _as_written(block: Block) -> _Piece[]? throws never {
-    match (block._pieces) {
-        [let code: _Piece] if !code.quoted && code.at > 0 => [
-            _Piece {
-                ...code,
-                text: "{",
-                at: code.at - 1,
-            },
-            code,
-            _Piece {
-                ...code,
-                text: "}",
-                at: code.at + code.text.byte_length(),
-            },
-        ],
-        _ => null,
-    }
-}
-
-/// (internal) `{ code }`. An empty block has a `;`, since `{ }` can be a map.
-function _braced(block: Block) -> _Piece[] throws never {
-    if (root.ast._text(block._pieces) == "") {
-        return [root.ast._made_up("{ ; }")];
-    }
-    if let pieces: _Piece[] = root.ast._as_written(block) {
-        return pieces;
-    }
-    let out = [root.ast._made_up("{")];
-    root.ast._add(out, block._pieces);
-    // On a line of its own, since the code can end with a comment.
-    out.push(root.ast._made_up("\n}"));
-    out
+/// (internal) `block` with a `;` after its `{`. Without one, `{ }` is a map where
+/// an expression stands.
+function _statements(block: Block) -> _Piece[] throws never {
+    let first = block._pieces[0];
+    let rest = _Piece {
+        ...first,
+        text: first.text.slice(1, first.text.length()),
+        at: if (first.at < 0) { -1 } else { first.at + 1 },
+    };
+    [
+        _Piece {
+            ...first,
+            text: "{",
+        },
+        _made_up(";"),
+        rest,
+        ...block._pieces.slice(1, block._pieces.length()),
+    ]
 }
 
 /// (internal) One declaration that a macro returned.
@@ -98,218 +98,237 @@ class _Output {
     pieces: _Piece[],
 }
 
+/// (internal) A macro to run: the number of its call, and what it goes on as JSON.
+class _Request {
+    call: int,
+    item: string,
+}
+
+/// (internal)
+class _Ok {
+    Ok: _Output[],
+}
+
+/// (internal)
+class _Err {
+    Err: string,
+}
+
+/// (internal) Runs the macros that the compiler asks for on the standard input.
+/// The answer to each is an `_Ok` or an `_Err`.
+function _answers(run: (call: int, item: string) -> _Output[] throws unknown) -> string {
+    let requests = root.json.decode<_Request[]>(root.io.input(null));
+    let answers = requests.map((request) -> {
+        {
+            let answer: _Ok | _Err = _Ok {
+                Ok: run(request.call, request.item),
+            };
+            answer
+        } catch_all_panics (e) {
+            let panic: root.panics.UserPanic => _Err { Err: panic.message },
+            _ => _Err { Err: `${e}` },
+        }
+    });
+    root.json.stringify(answers)
+}
+
 /// (internal) The text of what a macro returned.
 function _print(items: Item[]) -> _Output[] throws never {
-    items.map((item) -> {
-        let out: _Piece[] = [];
-        let kind = root.ast._print_item(out, item);
-        _Output {
-            kind: kind,
-            pieces: out,
+    items.map(_print_item)
+}
+
+/// (internal)
+function _print_item(item: Item) -> _Output throws never {
+    match (item) {
+        let f: Function => _Output {
+            kind: "Function",
+            pieces: _function(f),
+        },
+        let c: Class => _Output {
+            kind: "Class",
+            pieces: [
+                ..._docs(c.docs),
+                ..._tags(c.tags),
+                ...c._head,
+                ...c.name._pieces,
+                ..._generics(c.generics),
+                _made_up(" { "),
+                ...c.fields.flat_map((f) -> {
+                    [
+                        ..._docs(f.docs),
+                        ...f._macros,
+                        ..._tags(f.tags),
+                        ...f.name._pieces,
+                        ..._after(": ", f.type._pieces),
+                        _made_up(", "),
+                    ]
+                }),
+                ...c.methods.flat_map(_function),
+                ...c.implements.flat_map(_implements),
+                _made_up("}"),
+            ],
+        },
+        let e: Enum => _Output {
+            kind: "Enum",
+            pieces: [
+                ..._docs(e.docs),
+                ..._tags(e.tags),
+                ...e._head,
+                ...e.name._pieces,
+                _made_up(" { "),
+                ...e.variants.flat_map((v) -> {
+                    [
+                        ..._docs(v.docs),
+                        ...v._macros,
+                        ..._tags(v.tags),
+                        ...v.name._pieces,
+                        _made_up(", "),
+                    ]
+                }),
+                _made_up("}"),
+            ],
+        },
+        let i: Interface => _Output {
+            kind: "Interface",
+            pieces: [..._docs(i.docs), ...i._head, ...i.name._pieces, ...i._rest],
+        },
+        let i: Implements => _Output {
+            kind: "Implements",
+            pieces: _implements(i),
+        },
+        let t: TypeAlias => _Output {
+            kind: "TypeAlias",
+            pieces: [
+                ..._docs(t.docs),
+                ...t._head,
+                ...t.name._pieces,
+                ...t._rest,
+                ...t.type._pieces,
+                _made_up(";"),
+            ],
+        },
+        let l: Let => _Output {
+            kind: "Let",
+            pieces: [
+                ..._docs(l.docs),
+                ...l._head,
+                ...l.name._pieces,
+                ..._after(": ", l.type?._pieces),
+                ..._after(" = ", l.value._pieces),
+                _made_up(";"),
+            ],
+        },
+        let a: AssocType => _Output {
+            kind: "AssocType",
+            pieces: [
+                ..._docs(a.docs),
+                ...a._head,
+                ...a.name._pieces,
+                ..._after(" extends ", a.bound?._pieces),
+                ..._after(" = ", a.type?._pieces),
+                _made_up(","),
+            ],
+        },
+        let t: Test => _Output {
+            kind: "Test",
+            pieces: [
+                ..._docs(t.docs),
+                ...t._head,
+                ...t.name._pieces,
+                ...t._with,
+                ...t.body._pieces,
+            ],
+        },
+    }
+}
+
+/// (internal)
+function _docs(docs: string?) -> _Piece[] throws never {
+    docs?.split("\n").map((line) -> {
+        _made_up(`\n/// ${line}\n`)
+    }) ?? []
+}
+
+/// (internal) `prefix` and the code, or nothing without code.
+function _after(prefix: string, code: _Piece[]?) -> _Piece[] throws never {
+    if (code == null) {
+        []
+    } else {
+        [_made_up(prefix), ...code]
+    }
+}
+
+/// (internal)
+function _tags(tags: Tag[]) -> _Piece[] throws never {
+    tags.flat_map((tag) -> {
+        let args = tag.args.map((arg) -> {
+            match (arg.name) {
+                null => arg.value._pieces,
+                let name: Name => [...name._pieces, ..._after(" = ", arg.value._pieces)],
+            }
+        });
+        if (args.is_empty()) {
+            [_made_up("@"), ...tag.name._pieces, _made_up(" ")]
+        } else {
+            [
+                _made_up("@"),
+                ...tag.name._pieces,
+                _made_up("("),
+                ..._separated(args, ", "),
+                _made_up(") "),
+            ]
         }
     })
 }
 
-/// (internal) Appends the text of `item` and returns the name of its class.
-function _print_item(out: _Piece[], item: Item) -> string throws never {
-    match (item) {
-        let f: Function => {
-            root.ast._print_function(out, f);
-            "Function"
-        },
-        let c: Class => {
-            root.ast._print_class(out, c);
-            "Class"
-        },
-        let e: Enum => {
-            root.ast._print_docs(out, e.docs);
-            root.ast._add(out, e._macros);
-            root.ast._print_tags(out, e.tags);
-            out.push(root.ast._made_up("enum "));
-            root.ast._add(out, e.name._pieces);
-            out.push(root.ast._made_up(" { "));
-            for (let variant in e.variants) {
-                root.ast._print_docs(out, variant.docs);
-                root.ast._add(out, variant._macros);
-                root.ast._print_tags(out, variant.tags);
-                root.ast._add(out, variant.name._pieces);
-                out.push(root.ast._made_up(", "));
-            }
-            out.push(root.ast._made_up("}"));
-            "Enum"
-        },
-        let i: Interface => {
-            root.ast._print_docs(out, i.docs);
-            root.ast._add(out, i._head);
-            root.ast._add(out, i.name._pieces);
-            root.ast._add(out, i._rest);
-            "Interface"
-        },
-        let i: Implements => {
-            root.ast._print_implements(out, i);
-            "Implements"
-        },
-        let t: TypeAlias => {
-            root.ast._print_docs(out, t.docs);
-            root.ast._add(out, t._head);
-            root.ast._add(out, t.name._pieces);
-            root.ast._add(out, t._generics);
-            out.push(root.ast._made_up(" = "));
-            root.ast._add(out, t.type._pieces);
-            out.push(root.ast._made_up(";"));
-            "TypeAlias"
-        },
-        let l: Let => {
-            root.ast._print_docs(out, l.docs);
-            root.ast._add(out, l._head);
-            root.ast._add(out, l.name._pieces);
-            root.ast._print_type(out, ": ", l.type);
-            out.push(root.ast._made_up(" = "));
-            root.ast._add(out, l.value._pieces);
-            out.push(root.ast._made_up(";"));
-            "Let"
-        },
-        let t: Test => {
-            root.ast._print_docs(out, t.docs);
-            root.ast._add(out, t._head);
-            root.ast._add(out, t.name._pieces);
-            root.ast._add(out, t._with);
-            root.ast._add(out, root.ast._braced(t.body));
-            "Test"
-        },
-        let a: AssocType => {
-            root.ast._print_docs(out, a.docs);
-            root.ast._add(out, a._head);
-            root.ast._add(out, a.name._pieces);
-            root.ast._add(out, a._rest);
-            "AssocType"
-        },
-    }
-}
-
 /// (internal)
-function _print_docs(out: _Piece[], docs: string?) -> void throws never {
-    if let text: string = docs {
-        for (let line in text.split("\n")) {
-            out.push(root.ast._made_up(`\n/// ${line}\n`));
-        }
+function _generics(generics: Generic[]) -> _Piece[] throws never {
+    if (generics.is_empty()) {
+        return [];
     }
-}
-
-/// (internal)
-function _print_tags(out: _Piece[], tags: Tag[]) -> void throws never {
-    for (let tag in tags) {
-        out.push(root.ast._made_up("@"));
-        root.ast._add(out, tag.name._pieces);
-        if (tag.args.length() > 0) {
-            let args = tag.args.map((arg) -> {
-                let pieces: _Piece[] = [];
-                if let name: Name = arg.name {
-                    root.ast._add(pieces, name._pieces);
-                    pieces.push(root.ast._made_up(" = "));
-                }
-                root.ast._add(pieces, arg.value._pieces);
-                pieces
-            });
-            out.push(root.ast._made_up("("));
-            root.ast._add_separated(out, args, ", ");
-            out.push(root.ast._made_up(")"));
-        }
-        out.push(root.ast._made_up(" "));
-    }
-}
-
-/// (internal) `prefix` and the type, or nothing without one.
-function _print_type(out: _Piece[], prefix: string, type: Type?) -> void throws never {
-    if let type: Type = type {
-        out.push(root.ast._made_up(prefix));
-        root.ast._add(out, type._pieces);
-    }
-}
-
-/// (internal)
-function _print_generics(out: _Piece[], generics: Generic[]) -> void throws never {
-    if (generics.length() == 0) {
-        return;
-    }
-    let params = generics.map((generic) -> {
-        let pieces: _Piece[] = [];
-        root.ast._add(pieces, generic.name._pieces);
-        if (generic.bounds.length() > 0) {
-            pieces.push(root.ast._made_up(" extends "));
-            root.ast._add_separated(
-                pieces,
-                generic.bounds.map((bound) -> { bound._pieces }),
-                " & ",
-            );
-        }
-        pieces
+    let params = generics.map((g) -> {
+        let bounds = _separated(g.bounds.map((bound) -> { bound._pieces }), " & ");
+        [
+            ...g.name._pieces,
+            _made_up(if (bounds.is_empty()) { "" } else { " extends " }),
+            ...bounds,
+        ]
     });
-    out.push(root.ast._made_up("<"));
-    root.ast._add_separated(out, params, ", ");
-    out.push(root.ast._made_up(">"));
+    [_made_up("<"), ..._separated(params, ", "), _made_up(">")]
 }
 
 /// (internal)
-function _print_function(out: _Piece[], f: Function) -> void throws never {
-    root.ast._print_docs(out, f.docs);
-    root.ast._add(out, f._macros);
-    out.push(root.ast._made_up(`${f._prefix}function `));
-    root.ast._add(out, f.name._pieces);
-    root.ast._print_generics(out, f.generics);
+function _function(f: Function) -> _Piece[] throws never {
     let params = f.params.map((param) -> {
-        let pieces: _Piece[] = [];
-        root.ast._add(pieces, param.name._pieces);
-        root.ast._print_type(pieces, ": ", param.type);
-        if let value: Expr = param.default {
-            pieces.push(root.ast._made_up(" = "));
-            root.ast._add(pieces, value._pieces);
-        }
-        pieces
+        [
+            ...param.name._pieces,
+            ..._after(": ", param.type?._pieces),
+            ..._after(" = ", param.default?._pieces),
+        ]
     });
-    out.push(root.ast._made_up("("));
-    root.ast._add_separated(out, params, ", ");
-    out.push(root.ast._made_up(")"));
-    root.ast._print_type(out, " -> ", f.returns);
-    root.ast._print_type(out, " throws ", f.throws);
-    out.push(root.ast._made_up(" "));
-    root.ast._add(out, root.ast._braced(f.body));
+    [
+        ..._docs(f.docs),
+        ...f._head,
+        ...f._keywords,
+        ...f.name._pieces,
+        ..._generics(f.generics),
+        _made_up("("),
+        ..._separated(params, ", "),
+        _made_up(")"),
+        ..._after(" -> ", f.returns._pieces),
+        ..._after(" throws ", f.throws?._pieces),
+        _made_up(" "),
+        ...f.body._pieces,
+    ]
 }
 
 /// (internal)
-function _print_class(out: _Piece[], c: Class) -> void throws never {
-    root.ast._print_docs(out, c.docs);
-    root.ast._add(out, c._macros);
-    root.ast._print_tags(out, c.tags);
-    out.push(root.ast._made_up("class "));
-    root.ast._add(out, c.name._pieces);
-    root.ast._print_generics(out, c.generics);
-    out.push(root.ast._made_up(" { "));
-    for (let field in c.fields) {
-        root.ast._print_docs(out, field.docs);
-        root.ast._add(out, field._macros);
-        root.ast._print_tags(out, field.tags);
-        root.ast._add(out, field.name._pieces);
-        out.push(root.ast._made_up(": "));
-        root.ast._add(out, field.type._pieces);
-        out.push(root.ast._made_up(", "));
-    }
-    for (let method in c.methods) {
-        root.ast._print_function(out, method);
-        out.push(root.ast._made_up(" "));
-    }
-    for (let implements in c.implements) {
-        root.ast._print_implements(out, implements);
-        out.push(root.ast._made_up(" "));
-    }
-    out.push(root.ast._made_up("}"));
-}
-
-/// (internal)
-function _print_implements(out: _Piece[], i: Implements) -> void throws never {
-    root.ast._print_docs(out, i.docs);
-    root.ast._add(out, i._head);
-    root.ast._add(out, i.interface._pieces);
-    root.ast._print_type(out, " for ", i.target);
-    root.ast._add(out, i._rest);
+function _implements(i: Implements) -> _Piece[] throws never {
+    [
+        ..._docs(i.docs),
+        ...i._head,
+        ...i.interface_type._pieces,
+        ..._after(" for ", i.target?._pieces),
+        ...i._rest,
+    ]
 }

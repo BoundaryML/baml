@@ -59,6 +59,7 @@ impl Command for CheckArgs {
 
     fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
         self.rust_options.require("`--rust`", self.rust)?;
+        self.rust_options.use_for_macros();
         let reporter = Reporter::new();
         let packages = Scope::open(cx.project_dir.as_deref())?
             .many(&self.packages)?

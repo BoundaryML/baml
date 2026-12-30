@@ -131,9 +131,13 @@ The parser produces a **typed syntax tree** (`baml_syntax::FileTree`): the canon
 
 **Crate:** `baml_macros`
 
-Macros (`macro function` and `#[...]`, BEP-10010) run before every other layer, on the text of the files. For each package, dependencies first, `baml_macros::expand` compiles the macros and what they call to a native executable, runs it on the annotated declarations, and puts the declarations it returns in the text in place of the old ones. No later layer knows about macros.
+Macros (`macro function` and `#[...]`, BEP-10010) run before every other layer, on the text of the files. For each package, dependencies first, `baml_macros::expand` compiles the macros and what they call to a native executable, runs it on the annotated declarations, and puts the declarations it returns in the text in place of the old ones. Later layers see a macro only as a function that nobody can export.
 
-A macro can do what any program can, files and the network included. It runs in the folder of the package that uses it, for as long as it needs: one that never ends hangs the check, as in Rust. The executable is cached, but its answers are not, so a macro runs again on every check.
+A macro can do what any program can, files and the network included. It runs in the folder of the package that uses it, for as long as it needs: one that never ends hangs the check, as in Rust. The executable is cached, but its answers are not, so a macro runs again on every check. It is built as a package of its own, in the cache of baml, that depends on the package of the macros: so the Rust that a macro needs is compiled there, and not in the folder of the user.
+
+A macro that needs the Rust of its own package runs after all other macros of that package, since the Rust can use what those make.
+
+Code is text in `baml.ast` until a macro looks into it. The program then prints a question with that text, and the compiler parses it and answers with its tree on the standard input (`baml_macros::tree`). So the standard input is not for the macro itself.
 
 The input `SourceFile::text` is then not what the user wrote. `SourceFile::expansion` leads back: **whatever shows a place in a file to a person must use `SourceFile::written_text` and `SourceFile::written_range`.** `check_file` does that for diagnostics.
 
