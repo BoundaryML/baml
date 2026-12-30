@@ -659,8 +659,13 @@ impl<'db> InferenceContext<'db> {
 
     /// [`InferenceContext::sub`] with the obligations and bounds it deposits
     /// anchored at `anchor`.
-    pub(super) fn sub_at(&mut self, anchor: Option<ExprId>, actual: &Ty, expected: &Ty) -> bool {
-        let saved_anchor = std::mem::replace(&mut self.obligation_anchor, anchor);
+    pub(super) fn sub_at(
+        &mut self,
+        anchor: impl Into<Option<ExprId>>,
+        actual: &Ty,
+        expected: &Ty,
+    ) -> bool {
+        let saved_anchor = std::mem::replace(&mut self.obligation_anchor, anchor.into());
         let ok = self.sub(actual, expected);
         self.obligation_anchor = saved_anchor;
         ok

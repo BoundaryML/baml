@@ -176,26 +176,21 @@ pub(super) enum PendingDiag<'db> {
         site: UnitSite,
         demand: UnitDemand,
     },
-    /// The comparison rules: a provably-disjoint `==`/`!=`
-    /// pair warns (the comparison is a constant), and the ordering
-    /// operators demand SAME-typed, `baml.ops.Compare`-implementing
-    /// operands.
+    /// A `==`/`!=` of a provably disjoint pair: the comparison is a constant,
+    /// which warns.
     ComparisonAlwaysDisjoint {
         at: ExprId,
         op: baml_compiler2_ast::BinaryOp,
         lhs: Ty,
         rhs: Ty,
     },
-    OrderingDifferentTypes {
+    /// The operands of an ordering, judged on their final types; see
+    /// [`InferenceContext::ordering_error`].
+    Ordering {
         at: ExprId,
         op: baml_compiler2_ast::BinaryOp,
         lhs: Ty,
         rhs: Ty,
-    },
-    OrderingRequiresCompare {
-        at: ExprId,
-        op: baml_compiler2_ast::BinaryOp,
-        ty: Ty,
     },
     /// A throw site (or a callee's propagated effect) whose contribution
     /// escapes the CLOSED declared clause, rendered as the dedicated E-code

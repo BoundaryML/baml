@@ -6,7 +6,7 @@ impl<'db> InferenceContext<'db> {
     /// The expectation's SHAPE for aggregate-literal adoption: nominal
     /// aliases expanded through the oracle (fuel-bounded), so the
     /// recursive `baml.json.json` union answers structurally.
-    fn expectation_shape(&mut self, expected: &Expectation) -> Option<Ty> {
+    pub(super) fn expectation_shape(&mut self, expected: &Expectation) -> Option<Ty> {
         let ty = expected.only_has_type()?.clone();
         Some(self.structurally_resolve(&ty))
     }

@@ -69,7 +69,7 @@ impl<'db> InferenceContext<'db> {
             let context_ty = self.error_context_ty();
             self.result.type_of_pat.insert(context, context_ty);
         }
-        let mut arm_tys = vec![base_ty];
+        let mut values = vec![(base, base_ty)];
         let mut all_arms_diverge = Diverges::Always;
         // What still reaches the next arm and, after the last, propagates.
         let mut facts = received.clone();
@@ -156,7 +156,7 @@ impl<'db> InferenceContext<'db> {
             let arm_ty = self.infer_branch(body, arm.body, &branch_expectation);
             all_arms_diverge = all_arms_diverge.and(self.diverges());
             exit_flows.extend(self.end_branch(entry_flow));
-            arm_tys.push(arm_ty);
+            values.push((arm.body, arm_ty));
             facts = left;
         }
         self.set_diverges(entry_diverges.or(base_diverges.and(all_arms_diverge)));
@@ -178,16 +178,7 @@ impl<'db> InferenceContext<'db> {
                 self.record_throw(base, fact);
             }
         }
-        let parts = std::iter::once(base)
-            .chain(clause.arms.iter().map(|&arm| body.catch_arms[arm].body))
-            .zip(&arm_tys)
-            .map(|(value, ty)| (ty.clone(), self.take_units(value)))
-            .collect();
-        let units = self.join_units(parts, expected);
-        if !units.is_empty() {
-            self.unjudged_units.insert(catch_expr, units);
-        }
-        self.join(&arm_tys)
+        self.join_branches(catch_expr, &values, expected)
     }
 
     /// The facts a `catch` over `base` receives, out of the effects its base

@@ -120,7 +120,7 @@ pub(crate) fn has_own_equality(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool
 /// The impl goal an operator application poses: `baml.ops.<interface>` with
 /// the rhs operand filling the single generic slot when present. `None`
 /// when the `baml` package is not installed, so no operator interface exists.
-fn operator_goal(
+pub(crate) fn operator_goal(
     db: &dyn baml_compiler2_hir::Db,
     interface: &str,
     rhs: Option<&Ty>,

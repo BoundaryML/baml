@@ -625,9 +625,7 @@ impl<'db> InferenceContext<'db> {
                         &self.viewpoint(),
                         self.db,
                         method,
-                        &user_param_tys,
                         receiver_is_bound,
-                        false,
                     )
                 })
                 .flatten(),

@@ -27,7 +27,7 @@ use baml_type::{
 use ena::unify as ut;
 use rustc_hash::FxHashMap;
 
-use super::{collect_infer_vars, function_param_pairs, scoped_params_in};
+use super::{collect_infer_vars, function_param_pairs};
 
 /// Local ena key for [`InferVar`] (orphan rules keep `UnifyKey` out of
 /// `baml_type`).
@@ -441,17 +441,11 @@ impl InferenceTable {
         }
         let universe = self.open_class(var)?.universe;
         let ty = self.resolve_completely(ty);
-        let mut escaped = None;
-        scoped_params_in(&ty, &mut |param| {
-            let in_reach = self
-                .scoped_params
+        super::first_scoped_param(&ty, &|param| {
+            self.scoped_params
                 .get(&param.index())
-                .is_some_and(|depth| *depth <= universe);
-            if escaped.is_none() && !in_reach {
-                escaped = Some(param.clone());
-            }
-        });
-        escaped
+                .is_none_or(|depth| *depth > universe)
+        })
     }
 
     /// Allocates a fresh variable of `policy`, as a type.

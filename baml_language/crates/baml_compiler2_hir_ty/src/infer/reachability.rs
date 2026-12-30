@@ -292,7 +292,11 @@ impl<'db> Reachability<'_, 'db> {
             Stmt::Break | Stmt::Continue => !self.loop_verdicts.rejected_jumps.contains(&stmt),
             Stmt::Expr(expr) => self.expr_exits(*expr),
             Stmt::Let { initializer, .. } => initializer.is_some_and(|expr| self.expr_exits(expr)),
-            Stmt::Assign { value, .. } | Stmt::AssignOp { value, .. } => self.expr_exits(*value),
+            // The value of a `?.` target is skipped with the store.
+            Stmt::Assign { target, value } | Stmt::AssignOp { target, value, .. } => {
+                !matches!(self.body.exprs[*target], Expr::OptionalChain { .. })
+                    && self.expr_exits(*value)
+            }
             // A loop with no exit edge never completes: a header that never
             // misses (a statically true condition, a header that always
             // returns) and no live `break` in the body. Inference records

@@ -171,14 +171,7 @@ impl<'db> InferenceContext<'db> {
             let function_shape = if has_phantom_param {
                 None
             } else {
-                generic_function_value_shape(
-                    &self.viewpoint(),
-                    self.db,
-                    callable,
-                    &user_params,
-                    false,
-                    false,
-                )
+                generic_function_value_shape(&self.viewpoint(), self.db, callable, false)
             };
             let user_args: Vec<Ty> = user_params
                 .iter()

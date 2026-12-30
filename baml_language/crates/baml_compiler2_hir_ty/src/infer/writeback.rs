@@ -443,7 +443,7 @@ impl<'db> InferenceContext<'db> {
     /// by its anchor's verdict - the report, or the instantiation that
     /// solved - so none of them reports again.
     fn report_unsolved_holes(&mut self, diags: &mut Vec<TirDiagnostic<'db>>) {
-        let mut by_anchor: Vec<(HoleAnchor, bool)> = Vec::new();
+        let mut by_anchor: Vec<(BodyTypeRefId, bool)> = Vec::new();
         for (var, at) in std::mem::take(&mut self.hole_vars) {
             let open_roots = self.table.open_roots_in(&Ty::infer_var(var));
             let solved = open_roots.is_empty();
@@ -453,7 +453,7 @@ impl<'db> InferenceContext<'db> {
                 None => by_anchor.push((at, solved)),
             }
         }
-        for (HoleAnchor::TypeRef(type_ref), any_solved) in by_anchor {
+        for (type_ref, any_solved) in by_anchor {
             if !any_solved {
                 diags.push(TirDiagnostic::error(
                     type_ref,
@@ -1339,21 +1339,11 @@ impl<'db> InferenceContext<'db> {
                     rhs: self.plain_finalized(&rhs),
                 },
             ),
-            PendingDiag::OrderingDifferentTypes { at, op, lhs, rhs } => TirDiagnostic::error(
-                at,
-                TirTypeError::OrderingDifferentTypes {
-                    op,
-                    lhs: self.plain_finalized(&lhs),
-                    rhs: self.plain_finalized(&rhs),
-                },
-            ),
-            PendingDiag::OrderingRequiresCompare { at, op, ty } => TirDiagnostic::error(
-                at,
-                TirTypeError::OrderingRequiresCompare {
-                    op,
-                    ty: self.plain_finalized(&ty),
-                },
-            ),
+            PendingDiag::Ordering { at, op, lhs, rhs } => {
+                let lhs = self.finalize_ty(&lhs);
+                let rhs = self.finalize_ty(&rhs);
+                TirDiagnostic::error(at, self.ordering_error(op, &lhs, &rhs)?)
+            }
             PendingDiag::ThrowsViolation {
                 at,
                 declared,

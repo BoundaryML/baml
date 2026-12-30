@@ -893,6 +893,25 @@ fn ordering_unrelated_classes_is_error() {
     );
 }
 
+/// An operand whose type is solved only later is held to the same rule.
+#[test]
+fn ordering_inferred_operands_uses_their_solved_types() {
+    let tir = tir_of(
+        r#"
+function id<T>(x: T) -> T { x }
+function calls() -> bool { id(1) < id("a") }
+function pushed_before() -> bool { let xs = []; xs.push(1); xs[0] < "b" }
+function pushed_after() -> bool { let xs = []; let r = xs[0] < "c"; xs.push(1); r }
+function same() -> bool { let xs = []; xs.push(1); id(1) < id(2) && xs[0] < id(3) }
+"#,
+    );
+    for rejected in ["`string`", "`\"b\"`", "`\"c\"`"] {
+        let report = format!("cannot order `int` and {rejected} with `<`");
+        assert!(tir.contains(&report), "missing: {report}\n{tir}");
+    }
+    assert_eq!(tir.matches("cannot order").count(), 3, "{tir}");
+}
+
 #[test]
 fn ordering_subtype_related_is_error() {
     // Exact-type: even though `int <: int?`, ordering requires the *same* type — only

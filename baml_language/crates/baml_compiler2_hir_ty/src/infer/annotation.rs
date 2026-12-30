@@ -98,10 +98,7 @@ impl<'db> InferenceContext<'db> {
             &self.scoped_type_params(),
         );
         self.queue_body_lowering_diagnostics(diagnostics);
-        let mut instantiated = self.instantiate_holes(
-            &lowered,
-            IngestHoles::Anchored(HoleAnchor::TypeRef(type_ref)),
-        );
+        let mut instantiated = self.instantiate_holes(&lowered, IngestHoles::Anchored(type_ref));
         // Written-type well-formedness (rustc's wfcheck at body
         // annotations): generic arguments must satisfy their heads'
         // declared bounds. Hole-carrying annotations defer to `finish`
