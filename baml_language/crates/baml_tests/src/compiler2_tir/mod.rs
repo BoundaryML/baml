@@ -14,6 +14,8 @@ mod inference;
 #[cfg(test)]
 mod list_map_spread;
 #[cfg(test)]
+mod member_lookup;
+#[cfg(test)]
 mod phase3a;
 mod phase3a_recursion;
 #[cfg(test)]
@@ -1255,7 +1257,7 @@ pub(crate) mod support {
                     baml_compiler2_hir::body_type_refs::body_type_ref_spans(db, owner);
                 let mut rendered = Vec::new();
                 for diagnostic in &inference.diagnostics {
-                    rendered.push(diagnostic.render_with_body_type_refs(
+                    rendered.push(diagnostic.render(
                         db,
                         file,
                         source_map.as_ref(),
@@ -1271,7 +1273,7 @@ pub(crate) mod support {
                     let defaults_spans =
                         baml_compiler2_hir::body_type_refs::body_type_ref_spans(db, defaults_owner);
                     for diagnostic in &defaults.diagnostics {
-                        rendered.push(diagnostic.render_with_body_type_refs(
+                        rendered.push(diagnostic.render(
                             db,
                             file,
                             defaults_map.as_ref(),

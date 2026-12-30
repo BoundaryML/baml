@@ -17,7 +17,7 @@ pub(crate) struct CallParamSpec<'a> {
 }
 
 /// One arity or argument-form issue detected while matching call arguments.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) enum CallArgIssue {
     /// Too many arguments, or too few positional arguments (or an unnamed
     /// required parameter left unfilled).
@@ -26,187 +26,115 @@ pub(crate) enum CallArgIssue {
     MissingNamedArg { name: Name },
     /// The same parameter was supplied more than once (repeated label, or both
     /// positionally and by name).
-    DuplicateNamedArg {
-        arg_index: usize,
-        expr: ExprId,
-        name: Name,
-    },
+    DuplicateNamedArg { expr: ExprId, name: Name },
     /// A positional argument appeared after a named argument.
-    PositionalAfterNamed { arg_index: usize, expr: ExprId },
+    PositionalAfterNamed { expr: ExprId },
     /// A defaulted (by-name-only) parameter was supplied positionally.
-    PositionalDefaultedArg {
-        arg_index: usize,
-        expr: ExprId,
-        name: Name,
-    },
+    PositionalDefaultedArg { expr: ExprId, name: Name },
     /// A named argument did not match any parameter name on the callee.
-    UnknownNamedArg {
-        arg_index: usize,
-        expr: ExprId,
-        name: Name,
-    },
+    UnknownNamedArg { expr: ExprId, name: Name },
 }
 
 /// Result of matching a slice of written [`CallArg`]s against callee parameters.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct MatchedCallArgs {
-    /// For each written argument, the parameter index it matched for type
-    /// checking (unknown labels fall back to their positional slot for type
-    /// checking only).
-    pub(crate) matched: Vec<Option<usize>>,
-    /// Parameter-ordered slots: `Some(expr)` for the first valid argument
-    /// filling that parameter, `None` when omitted.
+    /// For each written argument, the index of the parameter whose type it is
+    /// checked against; `None` for an extra argument.
+    pub(crate) checked_against: Vec<Option<usize>>,
+    /// Parameter-ordered slots: `Some(expr)` for the first argument filling
+    /// that parameter, `None` when omitted.
     pub(crate) slots: Vec<Option<ExprId>>,
-    /// Arity diagnostics (`ArgCountMismatch`, `MissingNamedArg`).
+    /// Issues with how many arguments were written, or which are missing.
+    /// They report before `form_issues`.
     pub(crate) arity_issues: Vec<CallArgIssue>,
-    /// Argument-form diagnostics (`DuplicateNamedArg`, `PositionalAfterNamed`,
-    /// `PositionalDefaultedArg`, `UnknownNamedArg`).
+    /// Issues with how individual arguments were written.
     pub(crate) form_issues: Vec<CallArgIssue>,
 }
 
 /// Match written call arguments against `params` using BAML's unified call
 /// semantics.
 pub(crate) fn match_call_args(args: &[CallArg], params: &[CallParamSpec<'_>]) -> MatchedCallArgs {
-    // Labels select parameters by name; unlabeled arguments fill positionally.
-    // An unknown label falls back to its position for type checking only.
-    let matched: Vec<Option<usize>> = args
-        .iter()
-        .enumerate()
-        .map(|(index, arg)| match &arg.label {
-            Some(label) => params
-                .iter()
-                .position(|param| param.name == Some(label))
-                .or_else(|| params.get(index).map(|_| index)),
-            None => params.get(index).map(|_| index),
-        })
-        .collect();
-
-    // An UNKNOWN label's positional fallback types the value but never FILLS
-    // the parameter: `search(q = "cats")` still owes `query`, so both the
-    // unknown-label and missing-required diagnostics report.
-    let label_fallback: Vec<bool> = args
-        .iter()
-        .map(|arg| {
-            arg.label
-                .as_ref()
-                .is_some_and(|label| !params.iter().any(|param| param.name == Some(label)))
-        })
-        .collect();
-
-    // Parameter-ordered bindings: first valid argument fills each slot.
-    let mut slots: Vec<Option<ExprId>> = vec![None; params.len()];
-    for (index, arg) in args.iter().enumerate() {
-        if let Some(param_index) = matched[index]
-            && slots[param_index].is_none()
-            && !label_fallback[index]
-        {
-            slots[param_index] = Some(arg.expr);
-        }
-    }
-
-    let mut arity_issues = Vec::new();
-    let provided = args.len();
-    let required = params
-        .iter()
-        .filter(|param| param.mode == FunctionParamMode::Required)
-        .count();
-    if provided > params.len() {
-        arity_issues.push(CallArgIssue::ArgCountMismatch {
-            expected: params.len(),
-            got: provided,
-        });
-    } else {
-        let saw_named = args.iter().any(|arg| arg.label.is_some());
-        let unfilled: Vec<usize> = (0..params.len())
-            .filter(|&param_index| {
-                params[param_index].mode == FunctionParamMode::Required
-                    && slots[param_index].is_none()
-            })
-            .collect();
-        if !unfilled.is_empty() {
-            if saw_named {
-                // A named call reports each missing parameter BY NAME
-                // (the count would misread as positional).
-                for param_index in unfilled {
-                    if let Some(name) = params[param_index].name {
-                        arity_issues.push(CallArgIssue::MissingNamedArg { name: name.clone() });
-                    } else {
-                        arity_issues.push(CallArgIssue::ArgCountMismatch {
-                            expected: required,
-                            got: provided,
-                        });
-                        break;
-                    }
-                }
-            } else {
-                arity_issues.push(CallArgIssue::ArgCountMismatch {
-                    expected: required,
-                    got: provided,
-                });
-            }
-        }
-    }
-
-    // Argument-form rules: a positional argument after a named one; a
-    // DEFAULTED parameter supplied positionally (by-name only); a repeated
-    // name; an unknown label.
+    let mut checked_against = Vec::with_capacity(args.len());
+    let mut slots = vec![None; params.len()];
     let mut form_issues = Vec::new();
+    // Unknown labels report after every other form issue.
+    let mut unknown_labels = Vec::new();
     let mut seen_named = false;
-    let mut seen_labels: Vec<&Name> = Vec::new();
     for (index, arg) in args.iter().enumerate() {
-        match &arg.label {
+        let expr = arg.expr;
+        let positional = (index < params.len()).then_some(index);
+        let fills = match &arg.label {
             Some(label) => {
-                // A named argument can also duplicate a parameter already
-                // supplied positionally. Report it once, including when the
-                // label itself was repeated.
-                let duplicates_binding = !label_fallback[index]
-                    && matched[index].is_some_and(|param_index| {
-                        slots[param_index].is_some_and(|first| first != arg.expr)
-                    });
-                if seen_labels.contains(&label) || duplicates_binding {
-                    form_issues.push(CallArgIssue::DuplicateNamedArg {
-                        arg_index: index,
-                        expr: arg.expr,
-                        name: label.clone(),
-                    });
-                }
-                seen_labels.push(label);
                 seen_named = true;
-            }
-            None if seen_named => {
-                form_issues.push(CallArgIssue::PositionalAfterNamed {
-                    arg_index: index,
-                    expr: arg.expr,
-                });
+                let named = params.iter().position(|param| param.name == Some(label));
+                let duplicate = match named {
+                    // Filled by an earlier positional argument or by the same
+                    // label.
+                    Some(param_index) => slots[param_index].is_some(),
+                    None => args[..index]
+                        .iter()
+                        .any(|earlier| earlier.label == arg.label),
+                };
+                if duplicate {
+                    let name = label.clone();
+                    form_issues.push(CallArgIssue::DuplicateNamedArg { expr, name });
+                }
+                if named.is_none() {
+                    let name = label.clone();
+                    unknown_labels.push(CallArgIssue::UnknownNamedArg { expr, name });
+                }
+                named
             }
             None => {
-                if let Some(param_index) = matched[index]
-                    && params[param_index].mode == FunctionParamMode::Optional
-                    && let Some(name) = params[param_index].name
+                if seen_named {
+                    form_issues.push(CallArgIssue::PositionalAfterNamed { expr });
+                } else if let Some(param) = params.get(index)
+                    && param.mode == FunctionParamMode::Optional
+                    && let Some(name) = param.name.cloned()
                 {
-                    form_issues.push(CallArgIssue::PositionalDefaultedArg {
-                        arg_index: index,
-                        expr: arg.expr,
-                        name: name.clone(),
-                    });
+                    form_issues.push(CallArgIssue::PositionalDefaultedArg { expr, name });
                 }
+                positional
             }
+        };
+        // An unknown label's value is typed against the parameter at its
+        // position but never fills it: `search(q = "cats")` still owes
+        // `query`, so both the unknown label and the missing parameter report.
+        checked_against.push(fills.or(positional));
+        if let Some(param_index) = fills {
+            slots[param_index].get_or_insert(expr);
         }
     }
-    for (index, arg) in args.iter().enumerate() {
-        if let Some(label) = &arg.label
-            && !params.iter().any(|param| param.name == Some(label))
-        {
-            form_issues.push(CallArgIssue::UnknownNamedArg {
-                arg_index: index,
-                expr: arg.expr,
-                name: label.clone(),
-            });
+    form_issues.append(&mut unknown_labels);
+
+    let is_required = |param: &CallParamSpec<'_>| param.mode == FunctionParamMode::Required;
+    let mut arity_issues = Vec::new();
+    if args.len() > params.len() {
+        arity_issues.push(CallArgIssue::ArgCountMismatch {
+            expected: params.len(),
+            got: args.len(),
+        });
+    } else {
+        for (param, slot) in params.iter().zip(&slots) {
+            if slot.is_some() || !is_required(param) {
+                continue;
+            }
+            // A named call reports each missing parameter BY NAME (the count
+            // would misread as positional); otherwise one count covers all.
+            if seen_named && let Some(name) = param.name.cloned() {
+                arity_issues.push(CallArgIssue::MissingNamedArg { name });
+            } else {
+                arity_issues.push(CallArgIssue::ArgCountMismatch {
+                    expected: params.iter().filter(|param| is_required(param)).count(),
+                    got: args.len(),
+                });
+                break;
+            }
         }
     }
 
     MatchedCallArgs {
-        matched,
+        checked_against,
         slots,
         arity_issues,
         form_issues,

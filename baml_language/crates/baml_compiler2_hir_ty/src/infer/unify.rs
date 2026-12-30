@@ -318,7 +318,7 @@ impl InferenceTable {
         self.new_var_of(VarPolicy::Value)
     }
 
-    fn new_var_of(&mut self, policy: VarPolicy) -> InferVar {
+    pub fn new_var_of(&mut self, policy: VarPolicy) -> InferVar {
         self.vars
             .new_key(VarValue::Unsolved(OpenClass {
                 policy,

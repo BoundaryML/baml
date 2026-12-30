@@ -125,10 +125,10 @@ impl<'db> InferenceContext<'db> {
                 && !received.is_empty()
                 && (wildcard_traps_panics || !claim.has_error())
             {
-                self.report(PendingDiag::UnreachableArm {
-                    expr: arm.body,
-                    warning: true,
-                });
+                self.report(PendingDiag::Final(TirDiagnostic::warning(
+                    arm.body,
+                    TirTypeError::UnreachableArm,
+                )));
             }
             let matched_ty = if walked {
                 claim
@@ -348,12 +348,14 @@ impl<'db> InferenceContext<'db> {
         }
         missing.sort();
         missing.dedup();
-        self.report(PendingDiag::NonExhaustiveCatchAll {
-            expr: at,
-            keyword: kind.keyword(),
-            caught,
-            missing,
-        });
+        self.report_error(
+            at,
+            TirTypeError::NonExhaustiveCatchAll {
+                keyword: kind.keyword(),
+                caught_type: caught,
+                missing_cases: missing,
+            },
+        );
     }
 
     /// The `baml.panics.Panic` open marker interface type, if `baml` is installed.
@@ -508,11 +510,13 @@ impl<'db> InferenceContext<'db> {
         };
         let resolved = self.structurally_resolve(&resolved);
         if !matches!(resolved.kind(), InferTy::Unknown) && !includes_null(&resolved) {
-            self.report(PendingDiag::UnnecessaryOptionalChain {
+            self.report_error(
                 expr,
-                expr_text: body.display_expr(expr),
-                base_text: body.display_expr(base),
-            });
+                TirTypeError::UnnecessaryOptionalChaining {
+                    expr: body.display_expr(expr),
+                    base: body.display_expr(base),
+                },
+            );
         }
     }
 
@@ -732,11 +736,13 @@ impl<'db> InferenceContext<'db> {
                         .chain(relaxed.iter())
                         .cloned(),
                 );
-                self.report(PendingDiag::ImpreciseUnknownThrows {
-                    at: root,
-                    inferred,
-                    needs_declaration: !relaxed.is_empty(),
-                });
+                self.report_error(
+                    root,
+                    TirTypeError::ImpreciseUnknownThrows {
+                        inferred,
+                        needs_declaration: !relaxed.is_empty(),
+                    },
+                );
                 return;
             }
         }
@@ -776,10 +782,10 @@ impl<'db> InferenceContext<'db> {
             .collect();
         extra_types.sort();
         if !extra_types.is_empty() {
-            self.report(PendingDiag::ExtraneousThrows {
-                at: root,
-                extra_types,
-            });
+            self.report(PendingDiag::Final(TirDiagnostic::warning(
+                root,
+                TirTypeError::ExtraneousThrowsDeclaration { extra_types },
+            )));
         }
     }
 
