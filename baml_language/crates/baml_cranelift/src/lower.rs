@@ -2004,7 +2004,13 @@ impl<'a> FuncLowerer<'a, '_> {
             } else {
                 match (&plain_spawn, &mir_bb.terminator) {
                     (Some(ps), Some(Terminator::Spawn { future, resume, .. })) => {
-                        self.lower_spawn(SpawnSource::Closure(ps), future, *resume, unwind)?;
+                        self.lower_spawn(
+                            bb_idx,
+                            SpawnSource::Closure(ps),
+                            future,
+                            *resume,
+                            unwind,
+                        )?;
                     }
                     (_, Some(term)) => self.lower_terminator(bb_idx, term, unwind)?,
                     (_, None) => {
@@ -5402,7 +5408,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 };
                 if let Some(res) = maybe_res {
                     self.write_place_val(destination, res, eff_unwind)?;
-                    self.builder.ins().jump(self.blocks[target.0], &[]);
+                    self.jump_edge(cur_bb, *target);
                 }
             }
             Terminator::CallValue {
@@ -5429,7 +5435,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     self.lower_indirect_call(callee_val, &[], value_arg_ops, eff_unwind)?
                 };
                 self.write_place(destination, res, eff_unwind)?;
-                self.builder.ins().jump(self.blocks[target.0], &[]);
+                self.jump_edge(cur_bb, *target);
             }
             Terminator::VirtualCall {
                 has_trace,
@@ -5574,13 +5580,19 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                 };
                 self.write_place(destination, res, eff_unwind)?;
-                self.builder.ins().jump(self.blocks[target.0], &[]);
+                self.jump_edge(cur_bb, *target);
             }
             Terminator::Spawn {
                 plan,
                 future,
                 resume,
-            } => self.lower_spawn(SpawnSource::Plan(plan), future, *resume, block_unwind)?,
+            } => self.lower_spawn(
+                cur_bb,
+                SpawnSource::Plan(plan),
+                future,
+                *resume,
+                block_unwind,
+            )?,
             Terminator::Await {
                 future,
                 destination,
@@ -5634,7 +5646,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
                 self.builder.switch_to_block(merge_bb);
                 self.write_place(destination, merge_res, eff_unwind)?;
-                self.builder.ins().jump(self.blocks[target.0], &[]);
+                self.jump_edge(cur_bb, *target);
             }
             Terminator::HeapCall {
                 op,
@@ -5742,6 +5754,7 @@ impl<'a> FuncLowerer<'a, '_> {
     /// context switch).
     fn lower_spawn(
         &mut self,
+        cur_bb: usize,
         source: SpawnSource<'_>,
         future: &Place,
         resume: BlockId,
@@ -5776,7 +5789,7 @@ impl<'a> FuncLowerer<'a, '_> {
             }
         };
         self.write_place(future, fut_val, unwind)?;
-        self.builder.ins().jump(self.blocks[resume.0], &[]);
+        self.jump_edge(cur_bb, resume);
         Ok(())
     }
 

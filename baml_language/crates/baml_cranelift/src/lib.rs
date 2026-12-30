@@ -19,7 +19,7 @@ use baml_bcu::mir::OptLevel;
 use baml_mir_linker::LinkedMirProgram;
 pub use baml_native_plan::{
     CompileRoots, NeededRustCrate, PackMode, PackTargetSpec, RuntimeProfile, UnsupportedMir,
-    reach::reaches_runtime_compile, scion_plan::DynamicPackagePlan,
+    scion_plan::DynamicPackagePlan,
 };
 pub(crate) use baml_native_plan::{heap_ops, reach};
 
@@ -98,26 +98,6 @@ impl From<cranelift_module::ModuleError> for CompileError {
     }
 }
 
-/// Fast reachability query returning all non-stdlib (user/dependency) BEP-092
-/// Rust crate targets reachable from `roots`, without running Cranelift codegen.
-pub fn reachable_user_rust_crates(
-    program: &LinkedMirProgram,
-    roots: &CompileRoots,
-) -> Vec<NeededRustCrate> {
-    let seeded;
-    let effective = if reach::reaches_runtime_compile(program, roots) {
-        seeded = reach::seed_language_roots(program, roots);
-        &seeded
-    } else {
-        roots
-    };
-    reach::analyze(program, effective)
-        .needed_rust_crate_targets
-        .into_iter()
-        .filter(|c| !c.is_stdlib)
-        .collect()
-}
-
 /// Pure AOT codegen: compiles a [`LinkedMirProgram`] into in-memory relocatable
 /// `.o` object bytes using Model B1 parallel Cranelift compilation.
 pub fn compile(
@@ -127,7 +107,20 @@ pub fn compile(
     target: &TargetTriple,
     options: &CompileOptions,
 ) -> Result<NativeObject, CompileError> {
-    codegen::compile_program(program, roots, pack, target, *options)
+    let reach = reach::analyze_program(program, roots);
+    compile_reachable(program, roots, &reach, pack, target, options)
+}
+
+/// [`compile`], when the caller has the [`reach::analyze_program`] of `roots`.
+pub fn compile_reachable(
+    program: &LinkedMirProgram,
+    roots: &CompileRoots,
+    reach: &reach::ReachableSet,
+    pack: Option<&PackMode>,
+    target: &TargetTriple,
+    options: &CompileOptions,
+) -> Result<NativeObject, CompileError> {
+    codegen::compile_program(program, roots, reach, pack, target, *options)
 }
 
 /// Compiles a dynamically-linked single package ([`DynamicPackagePlan`]) into a
@@ -942,6 +935,7 @@ mod tests {
             let native = codegen::compile_program_with_isa_overrides(
                 &program,
                 &roots,
+                &reach::analyze_program(&program, &roots),
                 None,
                 &TargetTriple(triple.to_string()),
                 o2(false, true),
@@ -1333,6 +1327,57 @@ mod tests {
                 has_tracked_atomic_load_at_safepoint,
                 "expected `atomic_load.i128` result to be spilled and recorded as `i128 @ ssN+0` in a call `stack_map=[...]` for {triple}\n{clif}"
             );
+        }
+    }
+
+    #[test]
+    fn polls_when_a_call_or_an_await_goes_back_to_the_loop_header() {
+        // `while (i < 100) { last }`. Block 4 goes back to the header.
+        let signed_less_thans = |last: Terminator| {
+            let locals = vec![
+                named("i", RuntimeTy::Int),
+                named("cond", RuntimeTy::Bool),
+                named("f", RuntimeTy::Unknown),
+            ];
+            let condition = assign(1, bin(BinOp::Lt, copy(0), int(100)));
+            let blocks = vec![
+                block(0, vec![assign(0, Rvalue::Use(int(0)))], goto(1)),
+                block(1, vec![condition], branch(1, 2, 3)),
+                block(2, Vec::new(), last),
+                ret(3),
+                block(4, Vec::new(), goto(1)),
+            ];
+            let leaf = returns(vec![tmp(RuntimeTy::Int)], Rvalue::Use(int(7)));
+            let program = answer_program_with(
+                body(locals, blocks),
+                Vec::new(),
+                vec![unfiled(free("leaf"), bytecode(0, leaf))],
+            );
+            let object = compile_host(&program, o2(true, false)).expect("compile loop");
+            let clif = object.clif.expect("CLIF emitted");
+            tail_fn(&clif).matches("icmp slt ").count()
+        };
+        let call_leaf = |target| call(FuncId::new(1), Vec::new(), 0, target);
+        let call_value = |target| Terminator::CallValue {
+            has_trace: false,
+            layout: CallLayout::positional(0),
+            callee: copy(2),
+            args: Vec::new(),
+            destination: local(0),
+            target: BlockId(target),
+            unwind: None,
+        };
+        let wait = |target| Terminator::Await {
+            future: local(2),
+            destination: local(0),
+            target: BlockId(target),
+            unwind: None,
+        };
+        let last: [&dyn Fn(usize) -> Terminator; 3] = [&call_leaf, &call_value, &wait];
+        for last in last {
+            // One for `i < 100`, and one for the poll.
+            assert_eq!(signed_less_thans(last(4)), 2);
+            assert_eq!(signed_less_thans(last(1)), 2, "{:?}", last(1));
         }
     }
 

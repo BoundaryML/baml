@@ -987,7 +987,7 @@ impl FnCx<'_, '_> {
                     let addr = self.scion_global_addr(g, *global);
                     self.store_val_plain(addr, 0, v);
                 } else {
-                    let slot = self.m.reloc.global_slot(*global);
+                    let slot = global.as_usize();
                     self.store_val_plain(g, u32_of(slot * bex2_abi::VALUE_SIZE), v);
                 }
             }
