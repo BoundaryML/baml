@@ -4373,7 +4373,7 @@ mod compiler_alias_tests {
     fn class_types_are_minted_only_through_class_ty() {
         // (file, constructions), sorted: the ingestion of a lowered class
         // whose head `class_lowering_ty` has decided, and `class_ty` itself.
-        const ALLOWED: &[(&str, usize)] = &[("infer.rs", 1), ("lower.rs", 1)];
+        const ALLOWED: &[(&str, usize)] = &[("infer/annotation.rs", 1), ("lower.rs", 1)];
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut found = Vec::new();
         let mut pending = vec![src.clone()];
