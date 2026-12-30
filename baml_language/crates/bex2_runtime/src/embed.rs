@@ -43,12 +43,18 @@ use bex2_scheduler::{
     snapshot_array_len_and_storage,
 };
 
-pub use crate::embed_json::{JsonVal, parse_json, parse_json_bytes, write_escaped_str};
 use crate::{
-    embed_json::{decode_value_lean, encode_value_json_lean, format_value_display_lean},
+    display::format_value_without_hooks,
+    embed_json::decode_value_lean,
+    json_encode::{encode_text, throw_json_serialization_error},
     native_abi::baml_rt_init_static_metadata,
     ops::{HookKind, instance_class_ref, lookup_class_hook, raw_str, read_str},
     output::{OutputWriterFn, set_output_writer},
+    value_walk::HookLookup,
+};
+pub use crate::{
+    embed_json::{JsonVal, parse_json, parse_json_bytes},
+    json_encode::write_escaped_str,
 };
 
 // ============================================================================
@@ -433,6 +439,10 @@ pub struct Embedding {
     init_error: Option<Failure>,
     calls: HashMap<u64, Call>,
     next_call: u64,
+    /// Whether a [`Job`] started a hook task since [`Self::advance_call`] last
+    /// looked. A job whose hook finished may start another without the call
+    /// changing phase, and that task still has to be driven.
+    started_hook: bool,
 }
 
 static REGISTERED: Mutex<bool> = Mutex::new(false);
@@ -530,6 +540,7 @@ impl Embedding {
             scheduler,
             worker,
             funcs,
+            started_hook: false,
             init_task: None,
             init_error: None,
             calls: HashMap::new(),
@@ -894,7 +905,7 @@ impl Embedding {
             progressed = true;
         }
         self.calls.insert(id, call);
-        progressed
+        progressed | std::mem::take(&mut self.started_hook)
     }
 
     /// One step of argument parsing. `Ok` moves to the returned phase; `Err`
@@ -1034,17 +1045,23 @@ impl Embedding {
             let job = self.start_job(|w, step| unsafe { (codec.start_stringify)(w, value, step) });
             return Phase::RenderingResult { job, display };
         }
-        let mut json = String::new();
-        match unsafe { encode_value_json_lean(self.worker(), value, &mut json) } {
-            Ok(()) => {
+        let reason = match encode_text(self.worker(), value, HookLookup::class_only()) {
+            Ok(Some(json)) => {
                 let display = Some(display.unwrap_or_else(|| json.clone()));
-                Phase::Finished(CallOutcome::Returned { json, display })
+                return Phase::Finished(CallOutcome::Returned { json, display });
             }
-            Err(msg) => Phase::Finished(CallOutcome::Failed(Failure::new(
-                FailureKind::Render,
-                format!("failed to format return value: {msg}"),
-            ))),
-        }
+            Ok(None) => "this program was linked without support for custom to_json".to_owned(),
+            Err(err) => {
+                let worker = self.worker();
+                throw_json_serialization_error(worker, &err);
+                let thrown = worker.take_exception();
+                thrown.map_or(err.message, |(exc, _)| self.render_value_now(exc))
+            }
+        };
+        Phase::Finished(CallOutcome::Failed(Failure::new(
+            FailureKind::Render,
+            format!("failed to format return value: {reason}"),
+        )))
     }
 
     fn finish_render_result(&mut self, rendered: Value, display: Option<String>) -> CallOutcome {
@@ -1210,7 +1227,7 @@ impl Embedding {
     fn render_value_now(&mut self, value: Value) -> String {
         let worker = self.worker();
         // SAFETY: `value` is a live value.
-        unsafe { format_value_display_lean(worker, value) }
+        unsafe { format_value_without_hooks(worker, value) }
     }
 
     // ------------------------------------------------------------------
@@ -1264,6 +1281,7 @@ impl Embedding {
         // SAFETY: the step's `fn_ptr` is a compiled `TrampolineFn`.
         let trampoline: TrampolineFn = unsafe { std::mem::transmute(step.fn_ptr.get()) };
         job.hook = Some(unsafe { self.scheduler.spawn_root_task(trampoline, args, type_args) });
+        self.started_hook = true;
         JobPoll::Waiting
     }
 

@@ -10,7 +10,11 @@
 //!   (via `box_payload_vtable`) plus a `roots: ArrayObject`, and return
 //!   `HOOK_STEP_CALL` (or `HOOK_STEP_TAIL_CALL` for single-step tail calls
 //!   with zero driver allocation).
-//! - Inside every resumable driver, leaves and non-hooked subtrees delegate
+//! - Display text and JSON output have one walk each ([`crate::display`],
+//!   [`crate::json_encode`]). It runs on the worker's roots until it stops at a
+//!   hook; its driver here then moves the roots to the pool, runs the hook, and
+//!   continues the same walk.
+//! - Inside the other drivers, leaves and non-hooked subtrees delegate
 //!   directly back to the single-source-of-truth `*_depth_fast` helpers in
 //!   [`crate::ops`] and [`crate::json`], entering iterative frames only on
 //!   `Err(NeedsResumable)`.
@@ -42,27 +46,29 @@ use bex2_heap_types::{
 };
 
 use crate::{
+    display::{Formatted, Formatter},
     json::{
-        DecodeErr, FastDecodeErr, FastSerializeErr, JsonNode, JsonReadOpts, JsonTy, JsonWriteOpts,
-        SerializeErr, alloc_typed_map, alloc_typed_tuple_from_roots, check_map_key_type_decodable,
-        check_map_key_type_serializable, collect_instance_encode_fields_rooted, empty_value_for_ty,
-        encode_map_key_str, extract_decode_error_instance, field_json_key, json_alias_head,
-        parse_json_map_key, parse_json_node_depth_fast, parse_json_node_fast, realize_json_ty,
+        DecodeErr, FastDecodeErr, JsonNode, JsonReadOpts, JsonTy, alloc_typed_map,
+        alloc_typed_tuple_from_roots, check_map_key_type_decodable, empty_value_for_ty,
+        extract_decode_error_instance, field_json_key, json_alias_head, parse_json_map_key,
+        parse_json_node_depth_fast, parse_json_node_fast, realize_json_ty,
         realize_json_ty_to_type_ptr, select_tagged_union_member, select_union_member_structurally,
-        store_class_type_args, throw_json_decode_error, throw_json_parse_error,
-        throw_json_serialization_error, ty_accepts_null, ty_is_null, validate_indent,
-        value_to_json_node_fast, value_to_json_node_with_active_fast,
+        store_class_type_args, throw_json_decode_error, throw_json_parse_error, ty_accepts_null,
+        ty_is_null,
+    },
+    json_encode::{
+        Encoded, Encoder, JsonSink, JsonText, JsonTree, JsonWriteOpts, SerializeErr,
+        throw_json_serialization_error, validate_indent,
     },
     ops::{
-        DispatchBinaryFast, FastHashErr, FormatBudget, HookKind, MAX_RECURSION_DEPTH,
-        NeedsResumable, array_join_fast, array_push, compare_structural_depth_fast,
+        DispatchBinaryFast, FastHashErr, HookKind, MAX_RECURSION_DEPTH, NeedsResumable,
+        array_join_fast, array_push, array_truncate, compare_structural_depth_fast,
         compare_structural_fast, dispatch_binary_op_fast, find_equals_hash_method_idx,
         finish_default_hasher_via_class, fold_hash_u32, format_error_value_structural,
-        format_stack_trace_value, format_value_depth, format_value_fast,
-        hash_structural_depth_fast, hash_structural_fast, hash_value_depth_fast, hash_value_fast,
-        instance_class_ref, is_concrete_media_class, is_default_hasher, lock_container_rooted,
-        lookup_class_hook, lookup_structural_iface, map_capacity_locked,
-        map_collect_locked_candidates, map_collect_seqlock_candidates_rooted,
+        format_stack_trace_value, format_value_fast, hash_structural_depth_fast,
+        hash_structural_fast, hash_value_depth_fast, hash_value_fast, instance_class_ref,
+        is_default_hasher, lock_container_rooted, lookup_class_hook, lookup_structural_iface,
+        map_capacity_locked, map_collect_locked_candidates, map_collect_seqlock_candidates_rooted,
         map_entry_value_if_key_unchanged, map_finish_get_or_insert_locked,
         map_finish_remove_locked, map_finish_set_locked, map_get_fast, map_get_or_insert_fast,
         map_get_or_null_fast, map_has_fast, map_init_empty_locked, map_lookup_seqlock_fast,
@@ -74,6 +80,7 @@ use crate::{
         snapshot_map_entries_rooted, splitmix64, unlock_container, unwrap_cells,
         value_eq_depth_fast, value_eq_fast, write_default_hasher_via_class,
     },
+    value_walk::{HookLookup, Roots, WorkerRoots, array_element},
 };
 
 /// Maximum epoch-mismatch retries after custom `Equals` hooks during a mutating
@@ -150,6 +157,17 @@ impl RootPool {
         Self {
             r_arr: w.push_root(arr),
         }
+    }
+
+    /// A pool holding the worker's roots from `mark` up, at the same indices
+    /// that [`WorkerRoots`](crate::value_walk::WorkerRoots) made at `mark` has them.
+    fn from_worker_roots(w: &mut OSWorker, mark: usize) -> Self {
+        let n = w.root_mark() - mark;
+        let pool = Self::new(w);
+        for i in 0..n {
+            pool.push(w, w.get_root(mark + i));
+        }
+        pool
     }
 
     fn from_existing(w: &mut OSWorker, roots_val: Value) -> Self {
@@ -310,6 +328,31 @@ impl RootPool {
     }
 }
 
+impl Roots for RootPool {
+    fn len(&self, w: &OSWorker) -> usize {
+        let arr = value_as_raw_ptr(self.value(w)).cast::<ArrayObject>();
+        unsafe { snapshot_array_len_and_storage(arr) }.0
+    }
+
+    fn get(&self, w: &OSWorker, idx: usize) -> Value {
+        Self::get(self, w, idx)
+    }
+
+    fn push(&self, w: &mut OSWorker, val: Value) -> usize {
+        Self::push(self, w, val)
+    }
+
+    fn push_map_entries(&self, w: &mut OSWorker, r_map: usize) -> (usize, usize) {
+        let first = self.len(w);
+        let entries = self.push_map_entries_snapshot(w, self.get(w, r_map));
+        (first, entries.len())
+    }
+
+    fn truncate(&self, w: &mut OSWorker, len: usize) {
+        unsafe { array_truncate(w, self.value(w), len) };
+    }
+}
+
 /// Pending zero-Rust-frame BAML call described purely via `RootPool` indices so
 /// allocating `DriverState` afterwards can safely trigger Cheney GC.
 struct HookCall {
@@ -444,6 +487,19 @@ unsafe fn resolve_instance_hook_call(
     }
 }
 
+/// The call that runs the custom `kind` hook of the instance at `r_inst`.
+unsafe fn hook_call(
+    w: &mut OSWorker,
+    pool: &RootPool,
+    r_inst: usize,
+    kind: HookKind,
+) -> Option<HookCall> {
+    unsafe {
+        let cls = instance_class_ref(pool.get(w, r_inst))?;
+        resolve_instance_hook_call(w, pool, cls, r_inst, kind, None)
+    }
+}
+
 fn is_cancelled_exception(w: &OSWorker, exc: Value) -> bool {
     let Some(cls) = w.runtime().well_known_class(WellKnownClass::Cancelled) else {
         return false;
@@ -458,9 +514,8 @@ fn is_cancelled_exception(w: &OSWorker, exc: Value) -> bool {
     *inst.class() == cls
 }
 
-/// Shared resumable exception/value formatter that re-propagates `Cancelled`,
-/// tries `format_value_fast` synchronously, and falls back to [`FormatDriver`] with
-/// a `fallback` message if formatting itself throws.
+/// Shared resumable exception/value formatter that re-propagates `Cancelled`
+/// and falls back to a fixed message if formatting itself throws.
 enum HookFormatStart {
     Ready(String),
     NeedCall(HookCall, HookExceptionFormatter),
@@ -491,26 +546,19 @@ impl HookExceptionFormatter {
             w.rethrow_exception(exc, ctx);
             return HookFormatStart::Cancelled;
         }
-        let r_exc = pool.push(w, exc);
-        Self::start_rooted(w, pool, r_exc, fallback)
+        Self::start(w, pool, exc, fallback)
     }
 
-    /// Starts formatting an already-rooted value (used by `MapOpDriver::FormatMissingKey`).
-    fn start_rooted(
+    fn start(
         w: &mut OSWorker,
         pool: &RootPool,
-        r_val: usize,
+        val: Value,
         fallback: &'static str,
     ) -> HookFormatStart {
-        match unsafe { format_value_fast(w, pool.get(w, r_val), false) } {
-            Ok(msg) => HookFormatStart::Ready(msg),
-            Err(NeedsResumable) => {
-                let mut sub = FormatDriver::new(r_val, false);
-                match sub.step(w, pool, None) {
-                    DriverStep::Call(c) => HookFormatStart::NeedCall(c, Self { sub, fallback }),
-                    DriverStep::Done(msg) => HookFormatStart::Ready(msg),
-                }
-            }
+        let mut sub = FormatDriver::new();
+        match sub.start(w, pool, val, false) {
+            DriverStep::Call(c) => HookFormatStart::NeedCall(c, Self { sub, fallback }),
+            DriverStep::Done(msg) => HookFormatStart::Ready(msg),
         }
     }
 
@@ -522,7 +570,7 @@ impl HookExceptionFormatter {
             }
             return HookFormatResume::Ready(self.fallback.to_string());
         }
-        match self.sub.step(w, pool, Some(hook_ret)) {
+        match self.sub.resume(w, pool, hook_ret) {
             DriverStep::Call(c) => HookFormatResume::NeedCall(c),
             DriverStep::Done(msg) => HookFormatResume::Ready(msg),
         }
@@ -942,346 +990,51 @@ impl HashDriver {
 }
 
 // ============================================================================
-// Sub-Machine 2: FormatDriver (`ToString` + `NB-56` Cycle & 256-Node Cap)
+// Sub-Machine 2: FormatDriver (`ToString`)
 // ============================================================================
 
-enum FormatFrame {
-    Array {
-        r_arr: usize,
-        idx: usize,
-        len: usize,
-    },
-    Tuple {
-        r_tup: usize,
-        idx: usize,
-        len: usize,
-    },
-    Map {
-        entries: Vec<(usize, usize)>,
-        idx: usize,
-        doing_val: bool,
-    },
-    Instance {
-        r_inst: usize,
-        class: ThinPtr<ClassObject>,
-        idx: usize,
-    },
-    Cell,
-    AfterToStringHook,
-}
-
+/// Runs a [`Formatter`], calling the custom `ToString` hooks it stops at.
 struct FormatDriver {
-    buf: String,
-    frames: Vec<FormatFrame>,
-    active: Vec<usize>,
-    budget: FormatBudget,
-    pending: Option<(usize, bool, bool)>,
+    walk: Formatter,
 }
 
 impl FormatDriver {
-    fn new(r_val: usize, skip_top_hook: bool) -> Self {
+    fn new() -> Self {
         Self {
-            buf: String::new(),
-            frames: Vec::new(),
-            active: Vec::new(),
-            budget: FormatBudget::new(),
-            pending: Some((r_val, skip_top_hook, false)),
+            walk: Formatter::new(HookLookup::all()),
         }
     }
 
-    fn step(
+    fn start(
         &mut self,
         w: &mut OSWorker,
         pool: &RootPool,
-        hook_ret: Option<Value>,
+        val: Value,
+        skip_top_hook: bool,
     ) -> DriverStep<String> {
-        if let Some(ret) = hook_ret
-            && matches!(self.frames.last(), Some(FormatFrame::AfterToStringHook))
-        {
-            self.frames.pop();
-            self.active.pop();
-            let s = unsafe { read_str(ret).unwrap_or("") };
-            if !self.frames.is_empty() && !self.budget.take_bytes(s.len()) {
-                self.buf.push_str("<...>");
-            } else {
-                self.buf.push_str(s);
+        let at = self.walk.start(w, pool, val, skip_top_hook);
+        self.advance(w, pool, at)
+    }
+
+    fn resume(&mut self, w: &mut OSWorker, pool: &RootPool, hook_ret: Value) -> DriverStep<String> {
+        let text = unsafe { read_str(hook_ret) }.unwrap_or_default().to_owned();
+        let at = self.walk.resume(w, pool, &text);
+        self.advance(w, pool, at)
+    }
+
+    fn advance(
+        &mut self,
+        w: &mut OSWorker,
+        pool: &RootPool,
+        mut at: Formatted,
+    ) -> DriverStep<String> {
+        while let Formatted::Hook(r_inst) = at {
+            if let Some(call) = unsafe { hook_call(w, pool, r_inst, HookKind::ToString) } {
+                return DriverStep::Call(call);
             }
+            at = self.walk.resume_without_hook(w, pool);
         }
-
-        loop {
-            if let Some((r_val, skip_hook, nested)) = self.pending.take() {
-                // Delegate leaves, cycles, budget caps, and non-hooked subtrees to `format_value_depth`.
-                let tmark = w.root_mark();
-                let mut active_roots = pool.push_active_roots(w, &self.active);
-                let mut rem = self.budget;
-                let val = pool.get(w, r_val);
-                let fast = unsafe {
-                    format_value_depth(
-                        w,
-                        val,
-                        self.frames.len(),
-                        skip_hook,
-                        nested,
-                        &mut active_roots,
-                        &mut rem,
-                    )
-                };
-                w.pop_roots_to(tmark);
-                if let Ok(s) = fast {
-                    self.budget = rem;
-                    self.buf.push_str(&s);
-                    continue;
-                }
-
-                // `format_value_depth` only returns `NeedsResumable` for non-cyclic containers/hooks
-                // within `MAX_RECURSION_DEPTH` and with `budget.nodes > 0`.
-                self.budget.nodes = self.budget.nodes.saturating_sub(1);
-                let val = pool.get(w, r_val);
-                match unsafe { value_layout(val) } {
-                    Some(ObjectLayout::Cell) => {
-                        self.active.push(r_val);
-                        let inner = unsafe {
-                            (*value_as_raw_ptr(val).cast::<CellObject>())
-                                .value
-                                .get_relaxed()
-                        };
-                        self.frames.push(FormatFrame::Cell);
-                        self.pending = Some((pool.push(w, inner), skip_hook, nested));
-                    }
-                    Some(ObjectLayout::Array) => {
-                        self.active.push(r_val);
-                        let cur_arr = value_as_raw_ptr(val).cast::<ArrayObject>();
-                        let (len, _) = unsafe { snapshot_array_len_and_storage(cur_arr) };
-                        self.buf.push('[');
-                        self.budget.bytes = self.budget.bytes.saturating_sub(1);
-                        self.frames.push(FormatFrame::Array {
-                            r_arr: r_val,
-                            idx: 0,
-                            len,
-                        });
-                    }
-                    Some(ObjectLayout::Tuple) => {
-                        self.active.push(r_val);
-                        let tup = unsafe {
-                            ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(
-                                value_as_raw_ptr(val).cast(),
-                            ))
-                        };
-                        let len = unsafe { *tup.as_ref().len() } as usize;
-                        self.buf.push('(');
-                        self.budget.bytes = self.budget.bytes.saturating_sub(1);
-                        self.frames.push(FormatFrame::Tuple {
-                            r_tup: r_val,
-                            idx: 0,
-                            len,
-                        });
-                    }
-                    Some(ObjectLayout::Map) => {
-                        self.active.push(r_val);
-                        let entries = pool.push_map_entries_snapshot(w, val);
-                        self.buf.push('{');
-                        self.budget.bytes = self.budget.bytes.saturating_sub(1);
-                        self.frames.push(FormatFrame::Map {
-                            entries,
-                            idx: 0,
-                            doing_val: false,
-                        });
-                    }
-                    Some(ObjectLayout::Instance) => {
-                        let inst = unsafe {
-                            ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
-                                value_as_raw_ptr(val).cast(),
-                            ))
-                        };
-                        let class = unsafe { *inst.as_ref().class() };
-                        let cls_ref = unsafe { class.as_ref() };
-                        self.active.push(r_val);
-                        if !skip_hook
-                            && let Some(call) = unsafe {
-                                resolve_instance_hook_call(
-                                    w,
-                                    pool,
-                                    cls_ref,
-                                    r_val,
-                                    HookKind::ToString,
-                                    None,
-                                )
-                            }
-                        {
-                            self.frames.push(FormatFrame::AfterToStringHook);
-                            return DriverStep::Call(call);
-                        }
-                        self.buf.push_str(cls_ref.name());
-                        self.budget.bytes = self.budget.bytes.saturating_sub(cls_ref.name().len());
-                        if cls_ref.fields().is_empty() || is_concrete_media_class(cls_ref) {
-                            self.active.pop();
-                        } else {
-                            self.buf.push_str(" { ");
-                            self.budget.bytes = self.budget.bytes.saturating_sub(3);
-                            self.frames.push(FormatFrame::Instance {
-                                r_inst: r_val,
-                                class,
-                                idx: 0,
-                            });
-                        }
-                    }
-                    Some(ObjectLayout::RustInstance) => {
-                        let cls_ref = unsafe { instance_class_ref(val).unwrap_unchecked() };
-                        self.active.push(r_val);
-                        if !skip_hook
-                            && let Some(call) = unsafe {
-                                resolve_instance_hook_call(
-                                    w,
-                                    pool,
-                                    cls_ref,
-                                    r_val,
-                                    HookKind::ToString,
-                                    None,
-                                )
-                            }
-                        {
-                            self.frames.push(FormatFrame::AfterToStringHook);
-                            return DriverStep::Call(call);
-                        }
-                        self.buf.push_str(cls_ref.name());
-                        self.budget.bytes = self.budget.bytes.saturating_sub(cls_ref.name().len());
-                        self.active.pop();
-                    }
-                    _ => unreachable!("format_value_depth handles all non-container layouts"),
-                }
-                continue;
-            }
-
-            let Some(top) = self.frames.last_mut() else {
-                return DriverStep::Done(std::mem::take(&mut self.buf));
-            };
-            match top {
-                FormatFrame::Cell => {
-                    self.frames.pop();
-                    self.active.pop();
-                }
-                FormatFrame::Array { r_arr, idx, len } => {
-                    let cur_arr = value_as_raw_ptr(pool.get(w, *r_arr)).cast::<ArrayObject>();
-                    let (cur_len, st) = unsafe { snapshot_array_len_and_storage(cur_arr) };
-                    if *idx >= *len || *idx >= cur_len {
-                        self.buf.push(']');
-                        self.frames.pop();
-                        self.active.pop();
-                    } else if self.budget.bytes == 0 {
-                        if *idx > 0 {
-                            self.buf.push_str(", ");
-                        }
-                        self.buf.push_str("<...>]");
-                        self.frames.pop();
-                        self.active.pop();
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        if i > 0 {
-                            self.buf.push_str(", ");
-                            self.budget.bytes = self.budget.bytes.saturating_sub(2);
-                        }
-                        let data =
-                            unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                        let elem = unsafe { (*data.add(i)).get_relaxed() };
-                        self.pending = Some((pool.push(w, elem), false, true));
-                    }
-                }
-                FormatFrame::Tuple { r_tup, idx, len } => {
-                    if *idx >= *len {
-                        if *len == 1 {
-                            self.buf.push(',');
-                        }
-                        self.buf.push(')');
-                        self.frames.pop();
-                        self.active.pop();
-                    } else if self.budget.bytes == 0 {
-                        if *idx > 0 {
-                            self.buf.push_str(", ");
-                        }
-                        self.buf.push_str("<...>)");
-                        self.frames.pop();
-                        self.active.pop();
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        if i > 0 {
-                            self.buf.push_str(", ");
-                            self.budget.bytes = self.budget.bytes.saturating_sub(2);
-                        }
-                        let cur_raw = value_as_raw_ptr(pool.get(w, *r_tup));
-                        let elem = unsafe { (*tuple_data_ptr(cur_raw).add(i)).value };
-                        self.pending = Some((pool.push(w, elem), false, true));
-                    }
-                }
-                FormatFrame::Map {
-                    entries,
-                    idx,
-                    doing_val,
-                } => {
-                    if *idx >= entries.len() {
-                        self.buf.push('}');
-                        self.frames.pop();
-                        self.active.pop();
-                    } else if !*doing_val && self.budget.bytes == 0 {
-                        if *idx > 0 {
-                            self.buf.push_str(", ");
-                        }
-                        self.buf.push_str("<...>}");
-                        self.frames.pop();
-                        self.active.pop();
-                    } else if !*doing_val {
-                        if *idx > 0 {
-                            self.buf.push_str(", ");
-                            self.budget.bytes = self.budget.bytes.saturating_sub(2);
-                        }
-                        *doing_val = true;
-                        self.pending = Some((entries[*idx].0, false, true));
-                    } else {
-                        self.buf.push_str(": ");
-                        self.budget.bytes = self.budget.bytes.saturating_sub(2);
-                        let r_v = entries[*idx].1;
-                        *idx += 1;
-                        *doing_val = false;
-                        self.pending = Some((r_v, false, true));
-                    }
-                }
-                FormatFrame::Instance { r_inst, class, idx } => {
-                    let cls_ref = unsafe { class.as_ref() };
-                    let fields = cls_ref.fields();
-                    if *idx >= fields.len() {
-                        self.buf.push_str(" }");
-                        self.frames.pop();
-                        self.active.pop();
-                    } else if self.budget.bytes == 0 {
-                        if *idx > 0 {
-                            self.buf.push_str(", ");
-                        }
-                        self.buf.push_str("<...> }");
-                        self.frames.pop();
-                        self.active.pop();
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        if i > 0 {
-                            self.buf.push_str(", ");
-                            self.budget.bytes = self.budget.bytes.saturating_sub(2);
-                        }
-                        let fname: &str = &fields[i].name;
-                        self.buf.push_str(fname);
-                        self.buf.push_str(": ");
-                        self.budget.bytes = self.budget.bytes.saturating_sub(fname.len() + 2);
-                        let type_args = usize::from(*cls_ref.type_args());
-                        let cur_raw = value_as_raw_ptr(pool.get(w, *r_inst));
-                        let fv = unsafe {
-                            (*instance_slots_ptr(cur_raw).add(type_args + i)).get_relaxed()
-                        };
-                        self.pending = Some((pool.push(w, fv), false, true));
-                    }
-                }
-                FormatFrame::AfterToStringHook => unreachable!(),
-            }
-        }
+        DriverStep::Done(self.walk.take_text())
     }
 }
 
@@ -1289,21 +1042,40 @@ impl FormatDriver {
 // Driver: FormatOpDriver (ToString / ToStringDefault / Eprintln / ArrayJoin / ErrorContext)
 // ============================================================================
 
-enum FormatOpDriverMode {
+/// Where the display text of one value goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextDest {
     ReturnString,
-    Eprintln {
-        level: u8,
-    },
+    Log { level: u8 },
+}
+
+impl TextDest {
+    fn put(self, w: &mut OSWorker, text: &str) -> Value {
+        match self {
+            Self::ReturnString => w.alloc_string_val(text),
+            Self::Log { level } => {
+                w.in_native(|| write_baml_log_line(level, text));
+                Value::NULL
+            }
+        }
+    }
+}
+
+enum FormatOpDriverMode {
+    Once(TextDest),
     ArrayJoin {
         r_arr: usize,
         sep: String,
+        /// The next element to format.
         idx: usize,
         acc: String,
     },
 }
 
 struct FormatOpDriver {
-    sub: Option<FormatDriver>,
+    sub: FormatDriver,
+    /// Where `sub` stopped before this driver took it over.
+    at: Option<Formatted>,
     mode: FormatOpDriverMode,
 }
 
@@ -1312,57 +1084,38 @@ impl FormatOpDriver {
         &mut self,
         w: &mut OSWorker,
         pool: &RootPool,
-        mut hook_ret: Option<Value>,
+        hook_ret: Option<Value>,
     ) -> DriverStep<Value> {
+        let mut rendered = match (self.at.take(), hook_ret) {
+            (Some(at), _) => Some(self.sub.advance(w, pool, at)),
+            (None, Some(ret)) => Some(self.sub.resume(w, pool, ret)),
+            (None, None) => None,
+        };
         loop {
-            if let Some(sub) = self.sub.as_mut() {
-                match sub.step(w, pool, hook_ret.take()) {
-                    DriverStep::Call(c) => return DriverStep::Call(c),
-                    DriverStep::Done(rendered) => {
-                        self.sub = None;
-                        match &mut self.mode {
-                            FormatOpDriverMode::ReturnString => {
-                                return DriverStep::Done(w.alloc_string_val(&rendered));
-                            }
-                            FormatOpDriverMode::Eprintln { level } => {
-                                let level = *level;
-                                w.in_native(|| {
-                                    write_baml_log_line(level, &rendered);
-                                });
-                                return DriverStep::Done(Value::NULL);
-                            }
-                            FormatOpDriverMode::ArrayJoin { acc, .. } => {
-                                acc.push_str(&rendered);
-                            }
-                        }
-                    }
-                }
-            }
-
+            let text = match rendered.take() {
+                Some(DriverStep::Call(c)) => return DriverStep::Call(c),
+                Some(DriverStep::Done(text)) => text,
+                None => String::new(),
+            };
             match &mut self.mode {
-                FormatOpDriverMode::ReturnString | FormatOpDriverMode::Eprintln { .. } => {
-                    return DriverStep::Done(Value::NULL);
-                }
+                FormatOpDriverMode::Once(dest) => return DriverStep::Done(dest.put(w, &text)),
                 FormatOpDriverMode::ArrayJoin {
                     r_arr,
                     sep,
                     idx,
                     acc,
                 } => {
-                    let cur_arr = value_as_raw_ptr(pool.get(w, *r_arr)).cast::<ArrayObject>();
-                    let (cur_len, st) = unsafe { snapshot_array_len_and_storage(cur_arr) };
-                    if *idx >= cur_len {
-                        let s = std::mem::take(acc);
-                        return DriverStep::Done(w.alloc_string_val(&s));
-                    }
-                    let i = *idx;
-                    *idx += 1;
-                    if i > 0 {
+                    acc.push_str(&text);
+                    let arr = pool.get(w, *r_arr);
+                    let Some(elem) = (unsafe { array_element(arr, *idx) }) else {
+                        return DriverStep::Done(w.alloc_string_val(acc));
+                    };
+                    if *idx > 0 {
                         acc.push_str(sep);
                     }
-                    let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                    let elem = unsafe { (*data.add(i)).get_relaxed() };
-                    self.sub = Some(FormatDriver::new(pool.push(w, elem), false));
+                    *idx += 1;
+                    self.sub = FormatDriver::new();
+                    rendered = Some(self.sub.start(w, pool, elem, false));
                 }
             }
         }
@@ -2494,7 +2247,7 @@ impl MapOpDriver {
             (MapOpKind::GetOrNull | MapOpKind::Get, Some(v)) => DriverStep::Done(v),
             (MapOpKind::GetOrNull, None) => DriverStep::Done(Value::NULL),
             (MapOpKind::Get, None) => {
-                match HookExceptionFormatter::start_rooted(w, pool, self.r_key, "<key>") {
+                match HookExceptionFormatter::start(w, pool, pool.get(w, self.r_key), "<key>") {
                     HookFormatStart::Ready(k_str) => {
                         w.throw_panic(RtPanic::MapKeyNotFound { key: &k_str });
                         DriverStep::Done(Value::NULL)
@@ -4021,564 +3774,72 @@ impl JsonDecodeDriver {
 // Driver: JsonEncodeDriver (`baml.json.stringify` / `baml.json.from` / `to_json_default`)
 // ============================================================================
 
-enum EncodeOutput {
-    Text(String),
-    /// A BAML `json` value, built by the function given (always
-    /// [`JsonNode::to_baml_json`]). Passing it from `baml_rt_json_from_start`
-    /// keeps the map construction it needs out of binaries that only stringify.
-    JsonValue(fn(&JsonNode, &mut OSWorker) -> Value),
+/// Runs an [`Encoder`], calling the custom `ToJson` hooks it stops at.
+struct JsonEncodeDriver<S> {
+    walk: Encoder<S>,
+    /// Where `walk` stopped before this driver took it over.
+    at: Option<Encoded>,
+    /// Set while formatting what a hook threw.
+    thrown: Option<HookExceptionFormatter>,
 }
 
-#[derive(Clone, Copy)]
-struct EncodeTask {
-    r_val: usize,
-    opts: JsonWriteOpts,
-}
-
-enum EncodeFrame {
-    Array {
-        r_arr: usize,
-        idx: usize,
-        child_opts: JsonWriteOpts,
-        out: Vec<JsonNode>,
-    },
-    Tuple {
-        r_tup: usize,
-        idx: usize,
-        len: usize,
-        child_opts: JsonWriteOpts,
-        out: Vec<JsonNode>,
-    },
-    Map {
-        entries: Vec<(usize, usize)>,
-        idx: usize,
-        cur_key: String,
-        seen_keys: HashSet<String>,
-        child_opts: JsonWriteOpts,
-        out: Vec<(String, JsonNode)>,
-    },
-    Instance {
-        entries: Vec<(String, usize, bool)>,
-        idx: usize,
-        cur_key: String,
-        cur_is_flat: bool,
-        child_opts: JsonWriteOpts,
-        out: Vec<(String, JsonNode)>,
-    },
-    AfterToJsonHook,
-    FormatHookException(HookExceptionFormatter),
-}
-
-struct JsonEncodeDriver {
-    output: EncodeOutput,
-    frames: Vec<EncodeFrame>,
-    active: Vec<usize>,
-    pending_task: Option<EncodeTask>,
-    pending_res: Option<Result<JsonNode, SerializeErr>>,
-}
-
-impl JsonEncodeDriver {
-    fn new(r_val: usize, opts: JsonWriteOpts, output: EncodeOutput) -> Self {
-        Self {
-            output,
-            frames: Vec::new(),
-            active: Vec::new(),
-            pending_task: Some(EncodeTask { r_val, opts }),
-            pending_res: None,
-        }
-    }
-
-    fn pop_frame(&mut self) {
-        if let Some(frame) = self.frames.pop()
-            && matches!(
-                frame,
-                EncodeFrame::Array { .. }
-                    | EncodeFrame::Tuple { .. }
-                    | EncodeFrame::Map { .. }
-                    | EncodeFrame::Instance { .. }
-            )
-        {
-            self.active.pop();
-        }
-    }
-
-    fn is_active(&self, w: &OSWorker, pool: &RootPool, raw: *mut u8) -> bool {
-        self.active
-            .iter()
-            .any(|&r| value_as_raw_ptr(pool.get(w, r)) == raw)
-    }
-
-    fn finish_root(
-        &self,
-        w: &mut OSWorker,
-        res: Result<JsonNode, SerializeErr>,
-    ) -> DriverStep<Value> {
-        match res {
-            Ok(node) => match &self.output {
-                EncodeOutput::Text(indent) => match node.write_json_text(indent) {
-                    Ok(s) => DriverStep::Done(w.alloc_string_val(&s)),
-                    Err(err) => {
-                        throw_json_serialization_error(w, &err);
-                        DriverStep::Done(Value::NULL)
-                    }
-                },
-                EncodeOutput::JsonValue(to_value) => DriverStep::Done(to_value(&node, w)),
-            },
-            Err(err) => {
-                throw_json_serialization_error(w, &err);
-                DriverStep::Done(Value::NULL)
-            }
-        }
-    }
-
-    fn run_fast_encode(
-        &self,
-        w: &mut OSWorker,
-        pool: &RootPool,
-        val: Value,
-        opts: JsonWriteOpts,
-    ) -> Result<JsonNode, FastSerializeErr> {
-        let tmark = w.root_mark();
-        let active_roots = pool.push_active_roots(w, &self.active);
-        let res = unsafe { value_to_json_node_with_active_fast(w, val, &active_roots, opts) };
-        w.pop_roots_to(tmark);
-        res
-    }
-
-    fn start_task(
-        &mut self,
-        w: &mut OSWorker,
-        pool: &RootPool,
-        task: EncodeTask,
-    ) -> Option<HookCall> {
-        let val = pool.get(w, task.r_val);
-        match self.run_fast_encode(w, pool, val, task.opts) {
-            Ok(node) => {
-                self.pending_res = Some(Ok(node));
-                return None;
-            }
-            Err(FastSerializeErr::Serialize(e)) => {
-                self.pending_res = Some(Err(e));
-                return None;
-            }
-            Err(FastSerializeErr::NeedsResumable) => {}
-        }
-
-        // Only Cell / Array / Tuple / Map / Instance can return `NeedsResumable`.
-        let val = pool.get(w, task.r_val);
-        let child_opts = JsonWriteOpts {
-            aliased: task.opts.aliased,
-            omit_nulls: task.opts.omit_nulls,
-            skip_top_custom_hook: false,
-            reject_non_finite: task.opts.reject_non_finite,
-        };
-        match unsafe { value_layout(val) } {
-            Some(ObjectLayout::Cell) => {
-                let inner = unsafe {
-                    (*value_as_raw_ptr(val).cast::<CellObject>())
-                        .value
-                        .get_relaxed()
-                };
-                self.pending_task = Some(EncodeTask {
-                    r_val: pool.push(w, inner),
-                    opts: task.opts,
-                });
-            }
-            Some(ObjectLayout::Array) => {
-                let raw = value_as_raw_ptr(val);
-                if self.is_active(w, pool, raw) {
-                    self.pending_res = Some(Err(SerializeErr::new(
-                        "cycle",
-                        "cyclic array in JSON serialization",
-                    )));
-                    return None;
-                }
-                self.active.push(task.r_val);
-                self.frames.push(EncodeFrame::Array {
-                    r_arr: task.r_val,
-                    idx: 0,
-                    child_opts,
-                    out: Vec::new(),
-                });
-            }
-            Some(ObjectLayout::Tuple) => {
-                let raw = value_as_raw_ptr(val);
-                if self.is_active(w, pool, raw) {
-                    self.pending_res = Some(Err(SerializeErr::new(
-                        "cycle",
-                        "cyclic tuple in JSON serialization",
-                    )));
-                    return None;
-                }
-                let tup = unsafe {
-                    ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-                };
-                let len = unsafe { *tup.as_ref().len() } as usize;
-                self.active.push(task.r_val);
-                self.frames.push(EncodeFrame::Tuple {
-                    r_tup: task.r_val,
-                    idx: 0,
-                    len,
-                    child_opts,
-                    out: Vec::with_capacity(len),
-                });
-            }
-            Some(ObjectLayout::Map) => {
-                let raw = value_as_raw_ptr(val);
-                if self.is_active(w, pool, raw) {
-                    self.pending_res = Some(Err(SerializeErr::new(
-                        "cycle",
-                        "cyclic map in JSON serialization",
-                    )));
-                    return None;
-                }
-                if let Err(err) = check_map_key_type_serializable(w, raw.cast::<MapObject>()) {
-                    self.pending_res = Some(Err(err));
-                    return None;
-                }
-                let entries = pool.push_map_entries_snapshot(w, val);
-                let cap = entries.len();
-                self.active.push(task.r_val);
-                self.frames.push(EncodeFrame::Map {
-                    entries,
-                    idx: 0,
-                    cur_key: String::new(),
-                    seen_keys: HashSet::with_capacity(cap),
-                    child_opts,
-                    out: Vec::with_capacity(cap),
-                });
-            }
-            Some(ObjectLayout::Instance) => {
-                let raw = value_as_raw_ptr(val);
-                if self.is_active(w, pool, raw) {
-                    self.pending_res = Some(Err(SerializeErr::new(
-                        "cycle",
-                        "cyclic class instance in JSON serialization",
-                    )));
-                    return None;
-                }
-                let inst = unsafe {
-                    ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-                };
-                let class = unsafe { *inst.as_ref().class() };
-                let cls_ref = unsafe { class.as_ref() };
-                if !task.opts.skip_top_custom_hook
-                    && let Some(call) = unsafe {
-                        resolve_instance_hook_call(
-                            w,
-                            pool,
-                            cls_ref,
-                            task.r_val,
-                            HookKind::ToJson,
-                            None,
-                        )
-                    }
-                {
-                    self.frames.push(EncodeFrame::AfterToJsonHook);
-                    return Some(call);
-                }
-                let type_args = usize::from(*cls_ref.type_args());
-                let fields_meta = cls_ref.fields();
-                if let Some(fb_idx) = fields_meta.iter().position(|f| f.attrs.json_fallback) {
-                    let raw_fv =
-                        unsafe { (*instance_slots_ptr(raw).add(type_args + fb_idx)).get_relaxed() };
-                    let fb_val = unwrap_cells(raw_fv).unwrap_or(raw_fv);
-                    self.pending_task = Some(EncodeTask {
-                        r_val: pool.push(w, fb_val),
-                        opts: child_opts,
-                    });
-                    return None;
-                }
-                let tmark = w.root_mark();
-                let inst_val = pool.get(w, task.r_val);
-                let r_inst = w.push_root(inst_val);
-                let rooted_field_slots =
-                    match unsafe { collect_instance_encode_fields_rooted(w, r_inst, task.opts) } {
-                        Ok(e) => e,
-                        Err(err) => {
-                            w.pop_roots_to(tmark);
-                            self.pending_res = Some(Err(err));
-                            return None;
-                        }
-                    };
-                let mut rooted_entries = Vec::with_capacity(rooted_field_slots.len());
-                for (k, r_v, is_flat) in rooted_field_slots {
-                    let pool_slot = pool.push(w, w.get_root(r_v));
-                    rooted_entries.push((k, pool_slot, is_flat));
-                }
-                w.pop_roots_to(tmark);
-                self.active.push(task.r_val);
-                self.frames.push(EncodeFrame::Instance {
-                    entries: rooted_entries,
-                    idx: 0,
-                    cur_key: String::new(),
-                    cur_is_flat: false,
-                    child_opts,
-                    out: Vec::new(),
-                });
-            }
-            Some(ObjectLayout::RustInstance) => {
-                let cls_ref = unsafe { instance_class_ref(val).unwrap_unchecked() };
-                if !task.opts.skip_top_custom_hook
-                    && let Some(call) = unsafe {
-                        resolve_instance_hook_call(
-                            w,
-                            pool,
-                            cls_ref,
-                            task.r_val,
-                            HookKind::ToJson,
-                            None,
-                        )
-                    }
-                {
-                    self.frames.push(EncodeFrame::AfterToJsonHook);
-                    return Some(call);
-                }
-                let cname = cls_ref.name().to_string();
-                self.pending_res = Some(Err(SerializeErr::new(
-                    "unserializable",
-                    format!("cannot serialize native class `{cname}` to JSON"),
-                )));
-            }
-            _ => unreachable!("value_to_json_node_depth_fast handles all other layouts"),
-        }
-        None
-    }
-
+impl<S: JsonSink> JsonEncodeDriver<S> {
     fn step(
         &mut self,
         w: &mut OSWorker,
         pool: &RootPool,
         hook_ret: Option<Value>,
     ) -> DriverStep<Value> {
-        if let Some(ret) = hook_ret {
-            match self.frames.last_mut() {
-                Some(EncodeFrame::AfterToJsonHook) => {
-                    self.pop_frame();
-                    if let Some((exc, ctx)) = w.take_exception() {
-                        match HookExceptionFormatter::start_caught(
-                            w,
-                            pool,
-                            exc,
-                            ctx,
-                            "to_json threw an exception",
-                        ) {
-                            HookFormatStart::Cancelled => return DriverStep::Done(Value::NULL),
-                            HookFormatStart::Ready(msg) => {
-                                self.pending_res =
-                                    Some(Err(SerializeErr::new("unserializable", msg)));
-                            }
-                            HookFormatStart::NeedCall(c, fmt) => {
-                                self.frames.push(EncodeFrame::FormatHookException(fmt));
-                                return DriverStep::Call(c);
-                            }
+        let res = match (self.at.take(), hook_ret) {
+            (Some(at), _) => Ok(at),
+            (None, None) => return DriverStep::Done(Value::NULL),
+            (None, Some(ret)) => {
+                let resumed = if let Some(fmt) = &mut self.thrown {
+                    fmt.resume(w, pool, ret)
+                } else if let Some((exc, ctx)) = w.take_exception() {
+                    let fallback = "to_json threw an exception";
+                    match HookExceptionFormatter::start_caught(w, pool, exc, ctx, fallback) {
+                        HookFormatStart::Ready(msg) => HookFormatResume::Ready(msg),
+                        HookFormatStart::Cancelled => HookFormatResume::Cancelled,
+                        HookFormatStart::NeedCall(c, fmt) => {
+                            self.thrown = Some(fmt);
+                            return DriverStep::Call(c);
                         }
-                    } else {
-                        // A custom `ToJson` method owns its whole subtree: outer
-                        // `naming` and `omit_nulls` do not reach inside it, while
-                        // `stringify` still rejects non-finite floats.
-                        self.pending_task = Some(EncodeTask {
-                            r_val: pool.push(w, ret),
-                            opts: JsonWriteOpts {
-                                reject_non_finite: matches!(self.output, EncodeOutput::Text(_)),
-                                ..JsonWriteOpts::default()
-                            },
-                        });
                     }
-                }
-                Some(EncodeFrame::FormatHookException(fmt)) => match fmt.resume(w, pool, ret) {
-                    HookFormatResume::Cancelled => return DriverStep::Done(Value::NULL),
-                    HookFormatResume::NeedCall(c) => return DriverStep::Call(c),
-                    HookFormatResume::Ready(msg) => {
-                        self.pop_frame();
-                        self.pending_res = Some(Err(SerializeErr::new("unserializable", msg)));
-                    }
-                },
-                _ => return DriverStep::Done(Value::NULL),
-            }
-        }
-
-        loop {
-            if let Some(res) = self.pending_res.take() {
-                let Some(top) = self.frames.last_mut() else {
-                    return self.finish_root(w, res);
+                } else {
+                    let res = self.walk.resume(w, pool, ret);
+                    return self.advance(w, pool, res);
                 };
-                match (top, res) {
-                    (EncodeFrame::Array { out, .. }, Ok(jv)) => out.push(jv),
-                    (EncodeFrame::Array { idx, .. }, Err(e)) => {
-                        let i = idx.saturating_sub(1);
-                        self.pop_frame();
-                        self.pending_res = Some(Err(e.prepend_index(i)));
-                        continue;
-                    }
-                    (EncodeFrame::Tuple { out, .. }, Ok(jv)) => out.push(jv),
-                    (EncodeFrame::Tuple { idx, .. }, Err(e)) => {
-                        let i = idx.saturating_sub(1);
-                        self.pop_frame();
-                        self.pending_res = Some(Err(e.prepend_index(i)));
-                        continue;
-                    }
-                    (EncodeFrame::Map { cur_key, out, .. }, Ok(jv)) => {
-                        out.push((std::mem::take(cur_key), jv));
-                    }
-                    (EncodeFrame::Map { cur_key, .. }, Err(e)) => {
-                        let k = std::mem::take(cur_key);
-                        self.pop_frame();
-                        self.pending_res = Some(Err(e.prepend_key(&k)));
-                        continue;
-                    }
-                    (EncodeFrame::Instance { cur_key, out, .. }, Ok(jv)) => {
-                        out.push((std::mem::take(cur_key), jv));
-                    }
-                    (
-                        EncodeFrame::Instance {
-                            cur_key,
-                            cur_is_flat,
-                            ..
-                        },
-                        Err(e),
-                    ) => {
-                        let k = std::mem::take(cur_key);
-                        let is_flat = *cur_is_flat;
-                        self.pop_frame();
-                        self.pending_res = Some(Err(if is_flat {
-                            e.prepend_key(&k)
-                        } else {
-                            e.prepend_field(&k)
-                        }));
-                        continue;
-                    }
-                    (EncodeFrame::AfterToJsonHook | EncodeFrame::FormatHookException(_), _) => {
-                        unreachable!()
-                    }
+                match resumed {
+                    HookFormatResume::NeedCall(c) => return DriverStep::Call(c),
+                    HookFormatResume::Cancelled => return DriverStep::Done(Value::NULL),
+                    HookFormatResume::Ready(msg) => Err(self.walk.hook_failed(w, pool, msg)),
                 }
             }
+        };
+        self.advance(w, pool, res)
+    }
 
-            if let Some(task) = self.pending_task.take() {
-                if let Some(call) = self.start_task(w, pool, task) {
-                    return DriverStep::Call(call);
+    fn advance(
+        &mut self,
+        w: &mut OSWorker,
+        pool: &RootPool,
+        mut res: Result<Encoded, SerializeErr>,
+    ) -> DriverStep<Value> {
+        loop {
+            res = match res {
+                Ok(Encoded::Done) => return DriverStep::Done(self.walk.finish(w)),
+                Ok(Encoded::Hook(r_inst)) => {
+                    if let Some(call) = unsafe { hook_call(w, pool, r_inst, HookKind::ToJson) } {
+                        return DriverStep::Call(call);
+                    }
+                    self.walk.resume_without_hook(w, pool)
                 }
-                continue;
-            }
-
-            let Some(top) = self.frames.last_mut() else {
-                return DriverStep::Done(Value::NULL);
+                Err(err) => {
+                    throw_json_serialization_error(w, &err);
+                    return DriverStep::Done(Value::NULL);
+                }
             };
-            match top {
-                EncodeFrame::Array {
-                    r_arr,
-                    idx,
-                    child_opts,
-                    out,
-                } => {
-                    let cur_arr = value_as_raw_ptr(pool.get(w, *r_arr)).cast::<ArrayObject>();
-                    let (cur_len, st) = unsafe { snapshot_array_len_and_storage(cur_arr) };
-                    if *idx >= cur_len {
-                        let arr = JsonNode::Array(std::mem::take(out));
-                        self.pop_frame();
-                        self.pending_res = Some(Ok(arr));
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let data =
-                            unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                        let elem = unsafe { (*data.add(i)).get_relaxed() };
-                        self.pending_task = Some(EncodeTask {
-                            r_val: pool.push(w, elem),
-                            opts: *child_opts,
-                        });
-                    }
-                }
-                EncodeFrame::Tuple {
-                    r_tup,
-                    idx,
-                    len,
-                    child_opts,
-                    out,
-                } => {
-                    if *idx >= *len {
-                        let arr = JsonNode::Array(std::mem::take(out));
-                        self.pop_frame();
-                        self.pending_res = Some(Ok(arr));
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let cur_raw = value_as_raw_ptr(pool.get(w, *r_tup));
-                        let elem = unsafe { (*tuple_data_ptr(cur_raw).add(i)).value };
-                        self.pending_task = Some(EncodeTask {
-                            r_val: pool.push(w, elem),
-                            opts: *child_opts,
-                        });
-                    }
-                }
-                EncodeFrame::Map {
-                    entries,
-                    idx,
-                    cur_key,
-                    seen_keys,
-                    child_opts,
-                    out,
-                } => {
-                    if *idx >= entries.len() {
-                        let obj = JsonNode::Object(std::mem::take(out));
-                        self.pop_frame();
-                        self.pending_res = Some(Ok(obj));
-                    } else {
-                        let (r_ek, r_ev) = entries[*idx];
-                        *idx += 1;
-                        let ek_now = pool.get(w, r_ek);
-                        match unsafe { encode_map_key_str(ek_now, child_opts.aliased) } {
-                            Ok(k_str) => {
-                                if !seen_keys.insert(k_str.clone()) {
-                                    self.pop_frame();
-                                    self.pending_res = Some(Err(SerializeErr::new(
-                                        "map_key",
-                                        format!(
-                                            "duplicate JSON object key `{k_str}` after key conversion"
-                                        ),
-                                    )));
-                                    continue;
-                                }
-                                *cur_key = k_str;
-                                self.pending_task = Some(EncodeTask {
-                                    r_val: r_ev,
-                                    opts: *child_opts,
-                                });
-                            }
-                            Err(err) => {
-                                self.pop_frame();
-                                self.pending_res = Some(Err(err));
-                            }
-                        }
-                    }
-                }
-                EncodeFrame::Instance {
-                    entries,
-                    idx,
-                    cur_key,
-                    cur_is_flat,
-                    child_opts,
-                    out,
-                } => {
-                    if *idx >= entries.len() {
-                        let obj = JsonNode::Object(std::mem::take(out));
-                        self.pop_frame();
-                        self.pending_res = Some(Ok(obj));
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        *cur_key = std::mem::take(&mut entries[i].0);
-                        *cur_is_flat = entries[i].2;
-                        self.pending_task = Some(EncodeTask {
-                            r_val: entries[i].1,
-                            opts: *child_opts,
-                        });
-                    }
-                }
-                EncodeFrame::AfterToJsonHook | EncodeFrame::FormatHookException(_) => {
-                    unreachable!()
-                }
-            }
         }
     }
 }
@@ -4595,7 +3856,8 @@ enum DriverKind {
     Compare(CompareDriver),
     HashStructural(HashStructuralDriver),
     JsonDecode(JsonDecodeDriver),
-    JsonEncode(JsonEncodeDriver),
+    JsonText(JsonEncodeDriver<JsonText>),
+    JsonTree(JsonEncodeDriver<JsonTree>),
 }
 
 type DriverStepFn =
@@ -4683,10 +3945,17 @@ driver_kind!(
     |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
 );
 driver_kind!(
-    json_encode,
-    step_json_encode,
-    JsonEncode,
-    JsonEncodeDriver,
+    json_text,
+    step_json_text,
+    JsonText,
+    JsonEncodeDriver<JsonText>,
+    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
+);
+driver_kind!(
+    json_tree,
+    step_json_tree,
+    JsonTree,
+    JsonEncodeDriver<JsonTree>,
     |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
 );
 
@@ -4696,7 +3965,8 @@ impl DriverState {
         matches!(
             self.kind,
             DriverKind::JsonDecode(_)
-                | DriverKind::JsonEncode(_)
+                | DriverKind::JsonText(_)
+                | DriverKind::JsonTree(_)
                 | DriverKind::MapOp(MapOpDriver {
                     phase: MapOpPhase::FormatMissingKey(_),
                     ..
@@ -4916,6 +4186,47 @@ pub unsafe extern "C" fn baml_rt_value_eq_start(
     )
 }
 
+/// Formats `val` and puts the text in `dest`, returning to the caller only to
+/// run hooks.
+fn start_format(
+    w: &mut OSWorker,
+    val: Value,
+    skip_top_hook: bool,
+    dest: TextDest,
+    step: &mut HookStepOut,
+) -> u8 {
+    let mark = w.root_mark();
+    let roots = WorkerRoots::new(w);
+    let mut walk = Formatter::new(HookLookup::all());
+    let at = walk.start(w, &roots, val, skip_top_hook);
+    let Formatted::Hook(r_inst) = at else {
+        return step.write_done(dest.put(w, &walk.take_text()));
+    };
+    if walk.at_top() && dest == TextDest::ReturnString {
+        // The hook's result is the whole result: call it with no driver.
+        let inst = roots.get(w, r_inst);
+        if let Some(cls) = unsafe { instance_class_ref(inst) }
+            && let Some(to_string) = lookup_class_hook(w, cls, HookKind::ToString)
+        {
+            w.pop_roots_to(mark);
+            return step.write_tail_call(
+                to_string.cast::<c_void>(),
+                [inst, Value::NULL],
+                1,
+                Value::NULL,
+                0,
+            );
+        }
+    }
+    let pool = RootPool::from_worker_roots(w, mark);
+    let driver = FormatOpDriver {
+        sub: FormatDriver { walk },
+        at: Some(at),
+        mode: FormatOpDriverMode::Once(dest),
+    };
+    start_driver(w, &pool, mark, DriverState::format(driver), step)
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_value_to_string_start(
     worker: *mut OSWorker,
@@ -4926,37 +4237,7 @@ pub unsafe extern "C" fn baml_rt_value_to_string_start(
     let w = unsafe { &mut *worker };
     let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
-    let mark = w.root_mark();
-    let r_val = w.push_root(val);
-    if let Ok(s) = unsafe { format_value_fast(w, val, false) } {
-        w.pop_roots_to(mark);
-        return step.write_done(w.alloc_string_val(&s));
-    }
-    let val = w.get_root(r_val);
-    w.pop_roots_to(mark);
-    // Single-step tail call when top-level `val` has `$hook.to_string`!
-    if let Some(cls_ref) = unsafe { instance_class_ref(val) }
-        && let Some(to_str_fn) = lookup_class_hook(w, cls_ref, HookKind::ToString)
-    {
-        return step.write_tail_call(
-            to_str_fn.cast::<c_void>(),
-            [val, Value::NULL],
-            1,
-            Value::NULL,
-            0,
-        );
-    }
-    start_with_1_root(
-        w,
-        val,
-        |r_v| {
-            DriverState::format(FormatOpDriver {
-                sub: Some(FormatDriver::new(r_v, false)),
-                mode: FormatOpDriverMode::ReturnString,
-            })
-        },
-        step,
-    )
+    start_format(w, val, false, TextDest::ReturnString, step)
 }
 
 #[unsafe(no_mangle)]
@@ -4969,25 +4250,7 @@ pub unsafe extern "C" fn baml_rt_value_to_string_default_start(
     let w = unsafe { &mut *worker };
     let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
-    let mark = w.root_mark();
-    let r_val = w.push_root(val);
-    if let Ok(s) = unsafe { format_value_fast(w, val, true) } {
-        w.pop_roots_to(mark);
-        return step.write_done(w.alloc_string_val(&s));
-    }
-    let val = w.get_root(r_val);
-    w.pop_roots_to(mark);
-    start_with_1_root(
-        w,
-        val,
-        |r_v| {
-            DriverState::format(FormatOpDriver {
-                sub: Some(FormatDriver::new(r_v, true)),
-                mode: FormatOpDriverMode::ReturnString,
-            })
-        },
-        step,
-    )
+    start_format(w, val, true, TextDest::ReturnString, step)
 }
 
 #[unsafe(no_mangle)]
@@ -5057,7 +4320,8 @@ pub unsafe extern "C" fn baml_rt_array_join_start(
         arr,
         |r_arr| {
             DriverState::format(FormatOpDriver {
-                sub: None,
+                sub: FormatDriver::new(),
+                at: None,
                 mode: FormatOpDriverMode::ArrayJoin {
                     r_arr,
                     sep: sep_str,
@@ -5138,28 +4402,7 @@ pub unsafe extern "C" fn baml_rt_log_emit_start(
         return step.write_done(Value::NULL);
     }
     let val = args.get(1).copied().unwrap_or(Value::NULL);
-    let mark = w.root_mark();
-    let r_val = w.push_root(val);
-    if let Ok(s) = unsafe { format_value_fast(w, val, false) } {
-        w.pop_roots_to(mark);
-        w.in_native(|| {
-            write_baml_log_line(level, &s);
-        });
-        return step.write_done(Value::NULL);
-    }
-    let val = w.get_root(r_val);
-    w.pop_roots_to(mark);
-    start_with_1_root(
-        w,
-        val,
-        |r_v| {
-            DriverState::format(FormatOpDriver {
-                sub: Some(FormatDriver::new(r_v, false)),
-                mode: FormatOpDriverMode::Eprintln { level },
-            })
-        },
-        step,
-    )
+    start_format(w, val, false, TextDest::Log { level }, step)
 }
 
 fn start_map_op_driver(
@@ -5653,43 +4896,36 @@ pub unsafe extern "C" fn baml_rt_json_to_start(
     start_json_parse_from_node_owned(w, node, owned_ty, opts, step)
 }
 
-fn start_json_encode(
+fn start_json_encode<S: JsonSink>(
     w: &mut OSWorker,
     val: Value,
     opts: JsonWriteOpts,
-    output: EncodeOutput,
+    skip_top_hook: bool,
+    sink: S,
+    wrap: fn(JsonEncodeDriver<S>) -> DriverState,
     step: &mut HookStepOut,
 ) -> u8 {
     let mark = w.root_mark();
-    let r_val = w.push_root(val);
-    match unsafe { value_to_json_node_fast(w, val, opts) } {
-        Ok(node) => {
+    let roots = WorkerRoots::new(w);
+    let mut walk = Encoder::new(sink, HookLookup::all());
+    match walk.start(w, &roots, val, opts, skip_top_hook) {
+        Ok(Encoded::Done) => {
             w.pop_roots_to(mark);
-            match output {
-                EncodeOutput::Text(indent) => match node.write_json_text(&indent) {
-                    Ok(s) => step.write_done(w.alloc_string_val(&s)),
-                    Err(err) => {
-                        throw_json_serialization_error(w, &err);
-                        step.write_done(Value::NULL)
-                    }
-                },
-                EncodeOutput::JsonValue(to_value) => step.write_done(to_value(&node, w)),
-            }
+            step.write_done(walk.finish(w))
         }
-        Err(FastSerializeErr::Serialize(err)) => {
+        Ok(at) => {
+            let pool = RootPool::from_worker_roots(w, mark);
+            let driver = JsonEncodeDriver {
+                walk,
+                at: Some(at),
+                thrown: None,
+            };
+            start_driver(w, &pool, mark, wrap(driver), step)
+        }
+        Err(err) => {
             w.pop_roots_to(mark);
             throw_json_serialization_error(w, &err);
             step.write_done(Value::NULL)
-        }
-        Err(FastSerializeErr::NeedsResumable) => {
-            let live_val = w.get_root(r_val);
-            w.pop_roots_to(mark);
-            start_with_1_root(
-                w,
-                live_val,
-                |r_v| DriverState::json_encode(JsonEncodeDriver::new(r_v, opts, output)),
-                step,
-            )
         }
     }
 }
@@ -5719,10 +4955,9 @@ pub unsafe extern "C" fn baml_rt_json_stringify_start(
     let opts = JsonWriteOpts {
         aliased: aliased != 0,
         omit_nulls: omit_nulls != 0,
-        skip_top_custom_hook: false,
-        reject_non_finite: true,
     };
-    start_json_encode(w, val, opts, EncodeOutput::Text(indent_str), step)
+    let sink = JsonText::new(indent_str);
+    start_json_encode(w, val, opts, false, sink, DriverState::json_text, step)
 }
 
 #[unsafe(no_mangle)]
@@ -5741,14 +4976,14 @@ pub unsafe extern "C" fn baml_rt_json_from_start(
     let opts = JsonWriteOpts {
         aliased: aliased != 0,
         omit_nulls: omit_nulls != 0,
-        skip_top_custom_hook: skip_top_custom_hook != 0,
-        reject_non_finite: false,
     };
     start_json_encode(
         w,
         val,
         opts,
-        EncodeOutput::JsonValue(JsonNode::to_baml_json),
+        skip_top_custom_hook != 0,
+        JsonTree::new(),
+        DriverState::json_tree,
         step,
     )
 }
