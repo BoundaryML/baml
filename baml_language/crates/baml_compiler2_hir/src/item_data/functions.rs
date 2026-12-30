@@ -314,7 +314,7 @@ fn elaborate_callback_param_root(
             ret,
             throws: Some(Box::new(omitted_throws().at(TextRange::default()))),
         }
-        .at(TextRange::default()),
+        .at(ty.span),
         ast::TypeExprKind::Optional { inner } => {
             let inner = elaborate_callback_param_root(*inner, omitted_throws);
             ast::TypeExprKind::Optional {
