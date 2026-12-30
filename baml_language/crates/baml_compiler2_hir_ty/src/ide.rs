@@ -27,7 +27,7 @@ pub struct ScopeBody<'db> {
     /// (its type in the owner's tables is the lambda's `Function` type).
     pub scope_expr: Option<ExprId>,
     pub expr_body: ExprBody,
-    pub source_map: AstSourceMap,
+    pub source_map: &'db AstSourceMap,
 }
 
 fn owner_scope_of(
@@ -104,7 +104,7 @@ pub fn scope_body<'db>(
     // owner) roots at its own body expression within the shared arena.
     let scope = &index.scopes[fsid.index() as usize];
     let (root, scope_expr) = if scope.kind == ScopeKind::Lambda && !scope.is_template_body {
-        match find_lambda_by_span(&expr_body, &source_map, scope.range) {
+        match find_lambda_by_span(&expr_body, source_map, scope.range) {
             Some((lambda, lambda_expr)) => (lambda.body, Some(lambda_expr)),
             None => (None, None),
         }

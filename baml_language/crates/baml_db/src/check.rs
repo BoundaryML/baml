@@ -547,7 +547,7 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 let rendered = diagnostic.render_with_body_type_refs(
                     db,
                     file,
-                    source_map.as_ref(),
+                    source_map,
                     type_ref_spans.as_ref(),
                 );
                 // Inside a parse-tainted scope's span, inference findings

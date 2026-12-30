@@ -1,9 +1,13 @@
 use text_size::TextRange;
 
 use crate::{
-    item_data::common::{
-        AssociatedTypeBindingData, AssociatedTypeBindingSourceMap, GenericParamData,
-        InterfaceFieldLinkData, InterfaceFieldLinkSourceMap, lower_generic_params,
+    item_data::{
+        ScopeOwner,
+        common::{
+            AssociatedTypeBindingData, AssociatedTypeBindingSourceMap, GenericParamData,
+            InterfaceFieldLinkData, InterfaceFieldLinkSourceMap, lower_generic_params,
+            lower_type_bindings,
+        },
     },
     loc::{FunctionLoc, ImplLoc},
     type_ref::{TypeRefBuilder, TypeRefId, TypeRefSourceMap, TypeRefStore},
@@ -77,22 +81,14 @@ fn lower<'db>(
     db: &'db dyn crate::Db,
     block: ImplLoc<'db>,
 ) -> (ImplBlockData<'db>, ImplBlockSourceMap) {
-    let file = block.file(db);
-    let item_tree = crate::file_item_tree(db, file);
-    let data = &item_tree.impls[&block.id(db)];
+    let data = block.def(db);
     let mut type_refs = TypeRefBuilder::new();
     let for_target = type_refs.lower(&data.for_target);
-    let generics = lower_generic_params(&data.generics, &mut type_refs);
+    let generics = lower_generic_params(&data.generic_params, &mut type_refs);
     let interface_target = type_refs.lower(&data.interface_target);
 
-    let associated_type_bindings = data
-        .associated_type_bindings
-        .iter()
-        .map(|binding| AssociatedTypeBindingData {
-            name: binding.name.clone(),
-            type_ref: binding.type_expr.as_ref().map(|te| type_refs.lower(te)),
-        })
-        .collect();
+    let associated_type_bindings =
+        lower_type_bindings(&data.associated_type_bindings, &mut type_refs);
 
     let (store, spans) = type_refs.finish();
 
@@ -113,11 +109,7 @@ fn lower<'db>(
                 })
                 .collect(),
             associated_type_bindings,
-            methods: data
-                .methods
-                .iter()
-                .map(|method| FunctionLoc::new(db, file, *method))
-                .collect(),
+            methods: ScopeOwner::from(block).entry(db).methods.clone(),
             docstring: data.docstring.clone(),
         },
         ImplBlockSourceMap {

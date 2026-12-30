@@ -1,24 +1,17 @@
 //! Per-function signature queries.
 //!
-//! Reads from the `ItemTree` (full AST data stored in Phase 1) — no CST access
-//! needed. The semantic data (`TypeExpr`, no spans) and the source map (spans
-//! only) are split into separate queries for Salsa early-cutoff: whitespace
-//! changes re-run the source map query but NOT the signature query.
+//! These carry the written `TypeExpr`s and default expressions. Type checking
+//! reads the span-free [`function_data`](crate::item_data::function_data).
 
 use std::sync::Arc;
 
 use baml_base::Name;
-use baml_compiler2_ast::{FunctionBodyDef, FunctionDefaults, TypeExpr, TypeExprKind};
-use rustc_hash::FxHashSet;
+use baml_compiler2_ast::{DefaultExprId, FunctionDefaults, TypeExpr, TypeExprKind};
 use text_size::TextRange;
 
-use crate::{item_tree::DefaultExprRef, loc::FunctionLoc};
+use crate::loc::FunctionLoc;
 
-/// Compiler2 function signature — param names + unresolved `ast::TypeExpr`.
-///
-/// The `SignatureSourceMap` twin holds the item-level spans. This struct is NOT
-/// span-free successor is [`crate::item_data::function_data`] over the
-/// `TypeRef` arena; this struct is retained until its consumers migrate.
+/// A function's signature as written: param names and unresolved types.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionSignature {
     pub name: baml_base::Name,
@@ -33,31 +26,15 @@ pub struct FunctionSignature {
 /// A signature's written type, compared **including its spans**.
 ///
 /// The signature queries are memoized, and consumers lower these types with a
-/// diagnostic sink that anchors on the spans inside them — including nested
-/// ones ([`SignatureSourceMap`] holds only the top-level spans, not the span of
-/// `Box` within `Box<int>`). [`TypeExpr`]'s own `PartialEq` ignores spans, so
-/// without this wrapper a signature whose types had merely *moved* would
-/// compare equal, Salsa would keep the older value, and every diagnostic
-/// anchored through it would point at a stale range.
+/// diagnostic sink that anchors on the spans inside them. [`TypeExpr`]'s own
+/// `PartialEq` ignores spans, so without this wrapper a signature whose types
+/// had merely *moved* would compare equal, consumers would not re-run, and
+/// their diagnostics would point at stale ranges.
 ///
-/// Comparing spans costs this query its early cutoff across a whitespace edit,
-/// which is the honest price: a consumer that reads spans has to re-run when
-/// they move. Type-only consumers should move to the span-free
-/// [`crate::item_data::function_data`] instead.
+/// Comparing spans costs this query its early cutoff across a whitespace edit:
+/// a consumer that reads spans has to re-run when they move.
 #[derive(Debug, Clone, Eq)]
 pub struct SignatureTypeExpr(TypeExpr);
-
-impl SignatureTypeExpr {
-    #[must_use]
-    pub fn new(ty: TypeExpr) -> Self {
-        Self(ty)
-    }
-
-    #[must_use]
-    pub fn into_type_expr(self) -> TypeExpr {
-        self.0
-    }
-}
 
 impl PartialEq for SignatureTypeExpr {
     fn eq(&self, other: &Self) -> bool {
@@ -84,287 +61,58 @@ pub struct SignatureParam {
 pub struct FunctionParameterDefaults {
     /// One default-expression reference per parameter, parallel to
     /// `FunctionSignature::params`.
-    pub params: Vec<Option<DefaultExprRef>>,
+    pub params: Vec<Option<DefaultExprId>>,
     /// The definition-local default expression arena and source map.
     pub defaults: FunctionDefaults,
 }
 
 impl FunctionParameterDefaults {
-    pub fn param_default(&self, index: usize) -> Option<&DefaultExprRef> {
-        self.params.get(index).and_then(Option::as_ref)
+    pub fn param_default(&self, index: usize) -> Option<DefaultExprId> {
+        self.params.get(index).copied().flatten()
     }
 }
 
-/// Canonical callable-signature view used by TIR.
-///
-/// This keeps the user-written top-level throws contract optional (inferred
-/// from the body, `TYPE_SYSTEM.md` rule 3). Callback parameter roots — the
-/// parameter type itself, or the function type reached through optionality
-/// (`T?` / `T | null`) — with omitted throws are opened to a fresh synthetic
-/// effect parameter
-/// (rule 4). Every other function type must declare its `throws` explicitly
-/// (rule 5) — an omitted clause is left as `None` here and rejected during TIR
-/// lowering (`FunctionTypeMissingThrows`, E0151).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ElaboratedFunctionSignature {
-    pub name: Name,
-    pub user_generic_params: Vec<Name>,
-    pub synthetic_effect_params: Vec<Name>,
-    pub params: Vec<SignatureParam>,
-    pub return_type: Option<SignatureTypeExpr>,
-    pub throws: Option<SignatureTypeExpr>,
-}
-
-/// Parallel span storage for a signature.
-///
-/// Kept separate from `FunctionSignature` so that whitespace-only source
-/// changes only invalidate `function_signature_source_map`, not
-/// `function_signature`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignatureSourceMap {
-    /// One span per parameter, parallel to `FunctionSignature::params`:
-    /// the whole `name: Type`, which is what a diagnostic underlines.
-    pub param_spans: Vec<TextRange>,
-    /// One span per parameter's NAME token. Distinct from
-    /// [`Self::param_spans`] because a rename replaces an identifier and
-    /// go-to-definition should land on one, neither of which is the
-    /// annotated parameter.
-    pub param_name_spans: Vec<TextRange>,
-    /// One span per parameter's type expression (just the type, not the name).
-    /// `None` when the parameter has no explicit type annotation.
-    pub param_type_spans: Vec<Option<TextRange>>,
-    /// Span of the return type annotation, if present.
-    pub return_type_span: Option<TextRange>,
-    /// Span of the throws type annotation, if present.
-    pub throws_type_span: Option<TextRange>,
-}
-
-/// One signature parameter, with its type stripped of spans.
-fn signature_param(p: &crate::item_tree::FunctionParam) -> SignatureParam {
-    let type_expr = p
-        .type_expr
-        .clone()
-        .unwrap_or_else(|| TypeExprKind::Missing.at(TextRange::default()));
-    SignatureParam {
-        name: p.name.clone(),
-        ty: SignatureTypeExpr::new(type_expr),
-        has_default: p.default.is_some(),
-    }
-}
-
-/// Shared implementation — reads from the `ItemTree` (full AST data),
-/// splits into the semantic signature (no spans) + source map (spans only).
-fn function_signature_with_source_map<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> (Arc<FunctionSignature>, SignatureSourceMap) {
-    let file = function.file(db);
-    let item_tree = crate::file_item_tree(db, file);
-    let func_data = &item_tree[function.id(db)];
-
-    let params: Vec<_> = func_data.params.iter().map(signature_param).collect();
-
-    let sig = Arc::new(FunctionSignature {
-        name: func_data.name.clone(),
-        params,
-        return_type: func_data.return_type.clone().map(SignatureTypeExpr::new),
-        throws: func_data.throws.clone().map(SignatureTypeExpr::new),
-    });
-
-    // Build source map — spans only (separate for early-cutoff)
-    let source_map = SignatureSourceMap {
-        param_spans: func_data.params.iter().map(|p| p.span).collect(),
-        param_name_spans: func_data.params.iter().map(|p| p.name_span).collect(),
-        param_type_spans: func_data
-            .params
-            .iter()
-            .map(|p| p.type_expr.as_ref().map(|te| te.span))
-            .collect(),
-        return_type_span: func_data.return_type.as_ref().map(|te| te.span),
-        throws_type_span: func_data.throws.as_ref().map(|te| te.span),
-    };
-
-    (sig, source_map)
-}
-
-fn fresh_effect_param_name(used_names: &mut FxHashSet<Name>) -> Name {
-    let mut index = 0usize;
-    loop {
-        let candidate = Name::new(format!("__effect_param_{index}"));
-        if used_names.insert(candidate.clone()) {
-            return candidate;
-        }
-        index += 1;
-    }
-}
-
-/// Give one parameter's callback root the error type that `omitted_throws`
-/// makes, if it has no `throws`. In a BAML function that is a synthetic effect
-/// param.
-///
-/// The callback root is the parameter type itself, or the function type
-/// reached from it through optionality only — `((v: int) -> int)?`, and the
-/// longhand `((v: int) -> int) | null` that denotes the same type. An
-/// optional callback is still a *callback slot* the caller fills at the call
-/// site, so it participates in the same per-call-site effect inference as the
-/// immediate form (rule 4); passing `null` simply leaves the effect variable
-/// unconstrained, which defaults to `never`.
-///
-/// Every other nesting (list element, map value, class field, alias body, a
-/// returned function type, a callback's own parameter, a union with a
-/// non-null arm) is deliberately NOT opened — those are stored/structural
-/// positions with no single call site to instantiate against, and an omitted
-/// `throws` there stays an E0151.
-fn elaborate_callback_param_root(
-    ty: TypeExpr,
-    omitted_throws: &mut dyn FnMut() -> TypeExprKind,
-) -> TypeExpr {
-    match ty.kind {
-        TypeExprKind::Function {
-            params,
-            ret,
-            throws: None,
-        } => TypeExprKind::Function {
-            params,
-            ret,
-            throws: Some(Box::new(omitted_throws().at(TextRange::default()))),
-        }
-        .at(TextRange::default()),
-        TypeExprKind::Optional { inner } => {
-            let inner = elaborate_callback_param_root(*inner, omitted_throws);
-            TypeExprKind::Optional {
-                inner: Box::new(inner),
-            }
-            .at(ty.span)
-        }
-        // `T | null` is the same type as `T?`, so it opens the same way. A
-        // union carrying any other arm is not an optional callback and is
-        // left alone.
-        TypeExprKind::Union { variants }
-            if variants
-                .iter()
-                .filter(|variant| !matches!(variant.kind, TypeExprKind::Null))
-                .count()
-                == 1 =>
-        {
-            let variants = variants
-                .into_iter()
-                .map(|variant| match variant.kind {
-                    TypeExprKind::Null => variant,
-                    _ => elaborate_callback_param_root(variant, omitted_throws),
-                })
-                .collect();
-            TypeExprKind::Union { variants }.at(ty.span)
-        }
-        other => other.at(ty.span),
-    }
-}
-
-/// Salsa query: semantic function signature.
-///
-/// Cached independently of the source map. Its written types keep their spans
-/// (see [`SignatureTypeExpr`]), so it does not cut off when they move;
-/// span-free consumers use [`crate::item_data::function_data`].
+/// The signature as written, its types keeping their spans (see
+/// [`SignatureTypeExpr`]), so it does not cut off when they move; span-free
+/// consumers use [`crate::item_data::function_data`].
 #[salsa::tracked(returns(clone))]
 pub fn function_signature<'db>(
     db: &'db dyn crate::Db,
     function: FunctionLoc<'db>,
 ) -> Arc<FunctionSignature> {
-    let (signature, _) = function_signature_with_source_map(db, function);
-    signature
+    let data = function.def(db);
+    Arc::new(FunctionSignature {
+        name: data.name.clone(),
+        params: data
+            .params
+            .iter()
+            .map(|param| SignatureParam {
+                name: param.name.clone(),
+                ty: SignatureTypeExpr(
+                    param
+                        .type_expr
+                        .clone()
+                        .unwrap_or_else(|| TypeExprKind::Missing.at(TextRange::default())),
+                ),
+                has_default: param.default.is_some(),
+            })
+            .collect(),
+        return_type: data.return_type.clone().map(SignatureTypeExpr),
+        throws: data.throws.clone().map(SignatureTypeExpr),
+    })
 }
 
-/// Salsa query: function signature source map (spans only).
-///
-/// Re-runs on any file change (including whitespace).
-#[salsa::tracked(returns(clone))]
-pub fn function_signature_source_map<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> SignatureSourceMap {
-    let (_, source_map) = function_signature_with_source_map(db, function);
-    source_map
-}
-
-/// Salsa query: function parameter default-expression data.
-///
-/// Kept separate from `FunctionSignature` so changing a default expression does
-/// not invalidate consumers that only need callable shape or optionality.
-#[salsa::tracked(returns(clone))]
+/// A function's default expressions. Kept apart from its signature so that
+/// changing one does not invalidate consumers that only need callable shape or
+/// optionality.
+#[salsa::tracked(returns(ref))]
 pub fn function_parameter_defaults<'db>(
     db: &'db dyn crate::Db,
     function: FunctionLoc<'db>,
-) -> Arc<FunctionParameterDefaults> {
-    let file = function.file(db);
-    let item_tree = crate::file_item_tree(db, file);
-    let func_data = &item_tree[function.id(db)];
-
-    Arc::new(FunctionParameterDefaults {
-        params: func_data
-            .params
-            .iter()
-            .map(|param| param.default.clone())
-            .collect(),
-        defaults: func_data.defaults.clone(),
-    })
-}
-
-/// Salsa query: elaborated callable signature used by TIR consumers.
-#[salsa::tracked(returns(clone))]
-pub fn elaborated_function_signature<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> Arc<ElaboratedFunctionSignature> {
-    let file = function.file(db);
-    let item_tree = crate::file_item_tree(db, file);
-    let func_data = &item_tree[function.id(db)];
-
-    let user_generic_params: Vec<Name> = func_data
-        .generic_params
-        .iter()
-        .map(|param| param.name.clone())
-        .collect();
-    let mut used_names: FxHashSet<Name> = user_generic_params.iter().cloned().collect();
-    used_names.extend(
-        item_tree
-            .enclosing_type_generic_params(function.id(db))
-            .iter()
-            .map(|param| param.name.clone()),
-    );
-
-    let mut synthetic_effect_params = Vec::new();
-    // The compiler cannot see whether Rust code calls the callback and what it
-    // does with an error, so there it stands for `throws never`.
-    let is_native = matches!(func_data.body, Some(FunctionBodyDef::Builtin(_)));
-    let mut omitted_throws = || {
-        if is_native {
-            return TypeExprKind::Never;
-        }
-        let effect_param = fresh_effect_param_name(&mut used_names);
-        synthetic_effect_params.push(effect_param.clone());
-        TypeExprKind::named(baml_base::Path::bare(effect_param))
-    };
-    let params = func_data
-        .params
-        .iter()
-        .map(|p| {
-            let param = signature_param(p);
-            SignatureParam {
-                ty: SignatureTypeExpr::new(elaborate_callback_param_root(
-                    param.ty.into_type_expr(),
-                    &mut omitted_throws,
-                )),
-                ..param
-            }
-        })
-        .collect();
-
-    Arc::new(ElaboratedFunctionSignature {
-        name: func_data.name.clone(),
-        user_generic_params,
-        synthetic_effect_params,
-        params,
-        return_type: func_data.return_type.clone().map(SignatureTypeExpr::new),
-        throws: func_data.throws.clone().map(SignatureTypeExpr::new),
-    })
+) -> FunctionParameterDefaults {
+    let data = function.def(db);
+    FunctionParameterDefaults {
+        params: data.params.iter().map(|param| param.default).collect(),
+        defaults: data.defaults.clone(),
+    }
 }

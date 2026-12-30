@@ -113,9 +113,7 @@ impl<'db> Definition<'db> {
         let Definition::Function(loc) = self else {
             return false;
         };
-        crate::file_item_tree(db, loc.file(db))[loc.id(db)]
-            .metadata
-            .is_language_internal
+        loc.def(db).metadata.is_language_internal
     }
 }
 

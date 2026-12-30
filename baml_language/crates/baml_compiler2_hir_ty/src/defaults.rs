@@ -24,7 +24,7 @@ pub fn parameter_default_diagnostics<'db>(
     let mut out = Vec::new();
     let mut seen_default = false;
     for (index, param) in data.params.iter().enumerate() {
-        let Some(default_ref) = defaults.param_default(index) else {
+        let Some(default) = defaults.param_default(index) else {
             if seen_default {
                 out.push((
                     source_map.param_spans[index],
@@ -36,7 +36,7 @@ pub fn parameter_default_diagnostics<'db>(
             continue;
         };
         seen_default = true;
-        let default_expr = default_ref.expr.expr();
+        let default_expr = default.expr();
         let default_span = defaults.defaults.source_map.expr_span(default_expr);
         if param.name.as_str() == "self" {
             out.push((default_span, TirTypeError::SelfParamDefault));

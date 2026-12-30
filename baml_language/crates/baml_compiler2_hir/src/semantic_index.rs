@@ -54,14 +54,12 @@ pub enum PathResolution {
     Item(PathHead),
 }
 
-use rustc_hash::FxHashMap;
-
 use crate::{
     contributions::FileSymbolContributions,
     diagnostic::Hir2Diagnostic,
-    item_tree::{ItemTree, ItemTreeSourceMap},
+    item_tree::ItemTree,
     package::PathHead,
-    scope::{FileScopeId, ItemScopeOwner, Scope, ScopeId, ScopeKind},
+    scope::{FileScopeId, Scope, ScopeId, ScopeKind},
 };
 
 // ── DefinitionSite ───────────────────────────────────────────────────────────
@@ -185,7 +183,7 @@ impl Default for ScopeBindings {
 /// skip ancestor class scopes, scan local bindings in reverse source order,
 /// check `visible_from`, then fall back to parameters.
 pub(crate) fn visible_binding_at_in_scopes(
-    scopes: &[Scope],
+    scopes: &[Scope<'_>],
     scope_bindings: &[ScopeBindings],
     scope_id: FileScopeId,
     at_offset: TextSize,
@@ -234,7 +232,7 @@ pub struct SemanticIndexExtra {
 /// individual fields with `Arc` equality for Salsa early-cutoff.
 pub struct FileSemanticIndex<'db> {
     /// Scope tree — arena of `Scope` nodes indexed by `FileScopeId`.
-    pub scopes: Vec<Scope>,
+    pub scopes: Vec<Scope<'db>>,
 
     /// Expression to owning lexical scope mapping.
     ///
@@ -253,22 +251,9 @@ pub struct FileSemanticIndex<'db> {
     /// Avoids repeated Salsa interning at query time.
     pub scope_ids: Vec<ScopeId<'db>>,
 
-    /// Item → the scope it opened. The inverse of `Scope::owner`.
-    ///
-    /// Recorded by the builder, which creates the scope in the same step that
-    /// allocates the item. Replaces the `item.span == scope.range` join that
-    /// consumers used to do, and is what lets item spans move into the source map.
-    pub item_scopes: FxHashMap<ItemScopeOwner, FileScopeId>,
-
-    /// Per-file item tree — maps `LocalItemId` to item data.
-    ///
-    /// Reachable only inside this crate: the `file_item_tree` door is
-    /// `pub(crate)` and everything downstream uses the [`crate::item_data`]
-    /// firewall queries instead.
-    pub item_tree: Arc<ItemTree>,
-
-    /// Source map for item tree — field/variant name spans.
-    pub item_tree_source_map: Arc<ItemTreeSourceMap>,
+    /// The file's items, and the scope each one opened. Everything outside
+    /// this crate uses the [`crate::item_data`] firewall queries instead.
+    pub(crate) item_tree: ItemTree<'db>,
 
     /// Names this file contributes to its package namespace.
     pub symbol_contributions: Arc<FileSymbolContributions<'db>>,
@@ -447,16 +432,6 @@ impl FileSemanticIndex<'_> {
             .get(binding_id.scope.index() as usize)?
             .bindings
             .get(idx)
-    }
-
-    /// The scope opened for `owner`, if it opened one.
-    pub fn item_scope(&self, owner: ItemScopeOwner) -> Option<FileScopeId> {
-        self.item_scopes.get(&owner).copied()
-    }
-
-    /// The item `scope` was opened for, if it belongs to one.
-    pub fn scope_owner(&self, scope: FileScopeId) -> Option<ItemScopeOwner> {
-        self.scopes.get(scope.index() as usize)?.owner
     }
 
     pub fn diagnostics(&self) -> &[Hir2Diagnostic] {

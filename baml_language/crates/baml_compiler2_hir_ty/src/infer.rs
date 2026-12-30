@@ -963,10 +963,10 @@ fn infer_body_impl<'db>(
                 let Some(default) = default else { continue };
                 match ctx.param_tys.get(index).cloned() {
                     Some(param_ty) if !param_ty.has_error() => {
-                        ctx.check_expr(arena, default.expr.expr(), &param_ty);
+                        ctx.check_expr(arena, default.expr(), &param_ty);
                     }
                     _ => {
-                        ctx.infer_expr(arena, default.expr.expr(), &Expectation::None);
+                        ctx.infer_expr(arena, default.expr(), &Expectation::None);
                     }
                 }
             }

@@ -598,8 +598,8 @@ pub(crate) struct TypedNode {
 /// Per-body-owner hir_ty inference state paired with the maps needed to
 /// resolve arena ids to source ranges.
 struct OwnerInference<'db> {
-    body: OwnerBody,
-    source_map: AstSourceMap,
+    body: OwnerBody<'db>,
+    source_map: &'db AstSourceMap,
     result: InferenceResult<'db>,
 }
 

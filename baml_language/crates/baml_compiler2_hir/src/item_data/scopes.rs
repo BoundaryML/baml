@@ -1,19 +1,15 @@
-//! Item ↔ scope queries.
-//!
-//! The builder opens an item's scope in the same step that allocates the item, so
-//! the link is recorded directly ([`Scope::owner`](crate::scope::Scope::owner)).
-//! Before that, consumers recovered it by scanning for a scope whose `range`
-//! equalled the item's `span` — which made item spans load-bearing *semantic
-//! identity* rather than diagnostic metadata, and blocked moving them into the
-//! source map. These queries replace that scan.
+//! Item ↔ scope queries. The builder opens an item's scope in the same step
+//! that records the item, so the link is stored rather than recovered by
+//! comparing spans.
 
 use crate::{
+    Db,
     loc::{ClassLoc, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
-    scope::{ItemScopeOwner, ScopeId},
+    scope::ScopeId,
 };
 
-/// The item a scope was opened for, as a `Loc`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, salsa::SalsaValue)]
+/// An item of any kind: whatever a scope can be opened for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, salsa::Supertype, salsa::SalsaValue)]
 pub enum ScopeOwner<'db> {
     Function(FunctionLoc<'db>),
     Class(ClassLoc<'db>),
@@ -24,79 +20,62 @@ pub enum ScopeOwner<'db> {
     Impl(ImplLoc<'db>),
 }
 
+impl<'db> ScopeOwner<'db> {
+    pub(crate) fn file(self, db: &'db dyn Db) -> baml_base::SourceFile {
+        match self {
+            Self::Function(loc) => loc.file(db),
+            Self::Class(loc) => loc.file(db),
+            Self::Enum(loc) => loc.file(db),
+            Self::Interface(loc) => loc.file(db),
+            Self::TypeAlias(loc) => loc.file(db),
+            Self::Let(loc) => loc.file(db),
+            Self::Impl(loc) => loc.file(db),
+        }
+    }
+}
+
+macro_rules! from_loc {
+    ($($kind:ident($loc:ident),)*) => {$(
+        impl<'db> From<$loc<'db>> for ScopeOwner<'db> {
+            fn from(loc: $loc<'db>) -> Self {
+                Self::$kind(loc)
+            }
+        }
+    )*};
+}
+
+from_loc! {
+    Function(FunctionLoc),
+    Class(ClassLoc),
+    Enum(EnumLoc),
+    Interface(InterfaceLoc),
+    TypeAlias(TypeAliasLoc),
+    Let(LetLoc),
+    Impl(ImplLoc),
+}
+
 /// The item `scope` was opened for, or `None` for structural and expression
 /// scopes (Project/Package/Namespace/File, Block/Lambda/MatchArm/…).
 #[salsa::tracked(returns(clone))]
-pub fn scope_owner<'db>(db: &'db dyn crate::Db, scope: ScopeId<'db>) -> Option<ScopeOwner<'db>> {
-    let file = scope.file(db);
-    let index = crate::file_semantic_index(db, file);
-    let owner = index.scope_owner(scope.file_scope_id(db))?;
-
-    Some(match owner {
-        ItemScopeOwner::Function(id) => ScopeOwner::Function(FunctionLoc::new(db, file, id)),
-        ItemScopeOwner::Class(id) => ScopeOwner::Class(ClassLoc::new(db, file, id)),
-        ItemScopeOwner::Enum(id) => ScopeOwner::Enum(EnumLoc::new(db, file, id)),
-        ItemScopeOwner::Interface(id) => ScopeOwner::Interface(InterfaceLoc::new(db, file, id)),
-        ItemScopeOwner::TypeAlias(id) => ScopeOwner::TypeAlias(TypeAliasLoc::new(db, file, id)),
-        ItemScopeOwner::Let(id) => ScopeOwner::Let(LetLoc::new(db, file, id)),
-        ItemScopeOwner::Impl(id) => ScopeOwner::Impl(ImplLoc::new(db, file, id)),
-    })
+pub fn scope_owner<'db>(db: &'db dyn Db, scope: ScopeId<'db>) -> Option<ScopeOwner<'db>> {
+    let index = crate::file_semantic_index(db, scope.file(db));
+    index.scopes[scope.file_scope_id(db).index() as usize].owner
 }
 
-/// Declare the inverse: `<item>_scope(loc) -> Option<ScopeId>`.
-macro_rules! item_scope {
-    ($(#[$meta:meta])* $name:ident, $loc:ident, $owner:ident) => {
-        $(#[$meta])*
-        #[salsa::tracked(returns(clone))]
-        pub fn $name<'db>(db: &'db dyn crate::Db, item: $loc<'db>) -> Option<ScopeId<'db>> {
-            let file = item.file(db);
-            let index = crate::file_semantic_index(db, file);
-            let scope = index.item_scope(ItemScopeOwner::$owner(item.id(db)))?;
-            Some(index.scope_ids[scope.index() as usize])
-        }
-    };
+/// The scope opened for `item`: a function's body, a class's or interface's
+/// members, an enum's variants, a `let`'s initializer. `None` for a required
+/// interface method, which has no body.
+#[salsa::tracked(returns(clone))]
+pub fn item_scope<'db>(db: &'db dyn Db, item: ScopeOwner<'db>) -> Option<ScopeId<'db>> {
+    let index = crate::file_semantic_index(db, item.file(db));
+    let scope = item.entry(db).scope?;
+    Some(index.scope_ids[scope.index() as usize])
 }
 
-item_scope!(
-    /// The scope opened for `function`'s body.
-    function_scope,
-    FunctionLoc,
-    Function
-);
-item_scope!(
-    /// The scope opened for `class`'s members.
-    class_scope,
-    ClassLoc,
-    Class
-);
-item_scope!(
-    /// The scope opened for `enum`'s variants.
-    enum_scope,
-    EnumLoc,
-    Enum
-);
-item_scope!(
-    /// The scope opened for `interface`'s members.
-    interface_scope,
-    InterfaceLoc,
-    Interface
-);
-item_scope!(
-    /// The scope opened for `alias`'s right-hand side.
-    type_alias_scope,
-    TypeAliasLoc,
-    TypeAlias
-);
-item_scope!(
-    /// The scope owning `binding`'s initializer.
-    let_scope,
-    LetLoc,
-    Let
-);
-item_scope!(
-    /// The scope opened for an out-of-body `implement I for T` block's generic
-    /// parameters. `None` for blocks without generics — they open no scope.
-    impl_scope,
-    ImplLoc,
-    Impl
-);
+pub fn function_scope<'db>(db: &'db dyn Db, function: FunctionLoc<'db>) -> Option<ScopeId<'db>> {
+    item_scope(db, function.into())
+}
+
+pub fn let_scope<'db>(db: &'db dyn Db, binding: LetLoc<'db>) -> Option<ScopeId<'db>> {
+    item_scope(db, binding.into())
+}

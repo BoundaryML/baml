@@ -1,11 +1,12 @@
-use std::sync::Arc;
-
 use baml_base::Name;
 use baml_compiler2_ast::ast;
 use text_size::TextRange;
 
 use crate::{
-    item_data::common::{FieldData, GenericParamData, lower_generic_params},
+    item_data::{
+        ScopeOwner,
+        common::{FieldData, GenericParamData, lower_generic_params},
+    },
     loc::{ClassLoc, FunctionLoc},
     type_ref::{TypeRefBuilder, TypeRefSourceMap, TypeRefStore},
 };
@@ -22,16 +23,14 @@ pub struct ClassTags {
 }
 
 /// Raw `@` tags and argument expressions for one class.
-#[salsa::tracked(returns(clone))]
-pub fn class_tags<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> Arc<ClassTags> {
-    let file = class.file(db);
-    let item_tree = crate::file_item_tree(db, file);
-    let data = &item_tree[class.id(db)];
-    Arc::new(ClassTags {
-        class_tags: data.tags.clone(),
-        field_tags: data.fields.iter().map(|f| f.tags.clone()).collect(),
+#[salsa::tracked(returns(ref))]
+pub fn class_tags<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> ClassTags {
+    let data = class.def(db);
+    ClassTags {
+        class_tags: data.attributes.clone(),
+        field_tags: data.fields.iter().map(|f| f.attributes.clone()).collect(),
         exprs: data.tag_exprs.clone(),
-    })
+    }
 }
 
 /// Span-free semantic data for a `class` declaration.
@@ -77,10 +76,7 @@ firewall_queries!("one class": ClassLoc => class_data -> ClassData<'db>, class_s
 /// Type refs are allocated in a fixed order (bounds, then fields) so that ids
 /// are a pure function of the class's shape.
 fn lower<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> (ClassData<'db>, ClassSourceMap) {
-    let file = class.file(db);
-    let item_tree = crate::file_item_tree(db, file);
-    let item_source_map = crate::file_item_tree_source_map(db, file);
-    let data = &item_tree[class.id(db)];
+    let data = class.def(db);
 
     let mut type_refs = TypeRefBuilder::new();
 
@@ -104,30 +100,18 @@ fn lower<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> (ClassData<'db>, 
             generic_params,
             rust_type: data
                 .is_rust
-                .then(|| rust_payload_kind(db, file, &data.name)),
+                .then(|| rust_payload_kind(db, class.file(db), &data.name)),
             rust_crate: data.rust_crate.clone(),
             type_refs: store,
             fields,
-            methods: data
-                .methods
-                .iter()
-                .map(|method| FunctionLoc::new(db, file, *method))
-                .collect(),
+            methods: ScopeOwner::from(class).entry(db).methods.clone(),
             docstring: data.docstring.clone(),
         },
         ClassSourceMap {
             span: data.span,
-            name_span: item_source_map
-                .class_name_spans
-                .get(&class.id(db))
-                .copied()
-                .unwrap_or_else(|| unreachable!("name span recorded at allocation")),
+            name_span: data.name_span,
             type_refs: spans,
-            field_name_spans: item_source_map
-                .class_field_spans
-                .get(&class.id(db))
-                .cloned()
-                .unwrap_or_default(),
+            field_name_spans: data.fields.iter().map(|field| field.name_span).collect(),
         },
     )
 }

@@ -1,16 +1,13 @@
 //! `baml_compiler2_hir` — Scope-tree-based HIR for the compiler2 pipeline.
 //!
-//! Provides per-file `FileSemanticIndex` with:
-//! - Scope tree (Project → Package → Namespace* → File → items)
-//! - Item tree (position-independent item storage)
-//! - Expression → scope mappings
-//! - Per-scope `ScopeBindings` (let-bindings + parameters)
-//! - `FileSymbolContributions` (names exported to the package namespace)
+//! `file_semantic_index` walks a file's AST once and records its scope tree,
+//! its items, its local bindings and the names it contributes to its
+//! namespace. It re-runs on every edit, so everything read across items goes
+//! through queries whose results compare equal when nothing they say changed:
 //!
-//! Phase 2 adds:
-//! - Projection queries: `file_symbol_contributions`, `file_item_tree`, `scope_bindings_query`
-//! - Per-item queries: `function_signature`, `function_body`
-//! - Cross-file aggregation: `namespace_items`, `package_items`
+//! - [`item_data`]: one item's signature, and the lists of a file's items;
+//! - [`body`]: one item's body;
+//! - [`namespace`] and [`package`]: names, merged across files.
 
 mod attrs;
 pub mod body;
@@ -23,7 +20,7 @@ pub mod folder_names;
 pub mod ids;
 pub mod inputs;
 pub mod item_data;
-pub mod item_tree;
+mod item_tree;
 pub mod loc;
 pub mod namespace;
 pub mod package;
@@ -41,7 +38,6 @@ pub use semantic_index::{ExprMetadataKey, ExprMetadataScope, PathResolution};
 
 use crate::{
     contributions::FileSymbolContributions,
-    item_tree::ItemTree,
     semantic_index::{FileSemanticIndex, ScopeBindings},
 };
 
@@ -273,31 +269,6 @@ pub fn file_symbol_contributions(
     Arc::clone(&index.symbol_contributions)
 }
 
-/// Returns the item tree for a file (clones the Arc — O(1)).
-///
-/// Not tracked — the item tree is cached via `file_semantic_index`.
-///
-/// `pub(crate)`: the raw `ItemTree` is an implementation detail behind the
-/// [`item_data`] firewall. Consumers use the enumeration
-/// (`file_classes`/`file_functions`/…) and lookup (`class_data`/
-/// `function_data`/…) queries there, never the tree itself.
-pub(crate) fn file_item_tree(db: &dyn Db, file: SourceFile) -> Arc<ItemTree> {
-    let index = file_semantic_index(db, file);
-    Arc::clone(&index.item_tree)
-}
-
-/// Returns the item-tree source map for a file.
-///
-/// `pub(crate)`: spans are served by the per-item `*_source_map` queries in
-/// [`item_data`].
-pub(crate) fn file_item_tree_source_map(
-    db: &dyn Db,
-    file: SourceFile,
-) -> Arc<crate::item_tree::ItemTreeSourceMap> {
-    let index = file_semantic_index(db, file);
-    Arc::clone(&index.item_tree_source_map)
-}
-
 /// Returns the `ScopeBindings` for a given scope.
 ///
 /// Not tracked — callers use the pre-interned `ScopeId` to look up bindings.
@@ -309,9 +280,4 @@ pub fn scope_bindings_query<'db>(
     let index = file_semantic_index(db, file);
     let local_id = scope_id.file_scope_id(db);
     index.scope_bindings[local_id.index() as usize].clone()
-}
-
-/// Returns the env var references found in a file's expression bodies.
-pub fn file_env_var_refs(db: &dyn Db, file: SourceFile) -> &[baml_compiler2_ast::EnvVarRef] {
-    &file_ast(db, file).env_var_refs
 }

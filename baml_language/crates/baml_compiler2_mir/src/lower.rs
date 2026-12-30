@@ -2151,7 +2151,7 @@ struct LoweringContext<'a, 'db> {
 
     // AST expression body and source map
     body: AstExprBody,
-    source_map: Option<AstSourceMap>,
+    source_map: Option<&'db AstSourceMap>,
     file: baml_base::SourceFile,
     func_loc: Option<FunctionLoc<'db>>,
     let_loc: Option<LetLoc<'db>>,
@@ -2971,7 +2971,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         func_loc: FunctionLoc<'db>,
         tables: crate::inference_provider::InferenceTables<'db>,
         expr_body: AstExprBody,
-        source_map: Option<AstSourceMap>,
+        source_map: Option<&'db AstSourceMap>,
         opt: crate::OptLevel,
     ) -> Self {
         let file = func_loc.file(db);
@@ -3081,7 +3081,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let_loc: LetLoc<'db>,
         tables: crate::inference_provider::InferenceTables<'db>,
         expr_body: AstExprBody,
-        source_map: Option<AstSourceMap>,
+        source_map: Option<&'db AstSourceMap>,
         opt: crate::OptLevel,
     ) -> Self {
         let file = let_loc.file(db);
@@ -3156,7 +3156,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         owner: baml_compiler2_hir::body::BodyOwnerId<'db>,
         tables: crate::inference_provider::InferenceTables<'db>,
         expr_body: AstExprBody,
-        source_map: Option<AstSourceMap>,
+        source_map: Option<&'db AstSourceMap>,
         opt: crate::OptLevel,
     ) -> Self {
         let file = owner.file(db);
@@ -5439,21 +5439,21 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// Build a `Span` from an expression's source range.
     /// Returns `None` if no source map is available (e.g. synthesized bodies).
     fn span_for_expr(&self, expr_id: AstExprId) -> Option<baml_base::Span> {
-        let sm = self.source_map.as_ref()?;
+        let sm = self.source_map?;
         let range = sm.expr_span(expr_id);
         Some(baml_base::Span::new(self.file.file_id(self.db), range))
     }
 
     /// Build a `Span` from a pattern's source range.
     fn span_for_pat(&self, pat_id: AstPatId) -> Option<baml_base::Span> {
-        let sm = self.source_map.as_ref()?;
+        let sm = self.source_map?;
         let range = sm.pattern_span(pat_id);
         Some(baml_base::Span::new(self.file.file_id(self.db), range))
     }
 
     /// Build a `Span` from a statement's source range.
     fn span_for_stmt(&self, stmt_id: AstStmtId) -> Option<baml_base::Span> {
-        let sm = self.source_map.as_ref()?;
+        let sm = self.source_map?;
         let range = sm.stmt_span(stmt_id);
         Some(baml_base::Span::new(self.file.file_id(self.db), range))
     }
@@ -5557,7 +5557,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.never_entered();
         }
 
-        self.lower_default_parameter_prologue(func_data, &parameter_defaults)?;
+        self.lower_default_parameter_prologue(func_data, parameter_defaults)?;
         self.lower_trace_hook_prologue(func_loc)?;
         self.lower_cleanup_guard_prologue(func_loc, ret);
 
@@ -5832,7 +5832,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     fn lower_default_parameter_prologue(
         &mut self,
         func_data: &baml_compiler2_hir::item_data::FunctionData,
-        parameter_defaults: &baml_compiler2_hir::signature::FunctionParameterDefaults,
+        parameter_defaults: &'db baml_compiler2_hir::signature::FunctionParameterDefaults,
     ) -> Lowered<()> {
         for (index, param) in func_data.params.iter().enumerate() {
             let Some(default_ref) = parameter_defaults.param_default(index) else {
@@ -5872,7 +5872,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             let value_place = self.value_place(value);
             self.with_temp_scope(|this| {
                 this.lower_default_expr(
-                    default_ref.expr.expr(),
+                    default_ref.expr(),
                     &parameter_defaults.defaults,
                     value_place.clone(),
                 )
@@ -5895,7 +5895,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     fn lower_default_expr(
         &mut self,
         expr_id: AstExprId,
-        defaults: &baml_compiler2_ast::FunctionDefaults,
+        defaults: &'db baml_compiler2_ast::FunctionDefaults,
         dest: Place,
     ) -> Lowered<()> {
         let inference = self.tables.parameter_defaults().ok_or_else(|| {
@@ -5905,7 +5905,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             &mut self.body,
             with_bare_value_bases(defaults.exprs.clone(), inference),
         );
-        let saved_source_map = self.source_map.replace(defaults.source_map.clone());
+        let saved_source_map = self.source_map.replace(&defaults.source_map);
         let saved_metadata_scope = self.current_metadata_scope;
         self.current_metadata_scope = MetadataScope::ParameterDefault(self.current_scope);
         let saved_inference = std::mem::replace(&mut self.inference, inference);
@@ -6168,7 +6168,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     ///
     /// A scope nested within the function being lowered is preferred.
     fn closure_scope(&self, expr_id: AstExprId) -> Option<FileScopeId> {
-        let Some(sm) = &self.source_map else {
+        let Some(sm) = self.source_map else {
             return Some(self.current_scope);
         };
         let span = sm.expr_span(expr_id);

@@ -9,7 +9,7 @@
 mod bodies;
 mod rust_decls;
 
-use std::sync::Arc;
+use std::{hash::Hash, sync::Arc};
 
 use baml_base::{AttributePosition, Name, SourceFile};
 use baml_compiler_diagnostics::diagnostic::DiagnosticId;
@@ -21,10 +21,11 @@ use crate::{
     contributions::{Contribution, Definition, DefinitionKind, FileSymbolContributions},
     diagnostic::{Hir2Diagnostic, MemberSite},
     file_package::file_package,
-    ids::{ClassMarker, FunctionMarker, LocalItemId},
-    item_tree::{ImplBlock, InterfaceFieldLink},
-    loc::{ClassLoc, EnumLoc, FunctionLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
-    scope::{FileScopeId, ItemScopeOwner, Scope, ScopeId, ScopeKind},
+    ids::LocalItemId,
+    item_data::ScopeOwner,
+    item_tree::{ItemEntry, ItemSource, ItemTree, impl_head_name, required_method},
+    loc::{ClassLoc, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
+    scope::{FileScopeId, Scope, ScopeId, ScopeKind},
     semantic_index::{
         BindingId, DefinitionSite, ExprMetadataKey, ExprMetadataScope, FileSemanticIndex,
         LocalBinding, PathResolution, ScopeBindings, SemanticIndexExtra,
@@ -44,20 +45,6 @@ struct PathRootReference {
 /// introduces it.
 type PatternNames = FxHashMap<Name, (TextRange, ast::PatId)>;
 
-/// The head name used to seed an impl's stable `ImplId` from a target
-/// `TypeExpr`: the last path segment (interface/class name), or a coarse shape
-/// tag for non-path for-targets (primitives, list/map/union). This only needs
-/// to be position-independent and reasonably collision-distributed — the
-/// `LocalItemId` collision index disambiguates anything that shares a head.
-fn impl_head_name(te: &ast::TypeExpr) -> Name {
-    match &te.kind {
-        ast::TypeExprKind::Path { path, .. } => {
-            path.last().cloned().unwrap_or_else(|| Name::new("#path"))
-        }
-        _ => Name::new("#nonpath"),
-    }
-}
-
 pub struct SemanticIndexBuilder<'db> {
     db: &'db dyn crate::Db,
     file: SourceFile,
@@ -65,18 +52,13 @@ pub struct SemanticIndexBuilder<'db> {
     /// written path's first segment before any package does.
     namespace_path: Vec<Name>,
 
-    scopes: Vec<Scope>,
+    scopes: Vec<Scope<'db>>,
     scope_bindings: Vec<ScopeBindings>,
-    /// Owning item -> its scope. Inverse of `Scope::owner`.
-    item_scopes: FxHashMap<ItemScopeOwner, FileScopeId>,
     /// Stack of currently-open scope IDs.
     scope_stack: Vec<FileScopeId>,
-    /// Depth of class scopes we're inside (> 0 means methods shouldn't
-    /// contribute to top-level symbols — they belong to the class scope).
-    class_depth: u32,
-    /// The class most recently allocated: the owner of the in-body
+    /// The class most recently lowered: the owner of the in-body
     /// `implements` blocks that follow it in the item list.
-    last_class: Option<LocalItemId<ClassMarker>>,
+    last_class: Option<ClassLoc<'db>>,
 
     /// Expression to lexical scope mappings, sorted by arena-safe key at the end.
     expr_scopes: Vec<(ExprMetadataKey, FileScopeId)>,
@@ -93,7 +75,7 @@ pub struct SemanticIndexBuilder<'db> {
     path_root_references: Vec<PathRootReference>,
     lambda_stack: Vec<FileScopeId>,
 
-    item_tree: crate::item_tree::builder::ItemTreeBuilder,
+    item_tree: ItemTree<'db>,
     type_contributions: Vec<(Name, Contribution<'db>)>,
     value_contributions: Vec<(Name, Contribution<'db>)>,
     diagnostics: Vec<Hir2Diagnostic>,
@@ -108,9 +90,7 @@ impl<'db> SemanticIndexBuilder<'db> {
             namespace_path: Vec::new(),
             scopes: Vec::new(),
             scope_bindings: Vec::new(),
-            item_scopes: FxHashMap::default(),
             scope_stack: Vec::new(),
-            class_depth: 0,
             last_class: None,
             expr_scopes: Vec::new(),
             lambda_scopes: Vec::new(),
@@ -118,7 +98,7 @@ impl<'db> SemanticIndexBuilder<'db> {
             expr_metadata_scope_stack: Vec::new(),
             path_root_references: Vec::new(),
             lambda_stack: Vec::new(),
-            item_tree: crate::item_tree::builder::ItemTreeBuilder::new(),
+            item_tree: ItemTree::default(),
             type_contributions: Vec::new(),
             value_contributions: Vec::new(),
             diagnostics: Vec::new(),
@@ -157,8 +137,8 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.push_scope(ScopeKind::File, Some(file_name), file_range);
 
         // Walk AST items
-        for item in items {
-            self.lower_item(item);
+        for (index, item) in items.iter().enumerate() {
+            self.lower_item(item, index);
         }
         self.validate_phase1_builtin_contracts(items);
 
@@ -194,18 +174,13 @@ impl<'db> SemanticIndexBuilder<'db> {
             }))
         };
 
-        // Drops the collision counter — it has no meaning once the tree is built.
-        let (item_tree, item_tree_source_map) = self.item_tree.finish();
-
         FileSemanticIndex {
             scopes: self.scopes,
             expr_scopes: self.expr_scopes,
             lambda_scopes: self.lambda_scopes,
             scope_bindings: self.scope_bindings,
             scope_ids,
-            item_scopes: self.item_scopes,
-            item_tree: Arc::new(item_tree),
-            item_tree_source_map: Arc::new(item_tree_source_map),
+            item_tree: self.item_tree,
             symbol_contributions: Arc::new(FileSymbolContributions {
                 types: self.type_contributions,
                 values: self.value_contributions,
@@ -234,13 +209,19 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.scope_stack.push(id);
     }
 
-    /// Link a scope to the item it was opened for.
-    ///
-    /// Recorded here, at the one place that knows both, rather than recovered
-    /// later by comparing `item.span == scope.range`.
-    fn record_scope_owner(&mut self, scope: FileScopeId, owner: ItemScopeOwner) {
-        self.scopes[scope.index() as usize].owner = Some(owner);
-        self.item_scopes.insert(owner, scope);
+    /// Open the scope of `item`, linking the two.
+    fn push_item_scope(
+        &mut self,
+        item: impl Into<ScopeOwner<'db>>,
+        kind: ScopeKind,
+        name: Option<Name>,
+        range: TextRange,
+    ) {
+        let item = item.into();
+        self.push_scope(kind, name, range);
+        let scope = self.current_scope_id();
+        self.scopes[scope.index() as usize].owner = Some(item);
+        self.item_tree[&item].scope = Some(scope);
     }
 
     fn pop_scope(&mut self) {
@@ -351,45 +332,79 @@ impl<'db> SemanticIndexBuilder<'db> {
 
     // ── Item lowering ────────────────────────────────────────────────────────
 
-    fn lower_item(&mut self, item: &ast::Item) {
+    /// Record an item under the `Loc` that `new` makes of its id: the first
+    /// one of its `key` (see [`LocalItemId::new`]) no earlier item took.
+    fn alloc<L: Copy + Into<ScopeOwner<'db>>>(
+        &mut self,
+        key: impl Hash,
+        new: impl Fn(&'db dyn crate::Db, SourceFile, LocalItemId) -> L,
+        source: ItemSource,
+        owner: Option<ScopeOwner<'db>>,
+    ) -> L {
+        let loc = (0..=u16::MAX)
+            .map(|collision| new(self.db, self.file, LocalItemId::new(&key, collision)))
+            .find(|&loc| !self.item_tree.contains_key(&loc.into()))
+            .expect("fewer than 65536 items share a hash");
+        let entry = ItemEntry {
+            source,
+            owner,
+            methods: Vec::new(),
+            scope: None,
+        };
+        self.item_tree.insert(loc.into(), entry);
+        loc
+    }
+
+    /// Contribute a top-level item's name to the package namespace.
+    fn contribute(&mut self, name: &Name, name_span: TextRange, definition: Definition<'db>) {
+        self.reject_root_name(name, name_span);
+        let namespace = match definition {
+            Definition::Function(_) | Definition::Let(_) => &mut self.value_contributions,
+            _ => &mut self.type_contributions,
+        };
+        namespace.push((
+            name.clone(),
+            Contribution {
+                name_span,
+                definition,
+            },
+        ));
+    }
+
+    /// `index` is the item's place in the file's AST.
+    fn lower_item(&mut self, item: &ast::Item, index: usize) {
         match item {
             ast::Item::Function(f) => {
-                self.lower_function(f);
+                self.lower_function(f, ItemSource::Item(index), None);
             }
-            ast::Item::Class(c) => self.lower_class(c),
-            ast::Item::Enum(e) => self.lower_enum(e),
-            ast::Item::TypeAlias(ta) => self.lower_type_alias(ta),
-            ast::Item::Let(l) => self.lower_let(l),
-            ast::Item::Interface(i) => self.lower_interface(i),
-            ast::Item::ImplementsFor(imp) => self.lower_implements_for(imp),
+            ast::Item::Class(c) => self.lower_class(c, index),
+            ast::Item::Enum(e) => self.lower_enum(e, index),
+            ast::Item::TypeAlias(ta) => self.lower_type_alias(ta, index),
+            ast::Item::Let(l) => self.lower_let(l, index),
+            ast::Item::Interface(i) => self.lower_interface(i, index),
+            ast::Item::ImplementsFor(imp) => self.lower_implements_for(imp, index),
         }
     }
 
-    fn lower_function(&mut self, f: &ast::FunctionDef) -> LocalItemId<FunctionMarker> {
+    /// Lower a function item, or a method of `owner`, which belongs to its
+    /// owner's scope and not to the package namespace.
+    fn lower_function(
+        &mut self,
+        f: &ast::FunctionDef,
+        source: ItemSource,
+        owner: Option<ScopeOwner<'db>>,
+    ) -> FunctionLoc<'db> {
         if let Some(ref crate_name) = f.rust_crate {
             self.validate_rust_crate_name(crate_name, f.rust_crate_span.unwrap_or(f.span));
         }
-        let local_id = self.item_tree.alloc_function(f);
-        let loc = FunctionLoc::new(self.db, self.file, local_id);
+        let loc = self.alloc(&f.name, FunctionLoc::new, source, owner);
         self.reject_root_generics(&f.generic_params);
-
-        // Only contribute as a top-level symbol if not inside a class.
-        // Methods belong to the class scope, not the package namespace.
-        if self.class_depth == 0 {
-            self.reject_root_name(&f.name, f.name_span);
-            self.value_contributions.push((
-                f.name.clone(),
-                Contribution {
-                    name_span: f.name_span,
-                    definition: Definition::Function(loc),
-                },
-            ));
+        if owner.is_none() {
+            self.contribute(&f.name, f.name_span, Definition::Function(loc));
         }
 
-        self.push_scope(ScopeKind::Function, Some(f.name.clone()), f.span);
+        self.push_item_scope(loc, ScopeKind::Function, Some(f.name.clone()), f.span);
         let scope_id = self.current_scope_id();
-        self.record_scope_owner(scope_id, ItemScopeOwner::Function(local_id));
-
         for (idx, param) in f.params.iter().enumerate() {
             self.reject_root_name(&param.name, param.name_span);
             self.scope_bindings[scope_id.index() as usize]
@@ -404,190 +419,93 @@ impl<'db> SemanticIndexBuilder<'db> {
         }
 
         self.pop_scope();
-        local_id
+        loc
     }
 
-    fn lower_class(&mut self, c: &ast::ClassDef) {
-        if c.is_rust {
-            if let Some(ref crate_name) = c.rust_crate {
-                self.validate_rust_crate_name(crate_name, c.rust_crate_span.unwrap_or(c.span));
-            }
-            if let Some(first) = c.fields.first() {
-                self.diagnostics.push(Hir2Diagnostic::RustClassHasFields {
-                    class_name: c.name.clone(),
-                    span: first.name_span,
-                });
-            }
-            let root = file_package(self.db, self.file).root;
-            let default_crate = (root.kind(self.db) == baml_base::SourceRootKind::Stdlib)
-                .then(|| root.self_name(self.db))
-                .flatten()
-                .and_then(|name| baml_base::LangPackage::from_manifest_name(name.as_str()))
-                .and_then(baml_base::LangPackage::default_rust_crate)
-                .unwrap_or("default");
-            let class_crate = c.rust_crate.as_deref().unwrap_or(default_crate);
-            for method in &c.methods {
-                let is_self_method = method
-                    .params
-                    .first()
-                    .is_some_and(|p| p.name.as_str() == "self");
-                if is_self_method
-                    && let Some(ref method_crate) = method.rust_crate
-                    && method_crate.as_str() != class_crate
-                {
-                    self.diagnostics
-                        .push(Hir2Diagnostic::RustMethodCrateMismatch {
-                            class_name: c.name.clone(),
-                            method_name: method.name.clone(),
-                            class_crate: Name::new(class_crate),
-                            method_crate: method_crate.clone(),
-                            span: method.rust_crate_span.unwrap_or(method.name_span),
-                        });
-                }
-            }
+    /// Lower the methods with a body that `owner`, the AST item at `index`,
+    /// declares.
+    fn lower_methods(
+        &mut self,
+        owner: impl Into<ScopeOwner<'db>>,
+        index: usize,
+        methods: &[ast::FunctionDef],
+    ) {
+        let owner = owner.into();
+        for (method, f) in methods.iter().enumerate() {
+            let loc = self.lower_function(f, ItemSource::Method(index, method), Some(owner));
+            self.item_tree[&owner].methods.push(loc);
         }
-        let local_id = self.item_tree.alloc_class(c);
-        self.last_class = Some(local_id);
-        let loc = ClassLoc::new(self.db, self.file, local_id);
-        self.reject_root_name(&c.name, c.name_span);
-        self.reject_root_generics(&c.generic_params);
-        self.type_contributions.push((
-            c.name.clone(),
-            Contribution {
-                name_span: c.name_span,
-                definition: Definition::Class(loc),
-            },
-        ));
+    }
 
-        self.push_scope(ScopeKind::Class, Some(c.name.clone()), c.span);
-        let class_scope = self.current_scope_id();
-        self.record_scope_owner(class_scope, ItemScopeOwner::Class(local_id));
+    fn lower_class(&mut self, c: &ast::ClassDef, index: usize) {
+        self.validate_rust_class(c);
+        let loc = self.alloc(&c.name, ClassLoc::new, ItemSource::Item(index), None);
+        self.last_class = Some(loc);
+        self.contribute(&c.name, c.name_span, Definition::Class(loc));
+        self.reject_root_generics(&c.generic_params);
+
+        self.push_item_scope(loc, ScopeKind::Class, Some(c.name.clone()), c.span);
         self.walk_tag_exprs(
             &c.attributes,
             c.fields.iter().map(|f| f.attributes.as_slice()),
             &c.tag_exprs,
         );
 
-        // Unified per-scope duplicate detection: all members (fields, methods)
-        // share one namespace so cross-kind collisions are also caught.
-        self.emit_duplicate_diagnostics(
-            c.fields
-                .iter()
-                .map(|f| (&f.name, f.name_span, DefinitionKind::Field))
-                .chain(
-                    c.methods
-                        .iter()
-                        .map(|m| (&m.name, m.name_span, DefinitionKind::Method)),
-                ),
-        );
+        // Fields and methods share one namespace, so cross-kind collisions are
+        // also caught.
+        let fields = c
+            .fields
+            .iter()
+            .map(|f| (&f.name, f.name_span, DefinitionKind::Field));
+        self.emit_duplicate_diagnostics(fields.chain(method_names(&c.methods)));
 
-        // Walk class methods — inside class scope, so methods won't be
-        // contributed as top-level symbols. `Class::methods` carries ONLY the
-        // class-level methods: an in-body `implements I { … }` block is its
-        // own item (the AST gives it the class as its for-target), so its
-        // methods live on the `ImplBlock` and resolve through the impl tier.
-        self.class_depth += 1;
-        let method_ids: Vec<_> = c.methods.iter().map(|m| self.lower_function(m)).collect();
-        self.class_depth -= 1;
-
-        self.item_tree.set_class_methods(local_id, method_ids);
+        self.lower_methods(loc, index, &c.methods);
         self.pop_scope();
     }
 
     /// Lower an `implements` block, in either spelling: the AST has already
     /// given an in-body block the class's generics and the class as its
     /// for-target, so one path serves both.
-    fn lower_implements_for(&mut self, imp: &ast::ImplementsForDef) {
-        self.class_depth += 1;
+    fn lower_implements_for(&mut self, imp: &ast::ImplementsForDef, index: usize) {
         self.reject_root_generics(&imp.generic_params);
-        // A class-like scope named after the for-target's root, so TIR can
-        // resolve `self` and the block's type variables in method bodies.
+        let owner = match imp.origin {
+            ast::ImplOrigin::InBody => self.last_class.map(Into::into),
+            ast::ImplOrigin::OutOfBody => None,
+        };
+        let heads = (
+            impl_head_name(&imp.interface_target),
+            impl_head_name(&imp.for_target),
+        );
+        let loc = self.alloc(heads, ImplLoc::new, ItemSource::Item(index), owner);
+        // A class-like scope named after the for-target's root, so that `self`
+        // and the block's type variables resolve in method bodies.
         let scope_name = match &imp.for_target.kind {
-            baml_compiler2_ast::TypeExprKind::Path { path, .. } => path.first().cloned(),
+            ast::TypeExprKind::Path { path, .. } => path.first().cloned(),
             _ => None,
         };
-        self.push_scope(ScopeKind::Class, scope_name, imp.span);
-        let impl_scope = self.current_scope_id();
-        let mut method_ids = Vec::new();
-        for method in &imp.methods {
-            let fid = self.lower_function(method);
-            // BEP-044: remember which interface this method came from so
-            // `default.<name>()` calls inside the body can resolve back to
-            // the interface's default function.
-            self.item_tree.record_method_interface_target(
-                fid,
-                imp.interface_target.clone(),
-                imp.associated_type_bindings.clone(),
-            );
-            method_ids.push(fid);
-        }
+        self.push_item_scope(loc, ScopeKind::Class, scope_name, imp.span);
+        self.lower_methods(loc, index, &imp.methods);
         self.pop_scope();
-        self.class_depth -= 1;
-        let iface_head = impl_head_name(&imp.interface_target);
-        let for_head = impl_head_name(&imp.for_target);
-        let owner = match imp.origin {
-            baml_compiler2_ast::ImplOrigin::InBody => self.last_class,
-            baml_compiler2_ast::ImplOrigin::OutOfBody => None,
-        };
-        let block = ImplBlock {
-            for_target: imp.for_target.clone(),
-            generics: imp.generic_params.clone(),
-            origin: imp.origin,
-            is_default: imp.is_default,
-            owner,
-            interface_target: imp.interface_target.clone(),
-            field_links: imp
-                .field_links
-                .iter()
-                .map(InterfaceFieldLink::from_ast)
-                .collect(),
-            associated_type_bindings: imp.associated_type_bindings.clone(),
-            methods: method_ids,
-            span: imp.span,
-            docstring: imp.docstring.clone(),
-        };
-        let impl_id = self.item_tree.alloc_impl(&iface_head, &for_head, block);
-        self.record_scope_owner(impl_scope, ItemScopeOwner::Impl(impl_id));
     }
 
-    /// Lower an `interface I { ... }` declaration (BEP-044).
-    ///
-    /// Mirrors `lower_class`: contributes the interface name to the type
-    /// namespace, pushes a member scope, walks default-method bodies so their
-    /// expressions get HIR scope coverage, and stores everything in the item
-    /// tree via `alloc_interface`.
-    fn lower_interface(&mut self, i: &ast::InterfaceDef) {
-        // Contribute the interface's name to the type namespace first so
-        // that within its own scope (and inside the bodies of its default
-        // methods) `Self`-style references resolve back to this interface.
-        // The interface's `local_id` is allocated only after the default
-        // methods so we can record their `FunctionMarker` ids on the
-        // interface.
-        self.push_scope(ScopeKind::Class, Some(i.name.clone()), i.span);
-        let interface_scope = self.current_scope_id();
-
-        // BEP-044: default methods are lowered inside the interface's
-        // `Class`-kind scope so the semantic index reports the interface
-        // as their enclosing type. Without that, MIR can't resolve `self`
-        // back to the interface and field/method dispatch inside a default
-        // body falls through to dynamic map lookup.
-        self.class_depth += 1;
-        let mut method_ids: Vec<_> = i
-            .default_methods
-            .iter()
-            .map(|m| self.lower_function(m))
-            .collect();
-        self.class_depth -= 1;
-        // Required signatures are the SAME item kind, just bodyless
-        // (r-a's shape); no body walk, so no scope coverage needed — but
-        // the names a signature declares are checked like a body's.
-        method_ids.extend(i.required_methods.iter().map(|m| {
+    fn lower_interface(&mut self, i: &ast::InterfaceDef, index: usize) {
+        let loc = self.alloc(&i.name, InterfaceLoc::new, ItemSource::Item(index), None);
+        self.push_item_scope(loc, ScopeKind::Class, Some(i.name.clone()), i.span);
+        self.lower_methods(loc, index, &i.default_methods);
+        // A required signature is the same kind of item, just bodyless. With no
+        // body to walk it opens no scope, but the names it declares are checked
+        // like a body's.
+        for m in &i.required_methods {
             self.reject_root_generics(&m.generic_params);
             for param in &m.params {
                 self.reject_root_name(&param.name, param.name_span);
             }
-            self.item_tree.alloc_function_signature(m)
-        }));
+            let source = ItemSource::Required(Box::new(required_method(m)));
+            let method = self.alloc(&m.name, FunctionLoc::new, source, Some(loc.into()));
+            self.item_tree[&ScopeOwner::Interface(loc)]
+                .methods
+                .push(method);
+        }
 
         // An interface is a contract, not a data type: neither it nor its
         // fields take attributes.
@@ -604,21 +522,10 @@ impl<'db> SemanticIndexBuilder<'db> {
             );
         }
 
-        let local_id = self.item_tree.alloc_interface(i, method_ids);
-        self.record_scope_owner(interface_scope, ItemScopeOwner::Interface(local_id));
-        let loc = InterfaceLoc::new(self.db, self.file, local_id);
-        self.reject_root_name(&i.name, i.name_span);
+        self.contribute(&i.name, i.name_span, Definition::Interface(loc));
         self.reject_root_generics(&i.generic_params);
-        self.type_contributions.push((
-            i.name.clone(),
-            Contribution {
-                name_span: i.name_span,
-                definition: Definition::Interface(loc),
-            },
-        ));
 
-        // Member duplicate detection — interface fields and method names share
-        // a single namespace (just like classes).
+        // All members share one namespace, as in a class.
         let fields = i
             .fields
             .iter()
@@ -631,86 +538,56 @@ impl<'db> SemanticIndexBuilder<'db> {
             .required_methods
             .iter()
             .map(|m| (&m.name, m.name_span, DefinitionKind::Method));
-        let defaults = i
-            .default_methods
-            .iter()
-            .map(|m| (&m.name, m.name_span, DefinitionKind::Method));
         self.emit_duplicate_diagnostics(
             fields
                 .chain(associated_types)
                 .chain(required)
-                .chain(defaults),
+                .chain(method_names(&i.default_methods)),
         );
 
         self.pop_scope();
     }
 
-    fn lower_enum(&mut self, e: &ast::EnumDef) {
-        let local_id = self.item_tree.alloc_enum(e);
-        let loc = EnumLoc::new(self.db, self.file, local_id);
-        self.reject_root_name(&e.name, e.name_span);
-        self.type_contributions.push((
-            e.name.clone(),
-            Contribution {
-                name_span: e.name_span,
-                definition: Definition::Enum(loc),
-            },
-        ));
+    fn lower_enum(&mut self, e: &ast::EnumDef, index: usize) {
+        let loc = self.alloc(&e.name, EnumLoc::new, ItemSource::Item(index), None);
+        self.contribute(&e.name, e.name_span, Definition::Enum(loc));
 
-        self.push_scope(ScopeKind::Enum, Some(e.name.clone()), e.span);
-        let scope = self.current_scope_id();
-        self.record_scope_owner(scope, ItemScopeOwner::Enum(local_id));
+        self.push_item_scope(loc, ScopeKind::Enum, Some(e.name.clone()), e.span);
         self.walk_tag_exprs(
             &e.attributes,
             e.variants.iter().map(|v| v.attributes.as_slice()),
             &e.tag_exprs,
         );
-
         self.emit_duplicate_diagnostics(
             e.variants
                 .iter()
                 .map(|v| (&v.name, v.name_span, DefinitionKind::Variant)),
         );
-
         self.pop_scope();
     }
 
-    fn lower_type_alias(&mut self, ta: &ast::TypeAliasDef) {
-        let local_id = self.item_tree.alloc_type_alias(ta);
-        let loc = TypeAliasLoc::new(self.db, self.file, local_id);
-        self.reject_root_name(&ta.name, ta.name_span);
-        self.type_contributions.push((
-            ta.name.clone(),
-            Contribution {
-                name_span: ta.name_span,
-                definition: Definition::TypeAlias(loc),
-            },
-        ));
-
-        self.push_scope(ScopeKind::TypeAlias, Some(ta.name.clone()), ta.span);
-        let scope = self.current_scope_id();
-        self.record_scope_owner(scope, ItemScopeOwner::TypeAlias(local_id));
+    fn lower_type_alias(&mut self, ta: &ast::TypeAliasDef, index: usize) {
+        let loc = self.alloc(&ta.name, TypeAliasLoc::new, ItemSource::Item(index), None);
+        self.contribute(&ta.name, ta.name_span, Definition::TypeAlias(loc));
+        self.push_item_scope(loc, ScopeKind::TypeAlias, Some(ta.name.clone()), ta.span);
         self.pop_scope();
     }
 
-    fn lower_let(&mut self, l: &ast::LetDef) {
-        let local_id = self.item_tree.alloc_let(l);
-        let loc = LetLoc::new(self.db, self.file, local_id);
-        self.reject_root_name(&l.name, l.name_span);
-        self.value_contributions.push((
-            l.name.clone(),
-            Contribution {
-                name_span: l.name_span,
-                definition: Definition::Let(loc),
-            },
-        ));
-
-        self.push_scope(ScopeKind::Let, Some(l.name.clone()), l.span);
-        let scope = self.current_scope_id();
-        self.record_scope_owner(scope, ItemScopeOwner::Let(local_id));
+    fn lower_let(&mut self, l: &ast::LetDef, index: usize) {
+        let loc = self.alloc(&l.name, LetLoc::new, ItemSource::Item(index), None);
+        self.contribute(&l.name, l.name_span, Definition::Let(loc));
+        self.push_item_scope(loc, ScopeKind::Let, Some(l.name.clone()), l.span);
         if let Some((ref body, ref source_map)) = l.initializer {
             self.walk_expr_body(body, source_map);
         }
         self.pop_scope();
     }
+}
+
+fn method_names(
+    methods: &[ast::FunctionDef],
+) -> impl Iterator<Item = (&Name, TextRange, DefinitionKind)> {
+    methods
+        .iter()
+        .map(|m| (&m.name, m.name_span, DefinitionKind::Method))
 }

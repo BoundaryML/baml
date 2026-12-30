@@ -32,9 +32,7 @@ pub(crate) mod support {
     use baml_compiler2_ast::{
         DefaultExprId, Expr, ExprBody, ExprId, FunctionDefaults, Literal, PatId, Stmt, StmtId,
     };
-    use baml_compiler2_hir::{
-        body::FunctionBody, contributions::Definition, item_tree::DefaultExprRef, scope::ScopeKind,
-    };
+    use baml_compiler2_hir::{body::FunctionBody, contributions::Definition, scope::ScopeKind};
     use baml_compiler2_hir_ty::infer::InferenceResult;
     use baml_db::ProjectDatabase;
 
@@ -45,15 +43,6 @@ pub(crate) mod support {
     fn default_expr_suffix(default: Option<DefaultExprId>, defaults: &FunctionDefaults) -> String {
         default
             .map(|default| format!(" = {}", defaults.exprs.display_expr(default.expr())))
-            .unwrap_or_default()
-    }
-
-    fn default_ref_suffix(default: Option<&DefaultExprRef>, defaults: &FunctionDefaults) -> String {
-        default
-            .map(|default| {
-                let default_expr_id = default.expr.expr();
-                format!(" = {}", defaults.exprs.display_expr(default_expr_id))
-            })
             .unwrap_or_default()
     }
 
@@ -964,7 +953,7 @@ pub(crate) mod support {
     /// the program spells it — a package scope carries only a declared name,
     /// which an unnamed workspace lacks) followed by the enclosing scopes.
     fn qualified_name(
-        scopes: &[baml_compiler2_hir::scope::Scope],
+        scopes: &[baml_compiler2_hir::scope::Scope<'_>],
         scope_idx: usize,
         package: &str,
     ) -> String {
@@ -1177,7 +1166,7 @@ pub(crate) mod support {
                         .iter()
                         .enumerate()
                         .map(|(index, param)| {
-                            let default_suffix = default_ref_suffix(
+                            let default_suffix = default_expr_suffix(
                                 parameter_defaults.param_default(index),
                                 &parameter_defaults.defaults,
                             );
@@ -1258,7 +1247,7 @@ pub(crate) mod support {
                     rendered.push(diagnostic.render_with_body_type_refs(
                         db,
                         file,
-                        source_map.as_ref(),
+                        source_map,
                         type_ref_spans.as_ref(),
                     ));
                 }
@@ -1274,7 +1263,7 @@ pub(crate) mod support {
                         rendered.push(diagnostic.render_with_body_type_refs(
                             db,
                             file,
-                            defaults_map.as_ref(),
+                            defaults_map,
                             defaults_spans.as_ref(),
                         ));
                     }
@@ -2210,7 +2199,7 @@ pub(crate) mod support {
                 .enumerate()
                 .map(|(index, p)| {
                     let default_suffix =
-                        default_ref_suffix(defaults.param_default(index), &defaults.defaults);
+                        default_expr_suffix(defaults.param_default(index), &defaults.defaults);
                     let ty = p
                         .type_ref
                         .map(|id| {

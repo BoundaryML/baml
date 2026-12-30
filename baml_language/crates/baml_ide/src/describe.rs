@@ -843,12 +843,11 @@ fn describe_locals(
                 let optional = if param.has_default { "?" } else { "" };
 
                 // Find the parameter's source span from the signature source map.
-                let param_span =
-                    baml_compiler2_hir::signature::function_signature_source_map(db, func_loc)
-                        .param_spans
-                        .get(param_idx)
-                        .copied()
-                        .unwrap_or_else(|| text_size::TextRange::empty(func_span.start()));
+                let param_span = baml_compiler2_hir::item_data::function_source_map(db, func_loc)
+                    .param_spans
+                    .get(param_idx)
+                    .copied()
+                    .unwrap_or_else(|| text_size::TextRange::empty(func_span.start()));
 
                 let func_name = func_data.name.as_str().to_string();
 

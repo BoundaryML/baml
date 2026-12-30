@@ -17,6 +17,48 @@ impl SemanticIndexBuilder<'_> {
         }
     }
 
+    pub(super) fn validate_rust_class(&mut self, c: &ast::ClassDef) {
+        if !c.is_rust {
+            return;
+        }
+        if let Some(ref crate_name) = c.rust_crate {
+            self.validate_rust_crate_name(crate_name, c.rust_crate_span.unwrap_or(c.span));
+        }
+        if let Some(first) = c.fields.first() {
+            self.diagnostics.push(Hir2Diagnostic::RustClassHasFields {
+                class_name: c.name.clone(),
+                span: first.name_span,
+            });
+        }
+        let root = file_package(self.db, self.file).root;
+        let default_crate = (root.kind(self.db) == baml_base::SourceRootKind::Stdlib)
+            .then(|| root.self_name(self.db))
+            .flatten()
+            .and_then(|name| baml_base::LangPackage::from_manifest_name(name.as_str()))
+            .and_then(baml_base::LangPackage::default_rust_crate)
+            .unwrap_or("default");
+        let class_crate = c.rust_crate.as_deref().unwrap_or(default_crate);
+        for method in &c.methods {
+            let is_self_method = method
+                .params
+                .first()
+                .is_some_and(|p| p.name.as_str() == "self");
+            if is_self_method
+                && let Some(ref method_crate) = method.rust_crate
+                && method_crate.as_str() != class_crate
+            {
+                self.diagnostics
+                    .push(Hir2Diagnostic::RustMethodCrateMismatch {
+                        class_name: c.name.clone(),
+                        method_name: method.name.clone(),
+                        class_crate: Name::new(class_crate),
+                        method_crate: method_crate.clone(),
+                        span: method.rust_crate_span.unwrap_or(method.name_span),
+                    });
+            }
+        }
+    }
+
     /// Valid Rust/Cargo crate identifier: non-empty ASCII `[a-z][a-z0-9_]*`.
     pub(super) fn is_valid_rust_crate_name(name: &str) -> bool {
         let mut bytes = name.bytes();
