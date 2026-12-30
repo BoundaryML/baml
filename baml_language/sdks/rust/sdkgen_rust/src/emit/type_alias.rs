@@ -51,8 +51,10 @@ pub(crate) fn emit(
             ),
         )
     })?;
+    let bridge3_alias = crate::bridge3::emit_type_alias_ref(name, alias, ctx);
     Ok(quote! {
         pub type #ident = #rhs;
+        #bridge3_alias
     })
 }
 

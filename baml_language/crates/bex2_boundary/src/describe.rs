@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 
 use crate::program::{Function, Lit, Program, Ty, TypeKind};
 
-pub const FORMAT: u32 = 5;
+pub const FORMAT: u32 = 6;
 
 pub fn describe(program: &Program) -> Json {
     let functions: Vec<Json> = program

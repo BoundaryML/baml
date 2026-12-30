@@ -17,7 +17,10 @@
 use std::collections::HashSet;
 
 use crate::{
-    format::{ARG_OMITTED, ARG_PRESENT, FUNCTION_ARG_HOST, MAX_DEPTH, Reader, dyn_tag},
+    format::{
+        ARG_HANDLE, ARG_MIXED, ARG_OMITTED, ARG_PRESENT, FUNCTION_ARG_HOST, MAX_DEPTH, Reader,
+        VALUE_HANDLE, VALUE_INLINE, dyn_tag,
+    },
     hostfn::{REPLY_HOST_ERROR, REPLY_PANIC, REPLY_RETURNED, REPLY_THREW},
     program::{FnTy, FuncId, Program, Ty, TypeId, TypeKind},
 };
@@ -37,8 +40,9 @@ impl Found {
     }
 }
 
-/// The argument bytes of export `func` (a presence byte, then the typed
-/// form, per parameter). An unknown function has no known layout: nothing.
+/// The argument bytes of export `func` (a presence byte, then the typed,
+/// handle, or mixed form, per parameter). An unknown function has no known
+/// layout: nothing.
 pub fn export_args(program: &Program, func: FuncId, bytes: &[u8]) -> Found {
     if crate::decode::needs_deep_stack(bytes) {
         return crate::decode::on_deep_stack(|| export_args(program, func, bytes));
@@ -48,7 +52,9 @@ pub fn export_args(program: &Program, func: FuncId, bytes: &[u8]) -> Found {
         for p in &f.params {
             let ok = match s.r.u8() {
                 Ok(ARG_OMITTED) => Ok(()),
-                Ok(ARG_PRESENT) => s.typed(&p.ty, 0),
+                Ok(ARG_PRESENT) => s.typed(&p.ty, 0, false),
+                Ok(ARG_HANDLE) => s.handle(),
+                Ok(ARG_MIXED) => s.typed(&p.ty, 0, true),
                 _ => Err(()),
             };
             if ok.is_err() {
@@ -80,10 +86,25 @@ pub fn callable_args(program: &Program, fn_ty: &FnTy, bytes: &[u8]) -> Found {
 /// A host reply with `status` to a host function of type `fn_ty`. An
 /// unknown status has no known layout: nothing.
 pub fn reply(program: &Program, fn_ty: &FnTy, status: u32, bytes: &[u8]) -> Found {
+    reply_mode(program, fn_ty, status, bytes, false)
+}
+
+/// Like [`reply`], with explicit `ref_mode` (when `true`, union `MEMBER` arms
+/// use mixed value/handle framing).
+pub fn reply_mode(
+    program: &Program,
+    fn_ty: &FnTy,
+    status: u32,
+    bytes: &[u8],
+    ref_mode: bool,
+) -> Found {
     if crate::decode::needs_deep_stack(bytes) {
-        return crate::decode::on_deep_stack(|| reply(program, fn_ty, status, bytes));
+        return crate::decode::on_deep_stack(|| {
+            reply_mode(program, fn_ty, status, bytes, ref_mode)
+        });
     }
     let mut s = Scan::new(program, bytes);
+    s.mixed_member = ref_mode;
     let _ = match status {
         REPLY_RETURNED => s.dynamic_as(&fn_ty.ret, 0),
         REPLY_THREW => s.dynamic_as(&fn_ty.throws, 0),
@@ -99,7 +120,7 @@ pub fn reply(program: &Program, fn_ty: &FnTy, status: u32, bytes: &[u8]) -> Foun
             Ok(())
         }
         REPLY_HOST_ERROR => match host_callable(program) {
-            Some(id) => s.charge(0).and_then(|()| s.class(id, &[], 0)),
+            Some(id) => s.charge(0).and_then(|()| s.class(id, &[], 0, false)),
             None => Ok(()),
         },
         _ => Ok(()),
@@ -146,9 +167,22 @@ impl ScanPlan {
     }
 }
 
+/// Whether a type `ty` is handle-bearing in mixed mode (`VALUE_INLINE` / `VALUE_HANDLE`).
+pub fn is_mixed_handle_bearing(program: &Program, ty: &Ty) -> bool {
+    match ty {
+        Ty::Class(id) | Ty::Generic(id, _) => {
+            !is_host_value_type(program, *id)
+                && matches!(program.type_def(*id).kind, TypeKind::Class { .. })
+        }
+        Ty::List(_) | Ty::Map(_, _) | Ty::Bytes | Ty::String | Ty::Bigint | Ty::Tuple(_) => true,
+        _ => false,
+    }
+}
+
 /// Whether bytes of declared type `ty` can name a handle, a host value or a
-/// host function: an opaque class, a function, a future, `unknown`, an
-/// interface, a host value, or anything holding one.
+/// host function: any handle-bearing type (`Class`, `Generic`, `List`, `Map`,
+/// `Bytes`, `String`, `Bigint`, `Tuple`, `Opaque`, `Function`, `Future`),
+/// `unknown`, an interface, a host value, or anything holding one.
 pub fn can_hold_ids(program: &Program, ty: &Ty) -> bool {
     fn walk(program: &Program, ty: &Ty, seen: &mut HashSet<TypeId>) -> bool {
         match ty {
@@ -160,32 +194,19 @@ pub fn can_hold_ids(program: &Program, ty: &Ty) -> bool {
             | Ty::Projection(..)
             | Ty::TypeParam(_)
             | Ty::Interface(_)
-            | Ty::HostValue => true,
-            Ty::Class(id) | Ty::Generic(id, _) => {
-                if let Ty::Generic(_, args) = ty
-                    && args.iter().any(|a| walk(program, a, seen))
-                {
-                    return true;
-                }
-                if is_host_value_type(program, *id) {
-                    return true;
-                }
-                if !matches!(program.type_def(*id).kind, TypeKind::Class { .. }) {
-                    return true;
-                }
-                if !seen.insert(*id) {
-                    return false;
-                }
-                program
-                    .fields(*id)
-                    .iter()
-                    .any(|f| walk(program, &f.ty, seen))
-            }
-            Ty::List(t) | Ty::Optional(t) | Ty::Alias(_, t) => walk(program, t, seen),
+            | Ty::HostValue
+            | Ty::Class(_)
+            | Ty::Generic(..)
+            | Ty::List(_)
+            | Ty::Map(..)
+            | Ty::Bytes
+            | Ty::String
+            | Ty::Bigint
+            | Ty::Tuple(_) => true,
+            Ty::Optional(t) | Ty::Alias(_, t) => walk(program, t, seen),
             // Its body is walked where the alias is unrolled.
             Ty::AliasRef(_) => false,
-            Ty::Map(k, v) => walk(program, k, seen) || walk(program, v, seen),
-            Ty::Tuple(ts) | Ty::Union(ts) => ts.iter().any(|t| walk(program, t, seen)),
+            Ty::Union(ts) => ts.iter().any(|t| walk(program, t, seen)),
             _ => false,
         }
     }
@@ -210,6 +231,7 @@ struct Scan<'p, 'a> {
     r: Reader<'a>,
     found: Found,
     output_unions: bool,
+    mixed_member: bool,
 }
 
 type Step = Result<(), ()>;
@@ -221,6 +243,7 @@ impl<'p, 'a> Scan<'p, 'a> {
             r: Reader::new(bytes),
             found: Found::default(),
             output_unions: false,
+            mixed_member: false,
         }
     }
 
@@ -293,7 +316,7 @@ impl<'p, 'a> Scan<'p, 'a> {
                     let _ = self.u8()?;
                     let idx = self.u32()? as usize;
                     let written = *self.program.canonical_order(ms).get(idx).ok_or(())?;
-                    self.typed(&ms[written], depth + 1)
+                    self.typed(&ms[written], depth + 1, self.mixed_member)
                 }
                 [only] if next != Some(dyn_tag::NULL) => self.dynamic_as(only, depth),
                 _ => self.dynamic(depth),
@@ -366,7 +389,7 @@ impl<'p, 'a> Scan<'p, 'a> {
                     return Err(());
                 }
                 match self.program.type_def(id).kind {
-                    TypeKind::Class { .. } | TypeKind::Opaque => self.class(id, &[], depth),
+                    TypeKind::Class { .. } | TypeKind::Opaque => self.class(id, &[], depth, false),
                     _ => Err(()),
                 }
             }
@@ -374,6 +397,10 @@ impl<'p, 'a> Scan<'p, 'a> {
             dyn_tag::HANDLE => {
                 self.handle()?;
                 self.skip(1)
+            }
+            dyn_tag::REF_HANDLE => {
+                self.handle()?;
+                self.skip(5)
             }
             dyn_tag::HOST_FUNCTION => {
                 let id = self.u64()?;
@@ -389,7 +416,7 @@ impl<'p, 'a> Scan<'p, 'a> {
 
     /// The typed form of an instance of listed type `id` (its value already
     /// charged), with type arguments `args` for a generic class.
-    fn class(&mut self, id: TypeId, args: &[Ty], depth: usize) -> Step {
+    fn class(&mut self, id: TypeId, args: &[Ty], depth: usize, mixed: bool) -> Step {
         if is_host_value_type(self.program, id) {
             return self.host_value();
         }
@@ -398,7 +425,7 @@ impl<'p, 'a> Scan<'p, 'a> {
             TypeKind::Class { fields } => {
                 for f in fields {
                     let fty = substitute(&f.ty, args);
-                    self.typed(&fty, depth + 1)?;
+                    self.typed(&fty, depth + 1, mixed)?;
                 }
                 Ok(())
             }
@@ -407,10 +434,10 @@ impl<'p, 'a> Scan<'p, 'a> {
         }
     }
 
-    /// A value of declared type `ty` in the typed form (host → library).
-    fn typed(&mut self, ty: &Ty, depth: usize) -> Step {
+    /// A value of declared type `ty` in the typed (or mixed) form (host → library).
+    fn typed(&mut self, ty: &Ty, depth: usize, mixed: bool) -> Step {
         match ty {
-            Ty::Alias(_, body) => return self.typed(body, depth),
+            Ty::Alias(_, body) => return self.typed(body, depth, mixed),
             Ty::AliasRef(_) => return self.dynamic(depth),
             Ty::Unknown | Ty::Interface(_) | Ty::Erased | Ty::Projection(..) | Ty::TypeParam(_) => {
                 return self.dynamic(depth);
@@ -427,26 +454,33 @@ impl<'p, 'a> Scan<'p, 'a> {
                     return Ok(());
                 }
                 if let [only] = members {
-                    return self.typed(only, depth + 1);
+                    return self.typed(only, depth + 1, mixed);
                 }
                 if self.output_unions {
                     self.charge(depth)?;
                     let idx = self.u32()? as usize;
                     let written = *self.program.canonical_order(members).get(idx).ok_or(())?;
-                    return self.typed(&members[written], depth + 1);
+                    return self.typed(&members[written], depth + 1, mixed);
                 }
                 if self.r.peek_u8() == Some(dyn_tag::MEMBER) {
                     self.charge(depth)?;
                     let _ = self.u8()?;
                     let idx = self.u32()? as usize;
                     let written = *self.program.canonical_order(members).get(idx).ok_or(())?;
-                    return self.typed(&members[written], depth + 1);
+                    return self.typed(&members[written], depth + 1, mixed);
                 }
                 return self.dynamic(depth);
             }
             _ => {}
         }
         self.charge(depth)?;
+        if mixed && is_mixed_handle_bearing(self.program, ty) {
+            match self.u8()? {
+                VALUE_HANDLE => return self.handle(),
+                VALUE_INLINE => {}
+                _ => return Err(()),
+            }
+        }
         match ty {
             Ty::Int | Ty::Float => self.skip(8),
             Ty::Bool => self.skip(1),
@@ -456,8 +490,8 @@ impl<'p, 'a> Scan<'p, 'a> {
             }
             Ty::Null | Ty::Literal(_) => Ok(()),
             Ty::String | Ty::Bytes => self.blob(),
-            Ty::Class(id) => self.class(*id, &[], depth),
-            Ty::Generic(id, args) => self.class(*id, args, depth),
+            Ty::Class(id) => self.class(*id, &[], depth, mixed),
+            Ty::Generic(id, args) => self.class(*id, args, depth, mixed),
             Ty::Opaque(id) => {
                 if is_host_value_type(self.program, *id) {
                     self.host_value()
@@ -470,21 +504,21 @@ impl<'p, 'a> Scan<'p, 'a> {
             Ty::List(elem) => {
                 let n = self.count()?;
                 for _ in 0..n {
-                    self.typed(elem, depth + 1)?;
+                    self.typed(elem, depth + 1, mixed)?;
                 }
                 Ok(())
             }
             Ty::Map(k, v) => {
                 let n = self.count()?;
                 for _ in 0..n {
-                    self.typed(k, depth + 1)?;
-                    self.typed(v, depth + 1)?;
+                    self.typed(k, depth + 1, mixed)?;
+                    self.typed(v, depth + 1, mixed)?;
                 }
                 Ok(())
             }
             Ty::Tuple(items) => {
                 for it in items {
-                    self.typed(it, depth + 1)?;
+                    self.typed(it, depth + 1, mixed)?;
                 }
                 Ok(())
             }

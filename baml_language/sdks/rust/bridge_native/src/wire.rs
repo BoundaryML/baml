@@ -37,6 +37,22 @@ pub mod tag {
     pub const HOST_FN: u8 = 15;
     pub const MEMBER: u8 = 16;
     pub const HOST_VALUE: u8 = 17;
+    pub const TYPE: u8 = 18;
+    pub const REF_HANDLE: u8 = 19;
+}
+
+/// Top-level argument presence/mode bytes (Format v6).
+pub mod arg_mode {
+    pub const OMITTED: u8 = 0;
+    pub const PRESENT: u8 = 1;
+    pub const HANDLE: u8 = 2;
+    pub const MIXED: u8 = 3;
+}
+
+/// Nested value mode bytes inside mixed-mode trees (Format v6).
+pub mod value_mode {
+    pub const INLINE: u8 = 0;
+    pub const HANDLE: u8 = 1;
 }
 
 /// Inline capacity of [`EncodeBuf`] before spilling to a heap `Vec<u8>`.
@@ -501,7 +517,33 @@ impl<'a> Writer<'a> {
     /// The presence byte of an omitted argument (the function uses its default).
     #[inline]
     pub fn absent(&mut self) {
-        self.buf.push(0);
+        self.buf.push(arg_mode::OMITTED);
+    }
+
+    /// Top-level handle-reference argument (`ARG_HANDLE` + u64 handle id).
+    #[inline]
+    pub fn arg_handle(&mut self, handle: &Handle) {
+        self.buf.push(arg_mode::HANDLE);
+        self.handle(handle);
+    }
+
+    /// Top-level mixed-tree argument prefix (`ARG_MIXED`).
+    #[inline]
+    pub fn arg_mixed(&mut self) {
+        self.buf.push(arg_mode::MIXED);
+    }
+
+    /// Mixed-mode inline value prefix (`VALUE_INLINE`).
+    #[inline]
+    pub fn value_inline(&mut self) {
+        self.buf.push(value_mode::INLINE);
+    }
+
+    /// Mixed-mode handle value (`VALUE_HANDLE` + u64 handle id).
+    #[inline]
+    pub fn value_handle(&mut self, handle: &Handle) {
+        self.buf.push(value_mode::HANDLE);
+        self.handle(handle);
     }
 
     /// The library's id of the SDK's type number `index`, for a tag 10 or 11
@@ -556,7 +598,8 @@ pub struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    pub(crate) fn new(buf: &'a [u8], linked: &'a Arc<Linked>) -> Self {
+    #[doc(hidden)]
+    pub fn new(buf: &'a [u8], linked: &'a Arc<Linked>) -> Self {
         Self {
             buf,
             pos: 0,
@@ -748,6 +791,16 @@ impl<'a> Reader<'a> {
     pub fn handle(&mut self) -> Result<Handle, DecodeError> {
         let pos = self.pos;
         let id = self.u64()?;
+        self.adopt_handle(pos, id)
+    }
+
+    /// Adopts an already-read handle ID at byte offset `pos`.
+    ///
+    /// Trial decoders read the raw `u64` id, kind, and type_id first and only
+    /// call `adopt_handle` after all checks pass, so a failed trial never
+    /// creates and drops an owning [`Handle`] (which would call `baml_lib_release`).
+    #[doc(hidden)]
+    pub fn adopt_handle(&self, pos: usize, id: u64) -> Result<Handle, DecodeError> {
         if id == 0 {
             return Err(DecodeError::WrongType {
                 expected: "a handle",
@@ -876,7 +929,8 @@ impl<'a> Reader<'a> {
         self.linked
     }
 
-    pub(crate) fn linked_arc(&self) -> Arc<Linked> {
+    #[doc(hidden)]
+    pub fn linked_arc(&self) -> Arc<Linked> {
         Arc::clone(self.linked)
     }
 

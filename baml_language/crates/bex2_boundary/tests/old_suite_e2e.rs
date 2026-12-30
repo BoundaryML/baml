@@ -296,7 +296,7 @@ impl Host {
             assert_eq!(describe(buf.as_mut_ptr(), n), n);
             let describe: Json = serde_json::from_slice(&buf).expect("describe JSON");
             // A host is built for one format and refuses any other.
-            assert_eq!(describe["format"], 5, "a library of another format");
+            assert_eq!(describe["format"], 6, "a library of another format");
             let ids = describe["functions"]
                 .as_array()
                 .unwrap()
@@ -1544,7 +1544,7 @@ fn shared_erased_types_are_refused() {
 #[test]
 fn shared_describe_lists_functions_and_types() {
     let h = main_host();
-    assert_eq!(h.describe["format"], 5);
+    assert_eq!(h.describe["format"], 6);
     let f = h.func("with_default");
     assert_eq!(f["params"][0]["name"], "a");
     assert_eq!(f["params"][0]["has_default"], false);

@@ -44,13 +44,17 @@ import {
   decodeTyped,
   beginArgs,
   BamlCancelledError,
+  BamlCycleError,
   BamlError,
   BamlPanic,
   BamlRefusedError,
   BamlTimeoutError,
+  FieldNotFoundError,
   NativeObject,
   NativeUnavailableError,
   Reader,
+  ReleasedHandleError,
+  TypeMismatchError,
   Writer,
   classNameOf,
   currentFrame,
@@ -61,9 +65,11 @@ import {
   frameHooks,
   hooks,
   instanceByName,
+  markArgs,
   own,
   registry,
   resetDerived,
+  rollbackArgs,
   takeArgs,
   unavailable,
   e_int,
@@ -90,9 +96,13 @@ export {
   BamlAbortError,
   BamlCancelledError,
   BamlClientError,
+  BamlCycleError,
   BamlError,
   BamlInvalidArgumentError,
   BamlPanic,
+  FieldNotFoundError,
+  ReleasedHandleError,
+  TypeMismatchError,
   BamlRefusedError,
   BamlTimeoutError,
   NativeObject,
@@ -1651,8 +1661,35 @@ const SYNC_CALLBACK =
 const SYNC_RETAINED_CALLBACK =
   "host callables are only supported on the async call path; use the async API instead of synchronously invoking a returned closure that retains a host callback";
 /** The byte format this runtime reads (`"format"` in describe). */
-const FORMAT = 5;
+const FORMAT = 6;
 const OUT_CAP = 4096;
+const TARGET_EXPORT = 0;
+const TARGET_CALLABLE = 1;
+const TARGET_RETURN_HANDLE = 0x200;
+const ARG_ABSENT = 0;
+const ARG_PRESENT = 1;
+const ARG_HANDLE = 2;
+const ARG_MIXED = 3;
+const VALUE_INLINE = 0;
+const VALUE_HANDLE = 1;
+const TAG_REF_HANDLE = 19;
+const HANDLE_KIND_FUNCTION = 0;
+const HANDLE_KIND_FUTURE = 1;
+const HANDLE_KIND_OBJECT = 2;
+const HANDLE_KIND_INSTANCE = 3;
+const HANDLE_KIND_LIST = 4;
+const HANDLE_KIND_MAP = 5;
+const HANDLE_KIND_BYTES = 6;
+const HANDLE_KIND_STRING = 7;
+const HANDLE_KIND_BIGINT = 8;
+const HANDLE_KIND_TUPLE = 9;
+const UNKNOWN_HANDLE = 5;
+const ERR_TYPE_MISMATCH = -5;
+const ERR_INDEX_OUT_OF_BOUNDS = -6;
+const ERR_KEY_NOT_FOUND = -7;
+const ERR_CYCLE = -8;
+const ERR_INVALID_OPERATION = -9;
+const ERR_FIELD_NOT_FOUND = -10;
 const STALE =
   "the library was built from another version of the program (regenerate the SDK or repack the library): ";
 const CANCELLED_CLASS = "baml.panics.Cancelled";
@@ -1814,6 +1851,19 @@ export class State {
   readonly hostFns: Map<number, HostFn> = new Map();
   /** Host value token -> [the JS value, sends not yet dropped]. */
   readonly hostValues: Map<bigint, [unknown, number]> = new Map();
+  /** Per-State Bridge3 proxy intern table keyed on `${hid}:${typeKey}` (never process-global). */
+  readonly intern = new Map<string, WeakRef<BamlRef>>();
+  readonly refFinalizer = new FinalizationRegistry<HandleRef>((ref) => ref.close());
+  readonly weakFinalizer = new FinalizationRegistry<{ st: State; weakId: bigint }>((entry) => {
+    if (entry.st === state && entry.st.broken === null) {
+      entry.st.lib.handleWeakRelease?.(entry.weakId);
+    }
+  });
+  readonly refClassByTid = new Map<number, any>();
+  readonly refClassByQn = new Map<string, any>();
+  readonly funcParamTypes: any[][] = [];
+  readonly funcRefDecoders: (((r: Reader) => unknown) | null)[] = [];
+  readonly interfaceDigest: string;
   private socket: net.Socket | null = null;
   private readonly sysopHandlers: Map<number, (...args: any[]) => any>;
   private readonly httpOps = new Map<
@@ -1868,6 +1918,7 @@ export class State {
         `the BAML library ${libPath} uses byte format ${this.describe.format}; this SDK reads format ${FORMAT}: regenerate the SDK with the matching BAML`,
       );
     }
+    this.interfaceDigest = this.lib.interfaceDigest();
     this.bind();
     // The event reader starts now, unref'd: a program that only makes sync
     // calls still hears of failures nobody awaited (as today, they are
@@ -2065,6 +2116,44 @@ export class State {
         this.why[i] = STALE + why;
       }
     }
+    // Bind Bridge3 *Ref classes and per-function ref decoders & param types.
+    this.refClassByTid.clear();
+    this.refClassByQn.clear();
+    const refMap: Record<string, () => any> = (c as any).REF_CLASSES ?? {};
+    for (const [qn, getRef] of Object.entries(refMap)) {
+      const t = byName.get(qn);
+      if (t !== undefined && t.kind === "class") {
+        let refCls: any;
+        try {
+          refCls = getRef();
+        } catch {
+          continue;
+        }
+        if (typeof refCls === "function") {
+          const tid = t.id;
+          this.refClassByTid.set(tid, refCls);
+          this.refClassByQn.set(qn, refCls);
+          refCls.$bamlTypeId = tid;
+          refCls.$bamlFieldsDesc = t.fields ?? [];
+          const fmap = new Map<string, number>();
+          (t.fields ?? []).forEach((fd: any, idx: number) => fmap.set(fd.name, idx));
+          refCls.$bamlFieldIndex = fmap;
+        }
+      }
+    }
+    this.funcParamTypes.length = 0;
+    this.funcRefDecoders.length = 0;
+    for (let i = 0; i < c.FUNCS.length; i++) {
+      const f = funcs.get(c.FUNCS[i]);
+      if (f !== undefined && this.fids[i] >= 0) {
+        this.funcParamTypes.push((f.params ?? []).map((p: any) => p.type));
+        const retT = f.returns;
+        this.funcRefDecoders.push((r: Reader) => this.decodeTypedRef(retT, r));
+      } else {
+        this.funcParamTypes.push([]);
+        this.funcRefDecoders.push(null);
+      }
+    }
     // Published last: a function is usable once every table is bound.
     this.fids.forEach((fid, i) => {
       c.OK[i] = fid >= 0;
@@ -2174,6 +2263,8 @@ export class State {
         return "unknown";
       case "never":
         return "null";
+      case "future":
+        return `future(${this.ckey(t.of, typeParams)})!${this.ckey(t.throws, typeParams)}`;
       case "function": {
         // A function type in full; inside another value, the parts are
         // under `signature`.
@@ -2185,6 +2276,664 @@ export class State {
       }
     }
     return k;
+  }
+
+  // -- Bridge3 v6 handle runtime ------------------------------------------------
+
+  raiseRc(rc: number, hid?: bigint): never {
+    const msg = this.lib.lastError();
+    if (rc === UNKNOWN_HANDLE) {
+      throw new ReleasedHandleError(msg || (hid !== undefined ? `handle 0x${hid.toString(16)} was released` : "handle was released"));
+    }
+    if (rc === ERR_TYPE_MISMATCH) throw new TypeMismatchError(msg || "type mismatch");
+    if (rc === ERR_INDEX_OUT_OF_BOUNDS) throw new RangeError(msg || "index out of bounds");
+    if (rc === ERR_KEY_NOT_FOUND) throw new BamlError(msg || "key not found");
+    if (rc === ERR_CYCLE) throw new BamlCycleError(msg || "cycle detected while snapshotting live object graph");
+    if (rc === ERR_FIELD_NOT_FOUND) throw new FieldNotFoundError(msg || "field not found");
+    if (rc === ERR_INVALID_OPERATION) throw new BamlError(msg || "invalid handle operation");
+    throw new BamlError(msg || `native handle operation failed (${rc})`);
+  }
+
+  runStaged(fn: (out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number, hid?: bigint): Buffer {
+    if (this.broken !== null) throw new Error(`the BAML library cannot be used: ${this.broken}`);
+    const out = Buffer.allocUnsafe(OUT_CAP);
+    const outLen = Buffer.alloc(8);
+    const outTakeId = Buffer.alloc(8);
+    const rc = fn(out, OUT_CAP, outLen, outTakeId);
+    if (rc === OK) {
+      const n = Number(readU64(outLen, 0));
+      return out.subarray(0, n);
+    }
+    if (rc === TOO_SMALL) {
+      const n = Number(readU64(outLen, 0));
+      const takeId = readU64(outTakeId, 0);
+      const big = Buffer.allocUnsafe(n);
+      const got = Buffer.alloc(8);
+      const rc2 = this.lib.take(Number(takeId), big, n, got);
+      if (rc2 !== OK) this.raiseRc(rc2, hid);
+      return big.subarray(0, Number(readU64(got, 0)));
+    }
+    this.raiseRc(rc, hid);
+  }
+
+  abiInfo(): { format: number; capabilities: string[]; handles: boolean; interfaceDigest: string } {
+    const caps: string[] = Array.isArray(this.describe.capabilities) ? [...this.describe.capabilities] : [];
+    return {
+      format: Number(this.describe.format ?? FORMAT),
+      capabilities: caps,
+      handles: caps.includes("handles"),
+      interfaceDigest: this.interfaceDigest,
+    };
+  }
+
+  internProxy<T extends BamlRef>(hid: bigint, typeKey: string, factory: (st: State, h: bigint, tk: string) => T): T {
+    const key = `${hid}:${typeKey}`;
+    const existing = this.intern.get(key)?.deref();
+    if (existing !== undefined && !existing._released) {
+      // H1 fix: release duplicate C ABI refcount immediately on intern hit.
+      if (this.broken === null) this.lib.release(hid);
+      return existing as T;
+    }
+    const proxy = factory(this, hid, typeKey);
+    this.intern.set(key, new WeakRef(proxy));
+    return proxy;
+  }
+
+  typeKeyOf(t: any): string {
+    if (t === null || t === undefined) return "any";
+    switch (t.kind) {
+      case "class":
+        return `instance:${t.id}`;
+      case "list":
+        return `list:${this.typeKeyOf(t.of)}`;
+      case "map":
+        return `map:${this.typeKeyOf(t.key)}:${this.typeKeyOf(t.value)}`;
+      case "tuple":
+        return `tuple:${(t.items ?? []).map((x: any) => this.typeKeyOf(x)).join(",")}`;
+      case "future":
+        return `future:${this.typeKeyOf(t.of)}:${this.typeKeyOf(t.throws)}`;
+      case "optional":
+        return `opt:${this.typeKeyOf(t.of)}`;
+      case "union":
+        return `union:${(t.members ?? []).map((m: any) => this.typeKeyOf(m)).join("|")}`;
+      case "enum":
+        return `enum:${t.id}`;
+      case "function":
+        return `fn:${this.ckey(t)}`;
+      default:
+        return String(t.kind);
+    }
+  }
+
+  private narrowUnionMember(unionT: any, kind: number, tid: number): any {
+    for (const m of unionT.members ?? []) {
+      const mk = m.kind;
+      if (kind === HANDLE_KIND_INSTANCE && mk === "class" && m.id === tid) return m;
+      if (kind === HANDLE_KIND_LIST && mk === "list") return m;
+      if (kind === HANDLE_KIND_MAP && mk === "map") return m;
+      if (kind === HANDLE_KIND_BYTES && mk === "bytes") return m;
+      if (kind === HANDLE_KIND_STRING && mk === "string") return m;
+      if (kind === HANDLE_KIND_BIGINT && mk === "bigint") return m;
+      if (kind === HANDLE_KIND_TUPLE && mk === "tuple") return m;
+      if (kind === HANDLE_KIND_FUTURE && mk === "future") return m;
+      if (kind === HANDLE_KIND_FUNCTION && mk === "function") return m;
+      if (kind === HANDLE_KIND_OBJECT && mk === "class" && m.id === tid) return m;
+    }
+    return undefined;
+  }
+
+  private fnSpecForDesc(t: any): FnSpec {
+    if (t === null || t === undefined) {
+      return { names: [], ret: encAny, throws: null, args: (xs, w) => { w.u32(xs.length); for (const x of xs) encAny(x, w); }, key: "", sites: [], described: null };
+    }
+    const key = this.ckey(t);
+    for (const spec of fnSpecs) {
+      if (spec.key === key) return spec;
+    }
+    const ft = t.params !== undefined ? t : (t.signature ? { kind: "function", ...t.signature } : t);
+    const params = ft?.params ?? [];
+    const names = params.map((_: any, i: number) => `arg${i}`);
+    return {
+      names,
+      ret: encAny,
+      throws: null,
+      args: (xs, w) => {
+        w.u32(xs.length);
+        for (const x of xs) encAny(x, w);
+      },
+      key,
+      sites: [],
+      described: ft,
+    };
+  }
+
+  wrapRefHandle(hid: bigint, kind: number, tid: number, t?: any): unknown {
+    if (t !== null && t !== undefined && t.kind === "optional") t = t.of;
+    if (t !== null && t !== undefined && t.kind === "union") t = this.narrowUnionMember(t, kind, tid);
+    if (kind === HANDLE_KIND_INSTANCE) {
+      const refCls = this.refClassByTid.get(tid);
+      if (refCls !== undefined) {
+        return this.internProxy(hid, `instance:${tid}`, (st, h, tk) => new refCls(REF_HANDLE_TOKEN, st, h, tk));
+      }
+      if (tid !== 0xffffffff && tid < this.describe.types.length) {
+        const td = this.describe.types[tid];
+        if (td.kind === "opaque") {
+          const cls = registry.handleClass.get(tid);
+          return cls !== undefined ? handleObj(cls, hid) : new NativeHandle(kind);
+        }
+        return this.internProxy(hid, `instance:${tid}`, (st, h, tk) => new BamlRef(REF_HANDLE_TOKEN, st, h, tk, kind, tid));
+      }
+      return new NativeHandle(kind);
+    }
+    if (kind === HANDLE_KIND_LIST) {
+      const elemT = t !== null && t !== undefined && t.kind === "list" ? t.of : undefined;
+      const tk = `list:${this.typeKeyOf(elemT)}`;
+      return this.internProxy(hid, tk, (st, h, k) => new ListRef(REF_HANDLE_TOKEN, st, h, k, elemT));
+    }
+    if (kind === HANDLE_KIND_MAP) {
+      const keyT = t !== null && t !== undefined && t.kind === "map" ? t.key : { kind: "string" };
+      const valT = t !== null && t !== undefined && t.kind === "map" ? t.value : undefined;
+      const tk = `map:${this.typeKeyOf(keyT)}:${this.typeKeyOf(valT)}`;
+      return this.internProxy(hid, tk, (st, h, k) => new MapRef(REF_HANDLE_TOKEN, st, h, k, keyT, valT));
+    }
+    if (kind === HANDLE_KIND_BYTES) {
+      return this.internProxy(hid, "bytes", (st, h, k) => new BytesRef(REF_HANDLE_TOKEN, st, h, k));
+    }
+    if (kind === HANDLE_KIND_STRING) {
+      return this.internProxy(hid, "string", (st, h, k) => new StringRef(REF_HANDLE_TOKEN, st, h, k));
+    }
+    if (kind === HANDLE_KIND_BIGINT) {
+      return this.internProxy(hid, "bigint", (st, h, k) => new BigIntRef(REF_HANDLE_TOKEN, st, h, k));
+    }
+    if (kind === HANDLE_KIND_TUPLE) {
+      const itemsT = t !== null && t !== undefined && t.kind === "tuple" ? t.items : undefined;
+      const tk = `tuple:${itemsT ? itemsT.map((x: any) => this.typeKeyOf(x)).join(",") : ""}`;
+      return this.internProxy(hid, tk, (st, h, k) => new TupleRef(REF_HANDLE_TOKEN, st, h, k, itemsT));
+    }
+    if (kind === HANDLE_KIND_FUTURE) {
+      const okT = t !== null && t !== undefined && t.kind === "future" ? t.of : undefined;
+      const errT = t !== null && t !== undefined && t.kind === "future" ? t.throws : undefined;
+      const tk = `future:${this.typeKeyOf(okT)}:${this.typeKeyOf(errT)}`;
+      return this.internProxy(hid, tk, (st, h, k) => new FutureRef(REF_HANDLE_TOKEN, st, h, k, okT, errT));
+    }
+    if (kind === HANDLE_KIND_FUNCTION) {
+      return closure(this.fnSpecForDesc(t), hid);
+    }
+    if (kind === HANDLE_KIND_OBJECT) {
+      const cls = registry.handleClass.get(tid);
+      return cls !== undefined ? handleObj(cls, hid) : new NativeHandle(kind);
+    }
+    return new NativeHandle(kind);
+  }
+
+  decodeAtRef(t: any, r: Reader): unknown {
+    if (t === undefined || t === null) return decAny(r);
+    const tag = r.buf[r.p];
+    let k = t.kind;
+    if (k === "optional") {
+      if (tag === 0) {
+        r.p++;
+        return null;
+      }
+      t = t.of;
+      k = t.kind;
+    }
+    if (tag === TAG_REF_HANDLE) {
+      r.p++;
+      const hid = r.u64();
+      const kind = r.u8();
+      const tid = r.u32();
+      return this.wrapRefHandle(hid, kind, tid, t);
+    }
+    if (tag === 16) {
+      if (k !== "union") throw new Error(`tag 16 (union member) where declared type is ${k}`);
+      r.p++;
+      return this.decodeTypedRef(t.members[r.u32()], r);
+    }
+    return decAt(t, r);
+  }
+
+  decodeTypedRef(t: any, r: Reader): unknown {
+    switch (t.kind) {
+      case "int":
+        return r.i64();
+      case "float":
+        return r.f64();
+      case "bool":
+        return r.bool();
+      case "null":
+      case "never":
+        return null;
+      case "enum":
+        return decodeTyped(t, r);
+      case "literal":
+        return t.bigint ? r.bigint() : t.value;
+      case "optional":
+        return r.u8() ? this.decodeTypedRef(t.of, r) : null;
+      case "union":
+        return this.decodeTypedRef(t.members[r.u32()], r);
+      case "string":
+        return this.wrapRefHandle(r.u64(), HANDLE_KIND_STRING, 0xffffffff, t);
+      case "bytes":
+        return this.wrapRefHandle(r.u64(), HANDLE_KIND_BYTES, 0xffffffff, t);
+      case "bigint":
+        return this.wrapRefHandle(r.u64(), HANDLE_KIND_BIGINT, 0xffffffff, t);
+      case "list":
+        return this.wrapRefHandle(r.u64(), HANDLE_KIND_LIST, 0xffffffff, t);
+      case "map":
+        return this.wrapRefHandle(r.u64(), HANDLE_KIND_MAP, 0xffffffff, t);
+      case "tuple":
+        return this.wrapRefHandle(r.u64(), HANDLE_KIND_TUPLE, 0xffffffff, t);
+      case "future":
+        return this.wrapRefHandle(r.u64(), HANDLE_KIND_FUTURE, 0xffffffff, t);
+      case "function":
+        return this.wrapRefHandle(r.u64(), HANDLE_KIND_FUNCTION, 0xffffffff, t);
+      case "class": {
+        const td = this.describe.types[t.id];
+        const kind = td?.kind === "opaque" ? HANDLE_KIND_OBJECT : HANDLE_KIND_INSTANCE;
+        return this.wrapRefHandle(r.u64(), kind, t.id, t);
+      }
+      case "host_value":
+        r.u8();
+        return hostValueOfToken(r.u64());
+    }
+    return this.decodeAtRef(t, r);
+  }
+
+  isHandleBearingDesc(t: any): boolean {
+    if (t === null || t === undefined) return false;
+    switch (t.kind) {
+      case "list":
+      case "map":
+      case "bytes":
+      case "string":
+      case "bigint":
+      case "tuple":
+        return true;
+      case "class":
+        return this.describe.types[t.id]?.kind === "class";
+      default:
+        return false;
+    }
+  }
+
+  matchesRefType(t: any, v: unknown): boolean {
+    if (!(v instanceof BamlRef)) return false;
+    switch (t.kind) {
+      case "class":
+        return v._kind === HANDLE_KIND_INSTANCE && v._typeId === t.id;
+      case "list":
+        return v._kind === HANDLE_KIND_LIST;
+      case "map":
+        return v._kind === HANDLE_KIND_MAP;
+      case "bytes":
+        return v._kind === HANDLE_KIND_BYTES;
+      case "string":
+        return v._kind === HANDLE_KIND_STRING;
+      case "bigint":
+        return v._kind === HANDLE_KIND_BIGINT;
+      case "tuple":
+        return v._kind === HANDLE_KIND_TUPLE;
+      case "future":
+        return v._kind === HANDLE_KIND_FUTURE;
+      default:
+        return false;
+    }
+  }
+
+  encodeMixed(t: any, v: any, w: Writer): void {
+    switch (t.kind) {
+      case "optional":
+        if (v === null || v === undefined) {
+          w.u8(0);
+        } else {
+          w.u8(1);
+          this.encodeMixed(t.of, v, w);
+        }
+        return;
+      case "int":
+        w.i64(v);
+        return;
+      case "float":
+        w.f64(v);
+        return;
+      case "bool":
+        w.bool(v);
+        return;
+      case "null":
+      case "never":
+        if (v !== null && v !== undefined) throw new ArgError(`expected null, got ${describeValue(v)}`);
+        return;
+      case "literal":
+        encodeTyped(t, v, w);
+        return;
+      case "enum": {
+        const vt = this.describe.types[t.id];
+        const i = (vt.variants ?? []).indexOf(v);
+        if (i < 0) throw new ArgError(`${describeValue(v)} is not a variant of ${vt.qualified_name}`);
+        w.u32(i);
+        return;
+      }
+      case "string":
+        if (v instanceof StringRef) {
+          w.u8(VALUE_HANDLE);
+          w.u64(v._live("StringRef"));
+          return;
+        }
+        if (v instanceof BamlRef || typeof v !== "string") {
+          throw new ArgError(`expected string or StringRef, got ${describeValue(v)}`);
+        }
+        w.u8(VALUE_INLINE);
+        w.str(v);
+        return;
+      case "bytes":
+        if (v instanceof BytesRef) {
+          w.u8(VALUE_HANDLE);
+          w.u64(v._live("BytesRef"));
+          return;
+        }
+        if (v instanceof BamlRef || !(v instanceof Uint8Array)) {
+          throw new ArgError(`expected Uint8Array or BytesRef, got ${describeValue(v)}`);
+        }
+        w.u8(VALUE_INLINE);
+        w.bytesValue(v);
+        return;
+      case "bigint":
+        if (v instanceof BigIntRef) {
+          w.u8(VALUE_HANDLE);
+          w.u64(v._live("BigIntRef"));
+          return;
+        }
+        if (v instanceof BamlRef || typeof v !== "bigint") {
+          throw new ArgError(`expected bigint or BigIntRef, got ${describeValue(v)}`);
+        }
+        w.u8(VALUE_INLINE);
+        w.bigint(v);
+        return;
+      case "list":
+        if (v instanceof ListRef) {
+          w.u8(VALUE_HANDLE);
+          w.u64(v._live("ListRef"));
+          return;
+        }
+        if (v instanceof BamlRef || !Array.isArray(v)) {
+          throw new ArgError(`expected array or ListRef, got ${describeValue(v)}`);
+        }
+        w.u8(VALUE_INLINE);
+        w.u32(v.length);
+        for (let i = 0; i < v.length; i++) {
+          try {
+            this.encodeMixed(t.of, v[i], w);
+          } catch (e) {
+            atIndex(e, i);
+            throw e;
+          }
+        }
+        return;
+      case "map": {
+        if (v instanceof MapRef) {
+          w.u8(VALUE_HANDLE);
+          w.u64(v._live("MapRef"));
+          return;
+        }
+        if (v instanceof BamlRef || v === null || typeof v !== "object") {
+          throw new ArgError(`expected map object or MapRef, got ${describeValue(v)}`);
+        }
+        if (v instanceof Map) {
+          w.u8(VALUE_INLINE);
+          w.u32(v.size);
+          for (const [mk, mv] of v.entries()) {
+            this.encodeMixed(t.key, mk, w);
+            try {
+              this.encodeMixed(t.value, mv, w);
+            } catch (e) {
+              atEntry(e, mk, true);
+              throw e;
+            }
+          }
+          return;
+        }
+        const proto = Object.getPrototypeOf(v);
+        if (proto !== Object.prototype && proto !== null) {
+          throw new ArgError(`expected plain object, Map, or MapRef, got ${describeValue(v)}`);
+        }
+        const keys = Object.keys(v);
+        w.u8(VALUE_INLINE);
+        w.u32(keys.length);
+        for (const k of keys) {
+          const parsedKey =
+            t.key.kind === "int" || t.key.kind === "float"
+              ? Number(k)
+              : t.key.kind === "bool"
+                ? k === "true"
+                : k;
+          this.encodeMixed(t.key, parsedKey, w);
+          try {
+            this.encodeMixed(t.value, v[k], w);
+          } catch (e) {
+            atEntry(e, k, true);
+            throw e;
+          }
+        }
+        return;
+      }
+      case "tuple": {
+        if (v instanceof TupleRef) {
+          w.u8(VALUE_HANDLE);
+          w.u64(v._live("TupleRef"));
+          return;
+        }
+        const items = t.items ?? [];
+        if (v instanceof BamlRef || !Array.isArray(v) || v.length !== items.length) {
+          throw new ArgError(`expected tuple of ${items.length} or TupleRef, got ${describeValue(v)}`);
+        }
+        w.u8(VALUE_INLINE);
+        for (let i = 0; i < items.length; i++) {
+          try {
+            this.encodeMixed(items[i], v[i], w);
+          } catch (e) {
+            atIndex(e, i);
+            throw e;
+          }
+        }
+        return;
+      }
+      case "class": {
+        const td = this.describe.types[t.id];
+        if (td.kind === "opaque") {
+          const id = hooks.handleId(v);
+          if (id === undefined) throw new ArgError(`${td.qualified_name} crosses as a handle`);
+          w.u64(id);
+          return;
+        }
+        if (v instanceof BamlRef) {
+          if (v._kind !== HANDLE_KIND_INSTANCE || v._typeId !== t.id) {
+            throw new ArgError(`expected ${td.qualified_name}, got ${describeValue(v)}`);
+          }
+          w.u8(VALUE_HANDLE);
+          w.u64(v._live(td.qualified_name));
+          return;
+        }
+        if (v === null || typeof v !== "object" || Array.isArray(v)) {
+          throw new ArgError(`expected ${td.qualified_name}, got ${describeValue(v)}`);
+        }
+        w.u8(VALUE_INLINE);
+        this.encodeClassFieldsMixed(td, v, w);
+        return;
+      }
+      case "future":
+        if (!(v instanceof FutureRef)) throw new ArgError(`expected FutureRef, got ${describeValue(v)}`);
+        w.u64(v._live("FutureRef"));
+        return;
+      case "function":
+        encFn(v, w, this.fnSpecForDesc(t));
+        return;
+      case "host_value":
+        hostValueBytes(v, w);
+        return;
+      case "union": {
+        const members = t.members ?? [];
+        if (v instanceof BamlRef) {
+          for (let i = 0; i < members.length; i++) {
+            if (this.matchesRefType(members[i], v)) {
+              w.u8(16);
+              w.u32(i);
+              this.encodeMixed(members[i], v, w);
+              return;
+            }
+          }
+          throw new ArgError(`handle ${describeValue(v)} does not match any union member`);
+        }
+        for (const exactOnly of [true, false]) {
+          for (let i = 0; i < members.length; i++) {
+            if (exactOnly && !this.exactNativeMatch(members[i], v)) continue;
+            const mark = markArgs();
+            const p0 = w.p;
+            try {
+              w.u8(16);
+              w.u32(i);
+              this.encodeMixed(members[i], v, w);
+              return;
+            } catch {
+              w.p = p0;
+              rollbackArgs(mark);
+            }
+          }
+        }
+        throw new ArgError(`${describeValue(v)} does not match any union member`);
+      }
+      default:
+        encAny(v, w);
+    }
+  }
+
+  private exactNativeMatch(m: any, v: any): boolean {
+    switch (m.kind) {
+      case "null":
+        return v === null || v === undefined;
+      case "bool":
+        return typeof v === "boolean";
+      case "int":
+        return typeof v === "number" && Number.isInteger(v);
+      case "float":
+        return typeof v === "number";
+      case "bigint":
+        return typeof v === "bigint";
+      case "string":
+        return typeof v === "string";
+      case "bytes":
+        return v instanceof Uint8Array;
+      case "class": {
+        const td = this.describe.types[m.id];
+        const cls = hostType(td.qualified_name);
+        if (typeof cls === "function" && v instanceof cls) return true;
+        // Also match plain objects whose own keys match all required fields of this class.
+        if (v !== null && typeof v === "object" && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype) {
+          const fnames = new Set((td.fields ?? []).map((f: any) => f.name));
+          const vkeys = Object.keys(v);
+          const allRequiredPresent = (td.fields ?? []).every(
+            (f: any) => f.type.kind === "optional" || f.type.kind === "null" || Object.prototype.hasOwnProperty.call(v, f.name),
+          );
+          return allRequiredPresent && vkeys.every((k) => fnames.has(k));
+        }
+        return false;
+      }
+      case "enum": {
+        const td = this.describe.types[m.id];
+        return typeof v === "string" && (td.variants ?? []).includes(v);
+      }
+      case "literal":
+        return m.bigint ? typeof v === "bigint" && String(v) === m.value : v === m.value;
+      case "list":
+        return Array.isArray(v);
+      case "map":
+        return v instanceof Map || (v !== null && typeof v === "object" && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype);
+      case "tuple":
+        return Array.isArray(v) && v.length === (m.items ?? []).length;
+      default:
+        return false;
+    }
+  }
+
+  encodeClassFieldsMixed(td: any, v: any, w: Writer): void {
+    const fields = td.fields ?? [];
+    for (const fd of fields) {
+      const val = own(v, fd.name);
+      if (val === undefined && fd.type.kind !== "optional" && fd.type.kind !== "null") {
+        throw new ArgError(`${td.qualified_name} requires field \`${fd.name}\``);
+      }
+      try {
+        this.encodeMixed(fd.type, val === undefined ? null : val, w);
+      } catch (e) {
+        atField(e, fd.name);
+        throw e;
+      }
+    }
+  }
+
+  callSyncRef(fi: number, args: Uint8Array, ctl: Controls | null, fqn: string): unknown {
+    const frame = takeArgs();
+    let fid: number;
+    try {
+      fid = this.fid(fi, fqn);
+    } catch (e) {
+      this.abortFrame(frame);
+      throw e;
+    }
+    const r = this.runSync(TARGET_EXPORT | TARGET_RETURN_HANDLE, fid, args, frame, ctl, fqn, this.throwsByFid.get(fid));
+    const dec = this.funcRefDecoders[fi]!;
+    this.decoding++;
+    try {
+      return dec(r);
+    } finally {
+      this.decoding--;
+    }
+  }
+
+  callAsyncRef(fi: number, args: Uint8Array, ctl: Controls | null, fqn: string): Promise<unknown> {
+    const frame = takeArgs();
+    let fid: number;
+    try {
+      fid = this.fid(fi, fqn);
+    } catch (e) {
+      this.abortFrame(frame);
+      throw e;
+    }
+    const dec = this.funcRefDecoders[fi]!;
+    return this.runAsync(TARGET_EXPORT | TARGET_RETURN_HANDLE, fid, args, frame, ctl, fqn, dec, this.throwsByFid.get(fid));
+  }
+
+  async awaitFuture(fref: FutureRef<any>, timeoutMs = 0): Promise<unknown> {
+    if (this.broken !== null) throw new Error(`the BAML library cannot be used: ${this.broken}`);
+    const awaitFn = this.lib.futureAwait;
+    if (awaitFn === undefined) throw new NativeUnavailableError("baml_lib_future_await is not available in this library");
+    const hid = fref._requireLive();
+    const outCall = Buffer.alloc(8);
+    const frame: ArgFrame = { hostFns: [], pins: [fref._ref], tokens: [] };
+    fref._ref.pins += 1;
+    const rc = awaitFn(hid, TARGET_RETURN_HANDLE, BigInt(Math.max(0, Math.trunc(timeoutMs))), outCall);
+    if (rc !== OK) {
+      this.abortFrame(frame);
+      this.raiseRc(rc, hid);
+    }
+    const cid = Number(readU64(outCall, 0));
+    const okT = fref._okT;
+    const errT = fref._errT;
+    const dec = (r: Reader) => this.decodeAtRef(okT, r);
+    const resource = new AsyncResource("BamlFutureAwait");
+    const done = new Promise<[number, Buffer]>((resolve, reject) => {
+      this.running.set(cid, {
+        waiter: { resolve, reject },
+        frame,
+        resource,
+        decode: dec,
+        throwsType: errT,
+      });
+    });
+    this.watch();
+    const [status, data] = await done;
+    if (status !== RETURNED) this.throwCall(status, data, "Future.await", null, true, errT);
+    return dec(new Reader(data));
   }
 
   // -- calls -------------------------------------------------------------------
@@ -3027,9 +3776,7 @@ export class State {
    * as a host value) comes back as the same object, as today. */
   throwCall(status: number, data: Buffer, fqn: string, ctl: Controls | null, asynchronous: boolean, throwsType: any = null): never {
     if (status === THREW) {
-      // A thrown value of a call through a function value is read against
-      // the function type's throws type (it may name its union member).
-      const value = decAt(throwsType, new Reader(data));
+      const value = this.decodeAtRef(throwsType, new Reader(data));
       const original = hostErrorOf(this, value);
       if (original !== NONE) throw original;
       const className = classNameOf(value);
@@ -3075,7 +3822,10 @@ function hostArgs(data: Buffer, described: any): unknown[] {
   const r = new Reader(data);
   const n = r.u32();
   const out: unknown[] = new Array(n);
-  for (let i = 0; i < n; i++) out[i] = decAt(described?.params?.[i], r);
+  const st = state;
+  for (let i = 0; i < n; i++) {
+    out[i] = st !== null ? st.decodeAtRef(described?.params?.[i], r) : decAt(described?.params?.[i], r);
+  }
   return out;
 }
 
@@ -3518,6 +4268,10 @@ class NativeHandle {
  * collected (a call using it keeps it until that call ends). Native back end
  * only. */
 export function release(v: unknown): void {
+  if (v instanceof BamlRef || v instanceof BamlWeakRef) {
+    v.release();
+    return;
+  }
   if (v !== null && (typeof v === "object" || typeof v === "function")) owners.get(v as object)?.close();
 }
 
@@ -3629,7 +4383,12 @@ export function closure(spec: FnSpec, id: bigint): (...args: unknown[]) => Promi
     beginArgs();
     let target: bigint;
     try {
-      spec.args(values, w);
+      if (!containsBamlRef(values)) {
+        spec.args(values, w);
+      } else {
+        w.u32(values.length);
+        for (const val of values) encAny(val, w);
+      }
     } catch (e) {
       const fr = takeArgs();
       st.abortFrame(fr);
@@ -3649,9 +4408,9 @@ export function closure(spec: FnSpec, id: bigint): (...args: unknown[]) => Promi
     tref.pins += 1;
     (frame.keep ??= []).push(tref);
     const bytes = Buffer.from(w.bytes());
-    const ret = (r: Reader) => decAt(spec.described?.returns, r);
-    if (asynchronous) return st.runAsync(1, target, bytes, frame, ctl, "BAML closure", ret, spec.described?.throws);
-    const r = st.runSync(1, target, bytes, frame, ctl, "BAML closure", spec.described?.throws);
+    const ret = (r: Reader) => st.decodeAtRef(spec.described?.returns, r);
+    if (asynchronous) return st.runAsync(TARGET_CALLABLE | TARGET_RETURN_HANDLE, target, bytes, frame, ctl, "BAML closure", ret, spec.described?.throws);
+    const r = st.runSync(TARGET_CALLABLE | TARGET_RETURN_HANDLE, target, bytes, frame, ctl, "BAML closure", spec.described?.throws);
     st.decoding++;
     try {
       return ret(r);
@@ -3924,23 +4683,50 @@ export function functionSpec(
   names: readonly string[],
   encoders: readonly Enc[],
   absent: readonly Absent[],
-  decode: (r: Reader) => any,
+  _decode: (r: Reader) => any,
   mode: "sync" | "async" = "sync",
 ): any {
   let ok: boolean[] | null = codecs === null ? null : codecs.OK;
   const n = encoders.length;
   const start = (): Writer => {
-    // Load the library and bind the tables before the first encode, and say
-    // a function is not available before reading its arguments.
     if (ok === null || !ok[fi]) {
       prepare(fi, fqn);
       ok = codecs!.OK;
     }
     const w = writing++ === 0 ? W.reset() : new Writer(64);
-    // Host functions and handles the arguments send are collected for the
-    // call (a frame of their own: a getter can start another call).
     beginArgs();
     return w;
+  };
+  const encodeOne = (stCur: State, w: Writer, name: string, enc: Enc, abs: Absent, pty: any, x: any): void => {
+    if (x === undefined) {
+      writeAbsent(w, abs);
+      return;
+    }
+    if (x instanceof BamlRef && pty !== undefined && stCur.isHandleBearingDesc(pty) && stCur.matchesRefType(pty, x)) {
+      w.u8(ARG_HANDLE);
+      w.u64(x._live(name));
+      return;
+    }
+    if (pty !== undefined && (x instanceof BamlRef || containsBamlRef(x) || pty.kind === "future")) {
+      w.u8(ARG_MIXED);
+      stCur.encodeMixed(pty, x, w);
+      return;
+    }
+    const mark = markArgs();
+    const p0 = w.p;
+    try {
+      w.u8(ARG_PRESENT);
+      enc(x, w);
+    } catch (e) {
+      w.p = p0;
+      rollbackArgs(mark);
+      if (pty !== undefined && (x instanceof BamlRef || containsBamlRef(x))) {
+        w.u8(ARG_MIXED);
+        stCur.encodeMixed(pty, x, w);
+      } else {
+        throw e;
+      }
+    }
   };
   let encode: (a0?: any, a1?: any) => Uint8Array;
   if (n === 0) {
@@ -3956,14 +4742,13 @@ export function functionSpec(
     encode = (a0: any) => {
       const w = start();
       try {
-        if (a0 === undefined) writeAbsent(w, s0);
-        else {
-          w.u8(1);
-          e0(a0, w);
-        }
+        const stCur = state ?? ensure();
+        const pty = stCur.funcParamTypes[fi]?.[0];
+        encodeOne(stCur, w, n0, e0, s0, pty, a0);
         return w.bytes();
       } catch (e) {
         abortArgs();
+        if (e instanceof ReleasedHandleError) throw e;
         throw badArgument(fqn, e, n0);
       } finally {
         writing--;
@@ -3975,26 +4760,18 @@ export function functionSpec(
     const [n0, n1] = names;
     encode = (a0: any, a1: any) => {
       const w = start();
+      let curName = n0;
       try {
-        if (a0 === undefined) writeAbsent(w, s0);
-        else {
-          w.u8(1);
-          e0(a0, w);
-        }
-        try {
-          if (a1 === undefined) writeAbsent(w, s1);
-          else {
-            w.u8(1);
-            e1(a1, w);
-          }
-        } catch (e) {
-          if (e instanceof ArgError && e.param === undefined) e.param = n1;
-          throw e;
-        }
+        const stCur = state ?? ensure();
+        const ptys = stCur.funcParamTypes[fi];
+        encodeOne(stCur, w, n0, e0, s0, ptys?.[0], a0);
+        curName = n1;
+        encodeOne(stCur, w, n1, e1, s1, ptys?.[1], a1);
         return w.bytes();
       } catch (e) {
         abortArgs();
-        throw badArgument(fqn, e, e instanceof ArgError && e.param !== undefined ? e.param : n0);
+        if (e instanceof ReleasedHandleError) throw e;
+        throw badArgument(fqn, e, e instanceof ArgError && e.param !== undefined ? e.param : curName);
       } finally {
         writing--;
       }
@@ -4004,25 +4781,23 @@ export function functionSpec(
       const w = start();
       let i = 0;
       try {
+        const stCur = state ?? ensure();
+        const ptys = stCur.funcParamTypes[fi];
         for (; i < n; i++) {
-          const x = xs[i];
-          if (x === undefined) writeAbsent(w, absent[i]);
-          else {
-            w.u8(1);
-            encoders[i](x, w);
-          }
+          encodeOne(stCur, w, names[i], encoders[i], absent[i], ptys?.[i], xs[i]);
         }
         return w.bytes();
       } catch (e) {
         abortArgs();
+        if (e instanceof ReleasedHandleError) throw e;
         throw badArgument(fqn, e, names[i]);
       } finally {
         writing--;
       }
     };
   }
-  const sync = (bytes: Uint8Array, ctl: Controls | null): any => callSyncDecode(fi, bytes, ctl, fqn, decode);
-  const later = (bytes: Uint8Array, ctl: Controls | null): Promise<any> => callAsync(fi, bytes, ctl, fqn, decode);
+  const sync = (bytes: Uint8Array, ctl: Controls | null): any => (state ?? ensure()).callSyncRef(fi, bytes, ctl, fqn);
+  const later = (bytes: Uint8Array, ctl: Controls | null): Promise<any> => (state ?? ensure()).callAsyncRef(fi, bytes, ctl, fqn);
   if (mode === "async") {
     if (n === 0) return async (ctl: Controls | null) => await later(encode(), ctl);
     if (n === 1) return async (a0: any, ctl: Controls | null) => await later(encode(a0), ctl);
@@ -4034,3 +4809,726 @@ export function functionSpec(
   if (n === 2) return (a0: any, a1: any, ctl: Controls | null) => sync(encode(a0, a1), ctl);
   return (xs: any[], ctl: Controls | null) => sync(encode(xs), ctl);
 }
+
+// ---------------------------------------------------------------------------
+// Bridge3 v6 live handle proxies
+// ---------------------------------------------------------------------------
+
+/** Internal constructor tokens so generated `FooRef` subclasses run full JS
+ * class initialization (including own method arrows) without `Object.create`. */
+export const REF_HANDLE_TOKEN: unique symbol = Symbol("baml.refHandle");
+export const REF_ALLOC_TOKEN: unique symbol = Symbol("baml.refAlloc");
+
+function containsBamlRef(v: unknown, seen?: Set<unknown>): boolean {
+  if (v instanceof BamlRef) return true;
+  if (v === null || v === undefined || typeof v !== "object") return false;
+  if (v instanceof Uint8Array || v instanceof Date) return false;
+  if (seen === undefined) seen = new Set();
+  if (seen.has(v)) return false;
+  seen.add(v);
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) if (containsBamlRef(v[i], seen)) return true;
+    return false;
+  }
+  if (v instanceof Map) {
+    for (const [k, val] of v.entries()) {
+      if (containsBamlRef(k, seen) || containsBamlRef(val, seen)) return true;
+    }
+    return false;
+  }
+  for (const k of Object.keys(v)) {
+    if (containsBamlRef((v as Record<string, unknown>)[k], seen)) return true;
+  }
+  return false;
+}
+
+function withHandleOpFrame<T>(st: State, encodeFn: (w: Writer) => void, callFn: (bytes: Uint8Array) => T): T {
+  const w = new Writer(64);
+  beginArgs();
+  try {
+    encodeFn(w);
+  } catch (e) {
+    const f = takeArgs();
+    st.abortFrame(f);
+    throw e;
+  }
+  const frame = takeArgs();
+  const bytes = Buffer.from(w.bytes());
+  try {
+    const out = callFn(bytes);
+    st.commitTokens(frame);
+    st.finishFrame(frame);
+    return out;
+  } catch (e) {
+    st.abortFrame(frame);
+    throw e;
+  }
+}
+
+export class BamlRef {
+  static $bamlQn = "";
+  static $bamlTypeId: number | null = null;
+  static $bamlFieldsDesc: any[] = [];
+  static $bamlFieldIndex = new Map<string, number>();
+
+  readonly _st: State;
+  readonly _hid: bigint;
+  readonly _typeKey: string;
+  readonly _ref: HandleRef;
+  readonly _kind: number;
+  readonly _typeId: number | null;
+  readonly _descTy: any;
+  _released = false;
+
+  constructor(token: unknown, a?: any, b?: any, c?: any, d?: any, e?: any, f?: any) {
+    if (token === REF_ALLOC_TOKEN) {
+      const cls: typeof BamlRef = a;
+      const init: Record<string, unknown> = b ?? {};
+      const st = state ?? ensure();
+      const tid = cls.$bamlTypeId;
+      if (tid === null) {
+        throw new NativeUnavailableError(`\`${cls.name}\` is not bound in this native library`);
+      }
+      const td = st.describe.types[tid];
+      const outHandle = Buffer.alloc(8);
+      withHandleOpFrame(
+        st,
+        (w) => st.encodeClassFieldsMixed(td, init, w),
+        (bytes) => {
+          const rc = st.lib.alloc!(tid, bytes, bytes.length, outHandle);
+          if (rc !== OK) st.raiseRc(rc);
+        },
+      );
+      const hid = readU64(outHandle, 0);
+      const typeKey = `instance:${tid}`;
+      this._st = st;
+      this._hid = hid;
+      this._typeKey = typeKey;
+      this._kind = HANDLE_KIND_INSTANCE;
+      this._typeId = tid;
+      this._descTy = { kind: "class", id: tid };
+      const ref = new HandleRef(hid, st);
+      this._ref = ref;
+      st.refFinalizer.register(this, ref, ref);
+      st.intern.set(`${hid}:${typeKey}`, new WeakRef(this));
+      return;
+    }
+    if (token !== REF_HANDLE_TOKEN || a === undefined || b === undefined || c === undefined) {
+      throw new TypeError("BamlRef cannot be constructed directly");
+    }
+    const st: State = a;
+    const hid: bigint = b;
+    const typeKey: string = c;
+    const kind: number | undefined = d;
+    const tid: number | null | undefined = e;
+    const descTy: any = f;
+    this._st = st;
+    this._hid = hid;
+    this._typeKey = typeKey;
+    const cls = this.constructor as typeof BamlRef;
+    this._kind = kind ?? HANDLE_KIND_INSTANCE;
+    this._typeId = tid !== undefined ? tid : cls.$bamlTypeId;
+    this._descTy = descTy ?? (this._typeId !== null ? { kind: "class", id: this._typeId } : undefined);
+    const ref = new HandleRef(hid, st);
+    this._ref = ref;
+    st.refFinalizer.register(this, ref, ref);
+  }
+
+  _requireLive(): bigint {
+    if (this._released || this._ref.closed) {
+      throw new ReleasedHandleError(`${this.constructor.name} handle 0x${this._hid.toString(16)} was released`);
+    }
+    return this._hid;
+  }
+
+  _live(what: string): bigint {
+    if (this._released || this._ref.closed) {
+      throw new ReleasedHandleError(`${what} handle 0x${this._hid.toString(16)} was released`);
+    }
+    return this._ref.live(what);
+  }
+
+  release(): void {
+    if (this._released) return;
+    this._released = true;
+    const key = `${this._hid}:${this._typeKey}`;
+    if (this._st.intern.get(key)?.deref() === this) {
+      this._st.intern.delete(key);
+    }
+    this._st.refFinalizer.unregister(this._ref);
+    this._ref.close();
+  }
+
+  [Symbol.dispose](): void {
+    this.release();
+  }
+
+  equals(other: unknown): boolean {
+    return other instanceof BamlRef && this._hid === other._hid && this._st === other._st;
+  }
+
+  repr(): string {
+    if (this._released || this._ref.closed) {
+      return `<${this.constructor.name} released 0x${this._hid.toString(16)}>`;
+    }
+    const fn = this._st.lib.repr;
+    if (fn === undefined) return `<${this.constructor.name} 0x${this._hid.toString(16)}>`;
+    const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(this._hid, out, cap, outLen, outTake), this._hid);
+    return bytes.toString("utf8");
+  }
+
+  toString(): string {
+    try {
+      return this.repr();
+    } catch {
+      return `<${this.constructor.name} 0x${this._hid.toString(16)}>`;
+    }
+  }
+
+  snapshot(): any {
+    const hid = this._requireLive();
+    const fn = this._st.lib.snapshot!;
+    const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(hid, out, cap, outLen, outTake), hid);
+    return decAny(new Reader(bytes));
+  }
+
+  downgrade(): BamlWeakRef<any> {
+    const hid = this._requireLive();
+    const outWeak = Buffer.alloc(8);
+    const rc = this._st.lib.handleDowngrade!(hid, outWeak);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+    const weakId = readU64(outWeak, 0);
+    const kind = this._kind;
+    const tid = this._typeId ?? 0xffffffff;
+    const descTy = this._descTy;
+    return new BamlWeakRef(this._st, weakId, (strongHid) => this._st.wrapRefHandle(strongHid, kind, tid, descTy) as any);
+  }
+
+  _fieldGet(fieldName: string): any {
+    const hid = this._requireLive();
+    const cls = this.constructor as typeof BamlRef;
+    const tid = cls.$bamlTypeId!;
+    const idx = cls.$bamlFieldIndex.get(fieldName)!;
+    const fdesc = cls.$bamlFieldsDesc[idx].type;
+    const fn = this._st.lib.fieldGet!;
+    const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(hid, tid, idx, out, cap, outLen, outTake), hid);
+    return this._st.decodeAtRef(fdesc, new Reader(bytes));
+  }
+
+  _fieldSet(fieldName: string, value: unknown): void {
+    const hid = this._requireLive();
+    const cls = this.constructor as typeof BamlRef;
+    const tid = cls.$bamlTypeId!;
+    const idx = cls.$bamlFieldIndex.get(fieldName)!;
+    const fdesc = cls.$bamlFieldsDesc[idx].type;
+    const fn = this._st.lib.fieldSet!;
+    withHandleOpFrame(
+      this._st,
+      (w) => this._st.encodeMixed(fdesc, value, w),
+      (bytes) => {
+        const rc = fn(hid, tid, idx, bytes, bytes.length);
+        if (rc !== OK) this._st.raiseRc(rc, hid);
+      },
+    );
+  }
+
+  static _allocInit<T extends BamlRef>(this: any, init: Record<string, unknown>): T {
+    const st = state ?? ensure();
+    const tid: number | null = this.$bamlTypeId;
+    if (tid === null) {
+      throw new NativeUnavailableError(`\`${this.name}\` is not bound in this native library`);
+    }
+    const td = st.describe.types[tid];
+    const outHandle = Buffer.alloc(8);
+    withHandleOpFrame(
+      st,
+      (w) => st.encodeClassFieldsMixed(td, init, w),
+      (bytes) => {
+        const rc = st.lib.alloc!(tid, bytes, bytes.length, outHandle);
+        if (rc !== OK) st.raiseRc(rc);
+      },
+    );
+    const hid = readU64(outHandle, 0);
+    return st.internProxy(hid, `instance:${tid}`, (s, h, tk) => new this(REF_HANDLE_TOKEN, s, h, tk));
+  }
+}
+
+export class BamlWeakRef<T extends BamlRef = BamlRef> {
+  private readonly _st: State;
+  private readonly _weakId: bigint;
+  private readonly _wrap: (hid: bigint) => T;
+  private readonly _token: { st: State; weakId: bigint };
+  private _released = false;
+
+  constructor(st: State, weakId: bigint, wrap: (hid: bigint) => T) {
+    this._st = st;
+    this._weakId = weakId;
+    this._wrap = wrap;
+    this._token = { st, weakId };
+    st.weakFinalizer.register(this, this._token, this._token);
+  }
+
+  upgrade(): T | null {
+    if (this._released) {
+      throw new ReleasedHandleError(`BamlWeakRef 0x${this._weakId.toString(16)} was released`);
+    }
+    const outHandle = Buffer.alloc(8);
+    const rc = this._st.lib.handleUpgrade!(this._weakId, outHandle);
+    if (rc === EMPTY) return null;
+    if (rc !== OK) this._st.raiseRc(rc, this._weakId);
+    const hid = readU64(outHandle, 0);
+    if (hid === 0n) return null;
+    return this._wrap(hid);
+  }
+
+  release(): void {
+    if (this._released) return;
+    this._released = true;
+    this._st.weakFinalizer.unregister(this._token);
+    if (this._st === state && this._st.broken === null) {
+      this._st.lib.handleWeakRelease?.(this._weakId);
+    }
+  }
+
+  [Symbol.dispose](): void {
+    this.release();
+  }
+}
+
+export class StringRef extends BamlRef {
+  constructor(token: unknown, st: State, hid: bigint, typeKey: string) {
+    super(token, st, hid, typeKey, HANDLE_KIND_STRING, null, { kind: "string" });
+  }
+
+  get length(): number {
+    const hid = this._requireLive();
+    const out = Buffer.alloc(8);
+    const rc = this._st.lib.stringLen!(hid, out);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+    return Number(readU64(out, 0));
+  }
+
+  override snapshot(): string {
+    return super.snapshot() as string;
+  }
+}
+
+export class BytesRef extends BamlRef {
+  constructor(token: unknown, st: State, hid: bigint, typeKey: string) {
+    super(token, st, hid, typeKey, HANDLE_KIND_BYTES, null, { kind: "bytes" });
+  }
+
+  get length(): number {
+    const hid = this._requireLive();
+    const out = Buffer.alloc(8);
+    const rc = this._st.lib.bytesLen!(hid, out);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+    return Number(readU64(out, 0));
+  }
+
+  readAt(offset: number, length: number): Uint8Array {
+    const hid = this._requireLive();
+    if (offset < 0 || length < 0) throw new RangeError(`invalid range offset=${offset}, length=${length}`);
+    if (length === 0) return new Uint8Array(0);
+    const buf = Buffer.allocUnsafe(length);
+    const outRead = Buffer.alloc(8);
+    const rc = this._st.lib.bytesReadAt!(hid, BigInt(offset), buf, length, outRead);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+    const n = Number(readU64(outRead, 0));
+    return new Uint8Array(buf.subarray(0, n));
+  }
+
+  writeAt(offset: number, data: Uint8Array): void {
+    const hid = this._requireLive();
+    if (offset < 0) throw new RangeError(`negative offset ${offset}`);
+    const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+    const rc = this._st.lib.bytesWriteAt!(hid, BigInt(offset), buf, buf.length);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+  }
+
+  override snapshot(): Uint8Array {
+    const hid = this._requireLive();
+    const fn = this._st.lib.snapshot!;
+    const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(hid, out, cap, outLen, outTake), hid);
+    const r = new Reader(bytes);
+    const tag = r.u8();
+    if (tag !== 5) throw new TypeMismatchError(`expected bytes snapshot tag 5, got ${tag}`);
+    return r.bytesValue();
+  }
+}
+
+export class BigIntRef extends BamlRef {
+  constructor(token: unknown, st: State, hid: bigint, typeKey: string) {
+    super(token, st, hid, typeKey, HANDLE_KIND_BIGINT, null, { kind: "bigint" });
+  }
+
+  override snapshot(): bigint {
+    return super.snapshot() as bigint;
+  }
+}
+
+export class ListRef<T = unknown> extends BamlRef {
+  readonly _elemT: any;
+
+  constructor(token: unknown, st: State, hid: bigint, typeKey: string, elemT: any) {
+    super(token, st, hid, typeKey, HANDLE_KIND_LIST, null, { kind: "list", of: elemT });
+    this._elemT = elemT;
+  }
+
+  get length(): number {
+    const hid = this._requireLive();
+    const out = Buffer.alloc(8);
+    const rc = this._st.lib.listLen!(hid, out);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+    return Number(readU64(out, 0));
+  }
+
+  get(index: number): T {
+    const hid = this._requireLive();
+    if (index < 0) throw new RangeError(`negative index ${index}`);
+    const fn = this._st.lib.listGet!;
+    const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(hid, BigInt(index), out, cap, outLen, outTake), hid);
+    return this._st.decodeAtRef(this._elemT, new Reader(bytes)) as T;
+  }
+
+  set(index: number, value: unknown): void {
+    const hid = this._requireLive();
+    if (index < 0) throw new RangeError(`negative index ${index}`);
+    const elemT = this._elemT ?? { kind: "unknown" };
+    const fn = this._st.lib.listSet!;
+    withHandleOpFrame(
+      this._st,
+      (w) => this._st.encodeMixed(elemT, value, w),
+      (bytes) => {
+        const rc = fn(hid, BigInt(index), bytes, bytes.length);
+        if (rc !== OK) this._st.raiseRc(rc, hid);
+      },
+    );
+  }
+
+  push(value: unknown): void {
+    const hid = this._requireLive();
+    const elemT = this._elemT ?? { kind: "unknown" };
+    const fn = this._st.lib.listPush!;
+    withHandleOpFrame(
+      this._st,
+      (w) => this._st.encodeMixed(elemT, value, w),
+      (bytes) => {
+        const rc = fn(hid, bytes, bytes.length);
+        if (rc !== OK) this._st.raiseRc(rc, hid);
+      },
+    );
+  }
+
+  insert(index: number, value: unknown): void {
+    const hid = this._requireLive();
+    if (index < 0) throw new RangeError(`negative index ${index}`);
+    const elemT = this._elemT ?? { kind: "unknown" };
+    const fn = this._st.lib.listInsert!;
+    withHandleOpFrame(
+      this._st,
+      (w) => this._st.encodeMixed(elemT, value, w),
+      (bytes) => {
+        const rc = fn(hid, BigInt(index), bytes, bytes.length);
+        if (rc !== OK) this._st.raiseRc(rc, hid);
+      },
+    );
+  }
+
+  pop(): T | undefined {
+    const hid = this._requireLive();
+    const fn = this._st.lib.listPop!;
+    const out = Buffer.allocUnsafe(OUT_CAP);
+    const outLen = Buffer.alloc(8);
+    const outTake = Buffer.alloc(8);
+    const rc = fn(hid, out, OUT_CAP, outLen, outTake);
+    if (rc === EMPTY) return undefined;
+    let bytes: Buffer;
+    if (rc === OK) {
+      bytes = out.subarray(0, Number(readU64(outLen, 0)));
+    } else if (rc === TOO_SMALL) {
+      const n = Number(readU64(outLen, 0));
+      const big = Buffer.allocUnsafe(n);
+      const got = Buffer.alloc(8);
+      const rc2 = this._st.lib.take(Number(readU64(outTake, 0)), big, n, got);
+      if (rc2 !== OK) this._st.raiseRc(rc2, hid);
+      bytes = big.subarray(0, Number(readU64(got, 0)));
+    } else {
+      this._st.raiseRc(rc, hid);
+    }
+    return this._st.decodeAtRef(this._elemT, new Reader(bytes)) as T;
+  }
+
+  remove(index: number): T {
+    const hid = this._requireLive();
+    if (index < 0) throw new RangeError(`negative index ${index}`);
+    const fn = this._st.lib.listRemove!;
+    const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(hid, BigInt(index), out, cap, outLen, outTake), hid);
+    return this._st.decodeAtRef(this._elemT, new Reader(bytes)) as T;
+  }
+
+  slice(start: number, end: number): T[] {
+    const hid = this._requireLive();
+    const fn = this._st.lib.listSlice!;
+    const bytes = this._st.runStaged(
+      (out, cap, outLen, outTake) => fn(hid, BigInt(Math.max(0, start)), BigInt(Math.max(0, end)), out, cap, outLen, outTake),
+      hid,
+    );
+    const r = new Reader(bytes);
+    const n = r.u32();
+    const res: T[] = new Array(n);
+    for (let i = 0; i < n; i++) res[i] = this._st.decodeAtRef(this._elemT, r) as T;
+    return res;
+  }
+
+  clear(): void {
+    const hid = this._requireLive();
+    const rc = this._st.lib.listClear!(hid);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+  }
+
+  [Symbol.iterator](): IterableIterator<T> {
+    return this.slice(0, this.length)[Symbol.iterator]();
+  }
+}
+
+export class MapRef<K = string, V = unknown> extends BamlRef {
+  readonly _keyT: any;
+  readonly _valT: any;
+
+  constructor(token: unknown, st: State, hid: bigint, typeKey: string, keyT: any, valT: any) {
+    super(token, st, hid, typeKey, HANDLE_KIND_MAP, null, { kind: "map", key: keyT, value: valT });
+    this._keyT = keyT ?? { kind: "string" };
+    this._valT = valT;
+  }
+
+  get size(): number {
+    const hid = this._requireLive();
+    const out = Buffer.alloc(8);
+    const rc = this._st.lib.mapLen!(hid, out);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+    return Number(readU64(out, 0));
+  }
+
+  has(key: K): boolean {
+    const hid = this._requireLive();
+    const outPresent = Buffer.alloc(1);
+    withHandleOpFrame(
+      this._st,
+      (w) => this._st.encodeMixed(this._keyT, key, w),
+      (bytes) => {
+        const rc = this._st.lib.mapHas!(hid, bytes, bytes.length, outPresent);
+        if (rc !== OK) this._st.raiseRc(rc, hid);
+      },
+    );
+    return outPresent[0] !== 0;
+  }
+
+  getEntry(key: K): { found: true; value: V } | { found: false } {
+    const hid = this._requireLive();
+    const outPresent = Buffer.alloc(1);
+    const fn = this._st.lib.mapGet!;
+    const bytes = withHandleOpFrame(
+      this._st,
+      (w) => this._st.encodeMixed(this._keyT, key, w),
+      (kbytes) =>
+        this._st.runStaged(
+          (out, cap, outLen, outTake) => fn(hid, kbytes, kbytes.length, outPresent, out, cap, outLen, outTake),
+          hid,
+        ),
+    );
+    if (outPresent[0] === 0) return { found: false };
+    return { found: true, value: this._st.decodeAtRef(this._valT, new Reader(bytes)) as V };
+  }
+
+  get(key: K): V | undefined {
+    const e = this.getEntry(key);
+    return e.found ? e.value : undefined;
+  }
+
+  set(key: K, value: unknown): void {
+    const hid = this._requireLive();
+    const valT = this._valT ?? { kind: "unknown" };
+    const fn = this._st.lib.mapSet!;
+    const kw = new Writer(32);
+    const vw = new Writer(64);
+    beginArgs();
+    try {
+      this._st.encodeMixed(this._keyT, key, kw);
+      this._st.encodeMixed(valT, value, vw);
+    } catch (e) {
+      this._st.abortFrame(takeArgs());
+      throw e;
+    }
+    const frame = takeArgs();
+    const kbytes = Buffer.from(kw.bytes());
+    const vbytes = Buffer.from(vw.bytes());
+    try {
+      const rc = fn(hid, kbytes, kbytes.length, vbytes, vbytes.length);
+      if (rc !== OK) this._st.raiseRc(rc, hid);
+      this._st.commitTokens(frame);
+      this._st.finishFrame(frame);
+    } catch (e) {
+      this._st.abortFrame(frame);
+      throw e;
+    }
+  }
+
+  delete(key: K): V | undefined {
+    const hid = this._requireLive();
+    const outPresent = Buffer.alloc(1);
+    const fn = this._st.lib.mapDelete!;
+    const bytes = withHandleOpFrame(
+      this._st,
+      (w) => this._st.encodeMixed(this._keyT, key, w),
+      (kbytes) =>
+        this._st.runStaged(
+          (out, cap, outLen, outTake) => fn(hid, kbytes, kbytes.length, outPresent, out, cap, outLen, outTake),
+          hid,
+        ),
+    );
+    if (outPresent[0] === 0) return undefined;
+    return this._st.decodeAtRef(this._valT, new Reader(bytes)) as V;
+  }
+
+  keys(): K[] {
+    const hid = this._requireLive();
+    const fn = this._st.lib.mapKeys!;
+    const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(hid, out, cap, outLen, outTake), hid);
+    const r = new Reader(bytes);
+    const n = r.u32();
+    const out: K[] = new Array(n);
+    for (let i = 0; i < n; i++) out[i] = decAny(r) as K;
+    return out;
+  }
+
+  entries(): [K, V][] {
+    const hid = this._requireLive();
+    const fn = this._st.lib.mapEntries!;
+    const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(hid, out, cap, outLen, outTake), hid);
+    const r = new Reader(bytes);
+    const n = r.u32();
+    const out: [K, V][] = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const k = decAny(r) as K;
+      const v = this._st.decodeAtRef(this._valT, r) as V;
+      out[i] = [k, v];
+    }
+    return out;
+  }
+
+  values(): V[] {
+    return this.entries().map(([, v]) => v);
+  }
+
+  clear(): void {
+    const hid = this._requireLive();
+    const rc = this._st.lib.mapClear!(hid);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+  }
+
+  [Symbol.iterator](): IterableIterator<[K, V]> {
+    return this.entries()[Symbol.iterator]();
+  }
+}
+
+export class TupleRef<T extends readonly unknown[] = readonly unknown[]> extends BamlRef {
+  readonly _itemsT: any[] | undefined;
+
+  constructor(token: unknown, st: State, hid: bigint, typeKey: string, itemsT?: any[]) {
+    super(token, st, hid, typeKey, HANDLE_KIND_TUPLE, null, { kind: "tuple", items: itemsT });
+    this._itemsT = itemsT;
+  }
+
+  get length(): number {
+    const hid = this._requireLive();
+    const out = Buffer.alloc(8);
+    const rc = this._st.lib.tupleLen!(hid, out);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+    return Number(readU64(out, 0));
+  }
+
+  get<I extends number>(index: I): T[I] {
+    const hid = this._requireLive();
+    if (index < 0) throw new RangeError(`negative index ${index}`);
+    const fn = this._st.lib.tupleGet!;
+    const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(hid, BigInt(index), out, cap, outLen, outTake), hid);
+    const itemT = this._itemsT !== undefined ? this._itemsT[index] : undefined;
+    return this._st.decodeAtRef(itemT, new Reader(bytes)) as T[I];
+  }
+}
+
+/** Live handle to an in-flight BAML `Future<T, E>` on `bex2_heap`.
+ * Intentionally NOT a JS thenable (no `.then()`), so `async` functions
+ * returning `Promise<FutureRef<T>>` never auto-unwrap it. Call `.toPromise()`. */
+export class FutureRef<T = unknown> extends BamlRef {
+  readonly _okT: any;
+  readonly _errT: any;
+
+  constructor(token: unknown, st: State, hid: bigint, typeKey: string, okT: any, errT: any) {
+    super(token, st, hid, typeKey, HANDLE_KIND_FUTURE, null, { kind: "future", of: okT, throws: errT });
+    this._okT = okT;
+    this._errT = errT;
+  }
+
+  toPromise(timeoutMs = 0): Promise<T> {
+    this._requireLive();
+    return this._st.awaitFuture(this, timeoutMs) as Promise<T>;
+  }
+
+  cancel(): boolean {
+    const hid = this._requireLive();
+    const out = Buffer.alloc(1);
+    const rc = this._st.lib.futureCancel!(hid, out);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+    return out[0] !== 0;
+  }
+}
+
+/** Returns JSON-safe Bridge3 ABI metadata (no raw `bigint`). */
+export function abiInfo(): { format: number; capabilities: string[]; handles: boolean; interfaceDigest: string } {
+  return (state ?? ensure()).abiInfo();
+}
+
+/** Returns live runtime counters from `baml_lib_stats`. */
+export function nativeStats(): Record<string, number> {
+  return (state ?? ensure()).lib.stats();
+}
+
+hooks.refHandleEncode = (v: unknown, w: Writer): boolean => {
+  if (v instanceof BamlRef) {
+    const hid = v._live(v.constructor.name);
+    w.u8(TAG_REF_HANDLE);
+    w.u64(hid);
+    w.u8(v._kind);
+    w.u32(v._typeId ?? 0xffffffff);
+    return true;
+  }
+  if (typeof v === "function") {
+    const ref = owners.get(v);
+    if (ref !== undefined && closureSpecs.has(v)) {
+      w.u8(TAG_REF_HANDLE);
+      w.u64(ref.live("this BAML closure"));
+      w.u8(HANDLE_KIND_FUNCTION);
+      w.u32(0xffffffff);
+      return true;
+    }
+  }
+  return false;
+};
+
+hooks.refHandleWrap = (id: bigint, kind: number, tid: number, descTy?: any): unknown => {
+  return (state ?? ensure()).wrapRefHandle(id, kind, tid, descTy);
+};
+
+hooks.refClassName = (v: unknown): string | undefined => {
+  if (v instanceof BamlRef) {
+    const qn = (v.constructor as typeof BamlRef).$bamlQn;
+    if (qn) return fqnOf(qn);
+    if (v._typeId !== null && state !== null && v._typeId < state.describe.types.length) {
+      return fqnOf(state.describe.types[v._typeId].qualified_name);
+    }
+    return v.constructor.name;
+  }
+  return undefined;
+};

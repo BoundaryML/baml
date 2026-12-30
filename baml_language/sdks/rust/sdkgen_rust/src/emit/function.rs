@@ -21,6 +21,8 @@ use crate::{
 pub(crate) enum Receiver {
     None,
     RefSelf,
+    /// Instance method on a Bridge3 `<Class>Ref` handle (`&self` sends `ARG_HANDLE`).
+    RefHandle,
 }
 
 /// Emit the sync + async bindings for a free function, or a skip warning
@@ -187,10 +189,35 @@ fn emit_binding_in(
         .map(|argument| names.param(callable, &argument.name))
         .collect();
 
-    let ret = translate_ty::translate(&function.return_type, &gctx)
-        .map_err(|u| skip(format!("return: {}", u.reason)))?;
+    let is_hidden_iface_method = matches!(
+        callable,
+        CallableId::Method { class, method }
+            if ctx.analysis.hidden_methods.contains(&(class.clone(), method.to_string()))
+    );
+    let bridge3_ref_mode = native_backend
+        && own_params.is_empty()
+        && class_params.is_empty()
+        && !is_hidden_iface_method;
+
+    let ret = if bridge3_ref_mode {
+        crate::bridge3::ref_ty(&function.return_type, &gctx)
+            .map_err(|u| skip(format!("return: {}", u.reason)))?
+    } else {
+        translate_ty::translate(&function.return_type, &gctx)
+            .map_err(|u| skip(format!("return: {}", u.reason)))?
+    };
     let throws = match &function.throws {
         None => quote! { ::core::convert::Infallible },
+        Some(ty) if bridge3_ref_mode => {
+            if let Some(filtered) = crate::unions::filter_throws_type(ty, gctx.analysis) {
+                crate::bridge3::ref_ty(&filtered, &gctx)
+                    .or_else(|_| translate_ty::translate_throws(ty, &gctx))
+                    .map_err(|u| skip(format!("throws contract: {}", u.reason)))?
+            } else {
+                translate_ty::translate_throws(ty, &gctx)
+                    .map_err(|u| skip(format!("throws contract: {}", u.reason)))?
+            }
+        }
         Some(ty) => translate_ty::translate_throws(ty, &gctx)
             .map_err(|u| skip(format!("throws contract: {}", u.reason)))?,
     };
@@ -222,6 +249,8 @@ fn emit_binding_in(
     let mut params = Vec::new();
     let mut converts = Vec::new();
     let mut native_params: Vec<crate::native::Param<'_>> = Vec::new();
+    let mut ref_params: Vec<crate::native::RefParam<'_>> = Vec::new();
+    let mut needs_bridge3_lt = false;
     let mut argument_stmts = Vec::new();
     // Callable parameters contribute two generic parameters each — the
     // closure type and its `HostCallback` marker — merged into the binding's
@@ -254,7 +283,7 @@ fn emit_binding_in(
                 ret,
                 throws: cb_throws,
                 host_params,
-            } = translate_callable(&arg.ty, &gctx)
+            } = translate_callable(&arg.ty, &gctx, bridge3_ref_mode)
                 .map_err(|u| skip(format!("callback `{arg_name}`: {}", u.reason)))?;
             if native_backend {
                 // The closure is registered as a host function when the
@@ -288,6 +317,12 @@ fn emit_binding_in(
                     ty: &arg.ty,
                     has_default: false,
                     value: quote! { #param },
+                });
+                ref_params.push(crate::native::RefParam {
+                    baml_name: arg_name,
+                    ty: &arg.ty,
+                    has_default: false,
+                    encode_arg: quote! { __w.present(); __w.host_fn(#param); },
                 });
                 continue;
             }
@@ -340,6 +375,43 @@ fn emit_binding_in(
             });
             continue;
         }
+        if bridge3_ref_mode && arg.default.is_none() {
+            // Rebind parameters named `__w` / `__r` so they never collide with
+            // the closure's writer/reader parameters in `function_bodies_ref`.
+            let safe_param = if *param_name == "__w" || *param_name == "__r" {
+                let rebound = format_ident!("__baml_arg_{param_name}");
+                converts.push(quote! { let #rebound = #param; });
+                rebound
+            } else {
+                param.clone()
+            };
+            let mp = crate::bridge3::mixed_param(&safe_param, &arg.ty, &gctx)
+                .map_err(|u| skip(format!("argument `{arg_name}`: {}", u.reason)))?;
+            needs_bridge3_lt |= mp.needs_lt;
+            let decl = if safe_param != param {
+                // Keep the original public parameter name in the signature.
+                let ty_tokens = mp.decl.to_string();
+                let after_colon = ty_tokens
+                    .split_once(':')
+                    .map(|(_, rhs)| rhs)
+                    .unwrap_or("()");
+                let rhs: TokenStream = after_colon.parse().unwrap_or_default();
+                quote! { #param: #rhs }
+            } else {
+                mp.decl
+            };
+            params.push(decl);
+            if !mp.convert.is_empty() {
+                converts.push(mp.convert);
+            }
+            ref_params.push(crate::native::RefParam {
+                baml_name: arg_name,
+                ty: &arg.ty,
+                has_default: false,
+                encode_arg: mp.encode_arg,
+            });
+            continue;
+        }
         let ty = translate_ty::translate(&arg.ty, &gctx)
             .map_err(|u| skip(format!("argument `{arg_name}`: {}", u.reason)))?;
         let slot = if native_backend {
@@ -364,6 +436,20 @@ fn emit_binding_in(
             has_default: arg.default.is_some(),
             value: native_value,
         });
+        if bridge3_ref_mode {
+            let inner = crate::native::encode_value(&arg.ty, &quote! { __set }, &gctx);
+            ref_params.push(crate::native::RefParam {
+                baml_name: arg_name,
+                ty: &arg.ty,
+                has_default: true,
+                encode_arg: quote! {
+                    match &#param {
+                        crate::baml_bridge::OptionalArg::Unset => __w.absent(),
+                        crate::baml_bridge::OptionalArg::Set(__set) => { __w.present(); #inner }
+                    }
+                },
+            });
+        }
         if arg.default.is_some() {
             // A defaulted BAML parameter: the wrapper accepts anything
             // convertible into `OptionalArg` so call sites pass a plain
@@ -420,7 +506,8 @@ fn emit_binding_in(
         Receiver::RefSelf => {
             append_by_value_note(&mut doc_attrs, ByValueSubject::ReceiverAndArguments);
         }
-        Receiver::None if !function.arguments.is_empty() => {
+        Receiver::RefHandle => {}
+        Receiver::None if !function.arguments.is_empty() && !bridge3_ref_mode => {
             append_by_value_note(&mut doc_attrs, ByValueSubject::Arguments);
         }
         Receiver::None => {}
@@ -431,7 +518,7 @@ fn emit_binding_in(
 
     let self_param = match receiver {
         Receiver::None => TokenStream::new(),
-        Receiver::RefSelf => quote! { &self, },
+        Receiver::RefSelf | Receiver::RefHandle => quote! { &self, },
     };
     let binding = |binding| idents::ident(names.binding(callable, binding));
     let fn_name = binding(Binding::Direct);
@@ -450,7 +537,8 @@ fn emit_binding_in(
     let result_ty = quote! { ::std::result::Result<#ret, crate::baml_bridge::Error<#throws>> };
     // The receiver counts toward clippy's tally (`self` is one of the
     // `fn_decl` inputs), so it counts here too.
-    let arg_count = function.arguments.len() + usize::from(matches!(receiver, Receiver::RefSelf));
+    let arg_count = function.arguments.len()
+        + usize::from(matches!(receiver, Receiver::RefSelf | Receiver::RefHandle));
     let too_many_arguments_attr = if arg_count > 7 {
         quote! { #[allow(clippy::too_many_arguments)] }
     } else {
@@ -460,7 +548,7 @@ fn emit_binding_in(
     // renamed merely because one matches a conventional Rust trait method
     // such as `clone`. The generated binding intentionally remains an
     // inherent method.
-    let schema_method_name_attr = if matches!(receiver, Receiver::RefSelf) {
+    let schema_method_name_attr = if matches!(receiver, Receiver::RefSelf | Receiver::RefHandle) {
         quote! { #[allow(clippy::should_implement_trait)] }
     } else {
         TokenStream::new()
@@ -485,27 +573,32 @@ fn emit_binding_in(
     // A parameter a projection reads (`T.Item`) also implements the
     // interface's trait: `T: BamlValue + Source`.
     let projection_bounds = crate::projections::bounds(function);
-    let mut generic_decls: Vec<TokenStream> = own_params
-        .iter()
-        .map(|param| {
-            let ident = idents::ident(param);
-            let traits = projection_bounds
-                .get(param)
-                .into_iter()
-                .flatten()
-                .filter(|interface| ctx.analysis.is_emitted(interface))
-                .map(|interface| crate::translate_ty::type_path(interface, ctx.analysis));
-            quote! { #ident: crate::baml_bridge::BamlValue #(+ #traits)* }
-        })
-        .chain(effect_params.iter().map(|param| {
-            let ident = idents::ident(param);
-            if native {
-                quote! { #ident: crate::baml_bridge::BamlThrows }
-            } else {
-                quote! { #ident: crate::baml_bridge::BamlValue }
-            }
-        }))
-        .collect();
+    let mut generic_decls: Vec<TokenStream> = Vec::new();
+    if needs_bridge3_lt {
+        generic_decls.push(quote! { '__baml_a });
+    }
+    generic_decls.extend(
+        own_params
+            .iter()
+            .map(|param| {
+                let ident = idents::ident(param);
+                let traits = projection_bounds
+                    .get(param)
+                    .into_iter()
+                    .flatten()
+                    .filter(|interface| ctx.analysis.is_emitted(interface))
+                    .map(|interface| crate::translate_ty::type_path(interface, ctx.analysis));
+                quote! { #ident: crate::baml_bridge::BamlValue #(+ #traits)* }
+            })
+            .chain(effect_params.iter().map(|param| {
+                let ident = idents::ident(param);
+                if native {
+                    quote! { #ident: crate::baml_bridge::BamlThrows }
+                } else {
+                    quote! { #ident: crate::baml_bridge::BamlValue }
+                }
+            })),
+    );
     generic_decls.extend(callable_generic_decls);
     let generics_decl = if generic_decls.is_empty() {
         TokenStream::new()
@@ -528,13 +621,6 @@ fn emit_binding_in(
     };
 
     if native_backend {
-        let receiver_value = match receiver {
-            Receiver::None => None,
-            Receiver::RefSelf => match callable {
-                CallableId::Method { class, .. } => Some((class, quote! { self })),
-                CallableId::Function(_) => None,
-            },
-        };
         let library_fqn = match callable {
             CallableId::Function(name) => crate::native::library_name(name),
             CallableId::Method { class, method } => ctx
@@ -546,31 +632,63 @@ fn emit_binding_in(
                     format!("{}.{}", crate::native::library_name(class), method.as_str())
                 }),
         };
-        // The library numbers a method's type parameters class first, for
-        // static methods too (the `impl` header has them in scope).
-        let native_type_params: Vec<String> = match callable {
-            CallableId::Method { class, .. } => ctx
-                .analysis
-                .native
-                .class_params(class)
-                .iter()
-                .chain(&own_params)
-                .cloned()
-                .collect(),
-            CallableId::Function(_) => own_params,
+        let crate::native::Bodies { call, call_with } = if bridge3_ref_mode {
+            let receiver_ref = match receiver {
+                Receiver::None => None,
+                Receiver::RefSelf => match callable {
+                    CallableId::Method { class, .. } => Some((class, quote! { self }, false)),
+                    CallableId::Function(_) => None,
+                },
+                Receiver::RefHandle => match callable {
+                    CallableId::Method { class, .. } => Some((class, quote! { self }, true)),
+                    CallableId::Function(_) => None,
+                },
+            };
+            crate::native::function_bodies_ref(
+                &library_fqn,
+                receiver_ref.as_ref(),
+                &ref_params,
+                &function.return_type,
+                function.throws.as_ref(),
+                &converts,
+                &control,
+                local,
+                &gctx,
+            )
+        } else {
+            let receiver_value = match receiver {
+                Receiver::None => None,
+                Receiver::RefSelf | Receiver::RefHandle => match callable {
+                    CallableId::Method { class, .. } => Some((class, quote! { self })),
+                    CallableId::Function(_) => None,
+                },
+            };
+            // The library numbers a method's type parameters class first, for
+            // static methods too (the `impl` header has them in scope).
+            let native_type_params: Vec<String> = match callable {
+                CallableId::Method { class, .. } => ctx
+                    .analysis
+                    .native
+                    .class_params(class)
+                    .iter()
+                    .chain(&own_params)
+                    .cloned()
+                    .collect(),
+                CallableId::Function(_) => own_params,
+            };
+            crate::native::function_bodies(
+                &library_fqn,
+                receiver_value.as_ref(),
+                &native_params,
+                &function.return_type,
+                function.throws.as_ref(),
+                &converts,
+                &control,
+                &native_type_params,
+                local,
+                &gctx,
+            )
         };
-        let crate::native::Bodies { call, call_with } = crate::native::function_bodies(
-            &library_fqn,
-            receiver_value.as_ref(),
-            &native_params,
-            &function.return_type,
-            function.throws.as_ref(),
-            &converts,
-            &control,
-            &native_type_params,
-            local,
-            &gctx,
-        );
         return Ok(quote! {
             #(#doc_attrs)*
             #too_many_arguments_attr
@@ -703,6 +821,7 @@ fn translate_throws(
 fn translate_callable(
     func: &baml_sdkgen_types::Ty,
     ctx: &TyCtx<'_>,
+    bridge3_ref_mode: bool,
 ) -> Result<CallableParts, translate_ty::Unsupported> {
     let baml_sdkgen_types::Ty::Function {
         params,
@@ -716,7 +835,11 @@ fn translate_callable(
     let mut arg_types = Vec::with_capacity(params.len());
     let mut host_params = Vec::with_capacity(params.len());
     for param in params {
-        let inner = translate_ty::translate(&param.ty, ctx)?;
+        let inner = if bridge3_ref_mode {
+            crate::bridge3::ref_ty(&param.ty, ctx)?
+        } else {
+            translate_ty::translate(&param.ty, ctx)?
+        };
         // An optional callable parameter is delivered to the closure as
         // `Option<T>` — a BAML-omitted optional arrives as `None`, matching
         // the dispatcher's null-fill; a required one as `T`.

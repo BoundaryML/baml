@@ -66,6 +66,7 @@ pub struct ReplySlot {
     program: Arc<Program>,
     handles: Arc<HandleTable>,
     fn_ty: FnTy,
+    ref_mode: bool,
     call: u64,
     _holds: Vec<HostValueHold>,
 }
@@ -87,7 +88,7 @@ struct Answer {
 impl ReplySlot {
     /// Delivers the host's answer and wakes the waiting task from any thread.
     pub fn answer(&self, status: u32, bytes: Vec<u8>) -> bool {
-        let found = scan::reply(&self.program, &self.fn_ty, status, &bytes);
+        let found = scan::reply_mode(&self.program, &self.fn_ty, status, &bytes, self.ref_mode);
         let pinned = self.handles.pin(&found.handles);
         let mut st = self
             .state
@@ -160,7 +161,7 @@ pub struct HostRegistry {
     pub program: Arc<Program>,
     pub handles: Arc<HandleTable>,
     pub sink: Arc<dyn HostSink>,
-    sigs: Mutex<Vec<FnTy>>,
+    sigs: Mutex<Vec<(FnTy, bool)>>,
 }
 
 static REGISTRY: RwLock<Option<Arc<HostRegistry>>> = RwLock::new(None);
@@ -197,6 +198,7 @@ pub fn new_host_closure(
     call: u64,
     host_fn: u64,
     fn_ty: &FnTy,
+    ref_mode: bool,
 ) -> Result<Value, String> {
     let reg = HostRegistry::current().ok_or("library not initialized")?;
     let sig = {
@@ -204,8 +206,9 @@ pub fn new_host_closure(
             .sigs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let i = sigs.iter().position(|s| s == fn_ty).unwrap_or_else(|| {
-            sigs.push(fn_ty.clone());
+        let key = (fn_ty.clone(), ref_mode);
+        let i = sigs.iter().position(|s| s == &key).unwrap_or_else(|| {
+            sigs.push(key);
             sigs.len() - 1
         });
         i as i64
@@ -260,6 +263,7 @@ struct HostOpState {
     reg: Arc<HostRegistry>,
     slot: Arc<ReplySlot>,
     fn_ty: FnTy,
+    ref_mode: bool,
     call: u64,
     host_fn: u64,
     completed: bool,
@@ -286,6 +290,7 @@ impl OpState for HostOpState {
                 &self.reg,
                 &self.slot,
                 &self.fn_ty,
+                self.ref_mode,
                 self.call,
                 self.host_fn,
                 answer,
@@ -317,6 +322,7 @@ fn decode_host_answer(
     reg: &HostRegistry,
     slot: &ReplySlot,
     fn_ty: &FnTy,
+    ref_mode: bool,
     call: u64,
     host_fn: u64,
     answer: Answer,
@@ -328,6 +334,7 @@ fn decode_host_answer(
         handles: &reg.handles,
         call,
         at: answer.pinned.at,
+        ref_mode,
     };
     if answer.status == REPLY_THREW && fn_ty.throws == crate::program::Ty::Never {
         slot.report(&answer.found);
@@ -449,7 +456,7 @@ fn start_host_call(w: &mut Worker<'_>, all: &[Value]) -> AsyncStart {
     };
     let host_fn = host_fn as u64;
     let call = running_call(w).unwrap_or(call as u64);
-    let Some(fn_ty) = reg
+    let Some((fn_ty, ref_mode)) = reg
         .sigs
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -485,7 +492,12 @@ fn start_host_call(w: &mut Worker<'_>, all: &[Value]) -> AsyncStart {
         handles: &reg.handles,
     };
     let mut bytes = Vec::new();
-    let mut holds = match enc.host_args_held(&fn_ty.params, &all[1..], &mut bytes) {
+    let enc_res = if ref_mode {
+        enc.host_args_ref_held(&fn_ty.params, &all[1..], &mut bytes)
+    } else {
+        enc.host_args_held(&fn_ty.params, &all[1..], &mut bytes)
+    };
+    let mut holds = match enc_res {
         Ok(h) => h,
         Err(e) => {
             raise_violation(
@@ -509,6 +521,7 @@ fn start_host_call(w: &mut Worker<'_>, all: &[Value]) -> AsyncStart {
         program: Arc::clone(&reg.program),
         handles: Arc::clone(&reg.handles),
         fn_ty: fn_ty.clone(),
+        ref_mode,
         call,
         _holds: holds,
     });
@@ -517,6 +530,7 @@ fn start_host_call(w: &mut Worker<'_>, all: &[Value]) -> AsyncStart {
         reg: Arc::clone(&reg),
         slot: Arc::clone(&slot),
         fn_ty,
+        ref_mode,
         call,
         host_fn,
         completed: false,

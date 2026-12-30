@@ -66,6 +66,7 @@ pub(crate) const NATIVE_RESERVED_PARAMS: &[&str] = &["Some", "None", "Ok", "Err"
 pub(crate) const NATIVE_RESERVED_FIELDS: &[&str] = &["gen"];
 
 pub(crate) const NATIVE_ROOT_VALUE_NAMES: &[&str] = &[
+    "abi_info",
     "init",
     "init_with_config",
     "init_with_path",

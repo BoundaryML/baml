@@ -21,6 +21,7 @@ mod check;
 mod dynamic;
 pub mod error;
 mod function;
+pub mod handles;
 pub mod host;
 mod json;
 mod library;
@@ -31,14 +32,22 @@ mod typed;
 mod value;
 mod wire;
 
-pub use error::{ArgumentError, DecodeError, EncodeError, Error, SdkError, ThrownValue};
+pub use error::{
+    ArgumentError, DecodeError, EncodeError, Error, HandleError, SdkError, ThrownValue,
+};
 pub use function::{BamlFunction, CallOptions, CancelHandle, FunctionArgs, Handle};
+pub use handles::{
+    BigIntArg, BigIntRef, BytesArg, BytesRef, DecodeMapKey, DecodeRef, EncodeMixed, FnRef,
+    FutureAwait, FutureRef, IntoListArg, IntoMapArg, ListRef, MapKeyInput, MapRef, MaybeArg,
+    ObjectHandle, RefObject, ScalarArg, SnapshotType, StringArg, StringRef, TupleRef, WeakHandle,
+    WeakRef, handle_kind,
+};
 pub use host::{HostCallable, HostCallback, HostValue, markers};
 // reexports
 pub use indexmap::IndexMap;
 #[doc(hidden)]
 pub use json::{decode_json, encode_json};
-pub use library::{FunctionDecl, Library, LibrarySlot, Program, TypeDecl};
+pub use library::{AbiInfo, FunctionDecl, Library, LibrarySlot, Program, TypeDecl};
 pub use num_bigint::BigInt;
 pub use serde_json;
 pub use sysops::{
@@ -51,7 +60,7 @@ pub use typed::{
     union_member_number, union_type,
 };
 pub use value::{Value, decode_dynamic, encode_dynamic};
-pub use wire::{Reader, Writer, tag};
+pub use wire::{Reader, Writer, arg_mode, tag, value_mode};
 
 /// The bound of a type parameter of a generic function or class
 /// (`baml_bridge::BamlValue`, as today): a Rust type that has a BAML type

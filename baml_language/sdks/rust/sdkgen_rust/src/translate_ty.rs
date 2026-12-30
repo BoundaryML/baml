@@ -460,6 +460,15 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
             };
             Ok(quote! { crate::baml_bridge::BamlFunction<#arguments, #ret, #throws> })
         }
+        Ty::Future(value, throws) if ctx.analysis.backend == crate::Backend::Native => {
+            let val_ref = crate::bridge3::ref_ty(value, ctx)?;
+            let throws_ty = match throws.as_ref() {
+                Ty::Never => quote! { ::core::convert::Infallible },
+                t => translate_throws(t, ctx)
+                    .unwrap_or_else(|_| quote! { crate::baml_bridge::Value }),
+            };
+            Ok(quote! { crate::baml_bridge::FutureRef<#val_ref, #throws_ty> })
+        }
         Ty::Future(..) => Err(unsupported("future handle")),
         Ty::Interface(..) => Err(unsupported("interface")),
         Ty::Type => Err(unsupported("type metatype")),

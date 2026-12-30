@@ -39,26 +39,31 @@ use crate::{
     encode::class_of,
     engine::Cx,
     format::{
-        ARG_OMITTED, ARG_PRESENT, FUNCTION_ARG_HANDLE, FUNCTION_ARG_HOST, MAX_DEPTH, Reader,
-        dyn_tag, handle_kind,
+        ARG_HANDLE, ARG_MIXED, ARG_OMITTED, ARG_PRESENT, FUNCTION_ARG_HANDLE, FUNCTION_ARG_HOST,
+        MAX_DEPTH, Reader, VALUE_HANDLE, VALUE_INLINE, dyn_tag, handle_kind,
     },
     handles::{Accepted, HandleTable, Origin},
     hostfn::{REPLY_HOST_ERROR, REPLY_PANIC, REPLY_RETURNED, REPLY_THREW},
     hostvalue,
     program::{FnTy, FuncId, Lit, Program, RuntimeType, Ty, TypeId, TypeKind},
-    scan::{self, flat_view, host_callable, is_host_value_type, substitute},
+    scan::{
+        self, flat_view, host_callable, is_host_value_type, is_mixed_handle_bearing, substitute,
+    },
 };
 
 /// What every decode of one call reads: the program, the handle table,
 /// the call the bytes belong to (host closures and host values made from
-/// them record it, for host calls and drop events), and when the bytes were
+/// them record it, for host calls and drop events), when the bytes were
 /// accepted (a handle whose release is pending resolves only for bytes
-/// accepted before the release).
+/// accepted before the release), and whether host closures created during
+/// this decode operate in Bridge3 `ref_mode` (passing `*Ref` args and
+/// accepting mixed replies).
 pub struct Inputs<'a> {
     pub program: &'a Program,
     pub handles: &'a HandleTable,
     pub call: u64,
     pub at: Accepted,
+    pub ref_mode: bool,
 }
 
 /// What a host function's reply turned into.
@@ -112,16 +117,34 @@ pub fn decode_arguments(
                             .map_err(|e| format!("argument `{name}`: {e}"))?
                     } else {
                         let dv = d
-                            .read_typed_dyn(&p.ty, 0)
+                            .read_typed_dyn(&p.ty, 0, false)
                             .map_err(|e| format!("argument `{name}`: {e}"))?;
                         d.build(&dv, &p.ty, 0)
                             .map_err(|e| format!("argument `{name}`: {e}"))?
                     };
                     slots.push(Some(d.w().push_root(v)));
                 }
+                ARG_HANDLE => {
+                    let dv = d
+                        .read_arg_handle(&p.ty)
+                        .map_err(|e| format!("argument `{name}`: {e}"))?;
+                    let v = d
+                        .build(&dv, &p.ty, 0)
+                        .map_err(|e| format!("argument `{name}`: {e}"))?;
+                    slots.push(Some(d.w().push_root(v)));
+                }
+                ARG_MIXED => {
+                    let dv = d
+                        .read_typed_dyn(&p.ty, 0, true)
+                        .map_err(|e| format!("argument `{name}`: {e}"))?;
+                    let v = d
+                        .build(&dv, &p.ty, 0)
+                        .map_err(|e| format!("argument `{name}`: {e}"))?;
+                    slots.push(Some(d.w().push_root(v)));
+                }
                 other => {
                     return Err(format!(
-                        "argument `{name}`: invalid presence byte {other} (expected 0 or 1)"
+                        "argument `{name}`: invalid presence byte {other} (expected 0..=3)"
                     ));
                 }
             }
@@ -198,6 +221,61 @@ pub fn decode_callable_arguments(
         Ok(())
     })();
     d.w().pop_roots_to(mark);
+    d.report_unkept(r.is_err());
+    r
+}
+
+/// Decodes a single value of declared type `ty` encoded in Bridge3 mixed mode
+/// (`VALUE_INLINE` / `VALUE_HANDLE` before handle-bearing types). Used by
+/// `baml_lib_field_set`, `baml_lib_list_{set,insert,push}`, and
+/// `baml_lib_map_{has,get,set,delete}`.
+pub fn decode_value_mixed(
+    inputs: &Inputs<'_>,
+    cx: &mut Cx,
+    ty: &Ty,
+    bytes: &[u8],
+) -> Result<Value, String> {
+    if needs_deep_stack(bytes) {
+        return on_deep_stack(|| decode_value_mixed(inputs, cx, ty, bytes));
+    }
+    inputs.handles.attach_from_worker(cx.worker());
+    let mut d = Decoder::new(inputs, cx, bytes, false, Shape::None);
+    let r = (|| {
+        let dv = d.read_typed_dyn(ty, 0, true)?;
+        if d.r.remaining() != 0 {
+            return Err(format!("{} trailing bytes after value", d.r.remaining()));
+        }
+        d.build(&dv, ty, 0)
+    })();
+    d.report_unkept(r.is_err());
+    r
+}
+
+/// Decodes an inline allocation payload for `ty` (fields of a class/generic,
+/// elements of a list/tuple, entries of a map, or bytes/string/bigint body),
+/// with all nested children encoded in Bridge3 mixed mode (`VALUE_INLINE` /
+/// `VALUE_HANDLE`). Used by `baml_lib_alloc` and `baml_lib_alloc_typed`.
+pub fn decode_alloc_inline(
+    inputs: &Inputs<'_>,
+    cx: &mut Cx,
+    ty: &Ty,
+    bytes: &[u8],
+) -> Result<Value, String> {
+    if needs_deep_stack(bytes) {
+        return on_deep_stack(|| decode_alloc_inline(inputs, cx, ty, bytes));
+    }
+    inputs.handles.attach_from_worker(cx.worker());
+    let mut d = Decoder::new(inputs, cx, bytes, false, Shape::None);
+    let r = (|| {
+        let dv = d.read_typed_inline_body(ty, 0, true)?;
+        if d.r.remaining() != 0 {
+            return Err(format!(
+                "{} trailing bytes after allocation payload",
+                d.r.remaining()
+            ));
+        }
+        d.build(&dv, ty, 0)
+    })();
     d.report_unkept(r.is_err());
     r
 }
@@ -315,15 +393,31 @@ enum Shape {
     Export(FuncId),
     Callable(FnTy),
     Reply(u32, FnTy),
+    /// Direct single-value decode (`decode_value_mixed` / `decode_alloc_inline`).
+    None,
 }
 
-/// What a handle's value is, recorded when the handle is read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a handle's value is, recorded when the handle is read (including
+/// reified runtime type metadata for H8 invariance validation).
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum HKind {
     Function,
     Future,
-    /// An instance (plain or Rust-backed) of the class at this address.
-    Instance(usize),
+    /// An instance (plain or Rust-backed) of the class at this address, plus its
+    /// reified runtime type arguments (empty for non-generic classes).
+    Instance(usize, Vec<RealizedTy<bex2_heap_types::TypeHead>>),
+    /// An `ArrayObject` with its reified element type.
+    List(RealizedTy<bex2_heap_types::TypeHead>),
+    /// A `MapObject` with its reified `(key, value)` types.
+    Map(
+        RealizedTy<bex2_heap_types::TypeHead>,
+        RealizedTy<bex2_heap_types::TypeHead>,
+    ),
+    /// A `TupleObject` with its reified element types.
+    Tuple(Vec<RealizedTy<bex2_heap_types::TypeHead>>),
+    Bytes,
+    String,
+    BigInt,
     Other,
 }
 
@@ -425,6 +519,9 @@ struct Decoder<'a, 'c> {
     r: Reader<'a>,
     /// Host functions are accepted (exported functions' arguments only).
     host_fns: bool,
+    /// Whether host closures created during this decode run in Bridge3 `ref_mode`
+    /// (passing `*Ref` args and accepting mixed replies).
+    ref_mode: bool,
     /// Every host value token read, and whether its object was made. A token
     /// read but not kept is reported dropped at the end, so the host's count
     /// for it balances.
@@ -596,6 +693,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
             bytes,
             r: Reader::new(bytes),
             host_fns,
+            ref_mode: inputs.ref_mode,
             tokens: Vec::new(),
             fns: Vec::new(),
             handles_read: Vec::new(),
@@ -636,7 +734,10 @@ impl<'a, 'c> Decoder<'a, 'c> {
             match &self.shape {
                 Shape::Export(id) => scan::export_args(self.program, *id, self.bytes),
                 Shape::Callable(f) => scan::callable_args(self.program, f, self.bytes),
-                Shape::Reply(status, f) => scan::reply(self.program, f, *status, self.bytes),
+                Shape::Reply(status, f) => {
+                    scan::reply_mode(self.program, f, *status, self.bytes, self.ref_mode)
+                }
+                Shape::None => scan::Found::default(),
             }
         } else {
             scan::Found::default()
@@ -690,7 +791,10 @@ impl<'a, 'c> Decoder<'a, 'c> {
         let found = match &self.shape {
             Shape::Export(id) => scan::export_args(self.program, *id, self.bytes),
             Shape::Callable(f) => scan::callable_args(self.program, f, self.bytes),
-            Shape::Reply(status, f) => scan::reply(self.program, f, *status, self.bytes),
+            Shape::Reply(status, f) => {
+                scan::reply_mode(self.program, f, *status, self.bytes, self.ref_mode)
+            }
+            Shape::None => return,
         };
         let tokens: Vec<u64> = self.tokens.iter().map(|t| t.0).collect();
         let fns: Vec<u64> = self.fns.iter().map(|t| t.0).collect();
@@ -733,7 +837,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
         };
         self.enter(0)?;
         let dv = self
-            .read_class_dyn(id, &[], 0)
+            .read_class_dyn(id, &[], 0, false)
             .map_err(|e| format!("the host error does not parse: {e}"))?;
         if self.r.remaining() != 0 {
             return Err(format!(
@@ -947,13 +1051,31 @@ impl<'a, 'c> Decoder<'a, 'c> {
             RuntimeType::Class(c) => c.addr().as_ptr() as usize,
             _ => 0,
         };
-        if !matches!(d, Dyn::Handle(_, HKind::Instance(c)) if c == want) {
+        if !matches!(d, Dyn::Handle(_, HKind::Instance(c, _)) if c == want) {
             return Err(format!(
                 "the handle does not name a `{}`",
                 self.program.type_def(id).qualified_name
             ));
         }
         Ok(d)
+    }
+
+    /// Reads a top-level `ARG_HANDLE` (`u64`) for declared type `ty`.
+    /// Function and future handles are checked against their `Origin::Typed`.
+    fn read_arg_handle(&mut self, ty: &Ty) -> Result<Dyn<'a>, String> {
+        let mut inner = ty;
+        loop {
+            match inner {
+                Ty::Alias(_, body) => inner = body,
+                Ty::Optional(t) => inner = t,
+                _ => break,
+            }
+        }
+        match inner {
+            Ty::Function(_) => self.read_typed_handle(inner, HKind::Function, "function value"),
+            Ty::Future(..) => self.read_typed_handle(inner, HKind::Future, "future"),
+            _ => self.read_handle(),
+        }
     }
 
     /// Reads a `reflect.Type` value's description (`len`, UTF-8 JSON in the
@@ -1070,7 +1192,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
                         self.enter(depth)?;
                         let (idx, member) = self.read_member(ms)?;
                         let member = member.clone();
-                        let inner = self.read_typed_dyn(&member, depth + 1)?;
+                        let inner = self.read_typed_dyn(&member, depth + 1, self.ref_mode)?;
                         Ok(Dyn::Member(idx, Box::new(inner)))
                     }
                     // `T?`: null, or a value of `T` (guided by `T`).
@@ -1126,17 +1248,22 @@ impl<'a, 'c> Decoder<'a, 'c> {
             // function's result, an argument of a call through a function
             // value): a handle is checked against it as in the typed form,
             // and a host function is made under it.
-            Ty::Function(_) | Ty::Future(..) if next == Some(dyn_tag::HANDLE) => {
+            Ty::Function(_) | Ty::Future(..)
+                if matches!(next, Some(dyn_tag::HANDLE | dyn_tag::REF_HANDLE)) =>
+            {
                 self.enter(depth)?;
-                let _ = self.r.u8()?;
+                let tag = self.r.u8()?;
                 let d = if matches!(ty, Ty::Function(_)) {
                     self.read_typed_handle(ty, HKind::Function, "function value")?
                 } else {
                     self.read_typed_handle(ty, HKind::Future, "future")?
                 };
                 let kind = self.r.u8()?;
-                if kind > handle_kind::OBJECT {
+                if kind > handle_kind::TUPLE {
                     return Err(format!("invalid handle kind {kind}"));
+                }
+                if tag == dyn_tag::REF_HANDLE {
+                    let _ = self.r.u32()?;
                 }
                 Ok(d)
             }
@@ -1202,7 +1329,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
                     TypeKind::Class { .. } | TypeKind::Opaque => {}
                     _ => return Err(format!("type id {id} is not a class")),
                 }
-                return self.read_class_dyn(id, &[], depth);
+                return self.read_class_dyn(id, &[], depth, false);
             }
             dyn_tag::ENUM => {
                 let id = self.r.u32()?;
@@ -1213,11 +1340,14 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 self.check_variant(id, idx)?;
                 Dyn::Enum(id, idx)
             }
-            dyn_tag::HANDLE => {
+            dyn_tag::HANDLE | dyn_tag::REF_HANDLE => {
                 let d = self.read_handle()?;
                 let kind = self.r.u8()?;
-                if kind > handle_kind::OBJECT {
+                if kind > handle_kind::TUPLE {
                     return Err(format!("invalid handle kind {kind}"));
+                }
+                if t == dyn_tag::REF_HANDLE {
+                    let _ = self.r.u32()?;
                 }
                 // Function values and futures carry no type to check here
                 // (a self-describing position, `unknown` included): they
@@ -1406,10 +1536,10 @@ impl<'a, 'c> Decoder<'a, 'c> {
         r
     }
 
-    /// Reads a value of declared type `ty` in the typed form.
-    fn read_typed_dyn(&mut self, ty: &Ty, depth: usize) -> Result<Dyn<'a>, String> {
+    /// Reads a value of declared type `ty` in the typed (or mixed) form.
+    fn read_typed_dyn(&mut self, ty: &Ty, depth: usize, mixed: bool) -> Result<Dyn<'a>, String> {
         match ty {
-            Ty::Alias(_, body) => return self.read_typed_dyn(body, depth),
+            Ty::Alias(_, body) => return self.read_typed_dyn(body, depth, mixed),
             Ty::AliasRef(_) => return self.read_dyn(depth),
             Ty::Unknown => return self.read_dyn(depth),
             Ty::Interface(_) => return self.read_dyn(depth),
@@ -1426,7 +1556,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
                     return Ok(Dyn::Null);
                 }
                 if let [only] = members {
-                    return self.read_typed_dyn(only, depth + 1);
+                    return self.read_typed_dyn(only, depth + 1, mixed);
                 }
                 if self.output_unions {
                     self.enter(depth)?;
@@ -1438,13 +1568,13 @@ impl<'a, 'c> Decoder<'a, 'c> {
                             members.len()
                         )
                     })?;
-                    let inner = self.read_typed_dyn(&members[written], depth + 1)?;
+                    let inner = self.read_typed_dyn(&members[written], depth + 1, mixed)?;
                     return Ok(Dyn::Member(written as u32, Box::new(inner)));
                 }
                 if self.r.peek_u8() == Some(dyn_tag::MEMBER) {
                     self.enter(depth)?;
                     let (idx, member) = self.read_member(members)?;
-                    let inner = self.read_typed_dyn(member, depth + 1)?;
+                    let inner = self.read_typed_dyn(member, depth + 1, mixed)?;
                     return Ok(Dyn::Member(idx, Box::new(inner)));
                 }
                 return self.read_dyn(depth);
@@ -1452,6 +1582,45 @@ impl<'a, 'c> Decoder<'a, 'c> {
             _ => {}
         }
         self.enter(depth)?;
+        if mixed && is_mixed_handle_bearing(self.program, ty) {
+            match self.r.u8()? {
+                VALUE_HANDLE => return self.read_handle(),
+                VALUE_INLINE => {}
+                other => {
+                    return Err(format!(
+                        "invalid mixed value discriminator {other} (expected 0 or 1)"
+                    ));
+                }
+            }
+        }
+        self.read_typed_inline_entered(ty, depth, mixed)
+    }
+
+    /// Reads the inline body of `ty` (without an outer `VALUE_INLINE` byte),
+    /// recursing into nested children using `mixed`.
+    fn read_typed_inline_body(
+        &mut self,
+        ty: &Ty,
+        depth: usize,
+        mixed: bool,
+    ) -> Result<Dyn<'a>, String> {
+        match ty {
+            Ty::Alias(_, body) => return self.read_typed_inline_body(body, depth, mixed),
+            Ty::Optional(_) | Ty::Union(_) => return self.read_typed_dyn(ty, depth, mixed),
+            Ty::Unknown | Ty::Interface(_) | Ty::AliasRef(_) => return self.read_dyn(depth),
+            Ty::Erased | Ty::Projection(..) | Ty::TypeParam(_) => return Err(refuse_erased()),
+            _ => {}
+        }
+        self.enter(depth)?;
+        self.read_typed_inline_entered(ty, depth, mixed)
+    }
+
+    fn read_typed_inline_entered(
+        &mut self,
+        ty: &Ty,
+        depth: usize,
+        mixed: bool,
+    ) -> Result<Dyn<'a>, String> {
         Ok(match ty {
             Ty::Int => Dyn::Int(self.r.i64()?),
             Ty::Float => Dyn::Float(self.r.f64()?),
@@ -1474,8 +1643,8 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 let (neg, limbs) = self.r.bigint()?;
                 Dyn::Bigint(neg, limbs)
             }
-            Ty::Class(id) => return self.read_class_dyn(*id, &[], depth),
-            Ty::Generic(id, args) => return self.read_class_dyn(*id, args, depth),
+            Ty::Class(id) => return self.read_class_dyn(*id, &[], depth, mixed),
+            Ty::Generic(id, args) => return self.read_class_dyn(*id, args, depth, mixed),
             Ty::Opaque(id) => {
                 if is_host_value_type(self.program, *id) {
                     Dyn::HostValue(self.read_host_value()?)
@@ -1503,7 +1672,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 let (n, cap) = self.r.count()?;
                 let mut items = Vec::with_capacity(cap);
                 for _ in 0..n {
-                    items.push(self.read_typed_dyn(elem, depth + 1)?);
+                    items.push(self.read_typed_dyn(elem, depth + 1, mixed)?);
                 }
                 Dyn::List(items)
             }
@@ -1511,8 +1680,8 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 let (n, cap) = self.r.count()?;
                 let mut entries = Vec::with_capacity(cap / 2);
                 for _ in 0..n {
-                    let k = self.read_typed_dyn(kt, depth + 1)?;
-                    let v = self.read_typed_dyn(vt, depth + 1)?;
+                    let k = self.read_typed_dyn(kt, depth + 1, mixed)?;
+                    let v = self.read_typed_dyn(vt, depth + 1, mixed)?;
                     entries.push((k, v));
                 }
                 Dyn::Map(entries)
@@ -1520,7 +1689,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
             Ty::Tuple(items) => {
                 let mut values = Vec::with_capacity(items.len());
                 for it in items {
-                    values.push(self.read_typed_dyn(it, depth + 1)?);
+                    values.push(self.read_typed_dyn(it, depth + 1, mixed)?);
                 }
                 Dyn::Tuple(values)
             }
@@ -1547,9 +1716,15 @@ impl<'a, 'c> Decoder<'a, 'c> {
     }
 
     /// Reads an instance of listed type `id` (with type arguments `args`) in
-    /// the typed form (depth already entered): a handle for an opaque class,
-    /// tag 17 and a token for a host value, else the fields.
-    fn read_class_dyn(&mut self, id: TypeId, args: &[Ty], depth: usize) -> Result<Dyn<'a>, String> {
+    /// the typed (or mixed) form (depth already entered): a handle for an opaque
+    /// class, tag 17 and a token for a host value, else the fields.
+    fn read_class_dyn(
+        &mut self,
+        id: TypeId,
+        args: &[Ty],
+        depth: usize,
+        mixed: bool,
+    ) -> Result<Dyn<'a>, String> {
         if is_host_value_type(self.program, id) {
             return Ok(Dyn::HostValue(self.read_host_value()?));
         }
@@ -1567,7 +1742,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
                         Cow::Owned(substitute(&f.ty, args))
                     };
                     let v = self
-                        .read_typed_dyn(&fty, depth + 1)
+                        .read_typed_dyn(&fty, depth + 1, mixed)
                         .map_err(|e| format!("field `{}`: {e}", f.name))?;
                     values.push(v);
                 }
@@ -1691,6 +1866,9 @@ impl<'a, 'c> Decoder<'a, 'c> {
                     _ => &[],
                 };
                 match d {
+                    Dyn::Handle(h, hk) if handle_matches_ty(program, hk, ty) => {
+                        self.handle_value(*h)
+                    }
                     Dyn::Instance(c, got_args, fields) if c == id => {
                         if !got_args.is_empty() && got_args.as_slice() != args {
                             return Err(mismatch(format!("`{}`", type_text(program, ty, 0))));
@@ -1699,14 +1877,11 @@ impl<'a, 'c> Decoder<'a, 'c> {
                     }
                     // Conversion: a map with the class's field names.
                     Dyn::Map(entries) => self.build_instance_from_map(*id, args, entries, depth),
-                    _ => Err(mismatch(format!(
-                        "`{}`",
-                        program.type_def(*id).qualified_name
-                    ))),
+                    _ => Err(mismatch(format!("`{}`", type_text(program, ty, 0)))),
                 }
             }
             Ty::Opaque(id) => match d {
-                Dyn::Handle(h, HKind::Instance(c))
+                Dyn::Handle(h, HKind::Instance(c, _))
                     if matches!(program.type_def(*id).runtime,
                         RuntimeType::Class(k) if k.addr().as_ptr() as usize == *c) =>
                 {
@@ -1718,16 +1893,19 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 ))),
             },
             Ty::List(elem) => match d {
+                Dyn::Handle(h, hk) if handle_matches_ty(program, hk, ty) => self.handle_value(*h),
                 Dyn::List(items) | Dyn::Tuple(items) => self.build_list(items, Some(elem), depth),
-                _ => Err(mismatch("list".to_string())),
+                _ => Err(mismatch(type_text(program, ty, 0))),
             },
             Ty::Tuple(types) => match d {
+                Dyn::Handle(h, hk) if handle_matches_ty(program, hk, ty) => self.handle_value(*h),
                 Dyn::List(items) | Dyn::Tuple(items) => self.build_tuple(items, Some(types), depth),
-                _ => Err(mismatch("tuple".to_string())),
+                _ => Err(mismatch(type_text(program, ty, 0))),
             },
             Ty::Map(kt, vt) => match d {
+                Dyn::Handle(h, hk) if handle_matches_ty(program, hk, ty) => self.handle_value(*h),
                 Dyn::Map(entries) => self.build_map(entries, Some((kt, vt)), depth),
-                _ => Err(mismatch("map".to_string())),
+                _ => Err(mismatch(type_text(program, ty, 0))),
             },
             // The common scalars directly (what `own_type_matches` then
             // `build_dynamic` would do, with the same message on a mismatch).
@@ -1740,7 +1918,13 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 _ => Err(mismatch(kind_text(program, ty))),
             },
             Ty::String => match d {
+                Dyn::Handle(h, HKind::String) => self.handle_value(*h),
                 Dyn::Str(s) => Ok(self.w().alloc_string_val(s)),
+                _ => Err(mismatch(kind_text(program, ty))),
+            },
+            Ty::Bytes => match d {
+                Dyn::Handle(h, HKind::Bytes) => self.handle_value(*h),
+                Dyn::Bytes(b) => Ok(self.w().alloc_bytes_val(b)),
                 _ => Err(mismatch(kind_text(program, ty))),
             },
             Ty::Float => match d {
@@ -1751,6 +1935,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 _ => Err(mismatch("float".to_string())),
             },
             Ty::Bigint => match d {
+                Dyn::Handle(h, HKind::BigInt) => self.handle_value(*h),
                 Dyn::Bigint(neg, limbs) => Ok(self.alloc_bigint(*neg, limbs)),
                 Dyn::Int(i) => Ok(self.alloc_bigint(*i < 0, &[i.unsigned_abs()])),
                 _ => Err(mismatch("bigint".to_string())),
@@ -1831,7 +2016,8 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 }
                 self.fns[*idx].1 = true;
                 let call = self.call;
-                crate::hostfn::new_host_closure(self.cx, call, id, fn_ty)?
+                let ref_mode = self.ref_mode;
+                crate::hostfn::new_host_closure(self.cx, call, id, fn_ty, ref_mode)?
             }
             Dyn::HostValue(idx) => self.make_host_value(*idx)?,
             Dyn::TypeVal(t) => self.type_value(t)?,
@@ -2282,7 +2468,8 @@ fn type_ptr(v: Value) -> ThinPtr<TypeObject> {
     unsafe { v.as_object().cast::<TypeObject>() }
 }
 
-/// What a handle's value is.
+/// What a handle's value is, including reified runtime type metadata for H8
+/// invariance validation of generic classes, lists, maps, and tuples.
 fn handle_kind_of(v: Value) -> HKind {
     // SAFETY: reads the header of a live value (the table roots it).
     match unsafe { value_layout(v) } {
@@ -2294,11 +2481,85 @@ fn handle_kind_of(v: Value) -> HKind {
             | ObjectLayout::HostClosure,
         ) => HKind::Function,
         Some(ObjectLayout::Future) => HKind::Future,
-        Some(ObjectLayout::Instance | ObjectLayout::RustInstance) => class_of(v).map_or(
-            HKind::Other,
-            |c| HKind::Instance(c.addr().as_ptr() as usize),
-        ),
+        Some(ObjectLayout::Instance) => {
+            let Some(cls) = class_of(v) else {
+                return HKind::Other;
+            };
+            let n_ta = unsafe { *cls.as_ref().type_args() } as usize;
+            let mut ta = Vec::with_capacity(n_ta);
+            for i in 0..n_ta {
+                if let Some(tv) = Worker::instance_type_arg(v, i)
+                    && let Some(tp) = Worker::value_as_type(tv)
+                {
+                    ta.push(unsafe { tp.as_ref().ty.clone() });
+                } else {
+                    ta.push(RealizedTy::Unknown);
+                }
+            }
+            HKind::Instance(cls.addr().as_ptr() as usize, ta)
+        }
+        Some(ObjectLayout::RustInstance) => class_of(v).map_or(HKind::Other, |c| {
+            HKind::Instance(c.addr().as_ptr() as usize, Vec::new())
+        }),
+        Some(ObjectLayout::Array) => Worker::list_elem_type(v).map_or(HKind::Other, |tp| {
+            HKind::List(unsafe { tp.as_ref().ty.clone() })
+        }),
+        Some(ObjectLayout::Map) => Worker::map_types(v).map_or(HKind::Other, |(kt, vt)| {
+            HKind::Map(unsafe { kt.as_ref().ty.clone() }, unsafe {
+                vt.as_ref().ty.clone()
+            })
+        }),
+        Some(ObjectLayout::Tuple) => Worker::tuple_elem_types(v).map_or(HKind::Other, |ts| {
+            HKind::Tuple(
+                ts.into_iter()
+                    .map(|tp| unsafe { tp.as_ref().ty.clone() })
+                    .collect(),
+            )
+        }),
+        Some(ObjectLayout::Bytes) => HKind::Bytes,
+        Some(ObjectLayout::String | ObjectLayout::SmallString | ObjectLayout::StringSlice) => {
+            HKind::String
+        }
+        Some(ObjectLayout::BigInt) => HKind::BigInt,
         _ => HKind::Other,
+    }
+}
+
+/// Exact-type invariance check for a handle of kind `hk` against declared type `ty` (H8).
+fn handle_matches_ty(program: &Program, hk: &HKind, ty: &Ty) -> bool {
+    match (hk, ty) {
+        (HKind::Instance(c, args), Ty::Class(id)) => {
+            *c == class_addr(program, *id) && args.is_empty()
+        }
+        (HKind::Instance(c, got_args), Ty::Generic(id, want_args)) => {
+            *c == class_addr(program, *id)
+                && got_args.len() == want_args.len()
+                && got_args
+                    .iter()
+                    .zip(want_args)
+                    .all(|(g, w)| program.realized(w).is_some_and(|rw| *g == rw))
+        }
+        (HKind::Instance(c, _), Ty::Opaque(id)) => *c == class_addr(program, *id),
+        (HKind::List(got_elem), Ty::List(want_elem)) => {
+            program.realized(want_elem).is_some_and(|w| *got_elem == w)
+        }
+        (HKind::Map(got_k, got_v), Ty::Map(want_k, want_v)) => {
+            program.realized(want_k).is_some_and(|wk| *got_k == wk)
+                && program.realized(want_v).is_some_and(|wv| *got_v == wv)
+        }
+        (HKind::Tuple(got_items), Ty::Tuple(want_items)) => {
+            got_items.len() == want_items.len()
+                && got_items
+                    .iter()
+                    .zip(want_items)
+                    .all(|(g, w)| program.realized(w).is_some_and(|rw| *g == rw))
+        }
+        (HKind::Bytes, Ty::Bytes)
+        | (HKind::String, Ty::String)
+        | (HKind::BigInt, Ty::Bigint)
+        | (HKind::Function, Ty::Function(_))
+        | (HKind::Future, Ty::Future(..)) => true,
+        _ => false,
     }
 }
 
@@ -2414,11 +2675,10 @@ fn rank(program: &Program, d: &Dyn<'_>, m: &Ty, depth: usize) -> Option<Rank> {
         }
         (Dyn::Map(_), Ty::Map(..)) => Some(Rank::Natural),
         (Dyn::Map(_), Ty::Class(_) | Ty::Generic(..)) => Some(Rank::Conversion),
-        (Dyn::Handle(_, HKind::Instance(c)), Ty::Opaque(id)) if *c == class_addr(program, *id) => {
-            Some(Rank::Identity)
-        }
-        (Dyn::Handle(_, HKind::Future), Ty::Future(..)) => Some(Rank::Identity),
-        (Dyn::Handle(_, HKind::Function), Ty::Function(_)) => Some(Rank::Natural),
+        (Dyn::Handle(_, hk), _) if handle_matches_ty(program, hk, m) => match hk {
+            HKind::Function => Some(Rank::Natural),
+            _ => Some(Rank::Identity),
+        },
         (Dyn::HostFn(..), Ty::Function(_)) => Some(Rank::Natural),
         _ => None,
     }
@@ -2994,9 +3254,8 @@ fn own_type_matches(program: &Program, d: &Dyn<'_>, ty: &Ty) -> bool {
         }
         (Dyn::Enum(e, _), Ty::Enum(id)) => e == id,
         (Dyn::Enum(e, i), Ty::EnumVariant(id, v)) => e == id && i == v,
-        (Dyn::Handle(_, HKind::Instance(c)), Ty::Opaque(id)) => *c == class_addr(program, *id),
-        (Dyn::Handle(_, HKind::Function) | Dyn::HostFn(..), Ty::Function(_))
-        | (Dyn::Handle(_, HKind::Future), Ty::Future(..))
+        (Dyn::Handle(_, hk), _) => handle_matches_ty(program, hk, ty),
+        (Dyn::HostFn(..), Ty::Function(_))
         | (Dyn::HostValue(_), Ty::HostValue)
         | (Dyn::TypeVal(_), Ty::Type) => true,
         (Dyn::HostValue(_), Ty::Class(id) | Ty::Opaque(id)) => is_host_value_type(program, *id),

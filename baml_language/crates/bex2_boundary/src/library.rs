@@ -88,21 +88,24 @@ pub const TARGET_CALLABLE: u32 = 1;
 /// OR-ed into a target kind: the argument bytes start with an options block
 /// (README, "Call options").
 pub const TARGET_OPTIONS: u32 = 0x100;
+/// OR-ed into a target kind: return `Ref(T)` (immediates inline, handle-bearing
+/// types as handles), deliver thrown BAML values as ref handles, and pass `*Ref`
+/// arguments to host callbacks created in this call.
+pub const TARGET_RETURN_HANDLE: u32 = 0x200;
 /// Option bit 0: cancel tokens (`u32` count, then that many `u64` handles).
 pub const OPTION_CANCEL_TOKENS: u32 = 1;
 /// Option bits this library knows.
 const KNOWN_OPTIONS: u32 = OPTION_CANCEL_TOKENS;
 
-/// `describe`'s `"capabilities"`: what this library supports beyond format 5.
-pub const CAPABILITIES: &[&str] = &["instantiate", "call_options", "sysops"];
+/// `describe`'s `"capabilities"`: what this library supports beyond the base format.
+pub const CAPABILITIES: &[&str] = &["instantiate", "call_options", "sysops", "handles"];
 
-/// The options block of a call whose target kind has [`TARGET_OPTIONS`]:
-/// returns the plain target kind, the argument bytes after the block, and
-/// the cancel token handles. An option bit this library does not know is a
-/// refusal naming it, never skipped.
-fn split_call_options(kind: u32, bytes: &[u8]) -> Result<(u32, &[u8], Vec<u64>), String> {
+/// Splits [`TARGET_RETURN_HANDLE`] and [`TARGET_OPTIONS`] from `kind` and `bytes`.
+fn split_call_options(kind: u32, bytes: &[u8]) -> Result<(u32, bool, &[u8], Vec<u64>), String> {
+    let return_handle = (kind & TARGET_RETURN_HANDLE) != 0;
+    let kind = kind & !TARGET_RETURN_HANDLE;
     if kind & TARGET_OPTIONS == 0 {
-        return Ok((kind, bytes, Vec::new()));
+        return Ok((kind, return_handle, bytes, Vec::new()));
     }
     let mut pos = 0usize;
     let u32_at = |pos: &mut usize, what: &str| -> Result<u32, String> {
@@ -137,7 +140,7 @@ fn split_call_options(kind: u32, bytes: &[u8]) -> Result<(u32, &[u8], Vec<u64>),
             .collect();
         pos += need;
     }
-    Ok((kind & !TARGET_OPTIONS, &bytes[pos..], tokens))
+    Ok((kind & !TARGET_OPTIONS, return_handle, &bytes[pos..], tokens))
 }
 
 /// Default cap on calls in flight (`baml_lib_config.max_calls = 0`).
@@ -684,7 +687,7 @@ impl HostSink for Router {
 }
 
 /// Counts a thread in [`Library::active`] while it lives.
-struct Active<'a>(&'a Library);
+pub(crate) struct Active<'a>(&'a Library);
 
 impl Drop for Active<'_> {
     fn drop(&mut self) {
@@ -802,7 +805,7 @@ impl Library {
     }
 
     /// Counts the caller in `active` unless the library is stopping.
-    fn enter(&self) -> Option<Active<'_>> {
+    pub(crate) fn enter(&self) -> Option<Active<'_>> {
         // SeqCst on both sides: either this sees `stopped`, or `stop` sees the count.
         self.active.fetch_add(1, Ordering::SeqCst);
         if self.stopped.load(Ordering::SeqCst) {
@@ -810,6 +813,11 @@ impl Library {
             return None;
         }
         Some(Active(self))
+    }
+
+    /// Allocates a fresh process-unique staging id for `baml_lib_take`.
+    pub(crate) fn new_take_id(&self) -> u64 {
+        new_id()
     }
 
     /// Stops the library (see the module doc). Called once, by
@@ -874,6 +882,7 @@ impl Library {
             "host_calls_waiting": lock(&self.replies).len(),
             "results_kept": lock(&self.kept).len(),
             "handles": self.handles.len(),
+            "weak_handles": self.handles.weak_len(),
             "handle_counts": self.handles.counts(),
             "call_host_values": self.handles.call_host_value_count(),
             "deadlines": self.deadlines.armed(),
@@ -1000,15 +1009,16 @@ impl Library {
         timeout_ms: u64,
     ) -> u64 {
         let call = new_id();
-        let (target_kind, args, cancel_tokens) = match split_call_options(target_kind, args) {
-            Ok(t) => t,
-            Err(why) => {
-                // Malformed bytes: nothing in them is reported.
-                self.events
-                    .push(Event::finished(call, Status::Refused, why.into_bytes()));
-                return call;
-            }
-        };
+        let (target_kind, return_handle, args, cancel_tokens) =
+            match split_call_options(target_kind, args) {
+                Ok(t) => t,
+                Err(why) => {
+                    // Malformed bytes: nothing in them is reported.
+                    self.events
+                        .push(Event::finished(call, Status::Refused, why.into_bytes()));
+                    return call;
+                }
+            };
         let Some(_active) = self.enter() else {
             self.report_unread_args(call, target_kind, target, args);
             self.events.push(Event::finished(
@@ -1042,6 +1052,7 @@ impl Library {
             lib: Arc::downgrade(self),
             call,
             target,
+            return_handle,
             entry: None,
             cancel_tokens,
             args: args.to_vec(),
@@ -1051,6 +1062,69 @@ impl Library {
             args_read: false,
         }));
         call
+    }
+
+    /// `baml_lib_future_await`: awaits a `Future` handle asynchronously on the
+    /// M:N scheduler (zero spawned OS threads, full `baml_lib_cancel` &
+    /// `timeout_ms` support). Result arrives as `BAML_LIB_EVENT_FINISHED`.
+    pub fn future_await(
+        self: &Arc<Self>,
+        handle: u64,
+        flags: u32,
+        timeout_ms: u64,
+    ) -> Result<u64, (i32, String)> {
+        let Some(_active) = self.enter() else {
+            return Err((-1, "the library is shutting down".to_string()));
+        };
+        let return_handle = (flags & TARGET_RETURN_HANDLE) != 0;
+        let unknown_flags = flags & !TARGET_RETURN_HANDLE;
+        if unknown_flags != 0 {
+            return Err((-2, format!("unknown future_await flags {flags:#x}")));
+        }
+        if !Engine::can_wait() {
+            return Err((
+                -9,
+                "awaiting a future requires task switching, which this platform lacks".to_string(),
+            ));
+        }
+        if !self.handles.contains(handle) {
+            return Err((5, format!("unknown or released handle {handle:#x}")));
+        }
+        let (ret_ty, throws_ty) = match self.handles.origin(handle) {
+            Some(Origin::Typed(Ty::Future(v, e))) => (Some(*v), Some(*e)),
+            _ => (None, None),
+        };
+        let call = new_id();
+        self.admit().map_err(|e| (-9, e))?;
+        let ctl = Arc::new(CallCtl::default());
+        if timeout_ms != 0
+            && let Err(why) = self.deadlines.arm(&ctl, Duration::from_millis(timeout_ms))
+        {
+            self.in_flight.fetch_sub(1, Ordering::AcqRel);
+            return Err((-9, why));
+        }
+        lock(&self.running).insert(
+            call,
+            CallEntry {
+                ctl: Arc::clone(&ctl),
+                sync: None,
+            },
+        );
+        let pinned = self.handles.pin(&[handle]);
+        self.engine.submit(Box::new(CallReq {
+            lib: Arc::downgrade(self),
+            call,
+            target: Target::Future(handle, ret_ty, throws_ty),
+            return_handle,
+            entry: None,
+            cancel_tokens: Vec::new(),
+            args: Vec::new(),
+            ctl,
+            delivery: Some(Delivery::Queue),
+            pinned: Some(pinned),
+            args_read: true,
+        }));
+        Ok(call)
     }
 
     /// `baml_lib_call_sync`: runs the call on this thread when its function
@@ -1070,10 +1144,11 @@ impl Library {
             bytes: why.into_bytes(),
             holds: Vec::new(),
         };
-        let (target_kind, args, cancel_tokens) = match split_call_options(target_kind, args) {
-            Ok(t) => t,
-            Err(why) => return refused(why),
-        };
+        let (target_kind, return_handle, args, cancel_tokens) =
+            match split_call_options(target_kind, args) {
+                Ok(t) => t,
+                Err(why) => return refused(why),
+            };
         // Counted until the call is handed over or its inline run returns:
         // `stop` waits for that, so it never stops a call that computes.
         let Some(active) = self.enter() else {
@@ -1110,11 +1185,13 @@ impl Library {
                 (!cancel_tokens.is_empty()).then(|| self.handles.pin(&cancel_tokens)),
             ),
             Target::Callable(..) => (true, Some(self.pin_call(&target, args, &cancel_tokens))),
+            Target::Future(..) => unreachable!("future_await is async only"),
         };
         let req: Box<dyn CallBody> = Box::new(CallReq {
             lib: Arc::downgrade(self),
             call,
             target,
+            return_handle,
             entry: None,
             cancel_tokens,
             args: args.to_vec(),
@@ -1621,6 +1698,7 @@ impl Library {
         let found = match target {
             Target::Export(id) => scan::export_args(&self.program, *id, args),
             Target::Callable(_, f) => scan::callable_args(&self.program, f, args),
+            Target::Future(..) => return,
         };
         self.report_tokens(&found, call);
     }
@@ -1632,6 +1710,7 @@ impl Library {
         let mut ids = match target {
             Target::Export(id) => scan::export_args(&self.program, *id, args).handles,
             Target::Callable(_, f) => scan::callable_args(&self.program, f, args).handles,
+            Target::Future(h, ..) => vec![*h],
         };
         if let Target::Callable(h, _) = target {
             ids.push(*h);
@@ -1767,6 +1846,8 @@ enum Target {
     /// A function value by handle, with the exact type it was issued under:
     /// self-describing arguments and result.
     Callable(u64, FnTy),
+    /// A `Future` handle awaited via `baml_lib_future_await`.
+    Future(u64, Option<Ty>, Option<Ty>),
 }
 
 struct CallReq {
@@ -1776,6 +1857,9 @@ struct CallReq {
     lib: Weak<Library>,
     call: u64,
     target: Target,
+    /// When `true`, returns `Ref(T)`, delivers thrown BAML values as ref handles,
+    /// and passes `*Ref` arguments to host callbacks created in this call.
+    return_handle: bool,
     /// The function value's entry, found on the worker when the call starts.
     entry: Option<TrampolineFn>,
     /// Handles of the cancel tokens passed with the call (a call option).
@@ -1814,7 +1898,7 @@ impl CallReq {
     fn debug_name(&self, lib: &Library) -> Option<String> {
         match self.target {
             Target::Export(f) => lib.program.function(f).map(|f| f.name.clone()),
-            Target::Callable(..) => None,
+            Target::Callable(..) | Target::Future(..) => None,
         }
     }
 
@@ -1825,12 +1909,18 @@ impl CallReq {
         // An export's result is typed; a function value's is self-describing,
         // read against its declared result type (a union names its member).
         // Both thrown values are self-describing against the throws type.
+        let unknown = Ty::Unknown;
         let (returns, throws, typed) = match &self.target {
             Target::Export(func) => {
                 let f = program.function(*func).expect("checked at submit");
                 (&f.returns, &f.throws, true)
             }
             Target::Callable(_, f) => (&f.ret, &f.throws, false),
+            Target::Future(_, ret_ty, throws_ty) => (
+                ret_ty.as_ref().unwrap_or(&unknown),
+                throws_ty.as_ref().unwrap_or(&unknown),
+                false,
+            ),
         };
         let enc = Encoder {
             program,
@@ -1856,7 +1946,13 @@ impl CallReq {
             }
             Outcome::Returned(v) => {
                 let mut out = Vec::new();
-                let r = if typed {
+                let r = if self.return_handle {
+                    if typed {
+                        enc.result_ref_held(returns, v, &mut out)
+                    } else {
+                        enc.ref_value_held(v, Some(returns), &mut out)
+                    }
+                } else if typed {
                     enc.result_held(returns, v, &mut out)
                 } else {
                     // The self-describing writer (the thrown values' one, with
@@ -1883,7 +1979,12 @@ impl CallReq {
                     return (Status::Exited, code.to_le_bytes().to_vec(), Vec::new());
                 }
                 let mut out = Vec::new();
-                match enc.thrown_held(throws, value, &mut out) {
+                let enc_res = if self.return_handle {
+                    enc.thrown_ref_held(throws, value, &mut out)
+                } else {
+                    enc.thrown_held(throws, value, &mut out)
+                };
+                match enc_res {
                     Ok(holds) => (
                         if kind == ThrownKind::Panicked {
                             Status::Panicked
@@ -1987,6 +2088,7 @@ impl CallBody for CallReq {
             handles: &lib.handles,
             call: self.call,
             at,
+            ref_mode: self.return_handle,
         };
         let r = match &self.target {
             Target::Export(func) => {
@@ -2047,6 +2149,20 @@ impl CallBody for CallReq {
                     self.entry = Some(entry);
                     Ok(())
                 })
+            }
+            Target::Future(handle, ..) => {
+                lib.handles.attach_from_worker(cx.worker());
+                let (value, _) = lib
+                    .handles
+                    .resolve(*handle, at)
+                    .ok_or("the future handle was released before await started")?;
+                if Worker::layout(value) != Some(bex2_embed::heap::ObjectLayout::Future) {
+                    return Err("handle does not name a future".to_string());
+                }
+                args.clear();
+                args.push(value);
+                self.entry = Some(Worker::await_future_trampoline);
+                Ok(())
             }
         };
         // Decoded or refused: the values are in the argument slots (or

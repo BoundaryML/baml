@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	baml_go "github.com/boundaryml/baml-go"
 )
 
 // Manifest is what a generated package knows about the program it was
@@ -78,7 +80,7 @@ type TypeSpec struct {
 
 // DescribeFormat is the version of `describe` (and of the byte format) this
 // runtime reads. A library that reports another one is refused.
-const DescribeFormat = 5
+const DescribeFormat = 6
 
 // SiteSpec is one place where the library writes a union (or a value the
 // generated code decodes from the description, Members == nil). The site is
@@ -115,13 +117,21 @@ type Program struct {
 	funcs    []funcSlot
 	typeIDs  []uint32 // type index → library type id
 	sites    []site
-	decoders map[uint32]func(*Reader, int) any // library type id → decoder of a generated type
-	encoders map[uint32]int                    // library type id → type index
+	decoders       map[uint32]func(*Reader, int) any // library type id → decoder of a generated type
+	encoders       map[uint32]int                    // library type id → type index
+	refDecoders    map[uint32]func(*Handle) any      // library type id → Bridge3 *FooRef constructor
+	thrownWrappers map[uint32]func(error, any) error // library type id → *baml_go.ThrownError[*FooRef] wrapper
 
-	pendingDecoders map[int]func(*Reader, int) any // type index → decoder, until load
+	pendingDecoders    map[int]func(*Reader, int) any // type index → decoder, until load
+	pendingRefDecoders map[int]refDecoderEntry
 	// instances holds generic functions' instances (see InstanceOf).
 	instances   sync.Map
 	anyEncoders map[reflect.Type]func(*Writer, any, int)
+}
+
+type refDecoderEntry struct {
+	decode     func(*Handle) any
+	wrapThrown func(error, any) error
 }
 
 type funcSlot struct {
@@ -157,6 +167,34 @@ func (p *Program) RegisterDecoder(t int, decode func(*Reader, int) any) {
 		p.pendingDecoders = map[int]func(*Reader, int) any{}
 	}
 	p.pendingDecoders[t] = decode
+}
+
+// RegisterRefDecoder registers the Bridge3 *FooRef wrapper and typed
+// *baml_go.ThrownError[*FooRef] constructor for class type slot t.
+func (p *Program) RegisterRefDecoder(t int, decode func(*Handle) any, wrapThrown func(error, any) error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pendingRefDecoders == nil {
+		p.pendingRefDecoders = map[int]refDecoderEntry{}
+	}
+	p.pendingRefDecoders[t] = refDecoderEntry{decode: decode, wrapThrown: wrapThrown}
+}
+
+// Ensure loads the library if it has not been loaded yet.
+func (p *Program) Ensure() error {
+	if p.ready() {
+		return nil
+	}
+	return p.ensure()
+}
+
+// AbiInfo returns the loaded library's ABI format, handle capability,
+// interface digest, and capability list.
+func (p *Program) AbiInfo() (baml_go.AbiInfo, error) {
+	if err := p.Ensure(); err != nil {
+		return baml_go.AbiInfo{}, err
+	}
+	return p.lib.AbiInfo(), nil
 }
 
 // SetConfig sets how the library is started. Call it before the first call.
@@ -312,6 +350,19 @@ func (p *Program) load(path string) error {
 	for t, decode := range p.pendingDecoders {
 		if t < len(p.typeIDs) && typeErr[t] == nil {
 			p.decoders[p.typeIDs[t]] = decode
+		}
+	}
+	p.refDecoders = map[uint32]func(*Handle) any{}
+	p.thrownWrappers = map[uint32]func(error, any) error{}
+	for t, entry := range p.pendingRefDecoders {
+		if t < len(p.typeIDs) && typeErr[t] == nil {
+			tid := p.typeIDs[t]
+			if entry.decode != nil {
+				p.refDecoders[tid] = entry.decode
+			}
+			if entry.wrapThrown != nil {
+				p.thrownWrappers[tid] = entry.wrapThrown
+			}
 		}
 	}
 	return nil
@@ -615,6 +666,8 @@ type Call struct {
 	optionDeadline bool
 	// options: the arguments start with an options block (cancel tokens).
 	options bool
+	// returnHandle: ORs targetReturnHandle (0x200) for Bridge3 Ref(T) calls.
+	returnHandle bool
 }
 
 var callPool = sync.Pool{New: func() any { return newCall() }}
@@ -670,6 +723,27 @@ func (p *Program) Begin(ctx context.Context, fn int, timeout time.Duration, canc
 	return c, nil
 }
 
+// BeginRef starts a Bridge3 Ref-mode call (TARGET_RETURN_HANDLE) of function
+// index fn. Handle-bearing results are returned as handles, callbacks receive
+// *Ref args, and thrown BAML classes return *Ref handles.
+func (p *Program) BeginRef(ctx context.Context, fn int, timeout time.Duration, cancel ...any) (*Call, error) {
+	c, err := p.Begin(ctx, fn, timeout, cancel...)
+	if err != nil {
+		return nil, err
+	}
+	c.returnHandle = true
+	return c, nil
+}
+
+// BeginValueRef starts a Bridge3 Ref-mode call of a BAML function value.
+func (p *Program) BeginValueRef(ctx context.Context, h *Handle, timeout time.Duration, cancel ...any) (*Call, error) {
+	c, err := p.BeginValue(ctx, h, timeout, cancel...)
+	if err != nil {
+		return nil, err
+	}
+	c.returnHandle = true
+	return c, nil
+}
 // cancelTokens writes the options block of a call cancelled by tokens (its
 // arguments follow it).
 func (c *Call) cancelTokens(cancel []any) error {
@@ -832,6 +906,9 @@ func (c *Call) Run() (*Reader, error) {
 	if c.options {
 		kind |= targetOptions
 	}
+	if c.returnHandle {
+		kind |= targetReturnHandle
+	}
 	status, data, err := lib.call(c.ctx, kind, c.target, c.mayWait, c.timeoutMs, &c.callBuf)
 	if err != nil {
 		c.release()
@@ -891,6 +968,7 @@ func (c *Call) release() {
 	c.returnType = nil
 	c.returnSlots = nil
 	c.options = false
+	c.returnHandle = false
 	if c.cancel != nil {
 		c.cancel()
 		c.cancel = nil

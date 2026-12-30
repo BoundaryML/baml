@@ -1426,6 +1426,69 @@ fn stack_maps_roundtrip_and_extra_root_visitor() {
     );
 }
 
+#[test]
+fn weak_root_visitor_forwards_live_and_clears_dead() {
+    struct WeakSlots {
+        live: Value,
+        dead: Value,
+    }
+    unsafe fn visit_weak(ctx: *const c_void, visit: &mut dyn FnMut(*mut Value)) {
+        let slots = ctx.cast_mut().cast::<WeakSlots>();
+        unsafe {
+            visit(&raw mut (*slots).live);
+            visit(&raw mut (*slots).dead);
+        }
+    }
+
+    let mut mutator = Mutator::standalone(8 * 1024);
+    let live_s = mutator.alloc_string("weak-live-string-over-29-bytes-0123456789");
+    let live_root = mutator.push_root(val_obj(live_s));
+    let dead_s = mutator.alloc_string("weak-dead-string-over-29-bytes-0123456789");
+
+    let weak = WeakSlots {
+        live: mutator.get_root(live_root),
+        dead: val_obj(dead_s),
+    };
+    unsafe {
+        mutator
+            .safepoint()
+            .add_extra_weak_root_visitor(visit_weak, (&raw const weak).cast::<c_void>());
+    }
+
+    // Minor GC: live string survives and is forwarded; dead string is cleared to NULL.
+    mutator.collect_minor(0);
+    assert!(
+        !weak.live.is_null(),
+        "rooted object must survive weak visitor"
+    );
+    assert_eq!(
+        unsafe { read_string_str(weak.live) },
+        Some("weak-live-string-over-29-bytes-0123456789")
+    );
+    assert!(
+        weak.dead.is_null(),
+        "unrooted object must be cleared by weak visitor"
+    );
+
+    // Promote live object to old-gen, then drop strong root and run Major GC.
+    for _ in 0..4 {
+        mutator.collect_minor(0);
+    }
+    assert!(!weak.live.is_null());
+    mutator.pop_roots_to(0);
+    mutator.collect_major(0);
+    assert!(
+        weak.live.is_null(),
+        "unrooted old-gen object must be cleared on Major GC"
+    );
+
+    // clear_extra_root_visitors must also remove weak visitors (no UAF after drop).
+    mutator.safepoint().clear_extra_root_visitors();
+    drop(weak);
+    mutator.collect_minor(0);
+    mutator.collect_major(0);
+}
+
 // ============================================================================
 // 11. Multi-Threaded STW Safepoint Stress & Tight-Loop Responsiveness
 // ============================================================================

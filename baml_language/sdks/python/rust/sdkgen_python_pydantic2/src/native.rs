@@ -321,6 +321,7 @@ const CODECS_MODULE_NAMES: &[&str] = &[
     "NAMES",
     "SD_CLASS",
     "SD_ENUM",
+    "REF_CLASSES",
     "_bind_classes",
     "SHAPES",
     "_SDK_PACKAGE",
@@ -833,14 +834,36 @@ const EXTRA_ERRORS: &[&str] = &[
     "BamlCancelledError",
     "BamlTimeoutError",
     "BamlRefusedError",
+    "ReleasedHandleError",
+    "TypeMismatchError",
+    "FieldNotFoundError",
+    "BamlCycleError",
     "NativeUnavailableError",
     // Not an error class: why a cancelled async call ended, on every
     // supported Python (3.10 hides it in `__context__`).
     "cancellation_reason",
 ];
 
+const BRIDGE3_ROOT_EXPORTS: &[&str] = &[
+    "abi_info",
+    "BamlRef",
+    "ListRef",
+    "MapRef",
+    "BytesRef",
+    "StringRef",
+    "BigIntRef",
+    "TupleRef",
+    "FutureRef",
+    "FnRef",
+    "WeakRef",
+    "ReleasedHandleError",
+    "TypeMismatchError",
+    "FieldNotFoundError",
+    "BamlCycleError",
+];
+
 /// The native back end's additions to the package's public names: the
-/// loader in the root stub, and the error classes next to `BamlError` in the
+/// loader in the root stub, Bridge3 handle types, and the error classes next to `BamlError` in the
 /// `baml` package (code catching them should not import a private module).
 pub(crate) fn extend_public_surface(out: &mut HashMap<std::path::PathBuf, String>) {
     use std::path::Path;
@@ -848,8 +871,25 @@ pub(crate) fn extend_public_surface(out: &mut HashMap<std::path::PathBuf, String
         if !pyi.contains("import typing") {
             pyi.push_str("\nimport typing\n");
         }
+        let b3_imports = BRIDGE3_ROOT_EXPORTS
+            .iter()
+            .map(|n| format!("{n} as {n}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(pyi, "\nfrom ._baml_native import {b3_imports}");
         pyi.push_str(
             "\ndef init_native(path: str | None = None, *, workers: int = 0, max_calls: int = 0, sysops: dict[str, typing.Any] | None = None) -> object:\n    \"\"\"Loads the program's library (optional: the first call loads it). `path`\n    defaults to $BAML_NATIVE_LIBRARY, else `baml_program.<so|dylib|dll>` next to\n    this package. `sysops` optionally overrides host capabilities.\"\"\"\n    ...\n",
+        );
+    }
+    if let Some(py) = out.get_mut(Path::new("__init__.py")) {
+        let _ = writeln!(
+            py,
+            "__all__ = list(globals().get(\"__all__\", [])) + [{}]",
+            BRIDGE3_ROOT_EXPORTS
+                .iter()
+                .map(|n| py_string(n))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
     let imports = EXTRA_ERRORS
@@ -886,7 +926,12 @@ pub(crate) fn render_root_init_native() -> String {
          # $BAML_NATIVE_LIBRARY, else from `baml_program.<so|dylib|dll>` next to\n\
          # this file.\n",
     );
-    out.push_str("from ._baml_native import init as init_native\n\n");
+    out.push_str("from ._baml_native import init as init_native\n");
+    out.push_str("from ._baml_native import (\n");
+    for name in BRIDGE3_ROOT_EXPORTS {
+        let _ = writeln!(out, "    {name} as {name},");
+    }
+    out.push_str(")\n\n");
     out.push_str("def get_baml_source_files() -> dict[str, str]:\n");
     out.push_str("    from ._baml_sources import FILES\n");
     out.push_str("    return FILES\n\n");
@@ -1174,7 +1219,7 @@ pub(crate) fn render_codecs(
         let me = &nm.handle[i];
         writeln!(out, "{me} = None  # {h}\n{me}_tag = None").unwrap();
     }
-    out.push_str("SD_CLASS = {}\nSD_ENUM = {}\n\n");
+    out.push_str("SD_CLASS = {}\nSD_ENUM = {}\nREF_CLASSES = {}\n\n");
 
     // _bind_classes
     out.push_str("def _bind_classes(st, by_name):\n");
@@ -1223,8 +1268,11 @@ pub(crate) fn render_codecs(
         if c.args.is_empty() {
             writeln!(
                 out,
-                "    if t is not None:\n        {me}_tag = b\"\\x0a\" + _U32p(t)\n        SD_CLASS[{me}] = ({me}_tag, e_{me})\n        st.class_dec[t] = d_{me}\n        st.class_qn[{me}] = {}",
-                py_string(&describe_name(&c.name))
+                "    if t is not None:\n        {me}_tag = b\"\\x0a\" + _U32p(t)\n        SD_CLASS[{me}] = ({me}_tag, e_{me})\n        st.class_dec[t] = d_{me}\n        st.class_qn[{me}] = {}\n        _ref_cls = getattr(m({}), {}, None)\n        if _ref_cls is not None:\n            REF_CLASSES[{}] = _ref_cls",
+                py_string(&describe_name(&c.name)),
+                module_path_expression(leaf),
+                py_string(&format!("{}Ref", pc.py_name)),
+                py_string(&describe_name(&c.name)),
             )
             .unwrap();
         }
@@ -1953,7 +2001,16 @@ impl Gen<'_> {
             }
             // Tag 17 and the token, in typed positions too.
             NTy::HostValue => self.line(ind, &format!("w += host_value_bytes({expr})")),
-            NTy::TypeParam(_) | NTy::TypeVal | NTy::Future(..) => {
+            NTy::Future(..) => {
+                self.line(
+                    ind,
+                    &format!(
+                        "if not isinstance({expr}, _rt.FutureRef): bad_value(\"FutureRef\", {expr})"
+                    ),
+                );
+                self.line(ind, &format!("w += _U64p({expr}._live(\"FutureRef\"))"));
+            }
+            NTy::TypeParam(_) | NTy::TypeVal => {
                 self.line(ind, "raise ArgError(\"unsupported native value shape\")");
             }
         }
@@ -2152,7 +2209,16 @@ impl Gen<'_> {
             // self-described.
             NTy::Function(_) => self.line(ind, "raise ArgError(\"a function cannot cross here\")"),
             NTy::HostValue => self.line(ind, &format!("w += host_value_bytes({expr})")),
-            NTy::TypeParam(_) | NTy::TypeVal | NTy::Future(..) => {
+            NTy::Future(..) => {
+                self.line(
+                    ind,
+                    &format!(
+                        "if not isinstance({expr}, _rt.FutureRef): bad_value(\"FutureRef\", {expr})"
+                    ),
+                );
+                self.line(ind, &format!("e_any({expr}, w)"));
+            }
+            NTy::TypeParam(_) | NTy::TypeVal => {
                 self.line(ind, "raise ArgError(\"unsupported native value shape\")");
             }
         }
@@ -2423,6 +2489,9 @@ impl Gen<'_> {
                     NTy::Function(sig) => format!(
                         "{v} = closure({}, _U64u(b, p)[0]); p += 8",
                         self.ctx.fn_name(sig)
+                    ),
+                    NTy::Future(..) => format!(
+                        "{v} = _rt._state.wrap_ref_handle(_U64u(b, p)[0], _rt._HANDLE_KIND_FUTURE, 0xFFFFFFFF, None); p += 8"
                     ),
                     // `unknown` and anything self-described.
                     _ => format!("{v}, p = d_any(b, p)"),

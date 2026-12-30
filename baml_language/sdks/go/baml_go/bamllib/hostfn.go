@@ -28,7 +28,9 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"weak"
 )
 
 // HostFn is the adapter generated for a Go function passed to BAML: it
@@ -393,13 +395,52 @@ type Handle struct {
 	pins     atomic.Int64
 	released atomic.Bool // Release was called
 	freed    atomic.Bool // baml_lib_release ran
+	wrapMu   sync.Mutex
+	wrappers map[reflect.Type]any // reflect.Type of *W -> weak.Pointer[W]
 }
 
 func (l *Library) newHandle(id uint64) *Handle {
+	l.internMu.Lock()
+	if wp, ok := l.intern[id]; ok {
+		if existing := wp.Value(); existing != nil && !existing.released.Load() {
+			l.internMu.Unlock()
+			// Deduplicate: release the duplicate C handle count outside the
+			// lock so repeated crossings never accumulate refcounts (H1).
+			l.api.release(id)
+			return existing
+		}
+	}
 	h := &Handle{id: id, lib: l}
+	l.intern[id] = weak.Make(h)
+	l.internMu.Unlock()
 	l.handles.Add(1)
 	runtime.SetFinalizer(h, func(h *Handle) { h.free() })
 	return h
+}
+
+// InternWrapper returns the canonical *W wrapper for h (creating one via
+// makeWrapper on first access) without creating a strong reference cycle
+// between h and *W.
+func InternWrapper[W any](h *Handle, makeWrapper func(*Handle) *W) *W {
+	if h == nil {
+		return nil
+	}
+	t := reflect.TypeFor[*W]()
+	h.wrapMu.Lock()
+	defer h.wrapMu.Unlock()
+	if h.wrappers == nil {
+		h.wrappers = make(map[reflect.Type]any, 2)
+	}
+	if raw, ok := h.wrappers[t]; ok {
+		if wp, ok := raw.(weak.Pointer[W]); ok {
+			if existing := wp.Value(); existing != nil {
+				return existing
+			}
+		}
+	}
+	w := makeWrapper(h)
+	h.wrappers[t] = weak.Make(w)
+	return w
 }
 
 // SameReference reports whether h and other (a *Handle) name the same BAML
@@ -439,6 +480,11 @@ func (h *Handle) Release() {
 	if h == nil || h.released.Swap(true) {
 		return
 	}
+	h.lib.internMu.Lock()
+	if wp, ok := h.lib.intern[h.id]; ok && wp.Value() == h {
+		delete(h.lib.intern, h.id)
+	}
+	h.lib.internMu.Unlock()
 	if h.pins.Load() == 0 {
 		h.free()
 	}
@@ -463,6 +509,11 @@ func (h *Handle) free() {
 	if h.freed.Swap(true) {
 		return
 	}
+	h.lib.internMu.Lock()
+	if wp, ok := h.lib.intern[h.id]; ok && wp.Value() == h {
+		delete(h.lib.intern, h.id)
+	}
+	h.lib.internMu.Unlock()
 	h.lib.api.release(h.id)
 	h.lib.handles.Add(-1)
 }

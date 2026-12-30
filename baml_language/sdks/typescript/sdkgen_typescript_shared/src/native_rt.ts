@@ -53,6 +53,35 @@ export class BamlRefusedError extends BamlInvalidArgumentError {
   }
 }
 
+export class ReleasedHandleError extends BamlError {
+  constructor(message: string, detail?: BamlErrorDetail) {
+    super(message, detail);
+    this.name = "ReleasedHandleError";
+  }
+}
+
+export class TypeMismatchError extends BamlError {
+  constructor(message: string, detail?: BamlErrorDetail) {
+    super(message, detail);
+    this.name = "TypeMismatchError";
+  }
+}
+
+export class FieldNotFoundError extends BamlError {
+  constructor(message: string, detail?: BamlErrorDetail) {
+    super(message, detail);
+    this.name = "FieldNotFoundError";
+  }
+}
+
+export class BamlCycleError extends BamlError {
+  readonly isCycleError = true;
+  constructor(message: string, detail?: BamlErrorDetail) {
+    super(message, detail);
+    this.name = "BamlCycleError";
+  }
+}
+
 export class BamlCancelledError extends BamlError {
   constructor(message: string, detail?: BamlErrorDetail) {
     super(message, detail);
@@ -622,6 +651,12 @@ export const hooks = {
   isHostValue: null as unknown as (v: unknown) => boolean,
   hostValueBytes: null as unknown as (v: unknown, w: Writer) => void,
   hostValueOfToken: null as unknown as (token: bigint) => unknown,
+  /** Bridge3 v6: encodes a `BamlRef` / `FnRef` as `TAG_REF_HANDLE (19)`. Returns true if handled. */
+  refHandleEncode: null as ((v: unknown, w: Writer) => boolean) | null,
+  /** Bridge3 v6: wraps a `TAG_REF_HANDLE (19)` handle `(id, kind, tid, descTy)` into an interned proxy. */
+  refHandleWrap: null as ((id: bigint, kind: number, tid: number, descTy?: any) => unknown) | null,
+  /** Bridge3 v6: returns the BAML class name of a `BamlRef`, if any. */
+  refClassName: null as ((v: unknown) => string | undefined) | null,
 };
 
 // ---------------------------------------------------------------------------
@@ -667,6 +702,28 @@ export const frameHooks = {
 export function abortArgs(): void {
   const f = frames.pop();
   if (f !== undefined && frameHooks.abort !== null) frameHooks.abort(f);
+}
+
+export function markArgs(): [number, number, number] {
+  const f = currentFrame();
+  if (f === null) return [0, 0, 0];
+  return [f.hostFns.length, f.pins.length, f.tokens.length];
+}
+
+export function rollbackArgs(mark: [number, number, number]): void {
+  const f = currentFrame();
+  if (f === null) return;
+  const partial: ArgFrame = {
+    hostFns: f.hostFns.splice(mark[0]),
+    pins: f.pins.splice(mark[1]),
+    tokens: f.tokens.splice(mark[2]),
+  };
+  if (
+    (partial.hostFns.length > 0 || partial.pins.length > 0 || partial.tokens.length > 0) &&
+    frameHooks.abort !== null
+  ) {
+    frameHooks.abort(partial);
+  }
 }
 
 let hostToName: Map<unknown, string> | null = null;
@@ -843,6 +900,9 @@ export function encAny(v: unknown, w: Writer): void {
     w.bytesValue(v);
     return;
   }
+  if (hooks.refHandleEncode !== null && hooks.refHandleEncode(v, w)) {
+    return;
+  }
   if (hooks.isHostValue !== null && hooks.isHostValue(v)) {
     hooks.hostValueBytes(v, w);
     return;
@@ -995,6 +1055,13 @@ export function decAny(r: Reader): unknown {
     }
     case 17:
       return hooks.hostValueOfToken(r.u64());
+    case 19: {
+      const id = r.u64();
+      const kind = r.u8();
+      const tid = r.u32();
+      if (hooks.refHandleWrap !== null) return hooks.refHandleWrap(id, kind, tid, undefined);
+      return hooks.untypedHandle(id, kind);
+    }
   }
   throw new Error(`unknown self-describing tag ${tag}`);
 }
@@ -1166,6 +1233,10 @@ export function enumByName(qn: string, variant: string): unknown {
 }
 
 export function classNameOf(value: unknown): string | undefined {
+  if (hooks.refClassName !== null) {
+    const rn = hooks.refClassName(value);
+    if (rn !== undefined) return rn;
+  }
   if (value instanceof NativeObject) return value.className;
   if (value !== null && typeof value === "object") {
     const qn = registry.classQn.get(Object.getPrototypeOf(value)?.constructor);

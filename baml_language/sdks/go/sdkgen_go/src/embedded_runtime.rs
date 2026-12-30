@@ -80,8 +80,16 @@ const RUNTIME_FILES: &[(&str, &str)] = &[
     ),
     // baml_go/bamllib
     (
+        "baml_go/bamllib/bridge3.go",
+        include_str!("../../baml_go/bamllib/bridge3.go"),
+    ),
+    (
         "baml_go/bamllib/canonical.go",
         include_str!("../../baml_go/bamllib/canonical.go"),
+    ),
+    (
+        "baml_go/bamllib/handles.go",
+        include_str!("../../baml_go/bamllib/handles.go"),
     ),
     (
         "baml_go/bamllib/capi.go",

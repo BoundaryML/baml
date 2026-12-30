@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"weak"
 )
 
 // Library is one loaded shared library: its C functions, its description,
@@ -59,6 +60,11 @@ type Library struct {
 	progs []*Program
 	// handles counts the handles alive in Go (for tests).
 	handles atomic.Int64
+	// intern deduplicates *Handle per (Library, handle_id) using Go weak
+	// pointers so repeated crossings of the same BAML object immediately
+	// release their duplicate C refcount (H1) and preserve identity.
+	internMu sync.Mutex
+	intern   map[uint64]weak.Pointer[Handle]
 	// insts caches the instantiations of generic functions (dynamic_call.go).
 	insts instances
 	// sysops handles host-delegated sysop events (sysops.go).
@@ -178,6 +184,7 @@ func Open(path string, cfg Config) (*Library, error) {
 		waiters:   map[uint64]*waiter{},
 		early:     map[uint64]event{},
 		hostFns:   map[uint64]*hostFn{},
+		intern:    map[uint64]weak.Pointer[Handle]{},
 		sysops:    newSysopRuntime(cfg.Sysops),
 	}
 	lib.hv.init()

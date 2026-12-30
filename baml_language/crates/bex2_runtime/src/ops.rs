@@ -2703,6 +2703,125 @@ pub unsafe fn array_release_fields(w: &mut OSWorker, holder: Value) {
     }
 }
 
+/// Lock-serialized bounds-checked `ArrayObject` write returning `Err(len)` if
+/// `index >= len` (never throws; applies GC card-table write barrier).
+pub unsafe fn array_try_set(
+    w: &mut OSWorker,
+    arr: Value,
+    index: usize,
+    val: Value,
+) -> Result<(), usize> {
+    if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
+        return Err(0);
+    }
+    let mark = w.root_mark();
+    let r_arr = w.push_root(arr);
+    let r_val = w.push_root(val);
+    let obj = unsafe { lock_container_rooted::<ArrayObject>(w, r_arr) };
+    #[allow(clippy::cast_possible_truncation)]
+    let len = unsafe { (*obj).len as usize };
+    if index >= len {
+        unsafe { unlock_container(obj) };
+        w.pop_roots_to(mark);
+        return Err(len);
+    }
+    let st = unsafe { (*obj).ptr };
+    let v = w.get_root(r_val);
+    let no_gc = w.no_gc();
+    unsafe {
+        let data = array_storage_data_ptr(st.addr().as_ptr().cast::<u8>());
+        w.heap().store_slot(no_gc, &*data.add(index), v);
+        unlock_container(obj);
+    }
+    w.pop_roots_to(mark);
+    Ok(())
+}
+
+/// Lock-serialized atomic pop returning `Some(val)` or `None` if empty.
+pub unsafe fn array_try_pop(w: &mut OSWorker, arr: Value) -> Option<Value> {
+    if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
+        return None;
+    }
+    let mark = w.root_mark();
+    let r_arr = w.push_root(arr);
+    let obj = unsafe { lock_container_rooted::<ArrayObject>(w, r_arr) };
+    #[allow(clippy::cast_possible_truncation)]
+    let len = unsafe { (*obj).len as usize };
+    let st = unsafe { (*obj).ptr };
+    if len == 0 {
+        unsafe { unlock_container(obj) };
+        w.pop_roots_to(mark);
+        return None;
+    }
+    let val = unsafe {
+        let new_len = len - 1;
+        let data = array_storage_data_ptr(st.addr().as_ptr().cast::<u8>());
+        let popped = (*data.add(new_len)).get_relaxed();
+        publish_array_len_and_storage(w, obj, new_len, st);
+        unlock_container(obj);
+        popped
+    };
+    w.pop_roots_to(mark);
+    Some(val)
+}
+
+/// CoW-safe slice write into a `BytesObject` at `offset`. Returns `Err(len)` if
+/// `offset + src.len() > len` or `bytes_val` is not a `BytesObject`.
+pub unsafe fn bytes_write_at(
+    w: &mut OSWorker,
+    bytes_val: Value,
+    offset: usize,
+    src: &[u8],
+) -> Result<(), usize> {
+    if unsafe { value_layout(bytes_val) } != Some(ObjectLayout::Bytes) {
+        return Err(0);
+    }
+    let mark = w.root_mark();
+    let r_bytes = w.push_root(bytes_val);
+    let obj = unsafe { lock_container_rooted::<BytesObject>(w, r_bytes) };
+    #[allow(clippy::cast_possible_truncation)]
+    let len = unsafe { (*obj).len as usize };
+    let Some(end) = offset.checked_add(src.len()) else {
+        unsafe { unlock_container(obj) };
+        w.pop_roots_to(mark);
+        return Err(len);
+    };
+    if end > len {
+        unsafe { unlock_container(obj) };
+        w.pop_roots_to(mark);
+        return Err(len);
+    }
+    if src.is_empty() {
+        unsafe { unlock_container(obj) };
+        w.pop_roots_to(mark);
+        return Ok(());
+    }
+    let mut old_arc: Option<ThinArc<[u8]>> = None;
+    let obj_ref = unsafe { &*obj };
+    if unsafe { obj_ref.is_unique_locked() } {
+        let dst = &obj_ref.as_atomic_slice()[offset..end];
+        for (cell, &b) in dst.iter().zip(src.iter()) {
+            cell.store(b, Ordering::Release);
+        }
+    } else {
+        let mut owned = copy_atomic_bytes(obj_ref.as_atomic_slice());
+        owned[offset..end].copy_from_slice(src);
+        let new_arc = ThinArc::<[u8]>::from(owned.as_slice());
+        old_arc = unsafe { obj_ref.swap_arc_locked(new_arc) };
+    }
+    unsafe { unlock_container(obj) };
+    w.pop_roots_to(mark);
+    if let Some(old) = old_arc {
+        w.heap().retire_cow_bytes(old);
+        if w.heap().should_collect_for_external() {
+            w.collect_minor(0);
+        } else {
+            w.poll_safepoint();
+        }
+    }
+    Ok(())
+}
+
 /// Lock-serialized pop of the last element of `arr`, or `Value::NULL` if empty.
 pub unsafe fn array_pop(w: &mut OSWorker, arr: Value) -> Value {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
@@ -4370,6 +4489,83 @@ pub(crate) unsafe fn map_remove_fast(
             }
         };
         unsafe { map_finish_remove_locked(w, obj, probe_res) }
+    };
+    w.pop_roots_to(mark);
+    Ok(removed)
+}
+
+/// Atomic map lookup distinguishing absent (`Ok(None)`) from present `null`
+/// (`Ok(Some(Value::NULL))`) in one seqlock pass. Returns `Err` if the key is
+/// unhashable or requires resumable custom `Hash`/`Equals` hooks.
+pub unsafe fn map_get_opt(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+) -> Result<Option<Value>, String> {
+    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+        return Err("expected map".to_string());
+    }
+    let mark = w.root_mark();
+    let r_map = w.push_root(map);
+    let r_key = w.push_root(key);
+    let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
+        Ok(h) => h,
+        Err(FastHashErr::NeedsResumable) => {
+            w.pop_roots_to(mark);
+            return Err("map key requires custom Hash/Equals hook".to_string());
+        }
+        Err(FastHashErr::Unhashable(err)) => {
+            w.pop_roots_to(mark);
+            return Err(err);
+        }
+    };
+    let res = unsafe { map_lookup_seqlock_fast(w, r_map, r_key, hash) };
+    w.pop_roots_to(mark);
+    res.map_err(|NeedsResumable| "map key requires custom Hash/Equals hook".to_string())
+}
+
+/// Atomic single-lock map removal distinguishing absent (`Ok(None)`) from
+/// present `null` (`Ok(Some(Value::NULL))`).
+pub unsafe fn map_try_remove(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+) -> Result<Option<Value>, String> {
+    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+        return Err("expected map".to_string());
+    }
+    let mark = w.root_mark();
+    let r_map = w.push_root(map);
+    let r_key = w.push_root(key);
+    let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
+        Ok(h) => h,
+        Err(FastHashErr::NeedsResumable) => {
+            w.pop_roots_to(mark);
+            return Err("map key requires custom Hash/Equals hook".to_string());
+        }
+        Err(FastHashErr::Unhashable(err)) => {
+            w.pop_roots_to(mark);
+            return Err(err);
+        }
+    };
+    let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
+    let entries_ptr = unsafe { (*obj).entries };
+    let removed = if unsafe { (*obj).len } == 0 || unsafe { *entries_ptr.as_ref().capacity() } == 0
+    {
+        unsafe { unlock_container(obj) };
+        None
+    } else {
+        let probe_res = match unsafe { map_probe_locked(w, obj, w.get_root(r_key), hash) } {
+            Ok(res) => res,
+            Err(NeedsResumable) => {
+                unsafe { unlock_container(obj) };
+                w.pop_roots_to(mark);
+                return Err("map key requires custom Hash/Equals hook".to_string());
+            }
+        };
+        let found = probe_res.is_ok();
+        let old_val = unsafe { map_finish_remove_locked(w, obj, probe_res) };
+        found.then_some(old_val)
     };
     w.pop_roots_to(mark);
     Ok(removed)
@@ -7565,11 +7761,7 @@ pub unsafe fn array_remove_at(w: &mut OSWorker, arr: Value, index: i64) -> Value
 }
 
 /// [`array_remove_at`] that returns `None` if `index` is out of bounds.
-pub(crate) unsafe fn array_try_remove_at(
-    w: &mut OSWorker,
-    arr: Value,
-    index: i64,
-) -> Option<Value> {
+pub unsafe fn array_try_remove_at(w: &mut OSWorker, arr: Value, index: i64) -> Option<Value> {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
         return None;
     }
@@ -7624,7 +7816,7 @@ pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64
 
 /// [`array_insert`] for an `arr` that is known to be an array. Returns the new
 /// length, or the current one as an error if `index` is out of range.
-pub(crate) unsafe fn array_try_insert(
+pub unsafe fn array_try_insert(
     w: &mut OSWorker,
     arr: Value,
     item: Value,

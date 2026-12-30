@@ -44,6 +44,32 @@ impl TranslateCtx<'_> {
             }
         }
     }
+
+    pub(crate) fn has_class_ref(&self, name: &Name) -> bool {
+        match self.pool.get(name) {
+            Some(Symbol::Class(class)) => {
+                class.crossing == ClassCrossing::Fields
+                    && class.generic_params.is_empty()
+                    && !matches!(
+                        name.to_string().as_str(),
+                        "baml.media.Image"
+                            | "baml.media.Audio"
+                            | "baml.media.Pdf"
+                            | "baml.media.Video"
+                            | "ai.stream.Stream"
+                            | "ai.FunctionSpec"
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    fn type_alias_target(&self, name: &Name) -> Option<&Ty> {
+        match self.pool.get(name) {
+            Some(Symbol::TypeAlias(alias)) if !alias.recursive => Some(&alias.resolves_to),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -80,7 +106,14 @@ pub(crate) fn translate_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
         // `_BamlHandle` is the runtime opaque-handle type; Phase 4 emits the
         // `import type { BamlHandle as _BamlHandle }` when this token appears.
         Ty::Type => TranslatedType::bare("BamlType"),
-        Ty::Resource | Ty::PromptAst | Ty::Future(..) => TranslatedType::bare("unknown"),
+        Ty::Resource | Ty::PromptAst => TranslatedType::bare("unknown"),
+        Ty::Future(ok, _) => {
+            let inner = translate_ref_ty(ok, ctx);
+            TranslatedType {
+                expr: format!("_FutureRef<{}>", inner.expr),
+                imports: inner.imports,
+            }
+        }
 
         Ty::Literal(Literal::Int(value), ..) => TranslatedType::bare(format!("{value}")),
         // `bigint` literal types use the `n` suffix in TypeScript: `42n`.
@@ -285,6 +318,234 @@ pub(crate) fn translate_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
                 imports,
             }
         }
+    }
+}
+
+/// Bridge3 `Ref(T)` return / getter / callback-parameter type for native TypeScript SDKs.
+pub(crate) fn translate_ref_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
+    match ty {
+        Ty::Int | Ty::Float => TranslatedType::bare("number"),
+        Ty::Bool => TranslatedType::bare("boolean"),
+        Ty::Null => TranslatedType::bare("null"),
+        Ty::Never => TranslatedType::bare("never"),
+        Ty::String => TranslatedType::bare("_StringRef"),
+        Ty::Uint8Array => TranslatedType::bare("_BytesRef"),
+        Ty::Bigint => TranslatedType::bare("_BigIntRef"),
+        Ty::List(inner) => {
+            let t = translate_ref_ty(inner, ctx);
+            TranslatedType {
+                expr: format!("_ListRef<{}>", t.expr),
+                imports: t.imports,
+            }
+        }
+        Ty::Map { key, value, .. } => {
+            let kt = translate_ty(key, ctx);
+            let vt = translate_ref_ty(value, ctx);
+            let mut imports = kt.imports;
+            imports.extend(vt.imports);
+            TranslatedType {
+                expr: format!("_MapRef<{}, {}>", kt.expr, vt.expr),
+                imports,
+            }
+        }
+        Ty::Tuple(items) => {
+            let mut imports = BTreeSet::new();
+            let parts: Vec<String> = items
+                .iter()
+                .map(|item| {
+                    let t = translate_ref_ty(item, ctx);
+                    imports.extend(t.imports);
+                    t.expr
+                })
+                .collect();
+            TranslatedType {
+                expr: format!("_TupleRef<[{}]>", parts.join(", ")),
+                imports,
+            }
+        }
+        Ty::Future(ok, _) => {
+            let t = translate_ref_ty(ok, ctx);
+            TranslatedType {
+                expr: format!("_FutureRef<{}>", t.expr),
+                imports: t.imports,
+            }
+        }
+        Ty::Class(name, args) if args.is_empty() && ctx.has_class_ref(name) => {
+            let mut t = render_name_ref(name, ctx);
+            t.expr.push_str("Ref");
+            t
+        }
+        Ty::TypeAlias(name) => {
+            if let Some(target) = ctx.type_alias_target(name) {
+                translate_ref_ty(target, ctx)
+            } else {
+                translate_ty(ty, ctx)
+            }
+        }
+        Ty::Union(items) => {
+            let mut imports = BTreeSet::new();
+            let parts: Vec<String> = items
+                .iter()
+                .map(|item| {
+                    let t = translate_ref_ty(item, ctx);
+                    imports.extend(t.imports);
+                    if matches!(item, Ty::Function { .. }) || t.expr.contains("=>") {
+                        format!("({})", t.expr)
+                    } else {
+                        t.expr
+                    }
+                })
+                .collect();
+            TranslatedType {
+                expr: parts.join(" | "),
+                imports,
+            }
+        }
+        Ty::Function { params, ret, .. } => {
+            let ret_t = translate_ref_ty(ret, ctx);
+            let mut imports = ret_t.imports;
+            let mut args_parts = Vec::new();
+            for (idx, p) in params.iter().enumerate() {
+                let pt = translate_mixed_ty(&p.ty, ctx);
+                imports.extend(pt.imports);
+                let pname = p
+                    .name
+                    .as_ref()
+                    .map(|n| n.as_str().to_string())
+                    .unwrap_or_else(|| format!("arg{idx}"));
+                let safe = crate::leaf::safe_required_param_names(&[pname.as_str()], false)
+                    .pop()
+                    .unwrap_or(pname);
+                args_parts.push(format!("{safe}: {}", pt.expr));
+            }
+            let args = args_parts.join(", ");
+            let r = ret_t.expr;
+            TranslatedType {
+                expr: format!("((({args}) => Promise<{r}>) & {{ callSync({args}): {r} }})"),
+                imports,
+            }
+        }
+        _ => translate_return_ty(ty, ctx),
+    }
+}
+
+/// Bridge3 `Mixed(T)` input / setter type for native TypeScript SDKs.
+pub(crate) fn translate_mixed_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
+    match ty {
+        Ty::String => TranslatedType::bare("string | _StringRef"),
+        Ty::Uint8Array => TranslatedType::bare("Uint8Array | _BytesRef"),
+        Ty::Bigint => TranslatedType::bare("bigint | _BigIntRef"),
+        Ty::List(inner) => {
+            let m = translate_mixed_ty(inner, ctx);
+            let r = translate_ref_ty(inner, ctx);
+            let mut imports = m.imports;
+            imports.extend(r.imports);
+            let elem = if m.expr.contains(" | ") || m.expr.contains("=>") {
+                format!("({})", m.expr)
+            } else {
+                m.expr
+            };
+            TranslatedType {
+                expr: format!("{elem}[] | _ListRef<{}>", r.expr),
+                imports,
+            }
+        }
+        Ty::Map { key, value, .. } => {
+            let kt = translate_ty(key, ctx);
+            let vm = translate_mixed_ty(value, ctx);
+            let vr = translate_ref_ty(value, ctx);
+            let mut imports = kt.imports;
+            imports.extend(vm.imports);
+            imports.extend(vr.imports);
+            let obj = map_expr(key, &kt.expr, &vm.expr);
+            TranslatedType {
+                expr: format!(
+                    "{obj} | globalThis.Map<{}, {}> | _MapRef<{}, {}>",
+                    kt.expr, vm.expr, kt.expr, vr.expr
+                ),
+                imports,
+            }
+        }
+        Ty::Tuple(items) => {
+            let mut imports = BTreeSet::new();
+            let mut mparts = Vec::new();
+            let mut rparts = Vec::new();
+            for item in items {
+                let m = translate_mixed_ty(item, ctx);
+                let r = translate_ref_ty(item, ctx);
+                imports.extend(m.imports);
+                imports.extend(r.imports);
+                mparts.push(m.expr);
+                rparts.push(r.expr);
+            }
+            TranslatedType {
+                expr: format!(
+                    "[{}] | _TupleRef<[{}]>",
+                    mparts.join(", "),
+                    rparts.join(", ")
+                ),
+                imports,
+            }
+        }
+        Ty::Future(..) => translate_ref_ty(ty, ctx),
+        Ty::Class(name, args) if args.is_empty() && ctx.has_class_ref(name) => {
+            let plain = render_name_ref(name, ctx);
+            TranslatedType {
+                expr: format!("{} | {}Ref", plain.expr, plain.expr),
+                imports: plain.imports,
+            }
+        }
+        Ty::TypeAlias(name) => {
+            if let Some(target) = ctx.type_alias_target(name) {
+                translate_mixed_ty(target, ctx)
+            } else {
+                translate_ty(ty, ctx)
+            }
+        }
+        Ty::Union(items) => {
+            let mut imports = BTreeSet::new();
+            let parts: Vec<String> = items
+                .iter()
+                .map(|item| {
+                    let t = translate_mixed_ty(item, ctx);
+                    imports.extend(t.imports);
+                    if matches!(item, Ty::Function { .. }) || t.expr.contains("=>") {
+                        format!("({})", t.expr)
+                    } else {
+                        t.expr
+                    }
+                })
+                .collect();
+            TranslatedType {
+                expr: parts.join(" | "),
+                imports,
+            }
+        }
+        Ty::Function { params, ret, .. } => {
+            // S7 host callback: receives live `*Ref` args and may return mixed value/ref (or Promise of it).
+            let ret_t = translate_mixed_ty(ret, ctx);
+            let mut imports = ret_t.imports;
+            let mut positional = Vec::new();
+            for (idx, p) in params.iter().enumerate() {
+                let pt = translate_ref_ty(&p.ty, ctx);
+                imports.extend(pt.imports);
+                let pname = p
+                    .name
+                    .as_ref()
+                    .map(|n| n.as_str().to_string())
+                    .unwrap_or_else(|| format!("arg{idx}"));
+                let safe = crate::leaf::safe_required_param_names(&[pname.as_str()], false)
+                    .pop()
+                    .unwrap_or(pname);
+                positional.push(format!("{safe}: {}", pt.expr));
+            }
+            let r = ret_t.expr;
+            TranslatedType {
+                expr: format!("(({}) => ({r}) | Promise<{r}>)", positional.join(", ")),
+                imports,
+            }
+        }
+        _ => translate_ty(ty, ctx),
     }
 }
 

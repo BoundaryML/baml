@@ -53,6 +53,14 @@ pub enum Value {
         handle: Handle,
         kind: u8,
     },
+    /// A Format v6 self-describing ref handle (tag 19): `id`, `kind`, `type_id`
+    /// (`u32::MAX` for non-named handles like lists/maps/strings/bytes).
+    RefHandle {
+        handle: Handle,
+        kind: u8,
+        type_id: u32,
+        class: Option<String>,
+    },
     /// A `baml.host.Value`.
     HostValue(HostValue),
 }
@@ -62,6 +70,7 @@ impl Value {
     pub fn class_name(&self) -> Option<&str> {
         match self {
             Value::Instance { class, .. } | Value::Object { class, .. } => Some(class),
+            Value::RefHandle { class, .. } => class.as_deref(),
             Value::Enum { name, .. } => Some(name),
             _ => None,
         }
@@ -96,6 +105,9 @@ impl Value {
                 None => format!("<{}>", error_class(class)),
             },
             Value::Object { class, .. } => format!("<{}>", error_class(class)),
+            Value::RefHandle {
+                class: Some(class), ..
+            } => format!("<{}>", error_class(class)),
             _ => "<non-class error value>".to_string(),
         }
     }
@@ -105,6 +117,9 @@ impl Value {
     pub(crate) fn error_class_name(&self) -> Option<String> {
         match self {
             Value::Instance { class, .. } | Value::Object { class, .. } => Some(error_class(class)),
+            Value::RefHandle {
+                class: Some(class), ..
+            } => Some(error_class(class)),
             _ => None,
         }
     }
@@ -146,6 +161,7 @@ pub(crate) enum DescribedTy {
         returns: Box<DescribedTy>,
         throws: Box<DescribedTy>,
     },
+    Future(Box<DescribedTy>, Box<DescribedTy>),
     Class(u32),
     /// An instantiated generic class (`Box<int>`): the class and its type
     /// arguments. Its fields are the class's with the arguments substituted.
@@ -227,6 +243,10 @@ impl DescribedTy {
                     throws: Box::new(Self::parse(&parts["throws"])),
                 }
             }
+            "future" => Self::Future(
+                Box::new(Self::parse(&ty["of"])),
+                Box::new(Self::parse(&ty["throws"])),
+            ),
             "never" => Self::Other("never".to_string()),
             other => Self::Other(other.to_string()),
         }
@@ -259,6 +279,7 @@ impl DescribedTy {
                 returns: Box::new(sub(returns)),
                 throws: Box::new(sub(throws)),
             },
+            Self::Future(of, throws) => Self::Future(Box::new(sub(of)), Box::new(sub(throws))),
             other => other.clone(),
         }
     }
@@ -330,6 +351,7 @@ fn cmp_canonical(a: &DescribedTy, b: &DescribedTy, linked: &Linked) -> std::cmp:
             DescribedTy::Optional(_) => 15,
             DescribedTy::Union(_) => 16,
             DescribedTy::Function { .. } => 17,
+            DescribedTy::Future(..) => 18,
             DescribedTy::Other(k) if k == "future" => 18,
             DescribedTy::Dynamic => 19,
             DescribedTy::Other(k) if k == "never" => 20,
@@ -452,6 +474,9 @@ fn cmp_canonical(a: &DescribedTy, b: &DescribedTy, linked: &Linked) -> std::cmp:
         )
         .then_with(|| cmp_canonical(ra, rb, linked))
         .then_with(|| cmp_canonical(ta, tb, linked)),
+        (DescribedTy::Future(oa, ta), DescribedTy::Future(ob, tb)) => {
+            cmp_canonical(oa, ob, linked).then_with(|| cmp_canonical(ta, tb, linked))
+        }
         (DescribedTy::TypeParam(x), DescribedTy::TypeParam(y)) => x.cmp(y),
         (DescribedTy::TypeParam(_), _) => Ordering::Greater,
         (_, DescribedTy::TypeParam(_)) => Ordering::Less,
@@ -465,6 +490,84 @@ const MAX_DEPTH: usize = 256;
 pub(crate) fn decode_typed(r: &mut Reader<'_>, ty: &DescribedTy) -> Result<Value, DecodeError> {
     let linked = r.linked();
     typed(r, linked, ty, 0)
+}
+
+/// Reads a ref-mode result (`TARGET_RETURN_HANDLE`) solely to release any
+/// handles in it (used by `Drain::run` when an async ref call is dropped).
+pub(crate) fn decode_typed_ref(r: &mut Reader<'_>, ty: &DescribedTy) -> Result<Value, DecodeError> {
+    let linked = r.linked();
+    typed_ref(r, linked, ty, 0)
+}
+
+fn typed_ref(
+    r: &mut Reader<'_>,
+    linked: &Linked,
+    ty: &DescribedTy,
+    depth: usize,
+) -> Result<Value, DecodeError> {
+    if depth > MAX_DEPTH {
+        return Err(DecodeError::TooDeep);
+    }
+    let d = depth + 1;
+    Ok(match ty {
+        DescribedTy::Int => Value::Int(r.i64()?),
+        DescribedTy::Float => Value::Float(r.f64()?),
+        DescribedTy::Bool => Value::Bool(r.bool()?),
+        DescribedTy::Null => Value::Null,
+        DescribedTy::Literal(v) => literal_value(v),
+        DescribedTy::Enum(id) => {
+            let index = r.u32()?;
+            enum_value(linked, *id, index)?
+        }
+        DescribedTy::Optional(inner) => {
+            if r.bool()? {
+                typed_ref(r, linked, inner, d)?
+            } else {
+                Value::Null
+            }
+        }
+        DescribedTy::Union(members) => {
+            let index = r.u32()?;
+            let member =
+                members
+                    .get(index as usize)
+                    .ok_or(DecodeError::InvalidUnionOptionIndex {
+                        union: "union",
+                        index,
+                        arm_count: members.len(),
+                    })?;
+            typed_ref(r, linked, member, d)?
+        }
+        DescribedTy::HostValue => {
+            if r.u8()? != tag::HOST_VALUE {
+                return Err(DecodeError::WrongType {
+                    expected: "a host value",
+                    got: "another tag",
+                });
+            }
+            Value::HostValue(HostValue::from_token(r.u64()?)?)
+        }
+        DescribedTy::Dynamic | DescribedTy::TypeParam(_) => dynamic(r, linked, d)?,
+        DescribedTy::Other(kind) if kind == "erased" => dynamic(r, linked, d)?,
+        DescribedTy::String
+        | DescribedTy::Bytes
+        | DescribedTy::BigInt
+        | DescribedTy::BigIntLiteral(_)
+        | DescribedTy::Class(_)
+        | DescribedTy::Generic(..)
+        | DescribedTy::List(_)
+        | DescribedTy::Map(..)
+        | DescribedTy::Tuple(_)
+        | DescribedTy::Function { .. }
+        | DescribedTy::Future(..) => Value::Handle {
+            handle: r.handle()?,
+            kind: 2,
+        },
+        DescribedTy::Other(_) => Value::Handle {
+            handle: r.handle()?,
+            kind: 2,
+        },
+    })
 }
 
 /// Reads a self-describing value written at a position whose declared type
@@ -618,6 +721,22 @@ fn dynamic(r: &mut Reader<'_>, linked: &Linked, depth: usize) -> Result<Value, D
                 kind: r.u8()?,
             }
         }
+        tag::REF_HANDLE => {
+            let handle = r.handle()?;
+            let kind = r.u8()?;
+            let type_id = r.u32()?;
+            let class = if type_id != u32::MAX {
+                linked.described(type_id).map(|d| d.qualified.clone())
+            } else {
+                None
+            };
+            Value::RefHandle {
+                handle,
+                kind,
+                type_id,
+                class,
+            }
+        }
         tag::HOST_VALUE => Value::HostValue(HostValue::from_token(r.u64()?)?),
         other => return Err(DecodeError::UnknownTag { tag: other }),
     })
@@ -769,6 +888,10 @@ fn typed(
             handle: r.handle()?,
             kind: 0,
         },
+        DescribedTy::Future(..) => Value::Handle {
+            handle: r.handle()?,
+            kind: 1,
+        },
         DescribedTy::Other(_) => {
             return Err(DecodeError::WrongType {
                 expected: "a value that crosses as bytes",
@@ -913,6 +1036,17 @@ fn write_dynamic_inner(value: &Value, w: &mut Writer<'_>, linked: &Linked) {
             w.u8(tag::HANDLE);
             w.handle(handle);
             w.u8(*kind);
+        }
+        Value::RefHandle {
+            handle,
+            kind,
+            type_id,
+            ..
+        } => {
+            w.u8(tag::REF_HANDLE);
+            w.handle(handle);
+            w.u8(*kind);
+            w.u32(*type_id);
         }
         Value::HostValue(value) => value.send(w),
     }

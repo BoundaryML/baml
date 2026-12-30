@@ -39,7 +39,7 @@ func (p *Program) statusErrorAt(ctx context.Context, status uint32, data []byte,
 		// name, as the other back end gives them, whatever the package
 		// generated for those types.
 		r := Reader{B: data, prog: p, generic: true, declared: throws}
-		className, message, value := r.thrown(kind)
+		className, message, value, refTypeID := r.thrown(kind)
 		if err := r.Done(); err != nil {
 			return fmt.Errorf("BAML %s: cannot decode the thrown value: %w", kind, err)
 		}
@@ -50,7 +50,13 @@ func (p *Program) statusErrorAt(ctx context.Context, status uint32, data []byte,
 			if status == StatusThrew {
 				held.throws = throws
 			}
-			return p.m.NewError(kind, className, message, value, append([]byte(nil), data...), held)
+			bamlErr := p.m.NewError(kind, className, message, value, append([]byte(nil), data...), held)
+			if status == StatusThrew && refTypeID != ^uint32(0) {
+				if wrap, ok := p.thrownWrappers[refTypeID]; ok && value != nil {
+					return wrap(bamlErr, value)
+				}
+			}
+			return bamlErr
 		}
 		return fmt.Errorf("BAML %s: %s: %s", kind, className, message)
 	case StatusExited:
@@ -98,19 +104,27 @@ func (p *Program) statusErrorAt(ctx context.Context, status uint32, data []byte,
 // other back end: the program's own types carry the `user.` package; a value
 // that is not a class instance is `baml.error` or `baml.panic`), its message
 // field when it has one, and the value.
-func (r *Reader) thrown(kind string) (string, string, any) {
+func (r *Reader) thrown(kind string) (string, string, any, uint32) {
 	if r.P >= len(r.B) {
 		r.short()
-		return "", "", nil
+		return "", "", nil, ^uint32(0)
 	}
 	tag := r.B[r.P]
 	className := "baml." + kind
+	refTypeID := ^uint32(0)
 	switch tag {
 	case TagInstance:
 		if len(r.B)-r.P >= 5 {
 			id := uint32(r.B[r.P+1]) | uint32(r.B[r.P+2])<<8 | uint32(r.B[r.P+3])<<16 | uint32(r.B[r.P+4])<<24
 			if r.prog != nil && int(id) < len(r.prog.lib.desc.Types) {
 				className = r.prog.qualify(r.prog.lib.desc.Types[id].QualifiedName)
+			}
+		}
+	case TagRefHandle:
+		if _, hkind, tid, ok := r.PeekRefHandle(); ok && hkind == HandleKindInstance {
+			refTypeID = tid
+			if r.prog != nil && int(tid) < len(r.prog.lib.desc.Types) {
+				className = r.prog.qualify(r.prog.lib.desc.Types[tid].QualifiedName)
 			}
 		}
 	case TagForeignClass:
@@ -141,7 +155,7 @@ func (r *Reader) thrown(kind string) (string, string, any) {
 			message = m
 		}
 	}
-	return className, message, value
+	return className, message, value, refTypeID
 }
 
 // declaredMember is the member a tag 16 at the reader's position names
@@ -278,6 +292,27 @@ func (r *Reader) Any(depth int) any {
 		// Go owns the handle (released when collected).
 		h := r.Handle()
 		r.U8() // kind: 0 function, 1 future, 2 object
+		return h
+	case TagRefHandle:
+		h := r.Handle()
+		hkind := r.U8()
+		typeID := r.U32()
+		if r.discard || h == nil {
+			return nil
+		}
+		if hkind == HandleKindInstance && r.prog != nil {
+			if dec, ok := r.prog.refDecoders[typeID]; ok {
+				return dec(h)
+			}
+		}
+		switch hkind {
+		case HandleKindString:
+			return WrapStringRef(r.prog, h)
+		case HandleKindBytes:
+			return WrapBytesRef(r.prog, h)
+		case HandleKindBigInt:
+			return WrapBigIntRef(r.prog, h)
+		}
 		return h
 	case TagHostValue:
 		return r.hostValueToken()

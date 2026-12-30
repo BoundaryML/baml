@@ -77,6 +77,12 @@ pub type ExtraRootVisitorFn = unsafe fn(context: *const c_void, visitor: &mut dy
 pub type ExtraStackMapRootVisitorFn =
     unsafe fn(context: *const c_void, stack_maps: &StackMaps, visitor: &mut dyn RootVisitor);
 
+/// Weak root visitor callback invoked during Stop-The-World GC **after** strong
+/// tracing/evacuation completes. Each visited `*mut Value` slot is forwarded if
+/// its target survived or cleared to `Value::NULL` if its target was collected.
+pub type ExtraWeakRootVisitorFn =
+    unsafe fn(context: *const c_void, visit: &mut dyn FnMut(*mut Value));
+
 /// Per-[`crate::Mutator`] root slice collected while all mutators are stopped.
 pub struct MutatorRootSet {
     pub anchor_head: *const AnchorSegment,
@@ -95,6 +101,7 @@ pub struct StopTheWorldRoots<'a> {
     pub mutators: &'a [MutatorRootSet],
     pub extra_visitors: &'a [(ExtraRootVisitorFn, *const c_void)],
     pub extra_stack_map_visitors: &'a [(ExtraStackMapRootVisitorFn, *const c_void)],
+    pub extra_weak_visitors: &'a [(ExtraWeakRootVisitorFn, *const c_void)],
 }
 
 /// Compile-time verification that every non-droppable GC-managed layout has
@@ -1694,6 +1701,28 @@ fn collect_minor_stw(
         *guard = surviving;
     }
 
+    // 5c. Sweep extra weak root visitors (e.g., host WeakRef handles) residing in Nursery.
+    for &(weak_fn, ctx) in roots.extra_weak_visitors {
+        unsafe {
+            weak_fn(ctx, &mut |slot: *mut Value| {
+                let val = *slot;
+                if !val.is_object() {
+                    return;
+                }
+                let [hdr_word, payload_word] = val.to_words();
+                #[allow(clippy::cast_possible_truncation)]
+                let addr = payload_word as usize;
+                if addr >= from_start && addr < from_end {
+                    if let Some(fwd) = read_forwarded(addr) {
+                        *slot = Value::from_words([hdr_word, fwd.addr().as_ptr() as u64]);
+                    } else {
+                        *slot = Value::NULL;
+                    }
+                }
+            });
+        }
+    }
+
     // All young droppables were just swept: clear young pressure counters,
     // record surviving young external bytes for external-byte cap enforcement,
     // and charge droppables promoted into Old-Gen/LOS toward Major escalation.
@@ -2160,6 +2189,38 @@ fn collect_major_stw(
         }
         *guard = surviving;
     }
+    // 4a'. Sweep extra weak root visitors across Nursery, Old-Gen, and LOS before defrag.
+    for &(weak_fn, ctx) in roots.extra_weak_visitors {
+        unsafe {
+            weak_fn(ctx, &mut |slot: *mut Value| {
+                let val = *slot;
+                if !val.is_object() {
+                    return;
+                }
+                let [hdr_word, payload_word] = val.to_words();
+                #[allow(clippy::cast_possible_truncation)]
+                let addr = payload_word as usize;
+                if addr >= from_start && addr < from_end {
+                    if let Some(fwd) = read_forwarded(addr) {
+                        *slot = Value::from_words([hdr_word, fwd.addr().as_ptr() as u64]);
+                    } else {
+                        *slot = Value::NULL;
+                    }
+                } else if heap.in_old(addr) {
+                    let spaces = &*heap.spaces.get();
+                    let blk_idx = spaces.immix.block_index(addr);
+                    if !spaces.immix.block(blk_idx).is_marked(addr) {
+                        *slot = Value::NULL;
+                    }
+                } else if heap.in_large_object_space(addr) {
+                    let los = heap.large_object_space.lock().unwrap();
+                    if !los.objects.get(&addr).is_some_and(|entry| entry.marked) {
+                        *slot = Value::NULL;
+                    }
+                }
+            });
+        }
+    }
     {
         let mut young_drops = heap.young_droppables.lock().unwrap();
         let mut old_drops = heap.old_droppables.lock().unwrap();
@@ -2338,6 +2399,13 @@ fn collect_major_stw(
         }
         for w in heap.watched_futures.lock().unwrap().iter_mut() {
             unsafe { fixup.fixup_word((&raw mut w.future).cast::<usize>()) };
+        }
+        for &(weak_fn, ctx) in roots.extra_weak_visitors {
+            unsafe {
+                weak_fn(ctx, &mut |slot: *mut Value| {
+                    fixup.fixup_value(slot);
+                });
+            }
         }
 
         // Fixup all marked objects in non-evacuating `scan_blocks` & live non-`noscan` LOS.

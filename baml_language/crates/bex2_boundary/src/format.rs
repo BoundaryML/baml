@@ -45,13 +45,27 @@ pub mod dyn_tag {
     /// `baml_lib_instantiate` reads them). Also the typed form's content
     /// wherever the declared type is `type` (there without the tag).
     pub const TYPE: u8 = 18;
+    /// A ref handle returned by Bridge3 handle operations and `RETURN_HANDLE`
+    /// dynamic outputs: `u64` handle id, `u8` handle kind, `u32` type id
+    /// (`u32::MAX` for non-named handles such as list/map/bytes/string/bigint/tuple).
+    pub const REF_HANDLE: u8 = 19;
 }
 
-/// What a dynamic handle (tag 12) names.
+/// What a dynamic handle (tag 12 or tag 19) names.
 pub mod handle_kind {
     pub const FUNCTION: u8 = 0;
     pub const FUTURE: u8 = 1;
+    /// Opaque `rust class` object.
     pub const OBJECT: u8 = 2;
+    /// Concrete BAML `class` instance.
+    pub const INSTANCE: u8 = 3;
+    pub const LIST: u8 = 4;
+    pub const MAP: u8 = 5;
+    pub const BYTES: u8 = 6;
+    /// `StringObject`, `SmallStringObject`, or `StringSliceObject`.
+    pub const STRING: u8 = 7;
+    pub const BIGINT: u8 = 8;
+    pub const TUPLE: u8 = 9;
 }
 
 /// `u8` before a function-typed argument: a handle the host got from the library.
@@ -61,8 +75,17 @@ pub const FUNCTION_ARG_HOST: u8 = 1;
 
 /// Presence byte before each top-level argument.
 pub const ARG_OMITTED: u8 = 0;
-/// Presence byte before each top-level argument.
+/// Pure value argument (identical to format v5).
 pub const ARG_PRESENT: u8 = 1;
+/// Top-level `u64` handle id argument.
+pub const ARG_HANDLE: u8 = 2;
+/// Mixed value/handle tree argument (uses [`VALUE_INLINE`] / [`VALUE_HANDLE`]).
+pub const ARG_MIXED: u8 = 3;
+
+/// Mixed-mode discriminator: inline typed value follows.
+pub const VALUE_INLINE: u8 = 0;
+/// Mixed-mode discriminator: `u64` handle id follows.
+pub const VALUE_HANDLE: u8 = 1;
 
 /// Bounds-checked reader over untrusted bytes. Every read checks the length
 /// first; nothing here allocates more than the bytes it has already checked.

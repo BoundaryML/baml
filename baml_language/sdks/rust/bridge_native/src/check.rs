@@ -35,6 +35,8 @@ pub(crate) enum ShapeTy {
     /// A function type: parameter types, result, throws (`never`,
     /// `unknown` for one written without a `throws` clause, or a type).
     Function(Vec<ShapeTy>, Box<ShapeTy>, Box<ShapeTy>),
+    /// A future type: result type, throws type.
+    Future(Box<ShapeTy>, Box<ShapeTy>),
     /// `never` (a function type's throws).
     Never,
     /// `$i`: the i-th type parameter of the enclosing generic function or
@@ -177,6 +179,13 @@ impl<'a> Parser<'a> {
         }
         if self.eat("lit:") {
             return self.literal().map(ShapeTy::Literal);
+        }
+        if self.eat("future(") {
+            let of = self.ty()?;
+            self.expect(")^{")?;
+            let throws = self.ty()?;
+            self.expect("}")?;
+            return Some(ShapeTy::Future(Box::new(of), Box::new(throws)));
         }
         if self.eat("fn(") {
             let params = self.list(",", ")")?;
@@ -325,6 +334,9 @@ pub(crate) fn same(lib: &DescribedTy, sdk: &ShapeTy, linked: &Linked) -> bool {
                 && same(returns, sdk_returns, linked)
                 && same(throws, sdk_throws, linked)
         }
+        (L::Future(of, throws), S::Future(sdk_of, sdk_throws)) => {
+            same(of, sdk_of, linked) && same(throws, sdk_throws, linked)
+        }
         (L::Literal(v), S::Literal(s)) => super::library::literal_spelling(v) == *s,
         (L::BigIntLiteral(v), S::Literal(s)) => format!("{v}n") == *s,
         (L::Class(id) | L::Enum(id), S::Named(name)) => linked
@@ -383,6 +395,10 @@ pub(crate) fn mentions(ty: &DescribedTy, out: &mut Vec<u32>) {
                 mentions(t, out);
             }
             mentions(returns, out);
+            mentions(throws, out);
+        }
+        DescribedTy::Future(of, throws) => {
+            mentions(of, out);
             mentions(throws, out);
         }
         _ => {}

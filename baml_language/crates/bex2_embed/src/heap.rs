@@ -124,6 +124,12 @@ impl<'a> Worker<'a> {
         self.os
     }
 
+    /// Polls for a pending Stop-The-World GC safepoint.
+    #[inline]
+    pub fn poll_safepoint(&mut self) {
+        self.os.poll_safepoint();
+    }
+
     // ========================================================================
     // Root stack & external roots
     // ========================================================================
@@ -486,6 +492,258 @@ impl<'a> Worker<'a> {
         let type_args = *cls.type_args() as usize;
         let slots = unsafe { instance_slots_ptr(value_as_raw_ptr(v)) };
         Some(unsafe { (*slots.add(type_args + index)).get_relaxed() })
+    }
+
+    /// Writes `val` to field `index` of an `InstanceObject` using the atomic
+    /// `SharedValue` store + GC card-table write barrier. Returns `false` if
+    /// `obj` is not an `InstanceObject` or `index` is out of bounds.
+    pub fn instance_field_set(&mut self, obj: Value, index: usize, val: Value) -> bool {
+        if unsafe { value_layout(obj) } != Some(ObjectLayout::Instance) {
+            return false;
+        }
+        let inst = unsafe { obj.as_object().cast::<InstanceObject>().as_ref() };
+        let cls = unsafe { inst.class().as_ref() };
+        let field_count = *cls.field_count() as usize;
+        if index >= field_count {
+            return false;
+        }
+        let type_args = *cls.type_args() as usize;
+        let slots = unsafe { instance_slots_ptr(value_as_raw_ptr(obj)) };
+        let no_gc = self.os.no_gc();
+        unsafe {
+            self.os
+                .heap()
+                .store_slot(no_gc, &*slots.add(type_args + index), val);
+        }
+        true
+    }
+
+    /// Returns the reified element [`TypeRef`] of an `ArrayObject`.
+    #[must_use]
+    pub fn list_elem_type(v: Value) -> Option<TypeRef> {
+        if unsafe { value_layout(v) } != Some(ObjectLayout::Array) {
+            return None;
+        }
+        let arr = unsafe { v.as_object().cast::<ArrayObject>().as_ref() };
+        Some(arr.ty)
+    }
+
+    /// Sets element `index` of `ArrayObject` `arr` atomically with card-table
+    /// write barrier. Returns `Err(len)` if `index >= len`.
+    pub fn list_set(&mut self, arr: Value, index: usize, val: Value) -> Result<(), usize> {
+        unsafe { bex2_runtime::ops::array_try_set(self.os, arr, index, val) }
+    }
+
+    /// Appends `val` to `ArrayObject` `arr` and returns the new length.
+    pub fn list_push(&mut self, arr: Value, val: Value) -> Option<usize> {
+        if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
+            return None;
+        }
+        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+        Some(unsafe { bex2_runtime::ops::array_push(self.os, arr, val) } as usize)
+    }
+
+    /// Inserts `val` at `index` (`0..=len`) of `ArrayObject` `arr`. Returns
+    /// `Ok(new_len)` or `Err(cur_len)` if out of bounds.
+    pub fn list_insert(&mut self, arr: Value, index: usize, val: Value) -> Result<usize, usize> {
+        if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
+            return Err(0);
+        }
+        let Ok(idx_i64) = i64::try_from(index) else {
+            return Err(Self::list_len(arr).unwrap_or(0));
+        };
+        unsafe { bex2_runtime::ops::array_try_insert(self.os, arr, val, idx_i64) }
+    }
+
+    /// Atomically pops the last element of `ArrayObject` `arr`.
+    /// Returns `None` if `arr` is not an array, `Some(None)` if empty, or `Some(Some(val))`.
+    pub fn list_pop(&mut self, arr: Value) -> Option<Option<Value>> {
+        if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
+            return None;
+        }
+        Some(unsafe { bex2_runtime::ops::array_try_pop(self.os, arr) })
+    }
+
+    /// Atomically removes element `index` of `ArrayObject` `arr`.
+    /// Returns `Ok(removed)` or `Err(len)` if out of bounds.
+    pub fn list_remove(&mut self, arr: Value, index: usize) -> Result<Value, usize> {
+        let len = Self::list_len(arr).ok_or(0usize)?;
+        if index >= len {
+            return Err(len);
+        }
+        let Ok(idx_i64) = i64::try_from(index) else {
+            return Err(len);
+        };
+        unsafe { bex2_runtime::ops::array_try_remove_at(self.os, arr, idx_i64) }
+            .ok_or_else(|| Self::list_len(arr).unwrap_or(0))
+    }
+
+    /// Clears all elements of `ArrayObject` `arr`.
+    pub fn list_clear(&mut self, arr: Value) -> bool {
+        if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
+            return false;
+        }
+        unsafe { bex2_runtime::ops::array_clear(self.os, arr) };
+        true
+    }
+
+    /// Snapshots a `[start, end)` slice of `ArrayObject` `arr` atomically (clamped to `len`).
+    #[must_use]
+    pub fn list_slice_values(arr: Value, start: usize, end: usize) -> Option<Vec<Value>> {
+        if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
+            return None;
+        }
+        let arr_ptr =
+            core::ptr::from_ref(&*unsafe { arr.as_object().cast::<ArrayObject>().as_ref() });
+        let (len, storage) = unsafe { snapshot_array_len_and_storage(arr_ptr) };
+        let s = start.min(len);
+        let e = end.min(len).max(s);
+        let data = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
+        let mut out = Vec::with_capacity(e - s);
+        for i in s..e {
+            out.push(unsafe { (*data.add(i)).get_relaxed() });
+        }
+        Some(out)
+    }
+
+    /// Returns the reified `(key_type, value_type)` of a `MapObject`.
+    #[must_use]
+    pub fn map_types(v: Value) -> Option<(TypeRef, TypeRef)> {
+        if unsafe { value_layout(v) } != Some(ObjectLayout::Map) {
+            return None;
+        }
+        let m = unsafe { v.as_object().cast::<MapObject>().as_ref() };
+        Some((m.key_ty, m.value_ty))
+    }
+
+    /// Returns the current entry count of a `MapObject`.
+    #[must_use]
+    pub fn map_len(v: Value) -> Option<usize> {
+        if unsafe { value_layout(v) } != Some(ObjectLayout::Map) {
+            return None;
+        }
+        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+        Some(unsafe { bex2_runtime::ops::map_len(v) } as usize)
+    }
+
+    /// Returns whether `map` contains `key` (single atomic seqlock lookup).
+    pub fn map_has(&mut self, map: Value, key: Value) -> Result<bool, String> {
+        unsafe { bex2_runtime::ops::map_get_opt(self.os, map, key) }.map(|opt| opt.is_some())
+    }
+
+    /// Atomic map lookup distinguishing absent (`Ok(None)`) from present `null`
+    /// (`Ok(Some(Value::NULL))`).
+    pub fn map_get_opt(&mut self, map: Value, key: Value) -> Result<Option<Value>, String> {
+        unsafe { bex2_runtime::ops::map_get_opt(self.os, map, key) }
+    }
+
+    /// Inserts or updates `(key, val)` in `MapObject` `map`.
+    pub fn map_set(&mut self, map: Value, key: Value, val: Value) -> bool {
+        if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+            return false;
+        }
+        unsafe { bex2_runtime::ops::map_set(self.os, map, key, val) };
+        true
+    }
+
+    /// Atomically removes `key` from `MapObject` `map`, returning `Ok(None)` if
+    /// absent or `Ok(Some(old_val))` if present.
+    pub fn map_remove_opt(&mut self, map: Value, key: Value) -> Result<Option<Value>, String> {
+        unsafe { bex2_runtime::ops::map_try_remove(self.os, map, key) }
+    }
+
+    /// Clears all entries of `MapObject` `map`.
+    pub fn map_clear(&mut self, map: Value) -> bool {
+        if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+            return false;
+        }
+        unsafe { bex2_runtime::ops::map_clear(self.os, map) };
+        true
+    }
+
+    /// Returns the byte length of a `BytesObject`.
+    #[must_use]
+    pub fn bytes_len(v: Value) -> Option<usize> {
+        let slice = unsafe { bex2_runtime::ops::read_bytes_slice(v) }?;
+        Some(slice.len())
+    }
+
+    /// Copies bytes from `BytesObject` starting at `offset` into `dst`.
+    /// Returns `Ok(bytes_read)` or `Err(total_len)` if `offset > total_len`.
+    pub fn bytes_read_at(v: Value, offset: usize, dst: &mut [u8]) -> Result<usize, usize> {
+        let slice = unsafe { bex2_runtime::ops::read_bytes_slice(v) }.ok_or(0usize)?;
+        let len = slice.len();
+        if offset > len {
+            return Err(len);
+        }
+        let avail = (len - offset).min(dst.len());
+        for (out_b, cell) in dst[..avail].iter_mut().zip(&slice[offset..offset + avail]) {
+            *out_b = cell.load(Ordering::Acquire);
+        }
+        Ok(avail)
+    }
+
+    /// CoW-safe write of `src` into `BytesObject` at `offset`.
+    /// Returns `Err(total_len)` if `offset + src.len() > total_len`.
+    pub fn bytes_write_at(&mut self, v: Value, offset: usize, src: &[u8]) -> Result<(), usize> {
+        unsafe { bex2_runtime::ops::bytes_write_at(self.os, v, offset, src) }
+    }
+
+    /// Returns the UTF-8 byte length of a `String`, `SmallString`, or `StringSlice`.
+    #[must_use]
+    pub fn string_len(v: Value) -> Option<usize> {
+        unsafe { bex2_runtime::ops::read_string_bytes(v) }.map(<[u8]>::len)
+    }
+
+    /// Copies the UTF-8 bytes of a `String`, `SmallString`, or `StringSlice`.
+    #[must_use]
+    pub fn string_read_utf8(v: Value) -> Option<Vec<u8>> {
+        unsafe { bex2_runtime::ops::read_string_bytes(v) }.map(<[u8]>::to_vec)
+    }
+
+    /// Returns the reified per-slot element [`TypeRef`]s of a `TupleObject`.
+    #[must_use]
+    pub fn tuple_elem_types(v: Value) -> Option<Vec<TypeRef>> {
+        if unsafe { value_layout(v) } != Some(ObjectLayout::Tuple) {
+            return None;
+        }
+        let tup = unsafe { v.as_object().cast::<TupleObject>().as_ref() };
+        let len = *tup.len() as usize;
+        let data = unsafe { tuple_data_ptr(value_as_raw_ptr(v)) };
+        let mut out = Vec::with_capacity(len);
+        for i in 0..len {
+            out.push(unsafe { (*data.add(i)).ty });
+        }
+        Some(out)
+    }
+
+    /// Requests cancellation of a `FutureObject` value. Returns `None` if `v`
+    /// is not a `FutureObject`, or `Some(cancelled)`.
+    pub fn cancel_future(&mut self, v: Value) -> Option<bool> {
+        let fut = bex2_scheduler::value_as_future(v)?;
+        let sched = bex2_scheduler::Scheduler::from_worker(self.os)?;
+        Some(unsafe { sched.cancel_future(fut) })
+    }
+
+    /// Compiled-style trampoline that awaits `args[0]` (a `FutureObject`) on a
+    /// `BexTaskStack` via `bex2_scheduler::task_await_future`.
+    pub unsafe extern "C" fn await_future_trampoline(
+        worker: *mut std::ffi::c_void,
+        args: *const Value,
+        arg_count: usize,
+        out: *mut Value,
+        _type_args: *const Value,
+        _type_arg_count: usize,
+    ) {
+        if arg_count == 0 || args.is_null() {
+            return;
+        }
+        let future = unsafe { *args };
+        let (_new_worker, res) =
+            unsafe { bex2_scheduler::task_await_future(worker.cast::<OSWorker>(), future, false) };
+        if !out.is_null() {
+            unsafe { *out = res };
+        }
     }
 
     /// Reads the length of a BAML list (`ArrayObject`).

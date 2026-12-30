@@ -268,6 +268,13 @@ impl<Args, Ret, Throws> BamlFunction<Args, Ret, Throws> {
         }
     }
 
+    pub(crate) fn from_library_parts(handle: Handle, linked: Arc<Linked>) -> Self {
+        Self {
+            target: Target::Value { handle, linked },
+            marker: PhantomData,
+        }
+    }
+
     fn from_handle(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             target: Target::Value {
@@ -315,6 +322,15 @@ impl<Args, Ret, Throws> BamlFunction<Args, Ret, Throws> {
         match &self.target {
             Target::Value { handle, .. } => Some(handle),
             Target::Host(_) => None,
+        }
+    }
+
+    pub(crate) fn library_target_parts(&self) -> Result<(&Handle, &Arc<Linked>), Error<Throws>> {
+        match &self.target {
+            Target::Value { handle, linked } => Ok((handle, linked)),
+            Target::Host(_) => Err(Error::Sdk(super::SdkError::new(
+                "this function value is the host's own closure: call the closure itself",
+            ))),
         }
     }
 }

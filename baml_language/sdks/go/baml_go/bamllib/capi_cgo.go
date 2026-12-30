@@ -23,6 +23,26 @@ typedef int32_t (*host_reply_fn)(uint64_t, uint32_t, const uint8_t *, size_t);
 typedef int32_t (*instantiate_fn)(uint64_t, const uint8_t *, size_t, uint64_t *, uint8_t *, size_t, size_t *);
 typedef int32_t (*reply_sync_fn)(uint64_t, uint32_t, const uint8_t *, size_t, uint8_t *, size_t, void *);
 typedef int32_t (*sysop_complete_fn)(uint32_t, uint32_t, const uint8_t *, size_t);
+typedef int32_t (*alloc_fn)(uint32_t, const uint8_t *, size_t, uint64_t *);
+typedef int32_t (*alloc_typed_fn)(const uint8_t *, size_t, const uint8_t *, size_t, uint64_t *);
+typedef int32_t (*out5_fn)(uint64_t, uint8_t *, size_t, size_t *, uint64_t *);
+typedef int32_t (*out6_fn)(uint64_t, uint64_t, uint8_t *, size_t, size_t *, uint64_t *);
+typedef int32_t (*field_get_fn)(uint64_t, uint32_t, uint32_t, uint8_t *, size_t, size_t *, uint64_t *);
+typedef int32_t (*field_set_fn)(uint64_t, uint32_t, uint32_t, const uint8_t *, size_t);
+typedef int32_t (*u64_out_fn)(uint64_t, uint64_t *);
+typedef int32_t (*u32_out_fn)(uint64_t, uint32_t *);
+typedef int32_t (*u8_out_fn)(uint64_t, uint8_t *);
+typedef int32_t (*u64_u64_in_fn)(uint64_t, uint64_t, const uint8_t *, size_t);
+typedef int32_t (*u64_in_fn)(uint64_t, const uint8_t *, size_t);
+typedef int32_t (*list_slice_fn)(uint64_t, uint64_t, uint64_t, uint8_t *, size_t, size_t *, uint64_t *);
+typedef int32_t (*map_has_fn)(uint64_t, const uint8_t *, size_t, uint8_t *);
+typedef int32_t (*map_get_fn)(uint64_t, const uint8_t *, size_t, uint8_t *, uint8_t *, size_t, size_t *, uint64_t *);
+typedef int32_t (*map_set_fn)(uint64_t, const uint8_t *, size_t, const uint8_t *, size_t);
+typedef int32_t (*bytes_read_at_fn)(uint64_t, uint64_t, uint8_t *, size_t, size_t *);
+typedef int32_t (*bigint_from_fn)(uint8_t, const uint8_t *, size_t, uint64_t *);
+typedef int32_t (*bigint_to_fn)(uint64_t, uint8_t *, uint8_t *, size_t, size_t *, uint64_t *);
+typedef int32_t (*handle_same_fn)(uint64_t, uint64_t, uint8_t *);
+typedef int32_t (*future_await_fn)(uint64_t, uint32_t, uint64_t, uint64_t *);
 
 static int32_t bl_init(void *f, const void *c, uint8_t *e, size_t n, size_t *l) { return ((init_fn)f)(c, e, n, l); }
 static size_t bl_describe(void *f, uint8_t *o, size_t n) { return ((describe_fn)f)(o, n); }
@@ -32,11 +52,32 @@ static int32_t bl_release(void *f, uint64_t h) { return ((release_fn)f)(h); }
 static int32_t bl_host_reply(void *f, uint64_t id, uint32_t s, const uint8_t *b, size_t n) { return ((host_reply_fn)f)(id, s, b, n); }
 static int32_t bl_reply_sync(void *f, uint64_t id, uint32_t s, const uint8_t *b, size_t n, uint8_t *o, size_t c, void *r) { return ((reply_sync_fn)f)(id, s, b, n, o, c, r); }
 static int32_t bl_take(void *f, uint64_t id, uint8_t *o, size_t c) { return ((take_fn)f)(id, o, c, NULL); }
+static int32_t bl_take_len(void *f, uint64_t id, uint8_t *o, size_t c, size_t *l) { return ((take_fn)f)(id, o, c, l); }
 static int32_t bl_cancel(void *f, uint64_t id) { return ((cancel_fn)f)(id); }
 static int32_t bl_wake_fd(void *f) { return ((wake_fd_fn)f)(); }
 static int32_t bl_instantiate(void *f, uint64_t fn, const uint8_t *a, size_t n, uint64_t *d, uint8_t *o, size_t c, size_t *l) { return ((instantiate_fn)f)(fn, a, n, d, o, c, l); }
 static int32_t bl_next_event(void *f, void *e, uint8_t *o, size_t c) { return ((next_event_fn)f)(e, o, c); }
 static int32_t bl_sysop_complete(void *f, uint32_t op, uint32_t st, const uint8_t *d, size_t n) { return ((sysop_complete_fn)f)(op, st, d, n); }
+static int32_t bl_alloc(void *f, uint32_t tid, const uint8_t *b, size_t n, uint64_t *out) { return ((alloc_fn)f)(tid, b, n, out); }
+static int32_t bl_alloc_typed(void *f, const uint8_t *tj, size_t tjl, const uint8_t *b, size_t n, uint64_t *out) { return ((alloc_typed_fn)f)(tj, tjl, b, n, out); }
+static int32_t bl_out5(void *f, uint64_t h, uint8_t *o, size_t c, size_t *l, uint64_t *t) { return ((out5_fn)f)(h, o, c, l, t); }
+static int32_t bl_out6(void *f, uint64_t h, uint64_t i, uint8_t *o, size_t c, size_t *l, uint64_t *t) { return ((out6_fn)f)(h, i, o, c, l, t); }
+static int32_t bl_field_get(void *f, uint64_t h, uint32_t tid, uint32_t idx, uint8_t *o, size_t c, size_t *l, uint64_t *t) { return ((field_get_fn)f)(h, tid, idx, o, c, l, t); }
+static int32_t bl_field_set(void *f, uint64_t h, uint32_t tid, uint32_t idx, const uint8_t *b, size_t n) { return ((field_set_fn)f)(h, tid, idx, b, n); }
+static int32_t bl_u64_out(void *f, uint64_t h, uint64_t *o) { return ((u64_out_fn)f)(h, o); }
+static int32_t bl_u32_out(void *f, uint64_t h, uint32_t *o) { return ((u32_out_fn)f)(h, o); }
+static int32_t bl_u8_out(void *f, uint64_t h, uint8_t *o) { return ((u8_out_fn)f)(h, o); }
+static int32_t bl_u64_u64_in(void *f, uint64_t h, uint64_t i, const uint8_t *b, size_t n) { return ((u64_u64_in_fn)f)(h, i, b, n); }
+static int32_t bl_u64_in(void *f, uint64_t h, const uint8_t *b, size_t n) { return ((u64_in_fn)f)(h, b, n); }
+static int32_t bl_list_slice(void *f, uint64_t h, uint64_t s, uint64_t e, uint8_t *o, size_t c, size_t *l, uint64_t *t) { return ((list_slice_fn)f)(h, s, e, o, c, l, t); }
+static int32_t bl_map_has(void *f, uint64_t h, const uint8_t *k, size_t kl, uint8_t *p) { return ((map_has_fn)f)(h, k, kl, p); }
+static int32_t bl_map_get(void *f, uint64_t h, const uint8_t *k, size_t kl, uint8_t *p, uint8_t *o, size_t c, size_t *l, uint64_t *t) { return ((map_get_fn)f)(h, k, kl, p, o, c, l, t); }
+static int32_t bl_map_set(void *f, uint64_t h, const uint8_t *k, size_t kl, const uint8_t *v, size_t vl) { return ((map_set_fn)f)(h, k, kl, v, vl); }
+static int32_t bl_bytes_read_at(void *f, uint64_t h, uint64_t off, uint8_t *o, size_t c, size_t *rd) { return ((bytes_read_at_fn)f)(h, off, o, c, rd); }
+static int32_t bl_bigint_from(void *f, uint8_t neg, const uint8_t *m, size_t ml, uint64_t *out) { return ((bigint_from_fn)f)(neg, m, ml, out); }
+static int32_t bl_bigint_to(void *f, uint64_t h, uint8_t *neg, uint8_t *o, size_t c, size_t *l, uint64_t *t) { return ((bigint_to_fn)f)(h, neg, o, c, l, t); }
+static int32_t bl_handle_same(void *f, uint64_t a, uint64_t b, uint8_t *same) { return ((handle_same_fn)f)(a, b, same); }
+static int32_t bl_future_await(void *f, uint64_t h, uint32_t flags, uint64_t to, uint64_t *call) { return ((future_await_fn)f)(h, flags, to, call); }
 */
 import "C"
 
@@ -53,6 +94,7 @@ const CallPath = "cgo"
 // chosen the same way and the program does not link against it.
 type cgoAPI struct {
 	sym       [symCount]unsafe.Pointer
+	b3        [b3Count]unsafe.Pointer
 	inst      unsafe.Pointer // baml_lib_instantiate, nil in a library without it
 	sysopComp unsafe.Pointer // baml_lib_sysop_complete, nil in a library without it
 }
@@ -73,6 +115,11 @@ func openAPI(path string) (capi, error) {
 			return nil, errors.New("missing symbol " + name)
 		}
 		api.sym[i] = addr
+	}
+	for i, name := range bridge3SymbolNames {
+		cname := C.CString(name)
+		api.b3[i] = C.dlsym(handle, cname)
+		C.free(unsafe.Pointer(cname))
 	}
 	cname := C.CString(symInstantiateName)
 	api.inst = C.dlsym(handle, cname)
@@ -188,4 +235,332 @@ func (a *cgoAPI) sysopComplete(opID uint32, status uint32, data []byte) int32 {
 	cdata := C.CBytes(data)
 	defer C.free(cdata)
 	return int32(C.bl_sysop_complete(a.sysopComp, C.uint32_t(opID), C.uint32_t(status), (*C.uint8_t)(cdata), C.size_t(len(data))))
+}
+
+func (a *cgoAPI) interfaceDigest(b *opBuf) uintptr {
+	if a.b3[b3InterfaceDigest] == nil {
+		return 0
+	}
+	return uintptr(C.bl_describe(a.b3[b3InterfaceDigest], bytesPtr(b.out), C.size_t(len(b.out))))
+}
+
+func (a *cgoAPI) takeBuf(id uint64, b *opBuf) int32 {
+	var l C.size_t
+	rc := int32(C.bl_take_len(a.sym[symTake], C.uint64_t(id), bytesPtr(b.out), C.size_t(len(b.out)), &l))
+	b.outLen = uintptr(l)
+	return rc
+}
+
+func (a *cgoAPI) lastError(b *opBuf) uintptr {
+	if a.b3[b3LastError] == nil {
+		return 0
+	}
+	return uintptr(C.bl_describe(a.b3[b3LastError], bytesPtr(b.out), C.size_t(len(b.out))))
+}
+
+func (a *cgoAPI) alloc(typeID uint32, b *opBuf) int32 {
+	if a.b3[b3Alloc] == nil {
+		return rcErrInvalidOperation
+	}
+	var out C.uint64_t
+	rc := int32(C.bl_alloc(a.b3[b3Alloc], C.uint32_t(typeID), bytesPtr(b.inA), C.size_t(len(b.inA)), &out))
+	b.outU64 = uint64(out)
+	return rc
+}
+
+func (a *cgoAPI) allocTyped(b *opBuf) int32 {
+	if a.b3[b3AllocTyped] == nil {
+		return rcErrInvalidOperation
+	}
+	var out C.uint64_t
+	rc := int32(C.bl_alloc_typed(a.b3[b3AllocTyped], bytesPtr(b.inA), C.size_t(len(b.inA)), bytesPtr(b.inB), C.size_t(len(b.inB)), &out))
+	b.outU64 = uint64(out)
+	return rc
+}
+
+func (a *cgoAPI) callOut5(sym int, handle uint64, b *opBuf) int32 {
+	if a.b3[sym] == nil {
+		return rcErrInvalidOperation
+	}
+	var l C.size_t
+	var tid C.uint64_t
+	rc := int32(C.bl_out5(a.b3[sym], C.uint64_t(handle), bytesPtr(b.out), C.size_t(len(b.out)), &l, &tid))
+	b.outLen = uintptr(l)
+	b.outTakeID = uint64(tid)
+	return rc
+}
+
+func (a *cgoAPI) callOut6(sym int, handle, index uint64, b *opBuf) int32 {
+	if a.b3[sym] == nil {
+		return rcErrInvalidOperation
+	}
+	var l C.size_t
+	var tid C.uint64_t
+	rc := int32(C.bl_out6(a.b3[sym], C.uint64_t(handle), C.uint64_t(index), bytesPtr(b.out), C.size_t(len(b.out)), &l, &tid))
+	b.outLen = uintptr(l)
+	b.outTakeID = uint64(tid)
+	return rc
+}
+
+func (a *cgoAPI) callU64Out(sym int, handle uint64, b *opBuf) int32 {
+	if a.b3[sym] == nil {
+		return rcErrInvalidOperation
+	}
+	var o C.uint64_t
+	rc := int32(C.bl_u64_out(a.b3[sym], C.uint64_t(handle), &o))
+	b.outU64 = uint64(o)
+	return rc
+}
+
+func (a *cgoAPI) callU8Out(sym int, handle uint64, b *opBuf) int32 {
+	if a.b3[sym] == nil {
+		return rcErrInvalidOperation
+	}
+	var o C.uint8_t
+	rc := int32(C.bl_u8_out(a.b3[sym], C.uint64_t(handle), &o))
+	b.outU8 = uint8(o)
+	return rc
+}
+
+func (a *cgoAPI) snapshot(handle uint64, b *opBuf) int32 { return a.callOut5(b3Snapshot, handle, b) }
+
+func (a *cgoAPI) fieldGet(handle uint64, expectedTypeID, fieldIdx uint32, b *opBuf) int32 {
+	if a.b3[b3FieldGet] == nil {
+		return rcErrInvalidOperation
+	}
+	var l C.size_t
+	var tid C.uint64_t
+	rc := int32(C.bl_field_get(a.b3[b3FieldGet], C.uint64_t(handle), C.uint32_t(expectedTypeID), C.uint32_t(fieldIdx), bytesPtr(b.out), C.size_t(len(b.out)), &l, &tid))
+	b.outLen = uintptr(l)
+	b.outTakeID = uint64(tid)
+	return rc
+}
+
+func (a *cgoAPI) fieldSet(handle uint64, expectedTypeID, fieldIdx uint32, b *opBuf) int32 {
+	if a.b3[b3FieldSet] == nil {
+		return rcErrInvalidOperation
+	}
+	return int32(C.bl_field_set(a.b3[b3FieldSet], C.uint64_t(handle), C.uint32_t(expectedTypeID), C.uint32_t(fieldIdx), bytesPtr(b.inA), C.size_t(len(b.inA))))
+}
+
+func (a *cgoAPI) listLen(handle uint64, b *opBuf) int32 { return a.callU64Out(b3ListLen, handle, b) }
+func (a *cgoAPI) listGet(handle, index uint64, b *opBuf) int32 {
+	return a.callOut6(b3ListGet, handle, index, b)
+}
+
+func (a *cgoAPI) listSet(handle, index uint64, b *opBuf) int32 {
+	if a.b3[b3ListSet] == nil {
+		return rcErrInvalidOperation
+	}
+	return int32(C.bl_u64_u64_in(a.b3[b3ListSet], C.uint64_t(handle), C.uint64_t(index), bytesPtr(b.inA), C.size_t(len(b.inA))))
+}
+
+func (a *cgoAPI) listInsert(handle, index uint64, b *opBuf) int32 {
+	if a.b3[b3ListInsert] == nil {
+		return rcErrInvalidOperation
+	}
+	return int32(C.bl_u64_u64_in(a.b3[b3ListInsert], C.uint64_t(handle), C.uint64_t(index), bytesPtr(b.inA), C.size_t(len(b.inA))))
+}
+
+func (a *cgoAPI) listPush(handle uint64, b *opBuf) int32 {
+	if a.b3[b3ListPush] == nil {
+		return rcErrInvalidOperation
+	}
+	return int32(C.bl_u64_in(a.b3[b3ListPush], C.uint64_t(handle), bytesPtr(b.inA), C.size_t(len(b.inA))))
+}
+
+func (a *cgoAPI) listPop(handle uint64, b *opBuf) int32 { return a.callOut5(b3ListPop, handle, b) }
+func (a *cgoAPI) listRemove(handle, index uint64, b *opBuf) int32 {
+	return a.callOut6(b3ListRemove, handle, index, b)
+}
+
+func (a *cgoAPI) listSlice(handle, start, end uint64, b *opBuf) int32 {
+	if a.b3[b3ListSlice] == nil {
+		return rcErrInvalidOperation
+	}
+	var l C.size_t
+	var tid C.uint64_t
+	rc := int32(C.bl_list_slice(a.b3[b3ListSlice], C.uint64_t(handle), C.uint64_t(start), C.uint64_t(end), bytesPtr(b.out), C.size_t(len(b.out)), &l, &tid))
+	b.outLen = uintptr(l)
+	b.outTakeID = uint64(tid)
+	return rc
+}
+
+func (a *cgoAPI) listClear(handle uint64) int32 {
+	if a.b3[b3ListClear] == nil {
+		return rcErrInvalidOperation
+	}
+	return int32(C.bl_release(a.b3[b3ListClear], C.uint64_t(handle)))
+}
+
+func (a *cgoAPI) mapLen(handle uint64, b *opBuf) int32 { return a.callU64Out(b3MapLen, handle, b) }
+
+func (a *cgoAPI) mapHas(handle uint64, b *opBuf) int32 {
+	if a.b3[b3MapHas] == nil {
+		return rcErrInvalidOperation
+	}
+	var p C.uint8_t
+	rc := int32(C.bl_map_has(a.b3[b3MapHas], C.uint64_t(handle), bytesPtr(b.inA), C.size_t(len(b.inA)), &p))
+	b.outU8 = uint8(p)
+	return rc
+}
+
+func (a *cgoAPI) mapGet(handle uint64, b *opBuf) int32 {
+	if a.b3[b3MapGet] == nil {
+		return rcErrInvalidOperation
+	}
+	var p C.uint8_t
+	var l C.size_t
+	var tid C.uint64_t
+	rc := int32(C.bl_map_get(a.b3[b3MapGet], C.uint64_t(handle), bytesPtr(b.inA), C.size_t(len(b.inA)), &p, bytesPtr(b.out), C.size_t(len(b.out)), &l, &tid))
+	b.outU8 = uint8(p)
+	b.outLen = uintptr(l)
+	b.outTakeID = uint64(tid)
+	return rc
+}
+
+func (a *cgoAPI) mapSet(handle uint64, b *opBuf) int32 {
+	if a.b3[b3MapSet] == nil {
+		return rcErrInvalidOperation
+	}
+	return int32(C.bl_map_set(a.b3[b3MapSet], C.uint64_t(handle), bytesPtr(b.inA), C.size_t(len(b.inA)), bytesPtr(b.inB), C.size_t(len(b.inB))))
+}
+
+func (a *cgoAPI) mapDelete(handle uint64, b *opBuf) int32 {
+	if a.b3[b3MapDelete] == nil {
+		return rcErrInvalidOperation
+	}
+	var p C.uint8_t
+	var l C.size_t
+	var tid C.uint64_t
+	rc := int32(C.bl_map_get(a.b3[b3MapDelete], C.uint64_t(handle), bytesPtr(b.inA), C.size_t(len(b.inA)), &p, bytesPtr(b.out), C.size_t(len(b.out)), &l, &tid))
+	b.outU8 = uint8(p)
+	b.outLen = uintptr(l)
+	b.outTakeID = uint64(tid)
+	return rc
+}
+
+func (a *cgoAPI) mapKeys(handle uint64, b *opBuf) int32 { return a.callOut5(b3MapKeys, handle, b) }
+func (a *cgoAPI) mapEntries(handle uint64, b *opBuf) int32 {
+	return a.callOut5(b3MapEntries, handle, b)
+}
+
+func (a *cgoAPI) mapClear(handle uint64) int32 {
+	if a.b3[b3MapClear] == nil {
+		return rcErrInvalidOperation
+	}
+	return int32(C.bl_release(a.b3[b3MapClear], C.uint64_t(handle)))
+}
+
+func (a *cgoAPI) bytesLen(handle uint64, b *opBuf) int32 { return a.callU64Out(b3BytesLen, handle, b) }
+
+func (a *cgoAPI) bytesReadAt(handle, offset uint64, b *opBuf) int32 {
+	if a.b3[b3BytesReadAt] == nil {
+		return rcErrInvalidOperation
+	}
+	var rd C.size_t
+	rc := int32(C.bl_bytes_read_at(a.b3[b3BytesReadAt], C.uint64_t(handle), C.uint64_t(offset), bytesPtr(b.out), C.size_t(len(b.out)), &rd))
+	b.outLen = uintptr(rd)
+	return rc
+}
+
+func (a *cgoAPI) bytesWriteAt(handle, offset uint64, b *opBuf) int32 {
+	if a.b3[b3BytesWriteAt] == nil {
+		return rcErrInvalidOperation
+	}
+	return int32(C.bl_u64_u64_in(a.b3[b3BytesWriteAt], C.uint64_t(handle), C.uint64_t(offset), bytesPtr(b.inA), C.size_t(len(b.inA))))
+}
+
+func (a *cgoAPI) stringLen(handle uint64, b *opBuf) int32 { return a.callU64Out(b3StringLen, handle, b) }
+func (a *cgoAPI) stringReadUTF8(handle uint64, b *opBuf) int32 {
+	return a.callOut5(b3StringReadUTF8, handle, b)
+}
+
+func (a *cgoAPI) bigIntFromWords(negative uint8, b *opBuf) int32 {
+	if a.b3[b3BigIntFromWords] == nil {
+		return rcErrInvalidOperation
+	}
+	var out C.uint64_t
+	rc := int32(C.bl_bigint_from(a.b3[b3BigIntFromWords], C.uint8_t(negative), bytesPtr(b.inA), C.size_t(len(b.inA)), &out))
+	b.outU64 = uint64(out)
+	return rc
+}
+
+func (a *cgoAPI) bigIntToWords(handle uint64, b *opBuf) int32 {
+	if a.b3[b3BigIntToWords] == nil {
+		return rcErrInvalidOperation
+	}
+	var neg C.uint8_t
+	var l C.size_t
+	var tid C.uint64_t
+	rc := int32(C.bl_bigint_to(a.b3[b3BigIntToWords], C.uint64_t(handle), &neg, bytesPtr(b.out), C.size_t(len(b.out)), &l, &tid))
+	b.outU8 = uint8(neg)
+	b.outLen = uintptr(l)
+	b.outTakeID = uint64(tid)
+	return rc
+}
+
+func (a *cgoAPI) tupleLen(handle uint64, b *opBuf) int32 { return a.callU64Out(b3TupleLen, handle, b) }
+func (a *cgoAPI) tupleGet(handle, index uint64, b *opBuf) int32 {
+	return a.callOut6(b3TupleGet, handle, index, b)
+}
+
+func (a *cgoAPI) handleRetain(handle uint64) int32 {
+	if a.b3[b3HandleRetain] == nil {
+		return rcErrInvalidOperation
+	}
+	return int32(C.bl_release(a.b3[b3HandleRetain], C.uint64_t(handle)))
+}
+
+func (a *cgoAPI) handleKind(handle uint64, b *opBuf) int32 { return a.callU8Out(b3HandleKind, handle, b) }
+
+func (a *cgoAPI) handleTypeID(handle uint64, b *opBuf) int32 {
+	if a.b3[b3HandleTypeID] == nil {
+		return rcErrInvalidOperation
+	}
+	var o C.uint32_t
+	rc := int32(C.bl_u32_out(a.b3[b3HandleTypeID], C.uint64_t(handle), &o))
+	b.outU32 = uint32(o)
+	return rc
+}
+
+func (a *cgoAPI) handleSame(aHandle, bHandle uint64, b *opBuf) int32 {
+	if a.b3[b3HandleSame] == nil {
+		return rcErrInvalidOperation
+	}
+	var s C.uint8_t
+	rc := int32(C.bl_handle_same(a.b3[b3HandleSame], C.uint64_t(aHandle), C.uint64_t(bHandle), &s))
+	b.outU8 = uint8(s)
+	return rc
+}
+
+func (a *cgoAPI) handleDowngrade(handle uint64, b *opBuf) int32 {
+	return a.callU64Out(b3HandleDowngrade, handle, b)
+}
+
+func (a *cgoAPI) handleUpgrade(weak uint64, b *opBuf) int32 {
+	return a.callU64Out(b3HandleUpgrade, weak, b)
+}
+
+func (a *cgoAPI) handleWeakRelease(weak uint64) int32 {
+	if a.b3[b3HandleWeakRelease] == nil {
+		return rcErrInvalidOperation
+	}
+	return int32(C.bl_release(a.b3[b3HandleWeakRelease], C.uint64_t(weak)))
+}
+
+func (a *cgoAPI) repr(handle uint64, b *opBuf) int32 { return a.callOut5(b3Repr, handle, b) }
+
+func (a *cgoAPI) futureAwait(handle uint64, flags uint32, timeoutMs uint64, b *opBuf) int32 {
+	if a.b3[b3FutureAwait] == nil {
+		return rcErrInvalidOperation
+	}
+	var cid C.uint64_t
+	rc := int32(C.bl_future_await(a.b3[b3FutureAwait], C.uint64_t(handle), C.uint32_t(flags), C.uint64_t(timeoutMs), &cid))
+	b.outU64 = uint64(cid)
+	return rc
+}
+
+func (a *cgoAPI) futureCancel(handle uint64, b *opBuf) int32 {
+	return a.callU8Out(b3FutureCancel, handle, b)
 }

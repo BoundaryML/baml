@@ -834,6 +834,13 @@ fn field_deps(
             }
         }
         Ty::Function { .. } => Err("unsupported type: function".to_string()),
+        Ty::Future(val, throws) if native => {
+            field_deps(val, generic_params, native, namer, deps)?;
+            match throws.as_ref() {
+                Ty::Never => Ok(()),
+                throws => field_deps(throws, generic_params, native, namer, deps),
+            }
+        }
         Ty::Future(..) => Err("unsupported type: future handle".to_string()),
         Ty::Interface(..) => Err("unsupported type: interface".to_string()),
         Ty::Type => Err("unsupported type: reflect.Type metatype".to_string()),

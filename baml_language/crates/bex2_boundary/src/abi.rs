@@ -21,6 +21,7 @@ use bex2_abi::{ExportTable, SysopPolicyTable, UnwindTable};
 
 use crate::{
     engine::ProgramTables,
+    handle_ops,
     library::{Config, EventHeader, Library, ReplyError, SyncOutcome},
     sysops::SYSOP_POLICY_SET,
 };
@@ -39,6 +40,12 @@ pub const BAML_LIB_ERR_NOT_INITIALIZED: i32 = -1;
 pub const BAML_LIB_ERR_INVALID_ARGUMENT: i32 = -2;
 pub const BAML_LIB_ERR_INIT_FAILED: i32 = -3;
 pub const BAML_LIB_ERR_INTERNAL: i32 = -4;
+pub const BAML_LIB_ERR_TYPE_MISMATCH: i32 = -5;
+pub const BAML_LIB_ERR_INDEX_OUT_OF_BOUNDS: i32 = -6;
+pub const BAML_LIB_ERR_KEY_NOT_FOUND: i32 = -7;
+pub const BAML_LIB_ERR_CYCLE: i32 = -8;
+pub const BAML_LIB_ERR_INVALID_OPERATION: i32 = -9;
+pub const BAML_LIB_ERR_FIELD_NOT_FOUND: i32 = -10;
 
 pub use crate::library::{
     EVENT_FINISHED as BAML_LIB_EVENT_FINISHED, EVENT_HOST_CALL as BAML_LIB_EVENT_HOST_CALL,
@@ -793,6 +800,1135 @@ pub unsafe extern "C" fn baml_lib_instantiate(
                 unsafe { write_message(&msg, out, out_cap, out_len) };
                 BAML_LIB_NOT_INSTANTIABLE
             }
+        }
+    })
+}
+
+// ============================================================================
+// Bridge3 v1 Handle Operations (Format v6)
+// ============================================================================
+
+unsafe fn write_staged(
+    lib: &Library,
+    payload: handle_ops::OutputPayload,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+    out_take_id: *mut u64,
+) -> i32 {
+    if out_len.is_null() || out_take_id.is_null() {
+        return handle_ops::set_last_error(
+            BAML_LIB_ERR_INVALID_ARGUMENT,
+            "invalid_argument",
+            "out_len and out_take_id must be non-null",
+        );
+    }
+    let Some(buf) = (unsafe { output(out, out_cap) }) else {
+        return handle_ops::set_last_error(
+            BAML_LIB_ERR_INVALID_ARGUMENT,
+            "invalid_argument",
+            "null output buffer with non-zero capacity",
+        );
+    };
+    let (rc, len, take_id) = handle_ops::stage_output(lib, payload, buf);
+    unsafe {
+        *out_len = len;
+        *out_take_id = take_id;
+    }
+    rc
+}
+
+unsafe fn zero_staged(out_len: *mut usize, out_take_id: *mut u64) {
+    if !out_len.is_null() {
+        unsafe { *out_len = 0 };
+    }
+    if !out_take_id.is_null() {
+        unsafe { *out_take_id = 0 };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_last_error(out: *mut u8, cap: usize) -> usize {
+    guard(0, || {
+        let json = handle_ops::last_error_json();
+        unsafe { copy_doc(&json, out, cap) }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_alloc(
+    type_id: u32,
+    bytes: *const u8,
+    len: usize,
+    out_handle: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_handle.is_null() {
+        unsafe { *out_handle = 0 };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_handle.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        let Some(data) = (unsafe { input(bytes, len) }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        match handle_ops::alloc(&lib, type_id, data) {
+            Ok(h) => {
+                unsafe { *out_handle = h };
+                BAML_LIB_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_alloc_typed(
+    type_json: *const u8,
+    type_json_len: usize,
+    bytes: *const u8,
+    len: usize,
+    out_handle: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_handle.is_null() {
+        unsafe { *out_handle = 0 };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_handle.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        let (Some(tj), Some(data)) = (unsafe { input(type_json, type_json_len) }, unsafe {
+            input(bytes, len)
+        }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        match handle_ops::alloc_typed(&lib, tj, data) {
+            Ok(h) => {
+                unsafe { *out_handle = h };
+                BAML_LIB_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_snapshot(
+    handle: u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+    out_take_id: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    unsafe { zero_staged(out_len, out_take_id) };
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_len.is_null() || out_take_id.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        if unsafe { output(out, out_cap) }.is_none() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::snapshot(&lib, handle) {
+            Ok(payload) => unsafe {
+                write_staged(&lib, payload, out, out_cap, out_len, out_take_id)
+            },
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn baml_lib_field_get(
+    handle: u64,
+    expected_type_id: u32,
+    field_idx: u32,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+    out_take_id: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    unsafe { zero_staged(out_len, out_take_id) };
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_len.is_null() || out_take_id.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        if unsafe { output(out, out_cap) }.is_none() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::field_get(&lib, handle, expected_type_id, field_idx) {
+            Ok(payload) => unsafe {
+                write_staged(&lib, payload, out, out_cap, out_len, out_take_id)
+            },
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_field_set(
+    handle: u64,
+    expected_type_id: u32,
+    field_idx: u32,
+    bytes: *const u8,
+    len: usize,
+) -> i32 {
+    handle_ops::clear_last_error();
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        let Some(data) = (unsafe { input(bytes, len) }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        match handle_ops::field_set(&lib, handle, expected_type_id, field_idx, data) {
+            Ok(()) => BAML_LIB_OK,
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_list_len(handle: u64, out_len: *mut u64) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_len.is_null() {
+        unsafe { *out_len = 0 };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_len.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::list_len(&lib, handle) {
+            Ok(n) => {
+                unsafe { *out_len = n };
+                BAML_LIB_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_list_get(
+    handle: u64,
+    index: u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+    out_take_id: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    unsafe { zero_staged(out_len, out_take_id) };
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_len.is_null() || out_take_id.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        if unsafe { output(out, out_cap) }.is_none() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::list_get(&lib, handle, index) {
+            Ok(payload) => unsafe {
+                write_staged(&lib, payload, out, out_cap, out_len, out_take_id)
+            },
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_list_set(
+    handle: u64,
+    index: u64,
+    bytes: *const u8,
+    len: usize,
+) -> i32 {
+    handle_ops::clear_last_error();
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        let Some(data) = (unsafe { input(bytes, len) }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        match handle_ops::list_set(&lib, handle, index, data) {
+            Ok(()) => BAML_LIB_OK,
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_list_insert(
+    handle: u64,
+    index: u64,
+    bytes: *const u8,
+    len: usize,
+) -> i32 {
+    handle_ops::clear_last_error();
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        let Some(data) = (unsafe { input(bytes, len) }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        match handle_ops::list_insert(&lib, handle, index, data) {
+            Ok(()) => BAML_LIB_OK,
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_list_push(handle: u64, bytes: *const u8, len: usize) -> i32 {
+    handle_ops::clear_last_error();
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        let Some(data) = (unsafe { input(bytes, len) }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        match handle_ops::list_push(&lib, handle, data) {
+            Ok(()) => BAML_LIB_OK,
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_list_pop(
+    handle: u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+    out_take_id: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    unsafe { zero_staged(out_len, out_take_id) };
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_len.is_null() || out_take_id.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        if unsafe { output(out, out_cap) }.is_none() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::list_pop(&lib, handle) {
+            Ok(Some(payload)) => unsafe {
+                write_staged(&lib, payload, out, out_cap, out_len, out_take_id)
+            },
+            Ok(None) => BAML_LIB_EMPTY,
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_list_remove(
+    handle: u64,
+    index: u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+    out_take_id: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    unsafe { zero_staged(out_len, out_take_id) };
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_len.is_null() || out_take_id.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        if unsafe { output(out, out_cap) }.is_none() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::list_remove(&lib, handle, index) {
+            Ok(payload) => unsafe {
+                write_staged(&lib, payload, out, out_cap, out_len, out_take_id)
+            },
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn baml_lib_list_slice(
+    handle: u64,
+    start: u64,
+    end: u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+    out_take_id: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    unsafe { zero_staged(out_len, out_take_id) };
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_len.is_null() || out_take_id.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        if unsafe { output(out, out_cap) }.is_none() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::list_slice(&lib, handle, start, end) {
+            Ok(payload) => unsafe {
+                write_staged(&lib, payload, out, out_cap, out_len, out_take_id)
+            },
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn baml_lib_list_clear(handle: u64) -> i32 {
+    handle_ops::clear_last_error();
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        match handle_ops::list_clear(&lib, handle) {
+            Ok(()) => BAML_LIB_OK,
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_map_len(handle: u64, out_len: *mut u64) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_len.is_null() {
+        unsafe { *out_len = 0 };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_len.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::map_len(&lib, handle) {
+            Ok(n) => {
+                unsafe { *out_len = n };
+                BAML_LIB_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_map_has(
+    handle: u64,
+    key: *const u8,
+    key_len: usize,
+    out_present: *mut u8,
+) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_present.is_null() {
+        unsafe { *out_present = 0 };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_present.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        let Some(k) = (unsafe { input(key, key_len) }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        match handle_ops::map_has(&lib, handle, k) {
+            Ok(present) => {
+                unsafe { *out_present = u8::from(present) };
+                BAML_LIB_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn baml_lib_map_get(
+    handle: u64,
+    key: *const u8,
+    key_len: usize,
+    out_present: *mut u8,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+    out_take_id: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_present.is_null() {
+        unsafe { *out_present = 0 };
+    }
+    unsafe { zero_staged(out_len, out_take_id) };
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_present.is_null() || out_len.is_null() || out_take_id.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        let Some(k) = (unsafe { input(key, key_len) }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        if unsafe { output(out, out_cap) }.is_none() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::map_get(&lib, handle, k) {
+            Ok(Some(payload)) => {
+                unsafe { *out_present = 1 };
+                unsafe { write_staged(&lib, payload, out, out_cap, out_len, out_take_id) }
+            }
+            Ok(None) => BAML_LIB_OK,
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_map_set(
+    handle: u64,
+    key: *const u8,
+    key_len: usize,
+    val: *const u8,
+    val_len: usize,
+) -> i32 {
+    handle_ops::clear_last_error();
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        let (Some(k), Some(v)) = (unsafe { input(key, key_len) }, unsafe {
+            input(val, val_len)
+        }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        match handle_ops::map_set(&lib, handle, k, v) {
+            Ok(()) => BAML_LIB_OK,
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn baml_lib_map_delete(
+    handle: u64,
+    key: *const u8,
+    key_len: usize,
+    out_present: *mut u8,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+    out_take_id: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_present.is_null() {
+        unsafe { *out_present = 0 };
+    }
+    unsafe { zero_staged(out_len, out_take_id) };
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_present.is_null() || out_len.is_null() || out_take_id.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        let Some(k) = (unsafe { input(key, key_len) }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        if unsafe { output(out, out_cap) }.is_none() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::map_delete(&lib, handle, k) {
+            Ok(Some(payload)) => {
+                unsafe { *out_present = 1 };
+                unsafe { write_staged(&lib, payload, out, out_cap, out_len, out_take_id) }
+            }
+            Ok(None) => BAML_LIB_OK,
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_map_keys(
+    handle: u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+    out_take_id: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    unsafe { zero_staged(out_len, out_take_id) };
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_len.is_null() || out_take_id.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        if unsafe { output(out, out_cap) }.is_none() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::map_keys(&lib, handle) {
+            Ok(payload) => unsafe {
+                write_staged(&lib, payload, out, out_cap, out_len, out_take_id)
+            },
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_map_entries(
+    handle: u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+    out_take_id: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    unsafe { zero_staged(out_len, out_take_id) };
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_len.is_null() || out_take_id.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        if unsafe { output(out, out_cap) }.is_none() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::map_entries(&lib, handle) {
+            Ok(payload) => unsafe {
+                write_staged(&lib, payload, out, out_cap, out_len, out_take_id)
+            },
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn baml_lib_map_clear(handle: u64) -> i32 {
+    handle_ops::clear_last_error();
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        match handle_ops::map_clear(&lib, handle) {
+            Ok(()) => BAML_LIB_OK,
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_bytes_len(handle: u64, out_len: *mut u64) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_len.is_null() {
+        unsafe { *out_len = 0 };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_len.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::bytes_len(&lib, handle) {
+            Ok(n) => {
+                unsafe { *out_len = n };
+                BAML_LIB_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_bytes_read_at(
+    handle: u64,
+    offset: u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_read: *mut usize,
+) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_read.is_null() {
+        unsafe { *out_read = 0 };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_read.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        let Some(buf) = (unsafe { output(out, out_cap) }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        match handle_ops::bytes_read_at(&lib, handle, offset, buf) {
+            Ok(n) => {
+                unsafe { *out_read = n };
+                BAML_LIB_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_bytes_write_at(
+    handle: u64,
+    offset: u64,
+    data: *const u8,
+    data_len: usize,
+) -> i32 {
+    handle_ops::clear_last_error();
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        let Some(src) = (unsafe { input(data, data_len) }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        match handle_ops::bytes_write_at(&lib, handle, offset, src) {
+            Ok(()) => BAML_LIB_OK,
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_string_len(handle: u64, out_len: *mut u64) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_len.is_null() {
+        unsafe { *out_len = 0 };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_len.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::string_len(&lib, handle) {
+            Ok(n) => {
+                unsafe { *out_len = n };
+                BAML_LIB_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_string_read_utf8(
+    handle: u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+    out_take_id: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    unsafe { zero_staged(out_len, out_take_id) };
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_len.is_null() || out_take_id.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        if unsafe { output(out, out_cap) }.is_none() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::string_read_utf8(&lib, handle) {
+            Ok(payload) => unsafe {
+                write_staged(&lib, payload, out, out_cap, out_len, out_take_id)
+            },
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_bigint_from_words(
+    negative: u8,
+    le_mag: *const u8,
+    le_mag_len: usize,
+    out_handle: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_handle.is_null() {
+        unsafe { *out_handle = 0 };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_handle.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        let Some(mag) = (unsafe { input(le_mag, le_mag_len) }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        match handle_ops::bigint_from_words(&lib, negative != 0, mag) {
+            Ok(h) => {
+                unsafe { *out_handle = h };
+                BAML_LIB_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_bigint_to_words(
+    handle: u64,
+    out_negative: *mut u8,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+    out_take_id: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_negative.is_null() {
+        unsafe { *out_negative = 0 };
+    }
+    unsafe { zero_staged(out_len, out_take_id) };
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_negative.is_null() || out_len.is_null() || out_take_id.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        if unsafe { output(out, out_cap) }.is_none() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::bigint_to_words(&lib, handle) {
+            Ok((neg, payload)) => {
+                unsafe { *out_negative = u8::from(neg) };
+                unsafe { write_staged(&lib, payload, out, out_cap, out_len, out_take_id) }
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_tuple_len(handle: u64, out_len: *mut u64) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_len.is_null() {
+        unsafe { *out_len = 0 };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_len.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::tuple_len(&lib, handle) {
+            Ok(n) => {
+                unsafe { *out_len = n };
+                BAML_LIB_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_tuple_get(
+    handle: u64,
+    index: u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+    out_take_id: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    unsafe { zero_staged(out_len, out_take_id) };
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_len.is_null() || out_take_id.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        if unsafe { output(out, out_cap) }.is_none() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::tuple_get(&lib, handle, index) {
+            Ok(payload) => unsafe {
+                write_staged(&lib, payload, out, out_cap, out_len, out_take_id)
+            },
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn baml_lib_handle_retain(handle: u64) -> i32 {
+    handle_ops::clear_last_error();
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        match handle_ops::handle_retain(&lib, handle) {
+            Ok(()) => BAML_LIB_OK,
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_handle_kind(handle: u64, out_kind: *mut u8) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_kind.is_null() {
+        unsafe { *out_kind = 0 };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_kind.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::handle_kind(&lib, handle) {
+            Ok(k) => {
+                unsafe { *out_kind = k };
+                BAML_LIB_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_handle_type_id(handle: u64, out_type_id: *mut u32) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_type_id.is_null() {
+        unsafe { *out_type_id = u32::MAX };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_type_id.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::handle_type_id(&lib, handle) {
+            Ok(id) => {
+                unsafe { *out_type_id = id };
+                BAML_LIB_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_handle_same(a: u64, b: u64, out_same: *mut u8) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_same.is_null() {
+        unsafe { *out_same = 0 };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_same.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::handle_same(&lib, a, b) {
+            Ok(same) => {
+                unsafe { *out_same = u8::from(same) };
+                BAML_LIB_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_handle_downgrade(handle: u64, out_weak: *mut u64) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_weak.is_null() {
+        unsafe { *out_weak = 0 };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_weak.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::handle_downgrade(&lib, handle) {
+            Ok(w) => {
+                unsafe { *out_weak = w };
+                BAML_LIB_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_handle_upgrade(weak: u64, out_handle: *mut u64) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_handle.is_null() {
+        unsafe { *out_handle = 0 };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_handle.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::handle_upgrade(&lib, weak) {
+            Ok(Some(h)) => {
+                unsafe { *out_handle = h };
+                BAML_LIB_OK
+            }
+            Ok(None) => BAML_LIB_EMPTY,
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn baml_lib_handle_weak_release(weak: u64) -> i32 {
+    handle_ops::clear_last_error();
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        handle_ops::handle_weak_release(&lib, weak)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_repr(
+    handle: u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+    out_take_id: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    unsafe { zero_staged(out_len, out_take_id) };
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_len.is_null() || out_take_id.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        if unsafe { output(out, out_cap) }.is_none() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::repr(&lib, handle) {
+            Ok(payload) => unsafe {
+                write_staged(&lib, payload, out, out_cap, out_len, out_take_id)
+            },
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_future_await(
+    handle: u64,
+    flags: u32,
+    timeout_ms: u64,
+    out_call: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_call.is_null() {
+        unsafe { *out_call = 0 };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_call.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match lib.future_await(handle, flags, timeout_ms) {
+            Ok(call_id) => {
+                unsafe { *out_call = call_id };
+                BAML_LIB_OK
+            }
+            Err((rc, msg)) => {
+                let kind = match rc {
+                    BAML_LIB_UNKNOWN_HANDLE => "stale_handle",
+                    BAML_LIB_ERR_NOT_INITIALIZED => "not_initialized",
+                    BAML_LIB_ERR_INVALID_ARGUMENT => "invalid_argument",
+                    _ => "invalid_operation",
+                };
+                handle_ops::set_last_error(rc, kind, msg)
+            }
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_future_cancel(handle: u64, out_cancelled: *mut u8) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_cancelled.is_null() {
+        unsafe { *out_cancelled = 0 };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_cancelled.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::future_cancel(&lib, handle) {
+            Ok(cancelled) => {
+                unsafe { *out_cancelled = u8::from(cancelled) };
+                BAML_LIB_OK
+            }
+            Err(rc) => rc,
         }
     })
 }

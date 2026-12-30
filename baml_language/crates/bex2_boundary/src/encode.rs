@@ -211,6 +211,137 @@ impl Encoder<'_> {
         e.finish(r).map(|()| std::mem::take(&mut e.holds))
     }
 
+    /// Bridge3 `RETURN_HANDLE` result of an export: immediates (`int`, `float`,
+    /// `bool`, `null`, `enum`, `literal`) inline, handle-bearing types (`Class`,
+    /// `Generic`, `Opaque`, `List`, `Map`, `Bytes`, `String`, `Bigint`, `Tuple`,
+    /// `Function`, `Future`) as `u64` handle ids.
+    pub fn result_ref_held(
+        &self,
+        ty: &Ty,
+        value: Value,
+        out: &mut Vec<u8>,
+    ) -> Result<Vec<HostValueHold>, String> {
+        let mut e = self.enc(out);
+        let r = e.ref_typed(ty, value, 0);
+        e.finish(r).map(|()| std::mem::take(&mut e.holds))
+    }
+
+    /// One self-describing Bridge3 ref value: immediates use standard `dyn_tag`s;
+    /// any handle-bearing heap object uses `dyn_tag::REF_HANDLE (19)` carrying
+    /// `(u64 handle_id, u8 handle_kind, u32 type_id)`.
+    pub fn ref_value_held(
+        &self,
+        value: Value,
+        origin_ty: Option<&Ty>,
+        out: &mut Vec<u8>,
+    ) -> Result<Vec<HostValueHold>, String> {
+        let mut e = self.enc(out);
+        let r = e.ref_dynamic(value, origin_ty);
+        e.finish(r).map(|()| std::mem::take(&mut e.holds))
+    }
+
+    /// Multiple self-describing Bridge3 ref values prefixed by `u32 count`
+    /// (used by `baml_lib_list_slice`).
+    pub fn ref_values_seq_held(
+        &self,
+        values: &[Value],
+        out: &mut Vec<u8>,
+    ) -> Result<Vec<HostValueHold>, String> {
+        let mut e = self.enc(out);
+        let r = (|| {
+            e.out.put_count(values.len())?;
+            for &v in values {
+                e.ref_dynamic(v, None)?;
+            }
+            Ok(())
+        })();
+        e.finish(r).map(|()| std::mem::take(&mut e.holds))
+    }
+
+    /// Self-describing map keys prefixed by `u32 count` (keys encoded inline).
+    pub fn map_keys_held(
+        &self,
+        entries: &[(Value, Value)],
+        out: &mut Vec<u8>,
+    ) -> Result<Vec<HostValueHold>, String> {
+        let mut e = self.enc(out);
+        let r = (|| {
+            e.out.put_count(entries.len())?;
+            for &(k, _) in entries {
+                e.dynamic(k, 0)?;
+            }
+            Ok(())
+        })();
+        e.finish(r).map(|()| std::mem::take(&mut e.holds))
+    }
+
+    /// Self-describing map `(inline_key, ref_value)` pairs prefixed by `u32 count`.
+    pub fn map_entries_ref_held(
+        &self,
+        entries: &[(Value, Value)],
+        out: &mut Vec<u8>,
+    ) -> Result<Vec<HostValueHold>, String> {
+        let mut e = self.enc(out);
+        let r = (|| {
+            e.out.put_count(entries.len())?;
+            for &(k, v) in entries {
+                e.dynamic(k, 0)?;
+                e.ref_dynamic(v, None)?;
+            }
+            Ok(())
+        })();
+        e.finish(r).map(|()| std::mem::take(&mut e.holds))
+    }
+
+    /// Eager value snapshot of any heap object in self-describing format
+    /// (detects cycles and reports an error containing `"cycle"`).
+    pub fn snapshot_held(
+        &self,
+        value: Value,
+        out: &mut Vec<u8>,
+    ) -> Result<Vec<HostValueHold>, String> {
+        let mut e = self.enc(out);
+        let r = e.dynamic(value, 0);
+        e.finish(r).map(|()| std::mem::take(&mut e.holds))
+    }
+
+    /// Thrown value in Bridge3 `RETURN_HANDLE` mode: panics remain eager
+    /// value-encoded; thrown BAML values (including thrown classes) cross as
+    /// self-describing ref values (cycle-safe `*Ref` handles).
+    pub fn thrown_ref_held(
+        &self,
+        throws: &Ty,
+        value: Value,
+        out: &mut Vec<u8>,
+    ) -> Result<Vec<HostValueHold>, String> {
+        if value.is_panic() {
+            return self.thrown_held(throws, value, out);
+        }
+        self.ref_value_held(value, None, out)
+    }
+
+    /// Host callback arguments in Bridge3 `ref_mode`: `u32 count`, then each
+    /// argument as a self-describing ref value (passing `*Ref` handles to S7
+    /// callbacks while preserving declared `Function`/`Future` origins).
+    pub fn host_args_ref_held(
+        &self,
+        params: &[Ty],
+        args: &[Value],
+        out: &mut Vec<u8>,
+    ) -> Result<Vec<HostValueHold>, String> {
+        let mut e = self.enc(out);
+        let r = (|| {
+            e.out.put_count(args.len())?;
+            for (i, &v) in args.iter().enumerate() {
+                let ty = params.get(i);
+                e.ref_dynamic(v, ty)
+                    .map_err(|err| format!("argument {i}: {err}"))?;
+            }
+            Ok(())
+        })();
+        e.finish(r).map(|()| std::mem::take(&mut e.holds))
+    }
+
     /// [`Self::thrown`], also returning the holds of the host values written.
     pub fn thrown_held(
         &self,
@@ -468,6 +599,252 @@ impl Enc<'_> {
             }
         }
         Ok(true)
+    }
+
+    /// Writes the Bridge3 `Ref(ty)` typed form: immediates inline, handle-bearing
+    /// types as `u64` handles, optionals with presence byte, unions with canonical
+    /// member index + `Ref(member)`.
+    fn ref_typed(&mut self, ty: &Ty, v: Value, depth: usize) -> Result<(), String> {
+        if depth == DEEP_DEPTH && off_deep_stack() {
+            return on_deep_stack(|| self.ref_typed(ty, v, depth));
+        }
+        match ty {
+            Ty::Alias(_, body) => return self.ref_typed(body, v, depth),
+            Ty::AliasRef(_) => return self.ref_dynamic(v, None),
+            _ => {}
+        }
+        if depth >= MAX_DEPTH {
+            return Err(nested());
+        }
+        let program = self.program;
+        match ty {
+            Ty::Int
+            | Ty::Float
+            | Ty::Bool
+            | Ty::Null
+            | Ty::Literal(_)
+            | Ty::Enum(_)
+            | Ty::EnumVariant(..)
+            | Ty::HostValue
+            | Ty::Type
+            | Ty::Never => self.typed(ty, v, depth),
+            Ty::Class(id) | Ty::Generic(id, _) if is_host_value_type(program, *id) => {
+                self.put_host_value(v)
+            }
+            Ty::Opaque(id) if is_host_value_type(program, *id) => self.put_host_value(v),
+            Ty::Class(id) | Ty::Generic(id, _) => {
+                let args: &[Ty] = match ty {
+                    Ty::Generic(_, a) => a,
+                    _ => &[],
+                };
+                let def = program.type_def(*id);
+                let Some(c) = class_of(v) else {
+                    return Err(mismatch(&def.qualified_name, v));
+                };
+                if let RuntimeType::Class(want) = def.runtime
+                    && c != want
+                {
+                    return Err(format!(
+                        "expected a `{}`, found another class",
+                        def.qualified_name
+                    ));
+                }
+                if !args.is_empty() && !instance_type_args_match(program, v, args) {
+                    return Err(format!(
+                        "expected a `{}` with matching type arguments",
+                        def.qualified_name
+                    ));
+                }
+                self.put_handle(v, Origin::Typed(ty.clone()))
+            }
+            Ty::Opaque(id) => {
+                let Some(c) = class_of(v) else {
+                    return Err(mismatch("class instance", v));
+                };
+                if !matches!(program.type_def(*id).runtime, RuntimeType::Class(want) if c == want) {
+                    return Err(mismatch(&program.type_def(*id).name, v));
+                }
+                self.put_handle(v, Origin::Object)
+            }
+            Ty::String => {
+                if !matches!(
+                    unsafe { value_layout(v) },
+                    Some(
+                        ObjectLayout::String
+                            | ObjectLayout::SmallString
+                            | ObjectLayout::StringSlice
+                    )
+                ) {
+                    return Err(mismatch("string", v));
+                }
+                self.put_handle(v, Origin::Typed(Ty::String))
+            }
+            Ty::Bytes => {
+                if unsafe { value_layout(v) } != Some(ObjectLayout::Bytes) {
+                    return Err(mismatch("bytes", v));
+                }
+                self.put_handle(v, Origin::Typed(Ty::Bytes))
+            }
+            Ty::Bigint => {
+                if unsafe { value_layout(v) } != Some(ObjectLayout::BigInt) {
+                    return Err(mismatch("bigint", v));
+                }
+                self.put_handle(v, Origin::Typed(Ty::Bigint))
+            }
+            Ty::List(_) => {
+                if unsafe { value_layout(v) } != Some(ObjectLayout::Array) {
+                    return Err(mismatch("list", v));
+                }
+                self.put_handle(v, Origin::Typed(ty.clone()))
+            }
+            Ty::Map(..) => {
+                if unsafe { value_layout(v) } != Some(ObjectLayout::Map) {
+                    return Err(mismatch("map", v));
+                }
+                self.put_handle(v, Origin::Typed(ty.clone()))
+            }
+            Ty::Tuple(_) => {
+                if unsafe { value_layout(v) } != Some(ObjectLayout::Tuple) {
+                    return Err(mismatch("tuple", v));
+                }
+                self.put_handle(v, Origin::Typed(ty.clone()))
+            }
+            Ty::Function(_) => {
+                if !is_callable(v) {
+                    return Err(mismatch("function", v));
+                }
+                self.put_handle(v, Origin::Typed(ty.clone()))
+            }
+            Ty::Future(..) => {
+                if unsafe { value_layout(v) } != Some(ObjectLayout::Future) {
+                    return Err(mismatch("future", v));
+                }
+                self.put_handle(v, Origin::Typed(ty.clone()))
+            }
+            Ty::Optional(_) | Ty::Union(_) => {
+                let (members, nullable) = flat_view(ty);
+                if members.is_empty() {
+                    return if v.is_null() {
+                        Ok(())
+                    } else {
+                        Err(mismatch("null", v))
+                    };
+                }
+                if nullable {
+                    if v.is_null() {
+                        self.out.put_u8(0);
+                        return Ok(());
+                    }
+                    self.out.put_u8(1);
+                }
+                if let [only] = members {
+                    return self.ref_typed(only, v, depth + 1);
+                }
+                self.ref_union_member(v, members, depth)
+            }
+            Ty::Unknown | Ty::Erased | Ty::Projection(..) | Ty::TypeParam(_) | Ty::Interface(_) => {
+                self.ref_dynamic(v, None)
+            }
+            Ty::Alias(..) | Ty::AliasRef(_) => unreachable!("handled at top"),
+        }
+    }
+
+    fn ref_union_member(&mut self, v: Value, members: &[Ty], depth: usize) -> Result<(), String> {
+        let exact = exact_member(self.program, v, members);
+        let order = exact
+            .into_iter()
+            .chain((0..members.len()).filter(move |&j| Some(j) != exact));
+        let canonical = self.program.canonical_order(members);
+        let mut why = None;
+        for i in order {
+            if !kind_fits(self.program, v, &members[i]) {
+                continue;
+            }
+            let (mark, handles) = (self.out.len(), self.added.len());
+            let number = canonical.iter().position(|&w| w == i).unwrap_or(i);
+            self.out.put_u32(number as u32);
+            match self.ref_typed(&members[i], v, depth + 1) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    self.roll_back(mark, handles);
+                    why = Some(e);
+                }
+            }
+        }
+        Err(why.unwrap_or_else(|| {
+            format!(
+                "a {} matches no member of its union type",
+                value_kind_name(v)
+            )
+        }))
+    }
+
+    /// Writes one self-describing ref value: immediates as standard `dyn_tag`s;
+    /// any handle-bearing heap object as `dyn_tag::REF_HANDLE (19)` carrying
+    /// `(u64 handle_id, u8 handle_kind, u32 type_id)`.
+    fn ref_dynamic(&mut self, v: Value, declared: Option<&Ty>) -> Result<(), String> {
+        if v.is_null() {
+            self.out.put_u8(dyn_tag::NULL);
+            return Ok(());
+        }
+        if let Some(b) = v.as_boolean() {
+            self.out.put_u8(dyn_tag::BOOL);
+            self.out.put_u8(u8::from(b));
+            return Ok(());
+        }
+        if let Some(i) = v.as_int() {
+            self.out.put_u8(dyn_tag::INT);
+            self.out.put_u64(i as u64);
+            return Ok(());
+        }
+        if let Some(f) = v.as_float() {
+            self.out.put_u8(dyn_tag::FLOAT);
+            self.out.put_u64(f.to_bits());
+            return Ok(());
+        }
+        if host_value_token(v).is_some() {
+            return self.put_host_value(v);
+        }
+        let layout = unsafe { value_layout(v) };
+        match layout {
+            Some(ObjectLayout::EnumVariant) => {
+                let ev = value_as_raw_ptr(v).cast::<EnumVariantObject>();
+                let (owner, idx, name) = unsafe { ((*ev).owner, (*ev).index, &*(*ev).name) };
+                match self.program.enum_id(owner) {
+                    Some(id) => {
+                        self.out.put_u8(dyn_tag::ENUM);
+                        self.out.put_u32(id);
+                        self.out.put_u32(idx);
+                        Ok(())
+                    }
+                    None => {
+                        self.out.put_u8(dyn_tag::UNLISTED_ENUM);
+                        self.out.put_blob(qualified_enum_name(owner).as_bytes())?;
+                        self.out.put_blob(name.as_bytes())
+                    }
+                }
+            }
+            Some(ObjectLayout::Type) => {
+                let desc = self.type_description(v)?;
+                self.out.put_u8(dyn_tag::TYPE);
+                self.out.put_blob(desc.as_bytes())
+            }
+            _ => {
+                let Some(kind) = handle_kind_of_value(v) else {
+                    return Err(format!(
+                        "a value of kind `{}` cannot cross the boundary",
+                        value_kind_name(v)
+                    ));
+                };
+                let type_id = handle_type_id_of_value(self.program, v);
+                let origin = resolve_ref_origin(kind, declared);
+                self.out.put_u8(dyn_tag::REF_HANDLE);
+                self.put_handle(v, origin)?;
+                self.out.put_u8(kind);
+                self.out.put_u32(type_id);
+                Ok(())
+            }
+        }
     }
 
     /// `v` as a value of declared type `ty`, in the typed form.
@@ -1585,6 +1962,74 @@ fn ty_of_realized(program: &Program, r: &RealizedTy<TypeHead>, depth: usize) -> 
         RealizedTy::Never => Ty::Never,
         _ => return None,
     })
+}
+
+/// Returns the `format::handle_kind::*` discriminant for any handle-bearing heap
+/// value, or `None` for immediate values (`null`, `bool`, `int`, `float`, `enum`, `type`).
+pub fn handle_kind_of_value(v: Value) -> Option<u8> {
+    if !v.is_object() {
+        return None;
+    }
+    match unsafe { value_layout(v) } {
+        Some(
+            ObjectLayout::Closure
+            | ObjectLayout::BoundMethod
+            | ObjectLayout::RawFunction
+            | ObjectLayout::RealizedFunction
+            | ObjectLayout::HostClosure,
+        ) => Some(handle_kind::FUNCTION),
+        Some(ObjectLayout::Future) => Some(handle_kind::FUTURE),
+        Some(ObjectLayout::RustInstance) => Some(handle_kind::OBJECT),
+        Some(ObjectLayout::Instance) => {
+            if let Some(c) = class_of(v)
+                && unsafe { c.as_ref().kind().contains(ClassKind::RUST) }
+            {
+                Some(handle_kind::OBJECT)
+            } else {
+                Some(handle_kind::INSTANCE)
+            }
+        }
+        Some(ObjectLayout::Array) => Some(handle_kind::LIST),
+        Some(ObjectLayout::Map) => Some(handle_kind::MAP),
+        Some(ObjectLayout::Bytes) => Some(handle_kind::BYTES),
+        Some(ObjectLayout::String | ObjectLayout::SmallString | ObjectLayout::StringSlice) => {
+            Some(handle_kind::STRING)
+        }
+        Some(ObjectLayout::BigInt) => Some(handle_kind::BIGINT),
+        Some(ObjectLayout::Tuple) => Some(handle_kind::TUPLE),
+        _ => None,
+    }
+}
+
+/// Returns the listed `TypeId` for a `Class`/`Opaque` handle value, or `u32::MAX`
+/// for non-named handles (`List`, `Map`, `Bytes`, `String`, `BigInt`, `Tuple`,
+/// `Function`, `Future`, or unlisted classes).
+pub fn handle_type_id_of_value(program: &Program, v: Value) -> u32 {
+    class_of(v)
+        .and_then(|c| program.class_id(c))
+        .unwrap_or(u32::MAX)
+}
+
+fn resolve_ref_origin(kind: u8, declared: Option<&Ty>) -> Origin {
+    if let Some(mut ty) = declared {
+        loop {
+            match ty {
+                Ty::Alias(_, body) => ty = body,
+                Ty::Optional(inner) => ty = inner,
+                _ => break,
+            }
+        }
+        match (kind, ty) {
+            (handle_kind::FUNCTION, Ty::Function(_)) | (handle_kind::FUTURE, Ty::Future(..)) => {
+                return Origin::Typed(ty.clone());
+            }
+            _ => {}
+        }
+    }
+    match kind {
+        handle_kind::FUNCTION | handle_kind::FUTURE => Origin::Untyped,
+        _ => Origin::Object,
+    }
 }
 
 fn value_kind_name(v: Value) -> &'static str {

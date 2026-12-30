@@ -175,7 +175,7 @@ fn native_crate_calls_the_library_instead_of_embedding_bytecode() {
     assert!(lib.contains("mod_native;"), "{lib}");
     assert!(lib.contains("pubmodbaml_bridge;"), "{lib}");
     assert!(lib.contains(
-        "pubuse_native::{init,init_with_config,init_with_path,library_handle,library_path};"
+        "pubuse_native::{abi_info,init,init_with_config,init_with_path,library_handle,library_path,};"
     ));
     assert!(!lib.contains("_inlinedbaml"));
 }
@@ -243,16 +243,16 @@ fn function_bodies_call_the_library_by_number_with_a_checked_shape() {
     assert!(!lib.contains("birthday_sync"), "{lib}");
     assert!(
         lib.contains(&flat(
-            "pub async fn birthday(p: impl ::std::borrow::Borrow<crate::Person>"
+            "pub async fn birthday<'__baml_a>(p: impl ::std::convert::Into<crate::PersonArg<'__baml_a>>"
         )),
         "{lib}"
     );
     assert!(lib.contains(&flat(
-        ".call(0usize, crate::baml_bridge::CallOptions::new(),"
+        ".call_ref(0usize, crate::baml_bridge::CallOptions::new(),"
     )));
     assert!(
         lib.contains(&flat(
-            "|__r: &mut crate::baml_bridge::Reader<'_>| crate::baml_bridge::codec::Decode::decode(__r,),"
+            "|__r: &mut crate::baml_bridge::Reader<'_>| <crate::PersonRef as crate::baml_bridge::DecodeRef>::decode_ref(__r,),"
         )),
         "{lib}"
     );
@@ -310,13 +310,10 @@ fn unknown_crosses_as_a_dynamic_value() {
     );
     assert!(!lib.contains("echo_unknown_sync"), "{lib}");
     assert!(lib.contains(&flat("-> ::std::result::Result<crate::baml_bridge::Value,")));
-    assert!(lib.contains(&flat("let x = &x;")));
-    assert!(lib.contains(&flat("crate::baml_bridge::encode_dynamic(x, __w);")));
+    assert!(lib.contains(&flat("crate::baml_bridge::encode_dynamic(&x, __w);")));
     assert!(
         lib.contains(&flat(
-            "|__r: &mut crate::baml_bridge::Reader<'_>| crate::baml_bridge::decode_dynamic(__r,"
-        )) || lib.contains(&flat(
-            "|__r: &mut crate::baml_bridge::Reader<'_>| crate::baml_bridge::decode_dynamic(__r)"
+            "|__r: &mut crate::baml_bridge::Reader<'_>| <crate::baml_bridge::Value as crate::baml_bridge::DecodeRef>::decode_ref(__r,)"
         )),
         "{lib}"
     );
@@ -510,12 +507,22 @@ fn generated_locals_never_shadow_a_parameter() {
     let lib = flat(text(&generate(&pool), "src/lib.rs"));
     assert!(
         lib.contains(&flat(
-            "let w = &w; let r = &r; let __baml_arg_0_ = &__baml_arg_0;"
+            "pub async fn f<'__baml_a>(w: ::core::primitive::i64, r: impl ::std::convert::Into<crate::baml_bridge::StringArg<'__baml_a>>, __baml_arg_0: ::core::primitive::bool"
         )),
         "{lib}"
     );
-    assert!(lib.contains(&flat("__w.present(); __w.i64(*w);")), "{lib}");
-    assert!(lib.contains(&flat("__w.present(); __w.str(r);")), "{lib}");
+    assert!(
+        lib.contains(&flat(
+            "crate::baml_bridge::EncodeMixed::encode_mixed(&w, __w);"
+        )),
+        "{lib}"
+    );
+    assert!(
+        lib.contains(&flat(
+            "crate::baml_bridge::EncodeMixed::encode_arg(&r, __w);"
+        )),
+        "{lib}"
+    );
 }
 
 #[test]
@@ -850,7 +857,7 @@ fn bigint_literals_are_literal_types_and_are_checked_on_the_host() {
     );
     let lib = flat(text(&generated, "src/lib.rs"));
     assert!(lib.contains(&flat("__w.invalid(\"5n\");")), "{lib}");
-    assert!(lib.contains(&flat("__w.bigint(x);")), "{lib}");
+    assert!(lib.contains(&flat("__w.bigint(&x);")), "{lib}");
     // The result's value is checked too.
     assert!(
         lib.contains(&flat("let __value = __r.bigint()?; if __value != <crate::baml_bridge::BigInt as ::std::str::FromStr>::from_str(\"5\").unwrap_or_default() {")),
@@ -1354,9 +1361,14 @@ fn sync_client_mode_emits_unsuffixed_sync_bindings() {
     );
     assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
     let lib = flat(text(&generated, "src/lib.rs"));
-    assert!(lib.contains("pubfnbirthday("), "{lib}");
-    assert!(lib.contains("pubfnbirthday_with_options("), "{lib}");
-    assert!(lib.contains(".call_sync("), "{lib}");
+    assert!(lib.contains("pubfnbirthday<'__baml_a>("), "{lib}");
+    assert!(
+        lib.contains("pubfnbirthday_with_options<'__baml_a>("),
+        "{lib}"
+    );
+    assert!(lib.contains(".call_ref_sync("), "{lib}");
+    assert!(lib.contains("pubstructPersonRef("), "{lib}");
+    assert!(lib.contains("pubenumPersonArg<'a>"), "{lib}");
     assert!(!lib.contains("pubasyncfnbirthday("), "{lib}");
     assert!(!lib.contains("birthday_sync"), "{lib}");
     assert!(!lib.contains(".await"), "{lib}");

@@ -136,7 +136,9 @@ pub(crate) fn from_value(value: Value) -> Result<Json, DecodeError> {
         Value::Tuple(_) => not_json("a tuple"),
         Value::Instance { .. } => not_json("a class instance"),
         Value::Enum { .. } => not_json("an enum value"),
-        Value::Object { .. } | Value::Handle { .. } => not_json("a handle"),
+        Value::Object { .. } | Value::Handle { .. } | Value::RefHandle { .. } => {
+            not_json("a handle")
+        }
         Value::HostValue(_) => not_json("a host value"),
     }
 }

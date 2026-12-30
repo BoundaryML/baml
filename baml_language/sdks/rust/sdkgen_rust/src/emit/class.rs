@@ -64,17 +64,26 @@ pub(crate) fn emit(
         generic_params: &[],
     };
     let mut method_tokens: Vec<TokenStream> = Vec::new();
+    let mut ref_method_tokens: Vec<TokenStream> = Vec::new();
+    let emit_class_ref = ctx.analysis.backend == crate::Backend::Native
+        && crate::bridge3::has_class_ref(name, ctx.analysis);
     // Statics bind only their own `<...>` params — no receiver exists, so
     // no class TypeVars ride the call ("no phantom class params"); the
     // Rust caller names the impl's class params (turbofish on the struct),
     // but those bindings are namespace-only and never sent. Instance
     // methods bind the class params (from the monomorphized receiver)
     // ahead of their own.
-    for (methods, receiver, method_class_params) in [
-        (&class.static_methods, Receiver::None, &[] as &[String]),
+    for (methods, receiver, ref_receiver, method_class_params) in [
+        (
+            &class.static_methods,
+            Receiver::None,
+            Receiver::None,
+            &[] as &[String],
+        ),
         (
             &class.instance_methods,
             Receiver::RefSelf,
+            Receiver::RefHandle,
             class_params.as_slice(),
         ),
     ] {
@@ -82,6 +91,18 @@ pub(crate) fn emit(
             match emit_method(name, method, receiver, method_class_params, &method_ctx) {
                 Ok(tokens) => method_tokens.push(tokens),
                 Err(warning) => warnings.push(warning),
+            }
+            let is_hidden = ctx
+                .analysis
+                .hidden_methods
+                .contains(&(name.clone(), method.name.as_str().to_string()));
+            if emit_class_ref
+                && !is_hidden
+                && method.generic_params.is_empty()
+                && let Ok(tokens) =
+                    emit_method(name, method, ref_receiver, method_class_params, &method_ctx)
+            {
+                ref_method_tokens.push(tokens);
             }
         }
     }
@@ -107,6 +128,7 @@ pub(crate) fn emit(
             &field_ctx,
             &class_params,
             &method_tokens,
+            &ref_method_tokens,
         )?,
         ClassShape::Opaque => opaque_instance(name, class, ctx, &class_params, &method_tokens),
         ClassShape::Bridged | ClassShape::Media => {
@@ -250,6 +272,7 @@ fn fields_struct(
     field_ctx: &TyCtx<'_>,
     class_params: &[String],
     method_tokens: &[TokenStream],
+    ref_method_tokens: &[TokenStream],
 ) -> Result<TokenStream, SkipWarning> {
     let fqn = name.to_string();
     let ident = idents::ident(field_ctx.analysis.names.type_name(name));
@@ -710,6 +733,12 @@ fn fields_struct(
         }
     };
 
+    let bridge3_ref = if field_ctx.analysis.backend == crate::Backend::Native {
+        crate::bridge3::emit_class_ref(name, class, properties, field_ctx, ref_method_tokens)
+    } else {
+        TokenStream::new()
+    };
+
     Ok(quote! {
         #(#docs)*
         #derives
@@ -725,6 +754,8 @@ fn fields_struct(
         #methods_impl
 
         #conversions
+
+        #bridge3_ref
     })
 }
 

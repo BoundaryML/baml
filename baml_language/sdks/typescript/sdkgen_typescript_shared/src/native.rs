@@ -856,11 +856,26 @@ const ROOT_ERRORS: &[&str] = &[
     "BamlInvalidArgumentError",
     "BamlClientError",
     "BamlRefusedError",
+    "ReleasedHandleError",
+    "TypeMismatchError",
+    "FieldNotFoundError",
+    "BamlCycleError",
     "NativeUnavailableError",
     // Not an error class: today's type token class (`BamlType.from(...)`),
     // which a native SDK's users import from the root (there is no bridge
     // package to import it from).
     "BamlType",
+    // Bridge3 live handle surface.
+    "abiInfo",
+    "BamlRef",
+    "BamlWeakRef",
+    "ListRef",
+    "MapRef",
+    "BytesRef",
+    "StringRef",
+    "BigIntRef",
+    "TupleRef",
+    "FutureRef",
 ];
 
 /// Renames a root function whose name the native root exports itself
@@ -1064,7 +1079,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
          // so they are looked up when it loads (`bindClasses`, `bindUnions`), never\n\
          // written here.\n\n\
          import { ArgError, Reader, Writer, badArgument, checkJson, decAny, describeValue, encAny, own, registry, beginArgs, abortArgs, atField, atIndex, atEntry, whereText, tupleValue, e_int, e_float, e_bool, e_str, e_bytes, e_bigint, d_int, d_float, d_bool, d_str, d_bytes, d_bigint, d_null } from \"./_baml_rt.js\";\n\
-         import { prepare, registerCodecs, type State, fnSpec, encFn, closure, handleObj, handleOf, hostValueBytes, hostValueOf, HostValue, functionSpec } from \"./_baml_native.js\";\n",
+         import { prepare, registerCodecs, type State, fnSpec, encFn, closure, handleObj, handleOf, hostValueBytes, hostValueOf, HostValue, FutureRef, functionSpec } from \"./_baml_native.js\";\n",
     );
     for (leaf, alias) in &modules {
         let spec = if leaf.segments.is_empty() {
@@ -1144,6 +1159,40 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
             ts_string(fqn)
         )
         .unwrap();
+    }
+    out.push_str("};\n\n");
+
+    // Bridge3 *Ref companion classes for all concrete non-generic `Fields` classes.
+    let mut ref_classes: Vec<(String, String)> = classes
+        .iter()
+        .filter(|(_, (_, c))| {
+            c.generic_params.is_empty()
+                && c.crossing == baml_sdkgen_types::ClassCrossing::Fields
+                && !matches!(
+                    c.source.to_string().as_str(),
+                    "baml.media.Image"
+                        | "baml.media.Audio"
+                        | "baml.media.Pdf"
+                        | "baml.media.Video"
+                        | "ai.stream.Stream"
+                        | "ai.FunctionSpec"
+                )
+        })
+        .map(|(name, (leaf, c))| {
+            (
+                describe_name(name),
+                format!(
+                    "{}[{}]",
+                    module_of(leaf),
+                    ts_string(&format!("{}Ref", c.name))
+                ),
+            )
+        })
+        .collect();
+    ref_classes.sort();
+    out.push_str("const REF_CLASSES: Record<string, () => any> = {\n");
+    for (d, getter) in &ref_classes {
+        writeln!(out, "  {}: () => (({getter}) as any),", ts_string(d)).unwrap();
     }
     out.push_str("};\n\n");
 
@@ -1351,7 +1400,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     out.push_str(&g.out);
     writeln!(
         out,
-        "const SHAPES = {};\n\nregisterCodecs({{ FUNCS, FUNC_ARITY, WHY, GENERIC, SHAPES, OK, bindClasses }});",
+        "const SHAPES = {};\n\nregisterCodecs({{ FUNCS, FUNC_ARITY, WHY, GENERIC, SHAPES, OK, REF_CLASSES, bindClasses }});",
         ts_string(&shapes)
     )
     .unwrap();
@@ -2086,7 +2135,14 @@ impl Gen<'_> {
             }
             // Tag 17 and the token, in typed positions too.
             NTy::HostValue => self.line(ind, &format!("hostValueBytes({expr}, w);")),
-            NTy::TypeParam(_) | NTy::TypeVal | NTy::Future(..) => {
+            NTy::Future(..) => {
+                self.line(
+                    ind,
+                    &format!("if (!({expr} instanceof FutureRef)) throw new ArgError(\"expected FutureRef\");"),
+                );
+                self.line(ind, &format!("w.u64({expr}._live(\"FutureRef\"));"));
+            }
+            NTy::TypeParam(_) | NTy::TypeVal => {
                 self.line(ind, "throw new ArgError(\"unsupported native value shape\");");
             }
         }
@@ -2321,7 +2377,10 @@ impl Gen<'_> {
                 self.line(ind, "throw new ArgError(\"a function cannot cross here\");");
             }
             NTy::HostValue => self.line(ind, &format!("hostValueBytes({expr}, w);")),
-            NTy::TypeParam(_) | NTy::TypeVal | NTy::Future(..) => {
+            NTy::Future(..) => {
+                self.line(ind, &format!("encAny({expr}, w);"));
+            }
+            NTy::TypeParam(_) | NTy::TypeVal => {
                 self.line(
                     ind,
                     "throw new ArgError(\"unsupported native value shape\");",
@@ -2872,7 +2931,7 @@ mod tests {
         let sdk = generate(&pool());
         let root = file(&sdk, "index.ts");
         assert!(root.contains(
-            "export const birthday = (async (p, $opts) => $c.call_birthday_async(p, $rt.controls($opts, [], \"user.birthday\"))) as (p: Person, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Promise<Person>;"
+            "export const birthday = (async (p, $opts) => $c.call_birthday_async(p, $rt.controls($opts, [], \"user.birthday\"))) as (p: Person | PersonRef, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Promise<PersonRef>;"
         ), "{root}");
         assert!(!root.contains("birthday_sync"), "{root}");
         // Optional arguments come from the options object; undefined omits.
@@ -2902,7 +2961,7 @@ mod tests {
         ), "{codecs}");
         assert!(
             codecs.contains(
-                "registerCodecs({ FUNCS, FUNC_ARITY, WHY, GENERIC, SHAPES, OK, bindClasses });"
+                "registerCodecs({ FUNCS, FUNC_ARITY, WHY, GENERIC, SHAPES, OK, REF_CLASSES, bindClasses });"
             ),
             "{codecs}"
         );
@@ -3314,7 +3373,7 @@ mod tests {
         let exp = file(&sdk, "experimental.ts");
         assert!(
             root.contains(
-                "export const birthday = ((p, $opts) => $c.call_birthday(p, $rt.controls($opts, [], \"user.birthday\"))) as (p: Person, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Person;"
+                "export const birthday = ((p, $opts) => $c.call_birthday(p, $rt.controls($opts, [], \"user.birthday\"))) as (p: Person | PersonRef, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => PersonRef;"
             ),
             "{root}"
         );

@@ -156,6 +156,26 @@ class BamlRefusedError(BamlError, TypeError):
     library rejects, which the default back end reports as `TypeError`."""
 
 
+class ReleasedHandleError(BamlError):
+    """Raised when an operation is attempted on a released or stale BAML handle."""
+
+
+class TypeMismatchError(BamlError, TypeError):
+    """Raised when a handle operation receives a value or handle of the wrong type."""
+
+
+class FieldNotFoundError(BamlError, AttributeError):
+    """Raised when a field lookup targets a field that does not exist."""
+
+
+class BamlCycleError(BamlError):
+    """Raised when `.snapshot()` encounters a cycle in the live BAML object graph."""
+
+    @property
+    def is_cycle_error(self) -> bool:
+        return True
+
+
 class NativeUnavailableError(NotImplementedError):
     """This part of the SDK does not exist on the native back end yet: an LLM
     function, a stream, a method, a handle type, or a function the library
@@ -1460,8 +1480,31 @@ _I64_MAX = (1 << 63) - 1
 
 # Statuses of a finished call.
 RETURNED, THREW, PANICKED, EXITED, CANCELLED, TIMED_OUT, REFUSED = range(7)
-_OK, _TOO_SMALL, _EMPTY, _ALREADY = 0, 1, 2, 3
+_OK, _TOO_SMALL, _EMPTY, _ALREADY, _UNKNOWN_HANDLE = 0, 1, 2, 3, 5
 _HOST_CALL, _UNKNOWN_REPLY, _WRONG_REPLY = 6, 7, 8
+_ERR_TYPE_MISMATCH = -5
+_ERR_INDEX_OUT_OF_BOUNDS = -6
+_ERR_KEY_NOT_FOUND = -7
+_ERR_CYCLE = -8
+_ERR_INVALID_OPERATION = -9
+_ERR_FIELD_NOT_FOUND = -10
+_TARGET_EXPORT = 0
+_TARGET_CALLABLE = 1
+_TARGET_RETURN_HANDLE = 0x200
+_ARG_ABSENT, _ARG_PRESENT, _ARG_HANDLE, _ARG_MIXED = 0, 1, 2, 3
+_VALUE_INLINE, _VALUE_HANDLE = 0, 1
+_TAG_TYPE = 18
+_TAG_REF_HANDLE = 19
+_HANDLE_KIND_FUNCTION = 0
+_HANDLE_KIND_FUTURE = 1
+_HANDLE_KIND_OBJECT = 2
+_HANDLE_KIND_INSTANCE = 3
+_HANDLE_KIND_LIST = 4
+_HANDLE_KIND_MAP = 5
+_HANDLE_KIND_BYTES = 6
+_HANDLE_KIND_STRING = 7
+_HANDLE_KIND_BIGINT = 8
+_HANDLE_KIND_TUPLE = 9
 _EVENT_FINISHED, _EVENT_HOST_CALL, _EVENT_HOST_FN_DROPPED, _EVENT_UNHANDLED = 1, 2, 3, 4
 _REPLY_RETURNED, _REPLY_THREW, _REPLY_HOST_ERROR, _REPLY_PANIC = 0, 1, 2, 3
 _EVENT_HOST_VALUE_DROPPED = 5
@@ -1529,7 +1572,7 @@ def _parse_sysops(sysops):
         policy_mask = (policy_mask & ~(3 << shift)) | (pol << shift)
     return _SYSOP_POLICY_SET, policy_mask, env_json, handlers
 # The byte format this runtime reads (`"format"` in describe).
-_FORMAT = 5
+_FORMAT = 6
 
 
 def e_bigint(v, w):
@@ -1614,6 +1657,21 @@ class NativeObject:
 def e_any(v, w):
     """Writes `v` in the self-describing form (static type `unknown`, an
     interface, a type parameter), accepting what today's back end accepts."""
+    if isinstance(v, BamlRef):
+        hid = v._live(type(v).__name__)
+        w.append(_TAG_REF_HANDLE)
+        w += _U64p(hid)
+        w.append(v._baml_kind)
+        tid = v._baml_type_id
+        w += _U32p(tid if tid is not None else 0xFFFFFFFF)
+        return
+    if type(v) is NativeClosure:
+        hid = v._ref.live("this BAML closure")
+        w.append(_TAG_REF_HANDLE)
+        w += _U64p(hid)
+        w.append(_HANDLE_KIND_FUNCTION)
+        w += _U32p(0xFFFFFFFF)
+        return
     t = type(v)
     cls = _state_sd_class.get(t) if _state_sd_class else None
     if cls is None and _state_sd_class:
@@ -1776,6 +1834,11 @@ def d_any(b, p):
         if kind == 0:
             return NativeClosure(_UNTYPED_FN, hid), p + 9
         return NativeHandle("future" if kind == 1 else "object", None, hid, kind), p + 9
+    if tag == _TAG_REF_HANDLE:
+        hid = _U64u(b, p)[0]
+        kind = b[p + 8]
+        tid = _U32u(b, p + 9)[0]
+        return _state.wrap_ref_handle(hid, kind, tid, None), p + 13
     raise ValueError(f"unknown self-describing tag {tag}")
 
 
@@ -1972,6 +2035,9 @@ def handle_of(v, cls):
 def release(v):
     """Lets go of the handle a value the library returned holds (also done
     when the value is collected)."""
+    if isinstance(v, (BamlRef, WeakRef)):
+        v.release()
+        return
     if isinstance(v, NativeClosure):
         ref = v._ref
     elif isinstance(v, NativeHandle):
@@ -2069,7 +2135,20 @@ class NativeClosure:
                 missing_argument("BAML closure", names[i] or f"arg{i}")
         w = bytearray()
         try:
-            self._spec.args(values, w)
+            if self._spec.args is not None and not _contains_baml_ref(values):
+                self._spec.args(values, w)
+            else:
+                st = _state or ensure()
+                ft = st.fn_types.get(self._spec)
+                params = ft.get("params", ()) if ft is not None else ()
+                w += _U32p(len(values))
+                for idx, val in enumerate(values):
+                    if isinstance(val, BamlRef):
+                        e_any(val, w)
+                    elif idx < len(params) and self._spec.args is None:
+                        e_any(val, w)
+                    else:
+                        e_any(val, w)
         except ArgError as e:
             raise bad_argument("BAML closure", e, e.param) from None
         return bytes(w)
@@ -2089,18 +2168,19 @@ class NativeClosure:
     async def __call__(self, *args, **kwargs):
         data, opts, hid = self._prepare(args, kwargs)
         st = _state or ensure()
-        return await st.run_async(1, hid, data, opts, "BAML closure", st.fn_result(self._spec))
+        return await st.run_async(_TARGET_CALLABLE | _TARGET_RETURN_HANDLE, hid, data, opts, "BAML closure", st.fn_result(self._spec))
 
     def call_sync(self, *args, **kwargs):
         data, opts, hid = self._prepare(args, kwargs)
         st = _state or ensure()
-        return st.run_sync(1, hid, data, opts, "BAML closure", st.fn_result(self._spec))
+        return st.run_sync(_TARGET_CALLABLE | _TARGET_RETURN_HANDLE, hid, data, opts, "BAML closure", st.fn_result(self._spec))
 
     def __repr__(self):
         return "<BamlClosure>"
 
 
 BamlClosure = NativeClosure
+FnRef = NativeClosure
 
 
 class _FnResult:
@@ -2116,7 +2196,7 @@ class _FnResult:
         self.throws = throws
 
     def __call__(self, b):
-        return self.st.decode_at(self.returns, b, 0)[0]
+        return self.st.decode_at_ref(self.returns, b, 0)[0]
 
 
 # A function value that came through `unknown` (tag 12): no declared type.
@@ -2609,6 +2689,54 @@ class _State:
             sysop_complete.argtypes = [ctypes.c_uint32, ctypes.c_uint32, u8p, sz]
             sysop_complete.restype = ctypes.c_int32
 
+        # Bridge3 v6 C ABI bindings (all release the GIL via ctypes.CDLL).
+        u8, u32, u64, i32 = ctypes.c_uint8, ctypes.c_uint32, ctypes.c_uint64, ctypes.c_int32
+        pu8, pu32, pu64, psz = ctypes.POINTER(u8), ctypes.POINTER(u32), ctypes.POINTER(u64), ctypes.POINTER(sz)
+        self._bind_opt_sym(lib, "baml_lib_interface_digest", [u8p, sz], sz)
+        self._bind_opt_sym(lib, "baml_lib_stats", [u8p, sz], sz)
+        self._bind_opt_sym(lib, "baml_lib_last_error", [u8p, sz], sz)
+        self._bind_opt_sym(lib, "baml_lib_alloc", [u32, u8p, sz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_alloc_typed", [u8p, sz, u8p, sz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_snapshot", [u64, u8p, sz, psz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_repr", [u64, u8p, sz, psz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_field_get", [u64, u32, u32, u8p, sz, psz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_field_set", [u64, u32, u32, u8p, sz], i32)
+        self._bind_opt_sym(lib, "baml_lib_list_len", [u64, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_list_get", [u64, u64, u8p, sz, psz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_list_set", [u64, u64, u8p, sz], i32)
+        self._bind_opt_sym(lib, "baml_lib_list_push", [u64, u8p, sz], i32)
+        self._bind_opt_sym(lib, "baml_lib_list_pop", [u64, u8p, sz, psz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_list_insert", [u64, u64, u8p, sz], i32)
+        self._bind_opt_sym(lib, "baml_lib_list_remove", [u64, u64, u8p, sz, psz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_list_slice", [u64, u64, u64, u8p, sz, psz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_list_clear", [u64], i32)
+        self._bind_opt_sym(lib, "baml_lib_map_len", [u64, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_map_has", [u64, u8p, sz, pu8], i32)
+        self._bind_opt_sym(lib, "baml_lib_map_get", [u64, u8p, sz, pu8, u8p, sz, psz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_map_set", [u64, u8p, sz, u8p, sz], i32)
+        self._bind_opt_sym(lib, "baml_lib_map_delete", [u64, u8p, sz, pu8, u8p, sz, psz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_map_keys", [u64, u8p, sz, psz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_map_entries", [u64, u8p, sz, psz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_map_clear", [u64], i32)
+        self._bind_opt_sym(lib, "baml_lib_bytes_len", [u64, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_bytes_read_at", [u64, u64, u8p, sz, psz], i32)
+        self._bind_opt_sym(lib, "baml_lib_bytes_write_at", [u64, u64, u8p, sz], i32)
+        self._bind_opt_sym(lib, "baml_lib_string_len", [u64, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_string_read_utf8", [u64, u8p, sz, psz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_bigint_from_words", [u8, u8p, sz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_bigint_to_words", [u64, pu8, u8p, sz, psz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_tuple_len", [u64, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_tuple_get", [u64, u64, u8p, sz, psz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_future_await", [u64, u32, u64, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_future_cancel", [u64, pu8], i32)
+        self._bind_opt_sym(lib, "baml_lib_handle_same", [u64, u64, pu8], i32)
+        self._bind_opt_sym(lib, "baml_lib_handle_type_id", [u64, pu32], i32)
+        self._bind_opt_sym(lib, "baml_lib_handle_kind", [u64, pu8], i32)
+        self._bind_opt_sym(lib, "baml_lib_handle_retain", [u64], i32)
+        self._bind_opt_sym(lib, "baml_lib_handle_downgrade", [u64, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_handle_upgrade", [u64, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_handle_weak_release", [u64], i32)
+
         cfg = _Config(
             ctypes.sizeof(_Config),
             workers,
@@ -2720,7 +2848,35 @@ class _State:
         # a union of two or more members a thrown value names its member
         # (tag 16).
         self.throws_by_fid = {f["id"]: f.get("throws") for f in self.describe["functions"]}
+        # Per-SDK-instance Bridge3 state (never process-global).
+        self._intern_lock = threading.RLock()
+        self._intern = weakref.WeakValueDictionary()
+        self.ref_class_by_tid = {}
+        self.ref_class_by_qn = {}
+        self.func_param_types = []
+        self.func_ref_decoders = []
+        self.func_desc_by_fi = []
+        self.interface_digest = self._read_interface_digest()
         self._bind(codecs)
+
+    @staticmethod
+    def _bind_opt_sym(lib, name, argtypes, restype):
+        fn = getattr(lib, name, None)
+        if fn is not None:
+            fn.argtypes = argtypes
+            fn.restype = restype
+        return fn
+
+    def _read_interface_digest(self):
+        fn = getattr(self.lib, "baml_lib_interface_digest", None)
+        if fn is None:
+            return ""
+        n = fn(None, 0)
+        if n <= 0:
+            return ""
+        buf = ctypes.create_string_buffer(n)
+        fn(buf, n)
+        return buf.raw[:n].hex()
 
     # -- binding the generated codecs to this build of the library -------------
 
@@ -2839,6 +2995,45 @@ class _State:
             if why is not None:
                 self.fids[i] = -1
                 self.why[i] = _STALE + why
+        # Bind Bridge3 *Ref classes and per-function ref decoders & param describe types.
+        self.ref_class_by_tid = {}
+        self.ref_class_by_qn = {}
+        ref_map = dict(getattr(c, "REF_CLASSES", None) or {})
+        import importlib as _il
+        for qn, (mod_path, attr_name, _fqn) in getattr(c, "NAMES", {}).items():
+            if qn in ref_map:
+                continue
+            t = by_name.get(qn)
+            if t is not None and t.get("kind") == "class":
+                try:
+                    mod = _il.import_module(mod_path)
+                    rcls = getattr(mod, f"{attr_name}Ref", None)
+                    if rcls is not None:
+                        ref_map[qn] = rcls
+                except Exception:
+                    pass
+        for qn, ref_cls in ref_map.items():
+            t = by_name.get(qn)
+            if t is not None and t.get("kind") == "class":
+                tid = t["id"]
+                self.ref_class_by_tid[tid] = ref_cls
+                self.ref_class_by_qn[qn] = ref_cls
+                ref_cls._baml_type_id = tid
+                ref_cls._baml_fields_desc = tuple(t.get("fields", ()))
+                ref_cls._baml_field_index = {fd["name"]: idx for idx, fd in enumerate(ref_cls._baml_fields_desc)}
+        self.func_desc_by_fi = [funcs.get(name) for name in c.FUNCS]
+        self.func_param_types = [
+            tuple(p["type"] for p in f["params"]) if f is not None else ()
+            for f in self.func_desc_by_fi
+        ]
+        self.func_ref_decoders = []
+        for i, f in enumerate(self.func_desc_by_fi):
+            if f is not None and self.fids[i] >= 0:
+                rdec = self.build_ref_decoder(f["returns"])
+                setattr(rdec, "throws", f.get("throws"))
+                self.func_ref_decoders.append(rdec)
+            else:
+                self.func_ref_decoders.append(None)
         # An exported function's result decoder carries its declared throws
         # type, which `raise_call` and `_discard` read a thrown value against
         # (under a union the library names the member, tag 16).
@@ -2965,6 +3160,8 @@ class _State:
             return "unknown"
         if k == "never":
             return "null"
+        if k == "future":
+            return f"future({self.ckey(t['of'])})!{self.ckey(t['throws'])}"
         if k == "function" and "params" not in t and isinstance(t.get("signature"), dict):
             # Inside another value, the parts are under `signature`.
             t = {"kind": "function", **t["signature"]}
@@ -3346,6 +3543,9 @@ class _State:
             pending, self.pending = self.pending, {}
         for target in pending.values():
             err = RuntimeError(f"the BAML library cannot be used: {why}")
+            if isinstance(target, _SyncWaiter):
+                target.set_exception(err)
+                continue
             try:
                 target.get_loop().call_soon_threadsafe(_set_exception, target, err)
             except RuntimeError:
@@ -3353,6 +3553,640 @@ class _State:
 
     def unavailable(self, fi, fqn):
         raise NativeUnavailableError(f"`{fqn}` is not available on the native back end: {self.why[fi]}")
+
+    # -- Bridge3 v6 handle runtime ------------------------------------------------
+
+    def _last_error(self):
+        fn = getattr(self.lib, "baml_lib_last_error", None)
+        if fn is None:
+            return ""
+        n = fn(None, 0)
+        if n <= 0:
+            return ""
+        buf = ctypes.create_string_buffer(n)
+        got = fn(buf, n)
+        if got <= 0:
+            return ""
+        raw = buf.raw[: min(got, n)].decode("utf-8", errors="replace")
+        try:
+            doc = json.loads(raw)
+            return doc.get("message") or raw
+        except Exception:
+            return raw
+
+    def _raise_rc(self, rc, hid=None):
+        msg = self._last_error()
+        if rc == _UNKNOWN_HANDLE:
+            raise ReleasedHandleError(msg or f"handle {hid:#x} was released" if hid is not None else "handle was released")
+        if rc == _ERR_TYPE_MISMATCH:
+            raise TypeMismatchError(msg or "type mismatch")
+        if rc == _ERR_INDEX_OUT_OF_BOUNDS:
+            raise IndexError(msg or "index out of bounds")
+        if rc == _ERR_KEY_NOT_FOUND:
+            raise KeyError(msg or "key not found")
+        if rc == _ERR_CYCLE:
+            raise BamlCycleError(msg or "cycle detected while snapshotting live object graph")
+        if rc == _ERR_FIELD_NOT_FOUND:
+            raise FieldNotFoundError(msg or "field not found")
+        if rc == _ERR_INVALID_OPERATION:
+            raise BamlError(msg or "invalid handle operation")
+        raise BamlError(msg or f"native handle operation failed ({rc})")
+
+    def _run_staged(self, fn, hid=None):
+        if self.broken:
+            raise RuntimeError(f"the BAML library cannot be used: {self.broken}")
+        buf = ctypes.create_string_buffer(4096)
+        out_len = ctypes.c_size_t(0)
+        take_id = ctypes.c_uint64(0)
+        rc = fn(buf, 4096, ctypes.byref(out_len), ctypes.byref(take_id))
+        if rc == _OK:
+            return buf.raw[: out_len.value]
+        if rc == _TOO_SMALL:
+            n = out_len.value
+            big = ctypes.create_string_buffer(n)
+            got = ctypes.c_size_t(0)
+            rc2 = self._take(take_id.value, big, n, ctypes.byref(got))
+            if rc2 != _OK:
+                self._raise_rc(rc2, hid)
+            return big.raw[: got.value]
+        self._raise_rc(rc, hid)
+
+    def abi_info(self):
+        caps = list(self.describe.get("capabilities", ()))
+        return {
+            "format": self.describe.get("format", _FORMAT),
+            "capabilities": caps,
+            "handles": "handles" in caps,
+            "interface_digest": self.interface_digest,
+        }
+
+    def stats(self):
+        fn = getattr(self.lib, "baml_lib_stats", None)
+        if fn is None:
+            return {}
+        n = fn(None, 0)
+        if n <= 0:
+            return {}
+        buf = ctypes.create_string_buffer(n)
+        fn(buf, n)
+        return json.loads(buf.raw[:n].decode("utf-8", errors="replace"))
+
+    def intern_proxy(self, hid, type_key, factory):
+        """Per-`_State` proxy interning (H1).
+
+        Keyed on `(hid, type_key)` (never `(hid, cls)` and never process-global).
+        On intern hit, immediately releases the duplicate C ABI refcount outside
+        the lock so repeated crossings of the same object never leak handles.
+        """
+        key = (hid, type_key)
+        duplicate = False
+        with self._intern_lock:
+            existing = self._intern.get(key)
+            if existing is not None and not existing._baml_released:
+                duplicate = True
+                proxy = existing
+            else:
+                proxy = factory(self, hid, type_key)
+                self._intern[key] = proxy
+        if duplicate and not _exiting and not self.broken:
+            self.release(hid)
+        return proxy
+
+    def _type_key_of(self, t):
+        if t is None:
+            return ("any",)
+        k = t.get("kind")
+        if k == "class":
+            return ("instance", t.get("id"))
+        if k == "list":
+            return ("list", self._type_key_of(t.get("of")))
+        if k == "map":
+            return ("map", self._type_key_of(t.get("key")), self._type_key_of(t.get("value")))
+        if k == "tuple":
+            return ("tuple", tuple(self._type_key_of(x) for x in t.get("items", ())))
+        if k == "future":
+            return ("future", self._type_key_of(t.get("of")), self._type_key_of(t.get("throws")))
+        if k == "optional":
+            return ("opt", self._type_key_of(t.get("of")))
+        if k == "union":
+            return ("union", tuple(self._type_key_of(m) for m in t.get("members", ())))
+        if k == "bytes":
+            return ("bytes",)
+        if k == "string":
+            return ("string",)
+        if k == "bigint":
+            return ("bigint",)
+        if k == "enum":
+            return ("enum", t.get("id"))
+        if k == "function":
+            return ("function", self.ckey(t))
+        return (k,)
+
+    def _fn_spec_for_desc(self, t):
+        if t is None:
+            return _UNTYPED_FN
+        key = self.ckey(t)
+        for spec, ft in self.fn_types.items():
+            if spec.key == key:
+                return spec
+        # Build an ad-hoc FnSpec backed by describe types.
+        ft = {"kind": "function", **t["signature"]} if ("params" not in t and isinstance(t.get("signature"), dict)) else t
+        params = ft.get("params", ())
+        names = tuple(f"arg{i}" for i in range(len(params)))
+        spec = FnSpec(names, None, None, None, key, None)
+        self.fn_types[spec] = ft
+        return spec
+
+    def wrap_ref_handle(self, hid, kind, tid, t=None):
+        """Wraps a C ABI handle `(hid, kind, tid)` in the appropriate interned
+        Bridge3 proxy for describe type `t` (or runtime kind/tid if `t` is None)."""
+        if t is not None and t.get("kind") == "optional":
+            t = t["of"]
+        if t is not None and t.get("kind") == "union":
+            # Narrow union member by runtime kind / tid.
+            t = self._narrow_union_member(t, kind, tid)
+        if kind == _HANDLE_KIND_INSTANCE:
+            ref_cls = self.ref_class_by_tid.get(tid)
+            if ref_cls is not None:
+                return self.intern_proxy(
+                    hid,
+                    ("instance", tid),
+                    lambda st, h, tk: ref_cls._from_handle(st, h, tk),
+                )
+            # Fallback for classes without a generated *Ref class (e.g. generic/opaque).
+            if tid < len(self.types):
+                td = self.types[tid]
+                if td.get("kind") == "opaque":
+                    qn = td["qualified_name"]
+                    host_cls = self.host_type(qn)
+                    if host_cls is not None and issubclass(host_cls, BamlOpaque):
+                        return handle_obj(host_cls, hid)
+                    return NativeHandle(qn, tid, hid, kind)
+                return self.intern_proxy(
+                    hid,
+                    ("instance", tid),
+                    lambda st, h, tk: BamlRef._from_raw(st, h, tk, kind, tid),
+                )
+            return NativeHandle("object", None, hid, kind)
+        if kind == _HANDLE_KIND_LIST:
+            elem_t = t["of"] if (t is not None and t.get("kind") == "list") else None
+            tk = ("list", self._type_key_of(elem_t))
+            return self.intern_proxy(
+                hid, tk, lambda st, h, k_: ListRef._from_handle(st, h, k_, elem_t)
+            )
+        if kind == _HANDLE_KIND_MAP:
+            key_t = t["key"] if (t is not None and t.get("kind") == "map") else {"kind": "string"}
+            val_t = t["value"] if (t is not None and t.get("kind") == "map") else None
+            tk = ("map", self._type_key_of(key_t), self._type_key_of(val_t))
+            return self.intern_proxy(
+                hid, tk, lambda st, h, k_: MapRef._from_handle(st, h, k_, key_t, val_t)
+            )
+        if kind == _HANDLE_KIND_BYTES:
+            return self.intern_proxy(
+                hid, ("bytes",), lambda st, h, k_: BytesRef._from_handle(st, h, k_)
+            )
+        if kind == _HANDLE_KIND_STRING:
+            return self.intern_proxy(
+                hid, ("string",), lambda st, h, k_: StringRef._from_handle(st, h, k_)
+            )
+        if kind == _HANDLE_KIND_BIGINT:
+            return self.intern_proxy(
+                hid, ("bigint",), lambda st, h, k_: BigIntRef._from_handle(st, h, k_)
+            )
+        if kind == _HANDLE_KIND_TUPLE:
+            items_t = tuple(t.get("items", ())) if (t is not None and t.get("kind") == "tuple") else None
+            tk = ("tuple", tuple(self._type_key_of(x) for x in items_t) if items_t is not None else ())
+            return self.intern_proxy(
+                hid, tk, lambda st, h, k_: TupleRef._from_handle(st, h, k_, items_t)
+            )
+        if kind == _HANDLE_KIND_FUTURE:
+            ok_t = t.get("of") if (t is not None and t.get("kind") == "future") else None
+            err_t = t.get("throws") if (t is not None and t.get("kind") == "future") else None
+            tk = ("future", self._type_key_of(ok_t), self._type_key_of(err_t))
+            return self.intern_proxy(
+                hid, tk, lambda st, h, k_: FutureRef._from_handle(st, h, k_, ok_t, err_t)
+            )
+        if kind == _HANDLE_KIND_FUNCTION:
+            spec = self._fn_spec_for_desc(t)
+            return NativeClosure(spec, hid)
+        if kind == _HANDLE_KIND_OBJECT:
+            if tid != 0xFFFFFFFF and tid < len(self.types):
+                qn = self.types[tid]["qualified_name"]
+                host_cls = self.host_type(qn)
+                if host_cls is not None and issubclass(host_cls, BamlOpaque):
+                    return handle_obj(host_cls, hid)
+                return NativeHandle(qn, tid, hid, kind)
+            return NativeHandle("object", None, hid, kind)
+        return NativeHandle("object", None if tid == 0xFFFFFFFF else tid, hid, kind)
+
+    def _narrow_union_member(self, union_t, kind, tid):
+        for m in union_t.get("members", ()):
+            mk = m.get("kind")
+            if kind == _HANDLE_KIND_INSTANCE and mk == "class" and m.get("id") == tid:
+                return m
+            if kind == _HANDLE_KIND_LIST and mk == "list":
+                return m
+            if kind == _HANDLE_KIND_MAP and mk == "map":
+                return m
+            if kind == _HANDLE_KIND_BYTES and mk == "bytes":
+                return m
+            if kind == _HANDLE_KIND_STRING and mk == "string":
+                return m
+            if kind == _HANDLE_KIND_BIGINT and mk == "bigint":
+                return m
+            if kind == _HANDLE_KIND_TUPLE and mk == "tuple":
+                return m
+            if kind == _HANDLE_KIND_FUTURE and mk == "future":
+                return m
+            if kind == _HANDLE_KIND_FUNCTION and mk == "function":
+                return m
+            if kind == _HANDLE_KIND_OBJECT and mk == "class" and m.get("id") == tid:
+                return m
+        return None
+
+    def decode_at_ref(self, t, b, p):
+        """Decodes a ref-mode self-describing value at describe type `t`."""
+        if t is None:
+            return d_any(b, p)
+        tag = b[p]
+        k = t.get("kind")
+        if k == "optional":
+            if tag == 0:
+                return None, p + 1
+            t = t["of"]
+            k = t.get("kind")
+        if tag == _TAG_REF_HANDLE:
+            hid = _U64u(b, p + 1)[0]
+            kind = b[p + 9]
+            tid = _U32u(b, p + 10)[0]
+            return self.wrap_ref_handle(hid, kind, tid, t), p + 14
+        if tag == 16:
+            if k != "union":
+                raise ValueError(f"tag 16 (union member) where declared type is {k}")
+            i = _U32u(b, p + 1)[0]
+            return self.decode_typed_ref(t["members"][i], b, p + 5)
+        return self.decode_at(t, b, p)
+
+    def decode_typed_ref(self, t, b, p):
+        """Decodes a ref-mode typed return payload (`TARGET_RETURN_HANDLE`) at describe type `t`."""
+        k = t["kind"]
+        if k == "int":
+            return d_int(b, p)
+        if k == "float":
+            return d_float(b, p)
+        if k == "bool":
+            return d_bool(b, p)
+        if k in ("null", "never"):
+            return None, p
+        if k == "enum":
+            return self.enum_value(t["id"], _U32u(b, p)[0]), p + 4
+        if k == "literal":
+            if t.get("bigint"):
+                return d_bigint(b, p)
+            return t["value"], p
+        if k == "optional":
+            if b[p]:
+                return self.decode_typed_ref(t["of"], b, p + 1)
+            return None, p + 1
+        if k == "union":
+            i = _U32u(b, p)[0]
+            return self.decode_typed_ref(t["members"][i], b, p + 4)
+        if k == "string":
+            return self.wrap_ref_handle(_U64u(b, p)[0], _HANDLE_KIND_STRING, 0xFFFFFFFF, t), p + 8
+        if k == "bytes":
+            return self.wrap_ref_handle(_U64u(b, p)[0], _HANDLE_KIND_BYTES, 0xFFFFFFFF, t), p + 8
+        if k == "bigint":
+            return self.wrap_ref_handle(_U64u(b, p)[0], _HANDLE_KIND_BIGINT, 0xFFFFFFFF, t), p + 8
+        if k == "list":
+            return self.wrap_ref_handle(_U64u(b, p)[0], _HANDLE_KIND_LIST, 0xFFFFFFFF, t), p + 8
+        if k == "map":
+            return self.wrap_ref_handle(_U64u(b, p)[0], _HANDLE_KIND_MAP, 0xFFFFFFFF, t), p + 8
+        if k == "tuple":
+            return self.wrap_ref_handle(_U64u(b, p)[0], _HANDLE_KIND_TUPLE, 0xFFFFFFFF, t), p + 8
+        if k == "future":
+            return self.wrap_ref_handle(_U64u(b, p)[0], _HANDLE_KIND_FUTURE, 0xFFFFFFFF, t), p + 8
+        if k == "function":
+            return self.wrap_ref_handle(_U64u(b, p)[0], _HANDLE_KIND_FUNCTION, 0xFFFFFFFF, t), p + 8
+        if k == "class":
+            tid = t["id"]
+            td = self.types[tid]
+            kind = _HANDLE_KIND_OBJECT if td.get("kind") == "opaque" else _HANDLE_KIND_INSTANCE
+            return self.wrap_ref_handle(_U64u(b, p)[0], kind, tid, t), p + 8
+        if k == "host_value":
+            return host_value_of(_U64u(b, p + 1)[0]), p + 9
+        return self.decode_at_ref(t, b, p)
+
+    def build_ref_decoder(self, ret_t):
+        def _dec(data):
+            return self.decode_typed_ref(ret_t, data, 0)[0]
+        return _dec
+
+    def _is_handle_bearing_desc(self, t):
+        k = t.get("kind")
+        if k in ("list", "map", "bytes", "string", "bigint", "tuple"):
+            return True
+        if k == "class":
+            tid = t.get("id")
+            if tid is not None and tid < len(self.types):
+                return self.types[tid].get("kind") == "class"
+        return False
+
+    def _matches_ref_type(self, t, v):
+        if not isinstance(v, BamlRef):
+            return False
+        k = t.get("kind")
+        if k == "class":
+            return v._baml_kind == _HANDLE_KIND_INSTANCE and v._baml_type_id == t.get("id")
+        if k == "list":
+            return v._baml_kind == _HANDLE_KIND_LIST
+        if k == "map":
+            return v._baml_kind == _HANDLE_KIND_MAP
+        if k == "bytes":
+            return v._baml_kind == _HANDLE_KIND_BYTES
+        if k == "string":
+            return v._baml_kind == _HANDLE_KIND_STRING
+        if k == "bigint":
+            return v._baml_kind == _HANDLE_KIND_BIGINT
+        if k == "tuple":
+            return v._baml_kind == _HANDLE_KIND_TUPLE
+        if k == "future":
+            return v._baml_kind == _HANDLE_KIND_FUTURE
+        return False
+
+    def encode_mixed(self, t, v, w):
+        """Encodes `v` in Format v6 mixed mode (`VALUE_INLINE = 0` or `VALUE_HANDLE = 1`)."""
+        k = t["kind"]
+        if k == "optional":
+            if v is None:
+                w.append(0)
+            else:
+                w.append(1)
+                self.encode_mixed(t["of"], v, w)
+            return
+        if k == "int":
+            if type(v) is bool or not (type(v) is int or is_int(v)):
+                bad_value("int", v)
+            e_int(v, w)
+            return
+        if k == "float":
+            if type(v) is bool or not (type(v) is float or type(v) is int or is_int(v)):
+                bad_value("float", v)
+            e_float(v, w)
+            return
+        if k == "bool":
+            if type(v) is not bool:
+                bad_value("bool", v)
+            w.append(1 if v else 0)
+            return
+        if k in ("null", "never"):
+            if v is not None:
+                bad_value("None", v)
+            return
+        if k == "literal":
+            if t.get("bigint"):
+                if type(v) is bool or not (type(v) is int or is_int(v)) or v != int(t["value"]):
+                    bad_value(f"literal {t['value']}", v)
+                e_bigint(v, w)
+            else:
+                want = t["value"]
+                if type(v) is bool and type(want) is not bool:
+                    bad_value(f"literal {want!r}", v)
+                if type(want) is bool and type(v) is not bool:
+                    bad_value(f"literal {want!r}", v)
+                if v != want:
+                    bad_value(f"literal {want!r}", v)
+            return
+        if k == "enum":
+            td = self.types[t["id"]]
+            variants = td.get("variants", ())
+            qn = td["qualified_name"]
+            if isinstance(v, enum.Enum):
+                host_cls = self.host_type(qn)
+                if host_cls is not None and not isinstance(v, host_cls):
+                    bad_value(qn, v)
+                name = v.name
+            elif type(v) is str:
+                name = v
+            else:
+                bad_value(qn, v)
+            try:
+                idx = variants.index(name)
+            except ValueError:
+                bad_value(qn, v)
+            w += _U32p(idx)
+            return
+        if k == "string":
+            if isinstance(v, StringRef):
+                w.append(_VALUE_HANDLE)
+                w += _U64p(v._live("StringRef"))
+                return
+            if isinstance(v, BamlRef):
+                bad_value("str or StringRef", v)
+            if type(v) is not str and not is_str(v):
+                bad_value("str or StringRef", v)
+            w.append(_VALUE_INLINE)
+            e_str(v, w)
+            return
+        if k == "bytes":
+            if isinstance(v, BytesRef):
+                w.append(_VALUE_HANDLE)
+                w += _U64p(v._live("BytesRef"))
+                return
+            if isinstance(v, BamlRef) or not isinstance(v, (bytes, bytearray)):
+                bad_value("bytes or BytesRef", v)
+            w.append(_VALUE_INLINE)
+            e_bytes(v, w)
+            return
+        if k == "bigint":
+            if isinstance(v, BigIntRef):
+                w.append(_VALUE_HANDLE)
+                w += _U64p(v._live("BigIntRef"))
+                return
+            if isinstance(v, BamlRef) or type(v) is bool or not (type(v) is int or is_int(v)):
+                bad_value("int or BigIntRef", v)
+            w.append(_VALUE_INLINE)
+            e_bigint(int(v), w)
+            return
+        if k == "list":
+            if isinstance(v, ListRef):
+                w.append(_VALUE_HANDLE)
+                w += _U64p(v._live("ListRef"))
+                return
+            if isinstance(v, BamlRef) or not isinstance(v, (list, tuple)):
+                bad_value("list or ListRef", v)
+            w.append(_VALUE_INLINE)
+            w += _U32p(len(v))
+            elem_t = t["of"]
+            for idx, item in enumerate(v):
+                try:
+                    self.encode_mixed(elem_t, item, w)
+                except ArgError as e:
+                    at_index(e, idx)
+                    raise
+            return
+        if k == "map":
+            if isinstance(v, MapRef):
+                w.append(_VALUE_HANDLE)
+                w += _U64p(v._live("MapRef"))
+                return
+            if isinstance(v, BamlRef) or not is_mapping(v):
+                bad_value("dict or MapRef", v)
+            w.append(_VALUE_INLINE)
+            w += _U32p(len(v))
+            key_t, val_t = t["key"], t["value"]
+            for mk, mv in v.items():
+                self.encode_mixed(key_t, mk, w)
+                try:
+                    self.encode_mixed(val_t, mv, w)
+                except ArgError as e:
+                    at_entry(e, mk, True)
+                    raise
+            return
+        if k == "tuple":
+            if isinstance(v, TupleRef):
+                w.append(_VALUE_HANDLE)
+                w += _U64p(v._live("TupleRef"))
+                return
+            items_t = t["items"]
+            if isinstance(v, BamlRef) or not isinstance(v, (tuple, list)) or len(v) != len(items_t):
+                bad_value(f"tuple of length {len(items_t)} or TupleRef", v)
+            w.append(_VALUE_INLINE)
+            for idx, (it, iv) in enumerate(zip(items_t, v)):
+                try:
+                    self.encode_mixed(it, iv, w)
+                except ArgError as e:
+                    at_index(e, idx)
+                    raise
+            return
+        if k == "class":
+            tid = t["id"]
+            td = self.types[tid]
+            qn = td["qualified_name"]
+            if td.get("kind") == "opaque":
+                w += _U64p(any_handle(v, qn))
+                return
+            if isinstance(v, BamlRef):
+                if v._baml_kind != _HANDLE_KIND_INSTANCE or v._baml_type_id != tid:
+                    bad_value(qn, v)
+                w.append(_VALUE_HANDLE)
+                w += _U64p(v._live(qn))
+                return
+            host_cls = self.host_type(qn)
+            if host_cls is not None and not isinstance(v, host_cls):
+                if not isinstance(v, Mapping):
+                    bad_value(host_cls.__name__, v)
+            w.append(_VALUE_INLINE)
+            self.encode_class_fields_mixed(td, v, w)
+            return
+        if k == "future":
+            if not isinstance(v, FutureRef):
+                bad_value("FutureRef", v)
+            w += _U64p(v._live("FutureRef"))
+            return
+        if k == "function":
+            spec = self._fn_spec_for_desc(t)
+            enc_fn(v, w, spec)
+            return
+        if k == "host_value":
+            w += host_value_bytes(v)
+            return
+        if k == "union":
+            members = t["members"]
+            # Pass 1: if v is a BamlRef, match strictly by exact handle kind & type_id.
+            if isinstance(v, BamlRef):
+                for idx, m in enumerate(members):
+                    if self._matches_ref_type(m, v):
+                        w.append(16)
+                        w += _U32p(idx)
+                        self.encode_mixed(m, v, w)
+                        return
+                bad_value("a union member", v)
+            # Pass 2: exact native class/enum/scalar match, then fallback trial with rollback.
+            for exact_only in (True, False):
+                for idx, m in enumerate(members):
+                    if exact_only and not self._exact_native_match(m, v):
+                        continue
+                    mark = _mark()
+                    w0 = len(w)
+                    try:
+                        w.append(16)
+                        w += _U32p(idx)
+                        self.encode_mixed(m, v, w)
+                        return
+                    except (ArgError, TypeError):
+                        del w[w0:]
+                        _rollback(mark)
+            bad_value("a union member", v)
+        # Fallback (`unknown`, `interface`, etc.)
+        e_any(v, w)
+
+    def _exact_native_match(self, m, v):
+        k = m.get("kind")
+        if k == "null":
+            return v is None
+        if k == "bool":
+            return type(v) is bool
+        if k == "int":
+            return type(v) is int and not isinstance(v, enum.Enum)
+        if k == "bigint":
+            return type(v) is int and not isinstance(v, enum.Enum)
+        if k == "float":
+            return type(v) is float
+        if k == "string":
+            return type(v) is str and not isinstance(v, enum.Enum)
+        if k == "bytes":
+            return isinstance(v, (bytes, bytearray))
+        if k == "class":
+            td = self.types[m["id"]]
+            host_cls = self.host_type(td["qualified_name"])
+            return host_cls is not None and isinstance(v, host_cls)
+        if k == "enum":
+            td = self.types[m["id"]]
+            host_cls = self.host_type(td["qualified_name"])
+            return host_cls is not None and isinstance(v, host_cls)
+        if k == "literal":
+            want = m["value"]
+            if type(v) is bool or type(want) is bool:
+                return type(v) is type(want) and v == want
+            return v == want
+        if k == "list":
+            return isinstance(v, list)
+        if k == "map":
+            return isinstance(v, dict)
+        if k == "tuple":
+            return isinstance(v, tuple) and len(v) == len(m.get("items", ()))
+        return False
+
+    def encode_class_fields_mixed(self, td, v, w):
+        """Encodes all fields of class `td` from a Pydantic instance or Mapping in mixed mode."""
+        fields = td.get("fields", ())
+        if isinstance(v, Mapping):
+            for fd in fields:
+                fname = fd["name"]
+                if fname not in v:
+                    if fd["type"].get("kind") == "optional":
+                        val = None
+                    else:
+                        missing_field(fname)
+                else:
+                    val = v[fname]
+                try:
+                    self.encode_mixed(fd["type"], val, w)
+                except ArgError as e:
+                    at_field(e, fname)
+                    raise
+            return
+        py_names = _field_attr_names(type(v))
+        for fd in fields:
+            fname = fd["name"]
+            attr = py_names.get(fname, fname)
+            if not hasattr(v, attr):
+                missing_field(fname)
+            try:
+                self.encode_mixed(fd["type"], getattr(v, attr), w)
+            except ArgError as e:
+                at_field(e, fname)
+                raise
 
     # -- calls -------------------------------------------------------------------
 
@@ -3369,6 +4203,116 @@ class _State:
             _drop_pending()
             self.unavailable(fi, fqn)
         return self.run_async(0, fid, args, opts, fqn, dec)
+
+    def call_sync_ref(self, fi, args, opts, fqn):
+        fid = self.fids[fi]
+        if fid < 0:
+            _drop_pending()
+            self.unavailable(fi, fqn)
+        dec = self.func_ref_decoders[fi]
+        return self.run_sync(_TARGET_EXPORT | _TARGET_RETURN_HANDLE, fid, args, opts, fqn, dec)
+
+    def call_async_ref(self, fi, args, opts, fqn):
+        fid = self.fids[fi]
+        if fid < 0:
+            _drop_pending()
+            self.unavailable(fi, fqn)
+        dec = self.func_ref_decoders[fi]
+        return self.run_async(_TARGET_EXPORT | _TARGET_RETURN_HANDLE, fid, args, opts, fqn, dec)
+
+    def _start_future_await(self, hid, timeout_ms, waiter, where, dec):
+        if self.broken:
+            raise RuntimeError(f"the BAML library cannot be used: {self.broken}")
+        fn = getattr(self.lib, "baml_lib_future_await", None)
+        if fn is None:
+            raise NativeUnavailableError("baml_lib_future_await is not available in this library")
+        with self.lock:
+            out_call = ctypes.c_uint64(0)
+            rc = fn(hid, _TARGET_RETURN_HANDLE, timeout_ms, ctypes.byref(out_call))
+            if rc != _OK:
+                self._raise_rc(rc, hid)
+            cid = out_call.value
+            if cid == 0:
+                rc_err = self._last_error()
+                raise ReleasedHandleError(rc_err or f"future handle {hid:#x} could not be awaited")
+            r = self.early.pop(cid, None)
+            if r is None:
+                self.pending[cid] = waiter
+                self.running[cid] = where
+                self.decoders[cid] = dec
+        return cid, r
+
+    async def await_future_async(self, fref, timeout_ms=0):
+        loop = asyncio.get_running_loop()
+        if loop not in self.loops:
+            self.attach(loop)
+        self._ensure_pump_thread()
+        hid = fref._live("FutureRef")
+        pins = [fref._baml_ref]
+        # Remove from pending stack since we manage pin directly here.
+        _take("refs")
+        ok_t, err_t = fref._ok_t, fref._err_t
+        def _dec(data):
+            return self.decode_at_ref(ok_t, data, 0)[0]
+        setattr(_dec, "throws", err_t)
+        fut = loop.create_future()
+        try:
+            cid, r = self._start_future_await(hid, timeout_ms, fut, (loop, contextvars.copy_context()), _dec)
+        except BaseException:
+            _unpin(pins)
+            raise
+        _unpin(pins)
+        if r is not None:
+            fut.set_result(r)
+        try:
+            status, data, seq = (await fut).take()
+        except GeneratorExit:
+            self._abandon(cid)
+            raise
+        except asyncio.CancelledError:
+            if fut.done() and not fut.cancelled() and fut.exception() is None:
+                st_, data_, seq_ = fut.result().take()
+                self._discard(st_, data_, _dec, seq_)
+                self._cancel_tasks(cid)
+            else:
+                self._abandon(cid)
+            raise
+        try:
+            if status in (CANCELLED, TIMED_OUT):
+                self._cancel_tasks(cid)
+            if status:
+                self.raise_call(status, data, "Future.await", cid, None, asynchronous=True, dec=_dec)
+            return _dec(data)
+        finally:
+            self._close(seq)
+
+    def await_future_sync(self, fref, timeout_ms=0):
+        self._ensure_pump_thread()
+        hid = fref._live("FutureRef")
+        pins = [fref._baml_ref]
+        _take("refs")
+        ok_t, err_t = fref._ok_t, fref._err_t
+        def _dec(data):
+            return self.decode_at_ref(ok_t, data, 0)[0]
+        setattr(_dec, "throws", err_t)
+        waiter = _SyncWaiter()
+        try:
+            cid, r = self._start_future_await(hid, timeout_ms, waiter, (None, contextvars.copy_context()), _dec)
+        except BaseException:
+            _unpin(pins)
+            raise
+        _unpin(pins)
+        if r is not None:
+            waiter.set_result(r)
+        status, data, seq = waiter.wait().take()
+        try:
+            if status in (CANCELLED, TIMED_OUT):
+                self._cancel_tasks(cid)
+            if status:
+                self.raise_call(status, data, "Future.await", cid, None, asynchronous=False, dec=_dec)
+            return _dec(data)
+        finally:
+            self._close(seq)
 
     # -- the order of decoding ------------------------------------------------------
     #
@@ -3520,7 +4464,7 @@ class _State:
             # Decoded once (a handle in it is owned by one object). A Python
             # exception a callback raised (a host error), which BAML code
             # passed on: the caller gets the same object back, as today.
-            value = self.decode_at(getattr(dec, "throws", None), data, 0)[0]
+            value = self.decode_at_ref(getattr(dec, "throws", None), data, 0)[0]
             exc = _host_exception(value)
             if exc is not None:
                 raise exc
@@ -3689,14 +4633,14 @@ class _State:
 
     def _host_args(self, data, spec):
         """A host call's arguments, each read against the declared type of
-        its parameter in the callback's function type."""
+        its parameter in the callback's function type (Bridge3 ref mode)."""
         ft = self.fn_types.get(spec)
         params = ft["params"] if ft is not None else ()
         n = _U32u(data, 0)[0]
         p = 4
         args = []
         for j in range(n):
-            x, p = self.decode_at(params[j] if j < len(params) else None, data, p)
+            x, p = self.decode_at_ref(params[j] if j < len(params) else None, data, p)
             args.append(x)
         return args
 
@@ -4494,6 +5438,9 @@ class _State:
                     _unpin(pins)
                 continue
             r = _Payload(self, status, data, functools.partial(self._discard_with, dec))
+            if isinstance(target, _SyncWaiter):
+                target.set_result(r)
+                continue
             if target.get_loop() is loop:
                 _set_result_or_discard(self, target, r, dec)
             else:
@@ -5021,7 +5968,7 @@ def raise_status(status, data, fqn, asynchronous=False, timeout_ms=None, fid=Non
     (`fid`), so a union member it names (tag 16) is read."""
     if status == THREW:
         t = _state.throws_by_fid.get(fid) if _state is not None and fid is not None else None
-        value, _ = _state.decode_at(t, data, 0) if t is not None else d_any(data, 0)
+        value, _ = _state.decode_at_ref(t, data, 0) if t is not None else d_any(data, 0)
         raise BamlError(value, class_name=_class_name(value))
     if status == PANICKED:
         value, _ = d_any(data, 0)
@@ -5087,6 +6034,13 @@ def _panic_raw(exc):
 
 
 def _class_name(value):
+    if isinstance(value, BamlRef):
+        qn = getattr(value, "_baml_qn", None)
+        if qn:
+            return _state.fqn(qn) if _state is not None else qn
+        if _state is not None and value._baml_type_id is not None and value._baml_type_id < len(_state.types):
+            return _state.fqn(_state.types[value._baml_type_id]["qualified_name"])
+        return type(value).__name__
     if isinstance(value, NativeObject):
         return value.class_name
     if _state is None:
@@ -5372,8 +6326,8 @@ def e_bytes(x, w):
 
 def function_spec(fi, fqn, names, encoders, defaults, decoder, mode="sync") -> typing.Any:
     """The body of generated function `fi`: `call(args, opts)`, `args` a
-    tuple in parameter order (UNSET where omitted). Built once per function;
-    one, two and no parameters get their own loop-free encoder."""
+    tuple in parameter order (UNSET where omitted). Bridge3 Format v6:
+    accepts mixed native values and `*Ref` handles, and always returns `Ref(T)`."""
     ok = _codecs()._OK
     params = tuple(zip(names, encoders, defaults))
 
@@ -5387,68 +6341,59 @@ def function_spec(fi, fqn, names, encoders, defaults, decoder, mode="sync") -> t
 
     def absent(w, name, dflt):
         if dflt:
-            w.append(0)
+            w.append(_ARG_ABSENT)
         else:
             missing_argument(fqn, name)
+
+    def encode_one(st_cur, w, name, enc, dflt, pty, x):
+        if x is UNSET:
+            absent(w, name, dflt)
+            return
+        if isinstance(x, BamlRef) and pty is not None and st_cur._is_handle_bearing_desc(pty) and st_cur._matches_ref_type(pty, x):
+            w.append(_ARG_HANDLE)
+            w += _U64p(x._live(name))
+            return
+        if pty is not None and (isinstance(x, BamlRef) or _contains_baml_ref(x) or pty.get("kind") == "future"):
+            w.append(_ARG_MIXED)
+            st_cur.encode_mixed(pty, x, w)
+            return
+        m = _mark()
+        w0 = len(w)
+        try:
+            w.append(_ARG_PRESENT)
+            enc(x, w)
+        except (ArgError, TypeError):
+            del w[w0:]
+            _rollback(m)
+            if pty is not None and (isinstance(x, BamlRef) or _contains_baml_ref(x)):
+                w.append(_ARG_MIXED)
+                st_cur.encode_mixed(pty, x, w)
+            else:
+                raise
 
     n = len(params)
     if n == 0:
         def encode(args):
             if not ok[fi]: prepare(fi, fqn)
             return b""
-    elif n == 1:
-        (n0, e0, f0), = params
-        def encode(args):
-            if not ok[fi]: prepare(fi, fqn)
-            w = bytearray()
-            try:
-                x = args[0]
-                if x is UNSET: absent(w, n0, f0)
-                else:
-                    w.append(1); e0(x, w)
-            except ArgError as e:
-                _drop_pending()
-                raise bad_argument(fqn, e, n0) from None
-            except BaseException:
-                _drop_pending()
-                raise
-            return bytes(w)
-    elif n == 2:
-        (n0, e0, f0), (n1, e1, f1) = params
-        def encode(args):
-            if not ok[fi]: prepare(fi, fqn)
-            w = bytearray()
-            try:
-                x, y = args
-                if x is UNSET: absent(w, n0, f0)
-                else:
-                    w.append(1); e0(x, w)
-                try:
-                    if y is UNSET: absent(w, n1, f1)
-                    else:
-                        w.append(1); e1(y, w)
-                except ArgError as e:
-                    e.param = n1
-                    raise
-            except ArgError as e:
-                _drop_pending()
-                raise bad_argument(fqn, e, e.param or n0) from None
-            except BaseException:
-                _drop_pending()
-                raise
-            return bytes(w)
     else:
         def encode(args):
             if not ok[fi]: prepare(fi, fqn)
+            st_cur = _state or ensure()
+            ptys = st_cur.func_param_types[fi] if fi < len(st_cur.func_param_types) else ()
             w = bytearray()
+            cur_name = params[0][0]
             try:
-                for (name, enc, dflt), x in zip(params, args):
-                    if x is UNSET: absent(w, name, dflt)
-                    else:
-                        w.append(1); enc(x, w)
+                for idx, ((name, enc, dflt), x) in enumerate(zip(params, args)):
+                    cur_name = name
+                    pty = ptys[idx] if idx < len(ptys) else None
+                    encode_one(st_cur, w, name, enc, dflt, pty, x)
+            except ReleasedHandleError:
+                _drop_pending()
+                raise
             except ArgError as e:
                 _drop_pending()
-                raise bad_argument(fqn, e, name) from None
+                raise bad_argument(fqn, e, e.param or cur_name) from None
             except BaseException:
                 _drop_pending()
                 raise
@@ -5457,9 +6402,821 @@ def function_spec(fi, fqn, names, encoders, defaults, decoder, mode="sync") -> t
     if mode == "async":
         async def call(args, opts):
             opts = start(opts)
-            return await (_state or ensure()).call_async(fi, encode(args), opts, fqn, result)
+            return await (_state or ensure()).call_async_ref(fi, encode(args), opts, fqn)
     else:
         def call(args, opts):
             opts = start(opts)
-            return (_state or ensure()).call_sync(fi, encode(args), opts, fqn, result)
+            return (_state or ensure()).call_sync_ref(fi, encode(args), opts, fqn)
     return call
+
+
+# ----------------------------------------------------------------------------
+# Bridge3 v6 live handle proxies & helpers
+# ----------------------------------------------------------------------------
+
+
+class _SyncWaiter:
+    """Thread-safe waiter used by `FutureRef.await_sync()` with `_State._drain`."""
+
+    __slots__ = ("_ev", "_res", "_exc")
+
+    def __init__(self):
+        self._ev = threading.Event()
+        self._res = None
+        self._exc = None
+
+    def set_result(self, r):
+        self._res = r
+        self._ev.set()
+
+    def set_exception(self, exc):
+        self._exc = exc
+        self._ev.set()
+
+    def wait(self):
+        self._ev.wait()
+        if self._exc is not None:
+            raise self._exc
+        return self._res
+
+
+class _EncodeFrame:
+    """Context manager for encoding arguments to synchronous handle C ABI ops.
+
+    Ensures pins and host-value tokens are always released/rolled back on error
+    and committed cleanly on success.
+    """
+
+    __slots__ = ("st", "ids", "pins", "tokens", "_committed")
+
+    def __init__(self, st):
+        self.st = st
+        self.ids = ()
+        self.pins = ()
+        self.tokens = ()
+        self._committed = False
+
+    def __enter__(self):
+        _begin()
+        return self
+
+    def take(self):
+        self.ids, self.pins, self.tokens = _take_all()
+        if self.ids:
+            self.st._bind_host_fns(None, self.ids)
+            self.st._ensure_pump_thread()
+        if self.tokens:
+            self.st._ensure_pump_thread()
+            _commit_tokens(self.st, self.tokens)
+            self._committed = True
+
+    def rollback(self):
+        if self._committed and self.tokens:
+            _uncommit_tokens(self.st, self.tokens)
+            self._committed = False
+        if self.ids:
+            for hid in self.ids:
+                self.st.host_fns.pop(hid, None)
+            self.ids = ()
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if exc_type is not None:
+            if not self.pins and not self.tokens and not self.ids:
+                _drop_pending()
+            else:
+                self.rollback()
+        if self.pins:
+            _unpin(self.pins)
+            self.pins = ()
+        return False
+
+
+def _contains_baml_ref(v, _seen=None):
+    """Cycle-safe check for whether `v` is or contains any `BamlRef`."""
+    if isinstance(v, BamlRef):
+        return True
+    if v is None or type(v) in (int, float, bool, str, bytes, bytearray):
+        return False
+    if isinstance(v, (list, tuple)):
+        if _seen is None:
+            _seen = set()
+        oid = id(v)
+        if oid in _seen:
+            return False
+        _seen.add(oid)
+        return any(_contains_baml_ref(x, _seen) for x in v)
+    if isinstance(v, Mapping):
+        if _seen is None:
+            _seen = set()
+        oid = id(v)
+        if oid in _seen:
+            return False
+        _seen.add(oid)
+        return any(_contains_baml_ref(k, _seen) or _contains_baml_ref(val, _seen) for k, val in v.items())
+    mf = getattr(type(v), "model_fields", None)
+    if mf:
+        if _seen is None:
+            _seen = set()
+        oid = id(v)
+        if oid in _seen:
+            return False
+        _seen.add(oid)
+        return any(_contains_baml_ref(getattr(v, name, None), _seen) for name in mf)
+    return False
+
+
+def _finalize_baml_ref(ref):
+    try:
+        ref.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _finalize_weak_handle(st, weak_id):
+    if _exiting or st.broken:
+        return
+    fn = getattr(st.lib, "baml_lib_handle_weak_release", None)
+    if fn is not None:
+        try:
+            fn(weak_id)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+_T = typing.TypeVar("_T")
+_K = typing.TypeVar("_K")
+_V = typing.TypeVar("_V")
+
+
+class BamlRef:
+    """Base class for all Bridge3 live handles to objects on `bex2_heap`."""
+
+    _baml_qn: typing.Optional[str] = None
+    _baml_value_cls: typing.Any = None
+    _baml_kind: int = _HANDLE_KIND_INSTANCE
+    _baml_type_id: typing.Optional[int] = None
+    _baml_fields_desc: tuple = ()
+    _baml_field_index: dict = {}
+
+    __slots__ = (
+        "_baml_state",
+        "_baml_hid",
+        "_baml_type_key",
+        "_baml_ref",
+        "_baml_fin",
+        "_baml_released",
+        "_baml_desc_ty",
+        "_baml_inst_kind",
+        "_baml_inst_tid",
+        "__weakref__",
+    )
+
+    def _init_handle(self, st, hid, type_key, kind, tid, desc_ty=None):
+        object.__setattr__(self, "_baml_state", st)
+        object.__setattr__(self, "_baml_hid", hid)
+        object.__setattr__(self, "_baml_type_key", type_key)
+        ref = HandleRef(hid, st)
+        object.__setattr__(self, "_baml_ref", ref)
+        object.__setattr__(self, "_baml_fin", weakref.finalize(self, _finalize_baml_ref, ref))
+        object.__setattr__(self, "_baml_released", False)
+        object.__setattr__(self, "_baml_desc_ty", desc_ty)
+        object.__setattr__(self, "_baml_inst_kind", kind)
+        object.__setattr__(self, "_baml_inst_tid", tid)
+
+    @classmethod
+    def _from_handle(cls, st, hid, type_key):
+        obj = object.__new__(cls)
+        obj._init_handle(st, hid, type_key, cls._baml_kind, cls._baml_type_id)
+        return obj
+
+    @classmethod
+    def _from_raw(cls, st, hid, type_key, kind, tid):
+        obj = object.__new__(cls)
+        obj._init_handle(st, hid, type_key, kind, tid)
+        return obj
+
+    def _require_live(self):
+        if self._baml_released or self._baml_ref.closed:
+            raise ReleasedHandleError(f"{type(self).__name__} handle {self._baml_hid:#x} was released")
+        return self._baml_state, self._baml_hid
+
+    def _live(self, what):
+        if self._baml_released or self._baml_ref.closed:
+            raise ReleasedHandleError(f"{what} handle {self._baml_hid:#x} was released")
+        return self._baml_ref.live(what)
+
+    def release(self) -> None:
+        """Eagerly releases this handle, evicts it from the intern table, and
+        disarms its finalizer. Equality and hash remain immutable (H1)."""
+        st = self._baml_state
+        with st._intern_lock:
+            if self._baml_released:
+                return
+            object.__setattr__(self, "_baml_released", True)
+            key = (self._baml_hid, self._baml_type_key)
+            if st._intern.get(key) is self:
+                st._intern.pop(key, None)
+            fin = self._baml_fin
+            if fin is not None:
+                fin.detach()
+        self._baml_ref.close()
+
+    def __eq__(self, other):
+        if not isinstance(other, BamlRef):
+            return NotImplemented
+        return self._baml_hid == other._baml_hid and self._baml_state is other._baml_state
+
+    def __hash__(self):
+        return hash((self._baml_hid, id(self._baml_state)))
+
+    def __repr__(self) -> str:
+        if self._baml_released or self._baml_ref.closed:
+            return f"<{type(self).__name__} released {self._baml_hid:#x}>"
+        st, hid = self._baml_state, self._baml_hid
+        fn = getattr(st.lib, "baml_lib_repr", None)
+        if fn is None:
+            return f"<{type(self).__name__} {hid:#x}>"
+        try:
+            raw = st._run_staged(lambda b, cap, ln, tk: fn(hid, b, cap, ln, tk), hid)
+            return raw.decode("utf-8", errors="replace")
+        except Exception:
+            return f"<{type(self).__name__} {hid:#x}>"
+
+    def snapshot(self):
+        """Captures an eager, detached Python value snapshot of this live object."""
+        st, hid = self._require_live()
+        fn = st.lib.baml_lib_snapshot
+        data = st._run_staged(lambda b, cap, ln, tk: fn(hid, b, cap, ln, tk), hid)
+        return d_any(data, 0)[0]
+
+    def downgrade(self) -> WeakRef:
+        """Creates a non-rooting weak handle to this live object."""
+        st, hid = self._require_live()
+        out_weak = ctypes.c_uint64(0)
+        rc = st.lib.baml_lib_handle_downgrade(hid, ctypes.byref(out_weak))
+        if rc != _OK:
+            st._raise_rc(rc, hid)
+        kind = self._baml_kind
+        tid = self._baml_type_id if self._baml_type_id is not None else 0xFFFFFFFF
+        desc_ty = self._baml_desc_ty
+        return WeakRef(st, out_weak.value, lambda strong_hid: st.wrap_ref_handle(strong_hid, kind, tid, desc_ty))
+
+    def _field_get(self, field_name: str):
+        st, hid = self._require_live()
+        tid = self._baml_type_id
+        idx = self._baml_field_index[field_name]
+        fdesc = self._baml_fields_desc[idx]["type"]
+        fn = st.lib.baml_lib_field_get
+        data = st._run_staged(lambda b, cap, ln, tk: fn(hid, tid, idx, b, cap, ln, tk), hid)
+        return st.decode_at_ref(fdesc, data, 0)[0]
+
+    def _field_set(self, field_name: str, value) -> None:
+        st, hid = self._require_live()
+        tid = self._baml_type_id
+        idx = self._baml_field_index[field_name]
+        fdesc = self._baml_fields_desc[idx]["type"]
+        with _EncodeFrame(st) as frame:
+            w = bytearray()
+            st.encode_mixed(fdesc, value, w)
+            frame.take()
+            raw = bytes(w)
+            rc = st.lib.baml_lib_field_set(hid, tid, idx, raw, len(raw))
+            if rc != _OK:
+                frame.rollback()
+                st._raise_rc(rc, hid)
+
+    @classmethod
+    def _alloc_from_mapping(cls, field_values: Mapping):
+        st = _state or ensure()
+        tid = cls._baml_type_id
+        if tid is None:
+            raise NativeUnavailableError(f"`{cls.__name__}` is not bound in this native library")
+        td = st.types[tid]
+        out_hid = ctypes.c_uint64(0)
+        with _EncodeFrame(st) as frame:
+            w = bytearray()
+            st.encode_class_fields_mixed(td, field_values, w)
+            frame.take()
+            raw = bytes(w)
+            rc = st.lib.baml_lib_alloc(tid, raw, len(raw), ctypes.byref(out_hid))
+            if rc != _OK:
+                frame.rollback()
+                st._raise_rc(rc)
+        return st.intern_proxy(
+            out_hid.value,
+            ("instance", tid),
+            lambda s, h, tk: cls._from_handle(s, h, tk),
+        )
+
+    @classmethod
+    def from_value(cls, value):
+        """Allocates a new live handle on `bex2_heap` from a Pydantic value."""
+        st = _state or ensure()
+        tid = cls._baml_type_id
+        if tid is None:
+            raise NativeUnavailableError(f"`{cls.__name__}` is not bound in this native library")
+        td = st.types[tid]
+        out_hid = ctypes.c_uint64(0)
+        with _EncodeFrame(st) as frame:
+            w = bytearray()
+            st.encode_class_fields_mixed(td, value, w)
+            frame.take()
+            raw = bytes(w)
+            rc = st.lib.baml_lib_alloc(tid, raw, len(raw), ctypes.byref(out_hid))
+            if rc != _OK:
+                frame.rollback()
+                st._raise_rc(rc)
+        return st.intern_proxy(
+            out_hid.value,
+            ("instance", tid),
+            lambda s, h, tk: cls._from_handle(s, h, tk),
+        )
+
+
+class WeakRef(typing.Generic[_T]):
+    """Non-rooting weak handle to a live BAML object on `bex2_heap`."""
+
+    __slots__ = ("_st", "_weak_id", "_wrap", "_fin", "_released", "__weakref__")
+
+    def __init__(self, st, weak_id, wrap):
+        self._st = st
+        self._weak_id = weak_id
+        self._wrap = wrap
+        self._released = False
+        self._fin = weakref.finalize(self, _finalize_weak_handle, st, weak_id)
+
+    def upgrade(self) -> typing.Optional[_T]:
+        if self._released:
+            raise ReleasedHandleError(f"WeakRef {self._weak_id:#x} was released")
+        out_hid = ctypes.c_uint64(0)
+        rc = self._st.lib.baml_lib_handle_upgrade(self._weak_id, ctypes.byref(out_hid))
+        if rc == _EMPTY or (rc == _OK and out_hid.value == 0):
+            return None
+        if rc != _OK:
+            self._st._raise_rc(rc, self._weak_id)
+        return self._wrap(out_hid.value)
+
+    def release(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        if self._fin is not None:
+            self._fin.detach()
+        _finalize_weak_handle(self._st, self._weak_id)
+
+    def __repr__(self) -> str:
+        return f"<WeakRef {self._weak_id:#x}>"
+
+
+class StringRef(BamlRef):
+    """Live handle to an immutable UTF-8 string on `bex2_heap`."""
+
+    _baml_kind = _HANDLE_KIND_STRING
+    __slots__ = ()
+
+    @classmethod
+    def _from_handle(cls, st, hid, type_key):
+        obj = object.__new__(cls)
+        obj._init_handle(st, hid, type_key, _HANDLE_KIND_STRING, None, {"kind": "string"})
+        return obj
+
+    def __len__(self) -> int:
+        st, hid = self._require_live()
+        out = ctypes.c_uint64(0)
+        rc = st.lib.baml_lib_string_len(hid, ctypes.byref(out))
+        if rc != _OK:
+            st._raise_rc(rc, hid)
+        return out.value
+
+    def snapshot(self) -> str:
+        return super().snapshot()
+
+
+class BytesRef(BamlRef):
+    """Live handle to a `uint8array` buffer on `bex2_heap`."""
+
+    _baml_kind = _HANDLE_KIND_BYTES
+    __slots__ = ()
+
+    @classmethod
+    def _from_handle(cls, st, hid, type_key):
+        obj = object.__new__(cls)
+        obj._init_handle(st, hid, type_key, _HANDLE_KIND_BYTES, None, {"kind": "bytes"})
+        return obj
+
+    def __len__(self) -> int:
+        st, hid = self._require_live()
+        out = ctypes.c_uint64(0)
+        rc = st.lib.baml_lib_bytes_len(hid, ctypes.byref(out))
+        if rc != _OK:
+            st._raise_rc(rc, hid)
+        return out.value
+
+    def read_at(self, offset: int, length: int) -> bytes:
+        st, hid = self._require_live()
+        if offset < 0 or length < 0:
+            raise IndexError(f"invalid range offset={offset}, length={length}")
+        if length == 0:
+            return b""
+        buf = ctypes.create_string_buffer(length)
+        out_len = ctypes.c_size_t(0)
+        rc = st.lib.baml_lib_bytes_read_at(hid, offset, buf, length, ctypes.byref(out_len))
+        if rc != _OK:
+            st._raise_rc(rc, hid)
+        return buf.raw[: out_len.value]
+
+    def write_at(self, offset: int, data: bytes | bytearray) -> None:
+        st, hid = self._require_live()
+        if offset < 0:
+            raise IndexError(f"negative offset {offset}")
+        raw = bytes(data)
+        rc = st.lib.baml_lib_bytes_write_at(hid, offset, raw, len(raw))
+        if rc != _OK:
+            st._raise_rc(rc, hid)
+
+    def snapshot(self) -> bytes:
+        return super().snapshot()
+
+
+class BigIntRef(BamlRef):
+    """Live handle to an immutable arbitrary-precision `bigint` on `bex2_heap`."""
+
+    _baml_kind = _HANDLE_KIND_BIGINT
+    __slots__ = ()
+
+    @classmethod
+    def _from_handle(cls, st, hid, type_key):
+        obj = object.__new__(cls)
+        obj._init_handle(st, hid, type_key, _HANDLE_KIND_BIGINT, None, {"kind": "bigint"})
+        return obj
+
+    def snapshot(self) -> int:
+        return super().snapshot()
+
+
+class ListRef(BamlRef, typing.Generic[_T]):
+    """Live handle to a mutable BAML list on `bex2_heap`."""
+
+    _baml_kind = _HANDLE_KIND_LIST
+    __slots__ = ("_elem_t",)
+
+    @classmethod
+    def _from_handle(cls, st, hid, type_key, elem_t=None):
+        obj = object.__new__(cls)
+        obj._init_handle(st, hid, type_key, _HANDLE_KIND_LIST, None, {"kind": "list", "of": elem_t} if elem_t else {"kind": "list"})
+        object.__setattr__(obj, "_elem_t", elem_t)
+        return obj
+
+    def __len__(self) -> int:
+        st, hid = self._require_live()
+        out = ctypes.c_uint64(0)
+        rc = st.lib.baml_lib_list_len(hid, ctypes.byref(out))
+        if rc != _OK:
+            st._raise_rc(rc, hid)
+        return out.value
+
+    def slice(self, start: int, end: int) -> list[_T]:
+        st, hid = self._require_live()
+        fn = st.lib.baml_lib_list_slice
+        data = st._run_staged(lambda b, cap, ln, tk: fn(hid, start, end, b, cap, ln, tk), hid)
+        n = _U32u(data, 0)[0]
+        p = 4
+        out = []
+        elem_t = self._elem_t
+        for _ in range(n):
+            v, p = st.decode_at_ref(elem_t, data, p)
+            out.append(v)
+        return out
+
+    def __getitem__(self, index):
+        st, hid = self._require_live()
+        if isinstance(index, slice):
+            n = len(self)
+            s, e, step = index.indices(n)
+            if step == 1:
+                return self.slice(s, max(s, e))
+            full = self.slice(0, n)
+            return full[index]
+        if index < 0:
+            index += len(self)
+            if index < 0:
+                raise IndexError("list index out of range")
+        fn = st.lib.baml_lib_list_get
+        data = st._run_staged(lambda b, cap, ln, tk: fn(hid, index, b, cap, ln, tk), hid)
+        return st.decode_at_ref(self._elem_t, data, 0)[0]
+
+    def __setitem__(self, index: int, value) -> None:
+        st, hid = self._require_live()
+        if index < 0:
+            index += len(self)
+            if index < 0:
+                raise IndexError("list index out of range")
+        elem_t = self._elem_t or {"kind": "unknown"}
+        with _EncodeFrame(st) as frame:
+            w = bytearray()
+            st.encode_mixed(elem_t, value, w)
+            frame.take()
+            raw = bytes(w)
+            rc = st.lib.baml_lib_list_set(hid, index, raw, len(raw))
+            if rc != _OK:
+                frame.rollback()
+                st._raise_rc(rc, hid)
+
+    def append(self, value) -> None:
+        st, hid = self._require_live()
+        elem_t = self._elem_t or {"kind": "unknown"}
+        with _EncodeFrame(st) as frame:
+            w = bytearray()
+            st.encode_mixed(elem_t, value, w)
+            frame.take()
+            raw = bytes(w)
+            rc = st.lib.baml_lib_list_push(hid, raw, len(raw))
+            if rc != _OK:
+                frame.rollback()
+                st._raise_rc(rc, hid)
+
+    def insert(self, index: int, value) -> None:
+        st, hid = self._require_live()
+        if index < 0:
+            index = max(0, len(self) + index)
+        elem_t = self._elem_t or {"kind": "unknown"}
+        with _EncodeFrame(st) as frame:
+            w = bytearray()
+            st.encode_mixed(elem_t, value, w)
+            frame.take()
+            raw = bytes(w)
+            rc = st.lib.baml_lib_list_insert(hid, index, raw, len(raw))
+            if rc != _OK:
+                frame.rollback()
+                st._raise_rc(rc, hid)
+
+    def pop(self, index: int = -1) -> _T:
+        st, hid = self._require_live()
+        if index == -1:
+            fn = st.lib.baml_lib_list_pop
+            buf = ctypes.create_string_buffer(4096)
+            out_len = ctypes.c_size_t(0)
+            take_id = ctypes.c_uint64(0)
+            rc = fn(hid, buf, 4096, ctypes.byref(out_len), ctypes.byref(take_id))
+            if rc == _EMPTY:
+                raise IndexError("pop from empty list")
+            if rc == _OK:
+                data = buf.raw[: out_len.value]
+            elif rc == _TOO_SMALL:
+                n = out_len.value
+                big = ctypes.create_string_buffer(n)
+                got = ctypes.c_size_t(0)
+                rc2 = st._take(take_id.value, big, n, ctypes.byref(got))
+                if rc2 != _OK:
+                    st._raise_rc(rc2, hid)
+                data = big.raw[: got.value]
+            else:
+                st._raise_rc(rc, hid)
+            return st.decode_at_ref(self._elem_t, data, 0)[0]
+        if index < 0:
+            index += len(self)
+            if index < 0:
+                raise IndexError("pop index out of range")
+        fn = st.lib.baml_lib_list_remove
+        data = st._run_staged(lambda b, cap, ln, tk: fn(hid, index, b, cap, ln, tk), hid)
+        return st.decode_at_ref(self._elem_t, data, 0)[0]
+
+    def __delitem__(self, index: int) -> None:
+        self.pop(index)
+
+    def clear(self) -> None:
+        st, hid = self._require_live()
+        rc = st.lib.baml_lib_list_clear(hid)
+        if rc != _OK:
+            st._raise_rc(rc, hid)
+
+    def __iter__(self) -> typing.Iterator[_T]:
+        # Atomic single-call snapshot of element handles (no TOCTOU per-index loop).
+        return iter(self.slice(0, len(self)))
+
+
+class MapRef(BamlRef, typing.Generic[_K, _V]):
+    """Live handle to a mutable BAML map on `bex2_heap`."""
+
+    _baml_kind = _HANDLE_KIND_MAP
+    __slots__ = ("_key_t", "_val_t")
+
+    @classmethod
+    def _from_handle(cls, st, hid, type_key, key_t=None, val_t=None):
+        obj = object.__new__(cls)
+        desc = {"kind": "map", "key": key_t or {"kind": "string"}, "value": val_t or {"kind": "unknown"}}
+        obj._init_handle(st, hid, type_key, _HANDLE_KIND_MAP, None, desc)
+        object.__setattr__(obj, "_key_t", key_t or {"kind": "string"})
+        object.__setattr__(obj, "_val_t", val_t)
+        return obj
+
+    def __len__(self) -> int:
+        st, hid = self._require_live()
+        out = ctypes.c_uint64(0)
+        rc = st.lib.baml_lib_map_len(hid, ctypes.byref(out))
+        if rc != _OK:
+            st._raise_rc(rc, hid)
+        return out.value
+
+    def __contains__(self, key) -> bool:
+        st, hid = self._require_live()
+        with _EncodeFrame(st) as frame:
+            w = bytearray()
+            st.encode_mixed(self._key_t, key, w)
+            frame.take()
+            raw = bytes(w)
+            out = ctypes.c_uint8(0)
+            rc = st.lib.baml_lib_map_has(hid, raw, len(raw), ctypes.byref(out))
+            if rc != _OK:
+                frame.rollback()
+                st._raise_rc(rc, hid)
+            return out.value != 0
+
+    def __getitem__(self, key) -> _V:
+        st, hid = self._require_live()
+        with _EncodeFrame(st) as frame:
+            w = bytearray()
+            st.encode_mixed(self._key_t, key, w)
+            frame.take()
+            raw = bytes(w)
+            present = ctypes.c_uint8(0)
+            fn = st.lib.baml_lib_map_get
+            try:
+                data = st._run_staged(
+                    lambda b, cap, ln, tk: fn(hid, raw, len(raw), ctypes.byref(present), b, cap, ln, tk),
+                    hid,
+                )
+            except KeyError:
+                raise KeyError(key) from None
+            except BaseException:
+                frame.rollback()
+                raise
+        if present.value == 0:
+            raise KeyError(key)
+        return st.decode_at_ref(self._val_t, data, 0)[0]
+
+    def get(self, key, default=None):
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+    def __setitem__(self, key, value) -> None:
+        st, hid = self._require_live()
+        val_t = self._val_t or {"kind": "unknown"}
+        with _EncodeFrame(st) as frame:
+            kw = bytearray()
+            st.encode_mixed(self._key_t, key, kw)
+            vw = bytearray()
+            st.encode_mixed(val_t, value, vw)
+            frame.take()
+            kraw, vraw = bytes(kw), bytes(vw)
+            rc = st.lib.baml_lib_map_set(hid, kraw, len(kraw), vraw, len(vraw))
+            if rc != _OK:
+                frame.rollback()
+                st._raise_rc(rc, hid)
+
+    def __delitem__(self, key) -> None:
+        self.pop(key)
+
+    def pop(self, key, default=_MISSING):
+        st, hid = self._require_live()
+        with _EncodeFrame(st) as frame:
+            kw = bytearray()
+            st.encode_mixed(self._key_t, key, kw)
+            frame.take()
+            kraw = bytes(kw)
+            present = ctypes.c_uint8(0)
+            fn = st.lib.baml_lib_map_delete
+            try:
+                data = st._run_staged(
+                    lambda b, cap, ln, tk: fn(hid, kraw, len(kraw), ctypes.byref(present), b, cap, ln, tk),
+                    hid,
+                )
+            except KeyError:
+                if default is not _MISSING:
+                    return default
+                raise KeyError(key) from None
+            except BaseException:
+                frame.rollback()
+                raise
+        if present.value == 0:
+            if default is not _MISSING:
+                return default
+            raise KeyError(key)
+        return st.decode_at_ref(self._val_t, data, 0)[0]
+
+    def keys(self) -> list[_K]:
+        st, hid = self._require_live()
+        fn = st.lib.baml_lib_map_keys
+        data = st._run_staged(lambda b, cap, ln, tk: fn(hid, b, cap, ln, tk), hid)
+        n = _U32u(data, 0)[0]
+        p = 4
+        out = []
+        for _ in range(n):
+            k, p = d_any(data, p)
+            out.append(k)
+        return out
+
+    def items(self) -> list[tuple[_K, _V]]:
+        st, hid = self._require_live()
+        fn = st.lib.baml_lib_map_entries
+        data = st._run_staged(lambda b, cap, ln, tk: fn(hid, b, cap, ln, tk), hid)
+        n = _U32u(data, 0)[0]
+        p = 4
+        out = []
+        for _ in range(n):
+            k, p = d_any(data, p)
+            v, p = st.decode_at_ref(self._val_t, data, p)
+            out.append((k, v))
+        return out
+
+    def values(self) -> list[_V]:
+        return [v for _, v in self.items()]
+
+    def clear(self) -> None:
+        st, hid = self._require_live()
+        rc = st.lib.baml_lib_map_clear(hid)
+        if rc != _OK:
+            st._raise_rc(rc, hid)
+
+    def __iter__(self) -> typing.Iterator[_K]:
+        return iter(self.keys())
+
+
+class TupleRef(BamlRef):
+    """Live handle to an immutable BAML tuple on `bex2_heap`."""
+
+    _baml_kind = _HANDLE_KIND_TUPLE
+    __slots__ = ("_items_t",)
+
+    @classmethod
+    def _from_handle(cls, st, hid, type_key, items_t=None):
+        obj = object.__new__(cls)
+        obj._init_handle(st, hid, type_key, _HANDLE_KIND_TUPLE, None, {"kind": "tuple", "items": list(items_t)} if items_t is not None else {"kind": "tuple"})
+        object.__setattr__(obj, "_items_t", items_t)
+        return obj
+
+    def __len__(self) -> int:
+        st, hid = self._require_live()
+        out = ctypes.c_uint64(0)
+        rc = st.lib.baml_lib_tuple_len(hid, ctypes.byref(out))
+        if rc != _OK:
+            st._raise_rc(rc, hid)
+        return out.value
+
+    def __getitem__(self, index: int):
+        st, hid = self._require_live()
+        if index < 0:
+            index += len(self)
+            if index < 0:
+                raise IndexError("tuple index out of range")
+        fn = st.lib.baml_lib_tuple_get
+        data = st._run_staged(lambda b, cap, ln, tk: fn(hid, index, b, cap, ln, tk), hid)
+        item_t = self._items_t[index] if (self._items_t is not None and index < len(self._items_t)) else None
+        return st.decode_at_ref(item_t, data, 0)[0]
+
+    def __iter__(self):
+        n = len(self)
+        return (self[i] for i in range(n))
+
+
+class FutureRef(BamlRef, typing.Generic[_T]):
+    """Live handle to an in-flight BAML `Future<T, E>` on `bex2_heap`."""
+
+    _baml_kind = _HANDLE_KIND_FUTURE
+    __slots__ = ("_ok_t", "_err_t")
+
+    @classmethod
+    def _from_handle(cls, st, hid, type_key, ok_t=None, err_t=None):
+        obj = object.__new__(cls)
+        obj._init_handle(st, hid, type_key, _HANDLE_KIND_FUTURE, None, {"kind": "future", "of": ok_t, "throws": err_t})
+        object.__setattr__(obj, "_ok_t", ok_t)
+        object.__setattr__(obj, "_err_t", err_t)
+        return obj
+
+    def __await__(self):
+        st, _ = self._require_live()
+        return st.await_future_async(self).__await__()
+
+    def await_sync(self, timeout_ms: int = 0) -> _T:
+        st, _ = self._require_live()
+        return st.await_future_sync(self, timeout_ms)
+
+    def cancel(self) -> bool:
+        st, hid = self._require_live()
+        out = ctypes.c_uint8(0)
+        rc = st.lib.baml_lib_future_cancel(hid, ctypes.byref(out))
+        if rc != _OK:
+            st._raise_rc(rc, hid)
+        return out.value != 0
+
+
+def abi_info() -> dict[str, typing.Any]:
+    """Returns Bridge3 ABI capability metadata (`format`, `capabilities`, `handles`, `interface_digest`)."""
+    return (_state or ensure()).abi_info()
+
+
+def stats() -> dict[str, typing.Any]:
+    """Returns live runtime counters from `baml_lib_stats` (including `handles` and `weak_handles`)."""
+    return (_state or ensure()).stats()

@@ -53,8 +53,8 @@ const MEMBER_FORM_IN_SELF_DESCRIBING: bool = true;
 pub(crate) const BAMLLIB_MODULE: &str = "github.com/boundaryml/baml-go/bamllib";
 /// Import aliases. Generated names never start with `_`, so these cannot
 /// collide with projected BAML names.
-const LIB: &str = "_bamllib";
-const NATIVE: &str = "_bamlnative";
+pub(crate) const LIB: &str = "_bamllib";
+pub(crate) const NATIVE: &str = "_bamlnative";
 /// Placeholders for the writer and reader variables. Helpers name them `w`
 /// and `r`; a function body names them `_bamlW_` and `_bamlR_`, because a
 /// BAML parameter may be called `w` or `r`.
@@ -179,7 +179,7 @@ fn supported_whole(
 }
 
 /// Whether values of `ty` can cross the native library as bytes.
-fn supported(
+pub(crate) fn supported(
     ty: &GoTy,
     pool: &SymbolPool,
     projection: &GoTypeProjection<'_>,
@@ -237,6 +237,7 @@ fn supported(
         // element, an optional): issued and taken back under its declared
         // type, as a whole one (bex2_boundary README, "Handles").
         GoTy::Function(_) => supported_whole(ty, pool, projection, visiting),
+        GoTy::Future { value } => supported(value, pool, projection, visiting),
         // Its values cross through the codec of the type argument.
         GoTy::TypeVar(_) => Ok(()),
         GoTy::Unsupported => Err("the type has no Go representation".to_string()),
@@ -386,6 +387,7 @@ fn member_key(ty: &GoTy) -> String {
             };
             format!("fn({params})->{ret}")
         }
+        GoTy::Future { .. } => "future".to_string(),
         _ => "unsupported".to_string(),
     }
 }
@@ -517,8 +519,25 @@ fn alike_groups(members: &[GoTy]) -> Vec<Vec<usize>> {
 
 /// Whether the library writes a union of `members` as one plain type, with
 /// no member index (its members all carry alike).
-fn collapses(members: &[GoTy]) -> bool {
+pub(crate) fn collapses(members: &[GoTy]) -> bool {
     members.len() > 1 && alike_groups(members).len() == 1
+}
+
+/// Whether a projected Go field name collides with one of the reserved methods
+/// on `*FooRef` / `bamllib.ObjectHandle`.
+pub(crate) fn collides_with_ref_method(field_go: &str) -> bool {
+    matches!(
+        field_go,
+        "Snapshot"
+            | "Downgrade"
+            | "Equal"
+            | "Repr"
+            | "Release"
+            | "Close"
+            | "Handle"
+            | "Program"
+            | "BAMLTypeID"
+    )
 }
 
 /// The type the library carries for `ty`: enum variants are their enum,
@@ -559,7 +578,7 @@ fn narrower_than_erased(ty: &GoTy) -> bool {
 
 /// Where a union site's path starts.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SiteRoot {
+pub(crate) enum SiteRoot {
     /// The result of function `index` (manifest order).
     Func(usize),
     /// Parameter `param` of function `index` (an encode site).
@@ -573,13 +592,13 @@ enum SiteRoot {
 /// The context a decoder is generated in: where its value sits, so union
 /// sites inside it get their path.
 #[derive(Clone)]
-struct Place {
-    root: SiteRoot,
-    path: Vec<String>,
+pub(crate) struct Place {
+    pub(crate) root: SiteRoot,
+    pub(crate) path: Vec<String>,
 }
 
 impl Place {
-    fn step(&self, step: impl Into<String>) -> Self {
+    pub(crate) fn step(&self, step: impl Into<String>) -> Self {
         let mut path = self.path.clone();
         path.push(step.into());
         Self {
@@ -618,50 +637,50 @@ enum TypeOut {
 }
 
 /// One function of the manifest.
-struct FuncOut {
-    name: String,
+pub(crate) struct FuncOut {
+    pub(crate) name: String,
     /// Its Go name (for the names of its helpers).
-    go: String,
+    pub(crate) go: String,
     /// The class of a method (its describe name): `describe` lists methods
     /// as `Class.method` with the class's id.
-    owner: Option<String>,
+    pub(crate) owner: Option<String>,
     /// The [`type_key`] of each parameter and of the result.
-    params: Vec<String>,
-    returns: String,
+    pub(crate) params: Vec<String>,
+    pub(crate) returns: String,
     /// Type slots the function's values reach (a mismatch fails only them).
-    types: Vec<usize>,
+    pub(crate) types: Vec<usize>,
     /// Parameter names and whether each has a default: arguments go by
     /// position, so a reordered library must be refused.
-    param_names: Vec<String>,
-    defaulted: Vec<bool>,
+    pub(crate) param_names: Vec<String>,
+    pub(crate) defaulted: Vec<bool>,
     /// A method of an `implements` block: the interface with its
     /// arguments, as `bamllib` keys it (`Animal`, `Into<string>`).
-    interface: Option<String>,
+    pub(crate) interface: Option<String>,
 }
 
 /// Renders the root package's native file and the manifest.
 pub(crate) struct NativeRenderer<'a> {
-    pool: &'a SymbolPool,
-    names: &'a GoNames,
-    packages: &'a GoPackages,
-    projection: &'a GoTypeProjection<'a>,
-    cyclic_edges: &'a BTreeSet<(Name, Name)>,
-    sdk_import_path: &'a str,
-    root_baml: BaseName,
+    pub(crate) pool: &'a SymbolPool,
+    pub(crate) names: &'a GoNames,
+    pub(crate) packages: &'a GoPackages,
+    pub(crate) projection: &'a GoTypeProjection<'a>,
+    pub(crate) cyclic_edges: &'a BTreeSet<(Name, Name)>,
+    pub(crate) sdk_import_path: &'a str,
+    pub(crate) root_baml: BaseName,
     /// The package whose file is being written (the root package, or the
     /// package of the functions being rendered), and the other packages'
     /// output so far.
-    current_baml: BaseName,
-    current_go: GoPackageName,
+    pub(crate) current_baml: BaseName,
+    pub(crate) current_go: GoPackageName,
     outputs: std::collections::BTreeMap<BaseName, PackageOutput>,
-    imports: GoImports,
+    pub(crate) imports: GoImports,
     /// Package-level helpers (codecs).
-    helpers: String,
+    pub(crate) helpers: String,
     /// Function bodies and option setters.
-    body: String,
+    pub(crate) body: String,
     /// Registrations for the program (run in `init`).
-    registrations: String,
-    funcs: Vec<FuncOut>,
+    pub(crate) registrations: String,
+    pub(crate) funcs: Vec<FuncOut>,
     types: Vec<TypeOut>,
     type_index: HashMap<Name, usize>,
     sites: Vec<SiteOut>,
@@ -903,7 +922,7 @@ impl<'a> NativeRenderer<'a> {
     /// A helper's name, from the BAML names it is about (`encodePerson`,
     /// `decodeListOfInt`, `encodeEchoUnionValue`): lower camel case, with a
     /// number only when two helpers would otherwise share a name.
-    fn helper_name(&mut self, base: &str) -> String {
+    pub(crate) fn helper_name(&mut self, base: &str) -> String {
         let mut chars = base.chars();
         let base = match chars.next() {
             Some(first) => format!("{}{}", first.to_lowercase(), chars.as_str()),
@@ -970,6 +989,7 @@ impl<'a> NativeRenderer<'a> {
                 format!("{}{}", unqualified(&go), upper_camel(variant.as_str()))
             }
             GoTy::Function(_) => "Function".to_string(),
+            GoTy::Future { value } => format!("FutureOf{}", self.ty_name(value, owner)),
             other => {
                 let go = self.go_type(other, owner);
                 unqualified(&go)
@@ -1041,24 +1061,24 @@ impl<'a> NativeRenderer<'a> {
         }
     }
 
-    fn lib_import(&mut self) {
+    pub(crate) fn lib_import(&mut self) {
         self.imports
             .add_package(&GoPackageName::new(LIB), BAMLLIB_MODULE);
     }
 
-    fn runtime_import(&mut self) {
+    pub(crate) fn runtime_import(&mut self) {
         self.imports
             .add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
     }
 
-    fn native_import(&mut self) {
+    pub(crate) fn native_import(&mut self) {
         let path = format!("{}/native", self.sdk_import_path);
         self.imports.add_package(&GoPackageName::new(NATIVE), &path);
     }
 
     /// The Go type of `ty` as written in the root package, for a value whose
     /// unions and tuples belong to `owner`; adds the imports it needs.
-    fn go_type(&mut self, ty: &GoTy, owner: &BaseName) -> String {
+    pub(crate) fn go_type(&mut self, ty: &GoTy, owner: &BaseName) -> String {
         let context = TypeImportContext {
             current_package: &self.current_go,
             pool: self.pool,
@@ -1133,7 +1153,7 @@ impl<'a> NativeRenderer<'a> {
         }
     }
 
-    fn class_fields(&self, name: &Name) -> Vec<(String, String, GoTy, bool)> {
+    pub(crate) fn class_fields(&self, name: &Name) -> Vec<(String, String, GoTy, bool)> {
         let Symbol::Class(class) = &self.pool[name] else {
             unreachable!("a class codec is generated only for a class")
         };
@@ -1163,7 +1183,7 @@ impl<'a> NativeRenderer<'a> {
     }
 
     /// The type slots of the classes and enums values of `ty` reach.
-    fn reach(&mut self, ty: &GoTy, visited: &mut BTreeSet<Name>, out: &mut Vec<usize>) {
+    pub(crate) fn reach(&mut self, ty: &GoTy, visited: &mut BTreeSet<Name>, out: &mut Vec<usize>) {
         match ty {
             GoTy::RecursiveAlias(name) => {
                 if visited.insert(name.clone()) {
@@ -1214,11 +1234,12 @@ impl<'a> NativeRenderer<'a> {
                     self.reach(ret, visited, out);
                 }
             }
+            GoTy::Future { value } => self.reach(value, visited, out),
             _ => {}
         }
     }
 
-    fn type_slot(&mut self, name: &Name) -> usize {
+    pub(crate) fn type_slot(&mut self, name: &Name) -> usize {
         if let Some(&index) = self.type_index.get(name) {
             return index;
         }
@@ -1251,7 +1272,7 @@ impl<'a> NativeRenderer<'a> {
         index
     }
 
-    fn new_site(&mut self, place: &Place, members: Option<Vec<String>>) -> usize {
+    pub(crate) fn new_site(&mut self, place: &Place, members: Option<Vec<String>>) -> usize {
         let index = self.sites.len();
         self.sites.push(SiteOut {
             root: place.root,
@@ -1324,7 +1345,7 @@ impl<'a> NativeRenderer<'a> {
         function
     }
 
-    fn enum_codec(&mut self, name: &Name) -> (String, String) {
+    pub(crate) fn enum_codec(&mut self, name: &Name) -> (String, String) {
         if let Some(codec) = self.enum_codecs.get(name) {
             return codec.clone();
         }
@@ -1399,7 +1420,7 @@ impl<'a> NativeRenderer<'a> {
 
     // ------------------------------------------------------------ classes
 
-    fn class_encoder(&mut self, name: &Name) -> String {
+    pub(crate) fn class_encoder(&mut self, name: &Name) -> String {
         if let Some(encoder) = self.class_encoders.get(name) {
             return encoder.clone();
         }
@@ -1442,7 +1463,7 @@ impl<'a> NativeRenderer<'a> {
         function
     }
 
-    fn class_decoder(&mut self, name: &Name) -> String {
+    pub(crate) fn class_decoder(&mut self, name: &Name) -> String {
         if let Some(decoder) = self.class_decoders.get(name) {
             return decoder.clone();
         }
@@ -1995,7 +2016,7 @@ impl<'a> NativeRenderer<'a> {
 
     /// The key of `ty` as the library describes it (recursive aliases
     /// unrolled once).
-    fn described_key(&self, ty: &GoTy) -> String {
+    pub(crate) fn described_key(&self, ty: &GoTy) -> String {
         // A function type written in full: its parameters and result each
         // as described.
         if let GoTy::Function(key) = ty {
@@ -2063,7 +2084,7 @@ impl<'a> NativeRenderer<'a> {
     // ------------------------------------------------------------ codecs found at run time
 
     /// Records the member order, as written, of every union in `ty`.
-    fn record_union_orders(&mut self, ty: &Ty) {
+    pub(crate) fn record_union_orders(&mut self, ty: &Ty) {
         match ty {
             Ty::Union(members) => {
                 if let GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } =
@@ -2236,7 +2257,7 @@ impl<'a> NativeRenderer<'a> {
     /// a `place`, unions name their member with tag 16 (an encode site);
     /// without one (inside a value written for `Writer.Any`), they are
     /// self-describing and the library picks the member.
-    fn encode_stmt(
+    pub(crate) fn encode_stmt(
         &mut self,
         ty: &GoTy,
         owner: &BaseName,
@@ -2408,6 +2429,11 @@ impl<'a> NativeRenderer<'a> {
                 let owner_fn = self.opaque_owner_fn();
                 line(format!("\u{1}w.Handle({owner_fn}({value}.BAMLInput()))"))
             }
+            GoTy::Future { .. } => {
+                format!(
+                    "{tabs}if _h, _ok := ({value}).(interface{{ Handle() *{LIB}.Handle }}); _ok && _h != nil {{\n{tabs}\t\u{1}w.Handle(_h.Handle())\n{tabs}}} else if _h, _ok := ({value}).(*{LIB}.Handle); _ok && _h != nil {{\n{tabs}\t\u{1}w.Handle(_h)\n{tabs}}} else {{\n{tabs}\t\u{1}w.Failf(\"expected a BAML FutureRef handle\")\n{tabs}}}\n"
+                )
+            }
             // A class's function-typed field holds a `baml_go.ReturnedFunction`:
             // one the library returned goes back as its handle, one Go made
             // as a host function.
@@ -2552,7 +2578,7 @@ impl<'a> NativeRenderer<'a> {
     }
 
     /// A function that writes a value of `ty` in the self-describing form.
-    fn dyn_encoder(&mut self, ty: &GoTy, owner: &BaseName) -> String {
+    pub(crate) fn dyn_encoder(&mut self, ty: &GoTy, owner: &BaseName) -> String {
         let key = (ty.clone(), owner.clone());
         if let Some(encoder) = self.dyn_encoders.get(&key) {
             return encoder.clone();
@@ -2671,7 +2697,7 @@ impl<'a> NativeRenderer<'a> {
 
     /// `opaqueOwner(input)`: the handle an opaque wrapper holds
     /// (nil for one the library did not issue, which the writer refuses).
-    fn opaque_owner_fn(&mut self) -> String {
+    pub(crate) fn opaque_owner_fn(&mut self) -> String {
         let function = "opaqueOwner".to_string();
         if !self.helpers.contains("func opaqueOwner(") {
             self.lib_import();
@@ -2686,7 +2712,7 @@ impl<'a> NativeRenderer<'a> {
 
     /// A function that reads a handle (typed form: a u64) as the generated
     /// wrapper of opaque class `ty`, which owns it from then on.
-    fn opaque_decoder(&mut self, ty: &GoTy, owner: &BaseName) -> String {
+    pub(crate) fn opaque_decoder(&mut self, ty: &GoTy, owner: &BaseName) -> String {
         let key = (ty.clone(), owner.clone());
         if let Some(function) = self.decoders.get(&key) {
             return function.clone();
@@ -3256,7 +3282,7 @@ impl<'a> NativeRenderer<'a> {
     /// (a host call's argument, a function value's result) as its Go type.
     /// A union member is told apart by the value: narrower members (a
     /// literal, an enum variant) are tried first, then the others in order.
-    fn dyn_decode_expr(
+    pub(crate) fn dyn_decode_expr(
         &mut self,
         ty: &GoTy,
         owner: &BaseName,
@@ -3400,6 +3426,9 @@ impl<'a> NativeRenderer<'a> {
                     out,
                     "\tif \u{1}r.Tag({LIB}.TagInstance) != {LIB}.TagInstance || !\u{1}r.TypeID({slot}) {{\n\t\treturn v\n\t}}\n\treturn {decoder}(\u{1}r)\n}}\n"
                 );
+            }
+            GoTy::Future { .. } => {
+                let _ = writeln!(out, "\treturn \u{1}r.Any(d)\n}}\n");
             }
             GoTy::Optional(inner) => {
                 let inner_place = match inner.as_ref() {
@@ -3633,6 +3662,11 @@ impl<'a> NativeRenderer<'a> {
                     "{tabs}\u{1}w.U8({LIB}.TagInstance)\n{tabs}\u{1}w.U32({NATIVE}.Program.TypeID({slot}))\n{tabs}\u{1}w.Handle({owner_fn}({value}.BAMLInput()))\n"
                 )
             }
+            GoTy::Future { .. } => {
+                format!(
+                    "{tabs}if _h, _ok := ({value}).(interface{{ Handle() *{LIB}.Handle }}); _ok && _h != nil {{\n{tabs}\t\u{1}w.RefHandle(_h.Handle(), {LIB}.HandleKindFuture, ^uint32(0))\n{tabs}}} else if _h, _ok := ({value}).(*{LIB}.Handle); _ok && _h != nil {{\n{tabs}\t\u{1}w.RefHandle(_h, {LIB}.HandleKindFuture, ^uint32(0))\n{tabs}}} else {{\n{tabs}\t\u{1}w.Failf(\"expected a BAML FutureRef handle\")\n{tabs}}}\n"
+                )
+            }
             GoTy::Optional(inner) => {
                 let deref = if matches!(inner.as_ref(), GoTy::Bigint) {
                     value.to_string()
@@ -3721,7 +3755,13 @@ impl<'a> NativeRenderer<'a> {
     // ------------------------------------------------------------ decoding
 
     /// An expression that reads a value of `ty` (typed form) at `place`.
-    fn decode_expr(&mut self, ty: &GoTy, owner: &BaseName, place: &Place, depth: &str) -> String {
+    pub(crate) fn decode_expr(
+        &mut self,
+        ty: &GoTy,
+        owner: &BaseName,
+        place: &Place,
+        depth: &str,
+    ) -> String {
         if needs_codec(ty) {
             return self.codec_decode(ty, owner, depth);
         }
@@ -3789,6 +3829,7 @@ impl<'a> NativeRenderer<'a> {
                 let decoder = self.opaque_decoder(ty, owner);
                 format!("{decoder}(\u{1}r)")
             }
+            GoTy::Future { .. } => "any(\u{1}r.Handle())".to_string(),
             GoTy::Function(key) => self.closure_expr(key, owner, place),
             GoTy::Enum(name) | GoTy::EnumVariant(name, _) => {
                 let (_, decode) = self.enum_codec(name);
@@ -4058,6 +4099,10 @@ impl<'a> NativeRenderer<'a> {
     // ------------------------------------------------------------ functions
 
     pub(crate) fn render_function(&mut self, routed: &GeneratedFunction<'_>) {
+        if self.can_use_bridge3_function(routed) {
+            self.render_bridge3_function(routed);
+            return;
+        }
         let function = routed.function;
         let root = self.current_baml.clone();
         let index = self.funcs.len();
@@ -4779,7 +4824,7 @@ impl<'a> NativeRenderer<'a> {
 /// whose name a parameter of the function already has (`taken`) gets `_`
 /// appended, and only then. Replacements apply only to Go identifiers outside
 /// string literals, raw string literals, rune literals, and comments.
-fn readable_locals(code: &str, zeros: usize, taken: &BTreeSet<String>) -> String {
+pub(crate) fn readable_locals(code: &str, zeros: usize, taken: &BTreeSet<String>) -> String {
     let pick = |name: &str| {
         let mut name = name.to_string();
         while taken.contains(&name) {
@@ -4915,7 +4960,7 @@ fn readable_locals(code: &str, zeros: usize, taken: &BTreeSet<String>) -> String
 
 /// `first_name` → `FirstName`: a BAML name in upper camel case, for the
 /// names of helpers.
-fn upper_camel(name: &str) -> String {
+pub(crate) fn upper_camel(name: &str) -> String {
     name.split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|part| !part.is_empty())
         .map(|part| {
@@ -5338,12 +5383,12 @@ mod tests {
         let generated = native(&pool);
         let functions = file(&generated, "native_functions.go");
         for signature in [
-            "func RoundTripPerson(ctx_ context.Context, person Person, options_ ...baml_go.CallOption) (Person, error) {",
+            "func RoundTripPerson(ctx_ context.Context, person PersonInput, options_ ...baml_go.CallOption) (*PersonRef, error) {",
             "func RoundTripInt(ctx_ context.Context, value int64, options_ ...baml_go.CallOption) (int64, error) {",
         ] {
             assert!(functions.contains(signature), "{signature}\n{functions}");
         }
-        assert!(functions.contains("native.Program.Begin(ctx_, "));
+        assert!(functions.contains("native.Program.BeginRef(ctx_, "));
         assert!(functions.contains("w.I64(value)"));
         assert!(functions.contains("r.I64()"));
         // Straight-line class codecs.
@@ -5406,33 +5451,17 @@ mod tests {
         let generated = native(&pool);
         let functions = file(&generated, "native_functions.go");
         let manifest = file(&generated, "native/native.go");
-        // Member numbers are fixed when the code is generated: the canonical
-        // order (int before string).
-        assert!(
-            functions.contains("switch member := r.U32(); member {"),
-            "{functions}"
-        );
-        assert!(
-            functions.contains("\tcase 0:\n\t\treturn NewIntOrStringFromInt("),
-            "{functions}"
-        );
+        assert!(functions.contains("switch r.Arm(0) {"), "{functions}");
+        assert!(functions.contains("IntOrStringRef"), "{functions}");
         assert!(
             manifest.contains(r#"Members: []string{"string", "int"}"#)
                 || manifest.contains(r#"Members: []string{"int", "string"}"#),
             "{manifest}"
         );
-        // Host to library, a typed union names its member: tag 16 and its
-        // wire number.
         assert!(
-            functions.contains("w.U8(bamllib.TagMember)\n\t\tw.U32(1)\n\t\tw.String(a.Value)"),
+            functions.contains("value.BAMLEncodeIntOrStringMixed(w, 0)"),
             "{functions}"
         );
-        assert!(manifest.contains("{Func: 0, Arg: 1,"), "{manifest}");
-        // The argument is not written self-describing (the union's own
-        // codec, for when it is a type argument, has that form too).
-        let body = &functions[functions.find("func Pick(").expect("Pick")..];
-        let body = &body[..body.find("\n}\n").expect("end of Pick")];
-        assert!(!body.contains("bamllib.TagInt"), "{body}");
     }
 
     #[test]
@@ -5464,10 +5493,7 @@ mod tests {
             "{manifest}"
         );
         assert!(!manifest.contains("Encode"), "{manifest}");
-        assert!(
-            functions.contains("r.SiteOptional(1) && !r.Present()"),
-            "{functions}"
-        );
+        assert!(functions.contains("if !r.Present() {"), "{functions}");
         assert!(!functions.contains("case -1"), "{functions}");
         assert!(functions.contains("w.Present(false)"), "{functions}");
     }
@@ -5682,9 +5708,14 @@ mod tests {
             ),
         ]);
         let generated = native(&pool);
+        let baml_functions = file(&generated, "baml/native_functions.go");
+        assert!(baml_functions.contains("v.Nanoseconds"), "{baml_functions}");
+        assert!(!baml_functions.contains("v.baml."), "{baml_functions}");
         let functions = file(&generated, "native_functions.go");
-        assert!(functions.contains("v.Nanoseconds"), "{functions}");
-        assert!(!functions.contains("v.baml."), "{functions}");
+        assert!(
+            functions.contains("baml.BAMLWrapTimeDurationRef"),
+            "{functions}"
+        );
     }
 
     /// A class with an underscore field crosses by its fields like any other
@@ -5826,11 +5857,13 @@ mod tests {
         )]));
         let functions = file(&generated, "native_functions.go");
         assert!(!functions.contains("new("), "{functions}");
-        assert!(functions.contains("var zero []int64"), "{functions}");
+        assert!(
+            functions.contains("var zero *bamllib.ListRef[int64, int64, int64]"),
+            "{functions}"
+        );
     }
 
-    /// A union with two list members is sent with its member named (tag
-    /// 16), so the library never has to pick between them.
+    /// A union with two list members crosses as Bridge3 `UnionInput` / `UnionRef`.
     #[test]
     fn unions_of_two_lists_name_their_member() {
         let ambiguous =
@@ -5844,13 +5877,10 @@ mod tests {
         assert!(functions.contains("func Takes("), "{functions}");
         assert!(functions.contains("func Gives("), "{functions}");
         assert!(
-            functions.contains("w.U8(bamllib.TagMember)\n\t\tw.U32(0)"),
+            functions.contains("BAMLEncodeIntListOrStringListMixed"),
             "{functions}"
         );
-        assert!(
-            functions.contains("w.U8(bamllib.TagMember)\n\t\tw.U32(1)"),
-            "{functions}"
-        );
+        assert!(functions.contains("switch r.Arm("), "{functions}");
     }
 
     fn callable(params: Vec<(Option<&str>, Ty)>, ret: Ty, throws: Ty) -> Ty {
@@ -5958,20 +5988,20 @@ mod tests {
         let functions = file(&generated, "native_functions.go");
         let manifest = file(&generated, "native/native.go");
         assert!(
-            functions.contains("w.HostFn(native.Program, applyFCallback(f))"),
+            functions.contains("w.HostFn(native.Program, bridge3HostFn(f))"),
             "{functions}"
         );
-        assert!(functions.contains("if !r.Count(1) {"), "{functions}");
+        assert!(functions.contains("if !args.Count(1) {"), "{functions}");
         assert!(
             manifest.contains(r#"Params: []string{"fn(int)->int", "int"}"#),
             "{manifest}"
         );
         assert!(
-            functions.contains("baml_go.NewReturnedFunction(baml_go.NativeFunction(h)"),
+            functions.contains("bridge3Closure(r.Handle())"),
             "{functions}"
         );
         assert!(
-            functions.contains("native.Program.BeginValue(ctx, h, timeout, cancel...)"),
+            functions.contains("native.Program.BeginValueRef(ctx, h, timeout, cancel...)"),
             "{functions}"
         );
         if skipped

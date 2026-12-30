@@ -309,7 +309,7 @@ impl Host {
             let mut buf = vec![0u8; n];
             assert_eq!(describe(buf.as_mut_ptr(), n), n);
             let describe: Json = serde_json::from_slice(&buf).expect("describe JSON");
-            assert_eq!(describe["format"], 5, "a library of another format");
+            assert_eq!(describe["format"], 6, "a library of another format");
             let ids = describe["functions"]
                 .as_array()
                 .unwrap()
@@ -1037,7 +1037,7 @@ fn exports_only_the_c_functions() {
         let found = unsafe { lib.get::<*const u8>(name.as_bytes()) }.is_ok();
         assert!(!found, "{name} must not be exported");
     }
-    // Exactly 16 global symbols defined by the library.
+    // Exactly 58 global symbols defined by the library (16 base + 42 Bridge3 v1).
     let tool = "nm";
     let args: &[&str] = if cfg!(target_os = "macos") {
         &["-gU"]
@@ -1055,7 +1055,7 @@ fn exports_only_the_c_functions() {
             .iter()
             .filter(|n| n.trim_start_matches('_').starts_with("baml_lib_"))
             .count();
-        assert_eq!(ours, 16, "{text}");
+        assert_eq!(ours, 58, "{text}");
         let others: Vec<&&str> = names
             .iter()
             .filter(|n| {
@@ -3001,7 +3001,7 @@ fn describe_lists_capabilities_and_the_cancel_token() {
     let h = main_host();
     assert_eq!(
         h.describe["capabilities"],
-        json!(["instantiate", "call_options", "sysops"])
+        json!(["instantiate", "call_options", "sysops", "handles"])
     );
     for m in ["new", "any", "cancel", "is_cancelled"] {
         assert!(

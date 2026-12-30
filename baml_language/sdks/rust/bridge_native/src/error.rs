@@ -79,6 +79,92 @@ pub enum Error<E = Infallible> {
         /// The library's message.
         message: String,
     },
+    /// A Bridge3 handle operation failed (stale handle, index out of bounds,
+    /// key not found, cycle during snapshot, type mismatch, etc.).
+    Handle(HandleError),
+}
+
+impl<E> Error<E> {
+    /// Returns `true` when this error is a cycle detected during `.snapshot()`.
+    pub fn is_cycle_error(&self) -> bool {
+        matches!(self, Error::Handle(HandleError::Cycle { .. }))
+    }
+
+    /// Returns `true` when this error indicates a stale or released handle.
+    pub fn is_stale_handle(&self) -> bool {
+        matches!(self, Error::Handle(HandleError::StaleHandle { .. }))
+    }
+}
+
+/// Errors returned by Bridge3 handle operations (`field_get`, `list_get`,
+/// `snapshot`, `map_get`, `bytes_write_at`, etc.).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HandleError {
+    /// The handle is unknown, already released, or invalidated by runtime shutdown.
+    StaleHandle { handle_id: u64, message: String },
+    /// A list, bytes, string, or tuple index/range was out of bounds.
+    IndexOutOfBounds { message: String },
+    /// A map key was not found.
+    KeyNotFound { message: String },
+    /// A cycle was detected while snapshotting a live object graph.
+    Cycle { message: String },
+    /// The handle's runtime type did not match the expected type or field type.
+    TypeMismatch { message: String },
+    /// The requested field was not found on the instance.
+    FieldNotFound { message: String },
+    /// The operation is not valid on this handle kind or state.
+    InvalidOperation { message: String },
+    /// The BAML library has not been initialized or has been shut down.
+    RuntimeShutdown { message: String },
+    /// Another error code returned by a handle C ABI function.
+    Unknown { code: i32, message: String },
+}
+
+impl fmt::Display for HandleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HandleError::StaleHandle { handle_id, message } => {
+                if message.is_empty() {
+                    write!(f, "stale or released BAML handle {handle_id}")
+                } else {
+                    write!(f, "stale or released BAML handle {handle_id}: {message}")
+                }
+            }
+            HandleError::IndexOutOfBounds { message } => {
+                write!(f, "index out of bounds: {message}")
+            }
+            HandleError::KeyNotFound { message } => write!(f, "key not found: {message}"),
+            HandleError::Cycle { message } => {
+                if message.is_empty() {
+                    write!(f, "cycle detected while snapshotting BAML object graph")
+                } else {
+                    write!(f, "cycle detected: {message}")
+                }
+            }
+            HandleError::TypeMismatch { message } => write!(f, "type mismatch: {message}"),
+            HandleError::FieldNotFound { message } => write!(f, "field not found: {message}"),
+            HandleError::InvalidOperation { message } => write!(f, "invalid operation: {message}"),
+            HandleError::RuntimeShutdown { message } => {
+                if message.is_empty() {
+                    write!(f, "BAML library is not initialized or has shut down")
+                } else {
+                    write!(f, "BAML library shut down: {message}")
+                }
+            }
+            HandleError::Unknown { code, message } => {
+                write!(f, "BAML handle operation failed (code {code}): {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for HandleError {}
+
+impl<E> From<HandleError> for Error<E> {
+    fn from(e: HandleError) -> Self {
+        Error::Handle(e)
+    }
 }
 
 impl<E: fmt::Debug> fmt::Display for Error<E> {
@@ -109,6 +195,7 @@ impl<E: fmt::Debug> fmt::Display for Error<E> {
                 "a blocking BAML function was called from inside an async runtime"
             ),
             Error::Refused { message } => write!(f, "the BAML library refused the call: {message}"),
+            Error::Handle(e) => write!(f, "BAML handle error: {e}"),
         }
     }
 }
@@ -122,6 +209,7 @@ impl<E: fmt::Debug> std::error::Error for Error<E> {
             Error::Argument(e) => Some(e),
             Error::Decode(e) => Some(e),
             Error::Sdk(e) => Some(e),
+            Error::Handle(e) => Some(e),
             Error::CalledSyncFromAsync | Error::Refused { .. } => None,
         }
     }
@@ -147,7 +235,7 @@ impl<E> From<SdkError> for Error<E> {
 
 /// The value a BAML call threw or panicked with, decoded from the library's
 /// self-describing form.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct ThrownValue {
     value: Arc<Value>,
     /// The call ended `Panicked` (or `Cancelled`, `TimedOut`), not `Threw`.
@@ -156,6 +244,17 @@ pub struct ThrownValue {
     /// The panic as the library wrote it (self-describing), passed back
     /// unchanged by a callback that forwards it.
     bytes: Option<Arc<[u8]>>,
+    /// Live handle when the thrown value crossed in ref mode (`TAG_REF_HANDLE`).
+    ref_handle: Option<(super::handles::ObjectHandle, u8, u32)>,
+}
+
+impl PartialEq for ThrownValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+            && self.panic == other.panic
+            && self.message == other.message
+            && self.bytes == other.bytes
+    }
 }
 
 impl ThrownValue {
@@ -166,6 +265,7 @@ impl ThrownValue {
             panic: false,
             message,
             bytes: None,
+            ref_handle: None,
         }
     }
 
@@ -175,12 +275,39 @@ impl ThrownValue {
             panic: true,
             message: message.into(),
             bytes: None,
+            ref_handle: None,
         }
     }
 
     pub(crate) fn with_bytes(mut self, bytes: &[u8]) -> Self {
         self.bytes = Some(bytes.into());
         self
+    }
+
+    pub(crate) fn with_ref_handle(
+        mut self,
+        handle: super::handles::ObjectHandle,
+        kind: u8,
+        type_id: u32,
+    ) -> Self {
+        self.ref_handle = Some((handle, kind, type_id));
+        self
+    }
+
+    /// Attempts to downcast a thrown ref-mode handle to a concrete `*Ref` type
+    /// (for example `InvalidAgeRef` in S10).
+    pub fn downcast<T: super::handles::RefObject>(&self) -> Option<T> {
+        let (handle, kind, type_id) = self.ref_handle.as_ref()?;
+        if *kind != T::expected_handle_kind() {
+            return None;
+        }
+        if let Some(expected_name) = T::expected_type_name() {
+            let actual_name = handle.linked().described(*type_id)?.qualified.as_str();
+            if actual_name != expected_name {
+                return None;
+            }
+        }
+        T::from_object_handle(handle.clone()).ok()
     }
 
     pub(crate) fn bytes(&self) -> Option<&[u8]> {

@@ -454,6 +454,12 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
         }
     });
 
+    let bridge3_union = if ctx.analysis.backend == crate::Backend::Native {
+        crate::bridge3::emit_union_ref(union_enum, ctx)
+    } else {
+        TokenStream::new()
+    };
+
     Ok(quote! {
         #derives
         pub enum #ident #bounded_generics {
@@ -467,6 +473,8 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
         #serde_impls
 
         #conversions
+
+        #bridge3_union
     })
 }
 

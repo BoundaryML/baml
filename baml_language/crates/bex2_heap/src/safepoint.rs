@@ -26,8 +26,8 @@ use bex2_heap_types::{
 
 use crate::{
     collector::{
-        CollectOutcome, ExtraRootVisitorFn, ExtraStackMapRootVisitorFn, GcMode, MutatorRootSet,
-        RootVisitor, StopTheWorldRoots, collect_stop_the_world_with_mode,
+        CollectOutcome, ExtraRootVisitorFn, ExtraStackMapRootVisitorFn, ExtraWeakRootVisitorFn,
+        GcMode, MutatorRootSet, RootVisitor, StopTheWorldRoots, collect_stop_the_world_with_mode,
     },
     heap::{Heap, compute_tlab_size, is_droppable_layout, is_noscan_layout},
     large_object_space::LARGE_OBJECT_THRESHOLD,
@@ -175,6 +175,7 @@ struct StwState {
     stack_maps: StackMaps,
     extra_visitors: Vec<(ExtraRootVisitorFn, usize)>,
     extra_stack_map_visitors: Vec<(ExtraStackMapRootVisitorFn, usize)>,
+    extra_weak_visitors: Vec<(ExtraWeakRootVisitorFn, usize)>,
     on_gc_complete: Option<OnGcCompleteHook>,
     on_finalizers_enqueued: Option<(OnFinalizersEnqueuedFn, usize)>,
 }
@@ -218,6 +219,7 @@ impl SafepointCoordinator {
                 stack_maps,
                 extra_visitors: Vec::new(),
                 extra_stack_map_visitors: Vec::new(),
+                extra_weak_visitors: Vec::new(),
                 on_gc_complete: None,
                 on_finalizers_enqueued: None,
             }),
@@ -404,7 +406,41 @@ impl SafepointCoordinator {
             .retain(|&(f, ctx)| !(f as usize == visitor as usize && ctx == target));
     }
 
-    /// Removes all registered extra root visitors.
+    /// Appends an extra weak root visitor invoked during every Stop-The-World GC
+    /// after strong tracing/evacuation completes.
+    ///
+    /// # Safety
+    /// `context` must remain valid until unregistered via
+    /// [`Self::remove_extra_weak_root_visitor`] or [`Self::clear_extra_root_visitors`].
+    pub unsafe fn add_extra_weak_root_visitor(
+        &self,
+        visitor: ExtraWeakRootVisitorFn,
+        context: *const c_void,
+    ) {
+        let mut guard = self.state_lock.lock().unwrap();
+        while guard.active {
+            guard = self.stw_done_cv.wait(guard).unwrap();
+        }
+        guard.extra_weak_visitors.push((visitor, context as usize));
+    }
+
+    /// Removes a previously added weak root visitor matching `(visitor, context)`.
+    pub fn remove_extra_weak_root_visitor(
+        &self,
+        visitor: ExtraWeakRootVisitorFn,
+        context: *const c_void,
+    ) {
+        let mut guard = self.state_lock.lock().unwrap();
+        while guard.active {
+            guard = self.stw_done_cv.wait(guard).unwrap();
+        }
+        let target = context as usize;
+        guard
+            .extra_weak_visitors
+            .retain(|&(f, ctx)| !(f as usize == visitor as usize && ctx == target));
+    }
+
+    /// Removes all registered extra root visitors (strong, stack-map, and weak).
     pub fn clear_extra_root_visitors(&self) {
         let mut guard = self.state_lock.lock().unwrap();
         while guard.active {
@@ -412,6 +448,7 @@ impl SafepointCoordinator {
         }
         guard.extra_visitors.clear();
         guard.extra_stack_map_visitors.clear();
+        guard.extra_weak_visitors.clear();
     }
 
     /// Refreshes every registered mutator's cached `card_table_bias` after a
@@ -912,12 +949,18 @@ impl SafepointCoordinator {
             .iter()
             .map(|&(f, ctx)| (f, ctx as *const c_void))
             .collect();
+        let extra_weak_visitors: Vec<(ExtraWeakRootVisitorFn, *const c_void)> = guard
+            .extra_weak_visitors
+            .iter()
+            .map(|&(f, ctx)| (f, ctx as *const c_void))
+            .collect();
 
         let stw_roots = StopTheWorldRoots {
             stack_maps: &guard.stack_maps,
             mutators: &mutator_roots,
             extra_visitors: &extra_visitors,
             extra_stack_map_visitors: &extra_stack_map_visitors,
+            extra_weak_visitors: &extra_weak_visitors,
         };
 
         let mut stw = unsafe { StwGuard::new() };

@@ -1519,6 +1519,7 @@ fn union_type_component(ty: &GoTy, names: &GoNames) -> String {
             .join("Or"),
         GoTy::Tuple(key) => tuple_type_component(key, names),
         GoTy::Function(_) => "Function".into(),
+        GoTy::Future { value } => format!("Future{}", union_type_component(value, names)),
         GoTy::Unsupported => "Unsupported".into(),
     }
 }
@@ -1586,6 +1587,10 @@ fn hash_go_ty(hash: &mut StableFnv, ty: &GoTy) {
         }
         GoTy::Stream { value } => {
             hash.byte(24);
+            hash_go_ty(hash, value);
+        }
+        GoTy::Future { value } => {
+            hash.byte(25);
             hash_go_ty(hash, value);
         }
         GoTy::TypeVar(name) => {

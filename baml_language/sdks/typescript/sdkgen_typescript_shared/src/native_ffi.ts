@@ -66,6 +66,51 @@ export interface NativeLib {
   sysopComplete?: (opId: number, status: number, data: Uint8Array, len: number) => number;
   /** The library's counters (JSON), for tests and monitoring. */
   stats(): any;
+  /** Raw SHA-256 interface digest (32 bytes -> 64-char hex string). */
+  interfaceDigest(): string;
+  /** Last Bridge3 handle-op error JSON from TLS. */
+  lastError(): string;
+  alloc?: (typeId: number, bytes: Uint8Array, len: number, outHandle: Buffer) => number;
+  allocTyped?: (typeJson: Uint8Array, typeJsonLen: number, bytes: Uint8Array, len: number, outHandle: Buffer) => number;
+  snapshot?: (handle: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
+  repr?: (handle: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
+  fieldGet?: (handle: bigint, expectedTypeId: number, fieldIdx: number, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
+  fieldSet?: (handle: bigint, expectedTypeId: number, fieldIdx: number, bytes: Uint8Array, len: number) => number;
+  listLen?: (handle: bigint, outLen: Buffer) => number;
+  listGet?: (handle: bigint, index: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
+  listSet?: (handle: bigint, index: bigint, bytes: Uint8Array, len: number) => number;
+  listInsert?: (handle: bigint, index: bigint, bytes: Uint8Array, len: number) => number;
+  listPush?: (handle: bigint, bytes: Uint8Array, len: number) => number;
+  listPop?: (handle: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
+  listRemove?: (handle: bigint, index: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
+  listSlice?: (handle: bigint, start: bigint, end: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
+  listClear?: (handle: bigint) => number;
+  mapLen?: (handle: bigint, outLen: Buffer) => number;
+  mapHas?: (handle: bigint, key: Uint8Array, keyLen: number, outPresent: Buffer) => number;
+  mapGet?: (handle: bigint, key: Uint8Array, keyLen: number, outPresent: Buffer, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
+  mapSet?: (handle: bigint, key: Uint8Array, keyLen: number, val: Uint8Array, valLen: number) => number;
+  mapDelete?: (handle: bigint, key: Uint8Array, keyLen: number, outPresent: Buffer, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
+  mapKeys?: (handle: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
+  mapEntries?: (handle: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
+  mapClear?: (handle: bigint) => number;
+  bytesLen?: (handle: bigint, outLen: Buffer) => number;
+  bytesReadAt?: (handle: bigint, offset: bigint, out: Buffer, cap: number, outRead: Buffer) => number;
+  bytesWriteAt?: (handle: bigint, offset: bigint, data: Uint8Array, len: number) => number;
+  stringLen?: (handle: bigint, outLen: Buffer) => number;
+  stringReadUtf8?: (handle: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
+  bigintFromWords?: (negative: number, leMag: Uint8Array, len: number, outHandle: Buffer) => number;
+  bigintToWords?: (handle: bigint, outNegative: Buffer, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
+  tupleLen?: (handle: bigint, outLen: Buffer) => number;
+  tupleGet?: (handle: bigint, index: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
+  handleRetain?: (handle: bigint) => number;
+  handleKind?: (handle: bigint, outKind: Buffer) => number;
+  handleTypeId?: (handle: bigint, outTypeId: Buffer) => number;
+  handleSame?: (a: bigint, b: bigint, outSame: Buffer) => number;
+  handleDowngrade?: (handle: bigint, outWeak: Buffer) => number;
+  handleUpgrade?: (weak: bigint, outHandle: Buffer) => number;
+  handleWeakRelease?: (weak: bigint) => number;
+  futureAwait?: (handle: bigint, flags: number, timeoutMs: bigint, outCall: Buffer) => number;
+  futureCancel?: (handle: bigint, outCancelled: Buffer) => number;
   /** Derives a function from a generic one: the `baml_lib_instantiate`
    * code; the derived id goes to `derived` (u64), the description (or the
    * refusal) to `out`, its length to `len` (size_t). Undefined when the
@@ -142,6 +187,56 @@ export function loadLibrary(libPath: string, packageDir: string): NativeLib {
     "int32 baml_lib_reply_sync(uint64 reply, uint32 status, void *bytes, size_t len, void *out, size_t cap, void *result)",
   );
   const stats = f("size_t baml_lib_stats(void *out, size_t cap)");
+  const opt = (sig: string) => {
+    try {
+      return f(sig);
+    } catch {
+      return undefined;
+    }
+  };
+  const interfaceDigestFn = opt("size_t baml_lib_interface_digest(void *out, size_t cap)");
+  const lastErrorFn = opt("size_t baml_lib_last_error(void *out, size_t cap)");
+  const alloc = opt("int32 baml_lib_alloc(uint32 typeId, void *bytes, size_t len, void *outHandle)");
+  const allocTyped = opt("int32 baml_lib_alloc_typed(void *typeJson, size_t typeJsonLen, void *bytes, size_t len, void *outHandle)");
+  const snapshot = opt("int32 baml_lib_snapshot(uint64 handle, void *out, size_t cap, void *outLen, void *outTakeId)");
+  const repr = opt("int32 baml_lib_repr(uint64 handle, void *out, size_t cap, void *outLen, void *outTakeId)");
+  const fieldGet = opt("int32 baml_lib_field_get(uint64 handle, uint32 expectedTypeId, uint32 fieldIdx, void *out, size_t cap, void *outLen, void *outTakeId)");
+  const fieldSet = opt("int32 baml_lib_field_set(uint64 handle, uint32 expectedTypeId, uint32 fieldIdx, void *bytes, size_t len)");
+  const listLen = opt("int32 baml_lib_list_len(uint64 handle, void *outLen)");
+  const listGet = opt("int32 baml_lib_list_get(uint64 handle, uint64 index, void *out, size_t cap, void *outLen, void *outTakeId)");
+  const listSet = opt("int32 baml_lib_list_set(uint64 handle, uint64 index, void *bytes, size_t len)");
+  const listInsert = opt("int32 baml_lib_list_insert(uint64 handle, uint64 index, void *bytes, size_t len)");
+  const listPush = opt("int32 baml_lib_list_push(uint64 handle, void *bytes, size_t len)");
+  const listPop = opt("int32 baml_lib_list_pop(uint64 handle, void *out, size_t cap, void *outLen, void *outTakeId)");
+  const listRemove = opt("int32 baml_lib_list_remove(uint64 handle, uint64 index, void *out, size_t cap, void *outLen, void *outTakeId)");
+  const listSlice = opt("int32 baml_lib_list_slice(uint64 handle, uint64 start, uint64 end, void *out, size_t cap, void *outLen, void *outTakeId)");
+  const listClear = opt("int32 baml_lib_list_clear(uint64 handle)");
+  const mapLen = opt("int32 baml_lib_map_len(uint64 handle, void *outLen)");
+  const mapHas = opt("int32 baml_lib_map_has(uint64 handle, void *key, size_t keyLen, void *outPresent)");
+  const mapGet = opt("int32 baml_lib_map_get(uint64 handle, void *key, size_t keyLen, void *outPresent, void *out, size_t cap, void *outLen, void *outTakeId)");
+  const mapSet = opt("int32 baml_lib_map_set(uint64 handle, void *key, size_t keyLen, void *val, size_t valLen)");
+  const mapDelete = opt("int32 baml_lib_map_delete(uint64 handle, void *key, size_t keyLen, void *outPresent, void *out, size_t cap, void *outLen, void *outTakeId)");
+  const mapKeys = opt("int32 baml_lib_map_keys(uint64 handle, void *out, size_t cap, void *outLen, void *outTakeId)");
+  const mapEntries = opt("int32 baml_lib_map_entries(uint64 handle, void *out, size_t cap, void *outLen, void *outTakeId)");
+  const mapClear = opt("int32 baml_lib_map_clear(uint64 handle)");
+  const bytesLen = opt("int32 baml_lib_bytes_len(uint64 handle, void *outLen)");
+  const bytesReadAt = opt("int32 baml_lib_bytes_read_at(uint64 handle, uint64 offset, void *out, size_t cap, void *outRead)");
+  const bytesWriteAt = opt("int32 baml_lib_bytes_write_at(uint64 handle, uint64 offset, void *data, size_t len)");
+  const stringLen = opt("int32 baml_lib_string_len(uint64 handle, void *outLen)");
+  const stringReadUtf8 = opt("int32 baml_lib_string_read_utf8(uint64 handle, void *out, size_t cap, void *outLen, void *outTakeId)");
+  const bigintFromWords = opt("int32 baml_lib_bigint_from_words(uint8 negative, void *leMag, size_t len, void *outHandle)");
+  const bigintToWords = opt("int32 baml_lib_bigint_to_words(uint64 handle, void *outNegative, void *out, size_t cap, void *outLen, void *outTakeId)");
+  const tupleLen = opt("int32 baml_lib_tuple_len(uint64 handle, void *outLen)");
+  const tupleGet = opt("int32 baml_lib_tuple_get(uint64 handle, uint64 index, void *out, size_t cap, void *outLen, void *outTakeId)");
+  const handleRetain = opt("int32 baml_lib_handle_retain(uint64 handle)");
+  const handleKind = opt("int32 baml_lib_handle_kind(uint64 handle, void *outKind)");
+  const handleTypeId = opt("int32 baml_lib_handle_type_id(uint64 handle, void *outTypeId)");
+  const handleSame = opt("int32 baml_lib_handle_same(uint64 a, uint64 b, void *outSame)");
+  const handleDowngrade = opt("int32 baml_lib_handle_downgrade(uint64 handle, void *outWeak)");
+  const handleUpgrade = opt("int32 baml_lib_handle_upgrade(uint64 weak, void *outHandle)");
+  const handleWeakRelease = opt("int32 baml_lib_handle_weak_release(uint64 weak)");
+  const futureAwait = opt("int32 baml_lib_future_await(uint64 handle, uint32 flags, uint64 timeoutMs, void *outCall)");
+  const futureCancel = opt("int32 baml_lib_future_cancel(uint64 handle, void *outCancelled)");
   let instantiate: any;
   try {
     instantiate = f(
@@ -199,5 +294,69 @@ export function loadLibrary(libPath: string, packageDir: string): NativeLib {
         if (n <= cap) return JSON.parse(out.toString("utf8", 0, n));
       }
     },
+    interfaceDigest: () => {
+      if (interfaceDigestFn === undefined) return "";
+      const n = Number(interfaceDigestFn(null, 0));
+      if (n <= 0) return "";
+      const out = Buffer.alloc(n);
+      interfaceDigestFn(out, n);
+      return out.subarray(0, n).toString("hex");
+    },
+    lastError: () => {
+      if (lastErrorFn === undefined) return "";
+      const n = Number(lastErrorFn(null, 0));
+      if (n <= 0) return "";
+      const out = Buffer.alloc(n);
+      const got = Number(lastErrorFn(out, n));
+      if (got <= 0) return "";
+      const raw = out.toString("utf8", 0, Math.min(got, n));
+      try {
+        const doc = JSON.parse(raw);
+        return typeof doc?.message === "string" && doc.message.length > 0 ? doc.message : raw;
+      } catch {
+        return raw;
+      }
+    },
+    alloc,
+    allocTyped,
+    snapshot,
+    repr,
+    fieldGet,
+    fieldSet,
+    listLen,
+    listGet,
+    listSet,
+    listInsert,
+    listPush,
+    listPop,
+    listRemove,
+    listSlice,
+    listClear,
+    mapLen,
+    mapHas,
+    mapGet,
+    mapSet,
+    mapDelete,
+    mapKeys,
+    mapEntries,
+    mapClear,
+    bytesLen,
+    bytesReadAt,
+    bytesWriteAt,
+    stringLen,
+    stringReadUtf8,
+    bigintFromWords,
+    bigintToWords,
+    tupleLen,
+    tupleGet,
+    handleRetain,
+    handleKind,
+    handleTypeId,
+    handleSame,
+    handleDowngrade,
+    handleUpgrade,
+    handleWeakRelease,
+    futureAwait,
+    futureCancel,
   };
 }

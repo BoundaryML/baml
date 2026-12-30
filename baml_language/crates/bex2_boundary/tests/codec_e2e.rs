@@ -447,7 +447,7 @@ fn dyn_map(w: W, entries: &[(&str, &str)]) -> W {
 #[test]
 fn describe_lists_functions_and_types() {
     let (_g, h) = host();
-    assert_eq!(h.s.describe["format"], 5);
+    assert_eq!(h.s.describe["format"], 6);
     let f = h.func("with_default");
     assert_eq!(f["params"][0]["name"], "a");
     assert_eq!(f["params"][1]["has_default"], true);

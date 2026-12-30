@@ -36,6 +36,8 @@ const (
 	TagHostFn       = 15
 	TagMember       = 16
 	TagHostValue    = 17
+	TagType         = 18
+	TagRefHandle    = 19
 )
 
 // Writer appends values in the byte format. Its buffer belongs to the call
@@ -104,6 +106,33 @@ func (w *Writer) Handle(h *Handle) {
 	w.pins = append(w.pins, h)
 	w.B = binary.LittleEndian.AppendUint64(w.B, h.id)
 }
+
+// RefHandle writes a self-describing Bridge3 ref handle (TagRefHandle = 19,
+// u64 handle_id, u8 kind, u32 type_id) and pins h until the call ends.
+func (w *Writer) RefHandle(h *Handle, kind uint8, typeID uint32) {
+	w.U8(TagRefHandle)
+	w.Handle(h)
+	w.U8(kind)
+	w.U32(typeID)
+}
+
+// MixedHandle writes ValueHandle (1) followed by the u64 handle id for a
+// Bridge3 mixed typed position.
+func (w *Writer) MixedHandle(h *Handle) {
+	w.U8(ValueHandle)
+	w.Handle(h)
+}
+
+// MixedInline writes ValueInline (0) before an inline value body in a
+// Bridge3 mixed typed position.
+func (w *Writer) MixedInline() { w.U8(ValueInline) }
+
+// ArgMode writes a Bridge3 argument framing byte (ArgOmitted, ArgPresent,
+// ArgHandle, or ArgMixed).
+func (w *Writer) ArgMode(mode uint8) { w.U8(mode) }
+
+// U64 writes a little-endian uint64.
+func (w *Writer) U64(x uint64) { w.B = binary.LittleEndian.AppendUint64(w.B, x) }
 
 // pinHandle pins a handle whose id is already present in forwarded reply
 // bytes, keeping it valid until the reply is accepted or rolled back.
@@ -637,12 +666,17 @@ func (r *Reader) TypeID(t int) bool {
 }
 
 // Handle reads a handle the library issued (a function value, an opaque
-// instance); Go owns it from here on.
+// instance, or a Bridge3 Ref handle); Go owns it from here on.
 func (r *Reader) Handle() *Handle {
 	id := uint64(r.I64())
 	if r.err != nil {
 		return nil
 	}
+	return r.AdoptHandle(id)
+}
+
+// AdoptHandle adopts an already-read non-zero handle id into Go ownership.
+func (r *Reader) AdoptHandle(id uint64) *Handle {
 	if id == 0 {
 		r.Failf("a zero handle")
 		return nil
@@ -654,6 +688,29 @@ func (r *Reader) Handle() *Handle {
 		r.handles = append(r.handles, h)
 	}
 	return h
+}
+
+// PeekRefHandle inspects a TagRefHandle (19) record without consuming bytes or
+// taking ownership of the handle id (safe for trial union decoding).
+func (r *Reader) PeekRefHandle() (hid uint64, kind uint8, typeID uint32, ok bool) {
+	if r.err != nil || len(r.B)-r.P < 14 || r.B[r.P] != TagRefHandle {
+		return 0, 0, 0, false
+	}
+	hid = binary.LittleEndian.Uint64(r.B[r.P+1:])
+	kind = r.B[r.P+9]
+	typeID = binary.LittleEndian.Uint32(r.B[r.P+10:])
+	return hid, kind, typeID, true
+}
+
+// RefHandle reads a TagRefHandle (19) record and adopts the handle.
+func (r *Reader) RefHandle() (h *Handle, kind uint8, typeID uint32) {
+	if r.Tag(TagRefHandle) != TagRefHandle {
+		return nil, 0, 0
+	}
+	h = r.Handle()
+	kind = r.U8()
+	typeID = r.U32()
+	return h, kind, typeID
 }
 
 func (r *Reader) nextExpectedType() *TypeNode {

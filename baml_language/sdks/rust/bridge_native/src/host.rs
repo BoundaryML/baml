@@ -946,6 +946,11 @@ impl Drop for CatchPanic {
 /// When `has_cancel` is `true`, parking is bounded to a short poll interval so
 /// external cancel-token firing is observed promptly even when `deadline` is
 /// `None`.
+pub(crate) fn block_on_simple<F: Future>(future: F) -> F::Output {
+    block_on_cancellable(future, None, false, || false)
+        .expect("non-cancellable future always completes")
+}
+
 pub(crate) fn block_on_cancellable<F: Future>(
     future: F,
     deadline: Option<Instant>,

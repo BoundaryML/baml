@@ -137,6 +137,10 @@ impl Tables {
         tables
     }
 
+    pub(crate) fn type_index_of(&self, name: &Name) -> usize {
+        self.type_number(name)
+    }
+
     fn type_number(&self, name: &Name) -> usize {
         *self
             .type_index
@@ -151,6 +155,12 @@ impl Tables {
 
     fn add_function(&self, name: String, shape: String, local: bool) -> usize {
         let mut functions = self.functions.borrow_mut();
+        if let Some(pos) = functions
+            .iter()
+            .position(|(n, s, l)| *n == name && *s == shape && *l == local)
+        {
+            return pos;
+        }
         functions.push((name, shape, local));
         functions.len() - 1
     }
@@ -356,7 +366,13 @@ fn check_in(
         // A function value inside another value: its handle, callable from
         // the host (`BamlFunction::call`) and sent back as itself.
         Ty::Function { .. } => exact_function(ty, false, analysis).map_err(unsupported),
-        Ty::Future(..) => Err(unsupported("futures need handles")),
+        Ty::Future(val, throws) => {
+            check_in(val, analysis, seen)?;
+            if !matches!(throws.as_ref(), Ty::Never) {
+                check_in(throws, analysis, seen)?;
+            }
+            Ok(())
+        }
         Ty::Interface(..) => Err(unsupported("interfaces")),
         // A type parameter of a generic function or class: the library
         // instantiates the function with the Rust type the caller gives it.
@@ -497,6 +513,10 @@ fn canonical_sort<'t, T>(members: &mut [T], ty_of: impl Fn(&T) -> &'t Ty, analys
 
 /// What makes two union members the same type for the library: its shape,
 /// with aliases looked through (an enum variant is its enum's type there).
+pub(crate) fn shape_of_ty(ty: &Ty, analysis: &Analysis) -> String {
+    member_key(ty, analysis)
+}
+
 fn member_key(ty: &Ty, analysis: &Analysis) -> String {
     let mut out = String::new();
     write_shape(&mut out, ty, analysis);
@@ -637,6 +657,13 @@ fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis) {
             out.push_str(")->");
             write_shape(out, ret, analysis);
             out.push_str("^{");
+            write_throws_shape(out, throws, analysis);
+            out.push('}');
+        }
+        Ty::Future(val, throws) => {
+            out.push_str("future(");
+            write_shape(out, val, analysis);
+            out.push_str(")^{");
             write_throws_shape(out, throws, analysis);
             out.push('}');
         }
@@ -782,6 +809,11 @@ pub(crate) fn type_json(ty: &Ty, analysis: &Analysis) -> TokenStream {
             let members = items.iter().map(|t| type_json(t, analysis));
             quote! { crate::baml_bridge::union_type(::std::vec![#(#members),*]) }
         }
+        Ty::Future(val, throws) => {
+            let of = type_json(val, analysis);
+            let thr = type_json(throws, analysis);
+            quote! { crate::baml_bridge::serde_json::json!({ "kind": "future", "of": #of, "throws": #thr }) }
+        }
         // Not a type a generic function can be instantiated with: the
         // library refuses it by name.
         other => {
@@ -825,6 +857,10 @@ fn recv(place: &TokenStream) -> TokenStream {
 }
 
 /// The typed form, host → library, of `place` (an expression of type `&T`).
+pub(crate) fn encode_value(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStream {
+    encode(ty, place, ctx)
+}
+
 pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStream {
     let analysis = ctx.analysis;
     let v = deref(place);
@@ -983,6 +1019,7 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
                 },
             }
         }
+        Ty::Future(..) => quote! { crate::baml_bridge::EncodeMixed::encode_mixed(#place, __w); },
         other => panic!("native back end: no encoder for `{other}` (checked before emitting)"),
     }
 }
@@ -1128,6 +1165,7 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
                 },
             }
         }
+        Ty::Future(..) => quote! { crate::baml_bridge::DecodeRef::decode_ref(__r)? },
         other => panic!("native back end: no decoder for `{other}` (checked before emitting)"),
     };
     // A class, enum or union reached through an alias that is boxed at
@@ -1307,6 +1345,9 @@ pub(crate) fn encode_dynamic(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> T
                     }
                 },
             }
+        }
+        Ty::Future(..) => {
+            quote! { crate::baml_bridge::codec::EncodeDynamic::encode_dynamic(#place, __w); }
         }
         other => panic!("native back end: no encoder for `{other}` (checked before emitting)"),
     }
@@ -1928,7 +1969,7 @@ pub(crate) fn opaque_class(
             }
         }
     };
-    quote! {
+    let out = quote! {
         #(#docs)*
         #[derive(Clone, PartialEq, Eq, Hash)]
         pub struct #ident(crate::baml_bridge::Handle);
@@ -1982,7 +2023,9 @@ pub(crate) fn opaque_class(
                 __r.handle().map(|handle| ::std::option::Option::Some(Self(handle)))
             }
         }
-    }
+    };
+    let ref_impls = crate::bridge3::emit_opaque_ref_impls(name, analysis);
+    quote! { #out #ref_impls }
 }
 
 /// The codec impls of an enum: the variant's index in declaration order.
@@ -2004,7 +2047,7 @@ pub(crate) fn enum_impls(name: &Name, enum_: &Enum, analysis: &Analysis) -> Toke
     } else {
         quote! { __w.u32(match self { #(#encode_arms,)* }); }
     };
-    quote! {
+    let base = quote! {
         impl crate::baml_bridge::codec::BamlType for #ident {
             fn baml_type() -> crate::baml_bridge::serde_json::Value {
                 crate::baml_bridge::named_type("enum", #qualified, ::std::vec![])
@@ -2051,7 +2094,9 @@ pub(crate) fn enum_impls(name: &Name, enum_: &Enum, analysis: &Analysis) -> Toke
                 crate::baml_bridge::codec::Decode::decode(__r).map(::std::option::Option::Some)
             }
         }
-    }
+    };
+    let ref_impls = crate::bridge3::emit_enum_ref_impls(name, enum_, analysis);
+    quote! { #base #ref_impls }
 }
 
 /// The codecs of a generic union whose arms are all plain payloads, laid out
@@ -3086,6 +3131,151 @@ pub(crate) fn function_bodies(
     Bodies { call, call_with }
 }
 
+fn ty_contains_type_var(ty: &Ty) -> bool {
+    match ty {
+        Ty::TypeVar(_) | Ty::AssociatedTypeProjection { .. } => true,
+        Ty::List(inner) => ty_contains_type_var(inner),
+        Ty::Map { key, value, .. } => ty_contains_type_var(key) || ty_contains_type_var(value),
+        Ty::Union(items) | Ty::Tuple(items) => items.iter().any(ty_contains_type_var),
+        Ty::Class(_, args) => args.iter().any(ty_contains_type_var),
+        Ty::Function {
+            params,
+            ret,
+            throws,
+            ..
+        } => {
+            params.iter().any(|p| ty_contains_type_var(&p.ty))
+                || ty_contains_type_var(ret)
+                || ty_contains_type_var(throws)
+        }
+        Ty::Future(val, err) => ty_contains_type_var(val) || ty_contains_type_var(err),
+        _ => false,
+    }
+}
+
+/// Bridge3 ref-returning function bodies: calls `call_ref` / `call_ref_sync`
+/// (`TARGET_EXPORT | TARGET_RETURN_HANDLE`), encodes arguments with mixed/handle
+/// wire modes (`ARG_HANDLE` / `ARG_MIXED`), and decodes `Ref(T)` results.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn function_bodies_ref(
+    library_fqn: &str,
+    receiver: Option<&(&Name, TokenStream, bool)>,
+    params: &[RefParam<'_>],
+    ret: &Ty,
+    throws: Option<&Ty>,
+    converts: &[TokenStream],
+    control: &proc_macro2::Ident,
+    local: bool,
+    ctx: &TyCtx<'_>,
+) -> Bodies {
+    let analysis = ctx.analysis;
+    let receiver_ty = receiver
+        .as_ref()
+        .map(|(class, _, _)| Ty::Class((*class).clone(), Box::new([])));
+    let mut shape_params: Vec<(&str, &Ty, bool)> = Vec::new();
+    if let Some(ty) = &receiver_ty {
+        shape_params.push(("self", ty, false));
+    }
+    shape_params.extend(params.iter().map(|p| (p.baml_name, p.ty, p.has_default)));
+    let shape = function_shape(&shape_params, ret, &[], analysis);
+    let number = analysis
+        .native
+        .add_function(library_fqn.to_string(), shape, local);
+
+    let call_options = quote::format_ident!("__baml_b3_call_options");
+    let mut writes = Vec::new();
+    if let Some((_, value, is_ref_handle)) = &receiver {
+        if *is_ref_handle {
+            writes.push(quote! {
+                crate::baml_bridge::EncodeMixed::encode_arg(#value, __w);
+            });
+        } else {
+            writes.push(quote! {
+                __w.present();
+                crate::baml_bridge::codec::Encode::encode(#value, __w);
+            });
+        }
+    }
+    for p in params {
+        let name = p.baml_name;
+        let check = quote! {
+            if let ::std::option::Option::Some(__baml_b3_err) = __w.take_error() {
+                return ::std::result::Result::Err(crate::baml_bridge::ArgumentError {
+                    name: ::std::string::String::from(#name),
+                    error: __baml_b3_err,
+                });
+            }
+        };
+        let write_stmt = &p.encode_arg;
+        writes.push(quote! {
+            #write_stmt
+            #check
+        });
+    }
+
+    let ret_body = crate::bridge3::decode_ref_typed_expr(ret, ctx);
+    let filtered = throws.and_then(|ty| unions::filter_throws_type(ty, analysis));
+    let thrown_body = match filtered.as_ref() {
+        Some(ty) => {
+            if !ty_contains_type_var(ty)
+                && let Ok(rty) = crate::bridge3::ref_ty(ty, ctx)
+            {
+                quote! { <#rty as crate::baml_bridge::codec::FromDynamic>::from_dynamic(__r) }
+            } else {
+                let read =
+                    thrown(ty, ctx).unwrap_or_else(|| quote! { ::std::option::Option::None });
+                quote! { ::std::result::Result::Ok(#read) }
+            }
+        }
+        None => quote! { ::std::result::Result::Ok(::std::option::Option::None) },
+    };
+
+    let args = quote! {
+        |__w: &mut crate::baml_bridge::Writer<'_>| -> ::std::result::Result<(), crate::baml_bridge::ArgumentError> {
+            #(#writes)*
+            ::std::result::Result::Ok(())
+        },
+        |__r: &mut crate::baml_bridge::Reader<'_>| #ret_body,
+        |__r: &mut crate::baml_bridge::Reader<'_>| #thrown_body,
+    };
+
+    let is_async = analysis.client_mode == crate::ClientMode::Async;
+    let call_method = if is_async {
+        quote! { call_ref }
+    } else {
+        quote! { call_ref_sync }
+    };
+    let await_suffix = if is_async {
+        quote! { .await }
+    } else {
+        TokenStream::new()
+    };
+    let call = quote! {
+        #(#converts)*
+        crate::_native::library()
+            .map_err(crate::baml_bridge::Error::Sdk)?
+            .#call_method(#number, crate::baml_bridge::CallOptions::new(), #args)
+            #await_suffix
+    };
+    let call_with = quote! {
+        #(#converts)*
+        let #call_options: crate::baml_bridge::CallOptions = ::std::convert::Into::<crate::BamlOptions>::into(#control).into();
+        crate::_native::library()
+            .map_err(crate::baml_bridge::Error::Sdk)?
+            .#call_method(#number, #call_options, #args)
+            #await_suffix
+    };
+    Bodies { call, call_with }
+}
+
+/// One parameter of a Bridge3 ref-returning binding.
+pub(crate) struct RefParam<'a> {
+    pub(crate) baml_name: &'a str,
+    pub(crate) ty: &'a Ty,
+    pub(crate) has_default: bool,
+    pub(crate) encode_arg: TokenStream,
+}
+
 // ───────────── crate files ─────────────
 
 /// `src/_native.rs`: the program tables and the library slot.
@@ -3162,6 +3352,11 @@ pub(crate) fn render_native_module(analysis: &Analysis, lib_name: &str) -> Strin
             pub fn library_handle() -> ::std::result::Result<&'static crate::baml_bridge::Library, crate::baml_bridge::Error> {
                 LIBRARY.get().map_err(crate::baml_bridge::Error::Sdk)
             }
+
+            /// Runtime ABI metadata (`format`, `capabilities`, `interface_digest`, `handles`).
+            pub fn abi_info() -> ::std::result::Result<crate::baml_bridge::AbiInfo, crate::baml_bridge::Error> {
+                LIBRARY.abi_info().map_err(crate::baml_bridge::Error::Sdk)
+            }
         },
     )
 }
@@ -3214,7 +3409,12 @@ pub(crate) fn root_items(analysis: &Analysis) -> TokenStream {
     };
     quote! {
         mod _native;
-        pub use _native::{init, init_with_config, init_with_path, library_handle, library_path};
+        pub use _native::{abi_info, init, init_with_config, init_with_path, library_handle, library_path};
+        pub use crate::baml_bridge::{
+            AbiInfo, BigIntArg, BigIntRef, BytesArg, BytesRef, FnRef, FutureRef, HandleError,
+            ListRef, MapRef, MaybeArg, RefObject, StringArg, StringRef, TupleRef, WeakRef,
+        };
+        pub type BamlError<E = ::core::convert::Infallible> = crate::baml_bridge::Error<E>;
         /// The embedded BAML native runtime this SDK calls into (self-contained,
         /// with no external BAML crate dependency).
         #[allow(dead_code, unused_imports, clippy::all)]
