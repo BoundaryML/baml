@@ -2361,6 +2361,39 @@ pub(crate) fn root_items(analysis: &Analysis) -> TokenStream {
         #[allow(dead_code, unused_imports, clippy::all)]
         pub mod baml_bridge;
 
+        impl crate::baml_bridge::StringRef {
+            /// Allocates a live BAML string on `bex2_heap` from a Rust string.
+            pub fn from_rust(
+                value: impl ::core::convert::AsRef<::core::primitive::str>,
+            ) -> ::std::result::Result<Self, crate::baml_bridge::Error> {
+                let __lib = crate::_native::library().map_err(crate::baml_bridge::Error::Sdk)?;
+                Self::alloc_in(__lib.linked(), value.as_ref())
+                    .map_err(::std::convert::From::from)
+            }
+        }
+
+        impl crate::baml_bridge::BytesRef {
+            /// Allocates a live BAML `uint8array` buffer on `bex2_heap` from a Rust byte slice.
+            pub fn from_rust(
+                value: impl ::core::convert::AsRef<[::core::primitive::u8]>,
+            ) -> ::std::result::Result<Self, crate::baml_bridge::Error> {
+                let __lib = crate::_native::library().map_err(crate::baml_bridge::Error::Sdk)?;
+                Self::alloc_in(__lib.linked(), value.as_ref())
+                    .map_err(::std::convert::From::from)
+            }
+        }
+
+        impl crate::baml_bridge::BigIntRef {
+            /// Allocates a live BAML `bigint` on `bex2_heap` from a Rust `BigInt`.
+            pub fn from_rust(
+                value: impl ::core::borrow::Borrow<crate::baml_bridge::BigInt>,
+            ) -> ::std::result::Result<Self, crate::baml_bridge::Error> {
+                let __lib = crate::_native::library().map_err(crate::baml_bridge::Error::Sdk)?;
+                Self::alloc_in(__lib.linked(), value.borrow())
+                    .map_err(::std::convert::From::from)
+            }
+        }
+
         #[derive(Debug, Clone, Default)]
         pub struct BamlOptions {
             timeout_ms: ::std::option::Option<::core::primitive::u32>,

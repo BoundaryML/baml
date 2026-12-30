@@ -208,20 +208,24 @@ async def run_scenarios():
     assert info["handles"] is True, info
     assert len(info["interface_digest"]) == 64, info
 
-    # S1: Native value call vs live FooRef call + .snapshot()
+    # S1: Native value call vs live FooRef call + .from_py() / .to_py()
     team_val = Team(name="Core", tags=["py"], parent=None)
     updated_val = await rename_team(team_val, "Bridge3")
     assert team_val.name == "Core"
     assert isinstance(updated_val, TeamRef)
-    assert updated_val.name.snapshot() == "Bridge3"
+    assert updated_val.name.to_py() == "Bridge3"
+
+    from_py_team = TeamRef.from_py(team_val)
+    assert isinstance(from_py_team, TeamRef)
+    assert from_py_team.to_py() == team_val
 
     live_team = TeamRef("Core", ["py"], None)
     ada = PersonRef("Ada", 36, live_team)
     returned = await rename_team(live_team, "Bridge3")
     assert returned is live_team  # H1 interned identity!
     assert returned == live_team
-    assert ada.team.name.snapshot() == "Bridge3"
-    ada_snap = ada.snapshot()
+    assert ada.team.name.to_py() == "Bridge3"
+    ada_snap = ada.to_py()
     assert isinstance(ada_snap, Person)
     assert ada_snap.team.name == "Bridge3"
 
@@ -230,26 +234,26 @@ async def run_scenarios():
     ada2 = PersonRef("Ada", 36, shared_team)
     bob = PersonRef("Bob", 29, shared_team)
     bob.team.name = "Platform"
-    assert ada2.team.name.snapshot() == "Platform"
+    assert ada2.team.name.to_py() == "Platform"
     assert await add_tag(shared_team, "bridge3") == 2
-    assert ada2.team.tags.snapshot() == ["v1", "bridge3"]
+    assert ada2.team.tags.to_py() == ["v1", "bridge3"]
 
     # S3: ListRef & MapRef (missing key vs present None)
     tags = shared_team.tags
     assert isinstance(tags, ListRef)
     tags.append("extra")
     assert len(tags) == 3
-    assert tags[2].snapshot() == "extra"
-    assert tags[-1].snapshot() == "extra"
+    assert tags[2].to_py() == "extra"
+    assert tags[-1].to_py() == "extra"
     tags[1] = "updated"
-    assert tags[1].snapshot() == "updated"
+    assert tags[1].to_py() == "updated"
     tags.insert(0, "first")
     assert len(tags) == 4
-    assert tags.pop().snapshot() == "extra"
-    assert tags.pop(0).snapshot() == "first"
+    assert tags.pop().to_py() == "extra"
+    assert tags.pop(0).to_py() == "first"
     sliced = tags[0:2]
-    assert [x.snapshot() for x in sliced] == ["v1", "updated"]
-    assert [x.snapshot() for x in tags] == ["v1", "updated"]
+    assert [x.to_py() for x in sliced] == ["v1", "updated"]
+    assert [x.to_py() for x in tags] == ["v1", "updated"]
     tags.clear()
     assert len(tags) == 0
 
@@ -275,7 +279,7 @@ async def run_scenarios():
     removed = roster.pop("member")
     assert removed is bob
     assert "member" not in roster
-    snap_roster = roster.snapshot()
+    snap_roster = roster.to_py()
     assert len(snap_roster) == 2
     roster.clear()
     assert len(roster) == 0
@@ -284,7 +288,7 @@ async def run_scenarios():
     pro = ProPlanRef(10, None)
     assert pro.coupon is None
     pro.coupon = "LAUNCH"
-    assert pro.coupon.snapshot() == "LAUNCH"
+    assert pro.coupon.to_py() == "LAUNCH"
     pro.coupon = None
     assert pro.coupon is None
 
@@ -295,13 +299,13 @@ async def run_scenarios():
     b.seats = 25
     b.coupon = "SAVE20"
     assert pro.seats == 25
-    assert pro.coupon.snapshot() == "SAVE20"
+    assert pro.coupon.to_py() == "SAVE20"
     acct.billing = FreePlan(max_teams=3)
     b2 = acct.billing
     assert isinstance(b2, FreePlanRef)
     assert b2.max_teams == 3
 
-    # S5: Cyclic graphs, cycle-safe repr, and BamlCycleError on snapshot()
+    # S5: Cyclic graphs, cycle-safe repr, and BamlCycleError on to_py()
     a = TeamRef("A", [], None)
     b_team = TeamRef("B", [], None)
     cyc = await make_cycle(a, b_team)
@@ -310,7 +314,7 @@ async def run_scenarios():
     assert b_team.parent is a
     assert len(repr(a)) > 0
     try:
-        a.snapshot()
+        a.to_py()
         raise AssertionError("expected BamlCycleError")
     except BamlCycleError as e:
         assert isinstance(e, BamlError)
@@ -344,12 +348,12 @@ async def run_scenarios():
     def on_step(p: ProgressRef):
         assert isinstance(p, ProgressRef)
         assert p is prog
-        seen.append((p.step, p.label.snapshot()))
+        seen.append((p.step, p.label.to_py()))
         p.label = "annotated-by-py"
 
     final_label = await process_steps(prog, on_step)
     assert seen == [(1, "fetch")]
-    assert final_label.snapshot() == "annotated-by-py"
+    assert final_label.to_py() == "annotated-by-py"
     assert prog.step == 2
 
     # S8: Closures (FnRef) + FutureRef
@@ -364,9 +368,12 @@ async def run_scenarios():
     assert isinstance(fut, FutureRef)
     async_team = await fut
     assert isinstance(async_team, TeamRef)
-    assert async_team.name.snapshot() == "AsyncTeam"
+    assert async_team.name.to_py() == "AsyncTeam"
 
-    # S9: BytesRef read_at / write_at / snapshot
+    # S9: BytesRef from_py / read_at / write_at / to_py
+    raw_bytes_ref = BytesRef.from_py(b"hello-bytes")
+    assert isinstance(raw_bytes_ref, BytesRef)
+    assert raw_bytes_ref.to_py() == b"hello-bytes"
     doc = DocumentRef("report.pdf", bytes(4096))
     echoed_doc = await echo_doc(doc)
     assert echoed_doc is doc
@@ -375,7 +382,7 @@ async def run_scenarios():
     assert len(payload) == 4096
     payload.write_at(100, b"HELLO")
     assert payload.read_at(100, 5) == b"HELLO"
-    assert payload.snapshot()[100:105] == b"HELLO"
+    assert payload.to_py()[100:105] == b"HELLO"
 
     # S10: Thrown *Ref class + IndexError OOB
     try:
@@ -384,7 +391,7 @@ async def run_scenarios():
     except BamlError as e:
         assert isinstance(e.value, InvalidAgeRef), f"got {type(e.value)}: {e.value!r}"
         assert e.value.age == 12
-        assert e.value.reason.snapshot() == "must be >= 18"
+        assert e.value.reason.to_py() == "must be >= 18"
 
     try:
         _ = shared_team.tags[999]
@@ -392,29 +399,35 @@ async def run_scenarios():
     except IndexError:
         pass
 
-    # StringRef (small + long), BigIntRef, TupleRef
+    # StringRef (from_py + small + long), BigIntRef (from_py), TupleRef
+    s_from_py = StringRef.from_py("hello-str")
+    assert isinstance(s_from_py, StringRef)
+    assert s_from_py.to_py() == "hello-str"
     small_s = await echo_string("hi")
     assert isinstance(small_s, StringRef)
     assert len(small_s) == 2
-    assert small_s.snapshot() == "hi"
+    assert small_s.to_py() == "hi"
     long_in = "a" * 200
     long_s = await echo_string(long_in)
     assert len(long_s) == 200
-    assert long_s.snapshot() == long_in
+    assert long_s.to_py() == long_in
     assert (await echo_string(long_s)) is long_s
 
     big_in = 123456789012345678901234567890
+    big_from_py = BigIntRef.from_py(-big_in)
+    assert isinstance(big_from_py, BigIntRef)
+    assert big_from_py.to_py() == -big_in
     big_ref = await echo_bigint(big_in)
     assert isinstance(big_ref, BigIntRef)
-    assert big_ref.snapshot() == big_in
+    assert big_ref.to_py() == big_in
     assert (await echo_bigint(big_ref)) is big_ref
 
     pair = await make_pair(42, "answer")
     assert isinstance(pair, TupleRef)
     assert len(pair) == 2
     assert pair[0] == 42
-    assert pair[1].snapshot() == "answer"
-    assert pair.snapshot() == (42, "answer")
+    assert pair[1].to_py() == "answer"
+    assert pair.to_py() == (42, "answer")
 
     # Stale handle (rc == 5 -> ReleasedHandleError) both via Python guard and C ABI directly
     stale = TeamRef("Stale", [], None)

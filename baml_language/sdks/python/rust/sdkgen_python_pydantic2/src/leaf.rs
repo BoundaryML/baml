@@ -1638,10 +1638,10 @@ fn render_class_ref_pyi(out: &mut String, c: &crate::emit::class::PyClass, ctx: 
     let _ = writeln!(out, "    @classmethod");
     let _ = writeln!(
         out,
-        "    def from_value(cls, value: {}) -> {ref_name}: ...",
+        "    def from_py(cls, value: {}) -> {ref_name}: ...",
         c.py_name
     );
-    let _ = writeln!(out, "    def snapshot(self) -> {}: ...", c.py_name);
+    let _ = writeln!(out, "    def to_py(self) -> {}: ...", c.py_name);
     let _ = writeln!(out, "    def downgrade(self) -> _WeakRef[{ref_name}]: ...");
     let _ = writeln!(out, "    def release(self) -> None: ...");
 

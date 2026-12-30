@@ -966,12 +966,12 @@ fn render_class_ref_ts(
 
     let _ = writeln!(
         out,
-        "  static fromValue(value: {}): {ref_name} {{\n    return new {ref_name}(value as any);\n  }}",
+        "  static fromJs(value: {}): {ref_name} {{\n    return new {ref_name}(value as any);\n  }}",
         c.name
     );
     let _ = writeln!(
         out,
-        "  override snapshot(): {} {{\n    return super.snapshot() as {};\n  }}",
+        "  override toJs(): {} {{\n    return super.toJs() as {};\n  }}",
         c.name, c.name
     );
     let _ = writeln!(
@@ -985,13 +985,13 @@ fn render_class_ref_ts(
         .chain(&c.instance_methods)
         .map(|m| m.name.as_str())
         .chain([
-            "snapshot",
+            "toJs",
             "downgrade",
             "release",
             "repr",
             "equals",
             "toString",
-            "fromValue",
+            "fromJs",
         ])
         .collect();
     for (name, wire, _, m, r) in &mixed_props {

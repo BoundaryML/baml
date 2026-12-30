@@ -8,7 +8,7 @@
 //!
 //! - `_baml_rt.ts` (errors, flat slot tags, byte writer/reader, registry),
 //!   `_baml_ffi.ts` (koffi bindings for `baml_lib_*`), and `_baml_native.ts`
-//!   (loading, unified flat slot encoder/decoder, client-side `.snapshot()`,
+//!   (loading, unified flat slot encoder/decoder, client-side `.toJs()`,
 //!   live handle proxies, event pump, cancellation).
 //! - `_baml_codecs.ts`: lightweight function call tables (`FUNCS`,
 //!   `FUNC_ARITY`, `WHY`, `GENERIC`, `SHAPES`), class/enum/ref metadata
@@ -560,7 +560,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     }
     out.push_str("};\n\n");
 
-    // Every class and enum of the SDK, for `.snapshot()` materialization and plain inputs.
+    // Every class and enum of the SDK, for `.toJs()` materialization and plain inputs.
     let mut names: Vec<(String, String, String)> = Vec::new();
     for (name, (leaf, c)) in &classes {
         names.push((

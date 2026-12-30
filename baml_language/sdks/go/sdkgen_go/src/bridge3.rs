@@ -1,6 +1,6 @@
 //! Bridge3 Format v7 flat handles-only codegen for Go (`*FooRef`, `FooInput`,
 //! sealed `<Union>Ref`, Option B `<Union>Input`, flat-slot calls, Go-side
-//! handle-walking `.Snapshot(ctx)`, S7 `*Ref` callbacks, S8 closures &
+//! handle-walking `.ToGo(ctx)`, S7 `*Ref` callbacks, S8 closures &
 //! `*FutureRef`, S10 `*ThrownError[*FooRef]`).
 
 use std::{collections::BTreeSet, fmt::Write as _};
@@ -608,11 +608,11 @@ impl<'a> NativeRenderer<'a> {
             );
         }
 
-        // FooRefFromValue(ctx, v Foo)
+        // FooRefFromGo(ctx, v Foo)
         let _ = writeln!(
             out,
-            "// {ref_name}FromValue allocates a live {go_name} on the BAML heap from a plain {go_name}.\n\
-             func {ref_name}FromValue(ctx context.Context, v {go_name}) (*{ref_name}, error) {{\n\
+            "// {ref_name}FromGo allocates a live {go_name} on the BAML heap from a plain {go_name}.\n\
+             func {ref_name}FromGo(ctx context.Context, v {go_name}) (*{ref_name}, error) {{\n\
              \th, err := {LIB}.AllocClass(ctx, {NATIVE}.Program, {slot}, {field_count}, func(ew *{LIB}.Writer) {{\n\
              {val_fields_body}\t}})\n\
              \tif err != nil {{\n\
@@ -622,11 +622,11 @@ impl<'a> NativeRenderer<'a> {
              }}\n"
         );
 
-        // Snapshot (pure Go handle-walking via InstanceFields + ErrCycle!), Downgrade, Equal, BAMLTypeID
+        // ToGo (pure Go handle-walking via InstanceFields + ErrCycle!), Downgrade, Equal, BAMLTypeID
         let _ = writeln!(
             out,
-            "// Snapshot eagerly copies this live {go_name} into a plain Go {go_name} struct by walking handles.\n\
-             func (r *{ref_name}) Snapshot(ctx context.Context) ({go_name}, error) {{\n\
+            "// ToGo eagerly copies this live {go_name} into a plain Go {go_name} struct by walking handles.\n\
+             func (r *{ref_name}) ToGo(ctx context.Context) ({go_name}, error) {{\n\
              \treturn {LIB}.SnapshotClass(ctx, r.Program(), r.Handle(), {slot}, {field_count}, {fields_decoder})\n\
              }}\n\n\
              // Downgrade returns a non-owning weak reference to this live {go_name}.\n\
@@ -783,7 +783,7 @@ impl<'a> NativeRenderer<'a> {
                  }}\n"
             );
 
-            // FromValue case
+            // FromGo case
             let enc_val = if matches!(member, GoTy::Literal(_)) {
                 let lit_val = self.literal_value(member);
                 self.encode_slot_stmt(member, owner, &lit_val, "0", 3)
@@ -802,10 +802,10 @@ impl<'a> NativeRenderer<'a> {
             "switch v.Variant().(type)"
         };
 
-        // FromValue & FromRef converters
+        // FromGo & FromRef converters
         let _ = writeln!(
             out,
-            "func {input_name}FromValue(v {union_go}) {input_name} {{\n\
+            "func {input_name}FromGo(v {union_go}) {input_name} {{\n\
              \treturn {input_name}{{encodeSlot: func(w *{LIB}.Writer) {{\n\
              \t\t{from_val_switch} {{\n\
              {from_val_cases}\t\tdefault:\n\
@@ -878,7 +878,7 @@ impl<'a> NativeRenderer<'a> {
             let mut out = format!(
                 "type {alias_go}Ref = {union_ref}\n\
                  type {alias_go}Input = {union_go}Input\n\
-                 func {alias_go}InputFromValue(v {union_go}) {alias_go}Input {{ return {union_go}InputFromValue(v) }}\n\
+                 func {alias_go}InputFromGo(v {union_go}) {alias_go}Input {{ return {union_go}InputFromGo(v) }}\n\
                  func {alias_go}InputFromRef(v {alias_go}Ref) {alias_go}Input {{ return {union_go}InputFromRef(v) }}\n"
             );
             let union_names = self.names.union(pkg, &key);
@@ -979,12 +979,46 @@ impl<'a> NativeRenderer<'a> {
         );
         emit_if_free("StringRef", &format!("type StringRef = {LIB}.StringRef"));
         emit_if_free(
+            "StringRefFromGo",
+            &format!(
+                "// StringRefFromGo allocates a live BAML string on the heap from a Go string.\n\
+                 func StringRefFromGo(ctx context.Context, v string) (*StringRef, error) {{\n\
+                 \treturn {LIB}.AllocStringRef(ctx, {NATIVE}.Program, v)\n\
+                 }}"
+            ),
+        );
+        emit_if_free(
             "StringInput",
             &format!("type StringInput = {LIB}.StringInput"),
         );
         emit_if_free("BytesRef", &format!("type BytesRef = {LIB}.BytesRef"));
+        emit_if_free(
+            "BytesRefFromGo",
+            &format!(
+                "// BytesRefFromGo allocates a live BAML uint8array on the heap from a Go []byte.\n\
+                 func BytesRefFromGo(ctx context.Context, v []byte) (*BytesRef, error) {{\n\
+                 \treturn {LIB}.AllocBytesRef(ctx, {NATIVE}.Program, v)\n\
+                 }}"
+            ),
+        );
         emit_if_free("BytesInput", &format!("type BytesInput = {LIB}.BytesInput"));
         emit_if_free("BigIntRef", &format!("type BigIntRef = {LIB}.BigIntRef"));
+        emit_if_free(
+            "BigIntRefFromGo",
+            &format!(
+                "// BigIntRefFromGo allocates a live BAML bigint on the heap from a Go *big.Int.\n\
+                 func BigIntRefFromGo(ctx context.Context, v *big.Int) (*BigIntRef, error) {{\n\
+                 \treturn {LIB}.AllocBigIntRef(ctx, {NATIVE}.Program, v)\n\
+                 }}"
+            ),
+        );
+        if !taken.contains("StringRefFromGo")
+            || !taken.contains("BytesRefFromGo")
+            || !taken.contains("BigIntRefFromGo")
+        {
+            self.imports
+                .add_generator(GeneratorIdent::ContextPackage, "context");
+        }
         emit_if_free(
             "BigIntInput",
             &format!("type BigIntInput = {LIB}.BigIntInput"),

@@ -200,7 +200,7 @@ func TestBridge3GoScenarios(t *testing.T) {
 		t.Fatalf("unexpected AbiInfo: %+v", info)
 	}
 
-	// S1: Native struct vs live *TeamRef + Snapshot
+	// S1: Native struct vs live *TeamRef + FromGo / ToGo
 	teamVal := sdk.Team{Name: "Core", Tags: []string{"go"}}
 	updatedVal, err := sdk.RenameTeam(ctx, teamVal, sdk.Str("Bridge3"))
 	if err != nil {
@@ -214,9 +214,18 @@ func TestBridge3GoScenarios(t *testing.T) {
 	if err != nil {
 		t.Fatalf("updatedVal.Name: %v", err)
 	}
-	upName, err := upNameRef.Snapshot(ctx)
+	upName, err := upNameRef.ToGo(ctx)
 	if err != nil || upName != "Bridge3" {
-		t.Fatalf("updatedVal.Name.Snapshot: %q, %v", upName, err)
+		t.Fatalf("updatedVal.Name.ToGo: %q, %v", upName, err)
+	}
+
+	fromGoTeam, err := sdk.TeamRefFromGo(ctx, teamVal)
+	if err != nil {
+		t.Fatalf("TeamRefFromGo: %v", err)
+	}
+	defer fromGoTeam.Close()
+	if gotTeam, err := fromGoTeam.ToGo(ctx); err != nil || gotTeam.Name != "Core" || len(gotTeam.Tags) != 1 || gotTeam.Tags[0] != "go" {
+		t.Fatalf("fromGoTeam.ToGo: %+v, %v", gotTeam, err)
 	}
 
 	liveTeam, err := sdk.NewTeamRef(ctx, sdk.Str("Core"), sdk.Strings("go"), nil)
@@ -236,9 +245,9 @@ func TestBridge3GoScenarios(t *testing.T) {
 	if returned != liveTeam || !returned.Equal(liveTeam) {
 		t.Fatalf("H1 interning failed: returned != liveTeam")
 	}
-	adaSnap, err := ada.Snapshot(ctx)
+	adaSnap, err := ada.ToGo(ctx)
 	if err != nil || adaSnap.Team.Name != "Bridge3" {
-		t.Fatalf("ada.Snapshot: %+v, %v", adaSnap, err)
+		t.Fatalf("ada.ToGo: %+v, %v", adaSnap, err)
 	}
 
 	// S2: Shared-reference aliasing & in-place mutation
@@ -267,7 +276,7 @@ func TestBridge3GoScenarios(t *testing.T) {
 	}
 	ada2Team, _ := ada2.Team(ctx)
 	ada2TeamNameRef, _ := ada2Team.Name(ctx)
-	if got, _ := ada2TeamNameRef.Snapshot(ctx); got != "Platform" {
+	if got, _ := ada2TeamNameRef.ToGo(ctx); got != "Platform" {
 		t.Fatalf("aliasing failed: got %q", got)
 	}
 	newLen, err := sdk.AddTag(ctx, sharedTeam, sdk.Str("bridge3"))
@@ -275,9 +284,9 @@ func TestBridge3GoScenarios(t *testing.T) {
 		t.Fatalf("AddTag: %d, %v", newLen, err)
 	}
 	ada2Tags, _ := ada2Team.Tags(ctx)
-	snapTags, err := ada2Tags.Snapshot(ctx)
+	snapTags, err := ada2Tags.ToGo(ctx)
 	if err != nil || len(snapTags) != 2 || snapTags[0] != "v1" || snapTags[1] != "bridge3" {
-		t.Fatalf("tags snapshot: %v, %v", snapTags, err)
+		t.Fatalf("tags ToGo: %v, %v", snapTags, err)
 	}
 
 	// S3: *ListRef & *MapRef (comma-ok missing vs present null)
@@ -295,7 +304,7 @@ func TestBridge3GoScenarios(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get(2): %v", err)
 	}
-	if s, _ := el2.Snapshot(ctx); s != "extra" {
+	if s, _ := el2.ToGo(ctx); s != "extra" {
 		t.Fatalf("Get(2) = %q", s)
 	}
 	if err := tags.Set(ctx, 1, sdk.Str("updated")); err != nil {
@@ -308,14 +317,14 @@ func TestBridge3GoScenarios(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("Pop: %v, %v", ok, err)
 	}
-	if s, _ := popped.Snapshot(ctx); s != "extra" {
+	if s, _ := popped.ToGo(ctx); s != "extra" {
 		t.Fatalf("Pop = %q", s)
 	}
 	rem, err := tags.Remove(ctx, 0)
 	if err != nil {
 		t.Fatalf("Remove(0): %v", err)
 	}
-	if s, _ := rem.Snapshot(ctx); s != "first" {
+	if s, _ := rem.ToGo(ctx); s != "first" {
 		t.Fatalf("Remove(0) = %q", s)
 	}
 	sl, err := tags.Slice(ctx, 0, 2)
@@ -370,9 +379,9 @@ func TestBridge3GoScenarios(t *testing.T) {
 	if err != nil || !delOk || delVal != bob {
 		t.Fatalf("roster.Delete: val=%v ok=%v err=%v", delVal, delOk, err)
 	}
-	rosterSnap, err := roster.Snapshot(ctx)
+	rosterSnap, err := roster.ToGo(ctx)
 	if err != nil || len(rosterSnap) != 2 {
-		t.Fatalf("roster.Snapshot: %v, %v", rosterSnap, err)
+		t.Fatalf("roster.ToGo: %v, %v", rosterSnap, err)
 	}
 	if err := roster.Clear(ctx); err != nil {
 		t.Fatalf("roster.Clear: %v", err)
@@ -392,7 +401,7 @@ func TestBridge3GoScenarios(t *testing.T) {
 	}
 	if c, err := pro.Coupon(ctx); err != nil || c == nil {
 		t.Fatalf("coupon after set: %v, %v", c, err)
-	} else if s, _ := c.Snapshot(ctx); s != "LAUNCH" {
+	} else if s, _ := c.ToGo(ctx); s != "LAUNCH" {
 		t.Fatalf("coupon value = %q", s)
 	}
 	if err := pro.SetCoupon(ctx, nil); err != nil {
@@ -421,7 +430,7 @@ func TestBridge3GoScenarios(t *testing.T) {
 	if seats, _ := pro.Seats(ctx); seats != 25 {
 		t.Fatalf("pro.Seats = %d", seats)
 	}
-	if err := acct.SetBilling(ctx, sdk.BillingInputNewFreePlan(sdk.FreePlan{MaxTeams: 3})); err != nil {
+	if err := acct.SetBilling(ctx, sdk.BillingInputFromGo(sdk.NewBillingFromFreePlan(sdk.FreePlan{MaxTeams: 3}))); err != nil {
 		t.Fatalf("SetBilling(FreePlan): %v", err)
 	}
 	billing2, err := acct.Billing(ctx)
@@ -436,7 +445,7 @@ func TestBridge3GoScenarios(t *testing.T) {
 		t.Fatalf("free.MaxTeams = %d", mt)
 	}
 
-	// S5: Cyclic graphs, cycle-safe Repr, ErrCycle on Snapshot
+	// S5: Cyclic graphs, cycle-safe Repr, ErrCycle on ToGo
 	a, _ := sdk.NewTeamRef(ctx, sdk.Str("A"), sdk.Strings(), nil)
 	bTeam, _ := sdk.NewTeamRef(ctx, sdk.Str("B"), sdk.Strings(), nil)
 	defer a.Close()
@@ -454,7 +463,7 @@ func TestBridge3GoScenarios(t *testing.T) {
 	if rep, err := a.Repr(ctx); err != nil || len(rep) == 0 {
 		t.Fatalf("a.Repr: %q, %v", rep, err)
 	}
-	if _, err := a.Snapshot(ctx); !errors.Is(err, sdk.ErrCycle) {
+	if _, err := a.ToGo(ctx); !errors.Is(err, sdk.ErrCycle) {
 		t.Fatalf("expected ErrCycle, got %v", err)
 	}
 
@@ -499,7 +508,7 @@ func TestBridge3GoScenarios(t *testing.T) {
 		}
 		seenStep, _ = p.Step(cbCtx)
 		lbl, _ := p.Label(cbCtx)
-		seenLabel, _ = lbl.Snapshot(cbCtx)
+		seenLabel, _ = lbl.ToGo(cbCtx)
 		_ = p.SetLabel(cbCtx, sdk.Str("annotated-by-go"))
 	})
 	if err != nil {
@@ -509,7 +518,7 @@ func TestBridge3GoScenarios(t *testing.T) {
 	if seenStep != 1 || seenLabel != "fetch" {
 		t.Fatalf("callback saw step=%d label=%q", seenStep, seenLabel)
 	}
-	if s, _ := finalLabelRef.Snapshot(ctx); s != "annotated-by-go" {
+	if s, _ := finalLabelRef.ToGo(ctx); s != "annotated-by-go" {
 		t.Fatalf("finalLabel = %q", s)
 	}
 	if step, _ := prog.Step(ctx); step != 2 {
@@ -547,11 +556,19 @@ func TestBridge3GoScenarios(t *testing.T) {
 	}
 	defer asyncTeam.Close()
 	asyncName, _ := asyncTeam.Name(ctx)
-	if s, _ := asyncName.Snapshot(ctx); s != "AsyncTeam" {
+	if s, _ := asyncName.ToGo(ctx); s != "AsyncTeam" {
 		t.Fatalf("asyncTeam.Name = %q", s)
 	}
 
-	// S9: *BytesRef ReadAt / WriteAt / Snapshot
+	// S9: *BytesRef BytesRefFromGo / ReadAt / WriteAt / ToGo
+	rawBytesRef, err := sdk.BytesRefFromGo(ctx, []byte("hello-bytes"))
+	if err != nil {
+		t.Fatalf("BytesRefFromGo: %v", err)
+	}
+	defer rawBytesRef.Close()
+	if got, err := rawBytesRef.ToGo(ctx); err != nil || !bytes.Equal(got, []byte("hello-bytes")) {
+		t.Fatalf("rawBytesRef.ToGo: %q, %v", got, err)
+	}
 	doc, err := sdk.NewDocumentRef(ctx, sdk.Str("report.pdf"), sdk.Bytes(make([]byte, 4096)))
 	if err != nil {
 		t.Fatalf("NewDocumentRef: %v", err)
@@ -575,9 +592,9 @@ func TestBridge3GoScenarios(t *testing.T) {
 	if err != nil || !bytes.Equal(chunk, []byte("HELLO")) {
 		t.Fatalf("ReadAt: %q, %v", chunk, err)
 	}
-	snapBytes, err := payload.Snapshot(ctx)
+	snapBytes, err := payload.ToGo(ctx)
 	if err != nil || len(snapBytes) != 4096 || !bytes.Equal(snapBytes[100:105], []byte("HELLO")) {
-		t.Fatalf("payload.Snapshot mismatch: len=%d err=%v", len(snapBytes), err)
+		t.Fatalf("payload.ToGo mismatch: len=%d err=%v", len(snapBytes), err)
 	}
 
 	// S10: Thrown *InvalidAgeRef via *ThrownError[*InvalidAgeRef] + *BamlError + ErrIndexOutOfBounds
@@ -593,7 +610,7 @@ func TestBridge3GoScenarios(t *testing.T) {
 		t.Fatalf("thrown.Value.Age = %d", age)
 	}
 	reasonRef, _ := thrown.Value.Reason(ctx)
-	if reason, _ := reasonRef.Snapshot(ctx); reason != "must be >= 18" {
+	if reason, _ := reasonRef.ToGo(ctx); reason != "must be >= 18" {
 		t.Fatalf("thrown.Value.Reason = %q", reason)
 	}
 	var bamlErr *baml_go.BamlError
@@ -604,13 +621,21 @@ func TestBridge3GoScenarios(t *testing.T) {
 		t.Fatalf("expected ErrIndexOutOfBounds, got %v", err)
 	}
 
-	// StringRef (small + long), BigIntRef, Tuple2Ref
+	// StringRef (FromGo + small + long), BigIntRef (FromGo), Tuple2Ref
+	sFromGo, err := sdk.StringRefFromGo(ctx, "hello-str")
+	if err != nil {
+		t.Fatalf("StringRefFromGo: %v", err)
+	}
+	defer sFromGo.Close()
+	if s, err := sFromGo.ToGo(ctx); err != nil || s != "hello-str" {
+		t.Fatalf("sFromGo.ToGo = %q, %v", s, err)
+	}
 	smallS, err := sdk.EchoString(ctx, sdk.Str("hi"))
 	if err != nil {
 		t.Fatalf("EchoString small: %v", err)
 	}
 	defer smallS.Close()
-	if s, _ := smallS.Snapshot(ctx); s != "hi" {
+	if s, _ := smallS.ToGo(ctx); s != "hi" {
 		t.Fatalf("smallS = %q", s)
 	}
 	longIn := strings.Repeat("a", 200)
@@ -627,13 +652,22 @@ func TestBridge3GoScenarios(t *testing.T) {
 	}
 
 	bigIn, _ := new(big.Int).SetString("123456789012345678901234567890", 10)
+	negBigIn := new(big.Int).Neg(bigIn)
+	bigFromGo, err := sdk.BigIntRefFromGo(ctx, negBigIn)
+	if err != nil {
+		t.Fatalf("BigIntRefFromGo: %v", err)
+	}
+	defer bigFromGo.Close()
+	if got, err := bigFromGo.ToGo(ctx); err != nil || got.Cmp(negBigIn) != 0 {
+		t.Fatalf("bigFromGo.ToGo = %v, %v", got, err)
+	}
 	bigRef, err := sdk.EchoBigint(ctx, sdk.BigIntArg(bigIn))
 	if err != nil {
 		t.Fatalf("EchoBigint: %v", err)
 	}
 	defer bigRef.Close()
-	if bigOut, err := bigRef.Snapshot(ctx); err != nil || bigOut.Cmp(bigIn) != 0 {
-		t.Fatalf("bigRef.Snapshot = %v, %v", bigOut, err)
+	if bigOut, err := bigRef.ToGo(ctx); err != nil || bigOut.Cmp(bigIn) != 0 {
+		t.Fatalf("bigRef.ToGo = %v, %v", bigOut, err)
 	}
 	if echoedBig, err := sdk.EchoBigint(ctx, bigRef); err != nil || echoedBig != bigRef {
 		t.Fatalf("EchoBigint(bigRef) identity failed: %v", err)
@@ -652,11 +686,11 @@ func TestBridge3GoScenarios(t *testing.T) {
 	}
 	if i1, err := pair.Item1(ctx); err != nil {
 		t.Fatalf("pair.Item1: %v", err)
-	} else if s, _ := i1.Snapshot(ctx); s != "answer" {
+	} else if s, _ := i1.ToGo(ctx); s != "answer" {
 		t.Fatalf("pair.Item1 = %q", s)
 	}
-	if s0, s1, err := pair.Snapshot(ctx); err != nil || s0 != 42 || s1 != "answer" {
-		t.Fatalf("pair.Snapshot = (%d, %q), %v", s0, s1, err)
+	if s0, s1, err := pair.ToGo(ctx); err != nil || s0 != 42 || s1 != "answer" {
+		t.Fatalf("pair.ToGo = (%d, %q), %v", s0, s1, err)
 	}
 
 	// Stale handle (rc == 5 -> ErrStaleHandle)

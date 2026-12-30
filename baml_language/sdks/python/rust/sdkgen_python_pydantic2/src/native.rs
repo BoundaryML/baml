@@ -9,7 +9,7 @@
 //!
 //! - `_baml_native.py`: the runtime, the same file for every program
 //!   (`native_runtime.py`). It loads the library, runs calls via flat Format v7
-//!   slots, walks handles for `.snapshot()`, pumps events into asyncio, and
+//!   slots, walks handles for `.to_py()`, pumps events into asyncio, and
 //!   maps call statuses to exceptions.
 //! - `_baml_codecs.py`: lightweight program metadata (`FUNCS`, `FUNC_ARITY`,
 //!   `WHY`, `GENERIC`, `NAMES`, `FN_PARAM_NAMES`, `REF_CLASSES`, `_bind_classes`,
@@ -487,7 +487,7 @@ pub(crate) fn render_codecs(
     }
     out.push_str("}\n\n");
 
-    // Every class and enum of the SDK, for `.snapshot()`, exceptions, and inputs.
+    // Every class and enum of the SDK, for `.to_py()`, exceptions, and inputs.
     out.push_str(
         "# `describe` name -> (module, attribute, BAML name) of every class and enum.\nNAMES = {\n",
     );

@@ -735,8 +735,8 @@ pub(crate) fn emit_class_ref(
         used_methods.insert(candidate.clone());
         idents::ident(&candidate)
     };
-    let from_value_ident = alloc_unique("from_value");
-    let snapshot_ident = alloc_unique("snapshot");
+    let from_rust_ident = alloc_unique("from_rust");
+    let to_rust_ident = alloc_unique("to_rust");
     let downgrade_ident = alloc_unique("downgrade");
     let repr_ident = alloc_unique("repr");
 
@@ -994,10 +994,10 @@ pub(crate) fn emit_class_ref(
 
     let ref_doc = format!("Live handle to a BAML `{class_name}` instance on `bex2_heap`.");
     let new_doc = format!("Allocates a new live `{class_name}` instance on `bex2_heap`.");
-    let from_val_doc =
-        format!("Allocates a live `{class_name}` on `bex2_heap` from a native value snapshot.");
-    let snap_doc = format!(
-        "Captures an eager Rust value snapshot of this live `{class_name}`. Returns an error with `err.is_cycle_error() == true` if the object graph contains a cycle."
+    let from_rust_doc =
+        format!("Allocates a live `{class_name}` on `bex2_heap` from a native Rust value.");
+    let to_rust_doc = format!(
+        "Captures an eager Rust value copy of this live `{class_name}`. Returns an error with `err.is_cycle_error() == true` if the object graph contains a cycle."
     );
     let downgrade_doc = format!("Creates a non-rooting weak handle to this `{class_name}`.");
     let arg_doc = format!(
@@ -1028,8 +1028,8 @@ pub(crate) fn emit_class_ref(
                 ::std::result::Result::Ok(Self(__handle))
             }
 
-            #[doc = #from_val_doc]
-            pub fn #from_value_ident(value: &#class_ident) -> ::std::result::Result<Self, crate::baml_bridge::Error> {
+            #[doc = #from_rust_doc]
+            pub fn #from_rust_ident(value: &#class_ident) -> ::std::result::Result<Self, crate::baml_bridge::Error> {
                 let __lib = crate::_native::library().map_err(crate::baml_bridge::Error::Sdk)?;
                 let __linked = __lib.linked();
                 let __type_id = __linked.type_id(#sdk_type_idx).ok_or_else(|| {
@@ -1043,8 +1043,8 @@ pub(crate) fn emit_class_ref(
                 ::std::result::Result::Ok(Self(__handle))
             }
 
-            #[doc = #snap_doc]
-            pub fn #snapshot_ident(&self) -> ::std::result::Result<#class_ident, crate::baml_bridge::Error> {
+            #[doc = #to_rust_doc]
+            pub fn #to_rust_ident(&self) -> ::std::result::Result<#class_ident, crate::baml_bridge::Error> {
                 let mut __visiting = ::std::collections::HashSet::new();
                 <Self as crate::baml_bridge::SnapshotType>::snapshot_with(self, &mut __visiting)
             }
@@ -1487,8 +1487,8 @@ pub(crate) fn emit_union_ref(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenSt
         }
 
         impl #ref_ident {
-            /// Captures an eager value snapshot of the currently held union branch.
-            pub fn snapshot(&self) -> ::std::result::Result<#val_ident, crate::baml_bridge::Error> {
+            /// Captures an eager Rust value copy of the currently held union branch.
+            pub fn to_rust(&self) -> ::std::result::Result<#val_ident, crate::baml_bridge::Error> {
                 let mut __visiting = ::std::collections::HashSet::new();
                 <Self as crate::baml_bridge::SnapshotType>::snapshot_with(self, &mut __visiting)
             }

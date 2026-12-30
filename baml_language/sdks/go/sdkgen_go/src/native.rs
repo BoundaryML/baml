@@ -464,7 +464,7 @@ pub(crate) fn collapses(members: &[GoTy]) -> bool {
 pub(crate) fn collides_with_ref_method(field_go: &str) -> bool {
     matches!(
         field_go,
-        "Snapshot"
+        "ToGo"
             | "Downgrade"
             | "Equal"
             | "Repr"
@@ -1319,7 +1319,7 @@ impl<'a> NativeRenderer<'a> {
 
     /// Generates `func decode<Class>Fields(r *bamllib.Reader) (v <Class>)` which
     /// reads `fieldCount` flat slots from an `InstanceFields` payload into `v`.
-    /// Shared by BOTH `class_decoder` AND Bridge3 `(*FooRef).Snapshot(ctx)`!
+    /// Shared by BOTH `class_decoder` AND Bridge3 `(*FooRef).ToGo(ctx)`!
     pub(crate) fn class_fields_decoder(&mut self, name: &Name) -> String {
         if let Some(decoder) = self.class_fields_decoders.get(name) {
             return decoder.clone();
@@ -2616,7 +2616,7 @@ impl<'a> NativeRenderer<'a> {
 
     /// Returns a Go expression decoding ONE Format v7 flat slot into plain Go
     /// value of type `ty`. Used uniformly for regular functions, generic codecs,
-    /// callbacks, closures, and Bridge3 `.Snapshot(ctx)`.
+    /// callbacks, closures, and Bridge3 `.ToGo(ctx)`.
     pub(crate) fn decode_value_slot_expr(
         &mut self,
         ty: &GoTy,

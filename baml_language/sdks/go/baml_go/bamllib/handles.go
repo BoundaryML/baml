@@ -179,7 +179,19 @@ func (s *StringRef) Len(ctx context.Context) (int, error) {
 	return s.prog.lib.StringLen(ctx, s.h)
 }
 
-func (s *StringRef) Snapshot(ctx context.Context) (string, error) {
+// AllocStringRef allocates a live BAML string on the heap from a Go string.
+func AllocStringRef(ctx context.Context, prog *Program, s string) (*StringRef, error) {
+	if err := prog.Ensure(); err != nil {
+		return nil, err
+	}
+	h, err := prog.lib.StringAlloc(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	return WrapStringRef(prog, h), nil
+}
+
+func (s *StringRef) ToGo(ctx context.Context) (string, error) {
 	if s == nil || s.h == nil || s.prog == nil {
 		return "", staleError("string_read_utf8")
 	}
@@ -264,7 +276,19 @@ func (b *BytesRef) WriteAt(ctx context.Context, offset int, data []byte) error {
 	return b.prog.lib.BytesWriteAt(ctx, b.h, offset, data)
 }
 
-func (b *BytesRef) Snapshot(ctx context.Context) ([]byte, error) {
+// AllocBytesRef allocates a live BAML uint8array on the heap from a Go []byte.
+func AllocBytesRef(ctx context.Context, prog *Program, b []byte) (*BytesRef, error) {
+	if err := prog.Ensure(); err != nil {
+		return nil, err
+	}
+	h, err := prog.lib.BytesAlloc(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+	return WrapBytesRef(prog, h), nil
+}
+
+func (b *BytesRef) ToGo(ctx context.Context) ([]byte, error) {
 	if b == nil || b.h == nil || b.prog == nil {
 		return nil, staleError("bytes_read_at")
 	}
@@ -332,7 +356,28 @@ func (n *BigIntRef) EncodeBigIntSlot(w *Writer) {
 	w.WriteSlotHandle(n.h)
 }
 
-func (n *BigIntRef) Snapshot(ctx context.Context) (*big.Int, error) {
+// AllocBigIntRef allocates a live BAML bigint on the heap from a Go *big.Int.
+func AllocBigIntRef(ctx context.Context, prog *Program, n *big.Int) (*BigIntRef, error) {
+	if n == nil {
+		return nil, fmt.Errorf("*big.Int is uninitialized (nil)")
+	}
+	if err := prog.Ensure(); err != nil {
+		return nil, err
+	}
+	neg := n.Sign() < 0
+	be := n.Bytes()
+	leMag := make([]byte, len(be))
+	for i := range be {
+		leMag[len(be)-1-i] = be[i]
+	}
+	h, err := prog.lib.BigIntFromWords(ctx, neg, leMag)
+	if err != nil {
+		return nil, err
+	}
+	return WrapBigIntRef(prog, h), nil
+}
+
+func (n *BigIntRef) ToGo(ctx context.Context) (*big.Int, error) {
 	if n == nil || n.h == nil || n.prog == nil {
 		return nil, staleError("bigint_to_words")
 	}
@@ -582,7 +627,7 @@ func (l *ListRef[Ref, In, Snap]) Clear(ctx context.Context) error {
 	return l.prog.lib.ListClear(ctx, l.h)
 }
 
-func (l *ListRef[Ref, In, Snap]) Snapshot(ctx context.Context) ([]Snap, error) {
+func (l *ListRef[Ref, In, Snap]) ToGo(ctx context.Context) ([]Snap, error) {
 	if l == nil || l.h == nil || l.prog == nil {
 		return nil, staleError("snapshot")
 	}
@@ -825,7 +870,7 @@ func (m *MapRef[K, Ref, In, Snap]) Clear(ctx context.Context) error {
 	return m.prog.lib.MapClear(ctx, m.h)
 }
 
-func (m *MapRef[K, Ref, In, Snap]) Snapshot(ctx context.Context) (map[K]Snap, error) {
+func (m *MapRef[K, Ref, In, Snap]) ToGo(ctx context.Context) (map[K]Snap, error) {
 	if m == nil || m.h == nil || m.prog == nil {
 		return nil, staleError("snapshot")
 	}
@@ -935,7 +980,7 @@ func (t *Tuple2Ref[R0, R1, S0, S1]) Item1(ctx context.Context) (R1, error) {
 	return out, nil
 }
 
-func (t *Tuple2Ref[R0, R1, S0, S1]) Snapshot(ctx context.Context) (S0, S1, error) {
+func (t *Tuple2Ref[R0, R1, S0, S1]) ToGo(ctx context.Context) (S0, S1, error) {
 	var z0 S0
 	var z1 S1
 	if t == nil || t.h == nil || t.prog == nil {
@@ -1001,7 +1046,7 @@ func (t *TupleRef) Get(ctx context.Context, index int) (any, error) {
 	return out, nil
 }
 
-func (t *TupleRef) Snapshot(ctx context.Context) ([]any, error) {
+func (t *TupleRef) ToGo(ctx context.Context) ([]any, error) {
 	if t == nil || t.h == nil || t.prog == nil {
 		return nil, staleError("snapshot")
 	}

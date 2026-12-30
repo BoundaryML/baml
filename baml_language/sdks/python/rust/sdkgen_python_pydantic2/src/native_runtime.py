@@ -169,7 +169,7 @@ class FieldNotFoundError(BamlError, AttributeError):
 
 
 class BamlCycleError(BamlError):
-    """Raised when `.snapshot()` encounters a cycle in the live BAML object graph."""
+    """Raised when `.to_py()` encounters a cycle in the live BAML object graph."""
 
     @property
     def is_cycle_error(self) -> bool:
@@ -2971,7 +2971,7 @@ class _State:
         return self.snapshot_handle(ch_hid, ch_kind, ch_tid, desc_ty, visiting)
 
     def snapshot_handle(self, hid, kind, tid, desc_ty, visiting):
-        """Pure-Python `.snapshot()` walker over live handles (Format v7).
+        """Pure-Python `.to_py()` walker over live handles (Format v7).
 
         Walks `instance_fields`, `list_slice`, `map_entries`, `tuple_elements`,
         `string_read_utf8`, `bytes_read_at`, and `bigint_to_words`, detecting
@@ -6052,8 +6052,8 @@ class BamlRef:
         except Exception:
             return f"<{type(self).__name__} {hid:#x}>"
 
-    def snapshot(self):
-        """Captures an eager, detached Python value snapshot of this live object."""
+    def to_py(self):
+        """Captures an eager, detached Python value copy of this live object."""
         st, hid = self._require_live()
         return st.snapshot_handle(hid, self._baml_inst_kind, self._baml_inst_tid, self._baml_desc_ty, set())
 
@@ -6107,8 +6107,8 @@ class BamlRef:
         )
 
     @classmethod
-    def from_value(cls, value):
-        """Allocates a new live handle on `bex2_heap` from a Pydantic value."""
+    def from_py(cls, value):
+        """Allocates a new live handle on `bex2_heap` from a Python / Pydantic value."""
         st = _state or ensure()
         tid = cls._baml_type_id
         if tid is None:
@@ -6169,7 +6169,7 @@ class StringRef(BamlRef):
         return obj
 
     @classmethod
-    def from_value(cls, value: str) -> StringRef:
+    def from_py(cls, value: str) -> StringRef:
         st = _state or ensure()
         raw = as_str(value).encode("utf-8") if type(value) is not str else value.encode("utf-8")
         out_hid = ctypes.c_uint64(0)
@@ -6186,8 +6186,8 @@ class StringRef(BamlRef):
             st._raise_rc(rc, hid)
         return out.value
 
-    def snapshot(self) -> str:
-        return super().snapshot()
+    def to_py(self) -> str:
+        return super().to_py()
 
 
 class BytesRef(BamlRef):
@@ -6203,7 +6203,7 @@ class BytesRef(BamlRef):
         return obj
 
     @classmethod
-    def from_value(cls, value: bytes | bytearray) -> BytesRef:
+    def from_py(cls, value: bytes | bytearray) -> BytesRef:
         st = _state or ensure()
         if not isinstance(value, (bytes, bytearray)):
             bad_value("bytes", value)
@@ -6244,8 +6244,8 @@ class BytesRef(BamlRef):
         if rc != _OK:
             st._raise_rc(rc, hid)
 
-    def snapshot(self) -> bytes:
-        return super().snapshot()
+    def to_py(self) -> bytes:
+        return super().to_py()
 
 
 class BigIntRef(BamlRef):
@@ -6261,7 +6261,7 @@ class BigIntRef(BamlRef):
         return obj
 
     @classmethod
-    def from_value(cls, value: int) -> BigIntRef:
+    def from_py(cls, value: int) -> BigIntRef:
         st = _state or ensure()
         iv = value if type(value) is int else as_int(value)
         neg = 1 if iv < 0 else 0
@@ -6273,8 +6273,8 @@ class BigIntRef(BamlRef):
             st._raise_rc(rc)
         return st.intern_proxy(out_hid.value, ("bigint",), lambda s, h, tk: cls._from_handle(s, h, tk))
 
-    def snapshot(self) -> int:
-        return super().snapshot()
+    def to_py(self) -> int:
+        return super().to_py()
 
 
 class ListRef(BamlRef, typing.Generic[_T]):

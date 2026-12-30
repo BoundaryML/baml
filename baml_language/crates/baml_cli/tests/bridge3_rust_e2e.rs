@@ -154,7 +154,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(info.handles, "expected handles capability: {:?}", info.capabilities);
     assert_eq!(info.interface_digest.len(), 64);
 
-    // S1: Native value call vs live FooRef call + .snapshot()
+    // S1: Native value call vs live FooRef call + .from_rust() / .to_rust()
     let team_val = Team {
         name: "Core".into(),
         tags: vec!["rust".into()],
@@ -162,14 +162,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let updated_val = rename_team(&team_val, "Bridge3")?;
     assert_eq!(team_val.name, "Core"); // native value untouched
-    assert_eq!(updated_val.name()?.snapshot()?, "Bridge3");
+    assert_eq!(updated_val.name()?.to_rust()?, "Bridge3");
+
+    let from_rust_team = TeamRef::from_rust(&team_val)?;
+    assert_eq!(from_rust_team.to_rust()?, team_val);
 
     let live_team = TeamRef::new("Core", &["rust"][..], None)?;
     let ada = PersonRef::new("Ada", 36, &live_team)?;
     let returned = rename_team(&live_team, "Bridge3")?;
     assert_eq!(returned, live_team);
-    assert_eq!(ada.team()?.name()?.snapshot()?, "Bridge3");
-    let ada_snap: Person = ada.snapshot()?;
+    assert_eq!(ada.team()?.name()?.to_rust()?, "Bridge3");
+    let ada_snap: Person = ada.to_rust()?;
     assert_eq!(ada_snap.team.name, "Bridge3");
 
     // S2: Shared-reference aliasing & in-place mutation
@@ -177,25 +180,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ada2 = PersonRef::new("Ada", 36, &shared_team)?;
     let bob = PersonRef::new("Bob", 29, &shared_team)?;
     bob.team()?.set_name("Platform")?;
-    assert_eq!(ada2.team()?.name()?.snapshot()?, "Platform");
+    assert_eq!(ada2.team()?.name()?.to_rust()?, "Platform");
     assert_eq!(add_tag(&shared_team, "bridge3")?, 2);
-    assert_eq!(ada2.team()?.tags()?.snapshot()?, vec!["v1".to_string(), "bridge3".to_string()]);
+    assert_eq!(ada2.team()?.tags()?.to_rust()?, vec!["v1".to_string(), "bridge3".to_string()]);
 
     // S3: ListRef & MapRef with Option<T> (missing key vs present null)
     let tags = shared_team.tags()?;
     tags.push("extra")?;
     assert_eq!(tags.len()?, 3);
-    assert_eq!(tags.get(2)?.snapshot()?, "extra");
+    assert_eq!(tags.get(2)?.to_rust()?, "extra");
     tags.set(1, "updated")?;
-    assert_eq!(tags.get(1)?.snapshot()?, "updated");
+    assert_eq!(tags.get(1)?.to_rust()?, "updated");
     tags.insert(0, "first")?;
     assert_eq!(tags.len()?, 4);
-    assert_eq!(tags.pop()?.unwrap().snapshot()?, "extra");
-    assert_eq!(tags.remove(0)?.snapshot()?, "first");
+    assert_eq!(tags.pop()?.unwrap().to_rust()?, "extra");
+    assert_eq!(tags.remove(0)?.to_rust()?, "first");
     let sliced = tags.slice(0, 2)?;
     assert_eq!(sliced.len(), 2);
-    assert_eq!(sliced[0].snapshot()?, "v1");
-    assert_eq!(sliced[1].snapshot()?, "updated");
+    assert_eq!(sliced[0].to_rust()?, "v1");
+    assert_eq!(sliced[1].to_rust()?, "updated");
     tags.clear()?;
     assert_eq!(tags.len()?, 0);
     assert_eq!(tags.pop()?, None);
@@ -218,7 +221,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let removed = roster.delete("member")?;
     assert_eq!(removed, Some(Some(bob.clone())));
     assert!(!roster.contains_key("member")?);
-    let roster_snap = roster.snapshot()?;
+    let roster_snap = roster.to_rust()?;
     assert_eq!(roster_snap.len(), 2);
     roster.clear()?;
     assert_eq!(roster.len()?, 0);
@@ -227,7 +230,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pro = ProPlanRef::new(10, None)?;
     assert_eq!(pro.coupon()?, None);
     pro.set_coupon("LAUNCH")?;
-    assert_eq!(pro.coupon()?.unwrap().snapshot()?, "LAUNCH");
+    assert_eq!(pro.coupon()?.unwrap().to_rust()?, "LAUNCH");
     pro.clear_coupon()?;
     assert_eq!(pro.coupon()?, None);
 
@@ -240,14 +243,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         BillingRef::FreePlan(_) => panic!("expected ProPlan"),
     }
     assert_eq!(pro.seats()?, 25);
-    assert_eq!(pro.coupon()?.unwrap().snapshot()?, "SAVE20");
+    assert_eq!(pro.coupon()?.unwrap().to_rust()?, "SAVE20");
     acct.set_billing(&FreePlan { max_teams: 3 })?;
     match acct.billing()? {
         BillingRef::FreePlan(f) => assert_eq!(f.max_teams()?, 3),
         BillingRef::ProPlan(_) => panic!("expected FreePlan"),
     }
+    let billing_snap: Billing = acct.billing()?.to_rust()?;
+    assert!(matches!(billing_snap, Billing::FreePlan(FreePlan { max_teams: 3 })));
 
-    // S5: Cyclic graphs, cycle-safe Debug/repr, and cycle error on .snapshot()
+    // S5: Cyclic graphs, cycle-safe Debug/repr, and cycle error on .to_rust()
     let a = TeamRef::new("A", &[] as &[&str], None)?;
     let b = TeamRef::new("B", &[] as &[&str], None)?;
     let cyc = make_cycle(&a, &b)?;
@@ -256,7 +261,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(b.parent()?.unwrap(), a);
     let debug_str = format!("{a:?}");
     assert!(!debug_str.is_empty(), "cycle repr should succeed");
-    let snap_err = a.snapshot().unwrap_err();
+    let snap_err = a.to_rust().unwrap_err();
     assert!(snap_err.is_cycle_error(), "expected cycle error, got: {snap_err}");
 
     // S6: Identity Hash/Eq + WeakRef downgrade/upgrade
@@ -282,12 +287,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let seen_cb = std::sync::Arc::clone(&seen);
     let final_label = process_steps(&prog, move |p: ProgressRef| {
         let step = p.step().unwrap();
-        let lbl = p.label().unwrap().snapshot().unwrap();
+        let lbl = p.label().unwrap().to_rust().unwrap();
         seen_cb.lock().unwrap().push((step, lbl));
         p.set_label("annotated-by-rust").unwrap();
     })?;
     assert_eq!(*seen.lock().unwrap(), vec![(1, "fetch".to_string())]);
-    assert_eq!(final_label.snapshot()?, "annotated-by-rust");
+    assert_eq!(final_label.to_rust()?, "annotated-by-rust");
     assert_eq!(prog.step()?, 2);
 
     // S8: Closures (FnRef) + FutureRef
@@ -300,9 +305,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let fut: FutureRef<TeamRef> = make_async_team("AsyncTeam")?;
     let async_team = fut.await_sync()?;
-    assert_eq!(async_team.name()?.snapshot()?, "AsyncTeam");
+    assert_eq!(async_team.name()?.to_rust()?, "AsyncTeam");
 
-    // S9: BytesRef read_at / write_at / snapshot
+    // S9: BytesRef from_rust / read_at / write_at / to_rust
+    let raw_bytes_ref = BytesRef::from_rust(b"hello-bytes")?;
+    assert_eq!(raw_bytes_ref.to_rust()?, b"hello-bytes");
     let doc = DocumentRef::new("report.pdf", &vec![0u8; 4096])?;
     let echoed_doc = echo_doc(&doc)?;
     assert_eq!(echoed_doc, doc);
@@ -310,14 +317,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(payload.len()?, 4096);
     payload.write_at(100, b"HELLO")?;
     assert_eq!(payload.read_at(100, 5)?, b"HELLO");
-    let snap_bytes = payload.snapshot()?;
+    let snap_bytes = payload.to_rust()?;
     assert_eq!(&snap_bytes[100..105], b"HELLO");
 
     // S10: Thrown *Ref class + OOB HandleError
     match set_adult_age(&ada2, 12) {
         Err(BamlError::Thrown { value, thrown, .. }) => {
             assert_eq!(value.age()?, 12);
-            assert_eq!(value.reason()?.snapshot()?, "must be >= 18");
+            assert_eq!(value.reason()?.to_rust()?, "must be >= 18");
             let downcasted = thrown.downcast::<InvalidAgeRef>().expect("downcast InvalidAgeRef");
             assert_eq!(downcasted, *value);
         }
@@ -326,28 +333,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let oob = shared_team.tags()?.get(999).unwrap_err();
     assert!(matches!(oob, BamlError::Handle(HandleError::IndexOutOfBounds { .. })), "got {oob:?}");
 
-    // StringRef (small + long), BigIntRef, TupleRef
+    // StringRef (from_rust + small + long), BigIntRef (from_rust), TupleRef
+    let s_from_rust = StringRef::from_rust("hello-str")?;
+    assert_eq!(s_from_rust.to_rust()?, "hello-str");
     let small_s = echo_string("hi")?;
     assert_eq!(small_s.len()?, 2);
-    assert_eq!(small_s.snapshot()?, "hi");
+    assert_eq!(small_s.to_rust()?, "hi");
     let long_input = "a".repeat(200);
     let long_s = echo_string(&long_input)?;
     assert_eq!(long_s.len()?, 200);
-    assert_eq!(long_s.snapshot()?, long_input);
+    assert_eq!(long_s.to_rust()?, long_input);
     let echoed_ref = echo_string(&long_s)?;
     assert_eq!(echoed_ref, long_s);
 
     let big_val: baml_bridge::BigInt = "123456789012345678901234567890".parse()?;
+    let neg_big_val = -&big_val;
+    let big_from_rust = BigIntRef::from_rust(&neg_big_val)?;
+    assert_eq!(big_from_rust.to_rust()?, neg_big_val);
     let big_ref = echo_bigint(&big_val)?;
-    assert_eq!(big_ref.snapshot()?, big_val);
+    assert_eq!(big_ref.to_rust()?, big_val);
     let big_ref2 = echo_bigint(&big_ref)?;
     assert_eq!(big_ref2, big_ref);
 
     let pair = make_pair(42, "answer")?;
     assert_eq!(pair.len()?, 2);
     assert_eq!(pair.get_0()?, 42);
-    assert_eq!(pair.get_1()?.snapshot()?, "answer");
-    assert_eq!(pair.snapshot()?, (42, "answer".to_string()));
+    assert_eq!(pair.get_1()?.to_rust()?, "answer");
+    assert_eq!(pair.to_rust()?, (42, "answer".to_string()));
 
     // Ensure HashMap and BTreeMap inputs compile with IntoMapArg if needed
     let _hm: HashMap<String, i64> = HashMap::new();

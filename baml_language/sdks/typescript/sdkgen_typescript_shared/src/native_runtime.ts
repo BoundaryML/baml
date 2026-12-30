@@ -3,7 +3,7 @@
 // Runtime of a BAML SDK generated with `backend = "native"` (Format v7 flat
 // handles-only wire protocol): loads the compiled shared library via
 // `_baml_ffi.ts`, runs async/sync calls over flat wire slots, manages live
-// handle proxies and client-side `.snapshot()`, pumps events, and maps
+// handle proxies and client-side `.toJs()`, pumps events, and maps
 // statuses and handle-op error codes to TypeScript errors.
 
 import { AsyncResource } from "node:async_hooks";
@@ -1293,7 +1293,7 @@ export interface CallOptions {
   readonly [key: string]: unknown;
 }
 
-/** Raw slot parsed during `.snapshot()` before recursing into children, so all
+/** Raw slot parsed during `.toJs()` before recursing into children, so all
  * child handles from one batch FFI call are tracked and released in `finally`. */
 type RawSnapshotSlot =
   | { kind: "value"; value: unknown }
@@ -2665,7 +2665,7 @@ export class State {
     }
   }
 
-  // -- Client-side `.snapshot()` handle walker (Format v7, no baml_lib_snapshot) --
+  // -- Client-side `.toJs()` handle walker (Format v7, no baml_lib_snapshot) --
 
   private parseRawSnapshotSlot(
     r: Reader,
@@ -4674,7 +4674,7 @@ export class BamlRef {
     }
   }
 
-  snapshot(): any {
+  toJs(): any {
     const hid = this._requireLive();
     return this._st.snapshotHandle(hid, this._kind, this._typeId ?? 0xffffffff, new Set());
   }
@@ -4778,6 +4778,16 @@ export class StringRef extends BamlRef {
     super(token, st, hid, typeKey, HANDLE_KIND_STRING, null, { kind: "string" });
   }
 
+  static fromJs(value: string): StringRef {
+    if (typeof value !== "string") throw new ArgError(`expected a string, got ${describeValue(value)}`);
+    const st = state ?? ensure();
+    const buf = Buffer.from(value, "utf8");
+    const out = Buffer.alloc(8);
+    const rc = st.lib.stringAlloc!(buf, buf.length, out);
+    if (rc !== OK) st.raiseRc(rc);
+    return st.internProxy(readU64(out, 0), "string", (s, h, tk) => new StringRef(REF_HANDLE_TOKEN, s, h, tk));
+  }
+
   get length(): number {
     const hid = this._requireLive();
     const out = Buffer.alloc(8);
@@ -4786,14 +4796,24 @@ export class StringRef extends BamlRef {
     return Number(readU64(out, 0));
   }
 
-  override snapshot(): string {
-    return super.snapshot() as string;
+  override toJs(): string {
+    return super.toJs() as string;
   }
 }
 
 export class BytesRef extends BamlRef {
   constructor(token: unknown, st: State, hid: bigint, typeKey: string) {
     super(token, st, hid, typeKey, HANDLE_KIND_BYTES, null, { kind: "bytes" });
+  }
+
+  static fromJs(value: Uint8Array): BytesRef {
+    if (!(value instanceof Uint8Array)) throw new ArgError(`expected a Uint8Array, got ${describeValue(value)}`);
+    const st = state ?? ensure();
+    const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+    const out = Buffer.alloc(8);
+    const rc = st.lib.bytesAlloc!(buf, buf.length, out);
+    if (rc !== OK) st.raiseRc(rc);
+    return st.internProxy(readU64(out, 0), "bytes", (s, h, tk) => new BytesRef(REF_HANDLE_TOKEN, s, h, tk));
   }
 
   get length(): number {
@@ -4824,8 +4844,8 @@ export class BytesRef extends BamlRef {
     if (rc !== OK) this._st.raiseRc(rc, hid);
   }
 
-  override snapshot(): Uint8Array {
-    return super.snapshot() as Uint8Array;
+  override toJs(): Uint8Array {
+    return super.toJs() as Uint8Array;
   }
 }
 
@@ -4834,8 +4854,26 @@ export class BigIntRef extends BamlRef {
     super(token, st, hid, typeKey, HANDLE_KIND_BIGINT, null, { kind: "bigint" });
   }
 
-  override snapshot(): bigint {
-    return super.snapshot() as bigint;
+  static fromJs(value: bigint): BigIntRef {
+    if (typeof value !== "bigint") throw new ArgError(`expected a bigint, got ${describeValue(value)}`);
+    const st = state ?? ensure();
+    let v = value;
+    const neg = v < 0n ? 1 : 0;
+    if (v < 0n) v = -v;
+    const mag: number[] = [];
+    while (v > 0n) {
+      mag.push(Number(v & 0xffn));
+      v >>= 8n;
+    }
+    const buf = Buffer.from(mag);
+    const out = Buffer.alloc(8);
+    const rc = st.lib.bigintFromWords!(neg, buf, buf.length, out);
+    if (rc !== OK) st.raiseRc(rc);
+    return st.internProxy(readU64(out, 0), "bigint", (s, h, tk) => new BigIntRef(REF_HANDLE_TOKEN, s, h, tk));
+  }
+
+  override toJs(): bigint {
+    return super.toJs() as bigint;
   }
 }
 

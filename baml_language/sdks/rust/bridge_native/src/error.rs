@@ -85,7 +85,7 @@ pub enum Error<E = Infallible> {
 }
 
 impl<E> Error<E> {
-    /// Returns `true` when this error is a cycle detected during `.snapshot()`.
+    /// Returns `true` when this error is a cycle detected during `.to_rust()`.
     pub fn is_cycle_error(&self) -> bool {
         matches!(self, Error::Handle(HandleError::Cycle { .. }))
     }
@@ -97,7 +97,7 @@ impl<E> Error<E> {
 }
 
 /// Errors returned by Bridge3 handle operations (`field_get`, `list_get`,
-/// `snapshot`, `map_get`, `bytes_write_at`, etc.).
+/// `to_rust`, `map_get`, `bytes_write_at`, etc.).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HandleError {

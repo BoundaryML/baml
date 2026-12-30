@@ -1,11 +1,11 @@
 //! Bridge3 live handle types (`ObjectHandle`, `ListRef`, `MapRef`, `BytesRef`,
 //! `StringRef`, `BigIntRef`, `TupleRef`, `FutureRef`, `WeakRef`) and Format v7
-//! flat slot encoding/decoding & SDK-side `.snapshot()` traits.
+//! flat slot encoding/decoding & SDK-side `.to_rust()` traits.
 //!
 //! No composite values ever cross the wire: every wire value is one flat slot
 //! (scalar/leaf or live heap handle). Composite Rust inputs allocate temporary
 //! heap handles via `Writer::alloc_temp_instance` / `Writer::alloc_temp_typed`
-//! (automatically released when `Sent::pins` drops), and `.snapshot()` walks
+//! (automatically released when `Sent::pins` drops), and `.to_rust()` walks
 //! live handles via flat bulk reads (`instance_fields`, `list_slice`,
 //! `map_entries`, `tuple_elements`, `string_read_utf8`, `bytes_read_at`,
 //! `bigint_to_words`) with cycle detection.
@@ -947,7 +947,7 @@ impl StringRef {
         Ok(self.len()? == 0)
     }
 
-    pub fn snapshot(&self) -> Result<String, HandleError> {
+    pub fn to_rust(&self) -> Result<String, HandleError> {
         self.0.read_string_utf8()
     }
 }
@@ -971,7 +971,7 @@ impl RefObject for StringRef {
 impl SnapshotType for StringRef {
     type Value = String;
     fn snapshot_with(&self, _: &mut HashSet<u64>) -> Result<String, Error> {
-        Ok(self.snapshot()?)
+        Ok(self.to_rust()?)
     }
 }
 impl DecodeRef for StringRef {
@@ -1121,7 +1121,7 @@ impl BytesRef {
         Ok(())
     }
 
-    pub fn snapshot(&self) -> Result<Vec<u8>, Error> {
+    pub fn to_rust(&self) -> Result<Vec<u8>, Error> {
         Ok(self.0.read_bytes_all()?)
     }
 }
@@ -1145,7 +1145,7 @@ impl RefObject for BytesRef {
 impl SnapshotType for BytesRef {
     type Value = Vec<u8>;
     fn snapshot_with(&self, _: &mut HashSet<u64>) -> Result<Vec<u8>, Error> {
-        self.snapshot()
+        self.to_rust()
     }
 }
 impl DecodeRef for BytesRef {
@@ -1265,7 +1265,7 @@ impl BigIntRef {
         Ok(Self(ObjectHandle::from_raw(out_handle, Arc::clone(linked))))
     }
 
-    pub fn snapshot(&self) -> Result<BigInt, HandleError> {
+    pub fn to_rust(&self) -> Result<BigInt, HandleError> {
         self.0.read_bigint()
     }
 }
@@ -1289,7 +1289,7 @@ impl RefObject for BigIntRef {
 impl SnapshotType for BigIntRef {
     type Value = BigInt;
     fn snapshot_with(&self, _: &mut HashSet<u64>) -> Result<BigInt, Error> {
-        Ok(self.snapshot()?)
+        Ok(self.to_rust()?)
     }
 }
 impl DecodeRef for BigIntRef {
@@ -1574,7 +1574,7 @@ impl<T: DecodeRef> ListRef<T> {
 }
 
 impl<T: DecodeRef + SnapshotType> ListRef<T> {
-    pub fn snapshot(&self) -> Result<Vec<T::Value>, Error> {
+    pub fn to_rust(&self) -> Result<Vec<T::Value>, Error> {
         self.snapshot_value()
     }
 }
@@ -1903,7 +1903,7 @@ impl<K: DecodeMapKey, V: DecodeRef> MapRef<K, V> {
 }
 
 impl<K: DecodeMapKey, V: DecodeRef + SnapshotType> MapRef<K, V> {
-    pub fn snapshot(&self) -> Result<Map<K, V::Value>, Error> {
+    pub fn to_rust(&self) -> Result<Map<K, V::Value>, Error> {
         self.snapshot_value()
     }
 }
@@ -2090,7 +2090,7 @@ macro_rules! impl_tuple_ref {
         }
 
         impl<$($t: DecodeRef + SnapshotType),+> TupleRef<($($t,)+)> {
-            pub fn snapshot(&self) -> Result<($($t::Value,)+), Error> {
+            pub fn to_rust(&self) -> Result<($($t::Value,)+), Error> {
                 self.snapshot_value()
             }
         }
