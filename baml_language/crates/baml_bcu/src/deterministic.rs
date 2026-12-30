@@ -84,7 +84,7 @@ use borsh::BorshSerialize;
 
 use crate::{
     BcuMeta, BcuModule, BcuModuleTables, FuncId, FuncKey, GlobalId, NotDeterministic, TypeDefId,
-    ids::{Id, SymbolTable, WireRef},
+    ids::{BcuFileId, Id, SymbolTable, WireRef},
     mir::{FuncUse, GlobalUse, MirVisitorMut, RealizedTy, RuntimeTy, TyTemplate},
 };
 
@@ -129,6 +129,7 @@ impl BcuModuleTables {
         }
         self.visit_all(&mut Renumber {
             slots: &slots,
+            files: None,
             types: &types,
             globals: &globals,
         });
@@ -217,10 +218,7 @@ fn canonicalize_inline_mir(
     rows: &mut crate::meta::PackageInterface<baml_type::WireName>,
     slots: &SlotMap,
 ) {
-    use crate::{
-        ids::{BcuFileId, FuncId, GlobalId, TypeDefId},
-        meta::InlineBodyId,
-    };
+    use crate::meta::InlineBodyId;
 
     // 1. Remap DepSlots on files, type_defs, globals, and funcs.
     for (_, slot) in &mut section.foreign_file_owners {
@@ -270,9 +268,9 @@ fn canonicalize_inline_mir(
     let global_remap = sort_vec_by_key(&mut section.globals, |g| g.0.clone(), GlobalId::new);
 
     // 4. Remap DepSlots, files, types, globals in funcs and bodies.
-    let mut renumber = InlineRenumber {
+    let mut renumber = Renumber {
         slots,
-        files: &file_remap,
+        files: Some(&file_remap),
         types: &type_remap,
         globals: &global_remap,
     };
@@ -330,61 +328,6 @@ fn sort_vec_by_key<T, K: Ord, I: Copy>(
     remap
 }
 
-struct InlineRenumber<'a> {
-    slots: &'a SlotMap,
-    files: &'a [crate::ids::BcuFileId],
-    types: &'a [TypeDefId],
-    globals: &'a [GlobalId],
-}
-
-impl MirVisitorMut for InlineRenumber<'_> {
-    fn visit_file(&mut self, id: &mut crate::ids::BcuFileId) {
-        *id = self.files[id.as_usize()];
-    }
-
-    fn visit_type_def(&mut self, id: &mut TypeDefId) {
-        *id = self.types[id.as_usize()];
-    }
-
-    fn visit_global(&mut self, id: &mut GlobalId, _use: GlobalUse) {
-        *id = self.globals[id.as_usize()];
-    }
-
-    fn visit_runtime_ty(&mut self, ty: &mut RuntimeTy) {
-        ty.visit_heads_mut(&mut |head| self.visit_type_def(head));
-    }
-
-    fn visit_realized_ty(&mut self, ty: &mut RealizedTy) {
-        ty.visit_heads_mut(&mut |head| self.visit_type_def(head));
-    }
-
-    fn visit_template(&mut self, ty: &mut TyTemplate) {
-        ty.visit_heads_mut(&mut |head| self.visit_type_def(head));
-    }
-
-    fn visit_rvalue(&mut self, rvalue: &mut crate::mir::Rvalue) {
-        if let crate::mir::Rvalue::PackageConst(slot) = rvalue {
-            *slot = self.slots.remap(*slot);
-        }
-        self.super_rvalue(rvalue);
-    }
-
-    fn visit_func_key(&mut self, key: &mut FuncKey) {
-        match key {
-            FuncKey::Free(name) => *name = name.map_key(|slot| self.slots.remap(*slot)),
-            FuncKey::ImplMethod { slot, .. } => *slot = self.slots.remap(*slot),
-            FuncKey::Method { .. }
-            | FuncKey::InterfaceDefault { .. }
-            | FuncKey::DefaultImplMethod { .. }
-            | FuncKey::GlobalInit(_)
-            | FuncKey::PackageInit
-            | FuncKey::TagThunk { .. }
-            | FuncKey::FunctionTagThunk { .. } => {}
-        }
-        self.super_func_key(key);
-    }
-}
-
 /// Where each dependency slot went. `SELF` stays where it is.
 struct SlotMap(Vec<usize>);
 
@@ -426,14 +369,22 @@ fn reorder_imports<K, Local, Import, Key: Ord>(
     new_ids
 }
 
-/// Moves every slot, type id and global id to its final number.
+/// Moves every slot, type id and global id to its final number, and every
+/// file id if the files move.
 struct Renumber<'a> {
     slots: &'a SlotMap,
+    files: Option<&'a [BcuFileId]>,
     types: &'a [TypeDefId],
     globals: &'a [GlobalId],
 }
 
 impl MirVisitorMut for Renumber<'_> {
+    fn visit_file(&mut self, id: &mut BcuFileId) {
+        if let Some(files) = self.files {
+            *id = files[id.as_usize()];
+        }
+    }
+
     fn visit_type_def(&mut self, id: &mut TypeDefId) {
         *id = self.types[id.as_usize()];
     }

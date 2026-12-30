@@ -1631,9 +1631,8 @@ pub fn package_name_token(db: &dyn crate::Db, root: baml_base::SourceRoot) -> St
 
 /// The name a callable links as, wherever it is declared: a source
 /// declaration by [`definition_display_name`]; a served package's row by its
-/// ADDRESS — its dispatch slot — never the heads the row's own `target`
-/// spells (a blob cannot point a consumer's call at another package's
-/// symbol).
+/// ADDRESS, which is its dispatch slot (a blob cannot point a consumer's
+/// call at another package's symbol).
 pub fn function_display_name<'db>(db: &'db dyn crate::Db, func: FunctionRef<'db>) -> String {
     use baml_compiler2_hir_ty::{callable::ExternalCallTarget, extern_loc::ExternRowAddr};
     match func {

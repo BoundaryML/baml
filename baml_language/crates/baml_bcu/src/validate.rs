@@ -1,16 +1,17 @@
 //! Structural validation of MIR and its declarations, over any id space: a
-//! [`crate::BcuModule`]'s local-or-import tables or a linked program's global ones.
+//! [`crate::BcuModule`]'s local-or-import tables, a `.bmeta`'s inline section, or a
+//! linked program's global ones.
 
 use std::{fmt::Write as _, ops::ControlFlow};
 
-use baml_type::wire::DepSlot;
+use baml_type::{WireName, wire::DepSlot};
 
 use crate::{
-    TableEntry,
+    BcuMeta, ExportedType, InlineMirSection, TableEntry,
     ids::{BcuFileId, BcuSpan, FuncId, GlobalId, TypeDefId},
     mir::{
-        BlockId, BlockUse, FuncUse, GlobalUse, InlineScopeId, Local, LocalUse, MirFunction,
-        MirFunctionBody, MirVisitor, Rvalue, Terminator,
+        BlockId, BlockUse, Constant, FuncUse, GlobalUse, InlineScopeId, Local, LocalUse,
+        MirFunction, MirFunctionBody, MirFunctionKind, MirVisitor, Operand, Rvalue, Terminator,
     },
     module::FuncKey,
 };
@@ -144,6 +145,14 @@ pub enum BcuValidationError {
         context: String,
         token: crate::mir::SiteToken,
     },
+    #[error("{context}: InlineBodyId({id}) out of bounds (bodies len = {len})")]
+    InlineBodyOutOfBounds {
+        context: String,
+        id: u32,
+        len: usize,
+    },
+    #[error("{context}: an exported inline body {problem}")]
+    InlineBody { context: String, problem: String },
 }
 
 /// The extent of one id table: ids below `local` are defined by the space
@@ -214,7 +223,57 @@ impl IdSpace for crate::BcuModuleTables {
     }
 }
 
+/// The tables of a `.bmeta`'s inline section. It has no imports: a row of
+/// another package is in the same table, under that package's slot.
+struct InlineSpace<'m> {
+    section: &'m InlineMirSection,
+    dep_slots: usize,
+}
+
+impl IdSpace for InlineSpace<'_> {
+    fn type_defs(&self) -> Bounds {
+        Bounds::all_local(self.section.type_defs.len())
+    }
+
+    fn globals(&self) -> Bounds {
+        Bounds::all_local(self.section.globals.len())
+    }
+
+    fn funcs(&self) -> Bounds {
+        Bounds::all_local(self.section.funcs.len())
+    }
+
+    fn files(&self) -> usize {
+        self.section.files.len()
+    }
+
+    fn dep_slots(&self) -> usize {
+        self.dep_slots
+    }
+
+    fn func_key(&self, id: FuncId) -> &FuncKey {
+        &self.section.funcs[id.as_usize()]
+    }
+}
+
 type Flow = ControlFlow<BcuValidationError>;
+
+/// What the MIR being checked is part of.
+#[derive(Clone, Copy)]
+enum Mode<'s> {
+    /// A `.bcu` module: a function it defines is its own package's, and no
+    /// call-site token is left.
+    Module,
+    /// A linked program: a module's rules, and heap ops have their arity.
+    Linked,
+    /// A `.bmeta`'s inline section: its keys name any package's functions, its
+    /// bodies may hold call-site tokens, and expanding one must not fail.
+    Inline {
+        /// Per function of the section, whether it is one of the package's
+        /// own inline functions. A body has those expanded already.
+        own_inline: &'s [bool],
+    },
+}
 
 /// Whether an id must be one the space defines itself.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -241,12 +300,10 @@ struct BodyScope {
 /// Checks that every id, span, local, capture, block, lambda and inline scope
 /// a declaration or MIR body refers to is in bounds for its space, that inline
 /// scopes are acyclic, and function constants name functions of the right
-/// kind; with `check_heap_arity`, also that heap ops have their arity.
+/// kind; and what its [`Mode`] adds.
 struct Validator<'s, S: ?Sized> {
     space: &'s S,
-    /// Only a linked program's heap ops are checked for their arity; a
-    /// module's are not.
-    check_heap_arity: bool,
+    mode: Mode<'s>,
     context: String,
     function: FunctionScope,
     body: BodyScope,
@@ -255,10 +312,10 @@ struct Validator<'s, S: ?Sized> {
 }
 
 impl<'s, S: IdSpace + ?Sized> Validator<'s, S> {
-    fn new(space: &'s S, check_heap_arity: bool) -> Self {
+    fn new(space: &'s S, mode: Mode<'s>) -> Self {
         Self {
             space,
-            check_heap_arity,
+            mode,
             context: String::new(),
             function: FunctionScope::default(),
             body: BodyScope::default(),
@@ -361,6 +418,65 @@ impl<'s, S: IdSpace + ?Sized> Validator<'s, S> {
         })
     }
 
+    fn slot(&self, slot: DepSlot) -> Flow {
+        let slots = self.space.dep_slots();
+        self.within(slot.0 as usize, slots, |context| {
+            BcuValidationError::DepSlotOutOfBounds {
+                context,
+                slot: slot.0,
+                len: slots.saturating_sub(1),
+            }
+        })
+    }
+
+    /// `func` can be expanded at a call: it has code, and a local for its
+    /// result and each argument.
+    fn expandable(&self, func: &MirFunction) -> Flow {
+        let problem = match &func.kind {
+            MirFunctionKind::Bytecode(body) if body.blocks.is_empty() => "has no blocks".to_owned(),
+            MirFunctionKind::Bytecode(body) if body.locals.len() <= func.arity => format!(
+                "has {} locals, too few for its result and arity {}",
+                body.locals.len(),
+                func.arity
+            ),
+            MirFunctionKind::Bytecode(_) => return ControlFlow::Continue(()),
+            _ => "is not MirFunctionKind::Bytecode".to_owned(),
+        };
+        self.fail(|context| BcuValidationError::InlineBody { context, problem })
+    }
+
+    /// What expanding an inline body relies on of the calls in it.
+    fn inline_call(&self, terminator: &Terminator, own_inline: &[bool]) -> Flow {
+        let Terminator::Call {
+            callee,
+            args,
+            ntypeargs,
+            has_trace,
+            ..
+        } = terminator
+        else {
+            return ControlFlow::Continue(());
+        };
+        let reserved = ntypeargs.saturating_add(usize::from(*has_trace));
+        let problem = if reserved > args.len() {
+            format!(
+                "has a call whose ntypeargs ({ntypeargs}) + has_trace ({}) exceeds args.len() ({})",
+                usize::from(*has_trace),
+                args.len()
+            )
+        } else if let Operand::Constant(Constant::Function(func)) = callee
+            && own_inline.get(func.as_usize()) == Some(&true)
+        {
+            format!(
+                "contains an unflattened direct call to its own package's inline FuncId({})",
+                func.raw()
+            )
+        } else {
+            return ControlFlow::Continue(());
+        };
+        self.fail(|context| BcuValidationError::InlineBody { context, problem })
+    }
+
     fn heap_arity(
         &self,
         op: &'static str,
@@ -368,7 +484,7 @@ impl<'s, S: IdSpace + ?Sized> Validator<'s, S> {
         expected: usize,
         got: usize,
     ) -> Flow {
-        if !self.check_heap_arity || expected == got {
+        if !matches!(self.mode, Mode::Linked) || expected == got {
             ControlFlow::Continue(())
         } else {
             self.fail(|context| BcuValidationError::HeapArity {
@@ -515,19 +631,13 @@ impl<'m, S: IdSpace + ?Sized> MirVisitor<'m, BcuValidationError> for Validator<'
             Rvalue::Heap { op, args } => {
                 self.heap_arity(op.name(), "value", op.value_arity(), args.len())?;
             }
-            Rvalue::Site(token) => {
+            Rvalue::Site(token) if !matches!(self.mode, Mode::Inline { .. }) => {
                 return self.fail(|context| BcuValidationError::UnresolvedSiteToken {
                     context,
                     token: *token,
                 });
             }
-            Rvalue::PackageConst(slot) if (slot.0 as usize) >= self.space.dep_slots() => {
-                return self.fail(|context| BcuValidationError::DepSlotOutOfBounds {
-                    context,
-                    slot: slot.0,
-                    len: self.space.dep_slots().saturating_sub(1),
-                });
-            }
+            Rvalue::PackageConst(slot) => self.slot(*slot)?,
             _ => {}
         }
         self.super_rvalue(rvalue)
@@ -544,6 +654,9 @@ impl<'m, S: IdSpace + ?Sized> MirVisitor<'m, BcuValidationError> for Validator<'
             self.heap_arity(op.name(), "type", op.type_arity(), type_args.len())?;
             self.heap_arity(op.name(), "value", op.value_arity(), args.len())?;
         }
+        if let Mode::Inline { own_inline } = self.mode {
+            self.inline_call(terminator, own_inline)?;
+        }
         self.super_terminator(terminator)
     }
 
@@ -553,7 +666,9 @@ impl<'m, S: IdSpace + ?Sized> MirVisitor<'m, BcuValidationError> for Validator<'
             FuncKey::ImplMethod { slot, .. } => *slot,
             _ => DepSlot::SELF,
         };
-        if !slot.is_self() {
+        if matches!(self.mode, Mode::Inline { .. }) {
+            self.slot(slot)?;
+        } else if !slot.is_self() {
             return self.fail(|context| BcuValidationError::LocalFuncNonSelfSlot {
                 context,
                 slot: slot.0,
@@ -569,6 +684,9 @@ impl<'m, S: IdSpace + ?Sized> MirVisitor<'m, BcuValidationError> for Validator<'
             *next += 1;
         }
         self.inline_scopes_acyclic(func)?;
+        if matches!(self.mode, Mode::Inline { .. }) {
+            self.expandable(func)?;
+        }
         let outer = std::mem::replace(
             &mut self.function,
             FunctionScope {
@@ -611,6 +729,112 @@ impl<'m, S: IdSpace + ?Sized> MirVisitor<'m, BcuValidationError> for Validator<'
     }
 }
 
+/// Every file has its line starts: ascending from 0.
+fn check_line_starts(files: &[String], line_starts: &[Vec<u32>]) -> Result<(), BcuValidationError> {
+    if line_starts.len() != files.len() {
+        return Err(BcuValidationError::FileLineStartsLenMismatch {
+            files_len: files.len(),
+            line_starts_len: line_starts.len(),
+        });
+    }
+    for (file_idx, starts) in line_starts.iter().enumerate() {
+        if starts.first() != Some(&0) || starts.windows(2).any(|w| w[0] >= w[1]) {
+            return Err(BcuValidationError::InvalidFileLineStarts { file_idx });
+        }
+    }
+    Ok(())
+}
+
+impl BcuMeta {
+    /// Verify that every id, slot and span of the inline section is in bounds,
+    /// that every inline row has a body, and that each body can be expanded.
+    /// A body may hold call-site tokens (`Rvalue::Site`).
+    pub(crate) fn validate_inline_mir(&self) -> Result<(), BcuValidationError> {
+        let section = &self.inline_mir;
+        check_line_starts(&section.files, &section.file_line_starts)?;
+        for function in self.inline_candidates() {
+            if let Some(inline) = function.inline
+                && inline.body.as_usize() >= section.bodies.len()
+            {
+                return Err(BcuValidationError::InlineBodyOutOfBounds {
+                    context: format!("exported function `{}`", function.name),
+                    id: inline.body.raw(),
+                    len: section.bodies.len(),
+                });
+            }
+        }
+
+        let own_inline: Vec<bool> = (section.funcs.iter())
+            .map(|key| self.is_own_inline(key))
+            .collect();
+        let space = InlineSpace {
+            section,
+            dep_slots: self.dependencies.len() + 1,
+        };
+        let mut v = Validator::new(
+            &space,
+            Mode::Inline {
+                own_inline: &own_inline,
+            },
+        );
+        for &(file, owner) in &section.foreign_file_owners {
+            v.check(format!("inline file owner {}", file.raw()), |v| {
+                v.file(file)?;
+                v.slot(owner)
+            })?;
+        }
+        for (idx, type_def) in section.type_defs.iter().enumerate() {
+            v.check(format!("inline type_def {idx}"), |v| {
+                v.slot(type_def.wire_name().slot())
+            })?;
+        }
+        for (idx, global) in section.globals.iter().enumerate() {
+            v.check(format!("inline global {idx}"), |v| {
+                v.slot(global.wire_name().slot())
+            })?;
+        }
+        for (idx, key) in section.funcs.iter().enumerate() {
+            v.check(format!("inline func {idx}"), |v| v.visit_func_key(key))?;
+        }
+        for (idx, body) in section.bodies.iter().enumerate() {
+            v.check(format!("inline body {idx}"), |v| v.visit_function(body))?;
+        }
+        Ok(())
+    }
+
+    /// The rows an `inline function` can be: free functions and class methods.
+    fn inline_candidates(&self) -> impl Iterator<Item = &crate::ExportedFunction<WireName>> {
+        let functions = self.rows.functions.values().flat_map(|rows| rows.values());
+        let types = self.rows.types.values().flat_map(|rows| rows.values());
+        let methods = types.flat_map(|row| match row {
+            ExportedType::Class { methods, .. } => methods.as_slice(),
+            _ => &[],
+        });
+        functions.chain(methods)
+    }
+
+    /// Whether `key` names one of this package's own inline functions.
+    fn is_own_inline(&self, key: &FuncKey) -> bool {
+        let row = match key {
+            FuncKey::Free(name) if name.slot().is_self() => {
+                (self.rows.functions.get(name.namespace())).and_then(|rows| rows.get(name.name()))
+            }
+            FuncKey::Method { class, name } => (self.inline_mir.type_defs.get(class.as_usize()))
+                .map(crate::TypeDefRef::wire_name)
+                .filter(|class| class.slot().is_self())
+                .and_then(|class| self.rows.types.get(class.namespace())?.get(class.name()))
+                .and_then(|row| match row {
+                    ExportedType::Class { methods, .. } => {
+                        methods.iter().find(|method| method.name == *name)
+                    }
+                    _ => None,
+                }),
+            _ => None,
+        };
+        row.is_some_and(|row| row.inline.is_some())
+    }
+}
+
 impl crate::BcuModuleTables {
     /// Verify all internal table bounds, span ranges, CFG references, and
     /// local/import invariants.
@@ -620,17 +844,7 @@ impl crate::BcuModuleTables {
     /// `allow_self_imports = true` for `Session.eval` submissions (which
     /// import declarations from earlier submissions at [`DepSlot::SELF`]).
     pub fn validate(&self, allow_self_imports: bool) -> Result<(), BcuValidationError> {
-        if self.file_line_starts.len() != self.files.len() {
-            return Err(BcuValidationError::FileLineStartsLenMismatch {
-                files_len: self.files.len(),
-                line_starts_len: self.file_line_starts.len(),
-            });
-        }
-        for (file_idx, starts) in self.file_line_starts.iter().enumerate() {
-            if starts.first() != Some(&0) || starts.windows(2).any(|w| w[0] >= w[1]) {
-                return Err(BcuValidationError::InvalidFileLineStarts { file_idx });
-            }
-        }
+        check_line_starts(&self.files, &self.file_line_starts)?;
 
         let import_slot = |slot: DepSlot, context: &str| -> Result<(), BcuValidationError> {
             if slot.is_self() {
@@ -664,7 +878,7 @@ impl crate::BcuModuleTables {
             Ok(())
         };
 
-        let mut v = Validator::new(self, false);
+        let mut v = Validator::new(self, Mode::Module);
         for &(file_id, dep_slot) in &self.foreign_file_owners {
             let ctx = format!("foreign_file_owner file {}", file_id.raw());
             v.check(ctx.clone(), |v| v.file(file_id))?;
@@ -762,7 +976,7 @@ pub fn validate_local_tables<'m, S: IdSpace + ?Sized>(
     funcs: impl IntoIterator<Item = &'m crate::LocalFunc>,
     impl_rules: impl IntoIterator<Item = &'m crate::mir::ImplRule>,
 ) -> Result<(), BcuValidationError> {
-    let mut v = Validator::new(space, true);
+    let mut v = Validator::new(space, Mode::Linked);
     for (idx, def) in type_defs.into_iter().enumerate() {
         v.check(format!("type_def {idx}"), |v| v.visit_local_type_def(def))?;
     }

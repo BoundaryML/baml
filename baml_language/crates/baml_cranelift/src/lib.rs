@@ -170,8 +170,8 @@ mod tests {
 
     use baml_base::Name;
     use baml_bcu::{
-        FuncId, FuncKey, GlobalId, LocalClassDecl, LocalClassField, LocalFunc, LocalGlobal,
-        LocalTypeDecl, LocalTypeDef, TypeDefId,
+        FuncId, FuncKey, GlobalId, LocalClassDecl, LocalFunc, LocalGlobal, LocalTypeDecl,
+        LocalTypeDef, TypeDefId,
         mir::{
             AggregateKind, BasicBlock, BinOp, BlockId, BoundFrame, CellId, Constant, Local,
             MirFunction, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy, Rvalue,
