@@ -963,8 +963,14 @@ impl<'db> InferenceContext<'db> {
                     }
                 }
                 None => {
-                    // Unknown field: S17's diagnostic; sub-bindings still
-                    // record (as Error).
+                    // Unknown field (E0007); sub-bindings still record
+                    // (as Error).
+                    self.report(super::PendingDiag::UnknownPatternField {
+                        pat,
+                        class_name: qtn.clone(),
+                        field_name: name.clone(),
+                        declared: declared.clone(),
+                    });
                     self.lower_pattern(body, *field_pat, &Ty::error());
                     field_covers = false;
                 }
