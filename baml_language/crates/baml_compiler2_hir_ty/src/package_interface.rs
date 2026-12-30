@@ -1513,7 +1513,7 @@ fn lower_interface_export<'db>(
     let generic_params = crate::lower::interface_declared_params(db, interface_loc);
     let bounds = crate::lower::interface_scope_bounds(db, interface_loc);
     let ctx = crate::lower::lower_ctx_for_file(db, interface_loc.file(db))
-        .with_frame(frame.clone())
+        .with_frame(frame)
         .with_bounds(bounds.clone());
     // A `requires` target and an associated type's bound are constraint heads.
     let constraint = |id| {

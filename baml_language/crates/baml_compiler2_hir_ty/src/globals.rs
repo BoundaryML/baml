@@ -26,9 +26,11 @@
 //!   package's globals, and its own globals are initialized first, by its own
 //!   `$init` (the linker orders packages).
 //! - Dynamic dispatch (a virtual interface call, a function value received as
-//!   an argument) resolves to no body here, so it adds no edge. The engine
-//!   reports a read of a global that has not been initialized yet, so such a
-//!   program fails loudly at startup rather than reading a placeholder.
+//!   an argument) resolves to no body here, so it adds no edge. Neither does a
+//!   method that syntax calls (an operator, an index, the iterator of a `for`,
+//!   an interpolation), since inference does not record which one it is.
+//!   Nothing stops such a call from reading a global that is not initialized
+//!   yet.
 //!
 //! Globals run in dependency order; independent globals run in source order
 //! (file path, then position), which does not depend on the order files were
