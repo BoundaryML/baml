@@ -18,10 +18,6 @@ rpi/
 # Local scratch projects / fuzz repros (not part of the build)
 workflow_scratch_files/
 
-# Java/Gradle build artifacts
-sdks/java/**/.gradle/
-sdks/java/**/build/
-
 # Local segmented profiling data; legacy files remain operator-owned.
 **/.baml/profiles/
 **/.baml/profiles-v1/
