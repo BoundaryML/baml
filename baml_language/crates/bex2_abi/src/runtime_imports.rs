@@ -230,7 +230,7 @@ macro_rules! with_runtime_imports {
             ArrayJoin / array_join : Anchored "baml_rt_array_join_start" (Ptr, Value, Value, Ptr) -> (I8) [Resumable], RESUMABLE, Always;
             ArrayReverse / array_reverse : Anchored "baml_rt_array_reverse" (Ptr, Value, Ptr) -> () [Out], GC, Always;
             ArrayConcat / array_concat : Anchored "baml_rt_array_concat" (Ptr, Value, Value, Ptr) -> () [Out], GC, Always;
-            ArrayFilled / array_filled : Anchored "baml_rt_array_filled" (Ptr, I64, Value, Ptr, Ptr) -> () [Out], GC, Always;
+            ArrayFilled / array_filled : Anchored "baml_rt_array_filled" (Ptr, I64, Value, Ptr, Ptr) -> () [Out], GC_THROW, Always;
             ArrayIsPrimitive / array_is_primitive : Leaf "baml_rt_array_is_primitive" (Value) -> (I64) [WordBool], NONE, Always;
             CleanupBegin / cleanup_begin : Leaf "baml_rt_cleanup_begin" (Value) -> (I64) [WordBool], NONE, Always;
             ArrayPrimitiveSort / array_primitive_sort : Anchored "baml_rt_array_primitive_sort" (Ptr, Value, Ptr) -> () [Out], GC_THROW, Always;

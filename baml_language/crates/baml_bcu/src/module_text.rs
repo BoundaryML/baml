@@ -1781,7 +1781,7 @@ mod tests {
     #[test]
     fn heap_arity_is_checked_for_linked_programs_only() {
         let wrong_rvalue: fn(&mut MirFunctionBody) = |body| {
-            let op = InlineHeapOp::Alloc(AllocHeapOp::ArrayFilled);
+            let op = InlineHeapOp::Alloc(AllocHeapOp::ArrayReverse);
             body.blocks[0].statements[3].kind = StatementKind::Assign {
                 destination: Place::Local(Local(4)),
                 value: Rvalue::Heap {

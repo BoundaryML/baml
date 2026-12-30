@@ -1180,6 +1180,17 @@ impl OSWorker {
         unsafe { Value::object(TAG_OBJ_ARRAY, arr.cast::<Object>()) }
     }
 
+    /// [`Self::alloc_array_val`], or `None` if `cap` elements do not fit in the heap.
+    #[inline]
+    pub fn try_alloc_array_val(
+        &mut self,
+        cap: usize,
+        elem_ty: ThinPtr<TypeObject>,
+    ) -> Option<Value> {
+        let arr = self.try_alloc_array_with_capacity(elem_ty, cap)?;
+        Some(unsafe { Value::object(TAG_OBJ_ARRAY, arr.cast::<Object>()) })
+    }
+
     /// Allocates an empty `MapObject` with explicit key/value types `key_ty`/`val_ty`
     /// and initial capacity `cap`, returned as a [`Value`].
     #[inline]

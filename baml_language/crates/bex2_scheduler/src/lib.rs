@@ -524,7 +524,7 @@ pub unsafe extern "C" fn baml_rt_semaphore_new(
         return;
     }
 
-    let cap = usize::try_from(capacity).unwrap_or(usize::MAX);
+    let cap = capacity.unsigned_abs();
     let sem = if let Some(sched) = Scheduler::from_worker(w) {
         sched.semaphores.create_semaphore(cap)
     } else {
@@ -842,7 +842,7 @@ pub unsafe extern "C" fn baml_rt_channel_new(
     let ch = if capacity < 0 {
         ChannelInner::unbounded()
     } else {
-        ChannelInner::bounded(usize::try_from(capacity).unwrap_or(usize::MAX))
+        ChannelInner::bounded(capacity.unsigned_abs())
     };
     let inst = w.alloc_rust_arc_traced(raw_class_ptr(channel_cls), ch, &type_args);
     unsafe { write_out(out, inst) };
