@@ -9,8 +9,8 @@ function prompt(body: string) -> string {
 test "failed compile exposes structured diagnostic fidelity" {
     let diagnostics = root.compiler.CompileDiagnostics(
         {
-            "first.baml": `class Widget { first int }`,
-            "second.baml": `class Widget { second string }`,
+            "first.baml": `class Widget { first: int }`,
+            "second.baml": `class Widget { second: string }`,
         },
     );
     assert.equal(diagnostics.length(), 1);

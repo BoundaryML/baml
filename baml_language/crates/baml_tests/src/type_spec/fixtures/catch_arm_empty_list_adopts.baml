@@ -7,7 +7,7 @@
 // member-wise (`A | B <: C` iff both are - set semantics), so `?E[]`
 // meets `int[]` and solves instead of deferring and erasing.
 class Io {
-    message string
+    message: string
 }
 
 function docs() -> int[] throws root.Io {

@@ -8,8 +8,8 @@ import { CodeBlock, type CodeSnippet } from './magicui/code-block';
 // Constants for better maintainability
 const CODE_SNIPPETS = {
   baml: `class Resume {
-  name string
-  title string
+  name: string
+  title: string
 }
 
 function ExtractResume(resume: string) -> Resume`,
@@ -102,7 +102,7 @@ export function FirstBentoAnimation() {
   };
 
   // Create snippets array for the multi-file CodeBlock
-  const codeSnippets: any[] = (
+  const codeSnippets: CodeSnippet[] = (
     ['python', 'typescript', 'ruby', 'go'] as Language[]
   ).map((lang) => ({
     code: (

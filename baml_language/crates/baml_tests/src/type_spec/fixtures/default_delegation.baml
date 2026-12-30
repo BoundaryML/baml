@@ -13,7 +13,7 @@ interface DfShape {
 }
 
 class DfBox {
-    v int
+    v: int
 
     implements DfShape {
         function describe(self) -> string throws never {

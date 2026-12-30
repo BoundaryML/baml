@@ -2,2015 +2,2027 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === null_handling.baml ===
-SourceFile@343..9638
-  items: ClassDef@343..394
+SourceFile@343..9650
+  items: ClassDef@343..396
     kw: Class "class" @343..348
     name: Name@349..356
       token: Word "Address" @349..356
     l: LBrace "{" @357..358
-    members: Field@363..376
+    members: Field@363..377
       name: Name@363..369
         token: Word "street" @363..369
-      ty: PathType@370..376
-        head: Name@370..376
-          token: Word "string" @370..376
-    members: Field@381..392
-      name: Name@381..384
-        token: Word "zip" @381..384
-      ty: OptionalType@385..392
-        inner: PathType@385..391
-          head: Name@385..391
-            token: Word "string" @385..391
-        q: Question "?" @391..392
-    r: RBrace "}" @393..394
-  items: ClassDef@396..502
-    kw: Class "class" @396..401
-    name: Name@402..409
-      token: Word "Profile" @402..409
-    l: LBrace "{" @410..411
-    members: Field@416..427
-      name: Name@416..420
-        token: Word "name" @416..420
-      ty: PathType@421..427
-        head: Name@421..427
-          token: Word "string" @421..427
-    members: Field@432..448
-      name: Name@432..439
-        token: Word "address" @432..439
-      ty: OptionalType@440..448
-        inner: PathType@440..447
-          head: Name@440..447
-            token: Word "Address" @440..447
-        q: Question "?" @447..448
-    members: Field@453..466
-      name: Name@453..459
-        token: Word "scores" @453..459
-      ty: OptionalType@460..466
-        inner: ArrayType@460..465
-          inner: PathType@460..463
-            head: Name@460..463
-              token: Word "int" @460..463
-          l: LBracket "[" @463..464
-          r: RBracket "]" @464..465
-        q: Question "?" @465..466
-    members: Field@471..500
-      name: Name@471..479
-        token: Word "settings" @471..479
-      ty: OptionalType@480..500
-        inner: PathType@480..499
-          head: Name@480..483
-            token: Map "map" @480..483
-          args: TypeArgs@483..499
-            l: Less "<" @483..484
-            args: PathType@484..490
-              head: Name@484..490
-                token: Word "string" @484..490
-            args: Comma "," @490..491
-            args: PathType@492..498
-              head: Name@492..498
-                token: Word "string" @492..498
-            r: Greater ">" @498..499
-        q: Question "?" @499..500
-    r: RBrace "}" @501..502
-  items: ClassDef@504..550
-    kw: Class "class" @504..509
-    name: Name@510..514
-      token: Word "User" @510..514
-    l: LBrace "{" @515..516
-    members: Field@521..527
-      name: Name@521..523
-        token: Word "id" @521..523
-      ty: PathType@524..527
-        head: Name@524..527
-          token: Word "int" @524..527
-    members: Field@532..548
-      name: Name@532..539
-        token: Word "profile" @532..539
-      ty: OptionalType@540..548
-        inner: PathType@540..547
-          head: Name@540..547
-            token: Word "Profile" @540..547
-        q: Question "?" @547..548
-    r: RBrace "}" @549..550
-  items: ClassDef@552..646
-    kw: Class "class" @552..557
-    name: Name@558..562
-      token: Word "Node" @558..562
-    l: LBrace "{" @563..564
-    members: Field@569..578
-      name: Name@569..574
-        token: Word "value" @569..574
-      ty: PathType@575..578
-        head: Name@575..578
-          token: Word "int" @575..578
-    members: Field@583..593
-      name: Name@583..587
-        token: Word "next" @583..587
-      ty: OptionalType@588..593
-        inner: PathType@588..592
-          head: Name@588..592
-            token: Word "Node" @588..592
-        q: Question "?" @592..593
-    members: Field@598..614
-      name: Name@598..606
-        token: Word "children" @598..606
-      ty: OptionalType@607..614
-        inner: ArrayType@607..613
-          inner: PathType@607..611
-            head: Name@607..611
-              token: Word "Node" @607..611
-          l: LBracket "[" @611..612
-          r: RBracket "]" @612..613
-        q: Question "?" @613..614
-    members: Field@619..644
-      name: Name@619..625
-        token: Word "labels" @619..625
-      ty: OptionalType@626..644
-        inner: PathType@626..643
-          head: Name@626..629
-            token: Map "map" @626..629
-          args: TypeArgs@629..643
-            l: Less "<" @629..630
-            args: PathType@630..636
-              head: Name@630..636
-                token: Word "string" @630..636
-            args: Comma "," @636..637
-            args: PathType@638..642
-              head: Name@638..642
-                token: Word "Node" @638..642
-            r: Greater ">" @642..643
-        q: Question "?" @643..644
-    r: RBrace "}" @645..646
-  items: FunctionDef@838..2424
-    kw: Function "function" @838..846
-    name: Name@847..863
-      token: Word "OptionalChaining" @847..863
-    params: ParamList@863..908
-      l: LParen "(" @863..864
-      params: Param@864..875
-        name: Name@864..868
-          token: Word "user" @864..868
-        ascription: TypeAscription@868..875
-          colon: Colon ":" @868..869
-          ty: OptionalType@870..875
-            inner: PathType@870..874
-              head: Name@870..874
-                token: Word "User" @870..874
-            q: Question "?" @874..875
-      params: Comma "," @875..876
-      params: Param@877..894
-        name: Name@877..888
-          token: Word "nonNullUser" @877..888
-        ascription: TypeAscription@888..894
-          colon: Colon ":" @888..889
-          ty: PathType@890..894
-            head: Name@890..894
-              token: Word "User" @890..894
-      params: Comma "," @894..895
-      params: Param@896..907
-        name: Name@896..900
-          token: Word "node" @896..900
-        ascription: TypeAscription@900..907
+      colon: Colon ":" @369..370
+      ty: PathType@371..377
+        head: Name@371..377
+          token: Word "string" @371..377
+    members: Field@382..394
+      name: Name@382..385
+        token: Word "zip" @382..385
+      colon: Colon ":" @385..386
+      ty: OptionalType@387..394
+        inner: PathType@387..393
+          head: Name@387..393
+            token: Word "string" @387..393
+        q: Question "?" @393..394
+    r: RBrace "}" @395..396
+  items: ClassDef@398..508
+    kw: Class "class" @398..403
+    name: Name@404..411
+      token: Word "Profile" @404..411
+    l: LBrace "{" @412..413
+    members: Field@418..430
+      name: Name@418..422
+        token: Word "name" @418..422
+      colon: Colon ":" @422..423
+      ty: PathType@424..430
+        head: Name@424..430
+          token: Word "string" @424..430
+    members: Field@435..452
+      name: Name@435..442
+        token: Word "address" @435..442
+      colon: Colon ":" @442..443
+      ty: OptionalType@444..452
+        inner: PathType@444..451
+          head: Name@444..451
+            token: Word "Address" @444..451
+        q: Question "?" @451..452
+    members: Field@457..471
+      name: Name@457..463
+        token: Word "scores" @457..463
+      colon: Colon ":" @463..464
+      ty: OptionalType@465..471
+        inner: ArrayType@465..470
+          inner: PathType@465..468
+            head: Name@465..468
+              token: Word "int" @465..468
+          l: LBracket "[" @468..469
+          r: RBracket "]" @469..470
+        q: Question "?" @470..471
+    members: Field@476..506
+      name: Name@476..484
+        token: Word "settings" @476..484
+      colon: Colon ":" @484..485
+      ty: OptionalType@486..506
+        inner: PathType@486..505
+          head: Name@486..489
+            token: Map "map" @486..489
+          args: TypeArgs@489..505
+            l: Less "<" @489..490
+            args: PathType@490..496
+              head: Name@490..496
+                token: Word "string" @490..496
+            args: Comma "," @496..497
+            args: PathType@498..504
+              head: Name@498..504
+                token: Word "string" @498..504
+            r: Greater ">" @504..505
+        q: Question "?" @505..506
+    r: RBrace "}" @507..508
+  items: ClassDef@510..558
+    kw: Class "class" @510..515
+    name: Name@516..520
+      token: Word "User" @516..520
+    l: LBrace "{" @521..522
+    members: Field@527..534
+      name: Name@527..529
+        token: Word "id" @527..529
+      colon: Colon ":" @529..530
+      ty: PathType@531..534
+        head: Name@531..534
+          token: Word "int" @531..534
+    members: Field@539..556
+      name: Name@539..546
+        token: Word "profile" @539..546
+      colon: Colon ":" @546..547
+      ty: OptionalType@548..556
+        inner: PathType@548..555
+          head: Name@548..555
+            token: Word "Profile" @548..555
+        q: Question "?" @555..556
+    r: RBrace "}" @557..558
+  items: ClassDef@560..658
+    kw: Class "class" @560..565
+    name: Name@566..570
+      token: Word "Node" @566..570
+    l: LBrace "{" @571..572
+    members: Field@577..587
+      name: Name@577..582
+        token: Word "value" @577..582
+      colon: Colon ":" @582..583
+      ty: PathType@584..587
+        head: Name@584..587
+          token: Word "int" @584..587
+    members: Field@592..603
+      name: Name@592..596
+        token: Word "next" @592..596
+      colon: Colon ":" @596..597
+      ty: OptionalType@598..603
+        inner: PathType@598..602
+          head: Name@598..602
+            token: Word "Node" @598..602
+        q: Question "?" @602..603
+    members: Field@608..625
+      name: Name@608..616
+        token: Word "children" @608..616
+      colon: Colon ":" @616..617
+      ty: OptionalType@618..625
+        inner: ArrayType@618..624
+          inner: PathType@618..622
+            head: Name@618..622
+              token: Word "Node" @618..622
+          l: LBracket "[" @622..623
+          r: RBracket "]" @623..624
+        q: Question "?" @624..625
+    members: Field@630..656
+      name: Name@630..636
+        token: Word "labels" @630..636
+      colon: Colon ":" @636..637
+      ty: OptionalType@638..656
+        inner: PathType@638..655
+          head: Name@638..641
+            token: Map "map" @638..641
+          args: TypeArgs@641..655
+            l: Less "<" @641..642
+            args: PathType@642..648
+              head: Name@642..648
+                token: Word "string" @642..648
+            args: Comma "," @648..649
+            args: PathType@650..654
+              head: Name@650..654
+                token: Word "Node" @650..654
+            r: Greater ">" @654..655
+        q: Question "?" @655..656
+    r: RBrace "}" @657..658
+  items: FunctionDef@850..2436
+    kw: Function "function" @850..858
+    name: Name@859..875
+      token: Word "OptionalChaining" @859..875
+    params: ParamList@875..920
+      l: LParen "(" @875..876
+      params: Param@876..887
+        name: Name@876..880
+          token: Word "user" @876..880
+        ascription: TypeAscription@880..887
+          colon: Colon ":" @880..881
+          ty: OptionalType@882..887
+            inner: PathType@882..886
+              head: Name@882..886
+                token: Word "User" @882..886
+            q: Question "?" @886..887
+      params: Comma "," @887..888
+      params: Param@889..906
+        name: Name@889..900
+          token: Word "nonNullUser" @889..900
+        ascription: TypeAscription@900..906
           colon: Colon ":" @900..901
-          ty: OptionalType@902..907
-            inner: PathType@902..906
-              head: Name@902..906
-                token: Word "Node" @902..906
-            q: Question "?" @906..907
-      r: RParen ")" @907..908
-    ret: ReturnType@909..918
-      arrow: Arrow "->" @909..911
-      ty: PathType@912..918
-        head: Name@912..918
-          token: Word "string" @912..918
-    body: Block@919..2424
-      l: LBrace "{" @919..920
-      stmts: LetStmt@998..1016
-        introducer: Let "let" @998..1001
-        pattern: BindingPattern@1002..1004
-          name: Name@1002..1004
-            token: Word "a1" @1002..1004
-        eq: Equals "=" @1005..1006
-        init: OptionalFieldAccessExpr@1007..1015
-          base: PathExpr@1007..1011
-            head: Name@1007..1011
-              token: Word "user" @1007..1011
-          qdot: QuestionDot "?." @1011..1013
-          name: Name@1013..1015
-            token: Word "id" @1013..1015
-        semi: Semicolon ";" @1015..1016
-      stmts: LetStmt@1046..1075
-        introducer: Let "let" @1046..1049
-        pattern: BindingPattern@1050..1052
-          name: Name@1050..1052
-            token: Word "a2" @1050..1052
-        eq: Equals "=" @1053..1054
-        init: OptionalFieldAccessExpr@1055..1074
-          base: OptionalFieldAccessExpr@1055..1068
-            base: PathExpr@1055..1059
-              head: Name@1055..1059
-                token: Word "user" @1055..1059
-            qdot: QuestionDot "?." @1059..1061
-            name: Name@1061..1068
-              token: Word "profile" @1061..1068
-          qdot: QuestionDot "?." @1068..1070
-          name: Name@1070..1074
-            token: Word "name" @1070..1074
-        semi: Semicolon ";" @1074..1075
-      stmts: LetStmt@1111..1151
-        introducer: Let "let" @1111..1114
-        pattern: BindingPattern@1115..1117
-          name: Name@1115..1117
-            token: Word "a3" @1115..1117
-        eq: Equals "=" @1118..1119
-        init: OptionalFieldAccessExpr@1120..1150
-          base: OptionalFieldAccessExpr@1120..1142
-            base: OptionalFieldAccessExpr@1120..1133
-              base: PathExpr@1120..1124
-                head: Name@1120..1124
-                  token: Word "user" @1120..1124
-              qdot: QuestionDot "?." @1124..1126
-              name: Name@1126..1133
-                token: Word "profile" @1126..1133
-            qdot: QuestionDot "?." @1133..1135
-            name: Name@1135..1142
-              token: Word "address" @1135..1142
-          qdot: QuestionDot "?." @1142..1144
-          name: Name@1144..1150
-            token: Word "street" @1144..1150
-        semi: Semicolon ";" @1150..1151
-      stmts: LetStmt@1312..1340
-        introducer: Let "let" @1312..1315
-        pattern: BindingPattern@1316..1318
-          name: Name@1316..1318
-            token: Word "a4" @1316..1318
-        eq: Equals "=" @1319..1320
-        init: FieldAccessExpr@1321..1339
-          base: OptionalFieldAccessExpr@1321..1334
-            base: PathExpr@1321..1325
-              head: Name@1321..1325
-                token: Word "user" @1321..1325
-            qdot: QuestionDot "?." @1325..1327
-            name: Name@1327..1334
-              token: Word "profile" @1327..1334
-          dot: Dot "." @1334..1335
-          name: Name@1335..1339
-            token: Word "name" @1335..1339
-        semi: Semicolon ";" @1339..1340
-      stmts: LetStmt@1390..1428
-        introducer: Let "let" @1390..1393
-        pattern: BindingPattern@1394..1396
-          name: Name@1394..1396
-            token: Word "a5" @1394..1396
-        eq: Equals "=" @1397..1398
-        init: FieldAccessExpr@1399..1427
-          base: FieldAccessExpr@1399..1420
-            base: OptionalFieldAccessExpr@1399..1412
-              base: PathExpr@1399..1403
-                head: Name@1399..1403
-                  token: Word "user" @1399..1403
-              qdot: QuestionDot "?." @1403..1405
-              name: Name@1405..1412
-                token: Word "profile" @1405..1412
-            dot: Dot "." @1412..1413
-            name: Name@1413..1420
-              token: Word "address" @1413..1420
-          dot: Dot "." @1420..1421
-          name: Name@1421..1427
-            token: Word "street" @1421..1427
-        semi: Semicolon ";" @1427..1428
-      stmts: LetStmt@1591..1630
-        introducer: Let "let" @1591..1594
-        pattern: BindingPattern@1595..1597
-          name: Name@1595..1597
-            token: Word "a6" @1595..1597
-        eq: Equals "=" @1598..1599
-        init: FieldAccessExpr@1600..1629
-          base: OptionalFieldAccessExpr@1600..1622
-            base: OptionalFieldAccessExpr@1600..1613
-              base: PathExpr@1600..1604
-                head: Name@1600..1604
-                  token: Word "user" @1600..1604
-              qdot: QuestionDot "?." @1604..1606
-              name: Name@1606..1613
-                token: Word "profile" @1606..1613
-            qdot: QuestionDot "?." @1613..1615
-            name: Name@1615..1622
-              token: Word "address" @1615..1622
-          dot: Dot "." @1622..1623
-          name: Name@1623..1629
-            token: Word "street" @1623..1629
-        semi: Semicolon ";" @1629..1630
-      stmts: LetStmt@1719..1749
-        introducer: Let "let" @1719..1722
-        pattern: BindingPattern@1723..1725
-          name: Name@1723..1725
-            token: Word "a7" @1723..1725
-        eq: Equals "=" @1726..1727
-        init: FieldAccessExpr@1728..1748
-          base: ParenExpr@1728..1743
-            l: LParen "(" @1728..1729
-            inner: OptionalFieldAccessExpr@1729..1742
-              base: PathExpr@1729..1733
-                head: Name@1729..1733
-                  token: Word "user" @1729..1733
-              qdot: QuestionDot "?." @1733..1735
-              name: Name@1735..1742
-                token: Word "profile" @1735..1742
-            r: RParen ")" @1742..1743
-          dot: Dot "." @1743..1744
-          name: Name@1744..1748
-            token: Word "name" @1744..1748
-        semi: Semicolon ";" @1748..1749
-      stmts: LetStmt@1819..1850
-        introducer: Let "let" @1819..1822
-        pattern: BindingPattern@1823..1825
-          name: Name@1823..1825
-            token: Word "a8" @1823..1825
-        eq: Equals "=" @1826..1827
-        init: ParenExpr@1828..1849
-          l: LParen "(" @1828..1829
-          inner: OptionalFieldAccessExpr@1829..1848
-            base: OptionalFieldAccessExpr@1829..1842
-              base: PathExpr@1829..1833
-                head: Name@1829..1833
-                  token: Word "user" @1829..1833
-              qdot: QuestionDot "?." @1833..1835
-              name: Name@1835..1842
-                token: Word "profile" @1835..1842
-            qdot: QuestionDot "?." @1842..1844
-            name: Name@1844..1848
-              token: Word "name" @1844..1848
-          r: RParen ")" @1848..1849
-        semi: Semicolon ";" @1849..1850
-      stmts: LetStmt@1906..1943
-        introducer: Let "let" @1906..1909
-        pattern: BindingPattern@1910..1912
-          name: Name@1910..1912
-            token: Word "a9" @1910..1912
-        eq: Equals "=" @1913..1914
-        init: OptionalFieldAccessExpr@1915..1942
-          base: OptionalFieldAccessExpr@1915..1937
-            base: OptionalFieldAccessExpr@1915..1928
-              base: PathExpr@1915..1919
-                head: Name@1915..1919
-                  token: Word "user" @1915..1919
-              qdot: QuestionDot "?." @1919..1921
-              name: Name@1921..1928
-                token: Word "profile" @1921..1928
-            qdot: QuestionDot "?." @1928..1930
-            name: Name@1930..1937
-              token: Word "address" @1930..1937
-          qdot: QuestionDot "?." @1937..1939
-          name: Name@1939..1942
-            token: Word "zip" @1939..1942
-        semi: Semicolon ";" @1942..1943
-      stmts: LetStmt@2004..2030
-        introducer: Let "let" @2004..2007
-        pattern: BindingPattern@2008..2011
-          name: Name@2008..2011
-            token: Word "a10" @2008..2011
-        eq: Equals "=" @2012..2013
-        init: OptionalFieldAccessExpr@2014..2029
-          base: PathExpr@2014..2025
-            head: Name@2014..2025
-              token: Word "nonNullUser" @2014..2025
-          qdot: QuestionDot "?." @2025..2027
-          name: Name@2027..2029
-            token: Word "id" @2027..2029
-        semi: Semicolon ";" @2029..2030
-      stmts: AssignStmt@2109..2141
-        target: OptionalFieldAccessExpr@2109..2128
-          base: OptionalFieldAccessExpr@2109..2122
-            base: PathExpr@2109..2113
-              head: Name@2109..2113
-                token: Word "user" @2109..2113
-            qdot: QuestionDot "?." @2113..2115
-            name: Name@2115..2122
-              token: Word "profile" @2115..2122
-          qdot: QuestionDot "?." @2122..2124
-          name: Name@2124..2128
-            token: Word "name" @2124..2128
-        op: Equals "=" @2129..2130
-        value: StringLit@2131..2140
-          token: String "\"updated\"" @2131..2140
-        semi: Semicolon ";" @2140..2141
-      stmts: AssignStmt@2169..2216
-        target: OptionalFieldAccessExpr@2169..2199
-          base: OptionalFieldAccessExpr@2169..2191
-            base: OptionalFieldAccessExpr@2169..2182
-              base: PathExpr@2169..2173
-                head: Name@2169..2173
-                  token: Word "user" @2169..2173
-              qdot: QuestionDot "?." @2173..2175
-              name: Name@2175..2182
-                token: Word "profile" @2175..2182
-            qdot: QuestionDot "?." @2182..2184
-            name: Name@2184..2191
-              token: Word "address" @2184..2191
-          qdot: QuestionDot "?." @2191..2193
-          name: Name@2193..2199
-            token: Word "street" @2193..2199
-        op: Equals "=" @2200..2201
-        value: StringLit@2202..2215
-          token: String "\"123 Main St\"" @2202..2215
-        semi: Semicolon ";" @2215..2216
-      stmts: AssignStmt@2300..2332
-        target: FieldAccessExpr@2300..2318
-          base: OptionalFieldAccessExpr@2300..2313
-            base: PathExpr@2300..2304
-              head: Name@2300..2304
-                token: Word "user" @2300..2304
-            qdot: QuestionDot "?." @2304..2306
-            name: Name@2306..2313
-              token: Word "profile" @2306..2313
-          dot: Dot "." @2313..2314
-          name: Name@2314..2318
-            token: Word "name" @2314..2318
-        op: Equals "=" @2319..2320
-        value: StringLit@2321..2331
-          token: String "\"updated2\"" @2321..2331
-        semi: Semicolon ";" @2331..2332
-      stmts: AssignStmt@2379..2393
-        target: OptionalFieldAccessExpr@2379..2387
-          base: PathExpr@2379..2383
-            head: Name@2379..2383
-              token: Word "user" @2379..2383
-          qdot: QuestionDot "?." @2383..2385
-          name: Name@2385..2387
-            token: Word "id" @2385..2387
-        op: PlusEquals "+=" @2388..2390
-        value: LiteralExpr@2391..2392
-          token: Integer "1" @2391..2392
-        semi: Semicolon ";" @2392..2393
-      stmts: ExprStmt@2399..2422
-        expr: ReturnExpr@2399..2421
-          kw: Return "return" @2399..2405
-          value: BinaryExpr@2406..2421
-            lhs: PathExpr@2406..2408
-              head: Name@2406..2408
-                token: Word "a2" @2406..2408
-            op: Question "?" @2409..2410
-            op: Question "?" @2410..2411
-            rhs: StringLit@2412..2421
-              token: String "\"default\"" @2412..2421
-        semi: Semicolon ";" @2421..2422
-      r: RBrace "}" @2423..2424
-  items: FunctionDef@2519..2634
-    kw: Function "function" @2519..2527
-    name: Name@2528..2559
-      token: Word "OptionalChainingAssignmentValue" @2528..2559
-    params: ParamList@2559..2572
-      l: LParen "(" @2559..2560
-      params: Param@2560..2571
-        name: Name@2560..2564
-          token: Word "user" @2560..2564
-        ascription: TypeAscription@2564..2571
-          colon: Colon ":" @2564..2565
-          ty: OptionalType@2566..2571
-            inner: PathType@2566..2570
-              head: Name@2566..2570
-                token: Word "User" @2566..2570
-            q: Question "?" @2570..2571
-      r: RParen ")" @2571..2572
-    ret: ReturnType@2573..2580
-      arrow: Arrow "->" @2573..2575
-      ty: PathType@2576..2580
-        head: Name@2576..2580
-          token: Null "null" @2576..2580
-    body: Block@2581..2634
-      l: LBrace "{" @2581..2582
-      stmts: LetStmt@2587..2632
-        introducer: Let "let" @2587..2590
-        pattern: BindingPattern@2591..2594
-          name: Name@2591..2594
-            token: Word "a11" @2591..2594
-        eq: Equals "=" @2595..2596
-        init: ParenExpr@2597..2631
-          l: LParen "(" @2597..2598
-          inner: OptionalFieldAccessExpr@2598..2617
-            base: OptionalFieldAccessExpr@2598..2611
-              base: PathExpr@2598..2602
-                head: Name@2598..2602
-                  token: Word "user" @2598..2602
-              qdot: QuestionDot "?." @2602..2604
-              name: Name@2604..2611
-                token: Word "profile" @2604..2611
-            qdot: QuestionDot "?." @2611..2613
-            name: Name@2613..2617
-              token: Word "name" @2613..2617
-          r: RParen ")" @2630..2631
-        semi: Semicolon ";" @2631..2632
-      r: RBrace "}" @2633..2634
-  items: FunctionDef@2844..4393
-    kw: Function "function" @2844..2852
-    name: Name@2853..2866
-      token: Word "OptionalIndex" @2853..2866
-    params: ParamList@2866..2942
-      l: LParen "(" @2866..2867
-      params: Param@2867..2878
-        name: Name@2867..2871
-          token: Word "node" @2867..2871
-        ascription: TypeAscription@2871..2878
-          colon: Colon ":" @2871..2872
-          ty: OptionalType@2873..2878
-            inner: PathType@2873..2877
-              head: Name@2873..2877
-                token: Word "Node" @2873..2877
-            q: Question "?" @2877..2878
-      params: Comma "," @2878..2879
-      params: Param@2880..2893
-        name: Name@2880..2885
-          token: Word "items" @2880..2885
-        ascription: TypeAscription@2885..2893
-          colon: Colon ":" @2885..2886
-          ty: OptionalType@2887..2893
-            inner: ArrayType@2887..2892
-              inner: PathType@2887..2890
-                head: Name@2887..2890
-                  token: Word "int" @2887..2890
-              l: LBracket "[" @2890..2891
-              r: RBracket "]" @2891..2892
-            q: Question "?" @2892..2893
-      params: Comma "," @2893..2894
-      params: Param@2895..2920
-        name: Name@2895..2901
-          token: Word "lookup" @2895..2901
-        ascription: TypeAscription@2901..2920
-          colon: Colon ":" @2901..2902
-          ty: OptionalType@2903..2920
-            inner: PathType@2903..2919
-              head: Name@2903..2906
-                token: Map "map" @2903..2906
-              args: TypeArgs@2906..2919
-                l: Less "<" @2906..2907
-                args: PathType@2907..2913
-                  head: Name@2907..2913
-                    token: Word "string" @2907..2913
-                args: Comma "," @2913..2914
-                args: PathType@2915..2918
-                  head: Name@2915..2918
-                    token: Word "int" @2915..2918
-                r: Greater ">" @2918..2919
-            q: Question "?" @2919..2920
-      params: Comma "," @2920..2921
-      params: Param@2922..2941
-        name: Name@2922..2934
-          token: Word "nonNullItems" @2922..2934
-        ascription: TypeAscription@2934..2941
-          colon: Colon ":" @2934..2935
-          ty: ArrayType@2936..2941
-            inner: PathType@2936..2939
-              head: Name@2936..2939
-                token: Word "int" @2936..2939
-            l: LBracket "[" @2939..2940
-            r: RBracket "]" @2940..2941
-      r: RParen ")" @2941..2942
-    ret: ReturnType@2943..2949
-      arrow: Arrow "->" @2943..2945
-      ty: PathType@2946..2949
-        head: Name@2946..2949
-          token: Word "int" @2946..2949
-    body: Block@2950..4393
-      l: LBrace "{" @2950..2951
-      stmts: LetStmt@3036..3056
-        introducer: Let "let" @3036..3039
-        pattern: BindingPattern@3040..3042
-          name: Name@3040..3042
-            token: Word "b1" @3040..3042
-        eq: Equals "=" @3043..3044
-        init: OptionalIndexExpr@3045..3055
-          base: PathExpr@3045..3050
-            head: Name@3045..3050
-              token: Word "items" @3045..3050
-          qdot: QuestionDot "?." @3050..3052
-          l: LBracket "[" @3052..3053
-          index: LiteralExpr@3053..3054
-            token: Integer "0" @3053..3054
-          r: RBracket "]" @3054..3055
-        semi: Semicolon ";" @3055..3056
-      stmts: LetStmt@3106..3135
-        introducer: Let "let" @3106..3109
-        pattern: BindingPattern@3110..3112
-          name: Name@3110..3112
-            token: Word "b2" @3110..3112
-        eq: Equals "=" @3113..3114
-        init: OptionalIndexExpr@3115..3134
-          base: OptionalFieldAccessExpr@3115..3129
-            base: PathExpr@3115..3119
-              head: Name@3115..3119
-                token: Word "node" @3115..3119
-            qdot: QuestionDot "?." @3119..3121
-            name: Name@3121..3129
-              token: Word "children" @3121..3129
-          qdot: QuestionDot "?." @3129..3131
-          l: LBracket "[" @3131..3132
-          index: LiteralExpr@3132..3133
-            token: Integer "0" @3132..3133
-          r: RBracket "]" @3133..3134
-        semi: Semicolon ";" @3134..3135
-      stmts: LetStmt@3222..3257
-        introducer: Let "let" @3222..3225
-        pattern: BindingPattern@3226..3228
-          name: Name@3226..3228
-            token: Word "b3" @3226..3228
-        eq: Equals "=" @3229..3230
-        init: FieldAccessExpr@3231..3256
-          base: OptionalIndexExpr@3231..3250
-            base: OptionalFieldAccessExpr@3231..3245
-              base: PathExpr@3231..3235
-                head: Name@3231..3235
-                  token: Word "node" @3231..3235
-              qdot: QuestionDot "?." @3235..3237
-              name: Name@3237..3245
-                token: Word "children" @3237..3245
-            qdot: QuestionDot "?." @3245..3247
-            l: LBracket "[" @3247..3248
-            index: LiteralExpr@3248..3249
-              token: Integer "0" @3248..3249
-            r: RBracket "]" @3249..3250
-          dot: Dot "." @3250..3251
-          name: Name@3251..3256
-            token: Word "value" @3251..3256
-        semi: Semicolon ";" @3256..3257
-      stmts: LetStmt@3300..3341
-        introducer: Let "let" @3300..3303
-        pattern: BindingPattern@3304..3306
-          name: Name@3304..3306
-            token: Word "b4" @3304..3306
-        eq: Equals "=" @3307..3308
-        init: OptionalFieldAccessExpr@3309..3340
-          base: FieldAccessExpr@3309..3333
-            base: OptionalIndexExpr@3309..3328
-              base: OptionalFieldAccessExpr@3309..3323
-                base: PathExpr@3309..3313
-                  head: Name@3309..3313
-                    token: Word "node" @3309..3313
-                qdot: QuestionDot "?." @3313..3315
-                name: Name@3315..3323
-                  token: Word "children" @3315..3323
-              qdot: QuestionDot "?." @3323..3325
-              l: LBracket "[" @3325..3326
-              index: LiteralExpr@3326..3327
-                token: Integer "0" @3326..3327
-              r: RBracket "]" @3327..3328
-            dot: Dot "." @3328..3329
-            name: Name@3329..3333
-              token: Word "next" @3329..3333
-          qdot: QuestionDot "?." @3333..3335
-          name: Name@3335..3340
-            token: Word "value" @3335..3340
-        semi: Semicolon ";" @3340..3341
-      stmts: LetStmt@3376..3403
-        introducer: Let "let" @3376..3379
-        pattern: BindingPattern@3380..3382
-          name: Name@3380..3382
-            token: Word "b5" @3380..3382
-        eq: Equals "=" @3383..3384
-        init: OptionalIndexExpr@3385..3402
-          base: PathExpr@3385..3391
-            head: Name@3385..3391
-              token: Word "lookup" @3385..3391
-          qdot: QuestionDot "?." @3391..3393
-          l: LBracket "[" @3393..3394
-          index: StringLit@3394..3401
-            token: String "\"total\"" @3394..3401
-          r: RBracket "]" @3401..3402
-        semi: Semicolon ";" @3402..3403
-      stmts: LetStmt@3429..3461
-        introducer: Let "let" @3429..3432
-        pattern: BindingPattern@3433..3435
-          name: Name@3433..3435
-            token: Word "b6" @3433..3435
-        eq: Equals "=" @3436..3437
-        init: OptionalIndexExpr@3438..3460
-          base: OptionalFieldAccessExpr@3438..3450
-            base: PathExpr@3438..3442
-              head: Name@3438..3442
-                token: Word "node" @3438..3442
-            qdot: QuestionDot "?." @3442..3444
-            name: Name@3444..3450
-              token: Word "labels" @3444..3450
-          qdot: QuestionDot "?." @3450..3452
-          l: LBracket "[" @3452..3453
-          index: StringLit@3453..3459
-            token: String "\"main\"" @3453..3459
-          r: RBracket "]" @3459..3460
-        semi: Semicolon ";" @3460..3461
-      stmts: LetStmt@3514..3552
-        introducer: Let "let" @3514..3517
-        pattern: BindingPattern@3518..3520
-          name: Name@3518..3520
-            token: Word "b7" @3518..3520
-        eq: Equals "=" @3521..3522
-        init: FieldAccessExpr@3523..3551
-          base: OptionalIndexExpr@3523..3545
-            base: OptionalFieldAccessExpr@3523..3535
-              base: PathExpr@3523..3527
-                head: Name@3523..3527
-                  token: Word "node" @3523..3527
-              qdot: QuestionDot "?." @3527..3529
-              name: Name@3529..3535
-                token: Word "labels" @3529..3535
-            qdot: QuestionDot "?." @3535..3537
-            l: LBracket "[" @3537..3538
-            index: StringLit@3538..3544
-              token: String "\"main\"" @3538..3544
-            r: RBracket "]" @3544..3545
-          dot: Dot "." @3545..3546
-          name: Name@3546..3551
-            token: Word "value" @3546..3551
-        semi: Semicolon ";" @3551..3552
-      stmts: LetStmt@3628..3659
-        introducer: Let "let" @3628..3631
-        pattern: BindingPattern@3632..3634
-          name: Name@3632..3634
-            token: Word "b8" @3632..3634
-        eq: Equals "=" @3635..3636
-        init: OptionalIndexExpr@3637..3658
-          base: ParenExpr@3637..3653
-            l: LParen "(" @3637..3638
-            inner: OptionalFieldAccessExpr@3638..3652
-              base: PathExpr@3638..3642
-                head: Name@3638..3642
-                  token: Word "node" @3638..3642
-              qdot: QuestionDot "?." @3642..3644
-              name: Name@3644..3652
-                token: Word "children" @3644..3652
-            r: RParen ")" @3652..3653
-          qdot: QuestionDot "?." @3653..3655
-          l: LBracket "[" @3655..3656
-          index: LiteralExpr@3656..3657
-            token: Integer "0" @3656..3657
-          r: RBracket "]" @3657..3658
-        semi: Semicolon ";" @3658..3659
-      stmts: LetStmt@3664..3698
-        introducer: Let "let" @3664..3667
-        pattern: BindingPattern@3668..3670
-          name: Name@3668..3670
-            token: Word "b9" @3668..3670
-        eq: Equals "=" @3671..3672
-        init: CallExpr@3673..3697
-          callee: FieldAccessExpr@3673..3695
-            base: ParenExpr@3673..3685
-              l: LParen "(" @3673..3674
-              inner: OptionalIndexExpr@3674..3684
-                base: PathExpr@3674..3679
-                  head: Name@3674..3679
-                    token: Word "items" @3674..3679
-                qdot: QuestionDot "?." @3679..3681
-                l: LBracket "[" @3681..3682
-                index: LiteralExpr@3682..3683
-                  token: Integer "0" @3682..3683
-                r: RBracket "]" @3683..3684
-              r: RParen ")" @3684..3685
-            dot: Dot "." @3685..3686
-            name: Name@3686..3695
-              token: Word "to_string" @3686..3695
-          args: ArgList@3695..3697
-            l: LParen "(" @3695..3696
-            r: RParen ")" @3696..3697
-        semi: Semicolon ";" @3697..3698
-      stmts: LetStmt@3790..3830
-        introducer: Let "let" @3790..3793
-        pattern: BindingPattern@3794..3797
-          name: Name@3794..3797
-            token: Word "b10" @3794..3797
-        eq: Equals "=" @3798..3799
-        init: OptionalIndexExpr@3800..3829
-          base: OptionalFieldAccessExpr@3800..3814
-            base: PathExpr@3800..3804
-              head: Name@3800..3804
-                token: Word "node" @3800..3804
-            qdot: QuestionDot "?." @3804..3806
-            name: Name@3806..3814
-              token: Word "children" @3806..3814
-          qdot: QuestionDot "?." @3814..3816
-          l: LBracket "[" @3816..3817
-          index: OptionalFieldAccessExpr@3817..3828
-            base: PathExpr@3817..3821
-              head: Name@3817..3821
-                token: Word "node" @3817..3821
-            qdot: QuestionDot "?." @3821..3823
-            name: Name@3823..3828
-              token: Word "value" @3823..3828
-          r: RBracket "]" @3828..3829
-        semi: Semicolon ";" @3829..3830
-      stmts: LetStmt@3879..3923
-        introducer: Let "let" @3879..3882
-        pattern: BindingPattern@3883..3886
-          name: Name@3883..3886
-            token: Word "b11" @3883..3886
-        eq: Equals "=" @3887..3888
-        init: OptionalIndexExpr@3889..3922
-          base: OptionalFieldAccessExpr@3889..3903
-            base: PathExpr@3889..3893
-              head: Name@3889..3893
-                token: Word "node" @3889..3893
-            qdot: QuestionDot "?." @3893..3895
-            name: Name@3895..3903
-              token: Word "children" @3895..3903
-          qdot: QuestionDot "?." @3903..3905
-          l: LBracket "[" @3905..3906
-          index: BinaryExpr@3906..3921
-            lhs: OptionalIndexExpr@3906..3916
-              base: PathExpr@3906..3911
-                head: Name@3906..3911
-                  token: Word "items" @3906..3911
-              qdot: QuestionDot "?." @3911..3913
-              l: LBracket "[" @3913..3914
-              index: LiteralExpr@3914..3915
-                token: Integer "0" @3914..3915
-              r: RBracket "]" @3915..3916
-            op: Question "?" @3917..3918
-            op: Question "?" @3918..3919
-            rhs: LiteralExpr@3920..3921
-              token: Integer "0" @3920..3921
-          r: RBracket "]" @3921..3922
-        semi: Semicolon ";" @3922..3923
-      stmts: LetStmt@3977..4005
-        introducer: Let "let" @3977..3980
-        pattern: BindingPattern@3981..3984
-          name: Name@3981..3984
-            token: Word "b12" @3981..3984
-        eq: Equals "=" @3985..3986
-        init: OptionalIndexExpr@3987..4004
-          base: PathExpr@3987..3999
-            head: Name@3987..3999
-              token: Word "nonNullItems" @3987..3999
-          qdot: QuestionDot "?." @3999..4001
-          l: LBracket "[" @4001..4002
-          index: LiteralExpr@4002..4003
-            token: Integer "0" @4002..4003
-          r: RBracket "]" @4003..4004
-        semi: Semicolon ";" @4004..4005
-      stmts: AssignStmt@4080..4096
-        target: OptionalIndexExpr@4080..4090
-          base: PathExpr@4080..4085
-            head: Name@4080..4085
-              token: Word "items" @4080..4085
-          qdot: QuestionDot "?." @4085..4087
-          l: LBracket "[" @4087..4088
-          index: LiteralExpr@4088..4089
-            token: Integer "0" @4088..4089
-          r: RBracket "]" @4089..4090
-        op: Equals "=" @4091..4092
-        value: LiteralExpr@4093..4095
-          token: Integer "42" @4093..4095
-        semi: Semicolon ";" @4095..4096
-      stmts: AssignStmt@4132..4163
-        target: FieldAccessExpr@4132..4157
-          base: OptionalIndexExpr@4132..4151
-            base: OptionalFieldAccessExpr@4132..4146
-              base: PathExpr@4132..4136
-                head: Name@4132..4136
-                  token: Word "node" @4132..4136
-              qdot: QuestionDot "?." @4136..4138
-              name: Name@4138..4146
-                token: Word "children" @4138..4146
-            qdot: QuestionDot "?." @4146..4148
-            l: LBracket "[" @4148..4149
-            index: LiteralExpr@4149..4150
-              token: Integer "0" @4149..4150
-            r: RBracket "]" @4150..4151
-          dot: Dot "." @4151..4152
-          name: Name@4152..4157
-            token: Word "value" @4152..4157
-        op: Equals "=" @4158..4159
-        value: LiteralExpr@4160..4162
-          token: Integer "99" @4160..4162
-        semi: Semicolon ";" @4162..4163
-      stmts: AssignStmt@4184..4208
-        target: OptionalIndexExpr@4184..4201
-          base: PathExpr@4184..4190
-            head: Name@4184..4190
-              token: Word "lookup" @4184..4190
-          qdot: QuestionDot "?." @4190..4192
-          l: LBracket "[" @4192..4193
-          index: StringLit@4193..4200
-            token: String "\"total\"" @4193..4200
-          r: RBracket "]" @4200..4201
-        op: Equals "=" @4202..4203
-        value: LiteralExpr@4204..4207
-          token: Integer "100" @4204..4207
-        semi: Semicolon ";" @4207..4208
-      stmts: AssignStmt@4243..4277
-        target: FieldAccessExpr@4243..4271
-          base: OptionalIndexExpr@4243..4265
-            base: OptionalFieldAccessExpr@4243..4255
-              base: PathExpr@4243..4247
-                head: Name@4243..4247
-                  token: Word "node" @4243..4247
-              qdot: QuestionDot "?." @4247..4249
-              name: Name@4249..4255
-                token: Word "labels" @4249..4255
-            qdot: QuestionDot "?." @4255..4257
-            l: LBracket "[" @4257..4258
-            index: StringLit@4258..4264
-              token: String "\"main\"" @4258..4264
-            r: RBracket "]" @4264..4265
-          dot: Dot "." @4265..4266
-          name: Name@4266..4271
-            token: Word "value" @4266..4271
-        op: Equals "=" @4272..4273
-        value: LiteralExpr@4274..4276
-          token: Integer "50" @4274..4276
-        semi: Semicolon ";" @4276..4277
-      stmts: AssignStmt@4325..4342
-        target: OptionalIndexExpr@4325..4335
-          base: PathExpr@4325..4330
-            head: Name@4325..4330
-              token: Word "items" @4325..4330
-          qdot: QuestionDot "?." @4330..4332
-          l: LBracket "[" @4332..4333
-          index: LiteralExpr@4333..4334
-            token: Integer "0" @4333..4334
-          r: RBracket "]" @4334..4335
-        op: PlusEquals "+=" @4336..4338
-        value: LiteralExpr@4339..4341
-          token: Integer "10" @4339..4341
-        semi: Semicolon ";" @4341..4342
-      stmts: AssignStmt@4347..4370
-        target: OptionalIndexExpr@4347..4364
-          base: PathExpr@4347..4353
-            head: Name@4347..4353
-              token: Word "lookup" @4347..4353
-          qdot: QuestionDot "?." @4353..4355
-          l: LBracket "[" @4355..4356
-          index: StringLit@4356..4363
-            token: String "\"total\"" @4356..4363
-          r: RBracket "]" @4363..4364
-        op: PlusEquals "+=" @4365..4367
-        value: LiteralExpr@4368..4369
-          token: Integer "5" @4368..4369
-        semi: Semicolon ";" @4369..4370
-      stmts: ExprStmt@4376..4391
-        expr: ReturnExpr@4376..4390
-          kw: Return "return" @4376..4382
-          value: BinaryExpr@4383..4390
-            lhs: PathExpr@4383..4385
-              head: Name@4383..4385
-                token: Word "b1" @4383..4385
-            op: Question "?" @4386..4387
-            op: Question "?" @4387..4388
-            rhs: LiteralExpr@4389..4390
-              token: Integer "0" @4389..4390
-        semi: Semicolon ";" @4390..4391
-      r: RBrace "}" @4392..4393
-  items: FunctionDef@4491..4588
-    kw: Function "function" @4491..4499
-    name: Name@4500..4528
-      token: Word "OptionalIndexAssignmentValue" @4500..4528
-    params: ParamList@4528..4543
-      l: LParen "(" @4528..4529
-      params: Param@4529..4542
-        name: Name@4529..4534
-          token: Word "items" @4529..4534
-        ascription: TypeAscription@4534..4542
-          colon: Colon ":" @4534..4535
-          ty: OptionalType@4536..4542
-            inner: ArrayType@4536..4541
-              inner: PathType@4536..4539
-                head: Name@4536..4539
-                  token: Word "int" @4536..4539
-              l: LBracket "[" @4539..4540
-              r: RBracket "]" @4540..4541
-            q: Question "?" @4541..4542
-      r: RParen ")" @4542..4543
-    ret: ReturnType@4544..4551
-      arrow: Arrow "->" @4544..4546
-      ty: PathType@4547..4551
-        head: Name@4547..4551
-          token: Null "null" @4547..4551
-    body: Block@4552..4588
-      l: LBrace "{" @4552..4553
-      stmts: LetStmt@4558..4586
-        introducer: Let "let" @4558..4561
-        pattern: BindingPattern@4562..4565
-          name: Name@4562..4565
-            token: Word "b13" @4562..4565
-        eq: Equals "=" @4566..4567
-        init: ParenExpr@4568..4585
-          l: LParen "(" @4568..4569
-          inner: OptionalIndexExpr@4569..4579
-            base: PathExpr@4569..4574
-              head: Name@4569..4574
-                token: Word "items" @4569..4574
-            qdot: QuestionDot "?." @4574..4576
-            l: LBracket "[" @4576..4577
-            index: LiteralExpr@4577..4578
-              token: Integer "0" @4577..4578
-            r: RBracket "]" @4578..4579
-          r: RParen ")" @4584..4585
-        semi: Semicolon ";" @4585..4586
-      r: RBrace "}" @4587..4588
-  items: FunctionDef@4778..5803
-    kw: Function "function" @4778..4786
-    name: Name@4787..4799
-      token: Word "OptionalCall" @4787..4799
-    params: ParamList@4799..4870
-      l: LParen "(" @4799..4800
-      params: Param@4800..4826
-        name: Name@4800..4808
-          token: Word "callback" @4800..4808
-        ascription: TypeAscription@4808..4826
-          colon: Colon ":" @4808..4809
-          ty: FunctionType@4810..4826
-            l: LParen "(" @4810..4811
-            params: FunctionTypeParam@4811..4814
-              ty: PathType@4811..4814
-                head: Name@4811..4814
-                  token: Word "int" @4811..4814
-            r: RParen ")" @4814..4815
-            arrow: Arrow "->" @4816..4818
-            ret: OptionalType@4819..4826
-              inner: PathType@4819..4825
-                head: Name@4819..4825
-                  token: Word "string" @4819..4825
-              q: Question "?" @4825..4826
-      params: Comma "," @4826..4827
-      params: Param@4828..4854
-        name: Name@4828..4837
-          token: Word "nonNullCb" @4828..4837
-        ascription: TypeAscription@4837..4854
-          colon: Colon ":" @4837..4838
-          ty: FunctionType@4839..4854
-            l: LParen "(" @4839..4840
-            params: FunctionTypeParam@4840..4843
-              ty: PathType@4840..4843
-                head: Name@4840..4843
-                  token: Word "int" @4840..4843
-            r: RParen ")" @4843..4844
-            arrow: Arrow "->" @4845..4847
-            ret: PathType@4848..4854
-              head: Name@4848..4854
-                token: Word "string" @4848..4854
-      params: Comma "," @4854..4855
-      params: Param@4856..4869
-        name: Name@4856..4860
-          token: Word "name" @4856..4860
-        ascription: TypeAscription@4860..4869
-          colon: Colon ":" @4860..4861
-          ty: OptionalType@4862..4869
-            inner: PathType@4862..4868
-              head: Name@4862..4868
-                token: Word "string" @4862..4868
-            q: Question "?" @4868..4869
-      r: RParen ")" @4869..4870
-    ret: ReturnType@4871..4880
-      arrow: Arrow "->" @4871..4873
-      ty: PathType@4874..4880
-        head: Name@4874..4880
-          token: Word "string" @4874..4880
-    body: Block@4881..5803
-      l: LBrace "{" @4881..4882
-      stmts: LetStmt@4978..5002
-        introducer: Let "let" @4978..4981
-        pattern: BindingPattern@4982..4984
-          name: Name@4982..4984
-            token: Word "c1" @4982..4984
-        eq: Equals "=" @4985..4986
-        init: OptionalCallExpr@4987..5001
-          callee: PathExpr@4987..4995
-            head: Name@4987..4995
-              token: Word "callback" @4987..4995
-          qdot: QuestionDot "?." @4995..4997
-          args: ArgList@4997..5001
-            l: LParen "(" @4997..4998
-            args: Arg@4998..5000
-              value: LiteralExpr@4998..5000
-                token: Integer "42" @4998..5000
-            r: RParen ")" @5000..5001
-        semi: Semicolon ";" @5001..5002
-      stmts: LetStmt@5084..5115
-        introducer: Let "let" @5084..5087
-        pattern: BindingPattern@5088..5090
-          name: Name@5088..5090
-            token: Word "c2" @5088..5090
-        eq: Equals "=" @5091..5092
-        init: FieldAccessExpr@5093..5114
-          base: OptionalCallExpr@5093..5107
-            callee: PathExpr@5093..5101
-              head: Name@5093..5101
-                token: Word "callback" @5093..5101
-            qdot: QuestionDot "?." @5101..5103
-            args: ArgList@5103..5107
-              l: LParen "(" @5103..5104
-              args: Arg@5104..5106
-                value: LiteralExpr@5104..5106
-                  token: Integer "42" @5104..5106
-              r: RParen ")" @5106..5107
-          dot: Dot "." @5107..5108
-          name: Name@5108..5114
-            token: Word "length" @5108..5114
-        semi: Semicolon ";" @5114..5115
-      stmts: LetStmt@5309..5342
-        introducer: Let "let" @5309..5312
-        pattern: BindingPattern@5313..5315
-          name: Name@5313..5315
-            token: Word "c3" @5313..5315
-        eq: Equals "=" @5316..5317
-        init: FieldAccessExpr@5318..5341
-          base: ParenExpr@5318..5334
-            l: LParen "(" @5318..5319
-            inner: OptionalCallExpr@5319..5333
-              callee: PathExpr@5319..5327
-                head: Name@5319..5327
-                  token: Word "callback" @5319..5327
-              qdot: QuestionDot "?." @5327..5329
-              args: ArgList@5329..5333
-                l: LParen "(" @5329..5330
-                args: Arg@5330..5332
-                  value: LiteralExpr@5330..5332
-                    token: Integer "42" @5330..5332
-                r: RParen ")" @5332..5333
-            r: RParen ")" @5333..5334
-          dot: Dot "." @5334..5335
-          name: Name@5335..5341
-            token: Word "length" @5335..5341
-        semi: Semicolon ";" @5341..5342
-      stmts: LetStmt@5408..5428
-        introducer: Let "let" @5408..5411
-        pattern: BindingPattern@5412..5414
-          name: Name@5412..5414
-            token: Word "c4" @5412..5414
-        eq: Equals "=" @5415..5416
-        init: OptionalCallExpr@5417..5427
-          callee: PathExpr@5417..5421
-            head: Name@5417..5421
-              token: Word "name" @5417..5421
-          qdot: QuestionDot "?." @5421..5423
-          args: ArgList@5423..5427
-            l: LParen "(" @5423..5424
-            args: Arg@5424..5426
-              value: LiteralExpr@5424..5426
-                token: Integer "42" @5424..5426
-            r: RParen ")" @5426..5427
-        semi: Semicolon ";" @5427..5428
-      stmts: LetStmt@5491..5516
-        introducer: Let "let" @5491..5494
-        pattern: BindingPattern@5495..5497
-          name: Name@5495..5497
-            token: Word "c5" @5495..5497
-        eq: Equals "=" @5498..5499
-        init: OptionalCallExpr@5500..5515
-          callee: PathExpr@5500..5509
-            head: Name@5500..5509
-              token: Word "nonNullCb" @5500..5509
-          qdot: QuestionDot "?." @5509..5511
-          args: ArgList@5511..5515
-            l: LParen "(" @5511..5512
-            args: Arg@5512..5514
-              value: LiteralExpr@5512..5514
-                token: Integer "42" @5512..5514
-            r: RParen ")" @5514..5515
-        semi: Semicolon ";" @5515..5516
-      stmts: ExprStmt@5778..5801
-        expr: ReturnExpr@5778..5800
-          kw: Return "return" @5778..5784
-          value: BinaryExpr@5785..5800
-            lhs: PathExpr@5785..5787
-              head: Name@5785..5787
-                token: Word "c1" @5785..5787
-            op: Question "?" @5788..5789
-            op: Question "?" @5789..5790
-            rhs: StringLit@5791..5800
-              token: String "\"default\"" @5791..5800
-        semi: Semicolon ";" @5800..5801
-      r: RBrace "}" @5802..5803
-  items: FunctionDef@5993..7686
-    kw: Function "function" @5993..6001
-    name: Name@6002..6016
-      token: Word "NullCoalescing" @6002..6016
-    params: ParamList@6016..6059
-      l: LParen "(" @6016..6017
-      params: Param@6017..6028
-        name: Name@6017..6021
-          token: Word "user" @6017..6021
-        ascription: TypeAscription@6021..6028
-          colon: Colon ":" @6021..6022
-          ty: OptionalType@6023..6028
-            inner: PathType@6023..6027
-              head: Name@6023..6027
-                token: Word "User" @6023..6027
-            q: Question "?" @6027..6028
-      params: Comma "," @6028..6029
-      params: Param@6030..6046
-        name: Name@6030..6038
-          token: Word "fallback" @6030..6038
-        ascription: TypeAscription@6038..6046
-          colon: Colon ":" @6038..6039
-          ty: PathType@6040..6046
-            head: Name@6040..6046
-              token: Word "string" @6040..6046
-      params: Comma "," @6046..6047
-      params: Param@6048..6058
-        name: Name@6048..6053
-          token: Word "count" @6048..6053
-        ascription: TypeAscription@6053..6058
-          colon: Colon ":" @6053..6054
-          ty: PathType@6055..6058
-            head: Name@6055..6058
-              token: Word "int" @6055..6058
-      r: RParen ")" @6058..6059
-    ret: ReturnType@6060..6069
-      arrow: Arrow "->" @6060..6062
-      ty: PathType@6063..6069
-        head: Name@6063..6069
-          token: Word "string" @6063..6069
-    body: Block@6070..7686
-      l: LBrace "{" @6070..6071
-      stmts: LetStmt@6139..6183
-        introducer: Let "let" @6139..6142
-        pattern: BindingPattern@6143..6145
-          name: Name@6143..6145
-            token: Word "d1" @6143..6145
-        eq: Equals "=" @6146..6147
-        init: BinaryExpr@6148..6182
-          lhs: OptionalFieldAccessExpr@6148..6167
-            base: OptionalFieldAccessExpr@6148..6161
-              base: PathExpr@6148..6152
-                head: Name@6148..6152
-                  token: Word "user" @6148..6152
-              qdot: QuestionDot "?." @6152..6154
-              name: Name@6154..6161
-                token: Word "profile" @6154..6161
-            qdot: QuestionDot "?." @6161..6163
-            name: Name@6163..6167
-              token: Word "name" @6163..6167
-          op: Question "?" @6168..6169
-          op: Question "?" @6169..6170
-          rhs: StringLit@6171..6182
-            token: String "\"Anonymous\"" @6171..6182
-        semi: Semicolon ";" @6182..6183
-      stmts: LetStmt@6218..6294
-        introducer: Let "let" @6218..6221
-        pattern: BindingPattern@6222..6224
-          name: Name@6222..6224
-            token: Word "d2" @6222..6224
-        eq: Equals "=" @6225..6226
-        init: BinaryExpr@6227..6293
-          lhs: BinaryExpr@6227..6280
-            lhs: OptionalFieldAccessExpr@6227..6246
-              base: OptionalFieldAccessExpr@6227..6240
-                base: PathExpr@6227..6231
-                  head: Name@6227..6231
-                    token: Word "user" @6227..6231
-                qdot: QuestionDot "?." @6231..6233
-                name: Name@6233..6240
-                  token: Word "profile" @6233..6240
-              qdot: QuestionDot "?." @6240..6242
-              name: Name@6242..6246
-                token: Word "name" @6242..6246
-            op: Question "?" @6247..6248
-            op: Question "?" @6248..6249
-            rhs: OptionalFieldAccessExpr@6250..6280
-              base: OptionalFieldAccessExpr@6250..6272
-                base: OptionalFieldAccessExpr@6250..6263
-                  base: PathExpr@6250..6254
-                    head: Name@6250..6254
-                      token: Word "user" @6250..6254
-                  qdot: QuestionDot "?." @6254..6256
-                  name: Name@6256..6263
-                    token: Word "profile" @6256..6263
-                qdot: QuestionDot "?." @6263..6265
-                name: Name@6265..6272
-                  token: Word "address" @6265..6272
-              qdot: QuestionDot "?." @6272..6274
-              name: Name@6274..6280
-                token: Word "street" @6274..6280
-          op: Question "?" @6281..6282
-          op: Question "?" @6282..6283
-          rhs: StringLit@6284..6293
-            token: String "\"Unknown\"" @6284..6293
-        semi: Semicolon ";" @6293..6294
-      stmts: LetStmt@6362..6411
-        introducer: Let "let" @6362..6365
-        pattern: BindingPattern@6366..6376
-          name: Name@6366..6368
-            token: Word "d3" @6366..6368
-          colon: Colon ":" @6368..6369
-          pattern: TypePattern@6370..6376
-            ty: PathType@6370..6376
-              head: Name@6370..6376
-                token: Word "string" @6370..6376
-        eq: Equals "=" @6377..6378
-        init: BinaryExpr@6379..6410
-          lhs: OptionalFieldAccessExpr@6379..6398
-            base: OptionalFieldAccessExpr@6379..6392
-              base: PathExpr@6379..6383
-                head: Name@6379..6383
-                  token: Word "user" @6379..6383
-              qdot: QuestionDot "?." @6383..6385
-              name: Name@6385..6392
-                token: Word "profile" @6385..6392
-            qdot: QuestionDot "?." @6392..6394
-            name: Name@6394..6398
-              token: Word "name" @6394..6398
-          op: Question "?" @6399..6400
-          op: Question "?" @6400..6401
-          rhs: PathExpr@6402..6410
-            head: Name@6402..6410
-              token: Word "fallback" @6402..6410
-        semi: Semicolon ";" @6410..6411
-      stmts: LetStmt@6461..6530
-        introducer: Let "let" @6461..6464
-        pattern: BindingPattern@6465..6476
-          name: Name@6465..6467
-            token: Word "d4" @6465..6467
-          colon: Colon ":" @6467..6468
-          pattern: TypePattern@6469..6476
-            ty: OptionalType@6469..6476
-              inner: PathType@6469..6475
-                head: Name@6469..6475
-                  token: Word "string" @6469..6475
-              q: Question "?" @6475..6476
-        eq: Equals "=" @6477..6478
-        init: BinaryExpr@6479..6529
-          lhs: OptionalFieldAccessExpr@6479..6498
-            base: OptionalFieldAccessExpr@6479..6492
-              base: PathExpr@6479..6483
-                head: Name@6479..6483
-                  token: Word "user" @6479..6483
-              qdot: QuestionDot "?." @6483..6485
-              name: Name@6485..6492
-                token: Word "profile" @6485..6492
-            qdot: QuestionDot "?." @6492..6494
-            name: Name@6494..6498
-              token: Word "name" @6494..6498
-          op: Question "?" @6499..6500
-          op: Question "?" @6500..6501
-          rhs: OptionalFieldAccessExpr@6502..6529
-            base: OptionalFieldAccessExpr@6502..6524
-              base: OptionalFieldAccessExpr@6502..6515
-                base: PathExpr@6502..6506
-                  head: Name@6502..6506
-                    token: Word "user" @6502..6506
-                qdot: QuestionDot "?." @6506..6508
-                name: Name@6508..6515
-                  token: Word "profile" @6508..6515
-              qdot: QuestionDot "?." @6515..6517
-              name: Name@6517..6524
-                token: Word "address" @6517..6524
-            qdot: QuestionDot "?." @6524..6526
-            name: Name@6526..6529
-              token: Word "zip" @6526..6529
-        semi: Semicolon ";" @6529..6530
-      stmts: LetStmt@6563..6604
-        introducer: Let "let" @6563..6566
-        pattern: BindingPattern@6567..6569
-          name: Name@6567..6569
-            token: Word "d5" @6567..6569
-        eq: Equals "=" @6570..6571
-        init: BinaryExpr@6572..6603
-          lhs: OptionalIndexExpr@6572..6598
-            base: OptionalFieldAccessExpr@6572..6593
-              base: OptionalFieldAccessExpr@6572..6585
-                base: PathExpr@6572..6576
-                  head: Name@6572..6576
-                    token: Word "user" @6572..6576
-                qdot: QuestionDot "?." @6576..6578
-                name: Name@6578..6585
-                  token: Word "profile" @6578..6585
-              qdot: QuestionDot "?." @6585..6587
-              name: Name@6587..6593
-                token: Word "scores" @6587..6593
-            qdot: QuestionDot "?." @6593..6595
-            l: LBracket "[" @6595..6596
-            index: LiteralExpr@6596..6597
-              token: Integer "0" @6596..6597
-            r: RBracket "]" @6597..6598
-          op: Question "?" @6599..6600
-          op: Question "?" @6600..6601
-          rhs: LiteralExpr@6602..6603
-            token: Integer "0" @6602..6603
-        semi: Semicolon ";" @6603..6604
-      stmts: LetStmt@6811..6852
-        introducer: Let "let" @6811..6814
-        pattern: BindingPattern@6815..6817
-          name: Name@6815..6817
-            token: Word "d6" @6815..6817
-        eq: Equals "=" @6818..6819
-        init: BinaryExpr@6820..6851
-          lhs: OptionalFieldAccessExpr@6820..6839
-            base: OptionalFieldAccessExpr@6820..6833
-              base: PathExpr@6820..6824
-                head: Name@6820..6824
-                  token: Word "user" @6820..6824
-              qdot: QuestionDot "?." @6824..6826
-              name: Name@6826..6833
-                token: Word "profile" @6826..6833
-            qdot: QuestionDot "?." @6833..6835
-            name: Name@6835..6839
-              token: Word "name" @6835..6839
-          op: Question "?" @6840..6841
-          op: Question "?" @6841..6842
-          rhs: PathExpr@6843..6851
-            head: Name@6843..6851
-              token: Word "fallback" @6843..6851
-        semi: Semicolon ";" @6851..6852
-      stmts: AssignStmt@6974..7042
-        target: OptionalFieldAccessExpr@6974..6993
-          base: OptionalFieldAccessExpr@6974..6987
-            base: PathExpr@6974..6978
-              head: Name@6974..6978
-                token: Word "user" @6974..6978
-            qdot: QuestionDot "?." @6978..6980
-            name: Name@6980..6987
-              token: Word "profile" @6980..6987
-          qdot: QuestionDot "?." @6987..6989
-          name: Name@6989..6993
-            token: Word "name" @6989..6993
-        op: Equals "=" @6994..6995
-        value: BinaryExpr@6996..7041
-          lhs: OptionalFieldAccessExpr@6996..7026
-            base: OptionalFieldAccessExpr@6996..7018
-              base: OptionalFieldAccessExpr@6996..7009
-                base: PathExpr@6996..7000
-                  head: Name@6996..7000
-                    token: Word "user" @6996..7000
-                qdot: QuestionDot "?." @7000..7002
-                name: Name@7002..7009
-                  token: Word "profile" @7002..7009
-              qdot: QuestionDot "?." @7009..7011
-              name: Name@7011..7018
-                token: Word "address" @7011..7018
-            qdot: QuestionDot "?." @7018..7020
-            name: Name@7020..7026
-              token: Word "street" @7020..7026
-          op: Question "?" @7027..7028
-          op: Question "?" @7028..7029
-          rhs: StringLit@7030..7041
-            token: String "\"no street\"" @7030..7041
-        semi: Semicolon ";" @7041..7042
-      stmts: LetStmt@7326..7369
-        introducer: Let "let" @7326..7329
-        pattern: BindingPattern@7330..7332
-          name: Name@7330..7332
-            token: Word "d7" @7330..7332
-        eq: Equals "=" @7333..7334
-        init: ParenExpr@7335..7368
-          l: LParen "(" @7335..7336
-          inner: BinaryExpr@7336..7367
-            lhs: OptionalFieldAccessExpr@7336..7355
-              base: OptionalFieldAccessExpr@7336..7349
-                base: PathExpr@7336..7340
-                  head: Name@7336..7340
-                    token: Word "user" @7336..7340
-                qdot: QuestionDot "?." @7340..7342
-                name: Name@7342..7349
-                  token: Word "profile" @7342..7349
-              qdot: QuestionDot "?." @7349..7351
-              name: Name@7351..7355
-                token: Word "name" @7351..7355
-            op: Question "?" @7356..7357
-            op: Question "?" @7357..7358
-            rhs: PathExpr@7359..7367
-              head: Name@7359..7367
-                token: Word "fallback" @7359..7367
-          r: RParen ")" @7367..7368
-        semi: Semicolon ";" @7368..7369
-      stmts: LetStmt@7433..7453
-        introducer: Let "let" @7433..7436
-        pattern: BindingPattern@7437..7439
-          name: Name@7437..7439
-            token: Word "d8" @7437..7439
-        eq: Equals "=" @7440..7441
-        init: BinaryExpr@7442..7452
-          lhs: PathExpr@7442..7447
-            head: Name@7442..7447
-              token: Word "count" @7442..7447
-          op: Question "?" @7448..7449
-          op: Question "?" @7449..7450
-          rhs: LiteralExpr@7451..7452
-            token: Integer "0" @7451..7452
-        semi: Semicolon ";" @7452..7453
-      stmts: LetStmt@7514..7551
-        introducer: Let "let" @7514..7517
-        pattern: BindingPattern@7518..7520
-          name: Name@7518..7520
-            token: Word "d9" @7518..7520
-        eq: Equals "=" @7521..7522
-        init: BinaryExpr@7523..7550
-          lhs: OptionalFieldAccessExpr@7523..7542
-            base: OptionalFieldAccessExpr@7523..7536
-              base: PathExpr@7523..7527
-                head: Name@7523..7527
-                  token: Word "user" @7523..7527
-              qdot: QuestionDot "?." @7527..7529
-              name: Name@7529..7536
-                token: Word "profile" @7529..7536
-            qdot: QuestionDot "?." @7536..7538
-            name: Name@7538..7542
-              token: Word "name" @7538..7542
-          op: Question "?" @7543..7544
-          op: Question "?" @7544..7545
-          rhs: LiteralExpr@7546..7550
-            token: Null "null" @7546..7550
-        semi: Semicolon ";" @7550..7551
-      stmts: LetStmt@7623..7668
-        introducer: Let "let" @7623..7626
-        pattern: BindingPattern@7627..7630
-          name: Name@7627..7630
-            token: Word "d10" @7627..7630
-        eq: Equals "=" @7631..7632
-        init: BinaryExpr@7633..7667
-          lhs: OptionalFieldAccessExpr@7633..7652
-            base: OptionalFieldAccessExpr@7633..7646
-              base: PathExpr@7633..7637
-                head: Name@7633..7637
-                  token: Word "user" @7633..7637
-              qdot: QuestionDot "?." @7637..7639
-              name: Name@7639..7646
-                token: Word "profile" @7639..7646
-            qdot: QuestionDot "?." @7646..7648
-            name: Name@7648..7652
-              token: Word "name" @7648..7652
-          op: OrOr "||" @7653..7655
-          rhs: StringLit@7656..7667
-            token: String "\"Anonymous\"" @7656..7667
-        semi: Semicolon ";" @7667..7668
-      stmts: ExprStmt@7674..7684
-        expr: ReturnExpr@7674..7683
-          kw: Return "return" @7674..7680
-          value: PathExpr@7681..7683
-            head: Name@7681..7683
-              token: Word "d1" @7681..7683
-        semi: Semicolon ";" @7683..7684
-      r: RBrace "}" @7685..7686
-  items: FunctionDef@7894..9447
-    kw: Function "function" @7894..7902
-    name: Name@7903..7911
-      token: Word "Combined" @7903..7911
-    params: ParamList@7911..7952
-      l: LParen "(" @7911..7912
-      params: Param@7912..7923
-        name: Name@7912..7916
-          token: Word "user" @7912..7916
-        ascription: TypeAscription@7916..7923
-          colon: Colon ":" @7916..7917
-          ty: OptionalType@7918..7923
-            inner: PathType@7918..7922
-              head: Name@7918..7922
-                token: Word "User" @7918..7922
-            q: Question "?" @7922..7923
-      params: Comma "," @7923..7924
-      params: Param@7925..7936
-        name: Name@7925..7929
-          token: Word "node" @7925..7929
-        ascription: TypeAscription@7929..7936
-          colon: Colon ":" @7929..7930
-          ty: OptionalType@7931..7936
-            inner: PathType@7931..7935
-              head: Name@7931..7935
-                token: Word "Node" @7931..7935
-            q: Question "?" @7935..7936
-      params: Comma "," @7936..7937
-      params: Param@7938..7951
-        name: Name@7938..7943
-          token: Word "items" @7938..7943
-        ascription: TypeAscription@7943..7951
-          colon: Colon ":" @7943..7944
-          ty: OptionalType@7945..7951
-            inner: ArrayType@7945..7950
-              inner: PathType@7945..7948
-                head: Name@7945..7948
-                  token: Word "int" @7945..7948
-              l: LBracket "[" @7948..7949
-              r: RBracket "]" @7949..7950
-            q: Question "?" @7950..7951
-      r: RParen ")" @7951..7952
-    ret: ReturnType@7953..7962
-      arrow: Arrow "->" @7953..7955
-      ty: PathType@7956..7962
-        head: Name@7956..7962
-          token: Word "string" @7956..7962
-    body: Block@7963..9447
-      l: LBrace "{" @7963..7964
-      stmts: LetStmt@8017..8070
-        introducer: Let "let" @8017..8020
-        pattern: BindingPattern@8021..8023
-          name: Name@8021..8023
-            token: Word "e1" @8021..8023
-        eq: Equals "=" @8024..8025
-        init: BinaryExpr@8026..8069
-          lhs: OptionalFieldAccessExpr@8026..8056
-            base: OptionalFieldAccessExpr@8026..8048
-              base: OptionalFieldAccessExpr@8026..8039
-                base: PathExpr@8026..8030
-                  head: Name@8026..8030
-                    token: Word "user" @8026..8030
-                qdot: QuestionDot "?." @8030..8032
-                name: Name@8032..8039
-                  token: Word "profile" @8032..8039
-              qdot: QuestionDot "?." @8039..8041
-              name: Name@8041..8048
-                token: Word "address" @8041..8048
-            qdot: QuestionDot "?." @8048..8050
-            name: Name@8050..8056
-              token: Word "street" @8050..8056
-          op: Question "?" @8057..8058
-          op: Question "?" @8058..8059
-          rhs: StringLit@8060..8069
-            token: String "\"unknown\"" @8060..8069
-        semi: Semicolon ";" @8069..8070
-      stmts: LetStmt@8145..8189
-        introducer: Let "let" @8145..8148
-        pattern: BindingPattern@8149..8151
-          name: Name@8149..8151
-            token: Word "e2" @8149..8151
-        eq: Equals "=" @8152..8153
-        init: OptionalIndexExpr@8154..8188
-          base: OptionalFieldAccessExpr@8154..8168
-            base: PathExpr@8154..8158
-              head: Name@8154..8158
-                token: Word "node" @8154..8158
-            qdot: QuestionDot "?." @8158..8160
-            name: Name@8160..8168
-              token: Word "children" @8160..8168
-          qdot: QuestionDot "?." @8168..8170
-          l: LBracket "[" @8170..8171
-          index: BinaryExpr@8171..8187
-            lhs: OptionalFieldAccessExpr@8171..8182
-              base: PathExpr@8171..8175
-                head: Name@8171..8175
-                  token: Word "node" @8171..8175
-              qdot: QuestionDot "?." @8175..8177
-              name: Name@8177..8182
-                token: Word "value" @8177..8182
-            op: Question "?" @8183..8184
-            op: Question "?" @8184..8185
-            rhs: LiteralExpr@8186..8187
-              token: Integer "0" @8186..8187
-          r: RBracket "]" @8187..8188
-        semi: Semicolon ";" @8188..8189
-      stmts: LetStmt@8247..8351
-        introducer: Let "let" @8247..8250
-        pattern: BindingPattern@8251..8253
-          name: Name@8251..8253
-            token: Word "e3" @8251..8253
-        eq: Equals "=" @8254..8255
-        init: BinaryExpr@8256..8350
-          lhs: BinaryExpr@8256..8328
-            lhs: OptionalFieldAccessExpr@8256..8275
-              base: OptionalFieldAccessExpr@8256..8269
-                base: PathExpr@8256..8260
-                  head: Name@8256..8260
-                    token: Word "user" @8256..8260
-                qdot: QuestionDot "?." @8260..8262
-                name: Name@8262..8269
-                  token: Word "profile" @8262..8269
-              qdot: QuestionDot "?." @8269..8271
-              name: Name@8271..8275
-                token: Word "name" @8271..8275
-            op: Question "?" @8284..8285
-            op: Question "?" @8285..8286
-            rhs: CallExpr@8287..8328
-              callee: FieldAccessExpr@8287..8326
-                base: OptionalFieldAccessExpr@8287..8316
-                  base: OptionalIndexExpr@8287..8309
-                    base: OptionalFieldAccessExpr@8287..8299
-                      base: PathExpr@8287..8291
-                        head: Name@8287..8291
-                          token: Word "node" @8287..8291
-                      qdot: QuestionDot "?." @8291..8293
-                      name: Name@8293..8299
-                        token: Word "labels" @8293..8299
-                    qdot: QuestionDot "?." @8299..8301
-                    l: LBracket "[" @8301..8302
-                    index: StringLit@8302..8308
-                      token: String "\"name\"" @8302..8308
-                    r: RBracket "]" @8308..8309
-                  qdot: QuestionDot "?." @8309..8311
-                  name: Name@8311..8316
-                    token: Word "value" @8311..8316
-                dot: Dot "." @8316..8317
-                name: Name@8317..8326
-                  token: Word "to_string" @8317..8326
-              args: ArgList@8326..8328
-                l: LParen "(" @8326..8327
-                r: RParen ")" @8327..8328
-          op: Question "?" @8337..8338
-          op: Question "?" @8338..8339
-          rhs: StringLit@8340..8350
-            token: String "\"fallback\"" @8340..8350
-        semi: Semicolon ";" @8350..8351
-      stmts: AssignStmt@8412..8460
-        target: OptionalFieldAccessExpr@8412..8443
-          base: FieldAccessExpr@8412..8436
-            base: OptionalIndexExpr@8412..8431
-              base: OptionalFieldAccessExpr@8412..8426
-                base: PathExpr@8412..8416
-                  head: Name@8412..8416
-                    token: Word "node" @8412..8416
-                qdot: QuestionDot "?." @8416..8418
-                name: Name@8418..8426
-                  token: Word "children" @8418..8426
-              qdot: QuestionDot "?." @8426..8428
-              l: LBracket "[" @8428..8429
-              index: LiteralExpr@8429..8430
-                token: Integer "0" @8429..8430
-              r: RBracket "]" @8430..8431
-            dot: Dot "." @8431..8432
-            name: Name@8432..8436
-              token: Word "next" @8432..8436
-          qdot: QuestionDot "?." @8436..8438
-          name: Name@8438..8443
-            token: Word "value" @8438..8443
-        op: Equals "=" @8444..8445
-        value: BinaryExpr@8446..8459
-          lhs: OptionalFieldAccessExpr@8446..8454
-            base: PathExpr@8446..8450
-              head: Name@8446..8450
-                token: Word "user" @8446..8450
-            qdot: QuestionDot "?." @8450..8452
-            name: Name@8452..8454
-              token: Word "id" @8452..8454
-          op: Question "?" @8455..8456
-          op: Question "?" @8456..8457
-          rhs: LiteralExpr@8458..8459
-            token: Integer "0" @8458..8459
-        semi: Semicolon ";" @8459..8460
-      stmts: AssignStmt@8513..8544
-        target: OptionalFieldAccessExpr@8513..8524
-          base: PathExpr@8513..8517
-            head: Name@8513..8517
-              token: Word "node" @8513..8517
-          qdot: QuestionDot "?." @8517..8519
-          name: Name@8519..8524
-            token: Word "value" @8519..8524
-        op: PlusEquals "+=" @8525..8527
-        value: BinaryExpr@8528..8543
-          lhs: OptionalIndexExpr@8528..8538
-            base: PathExpr@8528..8533
-              head: Name@8528..8533
-                token: Word "items" @8528..8533
-            qdot: QuestionDot "?." @8533..8535
-            l: LBracket "[" @8535..8536
-            index: LiteralExpr@8536..8537
-              token: Integer "0" @8536..8537
-            r: RBracket "]" @8537..8538
-          op: Question "?" @8539..8540
-          op: Question "?" @8540..8541
-          rhs: LiteralExpr@8542..8543
-            token: Integer "1" @8542..8543
-        semi: Semicolon ";" @8543..8544
-      stmts: LetStmt@8596..8663
-        introducer: Let "let" @8596..8599
-        pattern: BindingPattern@8600..8602
-          name: Name@8600..8602
-            token: Word "e5" @8600..8602
-        eq: Equals "=" @8603..8604
-        init: FieldAccessExpr@8605..8662
-          base: OptionalIndexExpr@8605..8656
-            base: OptionalFieldAccessExpr@8605..8619
-              base: PathExpr@8605..8609
-                head: Name@8605..8609
-                  token: Word "node" @8605..8609
-              qdot: QuestionDot "?." @8609..8611
-              name: Name@8611..8619
-                token: Word "children" @8611..8619
-            qdot: QuestionDot "?." @8619..8621
-            l: LBracket "[" @8621..8622
-            index: ParenExpr@8622..8655
-              l: LParen "(" @8622..8623
-              inner: BinaryExpr@8623..8654
-                lhs: OptionalIndexExpr@8623..8649
-                  base: OptionalFieldAccessExpr@8623..8644
-                    base: OptionalFieldAccessExpr@8623..8636
-                      base: PathExpr@8623..8627
-                        head: Name@8623..8627
-                          token: Word "user" @8623..8627
-                      qdot: QuestionDot "?." @8627..8629
-                      name: Name@8629..8636
-                        token: Word "profile" @8629..8636
-                    qdot: QuestionDot "?." @8636..8638
-                    name: Name@8638..8644
-                      token: Word "scores" @8638..8644
-                  qdot: QuestionDot "?." @8644..8646
-                  l: LBracket "[" @8646..8647
-                  index: LiteralExpr@8647..8648
-                    token: Integer "0" @8647..8648
-                  r: RBracket "]" @8648..8649
-                op: Question "?" @8650..8651
-                op: Question "?" @8651..8652
-                rhs: LiteralExpr@8653..8654
-                  token: Integer "0" @8653..8654
-              r: RParen ")" @8654..8655
-            r: RBracket "]" @8655..8656
-          dot: Dot "." @8656..8657
-          name: Name@8657..8662
-            token: Word "value" @8657..8662
-        semi: Semicolon ";" @8662..8663
-      stmts: LetStmt@8704..8758
-        introducer: Let "let" @8704..8707
-        pattern: BindingPattern@8708..8710
-          name: Name@8708..8710
-            token: Word "e6" @8708..8710
-        eq: Equals "=" @8711..8712
-        init: FieldAccessExpr@8713..8757
-          base: OptionalIndexExpr@8713..8751
-            base: OptionalFieldAccessExpr@8713..8746
-              base: OptionalIndexExpr@8713..8736
-                base: OptionalFieldAccessExpr@8713..8725
-                  base: PathExpr@8713..8717
-                    head: Name@8713..8717
-                      token: Word "node" @8713..8717
-                  qdot: QuestionDot "?." @8717..8719
-                  name: Name@8719..8725
-                    token: Word "labels" @8719..8725
-                qdot: QuestionDot "?." @8725..8727
-                l: LBracket "[" @8727..8728
-                index: StringLit@8728..8735
-                  token: String "\"first\"" @8728..8735
-                r: RBracket "]" @8735..8736
-              qdot: QuestionDot "?." @8736..8738
-              name: Name@8738..8746
-                token: Word "children" @8738..8746
-            qdot: QuestionDot "?." @8746..8748
-            l: LBracket "[" @8748..8749
-            index: LiteralExpr@8749..8750
-              token: Integer "0" @8749..8750
-            r: RBracket "]" @8750..8751
-          dot: Dot "." @8751..8752
-          name: Name@8752..8757
-            token: Word "value" @8752..8757
-        semi: Semicolon ";" @8757..8758
-      stmts: AssignStmt@8820..8876
-        target: FieldAccessExpr@8820..8851
-          base: OptionalIndexExpr@8820..8845
-            base: OptionalFieldAccessExpr@8820..8832
-              base: PathExpr@8820..8824
-                head: Name@8820..8824
-                  token: Word "node" @8820..8824
-              qdot: QuestionDot "?." @8824..8826
-              name: Name@8826..8832
-                token: Word "labels" @8826..8832
-            qdot: QuestionDot "?." @8832..8834
-            l: LBracket "[" @8834..8835
-            index: StringLit@8835..8844
-              token: String "\"counter\"" @8835..8844
-            r: RBracket "]" @8844..8845
-          dot: Dot "." @8845..8846
-          name: Name@8846..8851
-            token: Word "value" @8846..8851
-        op: Equals "=" @8852..8853
-        value: BinaryExpr@8854..8875
-          lhs: ParenExpr@8854..8871
-            l: LParen "(" @8854..8855
-            inner: BinaryExpr@8855..8870
-              lhs: OptionalIndexExpr@8855..8865
-                base: PathExpr@8855..8860
-                  head: Name@8855..8860
-                    token: Word "items" @8855..8860
-                qdot: QuestionDot "?." @8860..8862
-                l: LBracket "[" @8862..8863
-                index: LiteralExpr@8863..8864
-                  token: Integer "0" @8863..8864
-                r: RBracket "]" @8864..8865
-              op: Question "?" @8866..8867
-              op: Question "?" @8867..8868
-              rhs: LiteralExpr@8869..8870
-                token: Integer "0" @8869..8870
-            r: RParen ")" @8870..8871
-          op: Plus "+" @8872..8873
-          rhs: LiteralExpr@8874..8875
-            token: Integer "1" @8874..8875
-        semi: Semicolon ";" @8875..8876
-      stmts: AssignStmt@8935..8986
-        target: FieldAccessExpr@8935..8966
-          base: OptionalIndexExpr@8935..8960
-            base: OptionalFieldAccessExpr@8935..8947
-              base: PathExpr@8935..8939
-                head: Name@8935..8939
-                  token: Word "node" @8935..8939
-              qdot: QuestionDot "?." @8939..8941
-              name: Name@8941..8947
-                token: Word "labels" @8941..8947
-            qdot: QuestionDot "?." @8947..8949
-            l: LBracket "[" @8949..8950
-            index: StringLit@8950..8959
-              token: String "\"counter\"" @8950..8959
-            r: RBracket "]" @8959..8960
-          dot: Dot "." @8960..8961
-          name: Name@8961..8966
-            token: Word "value" @8961..8966
-        op: PlusEquals "+=" @8967..8969
-        value: BinaryExpr@8970..8985
-          lhs: OptionalIndexExpr@8970..8980
-            base: PathExpr@8970..8975
-              head: Name@8970..8975
-                token: Word "items" @8970..8975
-            qdot: QuestionDot "?." @8975..8977
-            l: LBracket "[" @8977..8978
-            index: LiteralExpr@8978..8979
-              token: Integer "0" @8978..8979
-            r: RBracket "]" @8979..8980
-          op: Question "?" @8981..8982
-          op: Question "?" @8982..8983
-          rhs: LiteralExpr@8984..8985
-            token: Integer "0" @8984..8985
-        semi: Semicolon ";" @8985..8986
-      stmts: AssignStmt@9229..9296
-        target: OptionalFieldAccessExpr@9229..9276
-          base: OptionalFieldAccessExpr@9229..9269
-            base: OptionalIndexExpr@9229..9263
-              base: OptionalFieldAccessExpr@9229..9243
-                base: PathExpr@9229..9233
-                  head: Name@9229..9233
-                    token: Word "node" @9229..9233
-                qdot: QuestionDot "?." @9233..9235
-                name: Name@9235..9243
-                  token: Word "children" @9235..9243
-              qdot: QuestionDot "?." @9243..9245
-              l: LBracket "[" @9245..9246
-              index: BinaryExpr@9246..9262
-                lhs: OptionalFieldAccessExpr@9246..9257
-                  base: PathExpr@9246..9250
-                    head: Name@9246..9250
-                      token: Word "node" @9246..9250
-                  qdot: QuestionDot "?." @9250..9252
-                  name: Name@9252..9257
-                    token: Word "value" @9252..9257
-                op: Question "?" @9258..9259
-                op: Question "?" @9259..9260
-                rhs: LiteralExpr@9261..9262
-                  token: Integer "0" @9261..9262
-              r: RBracket "]" @9262..9263
-            qdot: QuestionDot "?." @9263..9265
-            name: Name@9265..9269
-              token: Word "next" @9265..9269
-          qdot: QuestionDot "?." @9269..9271
-          name: Name@9271..9276
-            token: Word "value" @9271..9276
-        op: Equals "=" @9277..9278
-        value: BinaryExpr@9279..9295
-          lhs: OptionalFieldAccessExpr@9279..9290
-            base: PathExpr@9279..9283
-              head: Name@9279..9283
-                token: Word "node" @9279..9283
-            qdot: QuestionDot "?." @9283..9285
-            name: Name@9285..9290
-              token: Word "value" @9285..9290
-          op: Question "?" @9291..9292
-          op: Question "?" @9292..9293
-          rhs: LiteralExpr@9294..9295
-            token: Integer "0" @9294..9295
-        semi: Semicolon ";" @9295..9296
-      stmts: ExprStmt@9435..9445
-        expr: ReturnExpr@9435..9444
-          kw: Return "return" @9435..9441
-          value: PathExpr@9442..9444
-            head: Name@9442..9444
-              token: Word "e3" @9442..9444
-        semi: Semicolon ";" @9444..9445
-      r: RBrace "}" @9446..9447
-  items: FunctionDef@9542..9638
-    kw: Function "function" @9542..9550
-    name: Name@9551..9574
-      token: Word "CombinedAssignmentValue" @9551..9574
-    params: ParamList@9574..9587
-      l: LParen "(" @9574..9575
-      params: Param@9575..9586
-        name: Name@9575..9579
-          token: Word "node" @9575..9579
-        ascription: TypeAscription@9579..9586
-          colon: Colon ":" @9579..9580
-          ty: OptionalType@9581..9586
-            inner: PathType@9581..9585
-              head: Name@9581..9585
-                token: Word "Node" @9581..9585
-            q: Question "?" @9585..9586
-      r: RParen ")" @9586..9587
-    ret: ReturnType@9588..9595
-      arrow: Arrow "->" @9588..9590
-      ty: PathType@9591..9595
-        head: Name@9591..9595
-          token: Null "null" @9591..9595
-    body: Block@9596..9638
-      l: LBrace "{" @9596..9597
-      stmts: LetStmt@9602..9636
-        introducer: Let "let" @9602..9605
-        pattern: BindingPattern@9606..9608
-          name: Name@9606..9608
-            token: Word "e4" @9606..9608
-        eq: Equals "=" @9609..9610
-        init: ParenExpr@9611..9635
-          l: LParen "(" @9611..9612
-          inner: OptionalFieldAccessExpr@9612..9629
-            base: OptionalFieldAccessExpr@9612..9622
-              base: PathExpr@9612..9616
-                head: Name@9612..9616
-                  token: Word "node" @9612..9616
-              qdot: QuestionDot "?." @9616..9618
-              name: Name@9618..9622
-                token: Word "next" @9618..9622
-            qdot: QuestionDot "?." @9622..9624
-            name: Name@9624..9629
-              token: Word "value" @9624..9629
-          r: RParen ")" @9634..9635
-        semi: Semicolon ";" @9635..9636
-      r: RBrace "}" @9637..9638
-error @2598..2630: assignment is not allowed in expression position; assignment is a statement
-error @4569..4584: assignment is not allowed in expression position; assignment is a statement
-error @9612..9634: assignment is not allowed in expression position; assignment is a statement
+          ty: PathType@902..906
+            head: Name@902..906
+              token: Word "User" @902..906
+      params: Comma "," @906..907
+      params: Param@908..919
+        name: Name@908..912
+          token: Word "node" @908..912
+        ascription: TypeAscription@912..919
+          colon: Colon ":" @912..913
+          ty: OptionalType@914..919
+            inner: PathType@914..918
+              head: Name@914..918
+                token: Word "Node" @914..918
+            q: Question "?" @918..919
+      r: RParen ")" @919..920
+    ret: ReturnType@921..930
+      arrow: Arrow "->" @921..923
+      ty: PathType@924..930
+        head: Name@924..930
+          token: Word "string" @924..930
+    body: Block@931..2436
+      l: LBrace "{" @931..932
+      stmts: LetStmt@1010..1028
+        introducer: Let "let" @1010..1013
+        pattern: BindingPattern@1014..1016
+          name: Name@1014..1016
+            token: Word "a1" @1014..1016
+        eq: Equals "=" @1017..1018
+        init: OptionalFieldAccessExpr@1019..1027
+          base: PathExpr@1019..1023
+            head: Name@1019..1023
+              token: Word "user" @1019..1023
+          qdot: QuestionDot "?." @1023..1025
+          name: Name@1025..1027
+            token: Word "id" @1025..1027
+        semi: Semicolon ";" @1027..1028
+      stmts: LetStmt@1058..1087
+        introducer: Let "let" @1058..1061
+        pattern: BindingPattern@1062..1064
+          name: Name@1062..1064
+            token: Word "a2" @1062..1064
+        eq: Equals "=" @1065..1066
+        init: OptionalFieldAccessExpr@1067..1086
+          base: OptionalFieldAccessExpr@1067..1080
+            base: PathExpr@1067..1071
+              head: Name@1067..1071
+                token: Word "user" @1067..1071
+            qdot: QuestionDot "?." @1071..1073
+            name: Name@1073..1080
+              token: Word "profile" @1073..1080
+          qdot: QuestionDot "?." @1080..1082
+          name: Name@1082..1086
+            token: Word "name" @1082..1086
+        semi: Semicolon ";" @1086..1087
+      stmts: LetStmt@1123..1163
+        introducer: Let "let" @1123..1126
+        pattern: BindingPattern@1127..1129
+          name: Name@1127..1129
+            token: Word "a3" @1127..1129
+        eq: Equals "=" @1130..1131
+        init: OptionalFieldAccessExpr@1132..1162
+          base: OptionalFieldAccessExpr@1132..1154
+            base: OptionalFieldAccessExpr@1132..1145
+              base: PathExpr@1132..1136
+                head: Name@1132..1136
+                  token: Word "user" @1132..1136
+              qdot: QuestionDot "?." @1136..1138
+              name: Name@1138..1145
+                token: Word "profile" @1138..1145
+            qdot: QuestionDot "?." @1145..1147
+            name: Name@1147..1154
+              token: Word "address" @1147..1154
+          qdot: QuestionDot "?." @1154..1156
+          name: Name@1156..1162
+            token: Word "street" @1156..1162
+        semi: Semicolon ";" @1162..1163
+      stmts: LetStmt@1324..1352
+        introducer: Let "let" @1324..1327
+        pattern: BindingPattern@1328..1330
+          name: Name@1328..1330
+            token: Word "a4" @1328..1330
+        eq: Equals "=" @1331..1332
+        init: FieldAccessExpr@1333..1351
+          base: OptionalFieldAccessExpr@1333..1346
+            base: PathExpr@1333..1337
+              head: Name@1333..1337
+                token: Word "user" @1333..1337
+            qdot: QuestionDot "?." @1337..1339
+            name: Name@1339..1346
+              token: Word "profile" @1339..1346
+          dot: Dot "." @1346..1347
+          name: Name@1347..1351
+            token: Word "name" @1347..1351
+        semi: Semicolon ";" @1351..1352
+      stmts: LetStmt@1402..1440
+        introducer: Let "let" @1402..1405
+        pattern: BindingPattern@1406..1408
+          name: Name@1406..1408
+            token: Word "a5" @1406..1408
+        eq: Equals "=" @1409..1410
+        init: FieldAccessExpr@1411..1439
+          base: FieldAccessExpr@1411..1432
+            base: OptionalFieldAccessExpr@1411..1424
+              base: PathExpr@1411..1415
+                head: Name@1411..1415
+                  token: Word "user" @1411..1415
+              qdot: QuestionDot "?." @1415..1417
+              name: Name@1417..1424
+                token: Word "profile" @1417..1424
+            dot: Dot "." @1424..1425
+            name: Name@1425..1432
+              token: Word "address" @1425..1432
+          dot: Dot "." @1432..1433
+          name: Name@1433..1439
+            token: Word "street" @1433..1439
+        semi: Semicolon ";" @1439..1440
+      stmts: LetStmt@1603..1642
+        introducer: Let "let" @1603..1606
+        pattern: BindingPattern@1607..1609
+          name: Name@1607..1609
+            token: Word "a6" @1607..1609
+        eq: Equals "=" @1610..1611
+        init: FieldAccessExpr@1612..1641
+          base: OptionalFieldAccessExpr@1612..1634
+            base: OptionalFieldAccessExpr@1612..1625
+              base: PathExpr@1612..1616
+                head: Name@1612..1616
+                  token: Word "user" @1612..1616
+              qdot: QuestionDot "?." @1616..1618
+              name: Name@1618..1625
+                token: Word "profile" @1618..1625
+            qdot: QuestionDot "?." @1625..1627
+            name: Name@1627..1634
+              token: Word "address" @1627..1634
+          dot: Dot "." @1634..1635
+          name: Name@1635..1641
+            token: Word "street" @1635..1641
+        semi: Semicolon ";" @1641..1642
+      stmts: LetStmt@1731..1761
+        introducer: Let "let" @1731..1734
+        pattern: BindingPattern@1735..1737
+          name: Name@1735..1737
+            token: Word "a7" @1735..1737
+        eq: Equals "=" @1738..1739
+        init: FieldAccessExpr@1740..1760
+          base: ParenExpr@1740..1755
+            l: LParen "(" @1740..1741
+            inner: OptionalFieldAccessExpr@1741..1754
+              base: PathExpr@1741..1745
+                head: Name@1741..1745
+                  token: Word "user" @1741..1745
+              qdot: QuestionDot "?." @1745..1747
+              name: Name@1747..1754
+                token: Word "profile" @1747..1754
+            r: RParen ")" @1754..1755
+          dot: Dot "." @1755..1756
+          name: Name@1756..1760
+            token: Word "name" @1756..1760
+        semi: Semicolon ";" @1760..1761
+      stmts: LetStmt@1831..1862
+        introducer: Let "let" @1831..1834
+        pattern: BindingPattern@1835..1837
+          name: Name@1835..1837
+            token: Word "a8" @1835..1837
+        eq: Equals "=" @1838..1839
+        init: ParenExpr@1840..1861
+          l: LParen "(" @1840..1841
+          inner: OptionalFieldAccessExpr@1841..1860
+            base: OptionalFieldAccessExpr@1841..1854
+              base: PathExpr@1841..1845
+                head: Name@1841..1845
+                  token: Word "user" @1841..1845
+              qdot: QuestionDot "?." @1845..1847
+              name: Name@1847..1854
+                token: Word "profile" @1847..1854
+            qdot: QuestionDot "?." @1854..1856
+            name: Name@1856..1860
+              token: Word "name" @1856..1860
+          r: RParen ")" @1860..1861
+        semi: Semicolon ";" @1861..1862
+      stmts: LetStmt@1918..1955
+        introducer: Let "let" @1918..1921
+        pattern: BindingPattern@1922..1924
+          name: Name@1922..1924
+            token: Word "a9" @1922..1924
+        eq: Equals "=" @1925..1926
+        init: OptionalFieldAccessExpr@1927..1954
+          base: OptionalFieldAccessExpr@1927..1949
+            base: OptionalFieldAccessExpr@1927..1940
+              base: PathExpr@1927..1931
+                head: Name@1927..1931
+                  token: Word "user" @1927..1931
+              qdot: QuestionDot "?." @1931..1933
+              name: Name@1933..1940
+                token: Word "profile" @1933..1940
+            qdot: QuestionDot "?." @1940..1942
+            name: Name@1942..1949
+              token: Word "address" @1942..1949
+          qdot: QuestionDot "?." @1949..1951
+          name: Name@1951..1954
+            token: Word "zip" @1951..1954
+        semi: Semicolon ";" @1954..1955
+      stmts: LetStmt@2016..2042
+        introducer: Let "let" @2016..2019
+        pattern: BindingPattern@2020..2023
+          name: Name@2020..2023
+            token: Word "a10" @2020..2023
+        eq: Equals "=" @2024..2025
+        init: OptionalFieldAccessExpr@2026..2041
+          base: PathExpr@2026..2037
+            head: Name@2026..2037
+              token: Word "nonNullUser" @2026..2037
+          qdot: QuestionDot "?." @2037..2039
+          name: Name@2039..2041
+            token: Word "id" @2039..2041
+        semi: Semicolon ";" @2041..2042
+      stmts: AssignStmt@2121..2153
+        target: OptionalFieldAccessExpr@2121..2140
+          base: OptionalFieldAccessExpr@2121..2134
+            base: PathExpr@2121..2125
+              head: Name@2121..2125
+                token: Word "user" @2121..2125
+            qdot: QuestionDot "?." @2125..2127
+            name: Name@2127..2134
+              token: Word "profile" @2127..2134
+          qdot: QuestionDot "?." @2134..2136
+          name: Name@2136..2140
+            token: Word "name" @2136..2140
+        op: Equals "=" @2141..2142
+        value: StringLit@2143..2152
+          token: String "\"updated\"" @2143..2152
+        semi: Semicolon ";" @2152..2153
+      stmts: AssignStmt@2181..2228
+        target: OptionalFieldAccessExpr@2181..2211
+          base: OptionalFieldAccessExpr@2181..2203
+            base: OptionalFieldAccessExpr@2181..2194
+              base: PathExpr@2181..2185
+                head: Name@2181..2185
+                  token: Word "user" @2181..2185
+              qdot: QuestionDot "?." @2185..2187
+              name: Name@2187..2194
+                token: Word "profile" @2187..2194
+            qdot: QuestionDot "?." @2194..2196
+            name: Name@2196..2203
+              token: Word "address" @2196..2203
+          qdot: QuestionDot "?." @2203..2205
+          name: Name@2205..2211
+            token: Word "street" @2205..2211
+        op: Equals "=" @2212..2213
+        value: StringLit@2214..2227
+          token: String "\"123 Main St\"" @2214..2227
+        semi: Semicolon ";" @2227..2228
+      stmts: AssignStmt@2312..2344
+        target: FieldAccessExpr@2312..2330
+          base: OptionalFieldAccessExpr@2312..2325
+            base: PathExpr@2312..2316
+              head: Name@2312..2316
+                token: Word "user" @2312..2316
+            qdot: QuestionDot "?." @2316..2318
+            name: Name@2318..2325
+              token: Word "profile" @2318..2325
+          dot: Dot "." @2325..2326
+          name: Name@2326..2330
+            token: Word "name" @2326..2330
+        op: Equals "=" @2331..2332
+        value: StringLit@2333..2343
+          token: String "\"updated2\"" @2333..2343
+        semi: Semicolon ";" @2343..2344
+      stmts: AssignStmt@2391..2405
+        target: OptionalFieldAccessExpr@2391..2399
+          base: PathExpr@2391..2395
+            head: Name@2391..2395
+              token: Word "user" @2391..2395
+          qdot: QuestionDot "?." @2395..2397
+          name: Name@2397..2399
+            token: Word "id" @2397..2399
+        op: PlusEquals "+=" @2400..2402
+        value: LiteralExpr@2403..2404
+          token: Integer "1" @2403..2404
+        semi: Semicolon ";" @2404..2405
+      stmts: ExprStmt@2411..2434
+        expr: ReturnExpr@2411..2433
+          kw: Return "return" @2411..2417
+          value: BinaryExpr@2418..2433
+            lhs: PathExpr@2418..2420
+              head: Name@2418..2420
+                token: Word "a2" @2418..2420
+            op: Question "?" @2421..2422
+            op: Question "?" @2422..2423
+            rhs: StringLit@2424..2433
+              token: String "\"default\"" @2424..2433
+        semi: Semicolon ";" @2433..2434
+      r: RBrace "}" @2435..2436
+  items: FunctionDef@2531..2646
+    kw: Function "function" @2531..2539
+    name: Name@2540..2571
+      token: Word "OptionalChainingAssignmentValue" @2540..2571
+    params: ParamList@2571..2584
+      l: LParen "(" @2571..2572
+      params: Param@2572..2583
+        name: Name@2572..2576
+          token: Word "user" @2572..2576
+        ascription: TypeAscription@2576..2583
+          colon: Colon ":" @2576..2577
+          ty: OptionalType@2578..2583
+            inner: PathType@2578..2582
+              head: Name@2578..2582
+                token: Word "User" @2578..2582
+            q: Question "?" @2582..2583
+      r: RParen ")" @2583..2584
+    ret: ReturnType@2585..2592
+      arrow: Arrow "->" @2585..2587
+      ty: PathType@2588..2592
+        head: Name@2588..2592
+          token: Null "null" @2588..2592
+    body: Block@2593..2646
+      l: LBrace "{" @2593..2594
+      stmts: LetStmt@2599..2644
+        introducer: Let "let" @2599..2602
+        pattern: BindingPattern@2603..2606
+          name: Name@2603..2606
+            token: Word "a11" @2603..2606
+        eq: Equals "=" @2607..2608
+        init: ParenExpr@2609..2643
+          l: LParen "(" @2609..2610
+          inner: OptionalFieldAccessExpr@2610..2629
+            base: OptionalFieldAccessExpr@2610..2623
+              base: PathExpr@2610..2614
+                head: Name@2610..2614
+                  token: Word "user" @2610..2614
+              qdot: QuestionDot "?." @2614..2616
+              name: Name@2616..2623
+                token: Word "profile" @2616..2623
+            qdot: QuestionDot "?." @2623..2625
+            name: Name@2625..2629
+              token: Word "name" @2625..2629
+          r: RParen ")" @2642..2643
+        semi: Semicolon ";" @2643..2644
+      r: RBrace "}" @2645..2646
+  items: FunctionDef@2856..4405
+    kw: Function "function" @2856..2864
+    name: Name@2865..2878
+      token: Word "OptionalIndex" @2865..2878
+    params: ParamList@2878..2954
+      l: LParen "(" @2878..2879
+      params: Param@2879..2890
+        name: Name@2879..2883
+          token: Word "node" @2879..2883
+        ascription: TypeAscription@2883..2890
+          colon: Colon ":" @2883..2884
+          ty: OptionalType@2885..2890
+            inner: PathType@2885..2889
+              head: Name@2885..2889
+                token: Word "Node" @2885..2889
+            q: Question "?" @2889..2890
+      params: Comma "," @2890..2891
+      params: Param@2892..2905
+        name: Name@2892..2897
+          token: Word "items" @2892..2897
+        ascription: TypeAscription@2897..2905
+          colon: Colon ":" @2897..2898
+          ty: OptionalType@2899..2905
+            inner: ArrayType@2899..2904
+              inner: PathType@2899..2902
+                head: Name@2899..2902
+                  token: Word "int" @2899..2902
+              l: LBracket "[" @2902..2903
+              r: RBracket "]" @2903..2904
+            q: Question "?" @2904..2905
+      params: Comma "," @2905..2906
+      params: Param@2907..2932
+        name: Name@2907..2913
+          token: Word "lookup" @2907..2913
+        ascription: TypeAscription@2913..2932
+          colon: Colon ":" @2913..2914
+          ty: OptionalType@2915..2932
+            inner: PathType@2915..2931
+              head: Name@2915..2918
+                token: Map "map" @2915..2918
+              args: TypeArgs@2918..2931
+                l: Less "<" @2918..2919
+                args: PathType@2919..2925
+                  head: Name@2919..2925
+                    token: Word "string" @2919..2925
+                args: Comma "," @2925..2926
+                args: PathType@2927..2930
+                  head: Name@2927..2930
+                    token: Word "int" @2927..2930
+                r: Greater ">" @2930..2931
+            q: Question "?" @2931..2932
+      params: Comma "," @2932..2933
+      params: Param@2934..2953
+        name: Name@2934..2946
+          token: Word "nonNullItems" @2934..2946
+        ascription: TypeAscription@2946..2953
+          colon: Colon ":" @2946..2947
+          ty: ArrayType@2948..2953
+            inner: PathType@2948..2951
+              head: Name@2948..2951
+                token: Word "int" @2948..2951
+            l: LBracket "[" @2951..2952
+            r: RBracket "]" @2952..2953
+      r: RParen ")" @2953..2954
+    ret: ReturnType@2955..2961
+      arrow: Arrow "->" @2955..2957
+      ty: PathType@2958..2961
+        head: Name@2958..2961
+          token: Word "int" @2958..2961
+    body: Block@2962..4405
+      l: LBrace "{" @2962..2963
+      stmts: LetStmt@3048..3068
+        introducer: Let "let" @3048..3051
+        pattern: BindingPattern@3052..3054
+          name: Name@3052..3054
+            token: Word "b1" @3052..3054
+        eq: Equals "=" @3055..3056
+        init: OptionalIndexExpr@3057..3067
+          base: PathExpr@3057..3062
+            head: Name@3057..3062
+              token: Word "items" @3057..3062
+          qdot: QuestionDot "?." @3062..3064
+          l: LBracket "[" @3064..3065
+          index: LiteralExpr@3065..3066
+            token: Integer "0" @3065..3066
+          r: RBracket "]" @3066..3067
+        semi: Semicolon ";" @3067..3068
+      stmts: LetStmt@3118..3147
+        introducer: Let "let" @3118..3121
+        pattern: BindingPattern@3122..3124
+          name: Name@3122..3124
+            token: Word "b2" @3122..3124
+        eq: Equals "=" @3125..3126
+        init: OptionalIndexExpr@3127..3146
+          base: OptionalFieldAccessExpr@3127..3141
+            base: PathExpr@3127..3131
+              head: Name@3127..3131
+                token: Word "node" @3127..3131
+            qdot: QuestionDot "?." @3131..3133
+            name: Name@3133..3141
+              token: Word "children" @3133..3141
+          qdot: QuestionDot "?." @3141..3143
+          l: LBracket "[" @3143..3144
+          index: LiteralExpr@3144..3145
+            token: Integer "0" @3144..3145
+          r: RBracket "]" @3145..3146
+        semi: Semicolon ";" @3146..3147
+      stmts: LetStmt@3234..3269
+        introducer: Let "let" @3234..3237
+        pattern: BindingPattern@3238..3240
+          name: Name@3238..3240
+            token: Word "b3" @3238..3240
+        eq: Equals "=" @3241..3242
+        init: FieldAccessExpr@3243..3268
+          base: OptionalIndexExpr@3243..3262
+            base: OptionalFieldAccessExpr@3243..3257
+              base: PathExpr@3243..3247
+                head: Name@3243..3247
+                  token: Word "node" @3243..3247
+              qdot: QuestionDot "?." @3247..3249
+              name: Name@3249..3257
+                token: Word "children" @3249..3257
+            qdot: QuestionDot "?." @3257..3259
+            l: LBracket "[" @3259..3260
+            index: LiteralExpr@3260..3261
+              token: Integer "0" @3260..3261
+            r: RBracket "]" @3261..3262
+          dot: Dot "." @3262..3263
+          name: Name@3263..3268
+            token: Word "value" @3263..3268
+        semi: Semicolon ";" @3268..3269
+      stmts: LetStmt@3312..3353
+        introducer: Let "let" @3312..3315
+        pattern: BindingPattern@3316..3318
+          name: Name@3316..3318
+            token: Word "b4" @3316..3318
+        eq: Equals "=" @3319..3320
+        init: OptionalFieldAccessExpr@3321..3352
+          base: FieldAccessExpr@3321..3345
+            base: OptionalIndexExpr@3321..3340
+              base: OptionalFieldAccessExpr@3321..3335
+                base: PathExpr@3321..3325
+                  head: Name@3321..3325
+                    token: Word "node" @3321..3325
+                qdot: QuestionDot "?." @3325..3327
+                name: Name@3327..3335
+                  token: Word "children" @3327..3335
+              qdot: QuestionDot "?." @3335..3337
+              l: LBracket "[" @3337..3338
+              index: LiteralExpr@3338..3339
+                token: Integer "0" @3338..3339
+              r: RBracket "]" @3339..3340
+            dot: Dot "." @3340..3341
+            name: Name@3341..3345
+              token: Word "next" @3341..3345
+          qdot: QuestionDot "?." @3345..3347
+          name: Name@3347..3352
+            token: Word "value" @3347..3352
+        semi: Semicolon ";" @3352..3353
+      stmts: LetStmt@3388..3415
+        introducer: Let "let" @3388..3391
+        pattern: BindingPattern@3392..3394
+          name: Name@3392..3394
+            token: Word "b5" @3392..3394
+        eq: Equals "=" @3395..3396
+        init: OptionalIndexExpr@3397..3414
+          base: PathExpr@3397..3403
+            head: Name@3397..3403
+              token: Word "lookup" @3397..3403
+          qdot: QuestionDot "?." @3403..3405
+          l: LBracket "[" @3405..3406
+          index: StringLit@3406..3413
+            token: String "\"total\"" @3406..3413
+          r: RBracket "]" @3413..3414
+        semi: Semicolon ";" @3414..3415
+      stmts: LetStmt@3441..3473
+        introducer: Let "let" @3441..3444
+        pattern: BindingPattern@3445..3447
+          name: Name@3445..3447
+            token: Word "b6" @3445..3447
+        eq: Equals "=" @3448..3449
+        init: OptionalIndexExpr@3450..3472
+          base: OptionalFieldAccessExpr@3450..3462
+            base: PathExpr@3450..3454
+              head: Name@3450..3454
+                token: Word "node" @3450..3454
+            qdot: QuestionDot "?." @3454..3456
+            name: Name@3456..3462
+              token: Word "labels" @3456..3462
+          qdot: QuestionDot "?." @3462..3464
+          l: LBracket "[" @3464..3465
+          index: StringLit@3465..3471
+            token: String "\"main\"" @3465..3471
+          r: RBracket "]" @3471..3472
+        semi: Semicolon ";" @3472..3473
+      stmts: LetStmt@3526..3564
+        introducer: Let "let" @3526..3529
+        pattern: BindingPattern@3530..3532
+          name: Name@3530..3532
+            token: Word "b7" @3530..3532
+        eq: Equals "=" @3533..3534
+        init: FieldAccessExpr@3535..3563
+          base: OptionalIndexExpr@3535..3557
+            base: OptionalFieldAccessExpr@3535..3547
+              base: PathExpr@3535..3539
+                head: Name@3535..3539
+                  token: Word "node" @3535..3539
+              qdot: QuestionDot "?." @3539..3541
+              name: Name@3541..3547
+                token: Word "labels" @3541..3547
+            qdot: QuestionDot "?." @3547..3549
+            l: LBracket "[" @3549..3550
+            index: StringLit@3550..3556
+              token: String "\"main\"" @3550..3556
+            r: RBracket "]" @3556..3557
+          dot: Dot "." @3557..3558
+          name: Name@3558..3563
+            token: Word "value" @3558..3563
+        semi: Semicolon ";" @3563..3564
+      stmts: LetStmt@3640..3671
+        introducer: Let "let" @3640..3643
+        pattern: BindingPattern@3644..3646
+          name: Name@3644..3646
+            token: Word "b8" @3644..3646
+        eq: Equals "=" @3647..3648
+        init: OptionalIndexExpr@3649..3670
+          base: ParenExpr@3649..3665
+            l: LParen "(" @3649..3650
+            inner: OptionalFieldAccessExpr@3650..3664
+              base: PathExpr@3650..3654
+                head: Name@3650..3654
+                  token: Word "node" @3650..3654
+              qdot: QuestionDot "?." @3654..3656
+              name: Name@3656..3664
+                token: Word "children" @3656..3664
+            r: RParen ")" @3664..3665
+          qdot: QuestionDot "?." @3665..3667
+          l: LBracket "[" @3667..3668
+          index: LiteralExpr@3668..3669
+            token: Integer "0" @3668..3669
+          r: RBracket "]" @3669..3670
+        semi: Semicolon ";" @3670..3671
+      stmts: LetStmt@3676..3710
+        introducer: Let "let" @3676..3679
+        pattern: BindingPattern@3680..3682
+          name: Name@3680..3682
+            token: Word "b9" @3680..3682
+        eq: Equals "=" @3683..3684
+        init: CallExpr@3685..3709
+          callee: FieldAccessExpr@3685..3707
+            base: ParenExpr@3685..3697
+              l: LParen "(" @3685..3686
+              inner: OptionalIndexExpr@3686..3696
+                base: PathExpr@3686..3691
+                  head: Name@3686..3691
+                    token: Word "items" @3686..3691
+                qdot: QuestionDot "?." @3691..3693
+                l: LBracket "[" @3693..3694
+                index: LiteralExpr@3694..3695
+                  token: Integer "0" @3694..3695
+                r: RBracket "]" @3695..3696
+              r: RParen ")" @3696..3697
+            dot: Dot "." @3697..3698
+            name: Name@3698..3707
+              token: Word "to_string" @3698..3707
+          args: ArgList@3707..3709
+            l: LParen "(" @3707..3708
+            r: RParen ")" @3708..3709
+        semi: Semicolon ";" @3709..3710
+      stmts: LetStmt@3802..3842
+        introducer: Let "let" @3802..3805
+        pattern: BindingPattern@3806..3809
+          name: Name@3806..3809
+            token: Word "b10" @3806..3809
+        eq: Equals "=" @3810..3811
+        init: OptionalIndexExpr@3812..3841
+          base: OptionalFieldAccessExpr@3812..3826
+            base: PathExpr@3812..3816
+              head: Name@3812..3816
+                token: Word "node" @3812..3816
+            qdot: QuestionDot "?." @3816..3818
+            name: Name@3818..3826
+              token: Word "children" @3818..3826
+          qdot: QuestionDot "?." @3826..3828
+          l: LBracket "[" @3828..3829
+          index: OptionalFieldAccessExpr@3829..3840
+            base: PathExpr@3829..3833
+              head: Name@3829..3833
+                token: Word "node" @3829..3833
+            qdot: QuestionDot "?." @3833..3835
+            name: Name@3835..3840
+              token: Word "value" @3835..3840
+          r: RBracket "]" @3840..3841
+        semi: Semicolon ";" @3841..3842
+      stmts: LetStmt@3891..3935
+        introducer: Let "let" @3891..3894
+        pattern: BindingPattern@3895..3898
+          name: Name@3895..3898
+            token: Word "b11" @3895..3898
+        eq: Equals "=" @3899..3900
+        init: OptionalIndexExpr@3901..3934
+          base: OptionalFieldAccessExpr@3901..3915
+            base: PathExpr@3901..3905
+              head: Name@3901..3905
+                token: Word "node" @3901..3905
+            qdot: QuestionDot "?." @3905..3907
+            name: Name@3907..3915
+              token: Word "children" @3907..3915
+          qdot: QuestionDot "?." @3915..3917
+          l: LBracket "[" @3917..3918
+          index: BinaryExpr@3918..3933
+            lhs: OptionalIndexExpr@3918..3928
+              base: PathExpr@3918..3923
+                head: Name@3918..3923
+                  token: Word "items" @3918..3923
+              qdot: QuestionDot "?." @3923..3925
+              l: LBracket "[" @3925..3926
+              index: LiteralExpr@3926..3927
+                token: Integer "0" @3926..3927
+              r: RBracket "]" @3927..3928
+            op: Question "?" @3929..3930
+            op: Question "?" @3930..3931
+            rhs: LiteralExpr@3932..3933
+              token: Integer "0" @3932..3933
+          r: RBracket "]" @3933..3934
+        semi: Semicolon ";" @3934..3935
+      stmts: LetStmt@3989..4017
+        introducer: Let "let" @3989..3992
+        pattern: BindingPattern@3993..3996
+          name: Name@3993..3996
+            token: Word "b12" @3993..3996
+        eq: Equals "=" @3997..3998
+        init: OptionalIndexExpr@3999..4016
+          base: PathExpr@3999..4011
+            head: Name@3999..4011
+              token: Word "nonNullItems" @3999..4011
+          qdot: QuestionDot "?." @4011..4013
+          l: LBracket "[" @4013..4014
+          index: LiteralExpr@4014..4015
+            token: Integer "0" @4014..4015
+          r: RBracket "]" @4015..4016
+        semi: Semicolon ";" @4016..4017
+      stmts: AssignStmt@4092..4108
+        target: OptionalIndexExpr@4092..4102
+          base: PathExpr@4092..4097
+            head: Name@4092..4097
+              token: Word "items" @4092..4097
+          qdot: QuestionDot "?." @4097..4099
+          l: LBracket "[" @4099..4100
+          index: LiteralExpr@4100..4101
+            token: Integer "0" @4100..4101
+          r: RBracket "]" @4101..4102
+        op: Equals "=" @4103..4104
+        value: LiteralExpr@4105..4107
+          token: Integer "42" @4105..4107
+        semi: Semicolon ";" @4107..4108
+      stmts: AssignStmt@4144..4175
+        target: FieldAccessExpr@4144..4169
+          base: OptionalIndexExpr@4144..4163
+            base: OptionalFieldAccessExpr@4144..4158
+              base: PathExpr@4144..4148
+                head: Name@4144..4148
+                  token: Word "node" @4144..4148
+              qdot: QuestionDot "?." @4148..4150
+              name: Name@4150..4158
+                token: Word "children" @4150..4158
+            qdot: QuestionDot "?." @4158..4160
+            l: LBracket "[" @4160..4161
+            index: LiteralExpr@4161..4162
+              token: Integer "0" @4161..4162
+            r: RBracket "]" @4162..4163
+          dot: Dot "." @4163..4164
+          name: Name@4164..4169
+            token: Word "value" @4164..4169
+        op: Equals "=" @4170..4171
+        value: LiteralExpr@4172..4174
+          token: Integer "99" @4172..4174
+        semi: Semicolon ";" @4174..4175
+      stmts: AssignStmt@4196..4220
+        target: OptionalIndexExpr@4196..4213
+          base: PathExpr@4196..4202
+            head: Name@4196..4202
+              token: Word "lookup" @4196..4202
+          qdot: QuestionDot "?." @4202..4204
+          l: LBracket "[" @4204..4205
+          index: StringLit@4205..4212
+            token: String "\"total\"" @4205..4212
+          r: RBracket "]" @4212..4213
+        op: Equals "=" @4214..4215
+        value: LiteralExpr@4216..4219
+          token: Integer "100" @4216..4219
+        semi: Semicolon ";" @4219..4220
+      stmts: AssignStmt@4255..4289
+        target: FieldAccessExpr@4255..4283
+          base: OptionalIndexExpr@4255..4277
+            base: OptionalFieldAccessExpr@4255..4267
+              base: PathExpr@4255..4259
+                head: Name@4255..4259
+                  token: Word "node" @4255..4259
+              qdot: QuestionDot "?." @4259..4261
+              name: Name@4261..4267
+                token: Word "labels" @4261..4267
+            qdot: QuestionDot "?." @4267..4269
+            l: LBracket "[" @4269..4270
+            index: StringLit@4270..4276
+              token: String "\"main\"" @4270..4276
+            r: RBracket "]" @4276..4277
+          dot: Dot "." @4277..4278
+          name: Name@4278..4283
+            token: Word "value" @4278..4283
+        op: Equals "=" @4284..4285
+        value: LiteralExpr@4286..4288
+          token: Integer "50" @4286..4288
+        semi: Semicolon ";" @4288..4289
+      stmts: AssignStmt@4337..4354
+        target: OptionalIndexExpr@4337..4347
+          base: PathExpr@4337..4342
+            head: Name@4337..4342
+              token: Word "items" @4337..4342
+          qdot: QuestionDot "?." @4342..4344
+          l: LBracket "[" @4344..4345
+          index: LiteralExpr@4345..4346
+            token: Integer "0" @4345..4346
+          r: RBracket "]" @4346..4347
+        op: PlusEquals "+=" @4348..4350
+        value: LiteralExpr@4351..4353
+          token: Integer "10" @4351..4353
+        semi: Semicolon ";" @4353..4354
+      stmts: AssignStmt@4359..4382
+        target: OptionalIndexExpr@4359..4376
+          base: PathExpr@4359..4365
+            head: Name@4359..4365
+              token: Word "lookup" @4359..4365
+          qdot: QuestionDot "?." @4365..4367
+          l: LBracket "[" @4367..4368
+          index: StringLit@4368..4375
+            token: String "\"total\"" @4368..4375
+          r: RBracket "]" @4375..4376
+        op: PlusEquals "+=" @4377..4379
+        value: LiteralExpr@4380..4381
+          token: Integer "5" @4380..4381
+        semi: Semicolon ";" @4381..4382
+      stmts: ExprStmt@4388..4403
+        expr: ReturnExpr@4388..4402
+          kw: Return "return" @4388..4394
+          value: BinaryExpr@4395..4402
+            lhs: PathExpr@4395..4397
+              head: Name@4395..4397
+                token: Word "b1" @4395..4397
+            op: Question "?" @4398..4399
+            op: Question "?" @4399..4400
+            rhs: LiteralExpr@4401..4402
+              token: Integer "0" @4401..4402
+        semi: Semicolon ";" @4402..4403
+      r: RBrace "}" @4404..4405
+  items: FunctionDef@4503..4600
+    kw: Function "function" @4503..4511
+    name: Name@4512..4540
+      token: Word "OptionalIndexAssignmentValue" @4512..4540
+    params: ParamList@4540..4555
+      l: LParen "(" @4540..4541
+      params: Param@4541..4554
+        name: Name@4541..4546
+          token: Word "items" @4541..4546
+        ascription: TypeAscription@4546..4554
+          colon: Colon ":" @4546..4547
+          ty: OptionalType@4548..4554
+            inner: ArrayType@4548..4553
+              inner: PathType@4548..4551
+                head: Name@4548..4551
+                  token: Word "int" @4548..4551
+              l: LBracket "[" @4551..4552
+              r: RBracket "]" @4552..4553
+            q: Question "?" @4553..4554
+      r: RParen ")" @4554..4555
+    ret: ReturnType@4556..4563
+      arrow: Arrow "->" @4556..4558
+      ty: PathType@4559..4563
+        head: Name@4559..4563
+          token: Null "null" @4559..4563
+    body: Block@4564..4600
+      l: LBrace "{" @4564..4565
+      stmts: LetStmt@4570..4598
+        introducer: Let "let" @4570..4573
+        pattern: BindingPattern@4574..4577
+          name: Name@4574..4577
+            token: Word "b13" @4574..4577
+        eq: Equals "=" @4578..4579
+        init: ParenExpr@4580..4597
+          l: LParen "(" @4580..4581
+          inner: OptionalIndexExpr@4581..4591
+            base: PathExpr@4581..4586
+              head: Name@4581..4586
+                token: Word "items" @4581..4586
+            qdot: QuestionDot "?." @4586..4588
+            l: LBracket "[" @4588..4589
+            index: LiteralExpr@4589..4590
+              token: Integer "0" @4589..4590
+            r: RBracket "]" @4590..4591
+          r: RParen ")" @4596..4597
+        semi: Semicolon ";" @4597..4598
+      r: RBrace "}" @4599..4600
+  items: FunctionDef@4790..5815
+    kw: Function "function" @4790..4798
+    name: Name@4799..4811
+      token: Word "OptionalCall" @4799..4811
+    params: ParamList@4811..4882
+      l: LParen "(" @4811..4812
+      params: Param@4812..4838
+        name: Name@4812..4820
+          token: Word "callback" @4812..4820
+        ascription: TypeAscription@4820..4838
+          colon: Colon ":" @4820..4821
+          ty: FunctionType@4822..4838
+            l: LParen "(" @4822..4823
+            params: FunctionTypeParam@4823..4826
+              ty: PathType@4823..4826
+                head: Name@4823..4826
+                  token: Word "int" @4823..4826
+            r: RParen ")" @4826..4827
+            arrow: Arrow "->" @4828..4830
+            ret: OptionalType@4831..4838
+              inner: PathType@4831..4837
+                head: Name@4831..4837
+                  token: Word "string" @4831..4837
+              q: Question "?" @4837..4838
+      params: Comma "," @4838..4839
+      params: Param@4840..4866
+        name: Name@4840..4849
+          token: Word "nonNullCb" @4840..4849
+        ascription: TypeAscription@4849..4866
+          colon: Colon ":" @4849..4850
+          ty: FunctionType@4851..4866
+            l: LParen "(" @4851..4852
+            params: FunctionTypeParam@4852..4855
+              ty: PathType@4852..4855
+                head: Name@4852..4855
+                  token: Word "int" @4852..4855
+            r: RParen ")" @4855..4856
+            arrow: Arrow "->" @4857..4859
+            ret: PathType@4860..4866
+              head: Name@4860..4866
+                token: Word "string" @4860..4866
+      params: Comma "," @4866..4867
+      params: Param@4868..4881
+        name: Name@4868..4872
+          token: Word "name" @4868..4872
+        ascription: TypeAscription@4872..4881
+          colon: Colon ":" @4872..4873
+          ty: OptionalType@4874..4881
+            inner: PathType@4874..4880
+              head: Name@4874..4880
+                token: Word "string" @4874..4880
+            q: Question "?" @4880..4881
+      r: RParen ")" @4881..4882
+    ret: ReturnType@4883..4892
+      arrow: Arrow "->" @4883..4885
+      ty: PathType@4886..4892
+        head: Name@4886..4892
+          token: Word "string" @4886..4892
+    body: Block@4893..5815
+      l: LBrace "{" @4893..4894
+      stmts: LetStmt@4990..5014
+        introducer: Let "let" @4990..4993
+        pattern: BindingPattern@4994..4996
+          name: Name@4994..4996
+            token: Word "c1" @4994..4996
+        eq: Equals "=" @4997..4998
+        init: OptionalCallExpr@4999..5013
+          callee: PathExpr@4999..5007
+            head: Name@4999..5007
+              token: Word "callback" @4999..5007
+          qdot: QuestionDot "?." @5007..5009
+          args: ArgList@5009..5013
+            l: LParen "(" @5009..5010
+            args: Arg@5010..5012
+              value: LiteralExpr@5010..5012
+                token: Integer "42" @5010..5012
+            r: RParen ")" @5012..5013
+        semi: Semicolon ";" @5013..5014
+      stmts: LetStmt@5096..5127
+        introducer: Let "let" @5096..5099
+        pattern: BindingPattern@5100..5102
+          name: Name@5100..5102
+            token: Word "c2" @5100..5102
+        eq: Equals "=" @5103..5104
+        init: FieldAccessExpr@5105..5126
+          base: OptionalCallExpr@5105..5119
+            callee: PathExpr@5105..5113
+              head: Name@5105..5113
+                token: Word "callback" @5105..5113
+            qdot: QuestionDot "?." @5113..5115
+            args: ArgList@5115..5119
+              l: LParen "(" @5115..5116
+              args: Arg@5116..5118
+                value: LiteralExpr@5116..5118
+                  token: Integer "42" @5116..5118
+              r: RParen ")" @5118..5119
+          dot: Dot "." @5119..5120
+          name: Name@5120..5126
+            token: Word "length" @5120..5126
+        semi: Semicolon ";" @5126..5127
+      stmts: LetStmt@5321..5354
+        introducer: Let "let" @5321..5324
+        pattern: BindingPattern@5325..5327
+          name: Name@5325..5327
+            token: Word "c3" @5325..5327
+        eq: Equals "=" @5328..5329
+        init: FieldAccessExpr@5330..5353
+          base: ParenExpr@5330..5346
+            l: LParen "(" @5330..5331
+            inner: OptionalCallExpr@5331..5345
+              callee: PathExpr@5331..5339
+                head: Name@5331..5339
+                  token: Word "callback" @5331..5339
+              qdot: QuestionDot "?." @5339..5341
+              args: ArgList@5341..5345
+                l: LParen "(" @5341..5342
+                args: Arg@5342..5344
+                  value: LiteralExpr@5342..5344
+                    token: Integer "42" @5342..5344
+                r: RParen ")" @5344..5345
+            r: RParen ")" @5345..5346
+          dot: Dot "." @5346..5347
+          name: Name@5347..5353
+            token: Word "length" @5347..5353
+        semi: Semicolon ";" @5353..5354
+      stmts: LetStmt@5420..5440
+        introducer: Let "let" @5420..5423
+        pattern: BindingPattern@5424..5426
+          name: Name@5424..5426
+            token: Word "c4" @5424..5426
+        eq: Equals "=" @5427..5428
+        init: OptionalCallExpr@5429..5439
+          callee: PathExpr@5429..5433
+            head: Name@5429..5433
+              token: Word "name" @5429..5433
+          qdot: QuestionDot "?." @5433..5435
+          args: ArgList@5435..5439
+            l: LParen "(" @5435..5436
+            args: Arg@5436..5438
+              value: LiteralExpr@5436..5438
+                token: Integer "42" @5436..5438
+            r: RParen ")" @5438..5439
+        semi: Semicolon ";" @5439..5440
+      stmts: LetStmt@5503..5528
+        introducer: Let "let" @5503..5506
+        pattern: BindingPattern@5507..5509
+          name: Name@5507..5509
+            token: Word "c5" @5507..5509
+        eq: Equals "=" @5510..5511
+        init: OptionalCallExpr@5512..5527
+          callee: PathExpr@5512..5521
+            head: Name@5512..5521
+              token: Word "nonNullCb" @5512..5521
+          qdot: QuestionDot "?." @5521..5523
+          args: ArgList@5523..5527
+            l: LParen "(" @5523..5524
+            args: Arg@5524..5526
+              value: LiteralExpr@5524..5526
+                token: Integer "42" @5524..5526
+            r: RParen ")" @5526..5527
+        semi: Semicolon ";" @5527..5528
+      stmts: ExprStmt@5790..5813
+        expr: ReturnExpr@5790..5812
+          kw: Return "return" @5790..5796
+          value: BinaryExpr@5797..5812
+            lhs: PathExpr@5797..5799
+              head: Name@5797..5799
+                token: Word "c1" @5797..5799
+            op: Question "?" @5800..5801
+            op: Question "?" @5801..5802
+            rhs: StringLit@5803..5812
+              token: String "\"default\"" @5803..5812
+        semi: Semicolon ";" @5812..5813
+      r: RBrace "}" @5814..5815
+  items: FunctionDef@6005..7698
+    kw: Function "function" @6005..6013
+    name: Name@6014..6028
+      token: Word "NullCoalescing" @6014..6028
+    params: ParamList@6028..6071
+      l: LParen "(" @6028..6029
+      params: Param@6029..6040
+        name: Name@6029..6033
+          token: Word "user" @6029..6033
+        ascription: TypeAscription@6033..6040
+          colon: Colon ":" @6033..6034
+          ty: OptionalType@6035..6040
+            inner: PathType@6035..6039
+              head: Name@6035..6039
+                token: Word "User" @6035..6039
+            q: Question "?" @6039..6040
+      params: Comma "," @6040..6041
+      params: Param@6042..6058
+        name: Name@6042..6050
+          token: Word "fallback" @6042..6050
+        ascription: TypeAscription@6050..6058
+          colon: Colon ":" @6050..6051
+          ty: PathType@6052..6058
+            head: Name@6052..6058
+              token: Word "string" @6052..6058
+      params: Comma "," @6058..6059
+      params: Param@6060..6070
+        name: Name@6060..6065
+          token: Word "count" @6060..6065
+        ascription: TypeAscription@6065..6070
+          colon: Colon ":" @6065..6066
+          ty: PathType@6067..6070
+            head: Name@6067..6070
+              token: Word "int" @6067..6070
+      r: RParen ")" @6070..6071
+    ret: ReturnType@6072..6081
+      arrow: Arrow "->" @6072..6074
+      ty: PathType@6075..6081
+        head: Name@6075..6081
+          token: Word "string" @6075..6081
+    body: Block@6082..7698
+      l: LBrace "{" @6082..6083
+      stmts: LetStmt@6151..6195
+        introducer: Let "let" @6151..6154
+        pattern: BindingPattern@6155..6157
+          name: Name@6155..6157
+            token: Word "d1" @6155..6157
+        eq: Equals "=" @6158..6159
+        init: BinaryExpr@6160..6194
+          lhs: OptionalFieldAccessExpr@6160..6179
+            base: OptionalFieldAccessExpr@6160..6173
+              base: PathExpr@6160..6164
+                head: Name@6160..6164
+                  token: Word "user" @6160..6164
+              qdot: QuestionDot "?." @6164..6166
+              name: Name@6166..6173
+                token: Word "profile" @6166..6173
+            qdot: QuestionDot "?." @6173..6175
+            name: Name@6175..6179
+              token: Word "name" @6175..6179
+          op: Question "?" @6180..6181
+          op: Question "?" @6181..6182
+          rhs: StringLit@6183..6194
+            token: String "\"Anonymous\"" @6183..6194
+        semi: Semicolon ";" @6194..6195
+      stmts: LetStmt@6230..6306
+        introducer: Let "let" @6230..6233
+        pattern: BindingPattern@6234..6236
+          name: Name@6234..6236
+            token: Word "d2" @6234..6236
+        eq: Equals "=" @6237..6238
+        init: BinaryExpr@6239..6305
+          lhs: BinaryExpr@6239..6292
+            lhs: OptionalFieldAccessExpr@6239..6258
+              base: OptionalFieldAccessExpr@6239..6252
+                base: PathExpr@6239..6243
+                  head: Name@6239..6243
+                    token: Word "user" @6239..6243
+                qdot: QuestionDot "?." @6243..6245
+                name: Name@6245..6252
+                  token: Word "profile" @6245..6252
+              qdot: QuestionDot "?." @6252..6254
+              name: Name@6254..6258
+                token: Word "name" @6254..6258
+            op: Question "?" @6259..6260
+            op: Question "?" @6260..6261
+            rhs: OptionalFieldAccessExpr@6262..6292
+              base: OptionalFieldAccessExpr@6262..6284
+                base: OptionalFieldAccessExpr@6262..6275
+                  base: PathExpr@6262..6266
+                    head: Name@6262..6266
+                      token: Word "user" @6262..6266
+                  qdot: QuestionDot "?." @6266..6268
+                  name: Name@6268..6275
+                    token: Word "profile" @6268..6275
+                qdot: QuestionDot "?." @6275..6277
+                name: Name@6277..6284
+                  token: Word "address" @6277..6284
+              qdot: QuestionDot "?." @6284..6286
+              name: Name@6286..6292
+                token: Word "street" @6286..6292
+          op: Question "?" @6293..6294
+          op: Question "?" @6294..6295
+          rhs: StringLit@6296..6305
+            token: String "\"Unknown\"" @6296..6305
+        semi: Semicolon ";" @6305..6306
+      stmts: LetStmt@6374..6423
+        introducer: Let "let" @6374..6377
+        pattern: BindingPattern@6378..6388
+          name: Name@6378..6380
+            token: Word "d3" @6378..6380
+          colon: Colon ":" @6380..6381
+          pattern: TypePattern@6382..6388
+            ty: PathType@6382..6388
+              head: Name@6382..6388
+                token: Word "string" @6382..6388
+        eq: Equals "=" @6389..6390
+        init: BinaryExpr@6391..6422
+          lhs: OptionalFieldAccessExpr@6391..6410
+            base: OptionalFieldAccessExpr@6391..6404
+              base: PathExpr@6391..6395
+                head: Name@6391..6395
+                  token: Word "user" @6391..6395
+              qdot: QuestionDot "?." @6395..6397
+              name: Name@6397..6404
+                token: Word "profile" @6397..6404
+            qdot: QuestionDot "?." @6404..6406
+            name: Name@6406..6410
+              token: Word "name" @6406..6410
+          op: Question "?" @6411..6412
+          op: Question "?" @6412..6413
+          rhs: PathExpr@6414..6422
+            head: Name@6414..6422
+              token: Word "fallback" @6414..6422
+        semi: Semicolon ";" @6422..6423
+      stmts: LetStmt@6473..6542
+        introducer: Let "let" @6473..6476
+        pattern: BindingPattern@6477..6488
+          name: Name@6477..6479
+            token: Word "d4" @6477..6479
+          colon: Colon ":" @6479..6480
+          pattern: TypePattern@6481..6488
+            ty: OptionalType@6481..6488
+              inner: PathType@6481..6487
+                head: Name@6481..6487
+                  token: Word "string" @6481..6487
+              q: Question "?" @6487..6488
+        eq: Equals "=" @6489..6490
+        init: BinaryExpr@6491..6541
+          lhs: OptionalFieldAccessExpr@6491..6510
+            base: OptionalFieldAccessExpr@6491..6504
+              base: PathExpr@6491..6495
+                head: Name@6491..6495
+                  token: Word "user" @6491..6495
+              qdot: QuestionDot "?." @6495..6497
+              name: Name@6497..6504
+                token: Word "profile" @6497..6504
+            qdot: QuestionDot "?." @6504..6506
+            name: Name@6506..6510
+              token: Word "name" @6506..6510
+          op: Question "?" @6511..6512
+          op: Question "?" @6512..6513
+          rhs: OptionalFieldAccessExpr@6514..6541
+            base: OptionalFieldAccessExpr@6514..6536
+              base: OptionalFieldAccessExpr@6514..6527
+                base: PathExpr@6514..6518
+                  head: Name@6514..6518
+                    token: Word "user" @6514..6518
+                qdot: QuestionDot "?." @6518..6520
+                name: Name@6520..6527
+                  token: Word "profile" @6520..6527
+              qdot: QuestionDot "?." @6527..6529
+              name: Name@6529..6536
+                token: Word "address" @6529..6536
+            qdot: QuestionDot "?." @6536..6538
+            name: Name@6538..6541
+              token: Word "zip" @6538..6541
+        semi: Semicolon ";" @6541..6542
+      stmts: LetStmt@6575..6616
+        introducer: Let "let" @6575..6578
+        pattern: BindingPattern@6579..6581
+          name: Name@6579..6581
+            token: Word "d5" @6579..6581
+        eq: Equals "=" @6582..6583
+        init: BinaryExpr@6584..6615
+          lhs: OptionalIndexExpr@6584..6610
+            base: OptionalFieldAccessExpr@6584..6605
+              base: OptionalFieldAccessExpr@6584..6597
+                base: PathExpr@6584..6588
+                  head: Name@6584..6588
+                    token: Word "user" @6584..6588
+                qdot: QuestionDot "?." @6588..6590
+                name: Name@6590..6597
+                  token: Word "profile" @6590..6597
+              qdot: QuestionDot "?." @6597..6599
+              name: Name@6599..6605
+                token: Word "scores" @6599..6605
+            qdot: QuestionDot "?." @6605..6607
+            l: LBracket "[" @6607..6608
+            index: LiteralExpr@6608..6609
+              token: Integer "0" @6608..6609
+            r: RBracket "]" @6609..6610
+          op: Question "?" @6611..6612
+          op: Question "?" @6612..6613
+          rhs: LiteralExpr@6614..6615
+            token: Integer "0" @6614..6615
+        semi: Semicolon ";" @6615..6616
+      stmts: LetStmt@6823..6864
+        introducer: Let "let" @6823..6826
+        pattern: BindingPattern@6827..6829
+          name: Name@6827..6829
+            token: Word "d6" @6827..6829
+        eq: Equals "=" @6830..6831
+        init: BinaryExpr@6832..6863
+          lhs: OptionalFieldAccessExpr@6832..6851
+            base: OptionalFieldAccessExpr@6832..6845
+              base: PathExpr@6832..6836
+                head: Name@6832..6836
+                  token: Word "user" @6832..6836
+              qdot: QuestionDot "?." @6836..6838
+              name: Name@6838..6845
+                token: Word "profile" @6838..6845
+            qdot: QuestionDot "?." @6845..6847
+            name: Name@6847..6851
+              token: Word "name" @6847..6851
+          op: Question "?" @6852..6853
+          op: Question "?" @6853..6854
+          rhs: PathExpr@6855..6863
+            head: Name@6855..6863
+              token: Word "fallback" @6855..6863
+        semi: Semicolon ";" @6863..6864
+      stmts: AssignStmt@6986..7054
+        target: OptionalFieldAccessExpr@6986..7005
+          base: OptionalFieldAccessExpr@6986..6999
+            base: PathExpr@6986..6990
+              head: Name@6986..6990
+                token: Word "user" @6986..6990
+            qdot: QuestionDot "?." @6990..6992
+            name: Name@6992..6999
+              token: Word "profile" @6992..6999
+          qdot: QuestionDot "?." @6999..7001
+          name: Name@7001..7005
+            token: Word "name" @7001..7005
+        op: Equals "=" @7006..7007
+        value: BinaryExpr@7008..7053
+          lhs: OptionalFieldAccessExpr@7008..7038
+            base: OptionalFieldAccessExpr@7008..7030
+              base: OptionalFieldAccessExpr@7008..7021
+                base: PathExpr@7008..7012
+                  head: Name@7008..7012
+                    token: Word "user" @7008..7012
+                qdot: QuestionDot "?." @7012..7014
+                name: Name@7014..7021
+                  token: Word "profile" @7014..7021
+              qdot: QuestionDot "?." @7021..7023
+              name: Name@7023..7030
+                token: Word "address" @7023..7030
+            qdot: QuestionDot "?." @7030..7032
+            name: Name@7032..7038
+              token: Word "street" @7032..7038
+          op: Question "?" @7039..7040
+          op: Question "?" @7040..7041
+          rhs: StringLit@7042..7053
+            token: String "\"no street\"" @7042..7053
+        semi: Semicolon ";" @7053..7054
+      stmts: LetStmt@7338..7381
+        introducer: Let "let" @7338..7341
+        pattern: BindingPattern@7342..7344
+          name: Name@7342..7344
+            token: Word "d7" @7342..7344
+        eq: Equals "=" @7345..7346
+        init: ParenExpr@7347..7380
+          l: LParen "(" @7347..7348
+          inner: BinaryExpr@7348..7379
+            lhs: OptionalFieldAccessExpr@7348..7367
+              base: OptionalFieldAccessExpr@7348..7361
+                base: PathExpr@7348..7352
+                  head: Name@7348..7352
+                    token: Word "user" @7348..7352
+                qdot: QuestionDot "?." @7352..7354
+                name: Name@7354..7361
+                  token: Word "profile" @7354..7361
+              qdot: QuestionDot "?." @7361..7363
+              name: Name@7363..7367
+                token: Word "name" @7363..7367
+            op: Question "?" @7368..7369
+            op: Question "?" @7369..7370
+            rhs: PathExpr@7371..7379
+              head: Name@7371..7379
+                token: Word "fallback" @7371..7379
+          r: RParen ")" @7379..7380
+        semi: Semicolon ";" @7380..7381
+      stmts: LetStmt@7445..7465
+        introducer: Let "let" @7445..7448
+        pattern: BindingPattern@7449..7451
+          name: Name@7449..7451
+            token: Word "d8" @7449..7451
+        eq: Equals "=" @7452..7453
+        init: BinaryExpr@7454..7464
+          lhs: PathExpr@7454..7459
+            head: Name@7454..7459
+              token: Word "count" @7454..7459
+          op: Question "?" @7460..7461
+          op: Question "?" @7461..7462
+          rhs: LiteralExpr@7463..7464
+            token: Integer "0" @7463..7464
+        semi: Semicolon ";" @7464..7465
+      stmts: LetStmt@7526..7563
+        introducer: Let "let" @7526..7529
+        pattern: BindingPattern@7530..7532
+          name: Name@7530..7532
+            token: Word "d9" @7530..7532
+        eq: Equals "=" @7533..7534
+        init: BinaryExpr@7535..7562
+          lhs: OptionalFieldAccessExpr@7535..7554
+            base: OptionalFieldAccessExpr@7535..7548
+              base: PathExpr@7535..7539
+                head: Name@7535..7539
+                  token: Word "user" @7535..7539
+              qdot: QuestionDot "?." @7539..7541
+              name: Name@7541..7548
+                token: Word "profile" @7541..7548
+            qdot: QuestionDot "?." @7548..7550
+            name: Name@7550..7554
+              token: Word "name" @7550..7554
+          op: Question "?" @7555..7556
+          op: Question "?" @7556..7557
+          rhs: LiteralExpr@7558..7562
+            token: Null "null" @7558..7562
+        semi: Semicolon ";" @7562..7563
+      stmts: LetStmt@7635..7680
+        introducer: Let "let" @7635..7638
+        pattern: BindingPattern@7639..7642
+          name: Name@7639..7642
+            token: Word "d10" @7639..7642
+        eq: Equals "=" @7643..7644
+        init: BinaryExpr@7645..7679
+          lhs: OptionalFieldAccessExpr@7645..7664
+            base: OptionalFieldAccessExpr@7645..7658
+              base: PathExpr@7645..7649
+                head: Name@7645..7649
+                  token: Word "user" @7645..7649
+              qdot: QuestionDot "?." @7649..7651
+              name: Name@7651..7658
+                token: Word "profile" @7651..7658
+            qdot: QuestionDot "?." @7658..7660
+            name: Name@7660..7664
+              token: Word "name" @7660..7664
+          op: OrOr "||" @7665..7667
+          rhs: StringLit@7668..7679
+            token: String "\"Anonymous\"" @7668..7679
+        semi: Semicolon ";" @7679..7680
+      stmts: ExprStmt@7686..7696
+        expr: ReturnExpr@7686..7695
+          kw: Return "return" @7686..7692
+          value: PathExpr@7693..7695
+            head: Name@7693..7695
+              token: Word "d1" @7693..7695
+        semi: Semicolon ";" @7695..7696
+      r: RBrace "}" @7697..7698
+  items: FunctionDef@7906..9459
+    kw: Function "function" @7906..7914
+    name: Name@7915..7923
+      token: Word "Combined" @7915..7923
+    params: ParamList@7923..7964
+      l: LParen "(" @7923..7924
+      params: Param@7924..7935
+        name: Name@7924..7928
+          token: Word "user" @7924..7928
+        ascription: TypeAscription@7928..7935
+          colon: Colon ":" @7928..7929
+          ty: OptionalType@7930..7935
+            inner: PathType@7930..7934
+              head: Name@7930..7934
+                token: Word "User" @7930..7934
+            q: Question "?" @7934..7935
+      params: Comma "," @7935..7936
+      params: Param@7937..7948
+        name: Name@7937..7941
+          token: Word "node" @7937..7941
+        ascription: TypeAscription@7941..7948
+          colon: Colon ":" @7941..7942
+          ty: OptionalType@7943..7948
+            inner: PathType@7943..7947
+              head: Name@7943..7947
+                token: Word "Node" @7943..7947
+            q: Question "?" @7947..7948
+      params: Comma "," @7948..7949
+      params: Param@7950..7963
+        name: Name@7950..7955
+          token: Word "items" @7950..7955
+        ascription: TypeAscription@7955..7963
+          colon: Colon ":" @7955..7956
+          ty: OptionalType@7957..7963
+            inner: ArrayType@7957..7962
+              inner: PathType@7957..7960
+                head: Name@7957..7960
+                  token: Word "int" @7957..7960
+              l: LBracket "[" @7960..7961
+              r: RBracket "]" @7961..7962
+            q: Question "?" @7962..7963
+      r: RParen ")" @7963..7964
+    ret: ReturnType@7965..7974
+      arrow: Arrow "->" @7965..7967
+      ty: PathType@7968..7974
+        head: Name@7968..7974
+          token: Word "string" @7968..7974
+    body: Block@7975..9459
+      l: LBrace "{" @7975..7976
+      stmts: LetStmt@8029..8082
+        introducer: Let "let" @8029..8032
+        pattern: BindingPattern@8033..8035
+          name: Name@8033..8035
+            token: Word "e1" @8033..8035
+        eq: Equals "=" @8036..8037
+        init: BinaryExpr@8038..8081
+          lhs: OptionalFieldAccessExpr@8038..8068
+            base: OptionalFieldAccessExpr@8038..8060
+              base: OptionalFieldAccessExpr@8038..8051
+                base: PathExpr@8038..8042
+                  head: Name@8038..8042
+                    token: Word "user" @8038..8042
+                qdot: QuestionDot "?." @8042..8044
+                name: Name@8044..8051
+                  token: Word "profile" @8044..8051
+              qdot: QuestionDot "?." @8051..8053
+              name: Name@8053..8060
+                token: Word "address" @8053..8060
+            qdot: QuestionDot "?." @8060..8062
+            name: Name@8062..8068
+              token: Word "street" @8062..8068
+          op: Question "?" @8069..8070
+          op: Question "?" @8070..8071
+          rhs: StringLit@8072..8081
+            token: String "\"unknown\"" @8072..8081
+        semi: Semicolon ";" @8081..8082
+      stmts: LetStmt@8157..8201
+        introducer: Let "let" @8157..8160
+        pattern: BindingPattern@8161..8163
+          name: Name@8161..8163
+            token: Word "e2" @8161..8163
+        eq: Equals "=" @8164..8165
+        init: OptionalIndexExpr@8166..8200
+          base: OptionalFieldAccessExpr@8166..8180
+            base: PathExpr@8166..8170
+              head: Name@8166..8170
+                token: Word "node" @8166..8170
+            qdot: QuestionDot "?." @8170..8172
+            name: Name@8172..8180
+              token: Word "children" @8172..8180
+          qdot: QuestionDot "?." @8180..8182
+          l: LBracket "[" @8182..8183
+          index: BinaryExpr@8183..8199
+            lhs: OptionalFieldAccessExpr@8183..8194
+              base: PathExpr@8183..8187
+                head: Name@8183..8187
+                  token: Word "node" @8183..8187
+              qdot: QuestionDot "?." @8187..8189
+              name: Name@8189..8194
+                token: Word "value" @8189..8194
+            op: Question "?" @8195..8196
+            op: Question "?" @8196..8197
+            rhs: LiteralExpr@8198..8199
+              token: Integer "0" @8198..8199
+          r: RBracket "]" @8199..8200
+        semi: Semicolon ";" @8200..8201
+      stmts: LetStmt@8259..8363
+        introducer: Let "let" @8259..8262
+        pattern: BindingPattern@8263..8265
+          name: Name@8263..8265
+            token: Word "e3" @8263..8265
+        eq: Equals "=" @8266..8267
+        init: BinaryExpr@8268..8362
+          lhs: BinaryExpr@8268..8340
+            lhs: OptionalFieldAccessExpr@8268..8287
+              base: OptionalFieldAccessExpr@8268..8281
+                base: PathExpr@8268..8272
+                  head: Name@8268..8272
+                    token: Word "user" @8268..8272
+                qdot: QuestionDot "?." @8272..8274
+                name: Name@8274..8281
+                  token: Word "profile" @8274..8281
+              qdot: QuestionDot "?." @8281..8283
+              name: Name@8283..8287
+                token: Word "name" @8283..8287
+            op: Question "?" @8296..8297
+            op: Question "?" @8297..8298
+            rhs: CallExpr@8299..8340
+              callee: FieldAccessExpr@8299..8338
+                base: OptionalFieldAccessExpr@8299..8328
+                  base: OptionalIndexExpr@8299..8321
+                    base: OptionalFieldAccessExpr@8299..8311
+                      base: PathExpr@8299..8303
+                        head: Name@8299..8303
+                          token: Word "node" @8299..8303
+                      qdot: QuestionDot "?." @8303..8305
+                      name: Name@8305..8311
+                        token: Word "labels" @8305..8311
+                    qdot: QuestionDot "?." @8311..8313
+                    l: LBracket "[" @8313..8314
+                    index: StringLit@8314..8320
+                      token: String "\"name\"" @8314..8320
+                    r: RBracket "]" @8320..8321
+                  qdot: QuestionDot "?." @8321..8323
+                  name: Name@8323..8328
+                    token: Word "value" @8323..8328
+                dot: Dot "." @8328..8329
+                name: Name@8329..8338
+                  token: Word "to_string" @8329..8338
+              args: ArgList@8338..8340
+                l: LParen "(" @8338..8339
+                r: RParen ")" @8339..8340
+          op: Question "?" @8349..8350
+          op: Question "?" @8350..8351
+          rhs: StringLit@8352..8362
+            token: String "\"fallback\"" @8352..8362
+        semi: Semicolon ";" @8362..8363
+      stmts: AssignStmt@8424..8472
+        target: OptionalFieldAccessExpr@8424..8455
+          base: FieldAccessExpr@8424..8448
+            base: OptionalIndexExpr@8424..8443
+              base: OptionalFieldAccessExpr@8424..8438
+                base: PathExpr@8424..8428
+                  head: Name@8424..8428
+                    token: Word "node" @8424..8428
+                qdot: QuestionDot "?." @8428..8430
+                name: Name@8430..8438
+                  token: Word "children" @8430..8438
+              qdot: QuestionDot "?." @8438..8440
+              l: LBracket "[" @8440..8441
+              index: LiteralExpr@8441..8442
+                token: Integer "0" @8441..8442
+              r: RBracket "]" @8442..8443
+            dot: Dot "." @8443..8444
+            name: Name@8444..8448
+              token: Word "next" @8444..8448
+          qdot: QuestionDot "?." @8448..8450
+          name: Name@8450..8455
+            token: Word "value" @8450..8455
+        op: Equals "=" @8456..8457
+        value: BinaryExpr@8458..8471
+          lhs: OptionalFieldAccessExpr@8458..8466
+            base: PathExpr@8458..8462
+              head: Name@8458..8462
+                token: Word "user" @8458..8462
+            qdot: QuestionDot "?." @8462..8464
+            name: Name@8464..8466
+              token: Word "id" @8464..8466
+          op: Question "?" @8467..8468
+          op: Question "?" @8468..8469
+          rhs: LiteralExpr@8470..8471
+            token: Integer "0" @8470..8471
+        semi: Semicolon ";" @8471..8472
+      stmts: AssignStmt@8525..8556
+        target: OptionalFieldAccessExpr@8525..8536
+          base: PathExpr@8525..8529
+            head: Name@8525..8529
+              token: Word "node" @8525..8529
+          qdot: QuestionDot "?." @8529..8531
+          name: Name@8531..8536
+            token: Word "value" @8531..8536
+        op: PlusEquals "+=" @8537..8539
+        value: BinaryExpr@8540..8555
+          lhs: OptionalIndexExpr@8540..8550
+            base: PathExpr@8540..8545
+              head: Name@8540..8545
+                token: Word "items" @8540..8545
+            qdot: QuestionDot "?." @8545..8547
+            l: LBracket "[" @8547..8548
+            index: LiteralExpr@8548..8549
+              token: Integer "0" @8548..8549
+            r: RBracket "]" @8549..8550
+          op: Question "?" @8551..8552
+          op: Question "?" @8552..8553
+          rhs: LiteralExpr@8554..8555
+            token: Integer "1" @8554..8555
+        semi: Semicolon ";" @8555..8556
+      stmts: LetStmt@8608..8675
+        introducer: Let "let" @8608..8611
+        pattern: BindingPattern@8612..8614
+          name: Name@8612..8614
+            token: Word "e5" @8612..8614
+        eq: Equals "=" @8615..8616
+        init: FieldAccessExpr@8617..8674
+          base: OptionalIndexExpr@8617..8668
+            base: OptionalFieldAccessExpr@8617..8631
+              base: PathExpr@8617..8621
+                head: Name@8617..8621
+                  token: Word "node" @8617..8621
+              qdot: QuestionDot "?." @8621..8623
+              name: Name@8623..8631
+                token: Word "children" @8623..8631
+            qdot: QuestionDot "?." @8631..8633
+            l: LBracket "[" @8633..8634
+            index: ParenExpr@8634..8667
+              l: LParen "(" @8634..8635
+              inner: BinaryExpr@8635..8666
+                lhs: OptionalIndexExpr@8635..8661
+                  base: OptionalFieldAccessExpr@8635..8656
+                    base: OptionalFieldAccessExpr@8635..8648
+                      base: PathExpr@8635..8639
+                        head: Name@8635..8639
+                          token: Word "user" @8635..8639
+                      qdot: QuestionDot "?." @8639..8641
+                      name: Name@8641..8648
+                        token: Word "profile" @8641..8648
+                    qdot: QuestionDot "?." @8648..8650
+                    name: Name@8650..8656
+                      token: Word "scores" @8650..8656
+                  qdot: QuestionDot "?." @8656..8658
+                  l: LBracket "[" @8658..8659
+                  index: LiteralExpr@8659..8660
+                    token: Integer "0" @8659..8660
+                  r: RBracket "]" @8660..8661
+                op: Question "?" @8662..8663
+                op: Question "?" @8663..8664
+                rhs: LiteralExpr@8665..8666
+                  token: Integer "0" @8665..8666
+              r: RParen ")" @8666..8667
+            r: RBracket "]" @8667..8668
+          dot: Dot "." @8668..8669
+          name: Name@8669..8674
+            token: Word "value" @8669..8674
+        semi: Semicolon ";" @8674..8675
+      stmts: LetStmt@8716..8770
+        introducer: Let "let" @8716..8719
+        pattern: BindingPattern@8720..8722
+          name: Name@8720..8722
+            token: Word "e6" @8720..8722
+        eq: Equals "=" @8723..8724
+        init: FieldAccessExpr@8725..8769
+          base: OptionalIndexExpr@8725..8763
+            base: OptionalFieldAccessExpr@8725..8758
+              base: OptionalIndexExpr@8725..8748
+                base: OptionalFieldAccessExpr@8725..8737
+                  base: PathExpr@8725..8729
+                    head: Name@8725..8729
+                      token: Word "node" @8725..8729
+                  qdot: QuestionDot "?." @8729..8731
+                  name: Name@8731..8737
+                    token: Word "labels" @8731..8737
+                qdot: QuestionDot "?." @8737..8739
+                l: LBracket "[" @8739..8740
+                index: StringLit@8740..8747
+                  token: String "\"first\"" @8740..8747
+                r: RBracket "]" @8747..8748
+              qdot: QuestionDot "?." @8748..8750
+              name: Name@8750..8758
+                token: Word "children" @8750..8758
+            qdot: QuestionDot "?." @8758..8760
+            l: LBracket "[" @8760..8761
+            index: LiteralExpr@8761..8762
+              token: Integer "0" @8761..8762
+            r: RBracket "]" @8762..8763
+          dot: Dot "." @8763..8764
+          name: Name@8764..8769
+            token: Word "value" @8764..8769
+        semi: Semicolon ";" @8769..8770
+      stmts: AssignStmt@8832..8888
+        target: FieldAccessExpr@8832..8863
+          base: OptionalIndexExpr@8832..8857
+            base: OptionalFieldAccessExpr@8832..8844
+              base: PathExpr@8832..8836
+                head: Name@8832..8836
+                  token: Word "node" @8832..8836
+              qdot: QuestionDot "?." @8836..8838
+              name: Name@8838..8844
+                token: Word "labels" @8838..8844
+            qdot: QuestionDot "?." @8844..8846
+            l: LBracket "[" @8846..8847
+            index: StringLit@8847..8856
+              token: String "\"counter\"" @8847..8856
+            r: RBracket "]" @8856..8857
+          dot: Dot "." @8857..8858
+          name: Name@8858..8863
+            token: Word "value" @8858..8863
+        op: Equals "=" @8864..8865
+        value: BinaryExpr@8866..8887
+          lhs: ParenExpr@8866..8883
+            l: LParen "(" @8866..8867
+            inner: BinaryExpr@8867..8882
+              lhs: OptionalIndexExpr@8867..8877
+                base: PathExpr@8867..8872
+                  head: Name@8867..8872
+                    token: Word "items" @8867..8872
+                qdot: QuestionDot "?." @8872..8874
+                l: LBracket "[" @8874..8875
+                index: LiteralExpr@8875..8876
+                  token: Integer "0" @8875..8876
+                r: RBracket "]" @8876..8877
+              op: Question "?" @8878..8879
+              op: Question "?" @8879..8880
+              rhs: LiteralExpr@8881..8882
+                token: Integer "0" @8881..8882
+            r: RParen ")" @8882..8883
+          op: Plus "+" @8884..8885
+          rhs: LiteralExpr@8886..8887
+            token: Integer "1" @8886..8887
+        semi: Semicolon ";" @8887..8888
+      stmts: AssignStmt@8947..8998
+        target: FieldAccessExpr@8947..8978
+          base: OptionalIndexExpr@8947..8972
+            base: OptionalFieldAccessExpr@8947..8959
+              base: PathExpr@8947..8951
+                head: Name@8947..8951
+                  token: Word "node" @8947..8951
+              qdot: QuestionDot "?." @8951..8953
+              name: Name@8953..8959
+                token: Word "labels" @8953..8959
+            qdot: QuestionDot "?." @8959..8961
+            l: LBracket "[" @8961..8962
+            index: StringLit@8962..8971
+              token: String "\"counter\"" @8962..8971
+            r: RBracket "]" @8971..8972
+          dot: Dot "." @8972..8973
+          name: Name@8973..8978
+            token: Word "value" @8973..8978
+        op: PlusEquals "+=" @8979..8981
+        value: BinaryExpr@8982..8997
+          lhs: OptionalIndexExpr@8982..8992
+            base: PathExpr@8982..8987
+              head: Name@8982..8987
+                token: Word "items" @8982..8987
+            qdot: QuestionDot "?." @8987..8989
+            l: LBracket "[" @8989..8990
+            index: LiteralExpr@8990..8991
+              token: Integer "0" @8990..8991
+            r: RBracket "]" @8991..8992
+          op: Question "?" @8993..8994
+          op: Question "?" @8994..8995
+          rhs: LiteralExpr@8996..8997
+            token: Integer "0" @8996..8997
+        semi: Semicolon ";" @8997..8998
+      stmts: AssignStmt@9241..9308
+        target: OptionalFieldAccessExpr@9241..9288
+          base: OptionalFieldAccessExpr@9241..9281
+            base: OptionalIndexExpr@9241..9275
+              base: OptionalFieldAccessExpr@9241..9255
+                base: PathExpr@9241..9245
+                  head: Name@9241..9245
+                    token: Word "node" @9241..9245
+                qdot: QuestionDot "?." @9245..9247
+                name: Name@9247..9255
+                  token: Word "children" @9247..9255
+              qdot: QuestionDot "?." @9255..9257
+              l: LBracket "[" @9257..9258
+              index: BinaryExpr@9258..9274
+                lhs: OptionalFieldAccessExpr@9258..9269
+                  base: PathExpr@9258..9262
+                    head: Name@9258..9262
+                      token: Word "node" @9258..9262
+                  qdot: QuestionDot "?." @9262..9264
+                  name: Name@9264..9269
+                    token: Word "value" @9264..9269
+                op: Question "?" @9270..9271
+                op: Question "?" @9271..9272
+                rhs: LiteralExpr@9273..9274
+                  token: Integer "0" @9273..9274
+              r: RBracket "]" @9274..9275
+            qdot: QuestionDot "?." @9275..9277
+            name: Name@9277..9281
+              token: Word "next" @9277..9281
+          qdot: QuestionDot "?." @9281..9283
+          name: Name@9283..9288
+            token: Word "value" @9283..9288
+        op: Equals "=" @9289..9290
+        value: BinaryExpr@9291..9307
+          lhs: OptionalFieldAccessExpr@9291..9302
+            base: PathExpr@9291..9295
+              head: Name@9291..9295
+                token: Word "node" @9291..9295
+            qdot: QuestionDot "?." @9295..9297
+            name: Name@9297..9302
+              token: Word "value" @9297..9302
+          op: Question "?" @9303..9304
+          op: Question "?" @9304..9305
+          rhs: LiteralExpr@9306..9307
+            token: Integer "0" @9306..9307
+        semi: Semicolon ";" @9307..9308
+      stmts: ExprStmt@9447..9457
+        expr: ReturnExpr@9447..9456
+          kw: Return "return" @9447..9453
+          value: PathExpr@9454..9456
+            head: Name@9454..9456
+              token: Word "e3" @9454..9456
+        semi: Semicolon ";" @9456..9457
+      r: RBrace "}" @9458..9459
+  items: FunctionDef@9554..9650
+    kw: Function "function" @9554..9562
+    name: Name@9563..9586
+      token: Word "CombinedAssignmentValue" @9563..9586
+    params: ParamList@9586..9599
+      l: LParen "(" @9586..9587
+      params: Param@9587..9598
+        name: Name@9587..9591
+          token: Word "node" @9587..9591
+        ascription: TypeAscription@9591..9598
+          colon: Colon ":" @9591..9592
+          ty: OptionalType@9593..9598
+            inner: PathType@9593..9597
+              head: Name@9593..9597
+                token: Word "Node" @9593..9597
+            q: Question "?" @9597..9598
+      r: RParen ")" @9598..9599
+    ret: ReturnType@9600..9607
+      arrow: Arrow "->" @9600..9602
+      ty: PathType@9603..9607
+        head: Name@9603..9607
+          token: Null "null" @9603..9607
+    body: Block@9608..9650
+      l: LBrace "{" @9608..9609
+      stmts: LetStmt@9614..9648
+        introducer: Let "let" @9614..9617
+        pattern: BindingPattern@9618..9620
+          name: Name@9618..9620
+            token: Word "e4" @9618..9620
+        eq: Equals "=" @9621..9622
+        init: ParenExpr@9623..9647
+          l: LParen "(" @9623..9624
+          inner: OptionalFieldAccessExpr@9624..9641
+            base: OptionalFieldAccessExpr@9624..9634
+              base: PathExpr@9624..9628
+                head: Name@9624..9628
+                  token: Word "node" @9624..9628
+              qdot: QuestionDot "?." @9628..9630
+              name: Name@9630..9634
+                token: Word "next" @9630..9634
+            qdot: QuestionDot "?." @9634..9636
+            name: Name@9636..9641
+              token: Word "value" @9636..9641
+          r: RParen ")" @9646..9647
+        semi: Semicolon ";" @9647..9648
+      r: RBrace "}" @9649..9650
+error @2610..2642: assignment is not allowed in expression position; assignment is a statement
+error @4581..4596: assignment is not allowed in expression position; assignment is a statement
+error @9624..9646: assignment is not allowed in expression position; assignment is a statement

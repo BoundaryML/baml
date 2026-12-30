@@ -50,7 +50,7 @@ pub(crate) enum GoTy {
     Prompt(Name),
     /// A class whose crossing is `Opaque` (`reflect.Package`,
     /// `sap._ParseCache<T>`, ...) at its type arguments: an instance only the
-    /// engine builds, which Go holds as the reference it crossed as, in the
+    /// library builds, which Go holds as the reference it crossed as, in the
     /// class's generated wrapper, and passes back.
     Opaque(Name, Box<[Self]>),
     /// A Go type parameter projected from the compiler-owned BAML `TypeVar`.
@@ -151,10 +151,10 @@ pub(crate) enum GoCallbackReturn {
 /// its binding states and whether its Go surface returns an `error`.
 ///
 /// Whatever the surface, the outcome of a failure is decided by what fails: a
-/// Go error or panic of the host's own is `raised` (the engine builds the
+/// Go error or panic of the host's own is `raised` (the library builds the
 /// `baml.errors.HostCallable` around it), a BAML error or panic the callback
 /// received and returns (or, without an `error` result, panics with) is
-/// `thrown` on, and the engine holds either to the stated throws type.
+/// `thrown` on, and the library holds either to the stated throws type.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) enum GoCallbackThrows {
     /// Declared `throws never`. The callback must not fail, so any failure is a

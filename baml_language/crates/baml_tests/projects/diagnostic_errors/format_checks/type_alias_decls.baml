@@ -114,11 +114,11 @@ type DeepPostfix = ((int | string | bool | float)?[])[]?
 
 // ===== Union of classes =====
 class TypeAliasSuccess {
-    data string
+    data: string
 }
 
 class TypeAliasFailure {
-    reason string
+    reason: string
 }
 
 type Result = TypeAliasSuccess | TypeAliasFailure

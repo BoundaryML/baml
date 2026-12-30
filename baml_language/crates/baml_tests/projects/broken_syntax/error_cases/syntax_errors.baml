@@ -1,6 +1,6 @@
 // Missing closing brace
 class Broken {
-    field int
+    field: int
 
 // Invalid syntax
 function 123Invalid() {}

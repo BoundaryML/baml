@@ -1269,7 +1269,7 @@ fn generate_add_chooses_a_free_folder() {
              [bridge.custom]\n{python}destination = \"client2\"\n"
         ),
     );
-    write(dir, "baml_src/a.baml", "class A {\n    x int\n}\n");
+    write(dir, "baml_src/a.baml", "class A {\n    x: int\n}\n");
     let (code, _, stderr) = run(dir, "", &["bridge", "add", "--language", "typescript/node"]);
     assert_eq!(code, 0, "{stderr}");
     let (code, _, stderr) = run(dir, "", &["bridge", "build"]);

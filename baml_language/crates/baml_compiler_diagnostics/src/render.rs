@@ -1337,7 +1337,7 @@ mod tests {
 
     fn make_source() -> HashMap<FileId, String> {
         let mut sources = HashMap::new();
-        sources.insert(FileId::new(0), "class Foo {\n  name string\n}".to_string());
+        sources.insert(FileId::new(0), "class Foo {\n  name: string\n}".to_string());
         sources
     }
 

@@ -33,7 +33,7 @@ test "kind_specific_finders_return_null_on_a_miss" {
 
 test "package_type_finders_and_enumerators_are_precise_by_kind" {
     let source = `
-        class C { value string }
+        class C { value: string }
         enum E { A }
         interface I {}
         type Alias = C
@@ -83,8 +83,8 @@ test "package_class_enumeration_preserves_declaration_order" {
         .compile(
             {
                 "types.baml": `
-                    class PurchaseOrder { id string }
-                    class OrderedItem { sku string }
+                    class PurchaseOrder { id: string }
+                    class OrderedItem { sku: string }
                 `,
             },
         )

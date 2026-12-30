@@ -97,7 +97,7 @@ test "bool_null_falsy" { assert.equal(tr_opt_bool(null), "F") }
 // 2. Truthy heap values
 // ============================================================================
 
-class TrPoint { x int }
+class TrPoint { x: int }
 
 enum TrColor { Red, Green }
 
@@ -181,11 +181,11 @@ test "not_empty_true" { assert.is_true(tr_not("")) }
 test "not_value_false" { assert.is_true(!(tr_not("x"))) }
 
 class TrOptionalFlag {
-    abstained bool,
+    abstained: bool,
 }
 
 class TrOptionalDoc {
-    flag TrOptionalFlag?,
+    flag: TrOptionalFlag?,
 }
 
 function tr_not_optional_flag(d: TrOptionalDoc) -> bool {

@@ -199,13 +199,13 @@ module.exports = grammar({
         $.empty_statement,
       ),
 
-    // `name string`, `name: string`, trailing `,`/`;`, attributes before it.
+    // `name: string`, trailing `,`/`;`, attributes before it.
     field_declaration: ($) =>
       prec.right(
         seq(
           repeat($.attribute),
           field('name', $.identifier),
-          optional(':'),
+          ':',
           field('type', $._type),
           optional(choice(',', ';')),
         ),

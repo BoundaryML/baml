@@ -1554,7 +1554,7 @@ mod workspace_tests {
                 ("packages/auth/baml.toml", &manifest("auth", "")),
                 (
                     "packages/auth/baml_src/oauth/provider.baml",
-                    "class Provider { name string }",
+                    "class Provider { name: string }",
                 ),
                 (
                     "packages/search/baml.toml",

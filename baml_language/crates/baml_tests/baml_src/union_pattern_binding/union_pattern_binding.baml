@@ -22,9 +22,9 @@
 
 // `x.v` on `WlA | WlB` reads a shared member across a union, which is reachable
 // only through an interface both arms implement.
-interface WlHasV { v int }
-class WlA { v int  implements WlHasV {} }
-class WlB { v int  implements WlHasV {} }
+interface WlHasV { v: int }
+class WlA { v: int  implements WlHasV {} }
+class WlB { v: int  implements WlHasV {} }
 class WlStop {}
 
 // ─── let-else with a union-typed binding ─────────────────────────────────────

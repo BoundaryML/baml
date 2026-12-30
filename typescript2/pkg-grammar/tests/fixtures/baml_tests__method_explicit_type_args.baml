@@ -1,5 +1,5 @@
 class Foo {
-  tag string
+  tag: string
   function zero<T>(self) -> T? {
     null
   }

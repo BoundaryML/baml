@@ -12,7 +12,6 @@ use crate::names::GoPackageName;
 pub(crate) enum GeneratorIdent {
     ContextPackage,
     BigPackage,
-    BootstrapPackage,
     RuntimePackage,
     ContextParameter,
     ReceiverParameter,
@@ -120,22 +119,6 @@ impl fmt::Display for TupleSlotField {
     }
 }
 
-pub(crate) struct TupleSlotLocal {
-    index: usize,
-}
-
-impl TupleSlotLocal {
-    pub(crate) fn new(index: usize) -> Self {
-        Self { index }
-    }
-}
-
-impl fmt::Display for TupleSlotLocal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "_bamlSlot{}_", self.index)
-    }
-}
-
 pub(crate) struct CallbackCodecIdent {
     index: usize,
 }
@@ -237,7 +220,6 @@ impl GeneratorIdent {
     pub(crate) const ALL: &'static [Self] = &[
         Self::ContextPackage,
         Self::BigPackage,
-        Self::BootstrapPackage,
         Self::RuntimePackage,
         Self::ContextParameter,
         Self::ReceiverParameter,
@@ -280,7 +262,6 @@ impl GeneratorIdent {
         match self {
             Self::ContextPackage => "context",
             Self::BigPackage => "big",
-            Self::BootstrapPackage => "bootstrap",
             Self::RuntimePackage => "baml_go",
             Self::ContextParameter => "ctx_",
             Self::ReceiverParameter => "receiver_",

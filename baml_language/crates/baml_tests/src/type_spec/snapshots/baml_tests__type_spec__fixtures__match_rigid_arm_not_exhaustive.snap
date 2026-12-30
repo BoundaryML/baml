@@ -2,14 +2,14 @@
 source: crates/baml_tests/src/type_spec/fixtures.rs
 expression: outcome.dump
 ---
-455..462 'bad_pop': throws never
-485..631 '{\n   ...  r\n}': !error
-495..496 'r': !error
-499..538 'match ...=> x }': !error
-506..517 'h.items.pop': (self: T[]) -> T | null throws never
-506..519 'h.items.pop()': T | null
-523..531 'let x: T': T
-530..531 'T': T
-535..536 'x': T
-628..629 'r': !error
-499..538 'match ...=> x }': [non-exhaustive]
+456..463 'bad_pop': throws never
+486..632 '{\n   ...  r\n}': !error
+496..497 'r': !error
+500..539 'match ...=> x }': !error
+507..518 'h.items.pop': (self: T[]) -> T | null throws never
+507..520 'h.items.pop()': T | null
+524..532 'let x: T': T
+531..532 'T': T
+536..537 'x': T
+629..630 'r': !error
+500..539 'match ...=> x }': [non-exhaustive]

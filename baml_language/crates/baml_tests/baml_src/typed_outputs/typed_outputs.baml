@@ -63,7 +63,7 @@ test "optional_int_returns_null" {
 // ─── class results ────────────────────────────────────────────────────────────
 
 class Response {
-    data int | string
+    data: int | string
 }
 
 function class_with_union_field_main() -> Response {
@@ -75,11 +75,11 @@ test "class_with_union_field" {
 }
 
 class Success {
-    value int
+    value: int
 }
 
 class Failure {
-    error string
+    error: string
 }
 
 function union_classes_success_main() -> Success | Failure {
@@ -121,7 +121,7 @@ test "array_of_unions" {
 // ─── optional class results ───────────────────────────────────────────────────
 
 class OutputData {
-    value int
+    value: int
 }
 
 function optional_class_main() -> OutputData? {
@@ -151,8 +151,8 @@ test "optional_class_returns_null" {
 }
 
 class Person {
-    name string
-    age int?
+    name: string
+    age: int?
 }
 
 function class_with_optional_field_main() -> Person {

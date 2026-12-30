@@ -128,7 +128,7 @@ function cs_give_fn(f: (unknown) -> int, n: int) -> int {
 }
 
 class CsErr {
-  code int
+  code: int
 }
 
 function cs_fail_unawaited(code: int) -> int {

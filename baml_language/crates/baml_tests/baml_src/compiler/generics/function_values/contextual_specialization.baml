@@ -41,7 +41,7 @@ test "concrete value contexts specialize a generic function" {
         {
             "case.baml": `
                 type StringCallback = (string) -> string throws never
-                class CallbackHolder { cb StringCallback }
+                class CallbackHolder { cb: StringCallback }
 
                 function identity<T>(value: T) -> T { value }
                 function takes_string(cb: StringCallback) -> string { cb("ok") }
@@ -100,7 +100,7 @@ test "a lambda receives context from the function arm of a union" {
     let package = reflect.Package.compile(
         {
             "case.baml": `
-                class Box { text string }
+                class Box { text: string }
 
                 type BoxCallback = (Box) -> string throws never
 
@@ -197,7 +197,7 @@ test "a lambda does not guess between multiple function arms" {
     root.compiler.AssertRejected(
         {
             "case.baml": `
-                class Box { text string }
+                class Box { text: string }
                 type BoxCallback = (Box) -> string throws never
                 type IntCallback = (int) -> string throws never
 

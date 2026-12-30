@@ -107,22 +107,22 @@ func TestStatingALiveTypeClonesEveryOccurrenceIntoTheTransaction(t *testing.T) {
 	if input.deferred == nil {
 		t.Fatal("a type naming a runtime declaration was encoded outside a transaction")
 	}
-	payload, transaction, err := encodeCallForDispatchWithTypeArgs(42, map[string]Input{"t": input}, []TypeArgument{{Name: "T", Type: live}})
+	encoded, transaction, err := encodeInputs(map[string]Input{"t": input})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cloned, _ := lifecycle.snapshot()
-	if !reflect.DeepEqual(cloned, []uint64{held, held, held}) {
+	if !reflect.DeepEqual(cloned, []uint64{held, held}) {
 		t.Fatalf("cloned = %v, want one clone of %d per occurrence", cloned, held)
 	}
-	if !reflect.DeepEqual(transaction.keys, []uint64{1001, 1002, 1003}) {
+	if !reflect.DeepEqual(transaction.keys, []uint64{1001, 1002}) {
 		t.Fatalf("journaled = %v", transaction.keys)
 	}
-	if len(payload) == 0 || liveHeadKeys(live.value)[0] != held {
+	if encoded["t"] == nil || liveHeadKeys(live.value)[0] != held {
 		t.Fatal("stating the type changed the caller's own reference")
 	}
 	transaction.rollback()
-	if _, released := lifecycle.snapshot(); !reflect.DeepEqual(released, []uint64{1001, 1002, 1003}) {
+	if _, released := lifecycle.snapshot(); !reflect.DeepEqual(released, []uint64{1001, 1002}) {
 		t.Fatalf("rollback released %v, want every clone", released)
 	}
 }
@@ -164,7 +164,7 @@ func TestHeadsAreAdmittedByPosition(t *testing.T) {
 	if input := Type(labelled); input.err == nil || !strings.Contains(input.err.Error(), "cannot be stated") {
 		t.Fatalf("sending an anonymous label: %v", input.err)
 	}
-	if _, _, err := encodeCallForDispatchWithTypeArgs(1, nil, []TypeArgument{{Name: "T", Type: labelled.Array()}}); err == nil {
+	if _, err := labelled.Array().stated(&inputTransaction{}); err == nil {
 		t.Fatal("an anonymous label was sent as a type argument")
 	}
 

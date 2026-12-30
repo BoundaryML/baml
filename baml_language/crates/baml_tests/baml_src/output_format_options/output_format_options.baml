@@ -4,14 +4,14 @@ enum OfOptionChoice {
 }
 
 class OfOptionChild {
-    value string
+    value: string
 }
 
 class OfOptionResult {
-    choice OfOptionChoice
-    child OfOptionChild
-    attributes map<string, int>
-    nullable string?
+    choice: OfOptionChoice
+    child: OfOptionChild
+    attributes: map<string, int>
+    nullable: string?
 }
 
 function OfAllLegacyOptions_spec() -> ai.FunctionSpec<OfOptionResult> {

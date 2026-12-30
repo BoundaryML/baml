@@ -261,14 +261,14 @@ fn project() -> &'static Project {
         fs::copy(dir.join("baml_src/complex.baml"), v2.join("baml_src/complex.baml")).unwrap();
         let main = fs::read_to_string(dir.join("baml_src/main.baml")).unwrap();
         let changed = main
-            .replace("  zip int", "  zip float")
+            .replace("  zip: int", "  zip: float")
             .replace("\"red\" | \"green\"", "\"green\" | \"red\"")
-            .replace("  code int\n  message string", "  message string\n  code int")
+            .replace("  code: int\n  message: string", "  message: string\n  code: int")
             .replace("  Happy\n  Sad", "  Sad\n  Happy")
-            .replace("  n int\n  s string", "  s string\n  n int")
-            .replace("  old_name string\n}", "  new_name string\n}")
+            .replace("  n: int\n  s: string", "  s: string\n  n: int")
+            .replace("  old_name: string\n}", "  new_name: string\n}")
             .replace("old_name: \"x\"", "new_name: \"x\"")
-            .replace("  a int?\n  b string", "  c int?\n  b string")
+            .replace("  a: int?\n  b: string", "  c: int?\n  b: string")
             .replace("OptRen { a: 1", "OptRen { c: 1")
             .replace(
                 "function with_default(a: int, b: int = 10)",
@@ -756,7 +756,7 @@ fn file_name_program(kind: &str, dir: &Path) {
             "class" => {
                 let _ = writeln!(
                     main,
-                    "class {n} {{\n  a int\n}}\nfunction f{i}(x: {n}) -> {n} {{ x }}"
+                    "class {n} {{\n  a: int\n}}\nfunction f{i}(x: {n}) -> {n} {{ x }}"
                 );
             }
             "enum" => {

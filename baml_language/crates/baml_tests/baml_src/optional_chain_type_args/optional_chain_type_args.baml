@@ -11,7 +11,7 @@
 // misbehave inside `test` blocks (see class_type_args_at_runtime.baml).
 
 class Holder {
-    raw string
+    raw: string
 
     function value<T>(self) -> string {
         reflect.Type.of<T>().to_string()
@@ -37,7 +37,7 @@ class Holder {
 }
 
 class Boxed<T> {
-    v T
+    v: T
 
     /// Reads only the class-level arg — the bound-method path already curried
     /// these, so this is the "was already working" control.
@@ -57,7 +57,7 @@ interface Speaker {
 }
 
 class Dog {
-    name string
+    name: string
 
     implements Speaker {
         function speak<T>(self) -> string {
@@ -67,7 +67,7 @@ class Dog {
 }
 
 class Cat {
-    name string
+    name: string
 
     implements Speaker {
         function speak<T>(self) -> string {
@@ -83,7 +83,7 @@ interface Tagged {
 }
 
 class Pair<T> {
-    v T
+    v: T
 
     implements Tagged {
         function tag<U>(self) -> string {
@@ -93,21 +93,21 @@ class Pair<T> {
 }
 
 class Point {
-    x int
-    label string
+    x: int
+    label: string
 }
 
 /// Receiver evaluations are observable, so pin them: the value `?.` tests for
 /// null is the value the call uses.
 class EvalCounter {
-    n int
+    n: int
 }
 
 class Callables {
     /// A callable-valued *field*, not a method: the member resolves to a field,
     /// so the call declines every direct-dispatch path and lowers the callee as
     /// an opaque callable value — the shape that re-lowered the receiver.
-    describe (v: int) -> string throws never
+    describe: (v: int) -> string throws never
 
     function method(self, v: int) -> string {
         "method:" + v.to_string()

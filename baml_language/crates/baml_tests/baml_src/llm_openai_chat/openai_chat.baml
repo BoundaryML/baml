@@ -487,30 +487,30 @@ test "chat_generic_collapses_text" {
 // Regression for #4589. Both provider paths receive the exact same answer;
 // each result retains the reported omitted/present/explicit-null comparison.
 class Issue4589Bbox {
-    x float
-    y float
-    w float
-    h float
+    x: float
+    y: float
+    w: float
+    h: float
 }
 
 class Issue4589Source {
-    doc_id string
-    page int
-    bbox Issue4589Bbox?
+    doc_id: string
+    page: int
+    bbox: Issue4589Bbox?
 }
 
 class Issue4589Envelope {
-    value string?
-    source Issue4589Source?
-    abstained bool
-    note string?
+    value: string?
+    source: Issue4589Source?
+    abstained: bool
+    note: string?
 }
 
 class Issue4589FourCases {
-    optional_omitted Issue4589Envelope?
-    required_omitted Issue4589Envelope
-    optional_present Issue4589Envelope?
-    optional_explicit_null Issue4589Envelope?
+    optional_omitted: Issue4589Envelope?
+    required_omitted: Issue4589Envelope
+    optional_present: Issue4589Envelope?
+    optional_explicit_null: Issue4589Envelope?
 }
 
 function Issue4589Probe_spec(t: string) -> ai.FunctionSpec<Issue4589FourCases> {

@@ -25,8 +25,7 @@ Windows keeps an empty `login/cache/<endpoint-hash>.lock` beside each credential
 │   └── <endpoint-hash>.json       saved login for one endpoint
 ├── telemetry.toml                CLI analytics opt-out
 ├── toolchains/<version>/         installed baml-cli, native runtime (lib/<target>/) and Rust SDK (rust/)
-├── manifest-cache/
-└── bridges/<version>/<target>/   native library, shared by every language
+└── manifest-cache/
 ```
 
 ## Variables
@@ -67,19 +66,16 @@ BAML's heap is garbage collected. After each collection, the next one waits unti
 
 ## Bridges
 
-Go, Rust, C++, Java, C# and TypeScript load a native library. Python and Swift link it at build time. Only Go and Rust download it.
+Go, Rust, C++, Java, C# and TypeScript load a native library. Python and Swift link it at build time.
 
 | Variable | What it does |
 |---|---|
-| `BAML_BRIDGE_PATH` | Use this exact library. No download, no fallback. |
-| `BAML_BRIDGE_DISABLE_DOWNLOAD` | Never touch the network. |
 | `BAML_BRIDGE_SWIFT_ALLOW_MAIN_THREAD_SYNC` | Silences the debug warning about sync calls on the main thread. |
 
 ## Dev only
 
 | Variable | What it does |
 |---|---|
-| `DEV_BAML_BRIDGE_SKIP_VERSION_CHECK` | Load a local library with a different version. Needs `BAML_BRIDGE_PATH`. |
 | `DEV_BAML_CLI_DISABLE_AGENT_DETECTION` | Act as if not run by a coding agent. Set by the `mise` tasks. |
 | `DEV_BAML_VM_KPERF` | Hardware counters around VM execution (Apple Silicon). |
 | `DEV_BAML_QUERY_FAULT` | Crash injection for telemetry recovery tests. |

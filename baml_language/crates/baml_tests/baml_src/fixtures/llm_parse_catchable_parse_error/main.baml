@@ -21,8 +21,8 @@ enum Currency {
 }
 
 class Invoice {
-    currency Currency
-    amount float
+    currency: Currency
+    amount: float
 }
 
 function ExtractInvoice_spec(text: string) -> ai.FunctionSpec<Invoice> {

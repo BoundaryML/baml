@@ -24,11 +24,14 @@
 3:7-16       "Sentiment"        source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 3:17-18      "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 4:5-12       "feeling"          source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-4:13-19      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+4:12-13      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+4:14-20      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 5:5-15       "confidence"       source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-5:16-21      "float"            source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+5:15-16      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+5:17-22      "float"            source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 6:5-14       "reasoning"        source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-6:15-21      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+6:14-15      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+6:16-22      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 7:1-2        "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 9:1-9        "function"         source.baml meta.function.baml keyword.declaration.function.baml
 9:10-27      "ClassifySentiment" source.baml meta.function.baml entity.name.function.baml

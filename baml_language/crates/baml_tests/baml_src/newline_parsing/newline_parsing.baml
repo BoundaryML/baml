@@ -1,8 +1,8 @@
 // Newline boundaries depend on the whitespace after a leading minus, never indentation.
 class Memory {
-    suggest bool
-    sessions int
-    people int
+    suggest: bool
+    sessions: int
+    people: int
 }
 
 function subtraction_key(s: Memory) -> int {

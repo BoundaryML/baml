@@ -5,7 +5,7 @@ test "bare inherent eq and neq colliding with default implements are rejected" {
     root.compiler.AssertHasCode({
         "bad_eq.baml": `
             class BadEq {
-                value int
+                value: int
                 function eq(self, other: Self) -> bool throws never { false }
             }
         `,
@@ -13,7 +13,7 @@ test "bare inherent eq and neq colliding with default implements are rejected" {
     root.compiler.AssertHasCode({
         "bad_neq.baml": `
             class BadNeq {
-                value int
+                value: int
                 function neq(self, other: Self) -> bool throws never { false }
             }
         `,
@@ -21,11 +21,11 @@ test "bare inherent eq and neq colliding with default implements are rejected" {
 }
 
 class StructuralNameFields {
-    eq int
-    neq string
-    to_string string
-    to_json int
-    from_json bool
+    eq: int
+    neq: string
+    to_string: string
+    to_json: int
+    from_json: bool
 }
 
 function optional_field(value: StructuralNameFields?) -> int? throws never {
@@ -51,13 +51,13 @@ test "fields win over implicit structural methods" {
 }
 
 interface StructuralCallbackView {
-    eq (other: int) -> string throws never
-    to_json () -> int throws never
+    eq: (other: int) -> string throws never
+    to_json: () -> int throws never
 }
 
 class StructuralCallbackFields {
-    eq (other: int) -> string throws never
-    to_json () -> int throws never
+    eq: (other: int) -> string throws never
+    to_json: () -> int throws never
 
     implements StructuralCallbackView {}
 }

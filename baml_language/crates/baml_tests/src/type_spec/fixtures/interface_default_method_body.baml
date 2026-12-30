@@ -19,7 +19,7 @@ interface Store {
 }
 
 class IntStore {
-    value int
+    value: int
     implements Store {
         type Item = int
         function get(self) -> int throws never {

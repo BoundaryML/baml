@@ -5,7 +5,7 @@
 // `root.global_variables.reflection.NAME` to it.
 
 class Endpoint {
-    url string
+    url: string
 }
 
 const RETRIES = 3;

@@ -4,7 +4,7 @@
 // TIR admits it (evaluates to null at runtime); hir_ty types it as the
 // Error sentinel - the S17 diagnostic renders it as a compile error.
 class C {
-    x int
+    x: int
 }
 
 function f() -> int throws never {

@@ -3697,7 +3697,7 @@ fn pack_wasm_reflect_compile_sidecar_e2e() {
         &src,
         r####"
 class HostInput {
-  x int
+  x: int
 }
 
 function host_double(n: int) -> int {

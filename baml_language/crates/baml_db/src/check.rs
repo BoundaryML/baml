@@ -3380,7 +3380,7 @@ interface Pair<A, B> {
     fn check_file_reports_builtin_self_default_constraint() {
         let (db, file) = single_file(
             r#"class Counter {
-  value int
+  value: int
 
   rust function Current(self = null) -> int
 }
@@ -3453,8 +3453,9 @@ interface Pair<A, B> {
         // A parse error at a structural position (an invalid class name)
         // resolves to a structural scope, which must never be tainted — so a
         // type error in an unrelated executable body stays visible.
-        let (db, file) =
-            single_file("class 123Bad {\n  field string\n}\n\nfunction Good() -> int {\n  42\n}\n");
+        let (db, file) = single_file(
+            "class 123Bad {\n  field: string\n}\n\nfunction Good() -> int {\n  42\n}\n",
+        );
 
         let index = file_semantic_index(&db, file);
         let parse_errors = baml_parser::typed_parse_errors(&db, file);
@@ -3559,7 +3560,7 @@ interface Pair<A, B> {
             [
                 (
                     Path::new("/narrow-eq/a.baml"),
-                    "class Foo {\n  x int\n}\nfunction bad() -> int {\n  \"nope\"\n}\n",
+                    "class Foo {\n  x: int\n}\nfunction bad() -> int {\n  \"nope\"\n}\n",
                 ),
                 (
                     Path::new("/narrow-eq/b.baml"),

@@ -823,7 +823,7 @@ fn run_log_sources_surface_filtered_logs_for_targets_and_expressions() {
         tmp.path(),
         r#"
 class LoggedConversion {
-    value string
+    value: string
 
     implements baml.FromJson {
         function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
@@ -971,7 +971,7 @@ fn run_expression_serialization_failure_returns_target_error() {
         tmp.path(),
         r#"
 class BrokenConversion {
-    value int
+    value: int
 
     implements baml.ToJson {
         function to_json(self) -> baml.json.json throws baml.json.SerializationError {
@@ -1556,8 +1556,8 @@ fn test_thrown_error_prints_rendered_error_context() {
         tmp.path(),
         r#"
 class ProviderFailure {
-  message string
-  status int
+  message: string
+  status: int
 }
 
 function fail_request() -> void {

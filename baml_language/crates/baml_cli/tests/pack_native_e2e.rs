@@ -1131,8 +1131,8 @@ fn pack_native_reflect_package_compile_e2e() {
         dyn_proj.path(),
         r#"
 class HostPoint {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 function main() -> int {

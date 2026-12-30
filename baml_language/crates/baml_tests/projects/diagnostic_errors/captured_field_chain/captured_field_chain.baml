@@ -2,12 +2,12 @@
 // and map fallback continuing for remaining segments.
 
 class Inner {
-  value int
+  value: int
 }
 
 class Outer {
-  inner Inner
-  name string
+  inner: Inner
+  name: string
 }
 
 // Issue #1: Captured root in multi-segment path inside lambda.

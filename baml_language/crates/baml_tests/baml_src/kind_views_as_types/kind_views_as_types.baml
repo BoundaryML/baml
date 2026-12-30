@@ -105,7 +105,7 @@ test "type operations run on a class kind" {
     let note = Note.type().as_class() ?? throw "Note is a class";
     assert.equal(item.array().as_type(), reflect.Type.of<Item[]>());
     assert.equal(item.optional().as_type(), reflect.Type.of<Item?>());
-    assert.equal(note.to_baml(), "class kind_views_as_types.Note {\n  body string\n}");
+    assert.equal(note.to_baml(), "class kind_views_as_types.Note {\n  body: string\n}");
     assert.is_true(item.kind() is reflect.Class)
 }
 
@@ -159,7 +159,7 @@ test "a class value and its class kind share a name" {
 }
 
 test "a TypeView parameter takes reflect.Type and every kind" {
-    let expected = "class kind_views_as_types.Note kind_views_as_types.Note | null class kind_views_as_types.Note {\n  body string\n}";
+    let expected = "class kind_views_as_types.Note kind_views_as_types.Note | null class kind_views_as_types.Note {\n  body: string\n}";
     assert.equal(described(Note.type()), expected);
     assert.equal(described(Note.type().as_class() ?? throw "Note is a class"), expected);
     assert.equal(

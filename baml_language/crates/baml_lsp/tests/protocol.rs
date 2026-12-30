@@ -355,7 +355,7 @@ impl Harness {
     }
 }
 
-const BAD_SOURCE: &str = "class A {\n  x Undefined\n}\n";
+const BAD_SOURCE: &str = "class A {\n  x: Undefined\n}\n";
 
 fn has_error(publication: &PublishDiagnosticsParams) -> bool {
     publication
@@ -372,7 +372,7 @@ fn has_error(publication: &PublishDiagnosticsParams) -> bool {
 fn open_bad_document_publishes_versioned_diagnostics() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
-    h.fs.write(h.ws.join("main.baml"), "class A { x int }\n");
+    h.fs.write(h.ws.join("main.baml"), "class A { x: int }\n");
     let s = SessionKey(1);
     h.init_session(s, &[]);
     let uri = h.uri("main.baml");
@@ -418,14 +418,14 @@ fn did_open_never_reads_the_opened_file() {
     );
     h.fs.add_project(&h.ws);
     h.fs.write(h.ws.join("main.baml"), "// stale disk copy\n");
-    h.fs.write(h.ws.join("other.baml"), "class Other { y int }\n");
+    h.fs.write(h.ws.join("other.baml"), "class Other { y: int }\n");
     let s = SessionKey(1);
     // No workspace folders: the project is discovered from the open.
     h.init_session_with_folders(s, &[], &[]);
     h.fs.reset_counters();
 
     let uri = h.uri("main.baml");
-    h.open(s, &uri, 1, "class A { x Other }\n");
+    h.open(s, &uri, 1, "class A { x: Other }\n");
     assert!(
         h.fs.reads().is_empty(),
         "didOpen is inline and read nothing"
@@ -461,13 +461,13 @@ fn did_open_never_reads_the_opened_file() {
 fn subdirectory_open_merges_into_the_discovered_project() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
-    h.fs.write(h.ws.join("baml_src/other.baml"), "class Other { y int }\n");
+    h.fs.write(h.ws.join("baml_src/other.baml"), "class Other { y: int }\n");
     let s = SessionKey(1);
     // No workspace folders: the project is discovered from the open.
     h.init_session_with_folders(s, &[], &[]);
 
     let uri = h.uri("baml_src/_nested/a.baml");
-    h.open(s, &uri, 1, "class A { x Other }\n");
+    h.open(s, &uri, 1, "class A { x: Other }\n");
     h.settle();
 
     let workspace_roots: Vec<_> = h.state.roots().workspace_roots().collect();
@@ -489,7 +489,7 @@ fn subdirectory_open_merges_into_the_discovered_project() {
     let last = h.sender(s).publications_for(&uri).last().cloned().unwrap();
     assert!(last.diagnostics.is_empty(), "{last:?}");
     // And subsequent edits are routed: no NoRootForPath rejection.
-    h.change(s, &uri, 2, "class A { x Other y int }\n");
+    h.change(s, &uri, 2, "class A { x: Other y: int }\n");
     h.settle();
     let last = h.sender(s).publications_for(&uri).last().cloned().unwrap();
     assert_eq!(last.version, Some(2));
@@ -506,11 +506,11 @@ fn two_workspace_folders_are_two_roots() {
     h.fs.add_project(&b);
     h.fs.write(
         a.join("baml_src/point.baml"),
-        "class Point {\n    x int\n}\nfunction use_a(p: Point) -> int {\n    p.x\n}\n",
+        "class Point {\n    x: int\n}\nfunction use_a(p: Point) -> int {\n    p.x\n}\n",
     );
     h.fs.write(
         b.join("baml_src/point.baml"),
-        "class Point {\n    y string\n}\nfunction use_b(p: Point) -> string {\n    p.y\n}\n",
+        "class Point {\n    y: string\n}\nfunction use_b(p: Point) -> string {\n    p.y\n}\n",
     );
     let s = SessionKey(1);
     h.init_session_with_folders(
@@ -540,7 +540,7 @@ fn two_workspace_folders_are_two_roots() {
 
     // Hover in `b` resolves `b`'s `Point`, never `a`'s.
     let b_source =
-        "class Point {\n    y string\n}\nfunction use_b(p: Point) -> string {\n    p.y\n}\n";
+        "class Point {\n    y: string\n}\nfunction use_b(p: Point) -> string {\n    p.y\n}\n";
     h.open(s, &b_uri, 1, b_source);
     let response = h
         .request(
@@ -577,7 +577,7 @@ fn a_folder_added_later_is_discovered_not_refused() {
     let (a, b) = (h.ws.join("a"), h.ws.join("b"));
     h.fs.add_project(&a);
     h.fs.add_project(&b);
-    h.fs.write(a.join("baml_src/a.baml"), "class A {\n    x int\n}\n");
+    h.fs.write(a.join("baml_src/a.baml"), "class A {\n    x: int\n}\n");
     h.fs.write(b.join("baml_src/b.baml"), BAD_SOURCE);
     let s = SessionKey(1);
     h.init_session_with_folders(
@@ -686,7 +686,7 @@ fn an_open_document_keeps_a_withdrawn_folders_project_until_it_closes() {
     let (a, b) = (h.ws.join("a"), h.ws.join("b"));
     h.fs.add_project(&a);
     h.fs.add_project(&b);
-    h.fs.write(a.join("baml_src/a.baml"), "class A {\n    x int\n}\n");
+    h.fs.write(a.join("baml_src/a.baml"), "class A {\n    x: int\n}\n");
     h.fs.write(b.join("baml_src/b.baml"), BAD_SOURCE);
     let s = SessionKey(1);
     h.init_session_with_folders(
@@ -809,14 +809,14 @@ fn watched_files_reload_exactly_the_named_paths() {
         "baml_src/c.baml",
         "baml_src/d.baml",
     ] {
-        h.fs.write(h.ws.join(name), "class A { x int }\n");
+        h.fs.write(h.ws.join(name), "class A { x: int }\n");
     }
     let s = SessionKey(1);
     h.init_session(s, &[]);
     h.settle();
     h.fs.reset_counters();
 
-    h.fs.write(h.ws.join("baml_src/a.baml"), "class A { x Undefined }\n");
+    h.fs.write(h.ws.join("baml_src/a.baml"), "class A { x: Undefined }\n");
     let changes: Vec<Value> = ["baml_src/a.baml", "baml_src/b.baml", "baml_src/c.baml"]
         .iter()
         .map(|name| json!({ "uri": h.uri(name), "type": 2 }))
@@ -857,7 +857,7 @@ fn watched_files_reload_exactly_the_named_paths() {
 /// the folder clears it.
 #[test]
 fn a_misnamed_folder_is_the_only_error_until_it_is_renamed() {
-    const CLIENT: &str = "class Client { id string }\n";
+    const CLIENT: &str = "class Client { id: string }\n";
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
     h.fs.write(
@@ -922,7 +922,7 @@ fn a_manifest_makes_a_folder_its_own_package() {
     );
     h.fs.write(
         h.ws.join("baml_src/tools/tool.baml"),
-        "class Tool { id string }\n",
+        "class Tool { id: string }\n",
     );
     let s = SessionKey(1);
     h.init_session(s, &[]);
@@ -962,13 +962,13 @@ fn rapid_edit_burst_ends_on_the_last_version() {
     let s = SessionKey(1);
     h.init_session(s, &[]);
     let uri = h.uri("main.baml");
-    h.open(s, &uri, 1, "class A { x int }\n");
+    h.open(s, &uri, 1, "class A { x: int }\n");
     for version in 2..=201 {
         h.change(
             s,
             &uri,
             version,
-            &format!("class A {{ x int }}\n// {version}\n"),
+            &format!("class A {{ x: int }}\n// {version}\n"),
         );
         if version % 50 == 0 {
             // Interleave ticks so passes start (and get cancelled) mid-burst.
@@ -998,7 +998,7 @@ fn each_session_is_published_in_its_own_encoding() {
     h.init_session(utf8, &[lsp_types::PositionEncodingKind::UTF8]);
     let uri = h.uri("main.baml");
     // "😀" is 4 UTF-8 bytes / 2 UTF-16 units before the error on its line.
-    h.open(utf16, &uri, 3, "class A {\n  x \"😀\" | Undefined\n}\n");
+    h.open(utf16, &uri, 3, "class A {\n  x: \"😀\" | Undefined\n}\n");
     h.settle();
 
     let for_utf16 = h
@@ -1037,7 +1037,7 @@ fn formatting_request_runs_on_the_pool() {
     let s = SessionKey(1);
     h.init_session(s, &[]);
     let uri = h.uri("main.baml");
-    let text = "class   A {\n        x   int\n}\n";
+    let text = "class   A {\n        x:   int\n}\n";
     h.open(s, &uri, 1, text);
     // Let discovery land first: a mutation mid-request is `ContentModified`
     // (the client's cue to retry), not what this test is about.
@@ -1084,7 +1084,7 @@ fn formatting_keeps_a_crlf_buffer_crlf() {
         s,
         &unformatted,
         1,
-        "class   B {\r\n        y   int\r\n}\r\n",
+        "class   B {\r\n        y:   int\r\n}\r\n",
     );
     let ignored = h.uri("ignored.baml");
     h.open(
@@ -1119,7 +1119,7 @@ fn closing_a_vanished_file_removes_it_and_clears_markers() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
     h.fs.write(h.ws.join("main.baml"), BAD_SOURCE);
-    h.fs.write(h.ws.join("keep.baml"), "class Keep { k int }\n");
+    h.fs.write(h.ws.join("keep.baml"), "class Keep { k: int }\n");
     let s = SessionKey(1);
     h.init_session(s, &[]);
     let uri = h.uri("main.baml");
@@ -1226,7 +1226,7 @@ fn a_document_opened_through_a_link_follows_its_project() {
     std::fs::create_dir_all(ws.join("baml_src")).unwrap();
     std::fs::create_dir(&outside).unwrap();
     std::os::unix::fs::symlink(&outside, ws.join("baml_src/out")).unwrap();
-    let disk = "class OnDisk { x int }\n";
+    let disk = "class OnDisk { x: int }\n";
     let in_package = ws.join("baml_src/out/a.baml");
     h.fs.write(outside.join("a.baml"), disk);
     h.fs.write(in_package.clone(), disk);
@@ -1235,7 +1235,7 @@ fn a_document_opened_through_a_link_follows_its_project() {
     let s = SessionKey(1);
     h.init_session_with_folders(s, &[], &[]);
     let uri = Url::from_file_path(&in_package).unwrap();
-    h.open(s, &uri, 1, "class Opened { x int }\n");
+    h.open(s, &uri, 1, "class Opened { x: int }\n");
     assert!(h.state.open_document(&outside.join("a.baml")).is_some());
     h.state.add_host_folder(&ws);
     h.settle();
@@ -1250,9 +1250,9 @@ fn a_document_opened_through_a_link_follows_its_project() {
         let file = snap.db().get_file(&in_package).expect("the project's file");
         file.text(snap.db()).clone()
     };
-    assert_eq!(text(&h), "class Opened { x int }\n");
-    h.change(s, &uri, 2, "class Changed { x int }\n");
-    assert_eq!(text(&h), "class Changed { x int }\n");
+    assert_eq!(text(&h), "class Opened { x: int }\n");
+    h.change(s, &uri, 2, "class Changed { x: int }\n");
+    assert_eq!(text(&h), "class Changed { x: int }\n");
     h.close(s, &uri);
     h.settle();
     assert!(h.state.open_document(&in_package).is_none());
@@ -1272,7 +1272,7 @@ fn a_folder_behind_a_link_can_be_withdrawn() {
     std::os::unix::fs::symlink(&dep, &link).unwrap();
     for project in [&ws, &dep] {
         h.fs.add_project(project);
-        h.fs.write(project.join("baml_src/a.baml"), "class A { x int }\n");
+        h.fs.write(project.join("baml_src/a.baml"), "class A { x: int }\n");
     }
     let s = SessionKey(1);
     h.init_session_with_folders(s, &[], &[ws.clone(), link.clone()]);
@@ -1306,8 +1306,8 @@ fn a_file_with_an_impossible_name_does_not_stop_its_project() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
     let good = h.ws.join("baml_src/good.baml");
-    h.fs.write(good.clone(), "class A { x int }\n");
-    h.fs.write(h.ws.join("baml_src/bad\\disk.baml"), "class B { x int }\n");
+    h.fs.write(good.clone(), "class A { x: int }\n");
+    h.fs.write(h.ws.join("baml_src/bad\\disk.baml"), "class B { x: int }\n");
     let s = SessionKey(1);
     h.init_session(s, &[]);
     let bad = h.ws.join("baml_src/bad\\open.baml");
@@ -1318,7 +1318,7 @@ fn a_file_with_an_impossible_name_does_not_stop_its_project() {
             "uri": Url::from_file_path(&bad).unwrap(),
             "languageId": "baml",
             "version": 1,
-            "text": "class C { x int }\n",
+            "text": "class C { x: int }\n",
         } }),
     );
     assert!(
@@ -1350,13 +1350,13 @@ fn a_document_its_project_cannot_hold_is_given_up_when_the_project_loads() {
     let mut h = Harness::new();
     let bad = h.ws.join("baml_src/bad\\dir/a.baml");
     let good = h.ws.join("baml_src/good.baml");
-    h.fs.write(bad.clone(), "class A { x int }\n");
-    h.fs.write(good.clone(), "class B { x int }\n");
+    h.fs.write(bad.clone(), "class A { x: int }\n");
+    h.fs.write(good.clone(), "class B { x: int }\n");
     h.fs.add_project(&h.ws);
     let s = SessionKey(1);
     h.init_session_with_folders(s, &[], &[]);
     let uri = Url::from_file_path(&bad).unwrap();
-    h.open(s, &uri, 1, "class Opened { x int }\n");
+    h.open(s, &uri, 1, "class Opened { x: int }\n");
     assert!(h.state.open_document(&bad).is_some());
     let ws = h.ws.clone();
     h.state.add_host_folder(&ws);
@@ -1433,7 +1433,7 @@ fn request_gating_and_unsupported_methods() {
 
     // A malformed incremental range (a nonexistent line) is InvalidParams.
     let uri = h.uri("main.baml");
-    h.open(s, &uri, 1, "class A { x int }\n");
+    h.open(s, &uri, 1, "class A { x: int }\n");
     let error = h
         .notify(
             s,
@@ -1482,7 +1482,7 @@ fn pos_of(text: &str, needle: &str) -> lsp_types::Position {
     lsp_types::Position { line, character }
 }
 
-const TYPES_FIXTURE: &str = "class Person {\n    name string\n}\n";
+const TYPES_FIXTURE: &str = "class Person {\n    name: string\n}\n";
 const FUNCS_FIXTURE: &str = "/// Greets someone.\nfunction greet(p: Person) -> string {\n    \
 p.name\n}\n\nfunction tally(xs: int[]) -> int? {\n    xs.at(0)\n}\n";
 
@@ -2162,7 +2162,7 @@ fn inlay_hints_appear_for_inferred_let_types() {
 fn inlay_hint_labels_link_to_type_and_parameter_definitions() {
     let mut harness = Harness::new();
     harness.fs.add_project(&harness.ws);
-    let fixture = "class File { name string }\nfunction make_file() -> File { File { name: \"x\" } }\nfunction consume(file: File) -> string { file.name }\nfunction main() -> string { let chosen = make_file(); consume(chosen) }\n";
+    let fixture = "class File { name: string }\nfunction make_file() -> File { File { name: \"x\" } }\nfunction consume(file: File) -> string { file.name }\nfunction main() -> string { let chosen = make_file(); consume(chosen) }\n";
     harness.fs.write(harness.ws.join("main.baml"), fixture);
     harness.init_session(SessionKey(1), &[lsp_types::PositionEncodingKind::UTF16]);
     harness.settle();
@@ -2215,7 +2215,7 @@ fn cancel_request_unwinds_the_running_read() {
     };
     let mut h = Harness::with_executors(executors, None);
     h.fs.add_project(&h.ws);
-    h.fs.write(h.ws.join("main.baml"), "class A { x int }\n");
+    h.fs.write(h.ws.join("main.baml"), "class A { x: int }\n");
     let s = SessionKey(1);
     h.init_session(s, &[]);
     h.settle();
@@ -2283,7 +2283,7 @@ fn incremental_changes_apply_in_order_with_utf16_positions() {
     h.init_session(s, &[]);
     let uri = h.uri("main.baml");
     let path = h.ws.join("main.baml");
-    h.open(s, &uri, 1, "/// doc\nclass A {\n  s string\n}\n");
+    h.open(s, &uri, 1, "/// doc\nclass A {\n  s: string\n}\n");
 
     // Two deltas in one batch: the second is positioned in the coordinates
     // produced by the first (`🐑🐑` occupies UTF-16 units 4..8).
@@ -2307,7 +2307,7 @@ fn incremental_changes_apply_in_order_with_utf16_positions() {
     .unwrap();
     assert_eq!(
         h.state.file_text(&path).as_deref(),
-        Some("/// 🐑 sheep\nclass A {\n  s string\n}\n")
+        Some("/// 🐑 sheep\nclass A {\n  s: string\n}\n")
     );
     assert_eq!(
         h.state.open_document(&path).unwrap().version,
@@ -2341,7 +2341,7 @@ fn incremental_changes_apply_in_order_with_utf16_positions() {
 fn unchanged_files_are_not_republished() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
-    h.fs.write(h.ws.join("clean.baml"), "class Clean { x int }\n");
+    h.fs.write(h.ws.join("clean.baml"), "class Clean { x: int }\n");
     let s = SessionKey(1);
     h.init_session(s, &[]);
     let bad_uri = h.uri("bad.baml");
@@ -2356,7 +2356,7 @@ fn unchanged_files_are_not_republished() {
         h.sender(s).publications_for(&bad_uri).last().unwrap()
     ));
 
-    h.change(s, &bad_uri, 2, "class A {\n  x AlsoUndefined\n}\n");
+    h.change(s, &bad_uri, 2, "class A {\n  x: AlsoUndefined\n}\n");
     h.settle();
 
     assert_eq!(
@@ -2411,14 +2411,14 @@ fn a_late_session_receives_standing_diagnostics_in_full() {
 fn a_detached_document_and_a_discovered_project_are_served_together() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
-    h.fs.write(h.ws.join("main.baml"), "class A { x int }\n");
+    h.fs.write(h.ws.join("main.baml"), "class A { x: int }\n");
     let s = SessionKey(1);
     h.init_session_with_folders(s, &[], &[]);
 
     let scratch_dir = tempfile::tempdir().unwrap();
     let scratch = scratch_dir.path().canonicalize().unwrap();
     let scratch_uri = Url::from_file_path(scratch.join("scratch.baml")).unwrap();
-    h.open(s, &scratch_uri, 1, "class S { y int }\n");
+    h.open(s, &scratch_uri, 1, "class S { y: int }\n");
     h.settle();
     let roots: Vec<PathBuf> = h
         .state
@@ -2506,7 +2506,7 @@ fn a_propagated_panic_retries_diagnostics_but_a_real_panic_does_not() {
         };
         let mut h = Harness::with_executors(executors, None);
         h.fs.add_project(&h.ws);
-        h.fs.write(h.ws.join("main.baml"), "class A { x int }\n");
+        h.fs.write(h.ws.join("main.baml"), "class A { x: int }\n");
         let s = SessionKey(1);
         h.init_session(s, &[]);
         // Apply the queued discovery mutations before any snapshot can park
@@ -2562,7 +2562,7 @@ fn a_propagated_panic_retries_diagnostics_but_a_real_panic_does_not() {
 // ── Workspaces ───────────────────────────────────────────────────────────
 
 const BOT: &str = "function greet(u: identity.User) -> string { u.name }\n";
-const USER: &str = "class User { name string }\n";
+const USER: &str = "class User { name: string }\n";
 
 /// `apps/bot`, which uses `packages/identity`.
 fn desk() -> Harness {
@@ -2648,7 +2648,7 @@ fn a_package_sees_the_packages_it_depends_on() {
 
         let user = h.uri("packages/identity/baml_src/user.baml");
         h.open(s, &user, 1, USER);
-        h.change(s, &user, 2, "class User { full_name string }\n");
+        h.change(s, &user, 2, "class User { full_name: string }\n");
         h.settle();
         assert!(
             last_has_error(&h, s, "apps/bot/baml_src/main.baml"),
@@ -2703,7 +2703,7 @@ fn a_kept_package_keeps_what_it_depends_on() {
 #[test]
 fn layout_problems_show_until_they_are_fixed() {
     let mut h = desk();
-    h.fs.write(h.ws.join("stray.baml"), "class S { x int }\n");
+    h.fs.write(h.ws.join("stray.baml"), "class S { x: int }\n");
     let bot = h.ws.join("apps/bot/baml.toml");
     let fine = h.fs.files.lock().unwrap()[&bot].clone();
     h.fs.write(
@@ -2771,7 +2771,7 @@ fn a_package_the_cli_refuses_shows_why_in_the_editor() {
 fn a_changed_file_outside_the_source_folder_is_not_read() {
     let mut h = Harness::new();
     h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"app\"\n");
-    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x int }\n");
+    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x: int }\n");
     let s = SessionKey(1);
     h.init_session(s, &[]);
     h.settle();
@@ -2808,7 +2808,7 @@ fn the_latest_discovery_counts_whichever_finishes_last() {
     };
     let mut h = Harness::with_executors(executors, None);
     h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"my-app\"\n");
-    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x int }\n");
+    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x: int }\n");
     let s = SessionKey(1);
     h.init_session(s, &[]);
     assert_eq!(manual.parked(), 1);
@@ -2863,7 +2863,7 @@ fn creating_the_first_source_file_clears_the_layout_error() {
     let shown = h.sender(s).publications_for(&manifest);
     assert!(!shown.last().unwrap().diagnostics.is_empty());
 
-    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x int }\n");
+    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x: int }\n");
     watched(&mut h, s, "baml_src/main.baml", 1);
     h.settle();
     let shown = h.sender(s).publications_for(&manifest);
@@ -2895,13 +2895,13 @@ fn reloading_a_root_leaves_open_files_of_inner_roots_alone() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
     h.fs.add_project(h.ws.join("inner"));
-    h.fs.write(h.ws.join("main.baml"), "class A { x int }\n");
-    h.fs.write(h.ws.join("inner/b.baml"), "class B { x int }\n");
+    h.fs.write(h.ws.join("main.baml"), "class A { x: int }\n");
+    h.fs.write(h.ws.join("inner/b.baml"), "class B { x: int }\n");
     let s = SessionKey(1);
     h.init_session(s, &[]);
     h.settle();
     let inner = h.uri("inner/b.baml");
-    h.open(s, &inner, 1, "class A { y int }\n");
+    h.open(s, &inner, 1, "class A { y: int }\n");
     h.state.spawn_discovery(h.ws.clone());
     h.settle();
     let owner = h
@@ -2931,13 +2931,13 @@ fn manual() -> (Arc<ManualExecutor>, Harness) {
 fn closing_the_first_document_keeps_the_discovery_for_the_second() {
     let (manual, mut h) = manual();
     h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"p\"\n");
-    h.fs.write(h.ws.join("baml_src/a.baml"), "class A { x int }\n");
-    h.fs.write(h.ws.join("baml_src/sub/b.baml"), "class B { x int }\n");
+    h.fs.write(h.ws.join("baml_src/a.baml"), "class A { x: int }\n");
+    h.fs.write(h.ws.join("baml_src/sub/b.baml"), "class B { x: int }\n");
     let s = SessionKey(1);
     h.init_session_with_folders(s, &[], &[]);
     let (a, b) = (h.uri("baml_src/a.baml"), h.uri("baml_src/sub/b.baml"));
-    h.open(s, &a, 1, "class A { x int }\n");
-    h.open(s, &b, 1, "class B { x int }\n");
+    h.open(s, &a, 1, "class A { x: int }\n");
+    h.open(s, &b, 1, "class B { x: int }\n");
     h.close(s, &a);
     manual.run_all();
     h.settle();
@@ -2968,7 +2968,7 @@ fn a_bad_name_does_not_hide_a_missing_dependency() {
 fn a_discovery_does_not_undo_a_newer_reload() {
     let (manual, mut h) = manual();
     h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"p\"\n");
-    h.fs.write(h.ws.join("baml_src/a.baml"), "class Old { x int }\n");
+    h.fs.write(h.ws.join("baml_src/a.baml"), "class Old { x: int }\n");
     let s = SessionKey(1);
     h.init_session(s, &[]);
     manual.run_all();
@@ -2977,7 +2977,7 @@ fn a_discovery_does_not_undo_a_newer_reload() {
     // It has read the old text, but reports only after the reload.
     manual.run_all();
     let late = h.state.events().try_recv().unwrap();
-    h.fs.write(h.ws.join("baml_src/a.baml"), "class New { x int }\n");
+    h.fs.write(h.ws.join("baml_src/a.baml"), "class New { x: int }\n");
     watched(&mut h, s, "baml_src/a.baml", 2);
     manual.run_all();
     while let Ok(event) = h.state.events().try_recv() {
@@ -3024,9 +3024,9 @@ fn saving_the_first_source_file_clears_the_layout_error() {
     h.init_session(s, &[]);
     h.settle();
     let uri = h.uri("baml_src/main.baml");
-    h.open(s, &uri, 1, "class A { x int }\n");
+    h.open(s, &uri, 1, "class A { x: int }\n");
     h.settle();
-    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x int }\n");
+    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x: int }\n");
     watched(&mut h, s, "baml_src/main.baml", 1);
     h.settle();
     let shown = h.sender(s).publications_for(&h.uri("baml.toml"));

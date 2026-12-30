@@ -9,59 +9,59 @@
 // ─── shared class definitions ─────────────────────────────────────────────────
 
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 class MyClass {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 class CInner {
-    value int
+    value: int
 }
 
 class CInnerXY {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 class COuter {
-    inner CInner
+    inner: CInner
 }
 
 class COuterXY {
-    inner CInnerXY
-    value int
+    inner: CInnerXY
+    value: int
 }
 
 class CInnerVal {
-    val int
+    val: int
 }
 
 class COuterXI {
-    inner CInnerVal
-    x int
+    inner: CInnerVal
+    x: int
 }
 
 class Data {
-    value int
+    value: int
 }
 
 class Counter {
-    value int
+    value: int
 }
 
 class PointXYZW {
-    x int
-    y int
-    z int
-    w int
+    x: int
+    y: int
+    z: int
+    w: int
 }
 
 class Number {
-    value int
+    value: int
 
     function add(self, other: Number) -> Number {
         Number { value: self.value + other.value }
@@ -69,7 +69,7 @@ class Number {
 }
 
 class MutableNumber {
-    value int
+    value: int
 
     function add(self, other: MutableNumber) -> bool {
         self.value += other.value;

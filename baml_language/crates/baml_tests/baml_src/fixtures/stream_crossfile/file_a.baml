@@ -2,9 +2,9 @@
 // These are referenced by Resume in file_b.baml.
 
 class Education {
-  school string
-  degree Degree
-  year int
+  school: string
+  degree: Degree
+  year: int
 }
 
 enum Degree {

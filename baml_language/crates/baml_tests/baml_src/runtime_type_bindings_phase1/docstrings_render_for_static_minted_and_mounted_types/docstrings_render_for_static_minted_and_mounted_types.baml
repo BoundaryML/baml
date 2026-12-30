@@ -45,15 +45,15 @@ test "docstrings_render_for_static_minted_and_mounted_types" {
     assert.equal(parts.length(), 8);
     assert.is_true(parts[0].starts_with("/// Static class docs\nclass "));
     assert.contains(parts[0], "StaticDoc {");
-    assert.contains(parts[0], "  /// Static field docs\n  value string");
+    assert.contains(parts[0], "  /// Static field docs\n  value: string");
     assert.contains(parts[1], "  /// Static enum value docs\n  READY");
     let static_description = parts[2].index_of("/// Static field description") ?? throw "missing static description";
     let static_docstring = parts[2].index_of("/// Static field docs") ?? throw "missing static docstring";
     assert.is_true(static_description < static_docstring);
     assert.contains(parts[2], "/// Static class docs");
     assert.contains(parts[3], "READY: Static enum value docs");
-    assert.contains(parts[4], "  value string");
+    assert.contains(parts[4], "  value: string");
     assert.contains(parts[5], "value: string");
-    assert.contains(parts[6], "  value string");
+    assert.contains(parts[6], "  value: string");
     assert.contains(parts[7], "value: string")
 }

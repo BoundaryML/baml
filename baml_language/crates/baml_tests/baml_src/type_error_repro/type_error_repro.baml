@@ -33,7 +33,7 @@ test "bytecode_1d_array_write_local" {
 
 // Bytecode-only: 1D array write through a field on self.
 class BytecodeContainer {
-    items string[]
+    items: string[]
 
     function set(self, idx: int, val: string) -> null {
         self.items[idx] = val;
@@ -54,7 +54,7 @@ test "bytecode_1d_array_write_through_field" {
 
 // Bytecode-only: 1D array READ through a field on self.
 class BytecodeContainerRead {
-    items string[]
+    items: string[]
 
     function get(self, idx: int) -> string {
         self.items[idx]
@@ -85,7 +85,7 @@ test "bytecode_2d_array_write_local" {
 
 // Bytecode-only: 2D array write through a field on self.
 class BytecodeGrid {
-    cells string[][]
+    cells: string[][]
 
     function set(self, row: int, col: int, val: string) -> null {
         self.cells[row][col] = val;
@@ -106,7 +106,7 @@ test "bytecode_2d_array_write_through_field" {
 
 // Bytecode-only: map write through a field on self.
 class BytecodeScores {
-    data map<string, int>
+    data: map<string, int>
 
     function set(self, key: string, val: int) -> null {
         self.data[key] = val;
@@ -139,7 +139,7 @@ test "bytecode_map_write_local" {
 
 // Bytecode-only: non-self param array write.
 class BytecodeContainerNonSelf {
-    items string[]
+    items: string[]
 }
 
 function bytecode_set_item(c: BytecodeContainerNonSelf, idx: int, val: string) -> null {
@@ -259,7 +259,7 @@ test "array_element_assignment_1d" {
 
 // Class method with array READ — this should work.
 class BoardRead {
-    cells string[][]
+    cells: string[][]
 
     function new() -> BoardRead {
         BoardRead {
@@ -287,7 +287,7 @@ test "class_method_array_read_works" {
 
 // Class method with array WRITE — the tic-tac-toe bug.
 class BoardWrite {
-    cells string[][]
+    cells: string[][]
 
     function new() -> BoardWrite {
         BoardWrite {
@@ -374,7 +374,7 @@ test "array_write_with_variable_index" {
 
 // 1D array assignment through self — is `self` the issue?
 class ContainerSelf {
-    items string[]
+    items: string[]
 
     function new() -> ContainerSelf {
         ContainerSelf { items: ["a", "b", "c"] }
@@ -402,7 +402,7 @@ test "class_method_1d_array_write_through_self" {
 
 // 2D array assignment through self with literal indices — is it self + 2D?
 class GridSelf {
-    cells string[][]
+    cells: string[][]
 
     function new() -> GridSelf {
         GridSelf {
@@ -436,7 +436,7 @@ test "class_method_2d_array_write_through_self_literals" {
 
 // Same as Board.play but without if/else guards — minimal class method.
 class BoardMinimal {
-    cells string[][]
+    cells: string[][]
 
     function new() -> BoardMinimal {
         BoardMinimal {
@@ -470,7 +470,7 @@ test "class_method_2d_array_write_minimal" {
 
 // Does self.map[key] = val hit the same bug?
 class ScoresSelf {
-    data map<string, int>
+    data: map<string, int>
 
     function new() -> ScoresSelf {
         ScoresSelf { data: {} }
@@ -513,11 +513,11 @@ test "map_write_local_variable" {
 
 // Does self.inner.items[idx] = val break? (nested object field)
 class InnerItems {
-    items string[]
+    items: string[]
 }
 
 class OuterItems {
-    inner InnerItems
+    inner: InnerItems
 
     function new() -> OuterItems {
         OuterItems { inner: InnerItems { items: ["a", "b", "c"] } }
@@ -549,7 +549,7 @@ test "class_method_nested_field_array_write" {
 
 // self.data[key] where data is map<string, int[]> — map read then array write.
 class Registry {
-    data map<string, int[]>
+    data: map<string, int[]>
 
     function new() -> Registry {
         Registry { data: { "nums": [1, 2, 3] } }
@@ -581,7 +581,7 @@ test "class_method_map_then_array_write_through_self" {
 
 // 3D array write through self — does more nesting make it worse?
 class Cube {
-    data int[][][]
+    data: int[][][]
 
     function new() -> Cube {
         Cube { data: [[[0, 0], [0, 0]], [[0, 0], [0, 0]]] }
@@ -614,7 +614,7 @@ test "class_method_3d_array_write_through_self" {
 // Array push through self — uses a method call, not index assignment.
 // If this works, it confirms the bug is specific to index-based assignment.
 class Stack {
-    items int[]
+    items: int[]
 
     function new() -> Stack {
         Stack { items: [] }
@@ -646,7 +646,7 @@ test "class_method_array_push_through_self" {
 
 // Pass a class instance as a regular param (not self) and write to its array.
 class ContainerNonSelf {
-    items string[]
+    items: string[]
 }
 
 function set_item_non_self(c: ContainerNonSelf, idx: int, val: string) -> null {

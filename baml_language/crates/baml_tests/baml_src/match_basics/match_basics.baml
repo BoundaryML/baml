@@ -560,7 +560,7 @@ test "match_dense_with_catch_all_via_call" {
 }
 
 class MatchResult {
-    code int
+    code: int
 }
 
 // match_mixed_instanceof_and_literal: match on a local instance → helper.

@@ -4,19 +4,19 @@
 
 class MalformedClass {
   // This field has an extra '>' - should report error about unmatched '>'
-  bad_field map<string, int>>
+  bad_field: map<string, int>>
   
   // This field should parse correctly without cascading errors
-  good_field map<string, int>
+  good_field: map<string, int>
   
   // Another well-formed field to verify no cascading
-  another_field string
+  another_field: string
 }
 
 // Test nested generics working correctly (no extra >)
 class NestedGenerics {
-  nested map<string, map<string, int>>
-  simple map<string, int>
+  nested: map<string, map<string, int>>
+  simple: map<string, int>
 }
 
 // Function parameter with extra >

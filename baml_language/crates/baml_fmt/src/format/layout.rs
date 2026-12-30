@@ -673,13 +673,4 @@ impl<'a> Formatter<'a> {
             None => d.text(text),
         }
     }
-
-    /// Punctuation the source may leave out (`name: T` or `name T`): the
-    /// token as written, else `text`.
-    pub fn punct<S: TokenSet>(&self, written: Option<Token<S>>, text: &'a str) -> Doc<'a> {
-        match written {
-            Some(token) => self.token(token),
-            None => self.docs.text(text),
-        }
-    }
 }
