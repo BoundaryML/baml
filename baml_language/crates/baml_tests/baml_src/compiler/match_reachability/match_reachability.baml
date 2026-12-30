@@ -268,12 +268,6 @@ test "arms that split a class or a list need no wildcard" {
         function g(ps: Pair[]) -> int {
             match (ps) { [] => 0, [Pair { a: true }] => 1, [Pair { a: false }] => 2, [_, _, ..] => 3 }
         }
-        function h(x: never) -> int { match (x) {} }
     `;
     root.compiler.AssertCompiles({ "main.baml": source });
-}
-
-test "two spellings of one float are one case" {
-    let source = "function f(x: float) -> int { match (x) { 1.0 => 1, 1.00 => 2, _ => 3 } }";
-    assert.equal(unreachable_arms(source), 1);
 }

@@ -944,9 +944,9 @@ fn parse_error_tainted_scopes(
     tainted
 }
 
-/// Surface hir_ty's interface `implements` diagnostics for a single file.
+/// Surface `hir_ty`'s interface `implements` diagnostics for a single file.
 ///
-/// check.rs owns none of the validation here — hir_ty computes it and this
+/// check.rs owns none of the validation here — `hir_ty` computes it and this
 /// function only maps each span-free diagnostic origin onto a source range.
 /// Three complementary families are surfaced (this is the *only* place any of
 /// them reaches the LSP):

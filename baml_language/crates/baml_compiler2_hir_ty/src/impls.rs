@@ -1735,10 +1735,24 @@ pub(crate) fn expand_alias_head(ty: &Ty, aliases: &impl TypeContext) -> Ty {
 /// goal over the binding unfolds for itself.
 ///
 /// Unfolding never changes what a type denotes, so a position unfolded
-/// needlessly costs nothing; one left folded fails a match that holds. The
-/// walk terminates because each step consumes a level of the finite pattern,
-/// even through a recursive alias.
+/// needlessly costs nothing; one left folded fails a match that holds.
+///
+/// Two equal spellings match as they stand. A recursive alias in the pattern
+/// can lead back to a pair already being walked, which ends there.
 pub(crate) fn unfold_aliases_against(pattern: &Ty, target: &Ty, aliases: &impl TypeContext) -> Ty {
+    unfold_pair_against(pattern, target, aliases, &mut Vec::new())
+}
+
+fn unfold_pair_against(
+    pattern: &Ty,
+    target: &Ty,
+    aliases: &impl TypeContext,
+    active: &mut Vec<(Ty, Ty)>,
+) -> Ty {
+    let pair = (pattern.clone(), target.clone());
+    if pattern == target || active.contains(&pair) {
+        return target.clone();
+    }
     let pattern = expand_alias_head(pattern, aliases);
     if matches!(
         pattern.kind(),
@@ -1759,13 +1773,16 @@ pub(crate) fn unfold_aliases_against(pattern: &Ty, target: &Ty, aliases: &impl T
     {
         return target;
     }
+    active.push(pair);
     let mut pattern_children = pattern_children.iter();
-    Ty::intern(target.kind().map_children(|child| {
+    let unfolded = Ty::intern(target.kind().map_children(|child| {
         let pattern = pattern_children
             .next()
             .unwrap_or_else(|| unreachable!("the target was counted to the pattern's arity"));
-        unfold_aliases_against(pattern, child, aliases)
-    }))
+        unfold_pair_against(pattern, child, aliases, active)
+    }));
+    active.pop();
+    unfolded
 }
 
 fn is_realized(ty: &Ty) -> bool {

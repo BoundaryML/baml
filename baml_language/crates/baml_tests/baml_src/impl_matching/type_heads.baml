@@ -62,3 +62,16 @@ test "an implementation is found by an interface argument that it infers" {
     let keys = th_index_keys(true);
     assert.equal(keys.length(), 0)
 }
+
+type ThTree = int | ThTree[]
+implements<T> ThMarker for ThTagged<T, ThTree> {}
+class ThTagged<T, U> { items: T, tree: U }
+
+function th_accept(m: ThMarker) -> bool throws never { true }
+
+test "a recursive alias in a head matches a receiver that is still being inferred" {
+    let tree: ThTree = [1];
+    let items: int[] = [];
+    assert.is_true(th_accept(ThTagged { items: items, tree: tree }));
+    assert.is_true(th_implements(reflect.Type.of<ThTagged<int, ThTree>>()))
+}

@@ -823,6 +823,22 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
+            e2e_baml_suite_type_checker:
+                root = "baml_src",
+                suite = "type_checker",
+                files = [
+                    "compiler/assertions.baml",
+                    "compiler/generics/alias_cycles.baml",
+                    "compiler/match_reachability/match_reachability.baml",
+                    "global_variables/syntax_calls/syntax_calls.baml",
+                    "impl_matching/type_heads.baml",
+                    "interface_associated_diagnostics/interface_associated_diagnostics.baml",
+                ],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
             e2e_baml_suite_dynamic_package_deps:
                 root = "native_baml_src",
                 suite = "dynamic_package_deps",

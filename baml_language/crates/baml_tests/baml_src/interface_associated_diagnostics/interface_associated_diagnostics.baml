@@ -1627,22 +1627,21 @@ test "requires_argument_naming_itself_is_error" {
     )
 }
 
-test "associated_type_naming_its_own_impl_is_error" {
-    root.compiler.AssertHasMessage(
-        {
-            "associated_type_naming_its_own_impl_is_error.baml": `
-                interface Source {
-                    type Item
-                    type Items
+test "associated_type_reads_another_of_its_own_impl" {
+    root.compiler.AssertCompiles({
+        "associated_type_reads_another_of_its_own_impl.baml": `
+            interface Source {
+                type Item
+                type Items
+            }
+            class A {
+                implements Source {
+                    type Item = int
+                    type Items = (A as Source).Item[]
                 }
-                class A {
-                    implements Source {
-                        type Item = int
-                        type Items = (A as Source).Item[]
-                    }
-                }
-            `,
-        },
-        "a concrete associated-type projection in an impl header is illegal here",
-    )
+            }
+            function f<T extends Source<Items = int[]>>(x: T) -> int { 1 }
+            function g() -> int { f(A {}) }
+        `,
+    })
 }

@@ -258,11 +258,11 @@ fn literal_of(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Option<Literal> {
     }
 }
 
-/// Whether a field of type `ty` is optional: its type is a union with a `null`
-/// member, through any aliases. `json` holds `null` as a value.
+/// Whether a field of type `ty` is optional: its type has a `null` arm, or it
+/// names an alias that resolves to one. `json` holds `null` as a value.
+/// The generated Rust types decide this the same way.
 pub fn is_optional(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool {
-    let resolved = resolved(db, ty);
-    matches!(resolved, Ty::Union(_)) && flat_members(db, &resolved).contains(&Ty::Null)
+    matches!(resolved(db, ty), Ty::Union(members) if members.contains(&Ty::Null))
 }
 
 /// The first union in `ty` that can't pick a member by tag: it has a
