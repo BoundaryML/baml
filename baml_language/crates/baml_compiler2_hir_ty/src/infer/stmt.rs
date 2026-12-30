@@ -827,10 +827,16 @@ impl InferenceContext<'_> {
         // `null` the chain adds for a skipped link is not a value the place
         // admits. It is read from the place, not peeled off the chain's type,
         // because a nullable field does admit null.
-        let admitted = if place == target {
-            target_ty.clone()
-        } else {
-            self.result.type_of_expr[&place].clone()
+        let elements = self.union_base_elements(body, place);
+        let narrowest = elements.iter().find(|element| {
+            elements
+                .iter()
+                .all(|other| self.provable_subtype(element, other))
+        });
+        let admitted = match narrowest {
+            Some(element) => element.clone(),
+            None if place == target => target_ty.clone(),
+            None => self.result.type_of_expr[&place].clone(),
         };
         // Where the chain skips the place, it skips the value too.
         let skip = (place != target).then(|| self.skip_point());
@@ -871,6 +877,15 @@ impl InferenceContext<'_> {
                 result
             }
         };
+        for element in elements {
+            if !self.result.type_mismatches.contains_key(&value)
+                && !self.sub_at(value, &assigned, &element)
+            {
+                self.result
+                    .type_mismatches
+                    .insert(value, (element, assigned.clone()));
+            }
+        }
         if let Some(skip) = skip {
             let reassigned = self.assigned_bindings(body, value);
             self.rejoin_skipped(skip, &reassigned);
@@ -888,6 +903,31 @@ impl InferenceContext<'_> {
                 self.flow.remove(&binding);
             }
         }
+    }
+
+    /// The element types of the containers that `place` may write into, when it
+    /// indexes a union of them. Reading one gives any of these; a write goes to
+    /// whichever container the value is, so what is stored must fit each: the
+    /// narrowest when one fits all the others.
+    fn union_base_elements(&mut self, body: &ExprBody, place: ExprId) -> Vec<Ty> {
+        let (Expr::Index { base, .. } | Expr::OptionalIndex { base, .. }) = &body.exprs[place]
+        else {
+            return Vec::new();
+        };
+        let base_ty = self.result.type_of_expr[base].clone();
+        let base_ty = self.structurally_resolve(&base_ty);
+        let InferTy::Union(members) = base_ty.kind() else {
+            return Vec::new();
+        };
+        members
+            .iter()
+            .filter_map(|member| match self.structurally_resolve(member).kind() {
+                InferTy::List(element) | InferTy::Map { value: element, .. } => {
+                    Some(element.clone())
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// Reports a target that names something other than a place that can be
