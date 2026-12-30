@@ -870,7 +870,7 @@ impl Library {
     /// `baml_lib_stats`).
     pub fn stats(&self) -> Vec<u8> {
         let mut doc = serde_json::json!({
-            "calls_in_flight": self.in_flight.load(Ordering::Relaxed),
+            "calls_in_flight": self.in_flight.load(Ordering::Acquire),
             "max_calls": self.max_calls,
             "sync_inline": self.stat_sync_inline.load(Ordering::Relaxed),
             "sync_submitted": self.stat_sync_submitted.load(Ordering::Relaxed),
@@ -1656,11 +1656,12 @@ impl Library {
         delivery: Delivery,
         (status, bytes, holds): (Status, Vec<u8>, Holds),
     ) {
-        self.in_flight.fetch_sub(1, Ordering::AcqRel);
         // The call is over: its deadline entry goes now, not when it is due,
         // and its host value objects are no longer rooted for it.
         self.deadlines.disarm(ctl);
         self.handles.forget_call_host_values(call);
+        // Last, so that a call no longer in flight has left nothing behind.
+        self.in_flight.fetch_sub(1, Ordering::AcqRel);
         let cut = ctl.effective_cause() != CAUSE_NONE;
         match delivery {
             Delivery::Waiter(slot) => slot.fill(status, bytes, holds, cut),
