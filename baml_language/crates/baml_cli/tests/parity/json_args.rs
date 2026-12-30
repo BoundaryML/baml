@@ -238,8 +238,8 @@ function aliased(v: Aliased) -> int { v.a ?? -1 }
         ),
         // The type of a field declared as `T.Out` is the associated type.
         json!("assoc", r#"{"h":{"v":1}}"#, prints("1")).known(NATIVE_AND_WASM_FULL, refuses("AssociatedTypeProjection"), "cannot decode an associated type"),
-        json!("assoc", r#"{"h":{"v":1.5}}"#, refuses("invalid value for parameter `h`")).known(WASM_SMALL, prints("4609434218613702656"), "stores any value in an associated-type field, unchecked"),
-        json!("assoc", r#"{"h":{}}"#, refuses("missing required field `v`")).known(WASM_SMALL, prints("0"), "stores any value in an associated-type field, unchecked"),
+        json!("assoc", r#"{"h":{"v":1.5}}"#, refuses("invalid value for parameter `h`")),
+        json!("assoc", r#"{"h":{}}"#, refuses("missing required field `v`")),
         // `json` holds what the text says.
         json!("echo_json", r#"{"v":{"zip":"02139"}}"#, prints(r#"{"zip":"02139"}"#)).known(WASM_SMALL, prints(r#"{"zip":2139}"#), "reads a string of digits in `json` as a bigint"),
         json!("echo_json", r#"{"v":"007"}"#, prints("007")).known(WASM_SMALL, prints("7"), "reads a string of digits in `json` as a bigint"),
