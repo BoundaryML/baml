@@ -16,6 +16,11 @@ class Holder { id: Id, n: int }
 function one() -> Id { Id { v: 1 } }
 function two() -> Id[] { [Id { v: 1 }, Id { v: 2 }] }
 function nested() -> Holder { Holder { id: Id { v: 3 }, n: 4 } }
+
+class Shown { v: int implements baml.ToString { function to_string(self) -> string { `shown-${self.v}` } } }
+function dates() -> baml.time.PlainDate[] { [baml.time.PlainDate.parse("2024-02-29"), baml.time.PlainDate.parse("2024-03-01")] }
+function throw_one() -> int { throw [Shown { v: 1 }] }
+function throw_two() -> int { throw [Shown { v: 1 }, Shown { v: 2 }] }
 "#,
     wasm: WASM_FULL,
     rows: &[
@@ -26,5 +31,16 @@ function nested() -> Holder { Holder { id: Id { v: 3 }, n: 4 } }
             "waits for a hook that nobody runs",
         ),
         json!("nested", "{}", prints(r#"{"id":"id-3","n":4}"#)),
+        json!("dates", r#"{}"#, prints(r#"["2024-02-29","2024-03-01"]"#)).known(
+            WASM_FULL,
+            throws("deadlock"),
+            "waits for a hook that nobody runs",
+        ),
+        json!("throw_one", r#"{}"#, throws("shown-1")),
+        json!("throw_two", r#"{}"#, throws("shown-2")).known(
+            WASM_FULL,
+            throws("deadlock"),
+            "waits for a hook that nobody runs",
+        ),
     ],
 };

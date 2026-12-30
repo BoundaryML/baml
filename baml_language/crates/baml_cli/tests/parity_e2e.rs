@@ -17,20 +17,21 @@
 //! Add the function to the source and a row to `rows`:
 //!
 //! ```ignore
-//! json("pick", r#"{"v":{"x":1,"y":2}}"#, prints("B")),
+//! json!("pick", r#"{"v":{"x":1,"y":2}}"#, prints("B")),
 //! ```
 //!
 //! If wasm still gets it wrong, state what it does today and why:
 //!
 //! ```ignore
-//! json("pick", r#"{"v":{"x":1,"y":2}}"#, prints("B"))
+//! json!("pick", r#"{"v":{"x":1,"y":2}}"#, prints("B"))
 //!     .known(WASM_SMALL, prints("A"), "takes the first member that fits"),
 //! ```
 //!
 //! Such a row fails as soon as the build stops behaving that way, so whoever
-//! fixes the difference deletes the `.known(..)`. Never mark `Native`: native
-//! is what the others are compared with, so a wrong native result is a wrong
-//! row or a native bug.
+//! fixes the difference deletes the `.known(..)`.
+//!
+//! The expected outcome is the right one, which is nearly always native's. Mark
+//! `NATIVE` only for a clear native bug.
 //!
 //! The programs in `tests/parity/saved_output/` have no arguments and print a
 //! lot, so their expected output is in a file next to each.
@@ -86,6 +87,8 @@ macro_rules! programs {
 }
 
 programs!(
+    archives,
+    arguments,
     enum_names,
     files,
     json_args,
@@ -96,7 +99,8 @@ programs!(
 );
 
 /// Programs whose `main` prints a lot, compared with saved output. Nothing
-/// crosses the JSON boundary, so one wasm build is enough.
+/// crosses the JSON boundary, so one wasm build is enough: the one whose codec
+/// the program links by itself.
 macro_rules! saved_output {
     ($($name:ident: $wasm:expr),* $(,)?) => {
         $(
@@ -122,14 +126,14 @@ macro_rules! saved_output {
 }
 
 saved_output!(
-    bigint_operators: WASM_SMALL,
-    bigint_size_limit: WASM_SMALL,
-    classes_and_matches: WASM_SMALL,
-    collections: WASM_SMALL,
+    bigint_operators: WASM_FULL,
+    bigint_size_limit: WASM_FULL,
+    classes_and_matches: WASM_FULL,
+    collections: WASM_FULL,
     control_flow: WASM_SMALL,
     exceptions_and_closures: WASM_SMALL,
     float_operators: WASM_SMALL,
-    generics_and_tuples: WASM_SMALL,
+    generics_and_tuples: WASM_FULL,
     int_operators: WASM_SMALL,
     runtime_hooks: WASM_FULL,
     strings: WASM_SMALL,
@@ -143,8 +147,9 @@ saved_output!(
 /// One BAML program and the calls to make on every build of it.
 pub(crate) struct Program {
     pub(crate) source: &'static str,
-    /// The wasm builds to compare with native: [`WASM`], unless the source has
-    /// custom JSON hooks, which make wasm link the full codec ([`WASM_FULL`]).
+    /// The wasm builds to compare with native: [`WASM`], unless something
+    /// in it already makes wasm link the full codec ([`WASM_FULL`]): a custom
+    /// JSON hook, or a library type that has one, such as those of `baml.fs`.
     pub(crate) wasm: &'static [Build],
     pub(crate) rows: &'static [Row],
 }
@@ -156,6 +161,8 @@ pub(crate) enum Build {
     WasmFull,
 }
 
+pub(crate) const NATIVE: &[Build] = &[Build::Native];
+pub(crate) const NATIVE_AND_WASM_FULL: &[Build] = &[Build::Native, Build::WasmFull];
 pub(crate) const WASM_SMALL: &[Build] = &[Build::WasmSmall];
 pub(crate) const WASM_FULL: &[Build] = &[Build::WasmFull];
 pub(crate) const WASM: &[Build] = &[Build::WasmSmall, Build::WasmFull];
@@ -199,6 +206,7 @@ pub(crate) struct Row {
     args: &'static [&'static str],
     env: &'static [(&'static str, &'static str)],
     stdin: &'static str,
+    unix_only: bool,
     expected: Outcome,
     known: [Option<Known>; 2],
 }
@@ -214,6 +222,7 @@ pub(crate) const fn argv(
         args,
         env: &[],
         stdin: "",
+        unix_only: false,
         expected,
         known: [None; 2],
     }
@@ -235,6 +244,12 @@ impl Row {
 
     pub(crate) const fn stdin(mut self, stdin: &'static str) -> Self {
         self.stdin = stdin;
+        self
+    }
+
+    /// Skips this row on Windows.
+    pub(crate) const fn on_unix(mut self) -> Self {
+        self.unix_only = true;
         self
     }
 
@@ -411,6 +426,7 @@ fn run(program: &[PathBuf], row: &Row) -> Ran {
         .args(&program[1..])
         .arg(row.function)
         .args(row.args)
+        .env_remove("TZ")
         .envs(row.env.iter().copied())
         .env("BAML_TELEMETRY", "off")
         .current_dir(cwd.path())
@@ -481,6 +497,7 @@ fn check(name: &str, program: &Program) {
     let calls: Vec<_> = program
         .rows
         .iter()
+        .filter(|row| cfg!(unix) || !row.unix_only)
         .filter(|row| only.as_deref().is_none_or(|only| only == row.function))
         .flat_map(|row| builds.iter().zip(&commands).map(move |(b, c)| (row, *b, c)))
         .collect();

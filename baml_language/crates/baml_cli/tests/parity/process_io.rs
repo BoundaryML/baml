@@ -1,27 +1,22 @@
-//! Command-line flags, environment variables and standard input.
+//! Environment variables, standard input, URLs, times and random numbers.
 
-use crate::{Program, WASM, argv, json, prints, refuses, throws};
+use crate::{Program, WASM, WASM_FULL, json, prints, throws};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
-function add(a: int, b: int = 2) -> int { a + b }
 function env(name: string) -> string { baml.env.get(name) ?? "unset" }
 function ask() -> string { baml.io.input(null) }
+
+function file_url(path: string) -> string { baml.url.from_file_path(path).as_str() }
+function url_path(url: string) -> string { baml.url.parse(url).to_file_path() }
+function random(n: int) -> string { baml.random.ChaCha20.new(seed = uint8array.zeroes(32)).upcast<baml.random.Rng>().random(n).to_hex() }
+function to_zone(s: string, zone: string) -> int {
+    let o = baml.time.TimeZoneOffset.from_timezone(zone, baml.time.Instant.parse(s));
+    o.hours() * 60 + o.minutes()
+}
 "#,
-    wasm: WASM,
+    wasm: WASM_FULL,
     rows: &[
-        argv("add", &["--a", "1"], prints("3")),
-        argv("add", &["--a=1", "--b", "-5"], prints("-4")),
-        argv(
-            "add",
-            &["--a", "x"],
-            refuses("error: invalid value for `--a`: expected integer"),
-        )
-        .known(
-            WASM,
-            refuses("invalid value for `--a`: expected integer"),
-            "leaves out `error: `",
-        ),
         json!("env", r#"{"name":"PARITY_VALUE"}"#, prints("é=1")).env(&[("PARITY_VALUE", "é=1")]),
         json!("env", r#"{"name":"PARITY_VALUE"}"#, prints("unset")),
         json!("ask", "{}", prints("one")).stdin("one\ntwo\n").known(
@@ -29,5 +24,34 @@ function ask() -> string { baml.io.input(null) }
             throws("HostUnavailable"),
             "does not read stdin under Node",
         ),
+        json!("env", r#"{"name":"TZ"}"#, prints("unset")).known(
+            WASM,
+            prints("UTC"),
+            "makes up a time zone",
+        ),
+        json!(
+            "file_url",
+            r#"{"path":"/a b/c"}"#,
+            prints("file:///a%20b/c")
+        )
+        .on_unix()
+        .known(
+            WASM,
+            throws("file-path conversion is not supported"),
+            "does not convert file paths",
+        ),
+        json!("url_path", r#"{"url":"file:///a%20b"}"#, prints("/a b"))
+            .on_unix()
+            .known(
+                WASM,
+                throws("file-path conversion is not supported"),
+                "does not convert file paths",
+            ),
+        json!(
+            "to_zone",
+            r#"{"s":"2026-07-01T00:00:00Z","zone":"America/New_York"}"#,
+            prints("-240")
+        ),
+        json!("random", r#"{"n":4}"#, prints("76b8e0ad")),
     ],
 };
