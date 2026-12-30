@@ -915,7 +915,7 @@ impl FnCx<'_, '_> {
         for bb_idx in 0..self.body.blocks.len() {
             let mir_bb = &self.body.blocks[bb_idx];
             self.switch_to(self.blocks[bb_idx]);
-            self.set_mir_debug_loc(mir_bb.inline, mir_bb.span);
+            self.set_mir_debug_loc(mir_bb.inline, None);
             self.cur_shielded = mir_bb.shielded;
             self.sync_shielded(mir_bb.shielded);
             self.sync_handling(mir_bb.handling);
@@ -939,11 +939,11 @@ impl FnCx<'_, '_> {
                 {
                     continue;
                 }
-                self.set_mir_debug_loc(mir_bb.inline, stmt.span.or(mir_bb.span));
+                self.set_mir_debug_loc(mir_bb.inline, stmt.span);
                 self.lower_statement(&stmt.kind)?;
                 self.release_scratch();
             }
-            self.set_mir_debug_loc(mir_bb.inline, mir_bb.terminator_span.or(mir_bb.span));
+            self.set_mir_debug_loc(mir_bb.inline, mir_bb.terminator_span);
             match &mir_bb.terminator {
                 Some(MirTerminator::Spawn { future, resume, .. }) if plain_spawn.is_some() => {
                     let ps = plain_spawn.expect("checked");

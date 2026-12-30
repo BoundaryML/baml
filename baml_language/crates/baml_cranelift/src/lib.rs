@@ -153,8 +153,8 @@ mod tests {
 
     use baml_base::Name;
     use baml_bcu::{
-        FuncId, FuncKey, GlobalId, LocalClassDecl, LocalClassField, LocalFunc, LocalGlobal,
-        LocalTypeDecl, LocalTypeDef, TypeDefId,
+        FuncId, FuncKey, GlobalId, LocalClassDecl, LocalFunc, LocalGlobal, LocalTypeDecl,
+        LocalTypeDef, TypeDefId,
         mir::{
             AggregateKind, BasicBlock, BinOp, BlockId, BoundFrame, CellId, Constant, Local,
             MirFunction, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy, Rvalue,
@@ -197,14 +197,6 @@ mod tests {
             file: None,
             body,
             tags: Vec::new(),
-        }
-    }
-
-    /// A class field that must be present.
-    fn required(name: &str, ty: RuntimeTy, template: TyTemplate) -> LocalClassField {
-        LocalClassField {
-            must_exist: true,
-            ..class_field(name, ty, template)
         }
     }
 
@@ -546,7 +538,7 @@ mod tests {
             "atomic_test_pkg",
             vec![type_def(
                 "Boxed",
-                LocalTypeDecl::Class(class_decl(vec![required(
+                LocalTypeDecl::Class(class_decl(vec![class_field(
                     "val",
                     RuntimeTy::Int,
                     TyTemplate::Int,
@@ -1244,7 +1236,7 @@ mod tests {
             "Boxed",
             LocalTypeDecl::Class(LocalClassDecl {
                 methods: vec![(Name::new("get_val"), method_fid)],
-                ..class_decl(vec![required("val", RuntimeTy::Int, TyTemplate::Int)])
+                ..class_decl(vec![class_field("val", RuntimeTy::Int, TyTemplate::Int)])
             }),
         );
         let program = linked_program(
@@ -1607,7 +1599,7 @@ mod tests {
         // 520 fields => `alloc_size = 32 + 520 * 16 = 8352 > LARGE_OBJECT_THRESHOLD (8192)`.
         let class_id = TypeDefId::new(0);
         let fields = (0..520)
-            .map(|i| required(&format!("f{i}"), RuntimeTy::Int, TyTemplate::Int))
+            .map(|i| class_field(&format!("f{i}"), RuntimeTy::Int, TyTemplate::Int))
             .collect();
         let wide = type_def("Wide", LocalTypeDecl::Class(class_decl(fields)));
         let main = body(
@@ -1873,7 +1865,7 @@ mod tests {
             "Envelope",
             LocalTypeDecl::Class(LocalClassDecl {
                 generic_param_count: 1,
-                ..class_decl(vec![required(
+                ..class_decl(vec![class_field(
                     "item",
                     RuntimeTy::Unknown,
                     TyTemplate::TypeArgRef(0),
@@ -2277,7 +2269,7 @@ mod tests {
             "Id",
             LocalTypeDecl::Class(LocalClassDecl {
                 generic_param_count: 1,
-                ..class_decl(vec![required("raw", RuntimeTy::Int, TyTemplate::Int)])
+                ..class_decl(vec![class_field("raw", RuntimeTy::Int, TyTemplate::Int)])
             }),
         ));
         for (i, _) in node_tids.iter().enumerate() {

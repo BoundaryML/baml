@@ -1546,9 +1546,8 @@ pub fn package_name_token(db: &dyn crate::Db, root: baml_base::SourceRoot) -> St
 
 /// The name a callable links as, wherever it is declared: a source
 /// declaration by [`definition_display_name`]; a served package's row by its
-/// ADDRESS — its dispatch slot — never the heads the row's own `target`
-/// spells (a blob cannot point a consumer's call at another package's
-/// symbol).
+/// ADDRESS, which is its dispatch slot (a blob cannot point a consumer's
+/// call at another package's symbol).
 pub fn function_display_name<'db>(db: &'db dyn crate::Db, func: FunctionRef<'db>) -> String {
     use baml_compiler2_hir_ty::{callable::ExternalCallTarget, extern_loc::ExternRowAddr};
     match func {
@@ -17134,8 +17133,6 @@ pub(crate) fn lower_package_init_direct<'db>(
             checked_unknown,
             ty: bcu_ty,
             is_captured: false,
-            span: None,
-            scope_span: None,
             maybe_omitted: false,
         }
     };
@@ -17338,8 +17335,6 @@ fn lower_let_body_impl<'db>(
                     name: Some(Name::new("_0")),
                     ty: crate::RuntimeTy::Null,
                     is_captured: false,
-                    span: None,
-                    scope_span: None,
                     maybe_omitted: false,
                     checked_unknown: false,
                 }],
@@ -17460,7 +17455,6 @@ pub(crate) fn lower_function_direct<'db>(
                         id: BlockId(0),
                         statements: vec![],
                         terminator: Some(Terminator::Unreachable),
-                        span: None,
                         terminator_span: None,
                         unwind: None,
                         handling: None,
@@ -17482,8 +17476,6 @@ pub(crate) fn lower_function_direct<'db>(
                                 layout.0.get(param).is_some_and(Option::is_some)
                             }),
                             checked_unknown: false,
-                            span: None,
-                            scope_span: None,
                         })
                         .collect(),
                 }),

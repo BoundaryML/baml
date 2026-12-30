@@ -664,7 +664,6 @@ macro_rules! make_mir_visitor {
                 if let Some(terminator) = &$($mut)? block.terminator {
                     flow!($mode, self.visit_terminator(terminator));
                 }
-                flow!($mode, self.visit_span(&$($mut)? block.span));
                 flow!($mode, self.visit_span(&$($mut)? block.terminator_span));
                 if let Some(unwind) = &$($mut)? block.unwind {
                     flow!($mode, self.visit_block_ref(unwind, BlockUse::Unwind));
@@ -689,9 +688,7 @@ macro_rules! make_mir_visitor {
             }
 
             fn super_local_decl(&mut self, decl: &$($lt)? $($mut)? LocalDecl) -> $Out {
-                flow!($mode, self.visit_runtime_ty(&$($mut)? decl.ty));
-                flow!($mode, self.visit_span(&$($mut)? decl.span));
-                self.visit_span(&$($mut)? decl.scope_span)
+                self.visit_runtime_ty(&$($mut)? decl.ty)
             }
 
             fn visit_body(&mut self, body: &$($lt)? $($mut)? MirFunctionBody) -> $Out {
@@ -805,7 +802,7 @@ macro_rules! make_mir_visitor {
 
             fn super_func_key(&mut self, key: &$($lt)? $($mut)? FuncKey) -> $Out {
                 match key {
-                    FuncKey::Free(_) | FuncKey::PackageInit | FuncKey::TestInit => $done,
+                    FuncKey::Free(_) | FuncKey::PackageInit => $done,
                     FuncKey::Method { class: id, .. }
                     | FuncKey::InterfaceDefault { interface: id, .. }
                     | FuncKey::DefaultImplMethod { interface: id, .. }
@@ -918,14 +915,6 @@ macro_rules! make_mir_visitor {
                             flow!($mode, self.visit_runtime_ty(&$($mut)? field.ty));
                         }
                         for method in &$($mut)? iface.methods {
-                            for arg in &$($mut)? method.args {
-                                flow!($mode, self.visit_runtime_ty(arg));
-                            }
-                            for (_, arg) in &$($mut)? method.kwargs {
-                                flow!($mode, self.visit_runtime_ty(arg));
-                            }
-                            flow!($mode, self.visit_runtime_ty(&$($mut)? method.returns));
-                            flow!($mode, self.visit_runtime_ty(&$($mut)? method.errors));
                             if let Some(func) = &$($mut)? method.default {
                                 flow!($mode, self.visit_func(func, FuncUse::InterfaceDefault));
                             }

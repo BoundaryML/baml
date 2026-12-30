@@ -620,8 +620,6 @@ pub(crate) fn devirtualize_block(
             body.locals.push(LocalDecl {
                 name: None,
                 ty: class_ty.clone(),
-                span: None,
-                scope_span: None,
                 is_captured: false,
                 maybe_omitted: false,
                 checked_unknown: false,
@@ -735,8 +733,6 @@ pub(crate) fn devirtualize_call_terminator(
         body.locals.push(LocalDecl {
             name: None,
             ty: RuntimeTy::Type,
-            span: None,
-            scope_span: None,
             is_captured: false,
             maybe_omitted: false,
             checked_unknown: false,

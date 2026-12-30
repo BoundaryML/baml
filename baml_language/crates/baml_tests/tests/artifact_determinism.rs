@@ -161,10 +161,8 @@ const BASELINE: Load = Load {
 /// The package's two artifacts, as the bytes a cache would store.
 struct Artifacts {
     bmeta: Vec<u8>,
-    bmeta_text: String,
     bcu: Vec<u8>,
-    bcu_text: String,
-    /// Every field of the two, for a difference the text does not show.
+    /// Every field of the two, to name a difference by.
     bmeta_fields: String,
     bcu_fields: String,
 }
@@ -263,21 +261,17 @@ fn artifacts(load: Load, opt: OptLevel) -> Artifacts {
         .unwrap_or_else(|e| panic!("lib lowers: {e:?}"));
     Artifacts {
         bmeta: meta.encode_artifact().expect("encode the .bmeta"),
-        bmeta_text: meta.format_text(),
         bcu: module.encode_artifact().expect("encode the .bcu"),
-        bcu_text: baml_bcu::module_text::format_bcu_module(module),
         bmeta_fields: format!("{meta:#?}"),
         bcu_fields: format!("{module:#?}"),
     }
 }
 
-/// The first line two artifacts disagree on, for a failure a person can read:
-/// in their text when it shows the difference, and in their fields when it
-/// does not.
-fn first_difference(text: (&str, &str), fields: (&str, &str)) -> String {
-    first_differing_line(text.0, text.1)
-        .or_else(|| first_differing_line(fields.0, fields.1))
-        .unwrap_or_else(|| "the bytes differ and no rendering shows where".to_owned())
+/// The first line of their fields two artifacts disagree on, for a failure a
+/// person can read.
+fn first_difference(expected: &str, found: &str) -> String {
+    first_differing_line(expected, found)
+        .unwrap_or_else(|| "the bytes differ and their fields do not".to_owned())
 }
 
 fn first_differing_line(expected: &str, found: &str) -> Option<String> {
@@ -306,19 +300,13 @@ fn assert_same_artifacts(what: &str, varied: Load) {
         if baseline.bmeta != varied.bmeta {
             failures.push(format!(
                 "at {opt:?} the .bmeta depends on {what}; {}",
-                first_difference(
-                    (&baseline.bmeta_text, &varied.bmeta_text),
-                    (&baseline.bmeta_fields, &varied.bmeta_fields)
-                )
+                first_difference(&baseline.bmeta_fields, &varied.bmeta_fields)
             ));
         }
         if baseline.bcu != varied.bcu {
             failures.push(format!(
                 "at {opt:?} the .bcu depends on {what}; {}",
-                first_difference(
-                    (&baseline.bcu_text, &varied.bcu_text),
-                    (&baseline.bcu_fields, &varied.bcu_fields)
-                )
+                first_difference(&baseline.bcu_fields, &varied.bcu_fields)
             ));
         }
     }

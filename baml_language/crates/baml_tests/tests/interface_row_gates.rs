@@ -21,8 +21,8 @@ const ALLOWED: [(&str, &str); 13] = [
         "the wire schema: defines ExportedType and PackageInterface",
     ),
     (
-        "baml_bcu/src/text.rs",
-        "renders and parses PackageInterface rows in text format",
+        "baml_bcu/src/meta_tests.rs",
+        "builds PackageInterface rows to round-trip and digest them",
     ),
     (
         "baml_compiler2_hir_ty/src/",

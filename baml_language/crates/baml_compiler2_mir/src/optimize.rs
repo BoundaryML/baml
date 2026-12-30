@@ -476,8 +476,6 @@ pub(crate) fn call_known_functions<'db>(
                 body.locals.push(crate::LocalDecl {
                     name: None,
                     ty: crate::RuntimeTy::type_type(),
-                    span: None,
-                    scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown: false,
@@ -1720,8 +1718,6 @@ mod tests {
             locals: vec![LocalDecl {
                 name: None,
                 ty,
-                span: None,
-                scope_span: None,
                 is_captured: false,
                 maybe_omitted: false,
                 checked_unknown: false,
@@ -1903,8 +1899,6 @@ function scalar_replaced_alias() -> int {
                 .map(|name| LocalDecl {
                     name: name.map(baml_base::Name::new),
                     ty: RuntimeTy::int(),
-                    span: None,
-                    scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown: false,

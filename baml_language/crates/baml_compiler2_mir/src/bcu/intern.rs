@@ -245,7 +245,6 @@ pub struct ModuleInterner<'db> {
     pub(super) func_targets: Vec<ResolvedFunc<'db>>,
     pub(super) local_func_by_loc: FxHashMap<FunctionLoc<'db>, FuncId>,
     local_init_by_let: FxHashMap<LetLoc<'db>, FuncId>,
-    pub(super) global_init_order: Vec<(FuncId, GlobalId)>,
     pub(super) init_func: Option<FuncId>,
     local_tag_thunk_ids: FxHashMap<(TypeDefId, Option<u32>, u32), FuncId>,
     local_function_tag_thunk_ids: FxHashMap<(FunctionLoc<'db>, u32), FuncId>,
@@ -404,13 +403,11 @@ impl<'db> ModuleInterner<'db> {
 
         let init_plan = baml_compiler2_hir_ty::globals::package_global_init_plan(db, root);
         let mut local_init_by_let = FxHashMap::default();
-        let mut global_init_order = Vec::with_capacity(init_plan.order.len());
         for &binding in &init_plan.order {
             let global_id = local_global_by_let[&binding];
             let init_fn_id =
                 FuncId::new(u32::try_from(local_func_specs.len()).expect("funcs fit u32"));
             local_init_by_let.insert(binding, init_fn_id);
-            global_init_order.push((init_fn_id, global_id));
             func_targets.push(ResolvedFunc::GlobalInit(DeclRef::Source(binding)));
             local_func_specs.push(LocalFuncSpec::GlobalInit { binding, global_id });
         }
@@ -577,7 +574,6 @@ impl<'db> ModuleInterner<'db> {
             func_targets,
             local_func_by_loc,
             local_init_by_let,
-            global_init_order,
             init_func,
             local_tag_thunk_ids,
             local_function_tag_thunk_ids,
@@ -1155,12 +1151,6 @@ impl<'db> ModuleInterner<'db> {
                 assert_eq!(root, self.root, "cannot reference a foreign $init");
                 self.init_func.expect("package has $init")
             }
-            ResolvedFunc::TestInit(root) => {
-                unreachable!(
-                    "unexpected TestInit reference for {}",
-                    baml_compiler2_hir::package::package_label(self.db, root)
-                )
-            }
             ResolvedFunc::TagThunk { .. }
             | ResolvedFunc::FunctionTagThunk { .. }
             | ResolvedFunc::OpaqueImport => {
@@ -1419,12 +1409,9 @@ impl<'db> ModuleInterner<'db> {
                     name: field.name.clone(),
                     ty: self.intern_runtime_ty(&field_ty),
                     template: self.intern_template(&field_template),
-                    description: field_st.description,
                     alias: field_st.alias,
                     docstring: field.docstring.clone(),
                     skip: field_st.skip,
-                    stream_done: field_st.stream_done,
-                    must_exist: field_st.must_exist,
                     json_rename: field_st.json_rename,
                     json_flatten: field_st.json_flatten,
                     json_fallback: field_st.json_fallback,
@@ -1469,10 +1456,7 @@ impl<'db> ModuleInterner<'db> {
 
         LocalClassDecl {
             fields,
-            description: class_st.description,
-            alias: class_st.alias,
             docstring: class.docstring.clone(),
-            stream_done: class_st.stream_done,
             redact: class_st.redact,
             is_panic: layout::class_is_panic(db, DeclRef::Source(class_loc)),
             declared_crossing: layout::class_crossing(db, DeclRef::Source(class_loc)),
@@ -1496,8 +1480,6 @@ impl<'db> ModuleInterner<'db> {
     ) -> LocalEnumDecl {
         let enm = enum_data(self.db, enum_loc);
         let checked_tags = baml_compiler2_hir_ty::tags::checked_enum_tags(self.db, enum_loc);
-        let enum_st =
-            baml_compiler2_hir_ty::tags::stdlib_enum_tags(self.db, &checked_tags.enum_tags);
         let variants = enm
             .variants
             .iter()
@@ -1525,7 +1507,6 @@ impl<'db> ModuleInterner<'db> {
                     .collect();
                 LocalEnumVariant {
                     name: variant.name.clone(),
-                    description: var_st.description,
                     alias: var_st.alias,
                     docstring: variant.docstring.clone(),
                     skip: var_st.skip,
@@ -1549,8 +1530,6 @@ impl<'db> ModuleInterner<'db> {
             .collect();
         LocalEnumDecl {
             variants,
-            description: enum_st.description,
-            alias: enum_st.alias,
             docstring: enm.docstring.clone(),
             tags: enum_tags,
         }
@@ -1656,22 +1635,6 @@ impl<'db> ModuleInterner<'db> {
 
         let mut methods = Vec::with_capacity(required.len() + defaults.len());
         for method in required.into_iter().chain(defaults) {
-            let sig = baml_compiler2_hir_ty::lower::function_signature(db, method);
-            let mut method_args = Vec::new();
-            let mut method_kwargs = Vec::new();
-            for param in &sig.params {
-                if param.name.as_str() == "self" {
-                    continue;
-                }
-                let ty = self.intern_runtime_ty(&to_runtime(&param.ty));
-                if param.has_default {
-                    method_kwargs.push((param.name.clone(), ty));
-                } else {
-                    method_args.push(ty);
-                }
-            }
-            let returns = self.intern_runtime_ty(&to_runtime(&sig.ret));
-            let errors = self.intern_runtime_ty(&to_runtime(&sig.throws));
             let default = if !is_required_interface_method(db, method) && !owns_no_slot(db, method)
             {
                 Some(self.intern_func(DeclRef::Source(method)))
@@ -1680,10 +1643,6 @@ impl<'db> ModuleInterner<'db> {
             };
             methods.push(LocalInterfaceMethod {
                 name: function_data(db, method).name.clone(),
-                args: method_args,
-                kwargs: method_kwargs,
-                returns,
-                errors,
                 default,
             });
         }

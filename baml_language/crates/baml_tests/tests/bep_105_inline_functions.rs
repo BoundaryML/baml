@@ -471,7 +471,6 @@ fn bcu_validate_rejects_unresolved_rvalue_site() {
                         span: None,
                     }],
                     terminator: Some(Terminator::Return),
-                    span: None,
                     terminator_span: None,
                     unwind: None,
                     handling: None,
@@ -483,8 +482,6 @@ fn bcu_validate_rejects_unresolved_rvalue_site() {
                 locals: vec![LocalDecl {
                     name: None,
                     ty: RuntimeTy::Int,
-                    span: None,
-                    scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown: false,
@@ -516,9 +513,7 @@ fn bcu_validate_rejects_unresolved_rvalue_site() {
         globals: SymbolTable::new(),
         funcs,
         impl_rules: Vec::new(),
-        global_init_order: Vec::new(),
         init_func: None,
-        test_init: None,
         well_known_types: Vec::new(),
     };
     let err = tables
@@ -556,7 +551,6 @@ fn bcu_validate_rejects_out_of_bounds_package_const() {
                         span: None,
                     }],
                     terminator: Some(Terminator::Return),
-                    span: None,
                     terminator_span: None,
                     unwind: None,
                     handling: None,
@@ -568,8 +562,6 @@ fn bcu_validate_rejects_out_of_bounds_package_const() {
                 locals: vec![LocalDecl {
                     name: None,
                     ty: RuntimeTy::Unknown,
-                    span: None,
-                    scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown: false,
@@ -601,9 +593,7 @@ fn bcu_validate_rejects_out_of_bounds_package_const() {
         globals: SymbolTable::new(),
         funcs,
         impl_rules: Vec::new(),
-        global_init_order: Vec::new(),
         init_func: None,
-        test_init: None,
         well_known_types: Vec::new(),
     };
     let err = tables

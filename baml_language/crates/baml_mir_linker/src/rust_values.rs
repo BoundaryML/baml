@@ -64,7 +64,6 @@ fn caller_of(id: FuncId, function: &MirFunction) -> MirFunction {
         id: BlockId(id),
         statements,
         terminator: Some(terminator),
-        span: None,
         terminator_span: None,
         unwind: None,
         handling: None,
@@ -75,8 +74,6 @@ fn caller_of(id: FuncId, function: &MirFunction) -> MirFunction {
     let local = LocalDecl {
         name: None,
         ty: RuntimeTy::Unknown,
-        span: None,
-        scope_span: None,
         is_captured: false,
         maybe_omitted: false,
         checked_unknown: false,
