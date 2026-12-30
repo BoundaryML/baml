@@ -1,6 +1,13 @@
 //! Expression typing: the `infer_expr` dispatch, branches and implicit units.
 
-use super::*;
+use super::{
+    ArrayExprElement, BodyNode, ChainFrame, CondFacts, DeclRef, Definition, Diverges, Expectation,
+    Expr, ExprBody, ExprId, FrameKind, Freshness, FxHashMap, FxHashSet, InferInterface, InferTy,
+    InferenceContext, MapExprMember, MemberResolution, OwnArgs, PatId, PendingDiag, PropertySyntax,
+    Returned, SpreadContainer, Stmt, StmtId, Suppress, TestPosition, ThrowsChannel, TirDiagnostic,
+    TirTypeError, Ty, UnitContext, UnitDemand, UnitSite, UnitSiteForm, UnitVerdict, bind_receiver,
+    unify, value_tail,
+};
 
 impl InferenceContext<'_> {
     pub(super) fn infer_expr_body(&mut self, body: &ExprBody) {

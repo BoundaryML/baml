@@ -105,7 +105,7 @@ pub fn scope_body<'db>(
 /// the owner whose body they are completing inside.
 ///
 /// The names come back in the resolution ladder's own precedence; see
-/// [`member_candidates`](crate::method_resolution::member_candidates).
+/// `member_candidates`.
 pub fn members_for_receiver<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,

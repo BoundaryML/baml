@@ -5,7 +5,11 @@ use std::collections::BTreeSet;
 
 use baml_base::PathOrigin;
 
-use super::*;
+use super::{
+    BindingId, DefinitionSite, DiagnosticId, ExprMetadataKey, ExprMetadataScope, FileScopeId,
+    Hir2Diagnostic, LocalBinding, Name, PathResolution, ScopeKind, SemanticIndexBuilder, TextRange,
+    TextSize, ast, repeated_names,
+};
 
 impl<'db> SemanticIndexBuilder<'db> {
     /// Walk the body of the item whose scope is open.

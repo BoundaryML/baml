@@ -1,12 +1,19 @@
 //! Calls: callee resolution and argument checking.
 
-use super::*;
+use super::{
+    DeclRef, Definition, Expectation, Expr, ExprBody, ExprId, InferTy, InferenceContext, Literal,
+    MemberResolution, Name, OwnArgs, ParamBinding, PathBase, PathHead, PendingDiag, Receiver,
+    ResolvedPathSegment, ResolvedValue, Suppress, TirTypeError, Ty, callable_display_name,
+    callable_signature, callable_throws_of, callable_user_generic_params, extern_function_row,
+    external_target_path, generic_function_value_shape, initializer_binding_name,
+    instantiate_callable_signature, signature_mentions_param, syntactic_union,
+};
 use crate::{
     call_args::{CallArgIssue, CallParamSpec, match_call_args},
     callable::lang_function,
 };
 
-impl<'db> InferenceContext<'db> {
+impl InferenceContext<'_> {
     /// The type of a call: its callee's return type, after checking the arguments.
     pub(super) fn infer_call(
         &mut self,

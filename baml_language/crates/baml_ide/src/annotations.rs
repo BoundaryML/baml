@@ -165,7 +165,7 @@ pub fn file_annotations(
             index,
             owner_scope,
             expr_body,
-            &source_map,
+            source_map,
             &mut out,
         );
     }
@@ -213,7 +213,7 @@ pub fn file_annotations(
             index,
             owner_scope,
             expr_body,
-            &source_map,
+            source_map,
             &mut out,
         );
     }

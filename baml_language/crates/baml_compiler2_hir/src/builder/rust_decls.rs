@@ -1,7 +1,9 @@
 //! Rules on declarations implemented in Rust or by the compiler (`rust`
 //! functions and classes, `builtin function`).
 
-use super::*;
+use super::{
+    DiagnosticId, Hir2Diagnostic, Name, SemanticIndexBuilder, TextRange, ast, file_package,
+};
 
 impl SemanticIndexBuilder<'_> {
     /// Whether the file is the standard library's, where builtin-only syntax

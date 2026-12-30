@@ -104,7 +104,7 @@ pub(super) struct Returned {
     pub units: Vec<UnitSite>,
 }
 
-impl<'db> InferenceContext<'db> {
+impl InferenceContext<'_> {
     /// The innermost frame.
     pub(super) fn control_frame(&self) -> &ControlFrame {
         self.frames.last()

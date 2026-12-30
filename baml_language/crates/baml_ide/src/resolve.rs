@@ -351,7 +351,7 @@ fn member_position_at(
     let source_map = baml_compiler2_hir::body::body_source_map(db, func_loc)?;
     let inference = baml_compiler2_hir_ty::infer::infer_body(db, func_loc);
     let target = match &expr_body.exprs[expr_id] {
-        Expr::Object { .. } => constructor_field_at(db, offset, expr_body, &source_map, inference),
+        Expr::Object { .. } => constructor_field_at(db, offset, expr_body, source_map, inference),
         Expr::MemberAccess { .. }
         | Expr::OptionalMemberAccess { .. }
         | Expr::QualifiedPath { .. }
@@ -543,7 +543,7 @@ fn visit_bodies_at<'db>(
             continue;
         };
         let inference = baml_compiler2_hir_ty::infer::infer_body(db, owner);
-        visit(owner, expr_body, &source_map, inference);
+        visit(owner, expr_body, source_map, inference);
     }
 }
 
@@ -995,8 +995,8 @@ fn member_at<'db>(
     let expr_body = body.expr_body()?;
     let source_map = baml_compiler2_hir::body::body_source_map(db, owner)?;
 
-    member_access_at(db, offset, token_text, expr_body, &source_map, inference)
-        .or_else(|| constructor_field_at(db, offset, expr_body, &source_map, inference))
+    member_access_at(db, offset, token_text, expr_body, source_map, inference)
+        .or_else(|| constructor_field_at(db, offset, expr_body, source_map, inference))
 }
 
 /// Where a cursor inside a backtick template's LITERAL TEXT points
@@ -1113,7 +1113,7 @@ pub(crate) fn template_position_at(
         return None;
     };
 
-    if in_code(segments, &source_map, &hit) {
+    if in_code(segments, source_map, &hit) {
         return None;
     }
 

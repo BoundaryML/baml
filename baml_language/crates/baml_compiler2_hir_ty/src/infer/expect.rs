@@ -1,8 +1,11 @@
 //! What an expectation says about containers, spreads and constructors.
 
-use super::*;
+use super::{
+    Expectation, Expr, ExprBody, ExprId, InferTy, InferenceContext, PendingDiag, SpreadContainer,
+    Ty, substitute_params,
+};
 
-impl<'db> InferenceContext<'db> {
+impl InferenceContext<'_> {
     /// The expectation's SHAPE for aggregate-literal adoption: nominal
     /// aliases expanded through the oracle (fuel-bounded), so the
     /// recursive `baml.json.json` union answers structurally.

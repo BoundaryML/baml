@@ -310,7 +310,7 @@ fn compiler_path_head(db: &dyn crate::Db, segments: &[Name]) -> PathHead {
 }
 
 /// The [`PathHead`] of `segments` as `origin` says it was written:
-/// [`path_head`] or [`compiler_path_head`].
+/// [`path_head`] or `compiler_path_head`.
 pub fn path_head_for(
     db: &dyn crate::Db,
     own: SourceRoot,

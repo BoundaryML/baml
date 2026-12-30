@@ -5,7 +5,13 @@ use baml_compiler2_hir::item_data::{
     method_owner,
 };
 
-use super::*;
+use super::{
+    DeclRef, Definition, ExprId, FunctionRef, InferInterface, InferTy, InferenceContext,
+    MemberResolution, MethodCallee, Name, PendingDiag, Receiver, Spell, Suppress, TirDiagnostic,
+    TirTypeError, Ty, bind_receiver, callable_display_name, callable_owner_type,
+    callable_signature, callable_takes_self, extern_class_row, instantiate_callable_signature,
+    is_cleanup_method_resolution, rendered_plain, substitute_params,
+};
 use crate::{
     lower::TypePosition,
     method_resolution::{

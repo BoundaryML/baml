@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl<'db> InferenceContext<'db> {
+impl InferenceContext<'_> {
     fn scoped_type_params(&self) -> Vec<baml_type::ParamTy> {
         self.scoped_type_bindings
             .iter()

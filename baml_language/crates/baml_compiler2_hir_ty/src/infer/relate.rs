@@ -1,6 +1,10 @@
 //! Relating types: `sub`, `eq_piece`, unions and joins.
 
-use super::*;
+use super::{
+    ClosedTy, ExprId, Freshness, InferInterface, InferTy, InferenceContext,
+    PROJECTION_FINALIZE_FUEL, ScopedTypeEscapeKind, Ty, function_param_pairs, obligations, unify,
+    union_of_tys, widen_fresh_literal,
+};
 
 fn is_infer_var(ty: &Ty) -> bool {
     matches!(ty.kind(), InferTy::InferVar { .. })
@@ -47,7 +51,7 @@ fn only<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
     items.next().is_none().then_some(item)
 }
 
-impl<'db> InferenceContext<'db> {
+impl InferenceContext<'_> {
     /// `Sub(actual, expected)`, discharged eagerly: invariant same-heads
     /// decay to `Eq`; function types relate contra/co; var-headed pairs
     /// deposit bounds; ground pairs ask the canonical oracle; the

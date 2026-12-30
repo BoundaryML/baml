@@ -2,7 +2,7 @@
 
 use baml_compiler2_ast::BinaryOp;
 
-use super::*;
+use super::{Freshness, InferTy, Literal, Ty};
 
 /// The literal type of a negated numeric literal. `None` for the literals
 /// `-` does not apply to. An int wraps, as the VM's does: `-int.min_value()`

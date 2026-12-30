@@ -213,7 +213,7 @@ fn find_local_usages(
         expr_body.root_expr,
         expr_body,
         ExprMetadataScope::Body(func_scope),
-        &source_map,
+        source_map,
     );
 
     // A defaults arena is a *forest* — one root per defaulted parameter, and
@@ -478,7 +478,7 @@ fn find_member_usages(
                     class,
                     &name,
                     expr_body,
-                    &source_map,
+                    source_map,
                     inference,
                     &mut results,
                 );

@@ -6,7 +6,7 @@
 //! solution, in `solve`.
 //!
 //! Everything about an open class except its bounds lives INSIDE the ena
-//! value ([`OpenClass`]), so the undo log governs it: a rollback that frees
+//! value (`OpenClass`), so the undo log governs it: a rollback that frees
 //! an index for reuse also frees its state, and the variable that reuses it
 //! starts clean.
 //!
@@ -282,7 +282,7 @@ type BoundLedger = Rc<FxHashMap<u32, Rc<VarBounds>>>;
 
 /// A revertible point in the table's history; see
 /// [`InferenceTable::snapshot`]. With the ena undo log, which covers the
-/// union-find and every class's [`OpenClass`], the bound ledger is the whole
+/// union-find and every class's `OpenClass`, the bound ledger is the whole
 /// of the table's state, so nothing survives a rollback.
 pub struct Snapshot {
     vars: ut::Snapshot<ut::InPlace<VarKey>>,

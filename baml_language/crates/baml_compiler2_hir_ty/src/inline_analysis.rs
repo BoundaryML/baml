@@ -319,8 +319,8 @@ fn visit_callees_first(
 /// - `E0200` invalid `inline` target
 /// - `E0201` recursive `inline` cycle
 /// - `E0202` bare value capture of call-site-sensitive `inline` function
-pub fn file_inline_diagnostics<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
+pub fn file_inline_diagnostics(
+    db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
 ) -> Vec<(TirTypeError, TextRange)> {
     let mut out = Vec::new();

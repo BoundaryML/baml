@@ -1,6 +1,11 @@
 //! Fresh instantiation of generic callables and classes.
 
-use super::*;
+use super::{
+    Arc, BodyTypeRefId, CallTypeArgPlan, ExprId, FunctionRef, FxHashMap, InferInterface, InferTy,
+    InferVarOrigin, InferenceContext, PathHead, TirTypeError, Ty, call_bound_purpose,
+    callable_display_name, callable_generic_frame, callable_owner_type, effect_only_params,
+    obligations, substitute_interface_params, unify,
+};
 
 impl<'db> InferenceContext<'db> {
     /// Judges a callable's instantiation at a use site: one Implements

@@ -2,10 +2,16 @@
 
 use std::collections::BTreeSet;
 
-use super::{relate::top_members, *};
+use super::{
+    BindingKind, DeclRef, Diverges, Expectation, Expr, ExprBody, ExprId, FxHashSet, InferTy,
+    InferenceContext, Name, PatId, PathResolution, PendingDiag, ROLE_MARKER_FUEL,
+    RelaxationVariance, Spell, ThrowsChannel, ThrowsContract, TirDiagnostic, TirTypeError, Ty,
+    callable_signature, infer_function_body, mentions_scoped_param, mounted_class_loc,
+    nearest_scoped_relaxation, pat, relate::top_members, rendered_plain, throws_clause_union,
+};
 use crate::{lower::is_open_throws_contract, throw_facts::flatten_declared_ty_to_facts};
 
-impl<'db> InferenceContext<'db> {
+impl InferenceContext<'_> {
     /// `base catch (e) { arms }` / `catch_all` / `catch_all_panics`:
     /// narrowing on the ERROR channel, one road for every clause kind. The
     /// protected expression's effects collect into their own channel; the

@@ -3,7 +3,11 @@
 use baml_compiler2_ast::{AssignOp, BinaryOp, UnaryOp};
 use baml_type::normalize::TypeContext as _;
 
-use super::*;
+use super::{
+    ChainFrame, ClosedTy, CondFacts, Expectation, ExprBody, ExprId, Freshness, InferInterface,
+    InferTy, InferenceContext, Literal, Name, PendingDiag, ShortCircuit, TestPosition,
+    TirTypeError, Ty, const_fold_binary, negate_literal, obligations, operand_members, unify,
+};
 
 impl InferenceContext<'_> {
     /// Binary operator typing. Arithmetic and bitwise operators dispatch

@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl<'db> InferenceContext<'db> {
+impl InferenceContext<'_> {
     /// The element a `for (let x in coll)` loop yields for a non-list
     /// collection: the projection `(coll as baml.iter.Iterable).Item`,
     /// so param-env bounds on a rigid `T` and `implements` blocks on

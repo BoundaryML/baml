@@ -3,8 +3,8 @@
 //! BAML has no autoderef or autoref: a receiver has at most one owning class
 //! (its own, or the carrier class of a builtin, so `int[]` methods live on
 //! `class baml.Array<T>`), and beyond that its members come from interfaces.
-//! [`lookup_member`] is the one road for a value receiver of any kind. It
-//! first PROBES for the interfaces that declare the name ([`Declarer`]), which
+//! `lookup_member` is the one road for a value receiver of any kind. It
+//! first PROBES for the interfaces that declare the name (`Declarer`), which
 //! reads declarations only, then picks one or says why none can be picked,
 //! and only then instantiates the picked member for the receiver.
 //!
@@ -368,7 +368,7 @@ fn reached_interfaces<'db>(
 }
 
 /// The impls a TYPE's member surface draws on, for completion
-/// ([`type_member_candidates`]) and the IDE's listings alike: every impl
+/// (`type_member_candidates`) and the IDE's listings alike: every impl
 /// found for the type at its own generic params
 /// ([`crate::lower::declaration_self_ty`]), in-body or out, blanket, mounted
 /// or precompiled, whose bounds hold in an EMPTY param env. A declaration's
@@ -1187,7 +1187,7 @@ fn agreed(facts: &Facts<'_>, per_arm: &[Ty]) -> Option<Ty> {
 /// One member a receiver or a type exposes.
 ///
 /// It carries no type: a consumer that wants one runs the name back through
-/// [`lookup_member`], so the two can never disagree about what it means.
+/// `lookup_member`, so the two can never disagree about what it means.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberCandidate<'db> {
     pub name: Name,

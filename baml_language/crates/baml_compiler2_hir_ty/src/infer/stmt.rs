@@ -1,7 +1,12 @@
 //! Statement typing: `let` and `let … else`, assignment, loops and their jumps,
 //! and block-scoped `let type`.
 
-use super::*;
+use super::{
+    BindingId, BodyNode, DeclRef, Diverges, Expectation, Expr, ExprBody, ExprId, FrameKind,
+    FxHashMap, InferTy, InferenceContext, LoopHeaderSlot, MemberResolution, PatId, PathBase,
+    Pattern, PendingDiag, SCOPED_PARAM_BIT, ScopedTypeBinding, ScopedTypeEscapeKind, Stmt, StmtId,
+    TirTypeError, Ty, UnitContext, dotted, first_scoped_param, flow, reachability, value_tail,
+};
 
 impl InferenceContext<'_> {
     pub(super) fn infer_stmt(&mut self, body: &ExprBody, stmt: StmtId) {
@@ -836,13 +841,11 @@ impl InferenceContext<'_> {
                     let held = self.binding_flow_ty(binding);
                     self.result.present_types.insert(target, held.clone());
                     held
-                } else if place != target {
+                } else {
                     // An optional-chain place (`user?.id += 1`) SKIPS when a
                     // link is null, so the op only ever sees the place's own
                     // type; a nullable field's own null does reach it.
                     self.result.type_of_expr[&place].clone()
-                } else {
-                    target_ty.clone()
                 };
                 let rhs = self.infer_expr(body, value, &Expectation::None);
                 let result = self.compound_op_result(value, op, &lhs, &rhs);

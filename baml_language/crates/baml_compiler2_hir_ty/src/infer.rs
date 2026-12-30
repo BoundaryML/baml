@@ -1397,10 +1397,7 @@ impl<'db> InferenceContext<'db> {
     /// a declaration's tag arguments. Each root checks against its expected
     /// type, and is inferred freely when that type is missing or erroneous.
     fn infer_arena_roots(&mut self, arena: &ExprBody, roots: Vec<(ExprId, Option<Ty>)>) {
-        let roots_are_tag_args = matches!(
-            self.owner,
-            BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_)
-        );
+        let roots_are_tag_args = self.owner.is_tags();
         self.register_property_shorthands(arena);
         for (root, expected) in roots {
             let expected = expected.filter(|ty| !ty.has_error());

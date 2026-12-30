@@ -2048,7 +2048,7 @@ impl<'db> InferenceContext<'db> {
                 DestructuredHead::Interface(DeclRef::Source(interface))
             }
             ResolvedTypeDefinition::Source(_) => DestructuredHead::Other,
-            ResolvedTypeDefinition::Exported(exported) => match &*exported {
+            ResolvedTypeDefinition::Exported(exported) => match exported {
                 ExportedType::Class { qtn, .. } => {
                     DestructuredHead::Class(DeclRef::External(mounted_class_loc(self.db, qtn)?))
                 }

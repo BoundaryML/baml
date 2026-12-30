@@ -1373,7 +1373,7 @@ fn external_target<'db>(
 /// `(IntDecoder as Decoder<..>).Output` IS `int` once the impl is known. Symbolic
 /// bases (rigid vars) stay - a signature over `T` keeps `T.Item`.
 ///
-/// Unlike [`crate::impls::reduce_ground_projections_plain`], this keeps every
+/// Unlike `crate::impls::reduce_ground_projections_plain`, this keeps every
 /// alias as written, its arguments included, and keeps a projection over a
 /// type variable even when the projection's own interface pins the member.
 pub fn reduce_ground_projections(db: &dyn baml_compiler2_hir::Db, ty: &Ty, fuel: u32) -> Ty {

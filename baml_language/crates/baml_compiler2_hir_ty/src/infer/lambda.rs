@@ -1,6 +1,9 @@
 //! Lambda typing.
 
-use super::*;
+use super::{
+    Expectation, ExprBody, ExprId, FileScopeId, FrameKind, InferTy, InferenceContext, ReturnFrame,
+    Returned, ScopedTypeEscapeKind, ThrowsChannel, ThrowsClause, ThrowsContract, TirTypeError, Ty,
+};
 
 impl InferenceContext<'_> {
     /// Written signature slots win; unannotated slots fill from the expected

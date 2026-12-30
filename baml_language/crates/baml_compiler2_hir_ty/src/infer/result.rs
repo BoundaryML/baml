@@ -385,7 +385,7 @@ pub enum ParamBinding {
 /// (rust-analyzer's `InferenceResult`). A missing entry means "not
 /// inferred", never an error. The public artifact (`T = baml_type::Ty`) is
 /// plain: no interned handle escapes inference, whose engine records in
-/// the working instantiation ([`WorkingResult`]).
+/// the working instantiation (`WorkingResult`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct InferenceResult<'db, T = baml_type::Ty> {
     pub type_of_expr: FxHashMap<ExprId, T>,

@@ -1,6 +1,9 @@
 //! Diagnostics recorded during inference and rendered at `finish`.
 
-use super::*;
+use super::{
+    ExprId, InferenceContext, PatId, SpreadContainer, TirDiagnostic, TirTypeError, Ty, UnitDemand,
+    UnitSite, obligations,
+};
 
 /// A queued report. One that waits on inference mirrors a [`TirTypeError`]
 /// with interned types, which may hold variables until `finish` finalizes
@@ -244,7 +247,7 @@ pub(super) enum PendingDiag<'db> {
     },
 }
 
-impl<'db> InferenceContext<'db> {
+impl InferenceContext<'_> {
     /// Queues an error whose payload is already final.
     pub(super) fn report_error(
         &mut self,

@@ -503,7 +503,7 @@ pub fn interface_head_is_panic(db: &dyn baml_compiler2_hir::Db, head: &DeclName)
 const MAX_ALIAS_PANICS: usize = 32;
 
 /// Result of [`collect_panic_members`]: the leaf panic types discovered in a
-/// `throws` type, plus whether some alias has more than [`MAX_ALIAS_PANICS`]
+/// `throws` type, plus whether some alias has more than `MAX_ALIAS_PANICS`
 /// (or one too large to instantiate), so that panic types may be missing.
 pub struct PanicMembers {
     pub members: Vec<Ty>,

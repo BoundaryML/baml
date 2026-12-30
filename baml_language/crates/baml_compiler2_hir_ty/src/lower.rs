@@ -125,7 +125,7 @@ impl TypePosition {
 
 /// The environment type syntax lowers in: whose names it sees, and what the
 /// enclosing declaration binds. Each lowering call runs on its own
-/// [`Lowering`], so nothing one call reports or permits reaches the next.
+/// `Lowering`, so nothing one call reports or permits reaches the next.
 #[derive(Clone)]
 pub struct LowerCtx<'db> {
     db: &'db dyn baml_compiler2_hir::Db,
@@ -539,7 +539,7 @@ impl<'db> LowerCtx<'db> {
         None
     }
 
-    /// [`Self::resolve_type`] for the value namespace (functions, clients,
+    /// `Self::resolve_type` for the value namespace (functions, clients,
     /// lets), with ONE answer per lane: a source-served package's definition,
     /// or a served package's exported function or top-level binding by its
     /// identity.
