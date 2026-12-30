@@ -71,31 +71,18 @@ class ReleaseManifestTests(unittest.TestCase):
             check=check,
         )
 
-    def test_manifest_is_deterministic_and_lists_the_published_sdks(self) -> None:
+    def test_manifest_is_deterministic_and_excludes_removed_sdk_registries(self) -> None:
         first = self.root / "first"
         second = self.root / "second"
-        extra = ("--crates-io-version", "1.2.3")
-        self.run_tool(first, *extra)
-        self.run_tool(second, *extra)
+        self.run_tool(first)
+        self.run_tool(second)
         first_manifest = first / "version" / "1.2.3.json"
         second_manifest = second / "version" / "1.2.3.json"
         self.assertEqual(first_manifest.read_bytes(), second_manifest.read_bytes())
         manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
         self.assertEqual(manifest["released_at"], "2026-07-23T12:34:56Z")
-        self.assertEqual(
-            manifest["sdks"],
-            {
-                "rust": {
-                    "registry": "crates_io",
-                    "package": "baml_native",
-                    "version": "1.2.3",
-                }
-            },
-        )
-        self.assertEqual(
-            manifest["baml_bridge_go"],
-            {"module": "github.com/boundaryml/baml-go", "version": "v1.2.3"},
-        )
+        self.assertNotIn("sdks", manifest)
+        self.assertNotIn("baml_bridge_go", manifest)
 
     def test_wrapper_manifest_validates_all_variants_but_lists_self_update(
         self,

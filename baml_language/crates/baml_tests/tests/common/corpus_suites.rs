@@ -853,7 +853,7 @@ macro_rules! for_each_corpus_suite {
             e2e_baml_suite_typed_tags:
                 root = "native_baml_src",
                 suite = "typed_tags",
-                files = ["typed_tags/typed_tags.baml"],
+                files = ["typed_tags/typed_tags.baml", "typed_tags/function_tags.baml"],
                 excludes = [],
                 cranelift_excludes = [],
                 wasm_excludes = [],

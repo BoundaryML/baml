@@ -1660,7 +1660,7 @@ mod tests {
     use std::{
         ptr,
         sync::{
-            Condvar,
+            Condvar, PoisonError,
             atomic::{AtomicUsize, Ordering},
         },
     };
@@ -1678,12 +1678,24 @@ mod tests {
     static TEST_SCHED_LOCK: Mutex<()> = Mutex::new(());
     static STOP_FLAG_PTR: AtomicUsize = AtomicUsize::new(0);
 
+    /// Lets the root task exit when dropped, so that a future that panics ends
+    /// the test instead of leaving the root task waiting forever.
+    struct StopOnDrop(Arc<AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
     fn run_on_bex_scheduler<F, T>(workers: usize, fut: F) -> T
     where
         F: Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
-        let _guard = TEST_SCHED_LOCK.lock().unwrap();
+        // A failed test poisons the lock; the others can still run.
+        let _guard = TEST_SCHED_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let _ = bex2_netpoll::BexNetPoller::global();
 
         let done = Arc::new((Mutex::new(None::<T>), Condvar::new()));
@@ -1696,13 +1708,13 @@ mod tests {
         let mut main_worker = OSWorker::new(Arc::clone(&rt));
 
         let _handle = sched.spawn_native_future(async move {
+            let _stop = StopOnDrop(stop_root_bg);
             let val = fut.await;
             {
                 let (lock, cv) = &*done_bg;
                 *lock.lock().unwrap() = Some(val);
                 cv.notify_all();
             }
-            stop_root_bg.store(true, Ordering::Release);
         });
 
         STOP_FLAG_PTR.store(Arc::as_ptr(&stop_root) as usize, Ordering::Release);
@@ -1729,7 +1741,7 @@ mod tests {
         lock.lock()
             .unwrap()
             .take()
-            .expect("future completed before root exited")
+            .expect("the test future panicked")
     }
 
     fn default_opts() -> ProcessOptionsOwned {

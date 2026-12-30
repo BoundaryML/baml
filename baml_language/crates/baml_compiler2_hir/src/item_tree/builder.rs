@@ -85,6 +85,8 @@ impl ItemTreeBuilder {
                 trust_me_bro: f.trust_me_bro,
                 rust_crate: f.rust_crate.clone(),
                 trace_hook: f.trace_hook.clone(),
+                tags: f.attributes.clone(),
+                tag_exprs: f.tag_exprs.clone(),
                 span: f.span,
             },
         );
@@ -267,6 +269,8 @@ impl ItemTreeBuilder {
                 trust_me_bro: None,
                 rust_crate: None,
                 trace_hook: None,
+                tags: Vec::new(),
+                tag_exprs: ast::TagExprs::empty(),
                 span: m.span,
             },
         );

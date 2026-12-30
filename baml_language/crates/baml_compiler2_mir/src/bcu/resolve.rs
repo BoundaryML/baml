@@ -255,6 +255,15 @@ pub(super) fn resolve_func_key_with<'db>(
             member: *member,
             index: *index,
         }),
+        FuncKey::FunctionTagThunk { function, index } => {
+            match resolve_func_key_with(lookup, resolve_slot, function)? {
+                ResolvedFunc::Function(function) => Some(ResolvedFunc::FunctionTagThunk {
+                    function,
+                    index: *index,
+                }),
+                _ => None,
+            }
+        }
     }
 }
 
@@ -429,12 +438,6 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
         self.slot_roots.get(slot.0 as usize).copied()
     }
 
-    /// The bound [`SourceRoot`]s for `module.dependencies` in declaration order
-    /// (slots `1..=dependencies.len()`, excluding `DepSlot::SELF`).
-    pub fn dependency_roots(&self) -> &[SourceRoot] {
-        &self.slot_roots[1..]
-    }
-
     /// Resolve a [`BcuFileId`] back to its [`SourceFile`].
     pub fn resolve_file(&self, file: BcuFileId) -> Option<SourceFile> {
         self.files_table().get(file.as_usize()).copied().flatten()
@@ -546,6 +549,8 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                                 index: *index,
                             });
                         }
+                        // Its function's own key names it.
+                        FuncKey::FunctionTagThunk { .. } => {}
                         FuncKey::GlobalInit(_) => {
                             let base =
                                 super::lower::bcu_declared_functions(self.db, self.root).len();

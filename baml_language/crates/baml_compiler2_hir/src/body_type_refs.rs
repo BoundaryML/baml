@@ -391,6 +391,7 @@ pub fn body_type_refs<'db>(
         BodyOwnerId::ParameterDefaults(function) => parameter_defaults_type_refs(db, function),
         BodyOwnerId::ClassTags(class) => class_tags_type_refs(db, class),
         BodyOwnerId::EnumTags(enm) => enum_tags_type_refs(db, enm),
+        BodyOwnerId::FunctionTags(function) => function_tags_type_refs(db, function),
     }
 }
 
@@ -419,4 +420,13 @@ pub fn enum_tags_type_refs<'db>(
     enm: crate::loc::EnumLoc<'db>,
 ) -> Arc<BodyTypeRefs> {
     owner_body_type_refs(db, crate::body::BodyOwnerId::EnumTags(enm))
+}
+
+/// Per-body type references for a function's typed-tag argument arena.
+#[salsa::tracked(returns(clone))]
+pub fn function_tags_type_refs<'db>(
+    db: &'db dyn crate::Db,
+    function: crate::loc::FunctionLoc<'db>,
+) -> Arc<BodyTypeRefs> {
+    owner_body_type_refs(db, crate::body::BodyOwnerId::FunctionTags(function))
 }

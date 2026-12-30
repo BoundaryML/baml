@@ -128,7 +128,6 @@ jobs:
             ':.github/workflows/nightly-release.yml' \
             ':.github/workflows/cargo-tests.reusable.yaml' \
             ':.github/workflows/compiler-tests.reusable.yaml' \
-            ':.github/workflows/size-gate.reusable.yaml' \
           ; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
@@ -537,30 +536,21 @@ jobs:
 
           scripts/baml-language-version plan --channel nightly --out nightly-release-plan.json
           scripts/baml-language-version stamp --plan nightly-release-plan.json
-          rust_native_crate="$(sed -n 's/^version = "\(.*\)"$/\1/p' \
-            baml_language/sdks/rust/bridge_native/Cargo.toml)"
-          go_toolchain="$(sed -n \
-            's/^const ToolchainVersion = "\(.*\)"$/\1/p' \
-            baml_language/sdks/go/baml_go/version.go)"
-          go_runtime="$(sed -n \
-            's/^const BridgeRuntimeVersion = "\(.*\)"$/\1/p' \
-            baml_language/sdks/go/baml_go/version.go)"
+          baml_version="$(sed -n \
+            's/^pub const CANONICAL_VERSION: &str = "\(.*\)";$/\1/p' \
+            baml_language/crates/baml_version/src/lib.rs)"
           vsix="$(jq -r .version typescript2/app-vscode-ext/package.json)"
-          test "$rust_native_crate" = "$nightly"
-          test "$go_toolchain" = "$nightly"
-          test "$go_runtime" = "v$nightly"
+          test "$baml_version" = "$nightly"
           test "$vsix" = "$nightly"
-          for shipping_version in \
-            "$rust_native_crate" "$go_toolchain" "$vsix"; do
+          for shipping_version in "$baml_version" "$vsix"; do
             test "$shipping_version" != "$canary"
           done
-          test "$go_runtime" != "v$canary"
 
   # Call reusable workflows
   cargo-tests:
     name: "Cargo Tests"
     needs: determine_changes
-    if: needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main'
+    if: needs.determine_changes.outputs.code == 'true' || needs.determine_changes.outputs.sdk_tests == 'true' || github.ref == 'refs/heads/main'
     uses: ./.github/workflows/cargo-tests.reusable.yaml
     # Map repository Actions secrets into the reusable-workflow contract.
     secrets:
@@ -582,22 +572,6 @@ jobs:
     secrets:
       BAML_SCCACHE_R2_ACCESS_KEY_ID: ${{ secrets.BAML_SCCACHE_R2_ACCESS_KEY_ID }}
       BAML_SCCACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.BAML_SCCACHE_R2_SECRET_ACCESS_KEY }}
-
-  size-gate:
-    name: "Size Gate"
-    needs: determine_changes
-    # Disabled: two fat-LTO release builds per push for an advisory comment.
-    # To re-enable, restore the condition below and the schedule in
-    # size-gate-baseline-refresh.yml.
-    if: false # needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/size-gate.reusable.yaml
-    # Structural mapping only; see cargo-tests above.
-    secrets:
-      BAML_SCCACHE_R2_ACCESS_KEY_ID: ${{ secrets.BAML_SCCACHE_R2_ACCESS_KEY_ID }}
-      BAML_SCCACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.BAML_SCCACHE_R2_SECRET_ACCESS_KEY }}
-    permissions:
-      contents: read
-      pull-requests: write
 
   grammar-tests:
     name: "Grammar Tests"
@@ -745,11 +719,6 @@ jobs:
       - documentation-snippets
       - grammar-tests
       - linguist-compile-gate
-      # NOTE: size-gate is intentionally NOT a required gate. It is an
-      # informational signal (PR comment + daily baseline auto-refresh), not
-      # a merge blocker: a size bump must never block the merge queue or force
-      # a full CI re-run. Drift is caught by the daily refresh PR and by
-      # reviewers eyeballing the size-gate comment, not by failing CI here.
     # Only run if something failed or was cancelled (otherwise skip → success)
     if: ${{ failure() || cancelled() }}
     steps:
@@ -784,10 +753,8 @@ jobs:
   #      ships through nightly-release.yml, which cuts one nightly a night at
   #      midnight Seattle time instead of one per merge.
   #
-  # The release deliberately has no `workflow_run` trigger -- crates.io refuses
-  # to mint a Trusted Publishing token for `workflow_run` (and
-  # `pull_request_target`) runs, so a `workflow_run` release can never publish
-  # baml_native.
+  # The release deliberately has no `workflow_run` trigger: dispatching from CI
+  # keeps the same "CI must be green" gate while refusing fork pull requests.
   #
   # Same required-gate set as ci-failure-alert above; keep the two lists in sync.
   dispatch-release:

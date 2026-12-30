@@ -29,8 +29,7 @@
 //! ## Example
 //!
 //! ```ignore
-//! let result = db.check();
-//! for diag in &result.diagnostics {
+//! for diag in &collect_compiler2_diagnostics(&db) {
 //!     println!("{}", diag.message);
 //! }
 //! ```
@@ -54,17 +53,6 @@ use text_size::TextRange;
 use crate::ProjectDatabase;
 
 // ── Project-level collectors ─────────────────────────────────────────────────
-
-/// Result of checking a project, containing diagnostics and metadata for rendering.
-#[derive(Debug)]
-pub struct CheckResult {
-    /// The collected diagnostics.
-    pub diagnostics: Vec<Diagnostic>,
-    /// Maps `FileId` to source text for diagnostic rendering.
-    pub sources: HashMap<FileId, String>,
-    /// Maps `FileId` to file path (for URL generation).
-    pub file_paths: HashMap<FileId, std::path::PathBuf>,
-}
 
 /// Collect all diagnostics from a project using the compiler2 pipeline.
 ///
@@ -400,31 +388,6 @@ pub(crate) fn sort_diagnostics(diagnostics: &mut [Diagnostic]) {
 }
 
 impl ProjectDatabase {
-    /// Check the entire project and return all diagnostics.
-    ///
-    /// This is the centralized entry point for diagnostic collection, replacing
-    /// the duplicated logic in the LSP server and test infrastructure.
-    ///
-    /// Returns a `CheckResult` containing diagnostics and metadata for rendering
-    /// (sources and paths of every checked file, stdlib included).
-    pub fn check(&self) -> CheckResult {
-        let mut sources: HashMap<FileId, String> = HashMap::new();
-        let mut file_paths: HashMap<FileId, std::path::PathBuf> = HashMap::new();
-        for file in baml_compiler2_hir::compiler2_all_files(self) {
-            let file_id = file.file_id(self);
-            sources.insert(file_id, file.written_text(self).to_string());
-            file_paths.insert(file_id, self.file_location(file).to_path_buf());
-        }
-
-        let diagnostics = collect_compiler2_diagnostics(self);
-
-        CheckResult {
-            diagnostics,
-            sources,
-            file_paths,
-        }
-    }
-
     /// Check a single file and return diagnostics for that file only.
     ///
     /// Note: This still requires the full project context for type checking.
@@ -680,6 +643,9 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
         for &enm in baml_compiler2_hir::item_data::file_enums(db, file) {
             owners.push(BodyOwnerId::EnumTags(enm));
         }
+        for &function in baml_compiler2_hir::item_data::file_tagged_functions(db, file) {
+            owners.push(BodyOwnerId::FunctionTags(function));
+        }
         for owner in owners {
             // A scopeless owner (a builtin declaration's parameter
             // defaults) has no parse-taint surface; it still infers.
@@ -687,9 +653,8 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
                 Some(scope) => {
                     let idx = scope.file_scope_id(db).index() as usize;
                     idx < index.scopes.len()
-                        && if matches!(owner, BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_))
-                        {
-                            // Class/enum tags live on the declaration header/fields,
+                        && if owner.is_tags() {
+                            // Tags live on the declaration header/fields,
                             // not inside descendant method bodies.
                             tainted.contains(&idx)
                         } else {
@@ -921,6 +886,14 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
                     },
                 ));
             }
+        }
+        for &func_loc in baml_compiler2_hir::item_data::file_tagged_functions(db, file) {
+            errors.extend(
+                baml_compiler2_hir_ty::tags::checked_function_tags(db, func_loc)
+                    .diagnostics
+                    .iter()
+                    .cloned(),
+            );
         }
         for &func_loc in baml_compiler2_hir::item_data::file_functions(db, file) {
             let signature = baml_compiler2_hir_ty::lower::function_signature(db, func_loc);
@@ -2454,6 +2427,10 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::DefaultParamForwardReference { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::ImplicitUnit { .. } => DiagnosticId::MissingReturnExpression,
         TirTypeError::AliasCycle { .. } => DiagnosticId::AliasCycle,
+        TirTypeError::CyclicAssociatedTypeBinding { .. }
+        | TirTypeError::AssociatedTypeBindingTooLarge { .. } => {
+            DiagnosticId::UnresolvableAssociatedTypeBinding
+        }
         TirTypeError::ClassCycle { .. } => DiagnosticId::ClassCycle,
         TirTypeError::NonExhaustiveMatch { .. } | TirTypeError::NonExhaustiveCatchAll { .. } => {
             DiagnosticId::NonExhaustiveMatch
@@ -2523,9 +2500,9 @@ fn tir_type_error_to_diagnostic_id(
         }
         TirTypeError::BuiltinInterfaceNotABound { .. } => DiagnosticId::BuiltinInterfaceNotABound,
         // A `_` placeholder in a non-inferable position.
-        TirTypeError::CannotInferType | TirTypeError::WildcardInProjectionSubject => {
-            DiagnosticId::WildcardTypeNotAllowed
-        }
+        TirTypeError::CannotInferType
+        | TirTypeError::WildcardInProjectionSubject
+        | TirTypeError::WildcardInAliasArgument => DiagnosticId::WildcardTypeNotAllowed,
         TirTypeError::TypeMustBeKnown { .. } => DiagnosticId::TypeMustBeKnown,
         TirTypeError::ReceiverTypeMustBeKnown { .. } => DiagnosticId::TypeMustBeKnown,
         TirTypeError::AmbiguousImplementation { .. } => DiagnosticId::TypeMustBeKnown,
@@ -2538,6 +2515,7 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::AssociatedTypeConflictsWithGenericParam { .. } => {
             DiagnosticId::DuplicateField
         }
+        TirTypeError::TypeAliasUseTooLarge { .. } => DiagnosticId::TypeAliasUseTooLarge,
         // Generic type-argument constraints.
         TirTypeError::BoundedTypeArgNotConcrete { .. }
         | TirTypeError::MissingAssociatedTypeBindings { .. }
@@ -3890,8 +3868,7 @@ interface Pair<A, B> {
     fn test_check_parse_error() {
         let (db, _file) = single_file("class Foo {");
 
-        let result = db.check();
-        assert!(!result.diagnostics.is_empty());
+        assert!(!collect_compiler2_diagnostics(&db).is_empty());
     }
 
     #[test]

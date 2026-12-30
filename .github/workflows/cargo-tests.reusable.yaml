@@ -134,6 +134,7 @@ jobs:
           --exclude bex2_boundary
           --exclude baml_sdkgen_types
           --exclude "sdkgen_*"
+          --exclude "sdk_test_*"
         working-directory: baml_language
 
       - name: "Run tests with nextest"
@@ -144,6 +145,7 @@ jobs:
           --exclude bex2_boundary
           --exclude baml_sdkgen_types
           --exclude "sdkgen_*"
+          --exclude "sdk_test_*"
         working-directory: baml_language
 
       # These five tests still run in the regular workspace suite. Keep the
@@ -279,6 +281,7 @@ jobs:
           --exclude bex2_boundary
           --exclude baml_sdkgen_types
           --exclude "sdkgen_*"
+          --exclude "sdk_test_*"
         working-directory: baml_language
 
       - name: "Run tests with nextest"
@@ -289,6 +292,7 @@ jobs:
           --exclude bex2_boundary
           --exclude baml_sdkgen_types
           --exclude "sdkgen_*"
+          --exclude "sdk_test_*"
         working-directory: baml_language
 
       - name: "Upload test results on failure"
@@ -505,6 +509,7 @@ jobs:
           --exclude bex2_boundary
           --exclude baml_sdkgen_types
           --exclude "sdkgen_*"
+          --exclude "sdk_test_*"
         working-directory: baml_language
 
       - name: "Preserve workspace Cargo timings"
@@ -519,6 +524,7 @@ jobs:
           --exclude bex2_boundary
           --exclude baml_sdkgen_types
           --exclude "sdkgen_*"
+          --exclude "sdk_test_*"
         working-directory: baml_language
 
       - name: "Run non-VM CLI tests (windows)"
@@ -1064,7 +1070,7 @@ jobs:
         uses: ./.github/actions/setup-mise
         with:
           cache: ${{ !startsWith(matrix.runs-on, 'trunk=') }}
-          install_args: "sccache direnv python uv node go cargo:cargo-nextest"
+          install_args: "sccache direnv python uv node npm:pnpm go ast-grep cargo:cargo-nextest"
 
       - name: "Verify toolchains"
         run: |
@@ -1072,7 +1078,9 @@ jobs:
           python3 --version
           uv --version
           node --version
+          pnpm --version
           go version
+          ast-grep --version
 
       - uses: Swatinem/rust-cache@v2
         if: ${{ !startsWith(matrix.runs-on, 'trunk=') }}
@@ -1156,22 +1164,26 @@ jobs:
       # Build the shared-library runtime (`libbex2_boundary.a` with `--features
       # library`), all stdlib static archives, and `baml-cli` once per platform
       # so every boundary and SDK E2E suite reuses them without rebuilding.
-      - name: "Build native boundary library, stdlib archives, and baml-cli"
+      - name: "Build native boundary library, runtime library, stdlib archives, and baml-cli"
         run: |
           set -euo pipefail
           cargo build -p bex2_boundary --features library
           mkdir -p "$RUNNER_TEMP/native-sdk-libs"
           cp target/debug/libbex2_boundary.a "$RUNNER_TEMP/native-sdk-libs/libbex2_boundary.a"
+          cargo build -p bex2_runtime --features entry,checks
+          cp target/debug/libbex2_runtime.a "$RUNNER_TEMP/native-sdk-libs/libbex2_runtime.a"
           cargo build -p baml_cli --bin baml-cli
           cargo build --lib \
             -p std_core -p std_env -p std_io -p std_sys -p std_process \
             -p std_fs -p std_net -p std_http -p std_ws -p std_json \
             -p std_time -p std_random -p std_regex -p std_crypto -p std_csv \
-            -p std_toml -p std_yaml -p std_glob -p std_archive -p std_sap
+            -p std_toml -p std_url -p std_yaml -p std_glob -p std_archive -p std_sap
           {
             echo "BAML_CLI=$(pwd)/target/debug/baml-cli"
             echo "BAML_BOUNDARY_LIB=$RUNNER_TEMP/native-sdk-libs/libbex2_boundary.a"
+            echo "BAML_RUNTIME_LIB=$RUNNER_TEMP/native-sdk-libs/libbex2_runtime.a"
             echo "BAML_NATIVE_STD_LIB_DIR=$(pwd)/target/debug"
+            echo "BAML_RUNTIME_LIB_PREBUILT=1"
           } >> "$GITHUB_ENV"
         working-directory: baml_language
 
@@ -1190,11 +1202,32 @@ jobs:
             -p sdkgen_rust
         working-directory: baml_language
 
-      - name: "Run Go bamllib unit tests"
-        run: go test ./...
-        working-directory: baml_language/sdks/go/baml_go/bamllib
+      - name: "Run Go runtime unit tests"
+        run: |
+          set -euo pipefail
+          (cd baml_language/sdks/go/baml_go && go test ./...)
+          (cd baml_language/sdks/go/baml_go/bamllib && go test ./...)
 
-      - name: "Run live native SDK E2E tests (Python, TypeScript, Go, Rust)"
+      - name: "Run unified cross-language native SDK test suites"
+        run: |
+          set -euo pipefail
+          cargo nextest run \
+            -p sdk_test_python_pydantic2 \
+            -p sdk_test_typescript \
+            -p sdk_test_go \
+            -p sdk_test_rust
+        working-directory: baml_language
+
+      - name: "Run cross-SDK test parity lint"
+        if: matrix.os-label == 'linux'
+        env:
+          BAML_CLI_ALLOW_DIRECT: "1"
+        run: |
+          set -euo pipefail
+          baml_language/target/debug/baml-cli test --project-dir tools/sdk-parity-lint
+          tools/sdk-parity-lint/run --output "$RUNNER_TEMP/parity_analysis.new.md"
+
+      - name: "Run bridge-specific native CLI E2E tests"
         env:
           BAML_NATIVE_E2E_PYTHON: ${{ runner.temp }}/native-sdk-py-venv/bin/python
           BAML_NATIVE_E2E_NODE_MODULES: ${{ runner.temp }}/native-sdk-node/node_modules
@@ -1224,9 +1257,6 @@ jobs:
           name: sccache-stats-native-sdk-e2e-${{ matrix.target }}
           path: sccache-stats-native-sdk-e2e-${{ matrix.target }}.json
           if-no-files-found: ignore
-
-  # Size-gate jobs live in size-gate.reusable.yaml — they are intentionally
-  # decoupled from cargo-tests so a violation never blocks the test workflow.
 
   cargo-doc:
     name: "cargo doc"

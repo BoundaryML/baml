@@ -2,7 +2,7 @@
 //! Borsh bytes) and runtime pointer-table index maps shared by Cranelift and
 //! WebAssembly backends.
 
-use std::{hash::Hash, mem::offset_of};
+use std::hash::Hash;
 
 use baml_bcu::{
     FuncId, FuncKey, LocalTypeDecl, TypeDefId, WellKnownType, mangle_class_symbol,
@@ -15,8 +15,8 @@ use bex2_abi::{
     PANIC_BIT, STATIC_WELL_KNOWN_NONE, StaticClassDesc, StaticEnumDesc, StaticEnumVariantDesc,
     StaticFieldDesc, StaticFnParamTypeDesc, StaticFuncDesc, StaticGlobalDesc, StaticImplRuleDesc,
     StaticInterfaceBoundDesc, StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc,
-    StaticPackageKind, StaticParamDesc, StaticProgramMetadata, StaticRuntimeTables, StaticTagDesc,
-    StaticTypeAliasDesc, StaticTypeDesc, StaticWellKnown, WellKnownClass, truncate_class_tag,
+    StaticPackageKind, StaticParamDesc, StaticProgramMetadata, StaticTagDesc, StaticTypeAliasDesc,
+    StaticTypeDesc, StaticWellKnown, WellKnownClass, truncate_class_tag,
 };
 use bex2_heap_types::{SmallStringObject, TypeTag};
 use rustc_hash::FxHashMap;
@@ -30,7 +30,7 @@ use crate::{
 };
 
 /// A writable `.bss` pointer table populated at startup by
-/// `baml_rt_init_static_metadata` and described by [`StaticRuntimeTables`].
+/// `baml_rt_init_static_metadata` and described by [`bex2_abi::StaticRuntimeTables`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeTable {
     Classes,
@@ -63,23 +63,6 @@ impl RuntimeTable {
             Self::Types => "types",
             Self::Funcs => "funcs",
             Self::Strings => "strings",
-        }
-    }
-
-    /// `(ptr, count)` field offsets in [`StaticRuntimeTables`].
-    pub const fn fields(self) -> (usize, usize) {
-        type T = StaticRuntimeTables;
-        match self {
-            Self::Classes => (offset_of!(T, classes_ptr), offset_of!(T, class_count)),
-            Self::Enums => (offset_of!(T, enums_ptr), offset_of!(T, enum_count)),
-            Self::Variants => (offset_of!(T, variants_ptr), offset_of!(T, variant_count)),
-            Self::Interfaces => (
-                offset_of!(T, interfaces_ptr),
-                offset_of!(T, interface_count),
-            ),
-            Self::Types => (offset_of!(T, types_ptr), offset_of!(T, type_count)),
-            Self::Funcs => (offset_of!(T, funcs_ptr), offset_of!(T, func_count)),
-            Self::Strings => (offset_of!(T, strings_ptr), offset_of!(T, string_count)),
         }
     }
 }
@@ -575,6 +558,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                 params,
                 ret_ty_idx,
                 throws_ty_idx,
+                tags: Vec::new(),
             },
         );
         raw_func_idx.insert(fid, idx);
@@ -875,9 +859,27 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                 params,
                 ret_ty_idx,
                 throws_ty_idx,
+                tags: Vec::new(),
             },
         );
         lambda_func_idx.insert(spec.id, idx);
+    }
+
+    // 4c. Tags of every interned function. `reach` made each thunk a function
+    //     value, so step 3 has interned them all.
+    for (&fid, &idx) in &raw_func_idx {
+        functions[idx as usize].tags = program
+            .func(fid)
+            .1
+            .tags
+            .iter()
+            .filter_map(|entry| {
+                Some(StaticTagDesc {
+                    tag_class_idx: *class_idx.get(&entry.tag_class)?,
+                    build_func_idx: *raw_func_idx.get(&entry.thunk)?,
+                })
+            })
+            .collect();
     }
 
     // 5. Deduplicated StaticTypeDescs.

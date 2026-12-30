@@ -13,12 +13,16 @@ enum Color {
   Red
 }
 
-// Nothing applies to an interface, its fields, or a function.
+// Nothing applies to an interface or its fields.
 @custom
 interface Shaped {
   @custom
   label: string
 }
+
+// A type alias takes no attributes at all.
+@custom
+type Alias = string
 
 @internal.uses(vm)
 function helper(value: string) -> string {

@@ -16,7 +16,7 @@ use text_size::TextRange;
 // ── Attributes / Typed Tags ─────────────────────────────────────
 
 /// Lowered argument expressions for all `@` tags on a declaration
-/// (a class and its fields, or an enum and its variants).
+/// (a class and its fields, an enum and its variants, or a function).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagExprs {
     pub exprs: ExprBody,
@@ -29,10 +29,6 @@ impl TagExprs {
             exprs: ExprBody::default(),
             source_map: AstSourceMap::default(),
         }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.exprs.exprs.is_empty()
     }
 }
 
@@ -1919,6 +1915,8 @@ pub struct FunctionDef {
     pub rust_crate_span: Option<TextRange>,
     /// Declaration-only trace policy; resolved in the declaration scope.
     pub trace_hook: Option<TraceHookDirective>,
+    pub attributes: Vec<TagAttr>,
+    pub tag_exprs: TagExprs,
     pub span: TextRange,
     pub name_span: TextRange,
 }

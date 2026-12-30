@@ -588,6 +588,15 @@ fn dynamic(r: &mut Reader<'_>, linked: &Linked, depth: usize) -> Result<Value, D
             }
             Value::Tuple(items)
         }
+        tag::TYPED_TUPLE => {
+            let _carried = r.bytes()?;
+            let n = r.count()?;
+            let mut items = Vec::with_capacity(r.capacity(n));
+            for _ in 0..n {
+                items.push(dynamic(r, linked, d)?);
+            }
+            Value::Tuple(items)
+        }
         tag::INSTANCE => {
             let id = r.u32()?;
             instance(r, linked, id, &[], d)?

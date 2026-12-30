@@ -37,23 +37,15 @@ pub(super) fn is_tuple_start(mut chars: impl Iterator<Item = char>) -> Result<bo
         }
         match c {
             '"' | '\'' | '`' => quote = Some(c),
-            '(' => {
+            '(' | '[' | '{' => {
                 if stack.len() >= MAX_COLLECTION_DEPTH {
                     return Err(JsonishError::DepthLimitReached);
                 }
-                stack.push(')');
-            }
-            '[' => {
-                if stack.len() >= MAX_COLLECTION_DEPTH {
-                    return Err(JsonishError::DepthLimitReached);
-                }
-                stack.push(']');
-            }
-            '{' => {
-                if stack.len() >= MAX_COLLECTION_DEPTH {
-                    return Err(JsonishError::DepthLimitReached);
-                }
-                stack.push('}');
+                stack.push(match c {
+                    '(' => ')',
+                    '[' => ']',
+                    _ => '}',
+                });
             }
             ')' | ']' | '}' => {
                 if stack.pop() != Some(c) {

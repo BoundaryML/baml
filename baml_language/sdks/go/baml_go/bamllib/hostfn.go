@@ -84,6 +84,9 @@ func (l *Library) answerEvent(ctx context.Context, call, reply, fnID uint64, fn 
 	rb := replyPool.Get().(*replyBuf)
 	rb.w.reset()
 	rb.w.lib = l
+	if fn != nil {
+		rb.w.prog = fn.prog
+	}
 	l.invoke(ctx, fnID, fn, args, &rb.w, func(status uint32) {
 		l.hv.endRead(read)
 		rc := l.api.hostReply(reply, status, rb)
@@ -176,6 +179,16 @@ func (w *Writer) ArgumentError(p *Program, err error) uint32 {
 // back end reports it.
 func (w *Writer) ContractViolation(p *Program, message string) uint32 {
 	return w.PanicReply(p, "baml.panics.HostContractViolation", message)
+}
+
+// ResultError answers a host call whose return value failed to encode:
+// wire-depth limits surface as baml.panics.SdkPanic (a bridge failure),
+// while type/contract mismatches surface as baml.panics.HostContractViolation.
+func (w *Writer) ResultError(p *Program, err error) uint32 {
+	if strings.Contains(err.Error(), "nested deeper than") {
+		return w.PanicReply(p, "baml.panics.SdkPanic", err.Error())
+	}
+	return w.ContractViolation(p, "the callable's result does not inhabit its declared type: "+err.Error())
 }
 
 // PanicReply answers with a panic of class className (a baml.panics class

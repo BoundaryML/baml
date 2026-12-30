@@ -2071,15 +2071,27 @@ fn finish<T, E>(
                 // At its declared throws type, where a union names its member.
                 Some(ty) => super::value::decode_declared(&mut first, ty),
                 None => decode_dynamic(&mut first),
-            }
-            .unwrap_or_else(|e| Value::String(format!("<undecodable: {e}>")));
-            let mut r = Reader::new(bytes, linked)
+            };
+            let (value, value_end, trace) = match value {
+                Ok(v) => {
+                    let end = first.position();
+                    let trace = read_trace(&mut first);
+                    (v, end, trace)
+                }
+                Err(e) => (
+                    Value::String(format!("<undecodable: {e}>")),
+                    bytes.len(),
+                    Vec::new(),
+                ),
+            };
+            let value_bytes = &bytes[..value_end];
+            let mut r = Reader::new(value_bytes, linked)
                 .with_declared(throws)
                 .with_handles(&handles);
             match thrown(&mut r) {
                 Ok(Some(e)) if r.finish().is_ok() => Err(Error::Thrown {
                     value: Box::new(e),
-                    trace: Vec::new(),
+                    trace,
                     thrown: ThrownValue::new(value),
                 }),
                 // A thrown value of a type the library changed: never
@@ -2088,19 +2100,31 @@ fn finish<T, E>(
                 _ => Err(Error::Runtime {
                     class_name: value.error_class_name(),
                     message: value.message(),
-                    trace: Vec::new(),
+                    trace,
                     thrown: ThrownValue::new(value),
                 }),
             }
         }
         PANICKED => {
-            let value = dynamic(linked, bytes);
+            let mut r = Reader::new(bytes, linked);
+            let (value, value_end, trace) = match decode_dynamic(&mut r) {
+                Ok(v) => {
+                    let end = r.position();
+                    let trace = read_trace(&mut r);
+                    (v, end, trace)
+                }
+                Err(e) => (
+                    Value::String(format!("<undecodable: {e}>")),
+                    bytes.len(),
+                    Vec::new(),
+                ),
+            };
             let message = value.message();
             Err(Error::Panic {
                 class_name: value.error_class_name(),
-                thrown: ThrownValue::panic(value, &message).with_bytes(bytes),
+                thrown: ThrownValue::panic(value, &message).with_bytes(&bytes[..value_end]),
                 message,
-                trace: Vec::new(),
+                trace,
             })
         }
         EXITED => {
@@ -2137,6 +2161,24 @@ fn finish<T, E>(
     }
 }
 
+fn read_trace(r: &mut Reader<'_>) -> Vec<String> {
+    if r.remaining() < 4 {
+        return Vec::new();
+    }
+    let Ok(n) = r.u32() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        let Ok(line) = r.string() else {
+            break;
+        };
+        out.push(line);
+    }
+    out
+}
+
+#[allow(dead_code)]
 fn dynamic(linked: &Arc<Linked>, bytes: &[u8]) -> Value {
     let mut r = Reader::new(bytes, linked);
     decode_dynamic(&mut r).unwrap_or_else(|e| Value::String(format!("<undecodable: {e}>")))

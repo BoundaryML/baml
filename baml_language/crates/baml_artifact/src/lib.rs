@@ -243,7 +243,12 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// the discriminants after the two variants move down.
 /// Version 60: BEP-10010 `macro function` — `FunctionOrigin::Macro`, and
 /// `BcuMeta` gained `quote_files: Vec<QuoteFile>`.
-pub const FORMAT_VERSION: u32 = 60;
+/// Version 61: functions take typed `@` tags — `LocalFunc` gained `tags`,
+/// `FuncKey` gained `FunctionTagThunk`, and `StaticFuncDesc` gained `tags`.
+/// Version 62: a type in a package's interface never holds a use of a generic
+/// type alias: `Ty::GenericTypeAlias` is gone, and an exported type has the
+/// alias's body in its place.
+pub const FORMAT_VERSION: u32 = 62;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.
@@ -405,12 +410,6 @@ pub fn encode_with_format_for_test<T: BorshSerialize>(
         message: error.to_string(),
     })?;
     encode_payload_with_metadata(artifact_format, BUILD_FINGERPRINT, kind, &payload)
-        .map(|(artifact, _)| artifact)
-}
-
-/// Wrap an already-serialized payload in a versioned artifact envelope.
-pub fn encode_payload(kind: ArtifactKind, payload: &[u8]) -> Result<Vec<u8>, Error> {
-    encode_payload_with_metadata(FORMAT_VERSION, BUILD_FINGERPRINT, kind, payload)
         .map(|(artifact, _)| artifact)
 }
 

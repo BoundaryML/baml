@@ -15,7 +15,7 @@ pub mod visit;
 use std::fmt;
 
 use baml_base::{Name, RustDirectives};
-pub use baml_type::{BuiltinKind, CallLayout, ClassCrossing};
+pub use baml_type::{BuiltinKind, CallLayout, ClassCrossing, FunctionParamMode};
 use borsh::{BorshDeserialize, BorshSerialize};
 pub use heap_op::{
     AllocHeapOp, BuiltinEscapeEffect, CallHeapOp, FallibleHeapOp, HeapEscapeEffect,
@@ -277,11 +277,6 @@ impl MirFunctionBody {
         self.blocks
             .iter()
             .filter_map(|block| block.landing.map(|landing| (block.id, landing)))
-    }
-
-    /// Whether `block` is a handler block.
-    pub fn is_handler(&self, block: BlockId) -> bool {
-        self.blocks[block.0].landing.is_some()
     }
 
     /// Iterate `(handler_block, error_local)` pairs, one per handler.
@@ -1324,11 +1319,6 @@ impl Operand {
     /// Create a copy operand from a local.
     pub fn copy_local(local: Local) -> Self {
         Operand::Copy(Place::Local(local))
-    }
-
-    /// Create a constant operand.
-    pub fn constant(c: Constant) -> Self {
-        Operand::Constant(c)
     }
 }
 

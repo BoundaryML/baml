@@ -487,11 +487,6 @@ mod tests {
                     .iter()
                     .any(|(n, idx)| n == &Name::new("b") && *idx == 1)
             );
-
-            // scope_bindings_query also works using the pre-interned ScopeId
-            let scope_id = index.scope_ids[i];
-            let bindings2 = baml_compiler2_hir::scope_bindings_query(&db, scope_id);
-            assert_eq!(bindings2.params.len(), 2);
         } else {
             panic!("No Function scope found in index");
         }
@@ -1292,15 +1287,15 @@ builtin function intrinsic_fn() -> int
     }
 
     #[test]
-    fn an_attribute_before_a_function_is_a_parse_error() {
+    fn an_attribute_before_a_type_alias_is_a_parse_error() {
         use baml_compiler2_hir::diagnostic::Hir2Diagnostic;
 
-        // A function takes no attributes, so the parser reports it and HIR
+        // A type alias takes no attributes, so the parser reports it and HIR
         // never sees an attribute to reject.
         let mut db = make_db();
         let file = db.file(
-            "user_function_attr.baml",
-            "@internal.uses(vm)\nfunction helper(value: string) -> string {\n  value\n}",
+            "user_type_alias_attr.baml",
+            "@internal.uses(vm)\ntype T = string\n",
         );
 
         let errors = baml_parser::typed_parse_errors(&db, file);

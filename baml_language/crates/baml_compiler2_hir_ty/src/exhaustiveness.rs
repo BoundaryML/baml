@@ -423,19 +423,6 @@ fn write_ty_identity<N: baml_type::Head + CtorHead>(out: &mut String, ty: &Ty<N>
         Ty::TypeAlias(qtn) => {
             let _ = write!(out, "A:{}", qtn.ctor_identity());
         }
-        Ty::GenericTypeAlias(qtn, args) => {
-            let _ = write!(out, "A:{}", qtn.ctor_identity());
-            if !args.is_empty() {
-                out.push('<');
-                for (i, arg) in args.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    write_ty_identity(out, arg);
-                }
-                out.push('>');
-            }
-        }
         Ty::TypeVar(name) => {
             let _ = write!(out, "V:{name}");
         }

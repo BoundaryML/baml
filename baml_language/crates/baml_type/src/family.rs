@@ -42,21 +42,21 @@ use crate::{
 ty_family! {
     pointers crate::refs;
 
-    axes { concrete, abstract, literal, never, typevar, projection, lower, infer, error, special, generic_alias, frame, media }
+    axes { concrete, abstract, literal, never, typevar, projection, lower, infer, error, special, frame, media }
 
     // The FINALIZED compiler type: what type checking hands downstream (TIR
     // facts, throw-facts persistence, the normalize oracle, MIR input). It can
     // carry the `Error` sentinel — a diagnosed failure is a legitimate final
     // answer — but not an inference hole: a `_` is a question, and finalized
     // types are answers. Holes live in `LoweringTy` only.
-    type Ty                 { includes: [concrete, abstract, literal, never, typevar, projection, error, special, generic_alias],        child: Self, head: DefaultCompilerHead }
+    type Ty                 { includes: [concrete, abstract, literal, never, typevar, projection, error, special],        child: Self, head: DefaultCompilerHead }
     // The pre-inference lowering type: `Ty` plus the `_` hole (`Infer`). The
     // output vocabulary of pure type-expression lowering, consumed by the two
     // policy folds — signatures reject holes (`reject_holes`), inference
     // instantiates them as fresh table variables (`instantiate_holes`). The
     // widest plain member, so the hand-written renderer lives here and every
     // narrower member renders through its upcast.
-    type LoweringTy         { includes: [concrete, abstract, literal, never, typevar, projection, lower, error, special, generic_alias], child: Self, head: DefaultCompilerHead }
+    type LoweringTy         { includes: [concrete, abstract, literal, never, typevar, projection, lower, error, special], child: Self, head: DefaultCompilerHead }
     type RuntimeTy          { includes: [concrete, abstract, literal, never, typevar, projection, special],               child: Self }
     // A deep, generator-independent public API type. Unlike `RealizedTy`, it
     // retains named type variables for generic declarations. It carries an
@@ -96,7 +96,7 @@ ty_family! {
     // by construction. Excluded from the conversion matrix and walkers; its
     // boundary conversions (total interning, fallible finalization) are
     // hand-written in `interned.rs` alongside the pool.
-    type InferTy            { includes: [concrete, abstract, literal, never, typevar, projection, infer, error, special, generic_alias], child: interned(crate::interned::Ty), head: DefaultCompilerHead }
+    type InferTy            { includes: [concrete, abstract, literal, never, typevar, projection, infer, error, special], child: interned(crate::interned::Ty), head: DefaultCompilerHead }
 
     satellite FunctionParamTy<N: Clone = TypeName> {
         pub name: Option<Name>,
@@ -117,10 +117,6 @@ ty_family! {
                 ty,
                 mode: FunctionParamMode::Optional,
             }
-        }
-
-        pub fn is_required(&self) -> bool {
-            matches!(self.mode, FunctionParamMode::Required)
         }
 
         pub fn is_optional(&self) -> bool {
@@ -366,10 +362,6 @@ ty_family! {
         } = 37,
         #[axis(concrete)]
         Tuple(Box<[Ty<N>]>) = 38,
-        /// A generic type alias application (`Message<Event>`). Present only in
-        /// compiler-side types; expands before `lower_to_runtime`.
-        #[axis(generic_alias)]
-        GenericTypeAlias(N, Box<[Ty<N>]>) = 39,
         /// A fresh [`Self::EnumVariant`]: the type of a written `Color.Red`,
         /// which widens to `Color` where a fresh literal widens to its
         /// primitive. Only inference widens, so only its types say so; every
@@ -730,30 +722,6 @@ mod tests {
         assert_eq!(
             RealizedTy::try_from(&t),
             Err(NotRealizedTy { variant: "TypeVar" })
-        );
-    }
-
-    /// Codegen types carry media, which no compiler or runtime member does:
-    /// read as one of those, a kind is its `baml.media` class and media of
-    /// any kind is the interface those classes implement.
-    #[test]
-    fn codegen_media_reads_as_what_it_names() {
-        let codegen = CodegenTy::List(Box::new(CodegenTy::Media(MediaKind::Image)));
-        assert_eq!(codegen.to_string(), "image[]");
-        assert_eq!(
-            codegen.to_runtime(),
-            RuntimeTy::List(Box::new(RuntimeTy::Class(
-                TypeName::from_dotted_path("baml.media.Image"),
-                Box::new([])
-            )))
-        );
-        assert_eq!(
-            CodegenTy::Media(MediaKind::Generic).to_runtime(),
-            RuntimeTy::Interface(
-                TypeName::from_dotted_path(MediaKind::INTERFACE_NAME),
-                Box::new([]),
-                Box::new([])
-            )
         );
     }
 

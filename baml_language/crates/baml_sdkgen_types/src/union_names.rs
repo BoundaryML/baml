@@ -306,45 +306,9 @@ impl<'p> UnionNamer<'p> {
                 _ => ty.clone(),
             },
             Ty::Literal(value, _) => Ty::Literal(value.clone(), Freshness::Regular),
-            Ty::List(inner) => Ty::List(Box::new(self.canonical(inner))),
-            Ty::Map { key, value } => Ty::Map {
-                key: Box::new(self.canonical(key)),
-                value: Box::new(self.canonical(value)),
-            },
-            Ty::Tuple(items) => Ty::Tuple(items.iter().map(|t| self.canonical(t)).collect()),
-            Ty::Class(name, args) => Ty::Class(
-                name.clone(),
-                args.iter().map(|t| self.canonical(t)).collect(),
-            ),
-            Ty::Interface(name, generics, assoc) => Ty::Interface(
-                name.clone(),
-                generics.iter().map(|t| self.canonical(t)).collect(),
-                assoc
-                    .iter()
-                    .map(|(k, t)| (k.clone(), self.canonical(t)))
-                    .collect(),
-            ),
-            Ty::Future(value, error) => Ty::Future(
-                Box::new(self.canonical(value)),
-                Box::new(self.canonical(error)),
-            ),
-            Ty::Function {
-                params,
-                ret,
-                throws,
-            } => Ty::Function {
-                params: params
-                    .iter()
-                    .map(|p| {
-                        let mut p = p.clone();
-                        p.ty = self.canonical(&p.ty);
-                        p
-                    })
-                    .collect(),
-                ret: Box::new(self.canonical(ret)),
-                throws: Box::new(self.canonical(throws)),
-            },
-            _ => ty.clone(),
+            // Carried as written: aliases inside it are not expanded.
+            Ty::AssociatedTypeProjection { .. } => ty.clone(),
+            _ => ty.map_children(&mut |child| self.canonical(child)),
         }
     }
 

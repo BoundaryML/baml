@@ -28,8 +28,8 @@ type Manifest struct {
 	// to the running executable.
 	DefaultLibraryDir string
 	Functions         []FuncSpec
-	Types          []TypeSpec
-	Sites          []SiteSpec
+	Types             []TypeSpec
+	Sites             []SiteSpec
 	// NewError builds the Go error for a thrown or panicking BAML value
 	// (kind is "error" or "panic"), so it is the same error the package's
 	// other back end returns. payload is the value as the library sent it
@@ -122,6 +122,8 @@ type Program struct {
 	// instances holds generic functions' instances (see InstanceOf).
 	instances   sync.Map
 	anyEncoders map[reflect.Type]func(*Writer, any, int)
+	tupleByKey  map[string]func(*Reader, int) any
+	exactTuples map[int][]func(*Reader, int) any
 }
 
 type funcSlot struct {
@@ -157,6 +159,50 @@ func (p *Program) RegisterDecoder(t int, decode func(*Reader, int) any) {
 		p.pendingDecoders = map[int]func(*Reader, int) any{}
 	}
 	p.pendingDecoders[t] = decode
+}
+
+// RegisterTuple tells the program how to decode a generated Go tuple struct
+// from self-describing tuple bytes (after the tag and any carried descriptor
+// have been consumed). key is the canonical tuple key (e.g. "tuple(int,string)");
+// exact is true when every slot is a concrete type that crosses with TagTuple.
+func (p *Program) RegisterTuple(key string, arity int, exact bool, decode func(*Reader, int) any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.tupleByKey == nil {
+		p.tupleByKey = map[string]func(*Reader, int) any{}
+	}
+	p.tupleByKey[key] = decode
+	if exact {
+		if p.exactTuples == nil {
+			p.exactTuples = map[int][]func(*Reader, int) any{}
+		}
+		p.exactTuples[arity] = append(p.exactTuples[arity], decode)
+	}
+}
+
+func (p *Program) tupleDecoderByKey(key string) (func(*Reader, int) any, bool) {
+	if p == nil {
+		return nil, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	dec, ok := p.tupleByKey[key]
+	return dec, ok
+}
+
+func (p *Program) exactTupleDecoders(arity int) []func(*Reader, int) any {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	list := p.exactTuples[arity]
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]func(*Reader, int) any, len(list))
+	copy(out, list)
+	return out
 }
 
 // SetConfig sets how the library is started. Call it before the first call.
@@ -724,6 +770,7 @@ func (p *Program) newCall(ctx context.Context, timeout time.Duration) *Call {
 	c := callPool.Get().(*Call)
 	c.p = p
 	c.args.lib = p.lib
+	c.args.prog = p
 	// A WithOptions timeout is the call's own deadline in the library, kept
 	// apart from the caller's context, as with the default back end: when
 	// it ends the call, the call fails with the panic baml.panics.Cancelled,

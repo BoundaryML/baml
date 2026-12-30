@@ -653,6 +653,105 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0001
 
   × mismatched types
+     ╭─[spelling.baml:105:22]
+ 105 │ const GLOBAL: int? = "s";
+     ·                      ─┬─
+     ·                       ╰── expected `int?`, found `"s"`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[spelling.baml:107:35]
+ 107 │ ╭─▶ function fields(f: Fields) -> int {
+ 108 │ │       let written = Fields { unit: 1, optional: "s" };
+ 109 │ │       let a: int = f.unit;
+ 110 │ │       let b: int = f.optional;
+ 111 │ │       let c: int = GLOBAL;
+ 112 │ │       let Fields { optional: let bound } = f;
+ 113 │ │       bound
+ 114 │ ├─▶ }
+     · ╰──── expected `int`, found `int | null`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[spelling.baml:108:34]
+ 108 │     let written = Fields { unit: 1, optional: "s" };
+     ·                                  ┬
+     ·                                  ╰── expected `()`, found `1`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[spelling.baml:108:47]
+ 108 │     let written = Fields { unit: 1, optional: "s" };
+     ·                                               ─┬─
+     ·                                                ╰── expected `int?`, found `"s"`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[spelling.baml:109:18]
+ 109 │     let a: int = f.unit;
+     ·                  ───┬──
+     ·                     ╰── expected `int`, found `()`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[spelling.baml:110:18]
+ 110 │     let b: int = f.optional;
+     ·                  ─────┬────
+     ·                       ╰── expected `int`, found `int?`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[spelling.baml:111:18]
+ 111 │     let c: int = GLOBAL;
+     ·                  ───┬──
+     ·                     ╰── expected `int`, found `int?`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[spelling.baml:118:63]
+ 118 │ ╭─▶ function reordered(a: void | int, b: (string | int)?) -> bool {
+ 119 │ │       let x: bool = a;
+ 120 │ │       b
+ 121 │ ├─▶ }
+     · ╰──── expected `bool`, found `(int | string)?`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[spelling.baml:119:19]
+ 119 │     let x: bool = a;
+     ·                   ┬
+     ·                   ╰── expected `bool`, found `int | void`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[spelling.baml:127:53]
+ 127 │ ╭─▶ function pinned(source: Source<Item = void>) -> int {
+ 128 │ │       source
+ 129 │ ├─▶ }
+     · ╰──── expected `int`, found `Source<Item = void>`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
     ╭─[unit_expected.baml:10:3]
  10 │   produce()
     ·   ────┬────

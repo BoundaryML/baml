@@ -77,9 +77,8 @@ fn tag_position_for(position: AttributePosition) -> Option<TagPosition> {
         AttributePosition::ClassField => Some(TagPosition::Field),
         AttributePosition::Enum => Some(TagPosition::Enum),
         AttributePosition::EnumVariant => Some(TagPosition::Variant),
-        AttributePosition::Interface
-        | AttributePosition::InterfaceField
-        | AttributePosition::Function => None,
+        AttributePosition::Function => Some(TagPosition::Function),
+        AttributePosition::Interface | AttributePosition::InterfaceField => None,
     }
 }
 

@@ -502,6 +502,7 @@ fn bcu_validate_rejects_unresolved_rvalue_site() {
             has_trace_hook: false,
             inline_scopes: Vec::new(),
         },
+        tags: Vec::new(),
     });
     let tables = BcuModuleTables {
         meta_digest: Default::default(),
@@ -586,6 +587,7 @@ fn bcu_validate_rejects_out_of_bounds_package_const() {
             has_trace_hook: false,
             inline_scopes: Vec::new(),
         },
+        tags: Vec::new(),
     });
     let tables = BcuModuleTables {
         meta_digest: Default::default(),

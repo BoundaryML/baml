@@ -25,6 +25,7 @@
 // end; handle types (files, streams, media...) are placeholders that throw.
 
 import { AsyncResource } from "node:async_hooks";
+import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,6 +43,7 @@ import {
   BamlAbortError,
   BamlInvalidArgumentError,
   decodeTyped,
+  OMITTED,
   beginArgs,
   BamlCancelledError,
   BamlError,
@@ -1461,16 +1463,205 @@ class Placeholder {
   }
 }
 
-/** Media values need handles, which the native library does not have yet. */
-class MediaPlaceholder extends Placeholder {
-  static fromUrl(..._args: unknown[]): never {
-    return unavailable(`${this.name}.fromUrl`);
+function mediaMimeFor(source: string, fallback: string): string {
+  let p = source;
+  if (source.includes("://")) {
+    const q = p.indexOf("?");
+    if (q >= 0) p = p.slice(0, q);
+    const f = p.indexOf("#");
+    if (f >= 0) p = p.slice(0, f);
   }
-  static fromBase64(..._args: unknown[]): never {
-    return unavailable(`${this.name}.fromBase64`);
+  const dot = p.lastIndexOf(".");
+  const ext = dot >= 0 ? p.slice(dot + 1) : "";
+  if (ext.includes("/") || ext.includes("\\")) return fallback;
+  const audio = fallback.startsWith("audio/");
+  switch (ext.toLowerCase()) {
+    case "jpg":
+    case "jpeg":
+      return "image/jpeg";
+    case "png":
+      return "image/png";
+    case "webp":
+      return "image/webp";
+    case "gif":
+      return "image/gif";
+    case "svg":
+      return "image/svg+xml";
+    case "wav":
+      return "audio/wav";
+    case "mp3":
+      return "audio/mpeg";
+    case "flac":
+      return "audio/flac";
+    case "ogg":
+      return "audio/ogg";
+    case "webm":
+      return audio ? "audio/webm" : "video/webm";
+    case "mov":
+      return "video/quicktime";
+    case "mp4":
+      return audio ? "audio/mp4" : "video/mp4";
+    case "avi":
+      return "video/x-msvideo";
+    case "mkv":
+      return audio ? "audio/x-matroska" : "video/x-matroska";
+    case "pdf":
+      return "application/pdf";
+    default:
+      return fallback;
   }
-  static fromFile(..._args: unknown[]): never {
-    return unavailable(`${this.name}.fromFile`);
+}
+
+function mediaFileName(filePath: string): string | null {
+  let trimmed = filePath;
+  while (trimmed.length > 1 && (trimmed.endsWith("/") || trimmed.endsWith("\\"))) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  const base = path.basename(trimmed);
+  if (base === "" || base === "/" || base === "..") return null;
+  return base;
+}
+
+class BamlMedia {
+  static _defaultMime = "application/octet-stream";
+  static _defaultUrlMime: string | null = null;
+  _url: string | null;
+  _bytes: Uint8Array | null;
+  _base64: string | null;
+  _mime_type: string | null;
+  _name: string | null;
+
+  constructor() {
+    throw new TypeError(
+      `${new.target.name} cannot be constructed directly; use fromUrl, fromBase64, fromBytes, or fromFile`,
+    );
+  }
+
+  static _make<T extends BamlMedia>(
+    this: (new () => T) & typeof BamlMedia,
+    fields: {
+      url?: string | null;
+      bytes?: Uint8Array | null;
+      base64?: string | null;
+      mimeType?: string | null;
+      name?: string | null;
+    },
+  ): T {
+    const obj = Object.create(this.prototype) as T;
+    obj._url = fields.url ?? null;
+    obj._bytes = fields.bytes ?? null;
+    obj._base64 = fields.base64 ?? null;
+    obj._mime_type = fields.mimeType ?? null;
+    obj._name = fields.name ?? null;
+    return obj;
+  }
+
+  static fromUrl<T extends BamlMedia>(
+    this: (new () => T) & typeof BamlMedia,
+    url: string,
+    mimeType?: string | null,
+  ): T {
+    return this._make({
+      url,
+      mimeType: mimeType !== undefined ? mimeType : this._defaultUrlMime,
+    });
+  }
+
+  static fromBase64<T extends BamlMedia>(
+    this: (new () => T) & typeof BamlMedia,
+    base64: string,
+    mimeType?: string | null,
+  ): T {
+    return this._make({ base64, mimeType: mimeType ?? null });
+  }
+
+  static fromBytes<T extends BamlMedia>(
+    this: (new () => T) & typeof BamlMedia,
+    bytes: Uint8Array,
+    mimeType?: string | null,
+  ): T {
+    return this._make({ bytes: new Uint8Array(bytes), mimeType: mimeType ?? null });
+  }
+
+  static fromFile<T extends BamlMedia>(
+    this: (new () => T) & typeof BamlMedia,
+    filePath: string,
+    mimeType?: string | null,
+  ): T {
+    const raw = fs.readFileSync(filePath);
+    const base = mediaFileName(filePath);
+    const inferred =
+      mimeType !== undefined && mimeType !== null
+        ? mimeType
+        : mediaMimeFor(base ?? "", this._defaultMime);
+    return this._make({
+      bytes: new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength),
+      mimeType: inferred,
+      name: base,
+    });
+  }
+
+  static fromFileContent<T extends BamlMedia>(
+    this: (new () => T) & typeof BamlMedia,
+    filePath: string,
+    base64: string,
+    mimeType?: string | null,
+  ): T {
+    const base = mediaFileName(filePath);
+    const inferred =
+      mimeType !== undefined && mimeType !== null
+        ? mimeType
+        : mediaMimeFor(base ?? "", this._defaultMime);
+    return this._make({ base64, mimeType: inferred, name: base });
+  }
+
+  url(): string | null {
+    return this._url;
+  }
+
+  mimeType(): string | null {
+    return this._mime_type;
+  }
+
+  name(): string | null {
+    return this._name;
+  }
+
+  effectiveMimeType(): string {
+    if (this._mime_type !== null) return this._mime_type;
+    const ctor = this.constructor as typeof BamlMedia;
+    return mediaMimeFor(this._url ?? this._name ?? "", ctor._defaultMime);
+  }
+
+  bytes(): Uint8Array {
+    if (this._bytes !== null) return new Uint8Array(this._bytes);
+    if (this._base64 !== null) return new Uint8Array(Buffer.from(this._base64, "base64"));
+    throw new Error("media holds no local bytes or base64 content");
+  }
+
+  base64(): string {
+    if (this._base64 !== null) return this._base64;
+    if (this._bytes !== null) return Buffer.from(this._bytes).toString("base64");
+    throw new Error("media holds no local bytes or base64 content");
+  }
+
+  isUrl(): boolean {
+    return this._url !== null;
+  }
+
+  isBase64(): boolean {
+    return this._url === null && (this._base64 !== null || this._bytes !== null);
+  }
+
+  asUrl(): string | null {
+    return this._url;
+  }
+
+  asBase64(): [string, string | null] | null {
+    if (this._url !== null) return null;
+    if (this._base64 !== null) return [this._base64, this._mime_type];
+    if (this._bytes !== null) return [Buffer.from(this._bytes).toString("base64"), this._mime_type];
+    return null;
   }
 }
 
@@ -1487,10 +1678,19 @@ export class BamlReference {
 }
 
 // Classes, not values: the generated tree uses these names as types too.
-export class BamlImage extends MediaPlaceholder {}
-export class BamlAudio extends MediaPlaceholder {}
-export class BamlPdf extends MediaPlaceholder {}
-export class BamlVideo extends MediaPlaceholder {}
+export class BamlImage extends BamlMedia {
+  static override _defaultMime = "image/png";
+}
+export class BamlAudio extends BamlMedia {
+  static override _defaultMime = "audio/mpeg";
+}
+export class BamlPdf extends BamlMedia {
+  static override _defaultMime = "application/pdf";
+  static override _defaultUrlMime: string | null = "application/pdf";
+}
+export class BamlVideo extends BamlMedia {
+  static override _defaultMime = "video/mp4";
+}
 export class BamlPrompt extends Placeholder {}
 export class BamlStream<_N = unknown, _Y = unknown, _F = unknown> extends Placeholder {}
 export class BamlFunctionSpec<_O = unknown> extends Placeholder {}
@@ -1990,7 +2190,9 @@ export class State {
     // library exports: union members are in the order the library indexes
     // them there (keys sort them, so two function types that differ only in
     // member order share a key).
+    this.fnSpecsByKey = new Map<string, FnSpec>();
     for (const spec of fnSpecs) {
+      if (!this.fnSpecsByKey.has(spec.key)) this.fnSpecsByKey.set(spec.key, spec);
       spec.described = null;
       for (const [name, pos] of spec.sites) {
         const f = funcs.get(name);
@@ -2016,13 +2218,20 @@ export class State {
           return;
         }
         const n = node as any;
-        if (n.kind === "function" && n.signature !== null && typeof n.signature === "object") {
-          const full = { kind: "function", ...n.signature };
-          const key = this.ckey(full);
-          const specs = unbound.get(key);
-          if (specs !== undefined) {
-            for (const spec of specs) spec.described = full;
-            unbound.delete(key);
+        if (n.kind === "function") {
+          const full =
+            n.signature !== null && typeof n.signature === "object"
+              ? { kind: "function", ...n.signature }
+              : n.params !== undefined
+                ? n
+                : null;
+          if (full !== null) {
+            const key = this.ckey(full);
+            const specs = unbound.get(key);
+            if (specs !== undefined) {
+              for (const spec of specs) spec.described = full;
+              unbound.delete(key);
+            }
           }
         }
         for (const v of Object.values(n)) scan(v);
@@ -2974,7 +3183,7 @@ export class State {
       }
       let result: unknown;
       try {
-        result = h.fn(...args);
+        result = callHostFn(h, args);
       } catch (e) {
         send(() => errorAnswer(this, h, e));
         return;
@@ -3351,12 +3560,13 @@ function throwStatus(status: number, data: Buffer, fqn: string, asynchronous = f
       throw new BamlError(`${className ?? typeof value}: ${describeThrown(value)}`, { value, className });
     }
     case PANICKED: {
-      const value = decAny(new Reader(data));
+      const r = new Reader(data);
+      const value = decAny(r);
       const className = classNameOf(value);
       const panic = new BamlPanic(`${className ?? "panic"}: ${describeThrown(value)}`, { value, className });
       // Kept so a callback that lets it propagate passes the same panic on
-      // (a PANIC reply carries these bytes unchanged).
-      panicBytes.set(panic, Buffer.from(data));
+      // (a PANIC reply carries these bytes unchanged, without any trailing trace).
+      panicBytes.set(panic, Buffer.from(data.subarray(0, r.p)));
       throw panic;
     }
     case CANCELLED:
@@ -3539,6 +3749,8 @@ export interface FnSpec {
   /** Every site of it: a function's describe name and a parameter index
    * (-1 for the result). */
   readonly sites: readonly [string, number][];
+  /** Parallel to `names`: true when the parameter is optional (`?`). */
+  readonly optional?: readonly boolean[];
   /** The function type as `describe` writes it in full (parameter types,
    * result, throws), bound at load: values the library sends at a union
    * position may name their member (tag 16), read against these types. */
@@ -3555,10 +3767,32 @@ export function fnSpec(
   args: FnSpec["args"],
   key: string,
   sites: readonly [string, number][],
+  optional?: readonly boolean[],
 ): FnSpec {
-  const spec: FnSpec = { names, ret, throws, args, key, sites, described: null };
+  const spec: FnSpec = { names, ret, throws, args, key, sites, optional, described: null };
   fnSpecs.push(spec);
   return spec;
+}
+
+function callHostFn(h: HostFn, args: unknown[]): unknown {
+  const opt = h.spec.optional;
+  if (!opt || !opt.some(Boolean)) {
+    return h.fn(...args);
+  }
+  const pos: unknown[] = [];
+  const optsObj: Record<string, unknown> = {};
+  let hasOpts = false;
+  for (let i = 0; i < args.length; i++) {
+    if (opt[i]) {
+      if (args[i] !== OMITTED) {
+        setKey(optsObj, h.spec.names[i] ?? `arg${i}`, args[i]);
+        hasOpts = true;
+      }
+    } else {
+      pos.push(args[i]);
+    }
+  }
+  return hasOpts ? h.fn(...pos, optsObj) : h.fn(...pos);
 }
 
 let nextHostFn = 1;
@@ -3579,6 +3813,26 @@ export function encFn(v: unknown, w: Writer, spec: FnSpec): void {
   st.hostFns.set(id, { fn: v as (...a: unknown[]) => unknown, spec, resource: null, name: (v as any).name || "anonymous" });
   currentFrame()?.hostFns.push(id);
   w.u8(1);
+  w.u64(id);
+}
+
+/** A function-typed value in a self-describing position (host callback result
+ * or argument to a BAML function value): tag 12 + handle + kind 0 for a BAML
+ * closure, or tag 15 + host fn id for a JS function. */
+export function encFnSd(v: unknown, w: Writer, spec: FnSpec): void {
+  if (typeof v !== "function") throw new ArgError(`expected a function, got ${describeValue(v)}`);
+  const ref = owners.get(v);
+  if (ref !== undefined && closureSpecs.has(v)) {
+    w.u8(12);
+    w.u64(ref.live("this BAML closure"));
+    w.u8(0);
+    return;
+  }
+  const st = state ?? ensure();
+  const id = nextHostFn++;
+  st.hostFns.set(id, { fn: v as (...a: unknown[]) => unknown, spec, resource: null, name: (v as any).name || "anonymous" });
+  currentFrame()?.hostFns.push(id);
+  w.u8(15);
   w.u64(id);
 }
 
@@ -3750,6 +4004,16 @@ hooks.untypedHandle = (id, kind) => {
   const o = new NativeHandle(kind);
   own_(o, id);
   return o;
+};
+hooks.typedClosure = (t, id) => {
+  const st = state;
+  if (st === null) return undefined;
+  const full =
+    t?.signature !== null && typeof t?.signature === "object"
+      ? { kind: "function", ...t.signature }
+      : t;
+  const spec = st.fnSpecsByKey?.get(st.ckey(full));
+  return spec !== undefined ? closure(spec, id) : undefined;
 };
 hooks.isHostValue = (v) => v instanceof HostValue;
 hooks.hostValueBytes = hostValueBytes;

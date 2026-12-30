@@ -50,59 +50,6 @@ pub(crate) enum GeneratorIdent {
     UnionArmMatchMethod,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum EnumCodecDirection {
-    Encode,
-    Decode,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum UnionCodecDirection {
-    Encode,
-    Decode,
-}
-
-/// A generator-owned class decoder name. Projected BAML declarations are
-/// exported and can never start with `_`, so this namespace cannot collide
-/// with user code. The stable index comes from sorted BAML class FQNs. A class
-/// has no encoder here: it encodes itself through its own `BAMLInput` method.
-pub(crate) struct ClassCodecIdent {
-    index: usize,
-}
-
-/// A generator-owned enum codec name. Stable indexes come from sorted BAML
-/// enum FQNs independently of class codec indexes.
-pub(crate) struct EnumCodecIdent {
-    direction: EnumCodecDirection,
-    index: usize,
-}
-
-pub(crate) struct UnionCodecIdent {
-    direction: UnionCodecDirection,
-    index: usize,
-}
-
-pub(crate) struct TupleCodecIdent {
-    direction: UnionCodecDirection,
-    index: usize,
-}
-
-impl TupleCodecIdent {
-    pub(crate) fn new(direction: UnionCodecDirection, index: usize) -> Self {
-        Self { direction, index }
-    }
-}
-
-impl fmt::Display for TupleCodecIdent {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let direction = match self.direction {
-            UnionCodecDirection::Encode => "Encode",
-            UnionCodecDirection::Decode => "Decode",
-        };
-        write!(f, "_baml{direction}Tuple{}", self.index)
-    }
-}
-
 pub(crate) struct TupleSlotField {
     index: usize,
 }
@@ -116,26 +63,6 @@ impl TupleSlotField {
 impl fmt::Display for TupleSlotField {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Item{}", self.index)
-    }
-}
-
-pub(crate) struct CallbackCodecIdent {
-    index: usize,
-}
-
-pub(crate) struct CallbackArgumentIdent {
-    index: usize,
-}
-
-impl CallbackArgumentIdent {
-    pub(crate) fn new(index: usize) -> Self {
-        Self { index }
-    }
-}
-
-impl fmt::Display for CallbackArgumentIdent {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "_bamlCallbackArg{}_", self.index)
     }
 }
 
@@ -154,62 +81,6 @@ impl CallbackTypeParameterIdent {
 impl fmt::Display for CallbackTypeParameterIdent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "_bamlCallbackType{}_", self.index)
-    }
-}
-
-impl CallbackCodecIdent {
-    pub(crate) fn new(index: usize) -> Self {
-        Self { index }
-    }
-}
-
-impl fmt::Display for CallbackCodecIdent {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "_bamlEncodeCallback{}", self.index)
-    }
-}
-
-impl UnionCodecIdent {
-    pub(crate) fn new(direction: UnionCodecDirection, index: usize) -> Self {
-        Self { direction, index }
-    }
-}
-
-impl fmt::Display for UnionCodecIdent {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let direction = match self.direction {
-            UnionCodecDirection::Encode => "Encode",
-            UnionCodecDirection::Decode => "Decode",
-        };
-        write!(f, "_baml{direction}Union{}", self.index)
-    }
-}
-
-impl EnumCodecIdent {
-    pub(crate) fn new(direction: EnumCodecDirection, index: usize) -> Self {
-        Self { direction, index }
-    }
-}
-
-impl ClassCodecIdent {
-    pub(crate) fn new(index: usize) -> Self {
-        Self { index }
-    }
-}
-
-impl fmt::Display for ClassCodecIdent {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "_bamlDecodeClass{}", self.index)
-    }
-}
-
-impl fmt::Display for EnumCodecIdent {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let direction = match self.direction {
-            EnumCodecDirection::Encode => "Encode",
-            EnumCodecDirection::Decode => "Decode",
-        };
-        write!(f, "_baml{direction}Enum{}", self.index)
     }
 }
 
@@ -401,27 +272,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn class_codec_identifiers_are_generator_owned_and_stable() {
-        assert_eq!(ClassCodecIdent::new(7).to_string(), "_bamlDecodeClass7");
-        assert_eq!(
-            EnumCodecIdent::new(EnumCodecDirection::Encode, 4).to_string(),
-            "_bamlEncodeEnum4"
-        );
-        assert_eq!(
-            EnumCodecIdent::new(EnumCodecDirection::Decode, 4).to_string(),
-            "_bamlDecodeEnum4"
-        );
-    }
-
-    #[test]
     fn callback_identifiers_are_generator_owned_and_stable() {
         assert_eq!(
-            CallbackCodecIdent::new(3).to_string(),
-            "_bamlEncodeCallback3"
-        );
-        assert_eq!(
-            CallbackArgumentIdent::new(4).to_string(),
-            "_bamlCallbackArg4_"
+            CallbackTypeParameterIdent::new(2).to_string(),
+            "_bamlCallbackType2_"
         );
         assert_eq!(
             GeneratorIdent::CallbackErrorLocal.to_string(),

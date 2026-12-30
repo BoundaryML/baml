@@ -42,7 +42,7 @@ baml <command> --output-format json  # one JSON document on stdout, status on st
 **Check code quality as you go, not just at the end.** Run `baml codequality --functions` each time you finish a function or a piece of a feature, and look for anything that stands out: a function far more complex, more nested, or longer than the rest. Simplify those while the code is fresh, keeping the tests passing. Don't hill-climb the numbers: the metrics point at code worth a second look, and they aren't a score to lower. Splitting a function or moving logic around just to shrink a metric makes the code worse. `baml help codequality` explains each metric.
 
 - `baml build` can create a standalone native executable (or `--vm` / `--wasm` / `--recipe cloudflare-workers`).
-- **Call BAML from Python / TS.** Declare a `[bridge.<name>]` in `baml.toml`, run `baml bridge build`, then import the typed `baml_sdk`. Install + usage: `baml describe python` / `baml describe typescript` / `baml describe baml_sdk`. The selected toolchain must match the installed language bridge; use `baml toolchain use <channel-or-version>` to select it. Keep AI-related things and workflow logic in BAML as much as possible.
+- **Call BAML from another language.** Declare `[bridge.<name>]` in `baml.toml` (or run `baml bridge add`), then `baml bridge build` to emit a typed `baml_sdk` and compiled native shared library. See [Bridges](#bridges) below and `baml help bridge`. Keep AI-related things and workflow logic in BAML as much as possible.
 
 ## Workspaces
 
@@ -79,6 +79,34 @@ tickets = { path = "../../packages/tickets" }   # from an app; from a package: "
 - **`baml build -p triage`** writes the binary to the current folder; `-o <path>` puts it elsewhere.
 - **Paths.** A bridge's `destination` is relative to its package's `baml.toml`. Relative paths in a program resolve from the folder where the command runs, also with `-p`.
 - **Recordings.** `baml run` and `baml test` write to `.baml/` in each package. Add `.baml/` to `.gitignore`.
+
+## Bridges
+
+Bridges let host code in Python, TypeScript (Node), Go, or Rust call BAML functions through a generated, typed `baml_sdk` package backed by a compiled native shared library (`baml build --shared`).
+
+```bash
+baml bridge add --language python --destination ../app        # adds [bridge.<name>] to baml.toml
+baml bridge build                                             # builds SDK sources + native shared library for every [bridge.*]
+baml bridge build --language python --destination ../app      # ad-hoc, without editing baml.toml
+baml bridge build --sdk-only                                  # emit SDK sources without compiling the shared library
+```
+
+```toml
+[bridge.py]
+language = "python"                # python | python/pydantic | python/pydantic/v1 | typescript | typescript/node | go | rust
+naming_convention = "language"     # "language" or "preserve-case"
+client_mode = "async"              # "async" or "sync" (required on python*, typescript*, rust; omit on go)
+destination = "../app"             # relative to baml.toml; defaults to "."
+package_name = "baml_sdk"          # optional; supported on python*, typescript*, go, and rust (defaults to "baml_sdk")
+```
+
+- **Required fields & target rules.** Every `[bridge.<name>]` requires `language` and `naming_convention`: `go` requires `"language"`; `typescript` / `typescript/node` requires `"preserve-case"`; `python*` and `rust` accept either. `python*`, `typescript*`, and `rust` also require `client_mode = "async"` or `"sync"` (each mode emits only that mode's bindings—no duplicate `_sync` twins); `go` rejects `client_mode` and requires `sdk_import_path`, whose last path segment must match `package_name` (default `baml_sdk`).
+- **Self-contained SDKs, shared libraries & host dependencies.** `baml bridge build` compiles your BAML program AOT into a host-architecture shared library and installs it in the SDK output directory (`baml_<pkg>[_<package_name>].<dylib|so|dll>` for Python/TypeScript, `lib<pkg>[_<package_name>].<ext>` for Go, and `lib<crate>.<ext>` / `<crate>.dll` for Rust). No language requires installing any BoundaryML bridge package, Go module mirror, or crates.io runtime crate:
+  - **Python:** needs only Pydantic v2 (`pydantic>=2`, including for `python/pydantic/v1`, which emits the same native v2 SDK; `cffi` is optional for faster calls and falls back to stdlib `ctypes`). Auto-loads its shared library from the generated package directory on first call, or override with `$BAML_NATIVE_LIBRARY` / `init_native(path)`.
+  - **TypeScript (`typescript/node`):** needs only `koffi`. Auto-loads its shared library from beside the runtime module on first call (if `tsc` emits to a separate `outDir`, copy the shared library beside the emitted runtime or set `$BAML_NATIVE_LIBRARY` / `initNative({ path })`).
+  - **Go:** embeds the pure-Go native runtime directly under `<sdk_import_path>/baml_go` with zero protobuf dependency; needs only `github.com/ebitengine/purego` (or zero external Go modules when built with `-tags bamllib_cgo`) on `darwin`/`linux` (`amd64`/`arm64`). Auto-locates its shared library beside the running executable or embedded SDK directory, or override with `$BAML_LIBRARY` / `native.Load(path)`.
+  - **Rust:** generates a self-contained crate with the native bridge runtime embedded in `src/baml_bridge/` (depends only on standard crates.io deps in the generated `Cargo.toml`). Auto-locates its shared library beside the running executable or crate, or override with `init_with_path(path)` / `$<PACKAGE_NAME_UPPER>_LIBRARY` (e.g. `$BAML_SDK_LIBRARY` for `package_name = "baml_sdk"`).
+- **Calling conventions & discovery.** Functions that run an LLM call via `ai.Agent` and return supported domain types are directly callable through the generated SDK; functions that take or return `ai.FunctionSpec` directly (such as a `*_spec` helper) are skipped on targets that cannot represent it (e.g. Go), so expose an entry point with supported parameter and return types instead. Run `baml help bridge build` for CLI options, or `baml describe python` / `baml describe typescript` / `baml describe baml_sdk` for generated type/surface conventions. Keep prompts, schemas, retries, and workflow logic in BAML rather than re-implementing them in the host language.
 
 ## Language essentials
 

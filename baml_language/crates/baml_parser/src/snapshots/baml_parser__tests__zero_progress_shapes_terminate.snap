@@ -115,5 +115,5 @@ UnexpectedToken { expected: "type", found: "'-'", range: 100..101 }
 UnexpectedToken { expected: "'=>' after catch pattern", found: "'-'", range: 100..101 }
 UnexpectedToken { expected: "pattern", found: "'=>'", range: 102..104 }
 UnexpectedToken { expected: "'=>' after catch pattern", found: "'}'", range: 107..108 }
-InvalidSyntax { message: "attributes must directly precede the class, enum, field or variant they annotate", range: 144..145 }
-InvalidSyntax { message: "attributes must directly precede the class, enum, field or variant they annotate", range: 171..172 }
+InvalidSyntax { message: "attributes must directly precede the function, class, enum, field or variant they annotate", range: 144..145 }
+InvalidSyntax { message: "attributes must directly precede the function, class, enum, field or variant they annotate", range: 171..172 }

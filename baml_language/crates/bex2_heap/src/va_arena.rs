@@ -16,17 +16,13 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::{
-    addr::{AddrRange, HeapAddr, HeapRegion},
+    addr::{AddrRange, HeapAddr},
     space::os_page_size,
 };
 
 /// Alignment of the heap base address (64 KiB: multiple of 32 KiB Immix block
 /// size and all host OS page sizes up to 64 KiB).
 pub const HEAP_BASE_ALIGN: usize = 64 * 1024;
-
-/// Region boundary alignment (8 MiB = 16 KiB macOS page × 512B card size) so
-/// Nursery, Old-Gen, and LOS never share a card-table OS page.
-pub const REGION_ALIGN: usize = 8 * 1024 * 1024;
 
 /// Byte size of a wasm linear-memory page.
 pub const WASM_PAGE_SIZE: usize = 64 * 1024;
@@ -38,9 +34,6 @@ pub const WASM_PAGE_SIZE: usize = 64 * 1024;
 /// and LOS extents on demand up to [`max_heap_bytes`], reusing released regions
 /// through [`GrowOnlyRegions`]. Callers needing more can pass `maxHeapBytes`.
 pub const DEFAULT_WASM_MAX_HEAP_BYTES: usize = 64 * 1024 * 1024;
-
-/// Smallest accepted heap budget for native region-aligned splits (32 MiB).
-pub const MIN_MAX_HEAP_BYTES: usize = 4 * REGION_ALIGN;
 
 /// Smallest accepted heap budget on wasm32 (4 MiB).
 ///
@@ -85,29 +78,6 @@ pub fn heap_exhausted_with_limit(
         }
         None => panic!("out of memory: the {space} is full ({detail})"),
     }
-}
-
-/// Splits a total heap budget into `(nursery, old, large_object)` region sizes
-/// (used for sizing policies and tests).
-pub const fn split_heap_budget(max_total: usize) -> (usize, usize, usize) {
-    let total = if max_total < 4 * REGION_ALIGN {
-        4 * REGION_ALIGN
-    } else {
-        max_total & !(REGION_ALIGN - 1)
-    };
-    let pair = 2 * REGION_ALIGN;
-    let mut nursery = (total / 8) & !(pair - 1);
-    if nursery < pair {
-        nursery = pair;
-    }
-    if nursery > 8 * REGION_ALIGN {
-        nursery = 8 * REGION_ALIGN;
-    }
-    let mut large_object = (total / 4) & !(REGION_ALIGN - 1);
-    if large_object < REGION_ALIGN {
-        large_object = REGION_ALIGN;
-    }
-    (nursery, total - nursery - large_object, large_object)
 }
 
 // ============================================================================
@@ -631,11 +601,6 @@ mod platform {
         }
 
         #[inline]
-        pub(super) const fn heap_end(&self, _nursery: AddrRange) -> HeapAddr {
-            self.los.end
-        }
-
-        #[inline]
         pub(super) const fn total_len(&self, va: &VaReservation) -> usize {
             self.los.end.as_usize() - va.base
         }
@@ -732,11 +697,6 @@ mod platform {
         }
 
         #[inline]
-        pub const fn contains(&self, addr: HeapAddr) -> bool {
-            self.range.contains(addr)
-        }
-
-        #[inline]
         pub const fn committed_end(&self, committed_blocks: usize) -> HeapAddr {
             self.range.base.add(committed_blocks * IMMIX_BLOCK_SIZE)
         }
@@ -803,15 +763,6 @@ mod platform {
                 range,
                 watermark: range.base,
             }
-        }
-
-        #[inline]
-        pub fn contains(
-            &self,
-            addr: HeapAddr,
-            _has_live_entry: impl FnOnce(HeapAddr) -> bool,
-        ) -> bool {
-            self.range.contains(addr)
         }
 
         pub fn try_grow_extent(
@@ -970,12 +921,6 @@ mod platform {
         }
 
         #[inline]
-        #[allow(clippy::unused_self)]
-        pub(super) const fn heap_end(&self, nursery: AddrRange) -> HeapAddr {
-            nursery.end
-        }
-
-        #[inline]
         pub(super) const fn total_len(&self, _va: &VaReservation) -> usize {
             self.max_bytes
         }
@@ -1128,15 +1073,11 @@ mod platform {
     /// Demand-grown wasm32 Old-Gen Immix backing: list of 1 MiB `memory.grow` chunks.
     pub struct OldGenBacking {
         chunks: Vec<(VaReservation, usize)>,
-        max_blocks: usize,
     }
 
     impl OldGenBacking {
-        pub fn new(va: &HeapVaLayout) -> Self {
-            Self {
-                chunks: Vec::new(),
-                max_blocks: va.backing.max_bytes >> IMMIX_BLOCK_SHIFT,
-            }
+        pub fn new(_va: &HeapVaLayout) -> Self {
+            Self { chunks: Vec::new() }
         }
 
         #[inline]
@@ -1144,18 +1085,8 @@ mod platform {
             if compact { 8 } else { 32 } // 1 MiB per demand-grown wasm chunk
         }
 
-        #[inline]
-        pub fn contains(&self, addr: HeapAddr) -> bool {
-            self.chunks.iter().any(|(r, _)| r.range().contains(addr))
-        }
-
         pub fn committed_ranges(&self, _committed_blocks: usize) -> Vec<AddrRange> {
             self.chunks.iter().map(|(r, _)| r.range()).collect()
-        }
-
-        #[inline]
-        pub const fn max_blocks(&self) -> usize {
-            self.max_blocks
         }
 
         #[inline]
@@ -1231,16 +1162,6 @@ mod platform {
     impl LosBacking {
         pub fn new(_va: &HeapVaLayout) -> Self {
             Self { chunks: Vec::new() }
-        }
-
-        #[inline]
-        #[allow(clippy::unused_self)]
-        pub fn contains(
-            &self,
-            addr: HeapAddr,
-            has_live_entry: impl FnOnce(HeapAddr) -> bool,
-        ) -> bool {
-            has_live_entry(addr)
         }
 
         pub fn try_grow_extent(
@@ -1345,27 +1266,8 @@ impl HeapVaLayout {
     }
 
     #[inline]
-    pub fn heap_end(&self) -> usize {
-        self.backing.heap_end(self.nursery).as_usize()
-    }
-
-    #[inline]
     pub fn total_len(&self) -> usize {
         self.backing.total_len(&self.va)
-    }
-
-    /// Identifies which generational space owns `addr`, if any.
-    #[inline]
-    pub fn region_of(&self, addr: HeapAddr) -> Option<HeapRegion> {
-        if self.nursery.contains(addr) {
-            Some(HeapRegion::Nursery)
-        } else if self.backing.in_old(addr) {
-            Some(HeapRegion::OldGen)
-        } else if self.backing.in_large_object_space(addr) {
-            Some(HeapRegion::LargeObject)
-        } else {
-            None
-        }
     }
 
     #[inline]
@@ -1437,14 +1339,6 @@ mod tests {
     use super::*;
 
     const MIB: usize = 1024 * 1024;
-
-    #[test]
-    fn default_budget_split() {
-        assert_eq!(
-            split_heap_budget(DEFAULT_WASM_MAX_HEAP_BYTES),
-            (16 * MIB, 32 * MIB, 16 * MIB)
-        );
-    }
 
     #[test]
     fn wasm_initial_nursery_sizing_fits_small_isolates() {

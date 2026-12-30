@@ -73,16 +73,6 @@ pub struct NativeObject {
     pub disassembly: Option<String>,
 }
 
-impl NativeObject {
-    /// Returns all reachable non-stdlib (user/dependency) BEP-092 Rust crate targets.
-    pub fn needed_user_rust_crates(&self) -> Vec<&NeededRustCrate> {
-        self.needed_rust_crate_targets
-            .iter()
-            .filter(|c| !c.is_stdlib)
-            .collect()
-    }
-}
-
 /// Errors returned by [`compile`].
 #[derive(Debug, thiserror::Error)]
 pub enum CompileError {
@@ -213,6 +203,7 @@ mod tests {
             key,
             file: None,
             body,
+            tags: Vec::new(),
         }
     }
 

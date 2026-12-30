@@ -792,6 +792,10 @@ macro_rules! make_mir_visitor {
                 if let Some(file) = &$($mut)? func.file {
                     flow!($mode, self.visit_file(file));
                 }
+                for tag in &$($mut)? func.tags {
+                    flow!($mode, self.visit_type_def(&$($mut)? tag.tag_class));
+                    flow!($mode, self.visit_func(&$($mut)? tag.thunk, FuncUse::TagThunk));
+                }
                 self.visit_function(&$($mut)? func.body)
             }
 
@@ -808,6 +812,7 @@ macro_rules! make_mir_visitor {
                     | FuncKey::TagThunk { owner: id, .. } => self.visit_type_def(id),
                     FuncKey::ImplMethod { impl_key, .. } => self.visit_impl_key(impl_key),
                     FuncKey::GlobalInit(global) => self.visit_global(global, GlobalUse::Init),
+                    FuncKey::FunctionTagThunk { function, .. } => self.visit_func_key(function),
                 }
             }
 

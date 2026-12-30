@@ -128,9 +128,8 @@ pub fn resolved_aliases_for_package(
     db: &dyn crate::Db,
     pkg_id: baml_base::SourceRoot,
 ) -> PackageAliases {
-    PackageAliases(ResolvedAliases::from_aliases_with_generics(
+    PackageAliases(ResolvedAliases::from_aliases(
         baml_compiler2_hir_ty::interfaces::package_resolved_aliases(db, pkg_id).clone(),
-        baml_compiler2_hir_ty::interfaces::package_resolved_generic_aliases(db, pkg_id).clone(),
     ))
 }
 
@@ -521,38 +520,25 @@ fn plain_interface_ty(bound: &baml_type::Interface) -> Tir2Ty {
 /// concrete (`(int as Foo).Assoc` left unresolved by inference) slips past it.
 /// Template lowering must route either symbolic kind through the structured
 /// template arms rather than asserting realizedness.
-fn tir_contains_projection(ty: &Tir2Ty, resolved: &RuntimeLowering<'_>) -> bool {
+fn tir_contains_projection(ty: &Tir2Ty) -> bool {
     match ty {
         Tir2Ty::AssociatedTypeProjection { .. } => true,
-        Tir2Ty::GenericTypeAlias(qtn, type_args) => {
-            if let Some(expanded) = resolved.aliases.expand_generic_alias(qtn, type_args) {
-                tir_contains_projection(&expanded, resolved)
-            } else {
-                type_args
-                    .iter()
-                    .any(|t| tir_contains_projection(t, resolved))
-            }
-        }
-        Tir2Ty::List(inner) => tir_contains_projection(inner, resolved),
+        Tir2Ty::List(inner) => tir_contains_projection(inner),
         Tir2Ty::Map {
             key: k, value: v, ..
-        } => tir_contains_projection(k, resolved) || tir_contains_projection(v, resolved),
+        } => tir_contains_projection(k) || tir_contains_projection(v),
         Tir2Ty::Union(members) | Tir2Ty::Tuple(members) => {
-            members.iter().any(|t| tir_contains_projection(t, resolved))
+            members.iter().any(tir_contains_projection)
         }
-        Tir2Ty::Class(_, type_args) => type_args
-            .iter()
-            .any(|t| tir_contains_projection(t, resolved)),
+        Tir2Ty::Class(_, type_args) => type_args.iter().any(tir_contains_projection),
         Tir2Ty::Interface(_, type_args, associated_bindings) => {
-            type_args
-                .iter()
-                .any(|t| tir_contains_projection(t, resolved))
+            type_args.iter().any(tir_contains_projection)
                 || associated_bindings
                     .iter()
-                    .any(|(_, ty)| tir_contains_projection(ty, resolved))
+                    .any(|(_, ty)| tir_contains_projection(ty))
         }
         Tir2Ty::Future(value, error) => {
-            tir_contains_projection(value, resolved) || tir_contains_projection(error, resolved)
+            tir_contains_projection(value) || tir_contains_projection(error)
         }
         Tir2Ty::Function {
             params,
@@ -562,9 +548,9 @@ fn tir_contains_projection(ty: &Tir2Ty, resolved: &RuntimeLowering<'_>) -> bool 
         } => {
             params
                 .iter()
-                .any(|param| tir_contains_projection(&param.ty, resolved))
-                || tir_contains_projection(ret, resolved)
-                || tir_contains_projection(throws, resolved)
+                .any(|param| tir_contains_projection(&param.ty))
+                || tir_contains_projection(ret)
+                || tir_contains_projection(throws)
         }
         _ => false,
     }
@@ -573,8 +559,8 @@ fn tir_contains_projection(ty: &Tir2Ty, resolved: &RuntimeLowering<'_>) -> bool 
 /// Whether `ty` contains any symbolic node — a type variable or an
 /// associated-type projection — that has no realized runtime form and must be
 /// lowered through the structured template arms.
-fn tir_contains_symbolic(ty: &Tir2Ty, resolved: &RuntimeLowering<'_>) -> bool {
-    baml_type_runtime::contains_typevar(ty) || tir_contains_projection(ty, resolved)
+fn tir_contains_symbolic(ty: &Tir2Ty) -> bool {
+    baml_type_runtime::contains_typevar(ty) || tir_contains_projection(ty)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -667,17 +653,8 @@ fn lower_tir_template(
                 .collect::<Option<Vec<_>>>()?
                 .into(),
         )),
-        Tir2Ty::GenericTypeAlias(qtn, args) => {
-            if let Some(expanded) = resolved.aliases.expand_generic_alias(qtn, args) {
-                lower_tir_template(&expanded, resolved, generic_layout, mode)
-            } else {
-                Some(realized_leaf_template(&resolved.convert(ty)))
-            }
-        }
         Tir2Ty::Class(qtn, type_args) => {
-            if mode == TemplateMode::Pattern
-                || type_args.iter().any(|t| tir_contains_symbolic(t, resolved))
-            {
+            if mode == TemplateMode::Pattern || type_args.iter().any(tir_contains_symbolic) {
                 Some(TyTemplate::class(
                     qtn.clone(),
                     type_args
@@ -697,10 +674,10 @@ fn lower_tir_template(
         }
         Tir2Ty::Interface(qtn, type_args, associated_bindings) => {
             if mode == TemplateMode::Pattern
-                || type_args.iter().any(|t| tir_contains_symbolic(t, resolved))
+                || type_args.iter().any(tir_contains_symbolic)
                 || associated_bindings
                     .iter()
-                    .any(|(_, ty)| tir_contains_symbolic(ty, resolved))
+                    .any(|(_, ty)| tir_contains_symbolic(ty))
             {
                 Some(TyTemplate::interface(
                     qtn.clone(),
@@ -1454,63 +1431,6 @@ impl baml_type::TyRenderStrategy<baml_type::DeclName> for BodyPackageSpelling<'_
     }
 }
 
-/// The `where` suffix of an impl-provided interface body's DISPLAY: the
-/// impl's constraint set, rendered with frame indices. Display only — the
-/// body's identity is its structural `ImplBodyKey`, whose coherence part
-/// carries the same constraints.
-///
-/// The impl identity key must include every input coherence's admissibility
-/// check discriminates on (see `interfaces::coherence` in `hir_ty`). Under the
-/// open-world regime, positive bounds cannot separate two impls sharing a
-/// head — some later type can satisfy both — so coherence rejects such
-/// pairs and this suffix never distinguishes two admitted impls today. It
-/// exists because that argument is a property of the REGIME: negative
-/// bounds or specialization would admit same-head impls that differ only in
-/// constraints, so the constraint set joins the KEY now while the
-/// human-facing display stays head-only. Bound-side associated pins are
-/// inputs and participate; the impl's own associated BINDINGS are match
-/// outputs and do not.
-///
-/// `None` for anything that is not an impl-provided body (interface default
-/// bodies are interface-owned and carry no constraint set) and for an
-/// unbounded impl — so the common case's key is exactly its display spelling.
-/// Within a param the bounds are sorted by rendering, so a written reorder
-/// (`A + B` vs `B + A`) cannot fork the key.
-pub fn interface_body_link_bounds_suffix<'db>(
-    db: &'db dyn crate::Db,
-    func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
-) -> Option<String> {
-    use baml_compiler2_hir::item_data::{MethodOwner, method_owner};
-    let Some(MethodOwner::Impl(impl_loc)) = method_owner(db, func_loc) else {
-        return None;
-    };
-    let impl_params = baml_compiler2_hir_ty::lower::impl_frame(db, impl_loc);
-    let impl_bounds = baml_compiler2_hir_ty::lower::impl_generic_bounds(db, impl_loc);
-    let spelling = BodyPackageSpelling {
-        db,
-        body_root: file_package(db, impl_loc.file(db)).root,
-    };
-    let mut parts: Vec<String> = Vec::new();
-    for (index, param) in impl_params.iter().enumerate() {
-        let Some(bounds) = impl_bounds.get(param) else {
-            continue;
-        };
-        if bounds.is_empty() {
-            continue;
-        }
-        let mut rendered: Vec<String> = bounds
-            .iter()
-            .map(|bound| render_with_frame_indices(&bound.to_ty(), &impl_params, &spelling))
-            .collect();
-        rendered.sort_unstable();
-        parts.push(format!("#{index}: {}", rendered.join(" + ")));
-    }
-    if parts.is_empty() {
-        return None;
-    }
-    Some(format!(" where {}", parts.join(", ")))
-}
-
 /// Render `ty` canonically with the impl frame's type variables spelled as
 /// their frame indices (`#0`) instead of their declared names — the declared
 /// names are the block's private spelling, not part of its identity.
@@ -1597,34 +1517,6 @@ pub fn native_key_for<'db>(
         &pkg_info.namespace_path,
         &[item.as_str(), name.as_str()],
     )
-}
-
-/// True if `func_loc` is an interface-machinery *body*: an impl-block method
-/// (in-class or free — the compiler sees no distinction) or an interface
-/// default-method body.
-///
-/// An interface body is not itself a logical item — it belongs to every
-/// `implements`
-/// relation that selects it — so it gets no runtime name: emit pools and slots
-/// it like any function, but it enters no package table (so no rendered view
-/// of the executable names it) and carries `Function::is_interface_body`. The
-/// [`definition_display_name`] rendering of a body is display only.
-///
-/// Required interface methods (signature-only, no body) never reach the
-/// emit paths that ask this; the interface-owner arm still classifies them
-/// consistently as bodies.
-pub fn function_is_interface_body<'db>(
-    db: &'db dyn crate::Db,
-    func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
-) -> bool {
-    use baml_compiler2_hir::item_data::{MethodOwner, method_owner};
-    match method_owner(db, func_loc) {
-        // Impl blocks own their methods regardless of spelling (in-class
-        // blocks are pure syntax), so class-owned methods are always real
-        // logical items.
-        Some(MethodOwner::Interface(_) | MethodOwner::Impl(_)) => true,
-        Some(MethodOwner::Class(_)) | None => false,
-    }
 }
 
 /// Whether `func` is an I/O function written in Rust (IO `rust function`),
@@ -2694,16 +2586,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 .get(qtn)
                 .and_then(|target| self.interface_view_for_tir_ty(target, target_tn))
                 .or_else(|| self.realized_interface_view_for(ty, target_tn)),
-            Tir2Ty::GenericTypeAlias(qtn, args) => self
-                .resolved_aliases
-                .generic_aliases
-                .get(qtn)
-                .and_then(|(params, body)| {
-                    let bindings = baml_type::unify::bind_type_vars(params, args);
-                    let target = baml_type::unify::substitute_ty(body, &bindings);
-                    self.interface_view_for_tir_ty(&target, target_tn)
-                })
-                .or_else(|| self.realized_interface_view_for(ty, target_tn)),
             Tir2Ty::TypeVar(name) => self
                 .facts
                 .bounds()
@@ -3171,10 +3053,15 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     .name
                     .clone()
             }
-            _ => unreachable!("new_for_tag_owner only accepts ClassTags or EnumTags"),
+            baml_compiler2_hir::body::BodyOwnerId::FunctionTags(function) => {
+                baml_compiler2_hir::item_data::function_data(db, function)
+                    .name
+                    .clone()
+            }
+            _ => unreachable!("new_for_tag_owner only accepts a declaration's tags"),
         };
         let scope_id = baml_compiler2_hir::body::body_scope(db, owner)
-            .expect("every item-tree class/enum has a recorded scope")
+            .expect("every tagged declaration has a recorded tag scope")
             .file_scope_id(db);
 
         let inference = tables.body();
@@ -3561,7 +3448,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             }),
             Tir2Ty::Interface(..)
             | Tir2Ty::TypeAlias(_)
-            | Tir2Ty::GenericTypeAlias(..)
             | Tir2Ty::AssociatedTypeProjection { .. }
             | Tir2Ty::Unknown => true,
         }
@@ -4239,15 +4125,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 .aliases
                 .get(qtn)
                 .and_then(|target| self.interface_dispatch_target_for_member(target, member)),
-            Tir2Ty::GenericTypeAlias(qtn, args) => self
-                .resolved_aliases
-                .generic_aliases
-                .get(qtn)
-                .and_then(|(params, body)| {
-                    let bindings = baml_type::unify::bind_type_vars(params, args);
-                    let target = baml_type::unify::substitute_ty(body, &bindings);
-                    self.interface_dispatch_target_for_member(&target, member)
-                }),
             Tir2Ty::Interface(..)
             | Tir2Ty::TypeVar(..)
             | Tir2Ty::AssociatedTypeProjection { .. } => self.canonical_dispatch_view(ty, member),
@@ -5116,7 +4993,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 | Tir2Ty::Enum(..)
                 | Tir2Ty::EnumVariant(..)
                 | Tir2Ty::TypeAlias(..)
-                | Tir2Ty::GenericTypeAlias(..)
                 | Tir2Ty::Unknown
                 | Tir2Ty::Function { .. }
                 | Tir2Ty::Int
@@ -8546,28 +8422,6 @@ impl LoweringContext<'_, '_> {
                 );
                 seen_aliases.pop();
             }
-            Tir2Ty::GenericTypeAlias(name, args) => {
-                if seen_aliases.contains(name) {
-                    *has_open = true;
-                    return;
-                }
-                let Some((params, body)) = self.resolved_aliases.generic_aliases.get(name) else {
-                    *has_open = true;
-                    return;
-                };
-                seen_aliases.push(name.clone());
-                let bindings = baml_type::unify::bind_type_vars(params, args);
-                let target = baml_type::unify::substitute_ty(body, &bindings);
-                let unfolded = self.resolve_ty_projections(&target);
-                self.collect_rhs_dispatch_members_rec(
-                    &unfolded,
-                    generic_params,
-                    seen_aliases,
-                    members,
-                    has_open,
-                );
-                seen_aliases.pop();
-            }
             other => {
                 let widened = match other {
                     Tir2Ty::Literal(lit, _) => {
@@ -11963,13 +11817,6 @@ impl<'db> LoweringContext<'_, 'db> {
             return Some((tn.clone(), type_args.to_vec()));
         }
 
-        if let Some(Tir2Ty::GenericTypeAlias(alias, args)) = tir_prefix_ty {
-            let unfolded =
-                self.resolve_ty_projections(&Tir2Ty::GenericTypeAlias(alias.clone(), args.clone()));
-            if let Some(target) = self.class_dispatch_target_for_tir_ty(&unfolded) {
-                return Some(target);
-            }
-        }
         let tir_alias = match tir_prefix_ty {
             Some(Tir2Ty::TypeAlias(alias)) => Some(alias),
             _ => None,

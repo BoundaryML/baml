@@ -92,6 +92,9 @@ pub enum ScopeKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ItemScopeOwner {
     Function(LocalItemId<FunctionMarker>),
+    /// The scope of a function's `@` tag arguments. It is a sibling of the
+    /// function's own scope, so an argument does not see the parameters.
+    FunctionTags(LocalItemId<FunctionMarker>),
     Class(LocalItemId<ClassMarker>),
     Enum(LocalItemId<EnumMarker>),
     Interface(LocalItemId<InterfaceMarker>),

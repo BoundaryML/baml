@@ -194,11 +194,6 @@ impl GoName {
         &self.canonical.name
     }
 
-    /// The Go package declaring this name.
-    pub(crate) fn package(&self) -> &GoPackageName {
-        &self.canonical.package
-    }
-
     pub(crate) fn identifier<'a>(&'a self, current_package: &'a GoPackageName) -> GoIdentifier<'a> {
         GoIdentifier {
             identifier: &self.canonical,

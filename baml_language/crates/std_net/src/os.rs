@@ -598,7 +598,7 @@ mod tests {
         future::Future,
         ptr,
         sync::{
-            Arc, Condvar, Mutex,
+            Arc, Condvar, Mutex, PoisonError,
             atomic::{AtomicBool, AtomicUsize, Ordering},
         },
     };
@@ -613,6 +613,8 @@ mod tests {
     use bex2_heap_types::Value;
     #[cfg(unix)]
     use bex2_scheduler::{BexScheduler, task_sleep_ns};
+    #[cfg(unix)]
+    use futures::channel::oneshot;
 
     use super::*;
     #[cfg(unix)]
@@ -625,13 +627,27 @@ mod tests {
     #[cfg(unix)]
     static STOP_FLAG_PTR: AtomicUsize = AtomicUsize::new(0);
 
+    /// Lets the root task exit when dropped, so that a future that panics ends
+    /// the test instead of leaving the root task waiting forever.
+    #[cfg(unix)]
+    struct StopOnDrop(Arc<AtomicBool>);
+    #[cfg(unix)]
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
     #[cfg(unix)]
     fn run_on_bex_scheduler<F, T>(workers: usize, fut: F) -> T
     where
         F: Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
-        let _guard = TEST_SCHED_LOCK.lock().unwrap();
+        // A failed test poisons the lock; the others can still run.
+        let _guard = TEST_SCHED_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let _ = bex2_netpoll::BexNetPoller::global();
 
         let done = Arc::new((Mutex::new(None::<T>), Condvar::new()));
@@ -644,13 +660,13 @@ mod tests {
         let mut main_worker = OSWorker::new(Arc::clone(&rt));
 
         let _handle = sched.spawn_native_future(async move {
+            let _stop = StopOnDrop(stop_root_bg);
             let val = fut.await;
             {
                 let (lock, cv) = &*done_bg;
                 *lock.lock().unwrap() = Some(val);
                 cv.notify_all();
             }
-            stop_root_bg.store(true, Ordering::Release);
         });
 
         STOP_FLAG_PTR.store(Arc::as_ptr(&stop_root) as usize, Ordering::Release);
@@ -677,7 +693,7 @@ mod tests {
         lock.lock()
             .unwrap()
             .take()
-            .expect("future completed before root exited")
+            .expect("the test future panicked")
     }
 
     fn bigint_i64(n: i64) -> BigInt {
@@ -704,8 +720,7 @@ mod tests {
                 .unwrap();
             let addr = listener.listener.local_addr().unwrap().to_string();
 
-            let server_done = Arc::new(AtomicBool::new(false));
-            let server_done_bg = Arc::clone(&server_done);
+            let (server_done_tx, server_done) = oneshot::channel();
             let _server = spawn_native(async move {
                 let peer = listener.accept().await.unwrap();
                 let data = peer._read(64).await.unwrap().unwrap();
@@ -713,7 +728,7 @@ mod tests {
                 peer._write_some(b"pong".to_vec()).await.unwrap();
                 peer.close().await.unwrap();
                 listener.close().await.unwrap();
-                server_done_bg.store(true, Ordering::Release);
+                let _ = server_done_tx.send(());
             });
 
             let client = crate::net::TcpStream::_connect(addr, bigint_i64(2_000_000_000))
@@ -724,9 +739,7 @@ mod tests {
             assert_eq!(client._read(64).await.unwrap(), None);
             client.close().await.unwrap();
 
-            while !server_done.load(Ordering::Acquire) {
-                bex2_async_io::sleep(Duration::from_millis(1)).await;
-            }
+            server_done.await.unwrap();
         });
     }
 
@@ -767,8 +780,7 @@ mod tests {
             let expected_c2s = client_to_server.clone();
             let expected_s2c = server_to_client.clone();
 
-            let server_ok = Arc::new(AtomicBool::new(false));
-            let server_ok_bg = Arc::clone(&server_ok);
+            let (server_ok_tx, server_ok) = oneshot::channel();
             let _server = spawn_native(async move {
                 let peer = Arc::new(listener.accept().await.unwrap());
                 // Shrink socket buffers to force kernel backpressure in both directions!
@@ -776,8 +788,7 @@ mod tests {
                 let _ = peer.stream.set_recv_buffer_size(8 * 1024);
 
                 let writer_peer = Arc::clone(&peer);
-                let write_done = Arc::new(AtomicBool::new(false));
-                let write_done_bg = Arc::clone(&write_done);
+                let (write_done_tx, write_done) = oneshot::channel();
                 let _w = spawn_native(async move {
                     let mut off = 0;
                     while off < server_to_client.len() {
@@ -789,7 +800,7 @@ mod tests {
                         assert!(n > 0);
                         off += usize::try_from(n).unwrap();
                     }
-                    write_done_bg.store(true, Ordering::Release);
+                    let _ = write_done_tx.send(());
                 });
 
                 // Concurrently read on the EXACT same `std_net::net::TcpStream`!
@@ -800,12 +811,10 @@ mod tests {
                 }
                 assert_eq!(got, expected_c2s);
 
-                while !write_done.load(Ordering::Acquire) {
-                    bex2_async_io::sleep(Duration::from_millis(1)).await;
-                }
+                write_done.await.unwrap();
                 peer.close().await.unwrap();
                 listener.close().await.unwrap();
-                server_ok_bg.store(true, Ordering::Release);
+                let _ = server_ok_tx.send(());
             });
 
             let client = Arc::new(
@@ -817,8 +826,7 @@ mod tests {
             let _ = client.stream.set_recv_buffer_size(8 * 1024);
 
             let writer_client = Arc::clone(&client);
-            let client_write_done = Arc::new(AtomicBool::new(false));
-            let client_write_done_bg = Arc::clone(&client_write_done);
+            let (client_write_done_tx, client_write_done) = oneshot::channel();
             let _cw = spawn_native(async move {
                 let mut off = 0;
                 while off < client_to_server.len() {
@@ -830,7 +838,7 @@ mod tests {
                     assert!(n > 0);
                     off += usize::try_from(n).unwrap();
                 }
-                client_write_done_bg.store(true, Ordering::Release);
+                let _ = client_write_done_tx.send(());
             });
 
             // Simultaneously read on the SAME `std_net::net::TcpStream` while writer hammers it!
@@ -841,13 +849,9 @@ mod tests {
             }
             assert_eq!(got, expected_s2c);
 
-            while !client_write_done.load(Ordering::Acquire) {
-                bex2_async_io::sleep(Duration::from_millis(1)).await;
-            }
+            client_write_done.await.unwrap();
             client.close().await.unwrap();
-            while !server_ok.load(Ordering::Acquire) {
-                bex2_async_io::sleep(Duration::from_millis(1)).await;
-            }
+            server_ok.await.unwrap();
         });
     }
 

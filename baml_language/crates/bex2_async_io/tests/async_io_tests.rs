@@ -22,7 +22,7 @@ use std::{
     net::SocketAddr,
     ptr,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -37,6 +37,7 @@ use bex2_heap::StackMaps;
 use bex2_heap_types::Value;
 use bex2_scheduler::{BexScheduler, task_sleep_ns};
 use bytes::Bytes;
+use futures::channel::oneshot;
 use http::{Request, Response, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use hyper::{body::Incoming, service::service_fn};
@@ -77,6 +78,16 @@ JT/fPR6CiYaD7c9JszOrQ9SQ7OShRANCAARY+fP8OXYnuHxdJKHzpyjIMVO+z0n0\n\
 XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
 -----END PRIVATE KEY-----\n";
 
+/// Lets the root task exit when dropped, so that a future that panics ends the
+/// test instead of leaving the root task waiting forever.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 /// Runs an arbitrary Rust `Future<Output = T> + Send + 'static` directly as a
 /// `NativeFutureTask` on a real multi-worker `BexScheduler` + `BexNetPoller` (ZERO Tokio!).
 fn block_on_bex_scheduler<F, T>(workers: usize, fut: F) -> T
@@ -98,13 +109,13 @@ where
 
     // Spawn the future as a `NativeFutureTask` on `sched`!
     let _handle = sched.spawn_native_future(async move {
+        let _stop = StopOnDrop(stop_root_bg);
         let val = fut.await;
         {
             let (lock, cv) = &*done_bg;
             *lock.lock().unwrap() = Some(val);
             cv.notify_all();
         }
-        stop_root_bg.store(true, Ordering::Release);
     });
 
     // Keep the scheduler alive via a lightweight root `BexTask` until `fut` finishes.
@@ -133,7 +144,7 @@ where
     lock.lock()
         .unwrap()
         .take()
-        .expect("future completed before root exited")
+        .expect("the test future panicked")
 }
 
 /// Serialize tests that use the static `STOP_FLAG_PTR` helper above cleanly.
@@ -144,7 +155,10 @@ where
     F: Future<Output = T> + Send + 'static,
     T: Send + 'static,
 {
-    let _guard = TEST_HARNESS_LOCK.lock().unwrap();
+    // A failed test poisons the lock; the others can still run.
+    let _guard = TEST_HARNESS_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     block_on_bex_scheduler(workers, fut)
 }
 
@@ -196,7 +210,7 @@ fn torture_full_duplex_tcp_backpressure_zero_deadlock() {
         let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
-        let (server_done_tx, server_done_rx) = oneshot();
+        let (server_done_tx, server_done_rx) = oneshot::channel();
 
         let _srv = spawn_native(async move {
             let (stream, _) = listener.accept().await.unwrap();
@@ -204,7 +218,7 @@ fn torture_full_duplex_tcp_backpressure_zero_deadlock() {
             let _ = stream.set_recv_buffer_size(16 * 1024);
 
             let (r, w) = stream.split();
-            let (rd_tx, rd_rx) = oneshot();
+            let (rd_tx, rd_rx) = oneshot::channel();
 
             // Concurrent server writer: streams 1 MiB of pattern `0xA5 ^ (idx as u8)`.
             let _sw = spawn_native(async move {
@@ -233,11 +247,11 @@ fn torture_full_duplex_tcp_backpressure_zero_deadlock() {
                         recvd += 1;
                     }
                 }
-                rd_tx.send(recvd);
+                let _ = rd_tx.send(recvd);
             });
 
-            let recvd = rd_rx.await;
-            server_done_tx.send(recvd);
+            let recvd = rd_rx.await.unwrap();
+            let _ = server_done_tx.send(recvd);
         });
 
         let client = AsyncTcpStream::connect_addr(addr).await.unwrap();
@@ -245,8 +259,8 @@ fn torture_full_duplex_tcp_backpressure_zero_deadlock() {
         let _ = client.set_recv_buffer_size(16 * 1024);
 
         let (cr, cw) = client.split();
-        let (crd_tx, crd_rx) = oneshot();
-        let (cwr_tx, cwr_rx) = oneshot();
+        let (crd_tx, crd_rx) = oneshot::channel();
+        let (cwr_tx, cwr_rx) = oneshot::channel();
 
         // Concurrent client writer (while client reader is simultaneously active!).
         let _cw = spawn_native(async move {
@@ -261,7 +275,7 @@ fn torture_full_duplex_tcp_backpressure_zero_deadlock() {
                 sent += n;
             }
             let _ = cw.shutdown();
-            cwr_tx.send(sent);
+            let _ = cwr_tx.send(sent);
         });
 
         // Concurrent client reader.
@@ -276,12 +290,12 @@ fn torture_full_duplex_tcp_backpressure_zero_deadlock() {
                     recvd += 1;
                 }
             }
-            crd_tx.send(recvd);
+            let _ = crd_tx.send(recvd);
         });
 
-        assert_eq!(cwr_rx.await, TOTAL_BYTES);
-        assert_eq!(crd_rx.await, TOTAL_BYTES);
-        assert_eq!(server_done_rx.await, TOTAL_BYTES);
+        assert_eq!(cwr_rx.await.unwrap(), TOTAL_BYTES);
+        assert_eq!(crd_rx.await.unwrap(), TOTAL_BYTES);
+        assert_eq!(server_done_rx.await.unwrap(), TOTAL_BYTES);
     });
 }
 
@@ -324,6 +338,9 @@ fn end_to_end_hyper_http1_and_http2_on_bex2_scheduler() {
                 .header("host", "localhost")
                 .body(Full::new(Bytes::from(format!("msg-{i}"))))
                 .unwrap();
+            // An HTTP/1 connection takes one request at a time: hyper cancels one
+            // sent before the connection task is done with the last response.
+            h1_sender.ready().await.unwrap();
             let resp = h1_sender.send_request(req).await.unwrap();
             assert_eq!(resp.status(), StatusCode::OK);
             let body = resp.into_body().collect().await.unwrap().to_bytes();
@@ -364,7 +381,7 @@ fn end_to_end_hyper_http1_and_http2_on_bex2_scheduler() {
         let mut receivers = Vec::new();
         for i in 0..16usize {
             let mut sender = h2_sender.clone();
-            let (tx, rx) = oneshot();
+            let (tx, rx) = oneshot::channel();
             let _req_task = spawn_native(async move {
                 let req = Request::builder()
                     .method("POST")
@@ -374,13 +391,13 @@ fn end_to_end_hyper_http1_and_http2_on_bex2_scheduler() {
                 let resp = sender.send_request(req).await.unwrap();
                 assert_eq!(resp.status(), StatusCode::OK);
                 let body = resp.into_body().collect().await.unwrap().to_bytes();
-                tx.send((i, body));
+                let _ = tx.send((i, body));
             });
             receivers.push(rx);
         }
 
         for rx in receivers {
-            let (i, body) = rx.await;
+            let (i, body) = rx.await.unwrap();
             assert_eq!(&body[..], format!("h2:/h2/{i}:payload-{i}").as_bytes());
         }
     });
@@ -396,7 +413,7 @@ fn tls_stream_sans_io_handshake_transfer_and_https_h2() {
         let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
-        let (srv_done_tx, srv_done_rx) = oneshot();
+        let (srv_done_tx, srv_done_rx) = oneshot::channel();
         let srv_cfg_a = Arc::clone(&server_cfg);
         let _srv = spawn_native(async move {
             let (tcp, _) = listener.accept().await.unwrap();
@@ -416,7 +433,7 @@ fn tls_stream_sans_io_handshake_transfer_and_https_h2() {
                 total += n;
             }
             tls.shutdown().await.unwrap();
-            srv_done_tx.send(total);
+            let _ = srv_done_tx.send(total);
         });
 
         let tcp = AsyncTcpStream::connect_addr(addr).await.unwrap();
@@ -448,7 +465,7 @@ fn tls_stream_sans_io_handshake_transfer_and_https_h2() {
         // Expect clean TLS `close_notify` EOF!
         let eof = tls.read(&mut recv).await.unwrap();
         assert_eq!(eof, 0);
-        assert_eq!(srv_done_rx.await, 256 * 1024);
+        assert_eq!(srv_done_rx.await.unwrap(), 256 * 1024);
 
         // ── Part B: Full HTTPS HTTP/2 request/response over `TlsStream<AsyncTcpStream>` ──
         let https_listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -528,53 +545,6 @@ fn udp_loopback_and_native_timer_sleep_timeout() {
         assert_eq!(&buf[..n], b"udp-bex2-ping");
         assert_eq!(from, send_sock.local_addr().unwrap());
     });
-}
-
-// ============================================================================
-// Tiny Zero-Tokio Oneshot Channel for Test Coordination
-// ============================================================================
-
-struct OneshotState<T> {
-    val: Mutex<(Option<T>, Option<std::task::Waker>)>,
-}
-
-struct OneshotSender<T>(Arc<OneshotState<T>>);
-struct OneshotReceiver<T>(Arc<OneshotState<T>>);
-
-impl<T> OneshotSender<T> {
-    fn send(self, val: T) {
-        let waker = {
-            let mut g = self.0.val.lock().unwrap();
-            g.0 = Some(val);
-            g.1.take()
-        };
-        if let Some(w) = waker {
-            w.wake();
-        }
-    }
-}
-
-impl<T> Future for OneshotReceiver<T> {
-    type Output = T;
-
-    fn poll(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Self::Output> {
-        let mut g = self.0.val.lock().unwrap();
-        if let Some(v) = g.0.take() {
-            return std::task::Poll::Ready(v);
-        }
-        g.1 = Some(cx.waker().clone());
-        std::task::Poll::Pending
-    }
-}
-
-fn oneshot<T>() -> (OneshotSender<T>, OneshotReceiver<T>) {
-    let st = Arc::new(OneshotState {
-        val: Mutex::new((None, None)),
-    });
-    (OneshotSender(Arc::clone(&st)), OneshotReceiver(st))
 }
 
 /// `NB-81`: Verifies `TlsStream::poll_handshake` returns `Poll::Pending` immediately

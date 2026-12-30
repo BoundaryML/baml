@@ -876,6 +876,7 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata) -> ArenaCapacity {
     for func in &meta.functions {
         sizer.alloc_slice::<RawFunctionTypeParam>(func.type_arg_count as usize);
         sizer.alloc_slice::<RawFunctionValueParam>(func.params.len());
+        sizer.alloc_slice::<TagEntry>(func.tags.len());
         if func.ret_ty_idx.is_some() && func.throws_ty_idx.is_some() {
             sizer.alloc_value::<FunctionSignatureMeta>();
         }
@@ -1327,6 +1328,10 @@ unsafe fn materialize(
             })),
             _ => None,
         };
+        let tags = builder.write_slice(func.tags.iter().map(|t| TagEntry {
+            tag_class: class_ptrs[t.tag_class_idx as usize],
+            build: func_ptrs[t.build_func_idx as usize],
+        }));
         unsafe {
             slot.write(RawFunctionObject::new(
                 CalleeLayout::EMPTY,
@@ -1338,6 +1343,7 @@ unsafe fn materialize(
                 type_args,
                 value_args,
                 signature,
+                tags,
                 func.capture_count,
                 func.body_required_type_args,
                 func.is_macro,

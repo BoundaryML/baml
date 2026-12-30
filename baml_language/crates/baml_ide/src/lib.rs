@@ -41,6 +41,8 @@ pub mod search;
 pub mod symbols;
 pub mod syntax;
 #[cfg(test)]
+mod tag_argument_tests;
+#[cfg(test)]
 mod test_support;
 pub mod tokens;
 pub mod usages;

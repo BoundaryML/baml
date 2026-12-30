@@ -24,8 +24,6 @@ ROOT = Path(
 RELEASE_TOML = ROOT / "baml_language" / "release.toml"
 BAML_VERSION_RS = ROOT / "baml_language" / "crates" / "baml_version" / "src" / "lib.rs"
 VSIX_PACKAGE = ROOT / "typescript2" / "app-vscode-ext" / "package.json"
-GO_RUNTIME_VERSION = ROOT / "baml_language" / "sdks" / "go" / "baml_go" / "version.go"
-RUST_NATIVE_CARGO_TOML = ROOT / "baml_language" / "sdks" / "rust" / "bridge_native" / "Cargo.toml"
 WRAPPER_MANIFEST = ROOT / "baml_language" / "wrapper" / "baml.toml"
 
 SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
@@ -651,22 +649,7 @@ def stamp(plan: ReleasePlan) -> None:
         ),
         encoding="utf-8",
     )
-    replace_regex(
-        RUST_NATIVE_CARGO_TOML,
-        r'^version = ".*"$',
-        f'version = "{plan.crates_io_version}"',
-    )
     replace_json_version(VSIX_PACKAGE, plan.canonical_version)
-    replace_regex(
-        GO_RUNTIME_VERSION,
-        r'^const ToolchainVersion = ".*"$',
-        f'const ToolchainVersion = "{plan.canonical_version}"',
-    )
-    replace_regex(
-        GO_RUNTIME_VERSION,
-        r'^const BridgeRuntimeVersion = ".*"$',
-        f'const BridgeRuntimeVersion = "{plan.go_version}"',
-    )
 
 
 def sync_canary() -> None:
@@ -725,23 +708,8 @@ def check_release() -> None:
             r'^const STABLE_VERSION: &str = "([^"]+)";$',
             expected.canary_version,
         ),
-        "rust native Cargo.toml version": exact_regex_field(
-            RUST_NATIVE_CARGO_TOML,
-            r'^version = "([^"]+)"$',
-            expected.crates_io_version,
-        ),
         "vsix package version": (
             json_version(VSIX_PACKAGE) == expected.canonical_version
-        ),
-        "go toolchain version": exact_regex_field(
-            GO_RUNTIME_VERSION,
-            r'^const ToolchainVersion = "([^"]+)"$',
-            expected.canonical_version,
-        ),
-        "go bridge runtime version": exact_regex_field(
-            GO_RUNTIME_VERSION,
-            r'^const BridgeRuntimeVersion = "([^"]+)"$',
-            expected.go_version,
         ),
     }
 

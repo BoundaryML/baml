@@ -120,7 +120,6 @@ UnexpectedToken { expected: "type", found: "']'", range: 54..55 }
 InvalidSyntax { message: "Unexpected ']' in type expression", range: 54..55 }
 UnexpectedToken { expected: "')'", found: "']'", range: 54..55 }
 UnexpectedToken { expected: "top-level declaration", found: "']'", range: 54..55 }
-InvalidSyntax { message: "attributes can only be attached to classes, enums, class fields and enum variants", range: 64..74 }
 UnexpectedToken { expected: "expression", found: "')'", range: 73..74 }
 UnexpectedToken { expected: "'}'", found: "function", range: 75..83 }
 UnexpectedToken { expected: "')'", found: "function", range: 75..83 }

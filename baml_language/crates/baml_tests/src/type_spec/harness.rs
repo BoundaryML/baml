@@ -27,8 +27,8 @@
 //! hir_ty's ERROR CHANNEL is asserted too (rust-analyzer's
 //! `check_infer_with_mismatches` discipline): the channel is CLEAN BY
 //! DEFAULT - any recorded `type_mismatches` entry, failed or undecided
-//! implements goal, or non-exhaustive match without a matching annotation
-//! fails the fixture - and a fixture typing an intentionally-invalid program
+//! implements goal, inapplicable operator, or non-exhaustive match without a
+//! matching annotation fails the fixture - and a fixture typing an intentionally-invalid program
 //! states its errors executable:
 //!
 //! ```text
@@ -36,6 +36,8 @@
 //! //  ^^^^ mismatch: expected int, got string
 //!     g(n)
 //! //  ^^^^ implements: int does not implement user.Need
+//!     a + b
+//! //  ^^^^^ operator: `+` on int | null and int
 //! //  ^^^^ non-exhaustive
 //! ```
 //!
@@ -71,13 +73,13 @@ struct Annotation {
 }
 
 /// What a caret asserts. `Ty` checks the inferred type (both engines).
-/// `Mismatch`, `Implements` and `NonExhaustive` assert hir_ty's ERROR CHANNEL
+/// `Mismatch`, `Implements`, `Operator` and `NonExhaustive` assert hir_ty's ERROR CHANNEL
 /// (rust-analyzer's `check_infer_with_mismatches` discipline): the channel
 /// is CLEAN BY DEFAULT - every recorded entry must be annotated, every
 /// annotation must match a recorded entry - so a fixture typing an invalid
 /// program states its expected errors executable, and a spurious mismatch
 /// on a valid program goes red. TIR's error gate stays its diagnostics
-/// (`tir: fails`); these three kinds are hir_ty-only.
+/// (`tir: fails`); these four kinds are hir_ty-only.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AnnotationKind {
     Ty,
@@ -87,6 +89,9 @@ enum AnnotationKind {
     /// [`implements_verdict`]: an implements goal that failed or could not be
     /// decided, which is a nominal verdict, not a subtyping mismatch.
     Implements,
+    /// `// ^ operator: <verdict>`, one of the renderings of
+    /// [`operator_verdict`]: an operator its operands do not support.
+    Operator,
     /// `// ^ non-exhaustive`
     NonExhaustive,
 }
@@ -131,11 +136,12 @@ pub(crate) fn run_fixture(fixture: &str, render_dump: bool) -> FixtureOutcome {
 }
 
 /// hir_ty's recorded error channel for one file: type mismatches (rendered
-/// `expected X, got Y`, rust-analyzer's wording), implements verdicts, and
-/// non-exhaustive matches, each at its expression's source range.
+/// `expected X, got Y`, rust-analyzer's wording), implements verdicts,
+/// operator verdicts, and non-exhaustive matches, each at its expression's source range.
 pub(crate) struct ErrorChannel {
     pub(crate) mismatches: BTreeMap<(u32, u32), Vec<String>>,
     pub(crate) implements: BTreeMap<(u32, u32), Vec<String>>,
+    pub(crate) operators: BTreeMap<(u32, u32), Vec<String>>,
     pub(crate) non_exhaustive: Vec<TextRange>,
 }
 
@@ -187,6 +193,26 @@ fn implements_verdict(
     Some(rendered)
 }
 
+/// The rendering of an operator its operands do not support, or `None` for any
+/// other diagnostic.
+fn operator_verdict(
+    error: &baml_compiler2_hir_ty::diagnostics::TirTypeError,
+    vp: &baml_compiler2_hir_ty::render::Viewpoint<'_>,
+) -> Option<String> {
+    use baml_compiler2_hir_ty::diagnostics::TirTypeError;
+    match error {
+        TirTypeError::InvalidBinaryOp { op, lhs, rhs } => Some(format!(
+            "`{op}` on {} and {}",
+            lhs.render_with(vp),
+            rhs.render_with(vp)
+        )),
+        TirTypeError::InvalidUnaryOp { op, operand } => {
+            Some(format!("`{op}` on {}", operand.render_with(vp)))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn collect_hir_ty_error_channel(
     db: &ProjectDatabase,
     file: baml_base::SourceFile,
@@ -194,6 +220,7 @@ pub(crate) fn collect_hir_ty_error_channel(
     let vp = baml_compiler2_hir_ty::render::Viewpoint::canonical(db);
     let mut mismatches: BTreeMap<(u32, u32), Vec<String>> = BTreeMap::new();
     let mut implements: BTreeMap<(u32, u32), Vec<String>> = BTreeMap::new();
+    let mut operators: BTreeMap<(u32, u32), Vec<String>> = BTreeMap::new();
     let mut non_exhaustive = Vec::new();
     for owner in baml_compiler2_hir::body::file_body_owners(db, file) {
         let body = baml_compiler2_hir::body::body(db, owner);
@@ -222,10 +249,15 @@ pub(crate) fn collect_hir_ty_error_channel(
             let DiagnosticLocation::Expr(expr_id) = diagnostic.primary else {
                 continue;
             };
-            let Some(rendered) = implements_verdict(&diagnostic.error, &vp) else {
-                continue;
-            };
-            let entry = implements
+            let (channel, rendered) =
+                if let Some(rendered) = implements_verdict(&diagnostic.error, &vp) {
+                    (&mut implements, rendered)
+                } else if let Some(rendered) = operator_verdict(&diagnostic.error, &vp) {
+                    (&mut operators, rendered)
+                } else {
+                    continue;
+                };
+            let entry = channel
                 .entry(range_key(source_map.expr_span(expr_id)))
                 .or_default();
             if !entry.contains(&rendered) {
@@ -243,12 +275,13 @@ pub(crate) fn collect_hir_ty_error_channel(
     ErrorChannel {
         mismatches,
         implements,
+        operators,
         non_exhaustive,
     }
 }
 
 /// The clean-by-default contract, strict in both directions: every
-/// `mismatch:` / `implements:` / `non-exhaustive` annotation must match a
+/// `mismatch:` / `implements:` / `operator:` / `non-exhaustive` annotation must match a
 /// recorded entry at its exact range, and every recorded entry must be
 /// annotated - an UNANNOTATED entry on a supposedly-valid fixture is exactly
 /// the silent disagreement this channel check exists to catch.
@@ -270,6 +303,14 @@ fn check_error_channel(
         "implements",
         &channel.implements,
         AnnotationKind::Implements,
+        fixture,
+        annotations,
+        &mut failures,
+    );
+    check_keyed_channel(
+        "operator",
+        &channel.operators,
+        AnnotationKind::Operator,
         fixture,
         annotations,
         &mut failures,
@@ -366,6 +407,15 @@ fn render_error_channel(channel: &ErrorChannel, fixture: &str) -> String {
         );
         for entry in rendered {
             let _ = writeln!(out, "{start}..{end} '{text}': [implements] {entry}");
+        }
+    }
+    for (&(start, end), rendered) in &channel.operators {
+        let text = ellipsize(
+            &fixture[TextRange::new(TextSize::new(start), TextSize::new(end))],
+            15,
+        );
+        for entry in rendered {
+            let _ = writeln!(out, "{start}..{end} '{text}': [operator] {entry}");
         }
     }
     for range in &channel.non_exhaustive {
@@ -539,6 +589,8 @@ fn extract_annotations(text: &str) -> Vec<Annotation> {
                 (AnnotationKind::Mismatch, rest.trim().to_owned())
             } else if let Some(rest) = content.strip_prefix("implements:") {
                 (AnnotationKind::Implements, rest.trim().to_owned())
+            } else if let Some(rest) = content.strip_prefix("operator:") {
+                (AnnotationKind::Operator, rest.trim().to_owned())
             } else if content == "non-exhaustive" {
                 (AnnotationKind::NonExhaustive, String::new())
             } else {

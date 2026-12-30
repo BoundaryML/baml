@@ -375,7 +375,9 @@ impl Printer<'_> {
                 FuncKey::PackageInit => {
                     (resolver.func_display_name(func_id), ItemKind::PackageInit)
                 }
-                FuncKey::TestInit | FuncKey::TagThunk { .. } => continue,
+                FuncKey::TestInit | FuncKey::TagThunk { .. } | FuncKey::FunctionTagThunk { .. } => {
+                    continue;
+                }
             };
             let selected = selects(&name)
                 || (matches!(kind, ItemKind::GlobalInit)

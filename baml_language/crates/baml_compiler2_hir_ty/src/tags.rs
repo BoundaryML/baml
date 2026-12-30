@@ -1,14 +1,15 @@
 //! Typed declaration tags (`@Path(...)`).
 //!
-//! Resolves each tag attached to a `class`, class field, `enum`, or enum
-//! variant against normal BAML type scope, verifies that the resolved class
-//! implements the position's `//baml:in_class_only` interface (`reflect.ClassTag`,
-//! `reflect.FieldTag`, `reflect.EnumTag`, or `reflect.VariantTag`), rejects
+//! Resolves each tag attached to a `class`, class field, `enum`, enum
+//! variant, or function against normal BAML type scope, verifies that the
+//! resolved class implements the position's `//baml:in_class_only` interface
+//! (`reflect.ClassTag`, `reflect.FieldTag`, `reflect.EnumTag`,
+//! `reflect.VariantTag`, or `reflect.FunctionTag`), rejects
 //! duplicate tag classes on the same item, and matches call arguments against
 //! `build_tag`'s signature. Expression type-checking and compile-time constant
 //! validation run
 //! through the standard `infer_body` pipeline on `BodyOwnerId::ClassTags` /
-//! `BodyOwnerId::EnumTags`, and MIR lowering uses `LoweringContext::lower_expr`.
+//! `BodyOwnerId::EnumTags` / `BodyOwnerId::FunctionTags`, and MIR lowering uses `LoweringContext::lower_expr`.
 
 use baml_base::{LangPackage, Name, SourceFile};
 use baml_compiler2_ast::ast::{
@@ -19,8 +20,8 @@ use baml_compiler2_hir::{
     body::{BodyOwnerId, LetBody},
     contributions::Definition,
     file_package::file_package,
-    item_data::{class_data, class_tags, enum_data, enum_tags},
-    loc::{ClassLoc, DeclRef, EnumLoc, LetLoc},
+    item_data::{class_data, class_tags, enum_data, enum_tags, function_tags},
+    loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, LetLoc},
     package::{lang_roots, path_head},
 };
 use baml_type::{
@@ -47,10 +48,17 @@ pub enum TagPosition {
     Field,
     Enum,
     Variant,
+    Function,
 }
 
 impl TagPosition {
-    const ALL: [Self; 4] = [Self::Class, Self::Field, Self::Enum, Self::Variant];
+    const ALL: [Self; 5] = [
+        Self::Class,
+        Self::Field,
+        Self::Enum,
+        Self::Variant,
+        Self::Function,
+    ];
 
     /// Interface name inside the `reflect` package for this position.
     pub const fn interface_short_name(self) -> &'static str {
@@ -59,6 +67,7 @@ impl TagPosition {
             Self::Field => "FieldTag",
             Self::Enum => "EnumTag",
             Self::Variant => "VariantTag",
+            Self::Function => "FunctionTag",
         }
     }
 
@@ -69,6 +78,7 @@ impl TagPosition {
             Self::Field => "reflect.FieldTag",
             Self::Enum => "reflect.EnumTag",
             Self::Variant => "reflect.VariantTag",
+            Self::Function => "reflect.FunctionTag",
         }
     }
 }
@@ -77,7 +87,8 @@ impl TagPosition {
 /// and compile-time consumers (`baml_sdkgen`, `json_attrs`, etc.).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedTag<'db> {
-    /// Owning tag arena (`BodyOwnerId::ClassTags` or `BodyOwnerId::EnumTags`).
+    /// Owning tag arena (`BodyOwnerId::ClassTags`, `BodyOwnerId::EnumTags`, or
+    /// `BodyOwnerId::FunctionTags`).
     pub owner: BodyOwnerId<'db>,
     /// Concrete tag class (`DeclName`, e.g. `baml.json.Rename` or `proto.Field`).
     pub tag_class: DeclName,
@@ -546,6 +557,42 @@ pub fn checked_enum_tags<'db>(
         out.variant_tags.push(resolved);
     }
 
+    out
+}
+
+/// All validated typed tags on a function, plus any tag diagnostics.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CheckedFunctionTags<'db> {
+    pub tags: Vec<ResolvedTag<'db>>,
+    /// Tag argument expressions paired with their expected `build_tag`
+    /// parameter type, consumed by `infer_body(BodyOwnerId::FunctionTags)`.
+    pub(crate) arg_checks: Vec<(ExprId, Option<Ty>)>,
+    pub diagnostics: Vec<(TextRange, TirTypeError)>,
+}
+
+// SAFETY: Owns all data; `'db` appears only inside Salsa `Loc` handles.
+#[allow(unsafe_code)]
+unsafe impl salsa::SalsaValue for CheckedFunctionTags<'_> {}
+
+/// Validate and resolve all typed `@` tags on `function`.
+#[salsa::tracked(returns(ref))]
+pub fn checked_function_tags<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: FunctionLoc<'db>,
+) -> CheckedFunctionTags<'db> {
+    let raw = function_tags(db, function);
+    let mut out = CheckedFunctionTags::default();
+    out.tags = check_tag_list(
+        db,
+        function.file(db),
+        BodyOwnerId::FunctionTags(function),
+        &raw.tags,
+        &raw.exprs,
+        TagPosition::Function,
+        None,
+        &mut out.arg_checks,
+        &mut out.diagnostics,
+    );
     out
 }
 

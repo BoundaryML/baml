@@ -61,7 +61,7 @@ source: crates/baml_tests/src/generated_tests.rs
    ╭─[partial_input.baml:7:3]
  7 │ ╭─▶   @alias(  // Unclosed attribute
  8 │ ├─▶   field4: string  // This should break as `field4` is treated as part of the attribute
-   · ╰──── attributes must directly precede the class, enum, field or variant they annotate
+   · ╰──── attributes must directly precede the function, class, enum, field or variant they annotate
    ╰────
 
   [parse] E0010

@@ -120,7 +120,8 @@ fn rust_functions(bcu: &BcuModule) -> Vec<RustFunction<'_>> {
             FuncKey::GlobalInit(_)
             | FuncKey::PackageInit
             | FuncKey::TestInit
-            | FuncKey::TagThunk { .. } => continue,
+            | FuncKey::TagThunk { .. }
+            | FuncKey::FunctionTagThunk { .. } => continue,
         };
         functions.push(RustFunction {
             namespace,

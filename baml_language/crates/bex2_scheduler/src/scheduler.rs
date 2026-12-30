@@ -383,25 +383,6 @@ unsafe extern "C" fn c_wake_gate_drop(gate: *const c_void) {
     }
 }
 
-/// Registers the process-wide [`IoPollerOps`] vtable and singleton `state` pointer.
-/// Returns `true` if newly registered, `false` if one was already registered.
-pub fn register_io_poller(ops: &'static IoPollerOps, state: *mut c_void) -> bool {
-    let _g = GLOBAL_IO_POLLER_INIT_LOCK.lock().unwrap();
-    if !GLOBAL_IO_POLLER_OPS.load(Ordering::Acquire).is_null() {
-        return false;
-    }
-    // Store `state` BEFORE publishing `ops` with `SeqCst` so readers loading `ops`
-    // always observe the initialized `state`, and close the Dekker race with any
-    // worker parking in pure-compute `timer_parker`.
-    GLOBAL_IO_POLLER_STATE.store(state, Ordering::Release);
-    GLOBAL_IO_POLLER_OPS.store(ptr::from_ref(ops).cast_mut(), Ordering::SeqCst);
-    if let Some(sched) = current_scheduler() {
-        // SAFETY: `current_scheduler()` returns a live `BexScheduler` on this worker thread.
-        unsafe { (*sched).on_io_poller_registered() };
-    }
-    true
-}
-
 /// Registers the process-wide [`IoPollerOps`] from a raw static pointer (for `extern "C"` hooks).
 ///
 /// # Safety
@@ -970,8 +951,8 @@ pub struct BexScheduler {
 }
 
 /// Embedder hook fired when a spawned task under an embedder call (`embedder_data != 0`)
-/// settles its future with an error: `(ctx, worker, call_id, future, error)`.
-pub type TaskFailedHook = unsafe fn(*const c_void, &mut OSWorker, u64, Value, Value);
+/// settles its future with an error: `(ctx, worker, call_id, future, error, context)`.
+pub type TaskFailedHook = unsafe fn(*const c_void, &mut OSWorker, u64, Value, Value, Value);
 
 #[inline]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -1223,12 +1204,6 @@ impl BexScheduler {
         })
     }
 
-    /// Returns the maximum configured number of `OSWorker` threads.
-    #[inline]
-    pub fn max_workers(&self) -> usize {
-        self.max_workers
-    }
-
     /// Installs a per-scheduler [`IoPollerOps`] override (primarily for isolated tests).
     ///
     /// # Safety
@@ -1314,11 +1289,21 @@ impl BexScheduler {
         let hook = worker.in_native(|| self.task_failed_hook.lock().unwrap());
         let error = worker.get_root(r_error);
         worker.pop_roots_to(mark);
-        // Reload `t.future` after `in_native` in case GC moved the future object.
+        // Reload `t.future` and `t.thrown_context` after `in_native` in case GC moved them.
         let future = unsafe { (*task).future };
+        let thrown_context = unsafe { (*task).thrown_context };
         if let Some((f, ctx)) = *hook {
             // SAFETY: Caller contract of `set_task_failed_hook`; lock held across call.
-            unsafe { f(ctx as *const c_void, worker, call_id, future, error) };
+            unsafe {
+                f(
+                    ctx as *const c_void,
+                    worker,
+                    call_id,
+                    future,
+                    error,
+                    thrown_context,
+                );
+            };
         }
     }
 
@@ -1894,12 +1879,6 @@ impl BexScheduler {
         if let Some(item) = re_enqueue {
             self.enqueue_run_item(slot, item);
         }
-    }
-
-    /// Enqueues a runnable `*mut BexTask` onto `slot`'s local queue.
-    #[inline]
-    pub fn enqueue_task(&self, slot: usize, task: *mut BexTask) {
-        self.enqueue_run_item(slot, RunItem::from_bex_task(task));
     }
 
     /// Tries a single non-blocking poll of `IoPollerOps` if registered, waiters exist,
@@ -2705,6 +2684,7 @@ impl BexScheduler {
                                     worker,
                                     RootCallEnd::Threw {
                                         value: msg,
+                                        context: Value::NULL,
                                         cancelled: false,
                                     },
                                 );
@@ -3816,9 +3796,11 @@ impl BexScheduler {
         if let Some(call) = t.root_call.take() {
             let end = if t.has_exception != 0 {
                 let exc = t.thrown_value;
+                let context = t.thrown_context;
                 let cancelled = self.is_cancelled_exception(exc);
                 RootCallEnd::Threw {
                     value: exc,
+                    context,
                     cancelled,
                 }
             } else {

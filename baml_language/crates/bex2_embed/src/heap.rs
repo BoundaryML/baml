@@ -601,6 +601,20 @@ impl<'a> Worker<'a> {
         Some(unsafe { (*data.add(index)).value })
     }
 
+    /// Reads the carried slot type of element `index` of a BAML tuple (`TupleObject`).
+    #[must_use]
+    pub fn tuple_slot_type(v: Value, index: usize) -> Option<ThinPtr<TypeObject>> {
+        if unsafe { value_layout(v) } != Some(ObjectLayout::Tuple) {
+            return None;
+        }
+        let tup = unsafe { v.as_object().cast::<TupleObject>().as_ref() };
+        if index >= *tup.len() as usize {
+            return None;
+        }
+        let data = unsafe { tuple_data_ptr(value_as_raw_ptr(v)) };
+        Some(unsafe { (*data.add(index)).ty })
+    }
+
     /// Reads the variant index of an `EnumVariantObject`.
     #[must_use]
     pub fn enum_variant(v: Value) -> Option<u32> {

@@ -287,11 +287,6 @@ impl SiteRegistry {
 
 static SITES: SiteRegistry = SiteRegistry::new();
 
-/// The process-wide site registry used by the collector.
-pub fn site_registry() -> &'static SiteRegistry {
-    &SITES
-}
-
 /// Registers a module's site table in the process-wide registry
 /// (see [`SiteRegistry::register`]).
 pub fn register_module_sites(site_base: u32, words: &'static [u32]) -> Result<(), SiteTableError> {

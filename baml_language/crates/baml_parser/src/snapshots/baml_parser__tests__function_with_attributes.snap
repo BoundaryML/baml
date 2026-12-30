@@ -57,5 +57,3 @@ SourceFile@0..92
       tail: StringLit@83..90
         token: String "\"Hello\"" @83..90
       r: RBrace "}" @91..92
----
-InvalidSyntax { message: "attributes can only be attached to classes, enums, class fields and enum variants", range: 0..11 }

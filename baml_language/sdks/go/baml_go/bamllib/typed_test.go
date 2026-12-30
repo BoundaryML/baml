@@ -390,12 +390,12 @@ func TestUnionArmDoubleOptional(t *testing.T) {
 }
 
 func TestFloatLiteralTypeArgPreservesFloatJSON(t *testing.T) {
-	proto, err := baml_go.NativeTypeProto(baml_go.FloatLiteralBAMLType("1.0"))
+	desc, err := baml_go.NativeTypeDesc(baml_go.FloatLiteralBAMLType("1.0"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := &Program{lib: &Library{}}
-	j, err := p.typeArgJSON(proto)
+	j, err := p.typeArgJSON(desc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,6 +405,88 @@ func TestFloatLiteralTypeArgPreservesFloatJSON(t *testing.T) {
 	}
 	if string(raw) != `{"kind":"literal","value":1.0}` {
 		t.Fatalf("marshaled float literal type arg = %s, want {\"kind\":\"literal\",\"value\":1.0}", raw)
+	}
+}
+
+func TestTypeArgJSONMediaInterfaceEnumVariantAndAlias(t *testing.T) {
+	p := &Program{lib: &Library{desc: Description{
+		Types: []TypeDesc{
+			{ID: 0, Name: "Image", QualifiedName: "baml.media.Image", Kind: "class"},
+			{ID: 1, Name: "Audio", QualifiedName: "baml.media.Audio", Kind: "class"},
+			{ID: 2, Name: "Video", QualifiedName: "baml.media.Video", Kind: "class"},
+			{ID: 3, Name: "Pdf", QualifiedName: "baml.media.Pdf", Kind: "class"},
+			{ID: 4, Name: "Speaker", QualifiedName: "Speaker", Kind: "interface"},
+			{ID: 5, Name: "Color", QualifiedName: "Color", Kind: "enum", Variants: []string{"Red", "Blue"}},
+		},
+	}}}
+
+	cases := []struct {
+		name string
+		ty   baml_go.BAMLType
+		want string
+	}{
+		{"image", baml_go.TypeOf[baml_go.Image](), `{"id":0,"kind":"class"}`},
+		{"audio", baml_go.TypeOf[baml_go.Audio](), `{"id":1,"kind":"class"}`},
+		{"video", baml_go.TypeOf[baml_go.Video](), `{"id":2,"kind":"class"}`},
+		{"pdf", baml_go.TypeOf[baml_go.Pdf](), `{"id":3,"kind":"class"}`},
+		{"media list", baml_go.TypeOf[[]baml_go.Image](), `{"kind":"list","of":{"id":0,"kind":"class"}}`},
+		{"interface", baml_go.InterfaceBAMLType("user.Speaker"), `{"id":4,"kind":"interface"}`},
+		{"enum variant", baml_go.EnumVariantBAMLType("user.Color", "Blue"), `{"id":5,"kind":"enum","variant":1}`},
+		{"type alias", baml_go.TypeAliasBAMLType("user.JsonNode"), `{"kind":"alias","qualified_name":"JsonNode"}`},
+		{"stdlib alias", baml_go.TypeAliasBAMLType("baml.json.json"), `{"kind":"alias","qualified_name":"baml.json.json"}`},
+		{
+			"function",
+			baml_go.FunctionBAMLType(
+				[]baml_go.FunctionParamBAMLType{{Type: baml_go.PrimitiveBAMLType(baml_go.IntType)}},
+				baml_go.PrimitiveBAMLType(baml_go.StringType),
+				baml_go.NeverBAMLType(),
+			),
+			`{"kind":"function","signature":{"params":[{"kind":"int"}],"returns":{"kind":"string"},"throws":{"kind":"never"}}}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			desc, err := baml_go.NativeTypeDesc(tc.ty)
+			if err != nil {
+				t.Fatal(err)
+			}
+			j, err := p.typeArgJSON(desc)
+			if err != nil {
+				t.Fatalf("typeArgJSON failed: %v", err)
+			}
+			raw, err := json.Marshal(j)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(raw) != tc.want {
+				t.Fatalf("got %s, want %s", raw, tc.want)
+			}
+			var parsed TypeNode
+			if err := json.Unmarshal(raw, &parsed); err != nil {
+				t.Fatal(err)
+			}
+			roundTripped, err := nodeToBAMLType(p, &parsed)
+			if err != nil {
+				t.Fatalf("nodeToBAMLType failed: %v", err)
+			}
+			if !roundTripped.Equal(tc.ty) {
+				t.Fatalf("round-trip mismatch: got %#v, want %#v", roundTripped, tc.ty)
+			}
+		})
+	}
+
+	optFn := baml_go.FunctionBAMLType(
+		[]baml_go.FunctionParamBAMLType{{Name: "x", Type: baml_go.PrimitiveBAMLType(baml_go.IntType), Optional: true}},
+		baml_go.PrimitiveBAMLType(baml_go.StringType),
+		baml_go.NeverBAMLType(),
+	)
+	optDesc, err := baml_go.NativeTypeDesc(optFn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.typeArgJSON(optDesc); err == nil {
+		t.Fatal("typeArgJSON accepted a function type with an optional parameter")
 	}
 }
 

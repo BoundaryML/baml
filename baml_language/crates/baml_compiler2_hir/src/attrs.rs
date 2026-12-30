@@ -1,7 +1,7 @@
-//! Reject `@` tags on declarations that do not admit tags (`interface`,
-//! interface fields, and functions).
+//! Reject `@` tags on declarations that do not admit tags (`interface` and
+//! interface fields).
 //!
-//! Tags on `class`, class fields, `enum`, and enum variants are stored raw in
+//! Tags on `class`, class fields, `enum`, enum variants, and functions are stored raw in
 //! the `ItemTree` and type-checked as typed tag classes in
 //! `baml_compiler2_hir_ty::tags`.
 

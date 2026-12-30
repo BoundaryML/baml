@@ -39,19 +39,27 @@ pub(super) fn parse<'s>(
 
         let after_start = &remaining[cap.end()..];
 
-        // Heuristic: the first "```" after an opening fence might appear inside the fenced content
-        // (e.g. within a JSON string). Prefer the last closing fence that yields a successful parse.
-        let mut parsed_value: Option<Value<'s>> = None;
+        let parse_content = |content: &'s str| {
+            super::entry::parse_func(
+                content.trim(),
+                options.next_from_mode(ParsingMode::JsonMarkdown),
+                false,
+            )
+            .ok()
+        };
 
         let ends: Vec<_> = md_tag_end.find_iter(after_start).collect();
-        let md_content = if ends.is_empty() {
+        let value = if ends.is_empty() {
             should_loop = false;
-            after_start.trim()
+            parse_content(after_start)
         } else {
+            // Heuristic: the first "```" after an opening fence might appear inside the fenced content
+            // (e.g. within a JSON string).
+            //
             // Prefer the first closing fence that yields a successful parse; this prevents us from
             // accidentally consuming subsequent fenced code blocks.
             let mut chosen_end = ends[0];
-            let mut md_content = after_start[..chosen_end.start()].trim();
+            let mut parsed_value = None;
 
             for (i, end) in ends.iter().enumerate() {
                 // If there's an opening fence (```tag) between the previous closing
@@ -67,49 +75,22 @@ pub(super) fn parse<'s>(
                         break;
                     }
                 }
-                let candidate = after_start[..end.start()].trim();
-                if let Ok(v) = super::entry::parse_func(
-                    candidate,
-                    options.next_from_mode(ParsingMode::JsonMarkdown),
-                    false,
-                ) {
-                    parsed_value = Some(v);
+                parsed_value = parse_content(&after_start[..end.start()]);
+                if parsed_value.is_some() {
                     chosen_end = *end;
-                    md_content = candidate;
                     break;
                 }
             }
 
-            remaining = &remaining[cap.end() + chosen_end.end()..];
-            md_content
+            remaining = &after_start[chosen_end.end()..];
+            parsed_value
         };
 
-        let res = match parsed_value {
-            Some(v) => Ok(v),
-            None => super::entry::parse_func(
-                md_content,
-                options.next_from_mode(ParsingMode::JsonMarkdown),
-                false,
-            ),
-        };
-
-        match res {
-            Ok(v) => {
-                // TODO: Add any more additional strings here.
-                values.push(MarkdownResult::CodeBlock(
-                    {
-                        let tag = tag.trim_start();
-                        if tag.len() > 3 {
-                            tag[3..].trim()
-                        } else {
-                            "<unspecified>"
-                        }
-                    }
-                    .to_string(),
-                    v,
-                ));
-            }
-            Err(_e) => {}
+        if let Some(v) = value {
+            // TODO: Add any more additional strings here.
+            // The regex only matches with a non-empty tag after the backticks.
+            let tag = tag.trim_start()[3..].trim().to_string();
+            values.push(MarkdownResult::CodeBlock(tag, v));
         }
 
         if !should_loop {

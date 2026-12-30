@@ -28,6 +28,10 @@ pub enum ResolvedFunc<'db> {
         member: Option<u32>,
         index: u32,
     },
+    FunctionTagThunk {
+        function: FunctionRef<'db>,
+        index: u32,
+    },
     /// A foreign function imported via `InlineMirSection::funcs` that is not
     /// publicly listed in its defining package's `PackageInterface` (e.g. a
     /// package-private helper called by an exported `inline function`).
@@ -117,6 +121,10 @@ pub trait BcuLookup<'db> {
                     None => format!("{owner_name}.$tag_{index}"),
                 }
             }
+            Some(ResolvedFunc::FunctionTagThunk { function, index }) => format!(
+                "{}.$tag_{index}",
+                crate::function_display_name(db, function)
+            ),
             Some(ResolvedFunc::OpaqueImport) => format!("<private_import_{}>", id.raw()),
             None => format!("<unresolved_func_{}>", id.raw()),
         }
@@ -153,6 +161,7 @@ pub trait BcuLookup<'db> {
                     Some(m) => format!("$member_{m}.$tag_{index}"),
                     None => format!("$tag_{index}"),
                 },
+                Some(ResolvedFunc::FunctionTagThunk { index, .. }) => format!("$tag_{index}"),
                 Some(ResolvedFunc::OpaqueImport) => format!("<private_import_{}>", id.raw()),
                 None => format!("<unresolved_func_{}>", id.raw()),
             },
@@ -199,6 +208,7 @@ pub trait BcuLookup<'db> {
                     Some(m) => format!("$member_{m}.$tag_{index}"),
                     None => format!("$tag_{index}"),
                 },
+                Some(ResolvedFunc::FunctionTagThunk { index, .. }) => format!("$tag_{index}"),
                 Some(ResolvedFunc::OpaqueImport) => format!("<private_import_{}>", id.raw()),
                 None => format!("<unresolved_func_{}>", id.raw()),
             },

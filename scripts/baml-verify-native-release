@@ -275,11 +275,11 @@ def verify_examples(baml: Path, examples: Path, env: dict, log: list) -> None:
         project = examples / folder
         package = project.name
         run([baml, "check", "--native", "--rust"], project, env, log)
-        run([baml, "test", "--native"], project, env, log)
-        out = run([baml, "run", "--native", "main", *(["--", *main_args] if main_args else [])], project, env, log)
+        run([baml, "test"], project, env, log)
+        out = run([baml, "run", "main", *(["--", *main_args] if main_args else [])], project, env, log)
         check_output(package, "run", out, expected)
         binary = project / f"{package}_bin{exe}"
-        run([baml, "build", "--native", "-o", binary], project, env, log)
+        run([baml, "build", "-o", binary], project, env, log)
         out = run([binary, *main_args], project, env, log)
         check_output(package, "packed binary", out, expected)
 
@@ -335,7 +335,7 @@ def cross_pack(baml: Path, examples: Path, env: dict, log: list, args, out: Path
         ]:
             project = examples / folder
             binary = out / f"{project.name}-{target}"
-            run([baml, "build", "--native", "--target", target, "-o", binary], project, env, log)
+            run([baml, "build", "--target", target, "-o", binary], project, env, log)
             expected[binary.name] = {"target": target, "args": main_args, "expect": wants}
     (out / "expected.json").write_text(json.dumps(expected, indent=2) + "\n", encoding="utf-8")
     lib = home / "toolchains" / args.version / "lib"

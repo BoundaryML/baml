@@ -121,13 +121,6 @@ fn parse_int_literal_magnitude(text: &str) -> Result<u64, IntLitError> {
     u64::from_str_radix(&cleaned, base).map_err(|_| IntLitError::TooLarge)
 }
 
-/// Parse a `BIGINT_LITERAL` token's text with the trailing `n` already
-/// stripped (`42`, `0xFFFF_FFFF`). An optional leading `-` is accepted
-/// because type-level literals carry the sign in the text.
-pub fn parse_bigint_literal(text: &str) -> Result<BigInt, IntLitError> {
-    parse_bigint_literal_bounded(text, None)
-}
-
 /// Parse a `BIGINT_LITERAL` token's text while enforcing a maximum bit width.
 ///
 /// The digit-count check rejects obviously oversized values before allocating
@@ -297,30 +290,6 @@ mod tests {
             Err(IntLitError::TooLarge)
         );
         assert_eq!(parse_int_literal("0x7FFF_FFFF_FFFF_FFFF"), Ok(i64::MAX));
-    }
-
-    #[test]
-    fn bigint() {
-        assert_eq!(parse_bigint_literal("42"), Ok(BigInt::from(42)));
-        assert_eq!(parse_bigint_literal("-42"), Ok(BigInt::from(-42)));
-        assert_eq!(parse_bigint_literal("0xFF"), Ok(BigInt::from(255)));
-        assert_eq!(parse_bigint_literal("-0xFF"), Ok(BigInt::from(-255)));
-        assert_eq!(parse_bigint_literal("0b1010"), Ok(BigInt::from(10)));
-        assert_eq!(parse_bigint_literal("0o755"), Ok(BigInt::from(493)));
-        assert_eq!(parse_bigint_literal("1_000"), Ok(BigInt::from(1000)));
-        // No TooLarge for bigints.
-        assert_eq!(
-            parse_bigint_literal("99999999999999999999"),
-            Ok("99999999999999999999".parse::<BigInt>().unwrap())
-        );
-        assert_eq!(parse_bigint_literal("0x"), Err(IntLitError::NoDigits));
-        assert_eq!(
-            parse_bigint_literal("0b2"),
-            Err(IntLitError::InvalidDigits {
-                base: 2,
-                positions: vec![(2, '2')]
-            })
-        );
     }
 
     #[test]

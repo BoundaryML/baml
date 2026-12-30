@@ -72,7 +72,7 @@ impl<'db> InferenceTables<'db> {
         })
     }
 
-    /// The checked result of a class or enum's typed-tag argument arena.
+    /// The checked result of a class, enum, or function's typed-tag argument arena.
     pub(crate) fn for_tag_owner(
         db: &'db dyn crate::Db,
         tag_owner: BodyOwnerId<'db>,
@@ -88,7 +88,12 @@ impl<'db> InferenceTables<'db> {
                 baml_compiler2_hir::item_data::enum_data(db, enm).name,
                 enm.file(db).path(db)
             ),
-            _ => unreachable!("for_tag_owner only accepts ClassTags or EnumTags"),
+            BodyOwnerId::FunctionTags(function) => format!(
+                "tags on `function {}` in {}",
+                baml_compiler2_hir::item_data::function_data(db, function).name,
+                function.file(db).path(db)
+            ),
+            _ => unreachable!("for_tag_owner only accepts a declaration's tags"),
         };
         Ok(InferenceTables {
             body: checked(db, tag_owner, &owner)?,

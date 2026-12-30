@@ -14,7 +14,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/boundaryml/baml-go/internal/cffi"
+	baml_go "github.com/boundaryml/baml-go"
 )
 
 // rcNotInstantiable is BAML_LIB_NOT_INSTANTIABLE.
@@ -112,11 +112,11 @@ func describeName(name string) string {
 }
 
 // typeArgJSON is a Go-stated type as the library's type JSON.
-func (p *Program) typeArgJSON(t *cffi.BamlTy) (any, error) {
-	if t == nil || t.Ty == nil {
+func (p *Program) typeArgJSON(t *baml_go.TypeDescriptor) (any, error) {
+	if t == nil || t.Kind == "" {
 		return nil, errors.New("missing type")
 	}
-	named := func(name string, args []*cffi.BamlTy) (any, error) {
+	named := func(name string, args []*baml_go.TypeDescriptor) (any, error) {
 		td, ok := p.lib.desc.typeByName(describeName(name))
 		if !ok {
 			return nil, fmt.Errorf("type %s is not in the library", name)
@@ -138,7 +138,7 @@ func (p *Program) typeArgJSON(t *cffi.BamlTy) (any, error) {
 		}
 		return j, nil
 	}
-	list := func(items []*cffi.BamlTy) ([]any, error) {
+	list := func(items []*baml_go.TypeDescriptor) ([]any, error) {
 		out := make([]any, len(items))
 		for i, item := range items {
 			v, err := p.typeArgJSON(item)
@@ -149,98 +149,428 @@ func (p *Program) typeArgJSON(t *cffi.BamlTy) (any, error) {
 		}
 		return out, nil
 	}
-	switch ty := t.Ty.(type) {
-	case *cffi.BamlTy_Primitive:
-		switch ty.Primitive.GetKind() {
-		case cffi.BamlTyPrimitiveKind_BAML_TY_PRIMITIVE_STRING:
+	switch t.Kind {
+	case "primitive":
+		switch t.Primitive {
+		case baml_go.StringType:
 			return map[string]any{"kind": "string"}, nil
-		case cffi.BamlTyPrimitiveKind_BAML_TY_PRIMITIVE_INT:
+		case baml_go.IntType:
 			return map[string]any{"kind": "int"}, nil
-		case cffi.BamlTyPrimitiveKind_BAML_TY_PRIMITIVE_FLOAT:
+		case baml_go.FloatType:
 			return map[string]any{"kind": "float"}, nil
-		case cffi.BamlTyPrimitiveKind_BAML_TY_PRIMITIVE_BOOL:
+		case baml_go.BoolType:
 			return map[string]any{"kind": "bool"}, nil
-		case cffi.BamlTyPrimitiveKind_BAML_TY_PRIMITIVE_NULL:
+		case baml_go.NullType:
 			return map[string]any{"kind": "null"}, nil
-		case cffi.BamlTyPrimitiveKind_BAML_TY_PRIMITIVE_BYTES:
+		case baml_go.BytesType:
 			return map[string]any{"kind": "bytes"}, nil
-		case cffi.BamlTyPrimitiveKind_BAML_TY_PRIMITIVE_BIGINT:
+		case baml_go.BigintType:
 			return map[string]any{"kind": "bigint"}, nil
 		}
-	case *cffi.BamlTy_ClassTy:
-		name, ok := ty.ClassTy.GetHead().(*cffi.BamlTyClass_Name)
-		if !ok {
+	case "class":
+		if t.Name == "" {
 			return nil, errors.New("a class without a name")
 		}
-		return named(name.Name, ty.ClassTy.TypeArgs)
-	case *cffi.BamlTy_Enum:
-		name, ok := ty.Enum.GetHead().(*cffi.BamlTyEnum_Name)
-		if !ok {
+		return named(t.Name, t.Args)
+	case "enum":
+		if t.Name == "" {
 			return nil, errors.New("an enum without a name")
 		}
-		return named(name.Name, nil)
-	case *cffi.BamlTy_List:
-		of, err := p.typeArgJSON(ty.List.Item)
+		return named(t.Name, nil)
+	case "interface":
+		if t.Name == "" {
+			return nil, errors.New("an interface without a name")
+		}
+		td, ok := p.lib.desc.typeByName(describeName(t.Name))
+		if !ok {
+			return nil, fmt.Errorf("type %s is not in the library", t.Name)
+		}
+		if td.Kind != "interface" {
+			return nil, fmt.Errorf("type %s is %s, not an interface", t.Name, td.Kind)
+		}
+		return map[string]any{"kind": "interface", "id": td.ID}, nil
+	case "enum_variant":
+		if t.Name == "" {
+			return nil, errors.New("an enum variant without an enum name")
+		}
+		if t.Variant == "" {
+			return nil, errors.New("an enum variant without a variant name")
+		}
+		td, ok := p.lib.desc.typeByName(describeName(t.Name))
+		if !ok {
+			return nil, fmt.Errorf("type %s is not in the library", t.Name)
+		}
+		if td.Kind != "enum" {
+			return nil, fmt.Errorf("type %s is %s, not an enum", t.Name, td.Kind)
+		}
+		for i, v := range td.Variants {
+			if v == t.Variant {
+				return map[string]any{"kind": "enum", "id": td.ID, "variant": i}, nil
+			}
+		}
+		return nil, fmt.Errorf("enum %s has no variant %q", t.Name, t.Variant)
+	case "type_alias":
+		if t.Name == "" {
+			return nil, errors.New("a type alias without a name")
+		}
+		return map[string]any{"kind": "alias", "qualified_name": describeName(t.Name)}, nil
+	case "media":
+		switch t.MediaKind {
+		case "image":
+			return named("baml.media.Image", nil)
+		case "audio":
+			return named("baml.media.Audio", nil)
+		case "video":
+			return named("baml.media.Video", nil)
+		case "pdf":
+			return named("baml.media.Pdf", nil)
+		default:
+			return nil, fmt.Errorf("unknown media kind %q", t.MediaKind)
+		}
+	case "function":
+		params := make([]any, len(t.Params))
+		for i, param := range t.Params {
+			if param.Optional {
+				return nil, fmt.Errorf("function type with optional parameter %q cannot be a type argument natively", param.Name)
+			}
+			v, err := p.typeArgJSON(param.Type)
+			if err != nil {
+				return nil, err
+			}
+			params[i] = v
+		}
+		ret, err := p.typeArgJSON(t.Ret)
+		if err != nil {
+			return nil, err
+		}
+		sig := map[string]any{"params": params, "returns": ret}
+		if t.Throws != nil {
+			throws, err := p.typeArgJSON(t.Throws)
+			if err != nil {
+				return nil, err
+			}
+			sig["throws"] = throws
+		}
+		return map[string]any{"kind": "function", "signature": sig}, nil
+	case "list":
+		of, err := p.typeArgJSON(t.Item)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"kind": "list", "of": of}, nil
-	case *cffi.BamlTy_Map:
-		k, err := p.typeArgJSON(ty.Map.Key)
+	case "map":
+		k, err := p.typeArgJSON(t.Key)
 		if err != nil {
 			return nil, err
 		}
-		v, err := p.typeArgJSON(ty.Map.Value)
+		v, err := p.typeArgJSON(t.Value)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"kind": "map", "key": k, "value": v}, nil
-	case *cffi.BamlTy_Optional:
-		of, err := p.typeArgJSON(ty.Optional.Inner)
+	case "optional":
+		of, err := p.typeArgJSON(t.Item)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"kind": "optional", "of": of}, nil
-	case *cffi.BamlTy_Union:
-		members, err := list(ty.Union.Options)
+	case "union":
+		members, err := list(t.Items)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"kind": "union", "members": members}, nil
-	case *cffi.BamlTy_Tuple:
-		items, err := list(ty.Tuple.Items)
+	case "tuple":
+		items, err := list(t.Items)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"kind": "tuple", "items": items}, nil
-	case *cffi.BamlTy_Literal:
-		switch lit := ty.Literal.GetLiteral().(type) {
-		case *cffi.BamlTyLiteral_StringValue:
-			return map[string]any{"kind": "literal", "value": lit.StringValue}, nil
-		case *cffi.BamlTyLiteral_IntValue:
-			return map[string]any{"kind": "literal", "value": lit.IntValue}, nil
-		case *cffi.BamlTyLiteral_BoolValue:
-			return map[string]any{"kind": "literal", "value": lit.BoolValue}, nil
-		case *cffi.BamlTyLiteral_FloatValue:
-			f, err := strconv.ParseFloat(lit.FloatValue, 64)
+	case "literal":
+		switch t.LiteralKind {
+		case "string":
+			return map[string]any{"kind": "literal", "value": t.StringLit}, nil
+		case "int":
+			return map[string]any{"kind": "literal", "value": t.IntLit}, nil
+		case "bool":
+			return map[string]any{"kind": "literal", "value": t.BoolLit}, nil
+		case "float":
+			f, err := strconv.ParseFloat(t.FloatLit, 64)
 			if err != nil {
 				return nil, err
 			}
 			if math.IsNaN(f) || math.IsInf(f, 0) {
-				return nil, fmt.Errorf("non-finite float literal %q", lit.FloatValue)
+				return nil, fmt.Errorf("non-finite float literal %q", t.FloatLit)
 			}
 			formatted := strconv.FormatFloat(f, 'g', -1, 64)
 			if !strings.ContainsAny(formatted, ".eE") {
 				formatted += ".0"
 			}
 			return map[string]any{"kind": "literal", "value": json.RawMessage(formatted)}, nil
-		case *cffi.BamlTyLiteral_BigintValue:
-			return map[string]any{"kind": "literal", "value": lit.BigintValue, "bigint": true}, nil
+		case "bigint":
+			return map[string]any{"kind": "literal", "value": t.BigintLit, "bigint": true}, nil
 		}
-	case *cffi.BamlTy_Unknown:
+	case "unknown":
 		return map[string]any{"kind": "unknown"}, nil
+	case "never":
+		return map[string]any{"kind": "never"}, nil
+	case "meta_type":
+		return map[string]any{"kind": "type"}, nil
 	}
-	return nil, fmt.Errorf("%T cannot be a type argument natively", t.Ty)
+	return nil, fmt.Errorf("%s cannot be a type argument natively", t.Kind)
+}
+
+// ReflectedType writes a BAMLType value in the typed form (a length-prefixed
+// JSON type description).
+func (w *Writer) ReflectedType(t baml_go.BAMLType) {
+	if w.err != nil {
+		return
+	}
+	desc, err := baml_go.NativeTypeDesc(t)
+	if err != nil {
+		w.Fail(err)
+		return
+	}
+	if w.prog == nil || !w.prog.ready() {
+		w.Failf("a BAML type value can only be sent once the library is loaded")
+		return
+	}
+	node, err := w.prog.typeArgJSON(desc)
+	if err != nil {
+		w.Fail(err)
+		return
+	}
+	raw, err := json.Marshal(node)
+	if err != nil {
+		w.Fail(err)
+		return
+	}
+	w.Bytes(raw)
+}
+
+// ReflectedType reads a BAMLType value in the typed form (a length-prefixed
+// JSON type description).
+func (r *Reader) ReflectedType() baml_go.BAMLType {
+	raw := r.Bytes()
+	if r.err != nil {
+		return baml_go.BAMLType{}
+	}
+	var node TypeNode
+	if err := json.Unmarshal(raw, &node); err != nil {
+		r.Failf("invalid BAML type description: %v", err)
+		return baml_go.BAMLType{}
+	}
+	t, err := nodeToBAMLType(r.prog, &node)
+	if err != nil {
+		r.Fail(err)
+		return baml_go.BAMLType{}
+	}
+	return t
+}
+
+// SDReflectedType reads a self-describing BAMLType value (TagType + typed blob).
+func (r *Reader) SDReflectedType() baml_go.BAMLType {
+	if r.Tag(TagType) != TagType {
+		return baml_go.BAMLType{}
+	}
+	return r.ReflectedType()
+}
+
+func nodeToBAMLType(p *Program, n *TypeNode) (baml_go.BAMLType, error) {
+	if n == nil {
+		return baml_go.UnknownBAMLType(), nil
+	}
+	switch n.Kind {
+	case "string":
+		return baml_go.PrimitiveBAMLType(baml_go.StringType), nil
+	case "int":
+		return baml_go.PrimitiveBAMLType(baml_go.IntType), nil
+	case "float":
+		return baml_go.PrimitiveBAMLType(baml_go.FloatType), nil
+	case "bool":
+		return baml_go.PrimitiveBAMLType(baml_go.BoolType), nil
+	case "null":
+		return baml_go.PrimitiveBAMLType(baml_go.NullType), nil
+	case "bytes":
+		return baml_go.PrimitiveBAMLType(baml_go.BytesType), nil
+	case "bigint":
+		return baml_go.PrimitiveBAMLType(baml_go.BigintType), nil
+	case "type":
+		return baml_go.MetaTypeBAMLType(), nil
+	case "unknown":
+		return baml_go.UnknownBAMLType(), nil
+	case "never":
+		return baml_go.NeverBAMLType(), nil
+	case "list":
+		of, err := nodeToBAMLType(p, n.Of)
+		if err != nil {
+			return baml_go.BAMLType{}, err
+		}
+		return baml_go.ListBAMLType(of), nil
+	case "optional":
+		of, err := nodeToBAMLType(p, n.Of)
+		if err != nil {
+			return baml_go.BAMLType{}, err
+		}
+		return baml_go.OptionalBAMLType(of), nil
+	case "map":
+		k, err := nodeToBAMLType(p, n.Key)
+		if err != nil {
+			return baml_go.BAMLType{}, err
+		}
+		v, err := nodeToBAMLType(p, n.MapValue())
+		if err != nil {
+			return baml_go.BAMLType{}, err
+		}
+		return baml_go.MapBAMLType(k, v), nil
+	case "tuple":
+		items := make([]baml_go.BAMLType, len(n.Items))
+		for i, item := range n.Items {
+			t, err := nodeToBAMLType(p, item)
+			if err != nil {
+				return baml_go.BAMLType{}, err
+			}
+			items[i] = t
+		}
+		return baml_go.TupleBAMLType(items...), nil
+	case "union":
+		members := make([]baml_go.BAMLType, len(n.Members))
+		for i, member := range n.Members {
+			t, err := nodeToBAMLType(p, member)
+			if err != nil {
+				return baml_go.BAMLType{}, err
+			}
+			members[i] = t
+		}
+		return baml_go.UnionBAMLType(members...), nil
+	case "literal":
+		if n.Bigint {
+			var s string
+			if err := json.Unmarshal(n.Value, &s); err != nil {
+				return baml_go.BAMLType{}, err
+			}
+			return baml_go.BigintLiteralBAMLType(s), nil
+		}
+		if len(n.Value) > 0 && n.Value[0] == '"' {
+			var s string
+			if err := json.Unmarshal(n.Value, &s); err != nil {
+				return baml_go.BAMLType{}, err
+			}
+			return baml_go.StringLiteralBAMLType(s), nil
+		}
+		text := strings.TrimSpace(string(n.Value))
+		if text == "true" {
+			return baml_go.BoolLiteralBAMLType(true), nil
+		}
+		if text == "false" {
+			return baml_go.BoolLiteralBAMLType(false), nil
+		}
+		if strings.ContainsAny(text, ".eE") {
+			return baml_go.FloatLiteralBAMLType(text), nil
+		}
+		if i, err := strconv.ParseInt(text, 10, 64); err == nil {
+			return baml_go.IntLiteralBAMLType(i), nil
+		}
+		return baml_go.FloatLiteralBAMLType(text), nil
+	case "class":
+		name := n.QualifiedName
+		if name == "" && n.ID != nil && p != nil && int(*n.ID) < len(p.lib.desc.Types) {
+			name = p.qualify(p.lib.desc.Types[*n.ID].QualifiedName)
+		}
+		if name == "" {
+			name = p.qualify(n.Name)
+		}
+		if len(n.Args) == 0 {
+			switch name {
+			case "baml.media.Image":
+				return baml_go.ImageBAMLType(), nil
+			case "baml.media.Audio":
+				return baml_go.AudioBAMLType(), nil
+			case "baml.media.Video":
+				return baml_go.VideoBAMLType(), nil
+			case "baml.media.Pdf":
+				return baml_go.PdfBAMLType(), nil
+			}
+		}
+		args := make([]baml_go.BAMLType, len(n.Args))
+		for i, a := range n.Args {
+			t, err := nodeToBAMLType(p, a)
+			if err != nil {
+				return baml_go.BAMLType{}, err
+			}
+			args[i] = t
+		}
+		return baml_go.ClassBAMLType(name, args...), nil
+	case "interface":
+		name := n.QualifiedName
+		if name == "" && n.ID != nil && p != nil && int(*n.ID) < len(p.lib.desc.Types) {
+			name = p.qualify(p.lib.desc.Types[*n.ID].QualifiedName)
+		}
+		if name == "" {
+			name = p.qualify(n.Name)
+		}
+		return baml_go.InterfaceBAMLType(name), nil
+	case "alias":
+		name := n.QualifiedName
+		if name == "" {
+			name = n.Name
+		}
+		if name != "" {
+			hasPkg := false
+			for _, prefix := range []string{"baml.", "sys.", "ai.", "trace.", "reflect.", "user."} {
+				if strings.HasPrefix(name, prefix) {
+					hasPkg = true
+					break
+				}
+			}
+			if !hasPkg {
+				name = "user." + name
+			}
+		}
+		return baml_go.TypeAliasBAMLType(name), nil
+	case "function":
+		sig := n.Signature
+		if sig == nil {
+			sig = n
+		}
+		params := make([]baml_go.FunctionParamBAMLType, len(sig.Params))
+		for i, param := range sig.Params {
+			t, err := nodeToBAMLType(p, param)
+			if err != nil {
+				return baml_go.BAMLType{}, err
+			}
+			params[i] = baml_go.FunctionParamBAMLType{Type: t}
+		}
+		ret, err := nodeToBAMLType(p, sig.Returns)
+		if err != nil {
+			return baml_go.BAMLType{}, err
+		}
+		throws := baml_go.UnknownBAMLType()
+		if sig.Throws != nil {
+			throws, err = nodeToBAMLType(p, sig.Throws)
+			if err != nil {
+				return baml_go.BAMLType{}, err
+			}
+		}
+		return baml_go.FunctionBAMLType(params, ret, throws), nil
+	case "enum":
+		name := n.QualifiedName
+		if name == "" && n.ID != nil && p != nil && int(*n.ID) < len(p.lib.desc.Types) {
+			name = p.qualify(p.lib.desc.Types[*n.ID].QualifiedName)
+		}
+		if name == "" {
+			name = p.qualify(n.Name)
+		}
+		if n.Variant != nil && n.ID != nil && p != nil && int(*n.ID) < len(p.lib.desc.Types) {
+			variants := p.lib.desc.Types[*n.ID].Variants
+			if *n.Variant >= 0 && *n.Variant < len(variants) {
+				return baml_go.EnumVariantBAMLType(name, variants[*n.Variant]), nil
+			}
+		}
+		return baml_go.EnumBAMLType(name), nil
+	default:
+		return baml_go.BAMLType{}, fmt.Errorf("unsupported BAML type kind %q", n.Kind)
+	}
 }
 
 // flatKeyNode is a structural representation of a TypeNode marshaled once per

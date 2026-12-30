@@ -22,8 +22,8 @@ use crate::{
     Interface, ParamTy, Ty,
     unify::{
         AliasEquivCtx, EnumVariants, MAX_UNIFY_DEPTH, Overlap, TypeBindings, chase_var,
-        contains_bound_typevar, is_literal_subtype, nf, try_expand_alias_head, unify_into,
-        var_under_union_with_aliases,
+        contains_bound_typevar, expand_alias_head, is_literal_subtype, nf, unify_into,
+        var_under_union,
     },
 };
 
@@ -127,16 +127,8 @@ fn pattern_overlap_at(pat: &Ty, member: &Ty, env: &PatternOverlapEnv<'_>, depth:
         return Overlap::Unknown;
     }
     let aliases = env.alias_ctx();
-    let pat_expanded = try_expand_alias_head(pat, &aliases);
-    let member_expanded = try_expand_alias_head(member, &aliases);
-    if matches!(pat_expanded, Some(Ty::Error)) || matches!(member_expanded, Some(Ty::Error)) {
-        return Overlap::No;
-    }
-    let (Some(pat), Some(member)) = (pat_expanded, member_expanded) else {
-        return Overlap::Unknown;
-    };
-    let pat = nf(&pat, env.enum_variants);
-    let member = nf(&member, env.enum_variants);
+    let pat = nf(&expand_alias_head(pat, &aliases), env.enum_variants);
+    let member = nf(&expand_alias_head(member, &aliases), env.enum_variants);
     let (pats, members) = (union_members(&pat), union_members(&member));
     if let ([p], [m]) = (pats, members) {
         return pattern_pair_overlap(p, m, env);
@@ -289,7 +281,6 @@ fn pattern_atom_meet(pat: &Ty, member: &Ty, env: &PatternOverlapEnv<'_>) -> Over
             | Ty::Resource
             | Ty::PromptAst
             | Ty::TypeAlias(..)
-            | Ty::GenericTypeAlias(..)
             | Ty::TypeVar(..)
             | Ty::Never,
             _,
@@ -355,7 +346,6 @@ fn pattern_bounds_refute(
             )
         })
         .collect();
-    let aliases = env.alias_ctx();
     for name in env.vars {
         let Some(bounds) = env.bounds.get(name) else {
             continue;
@@ -365,9 +355,7 @@ fn pattern_bounds_refute(
         }
         // Non-principal (union-cover) binding ⇒ the witness is arbitrary; don't
         // disprove.
-        if var_under_union_with_aliases(name, pat, &aliases)
-            || var_under_union_with_aliases(name, member, &aliases)
-        {
+        if var_under_union(name, pat) || var_under_union(name, member) {
             continue;
         }
         let witness = &witnesses[name];
@@ -1067,69 +1055,6 @@ mod tests {
                 &class1("Bar", Ty::union([bool_literal(true), bool_literal(false)])),
                 &class1("Bar", Ty::bool()),
                 &vars
-            ),
-            Overlap::Yes
-        );
-    }
-
-    #[derive(Default)]
-    struct TestGenericAliasMap {
-        aliases: std::collections::HashMap<DeclName, Ty>,
-        generic_aliases: std::collections::HashMap<DeclName, (Vec<ParamTy>, Ty)>,
-    }
-
-    impl crate::unify::AliasMap for TestGenericAliasMap {
-        fn get(&self, name: &DeclName) -> Option<&Ty> {
-            self.aliases.get(name)
-        }
-
-        fn get_generic(&self, name: &DeclName) -> Option<(&[ParamTy], &Ty)> {
-            self.generic_aliases
-                .get(name)
-                .map(|(params, body)| (params.as_slice(), body))
-        }
-    }
-
-    #[test]
-    fn pattern_overlap_union_hidden_in_generic_alias_is_not_refuted() {
-        // `type U<T> = Box<T> | Box<unknown>`: `T` occurs under a union inside
-        // `U`'s body, so `pattern_bounds_refute` must recognize the witness as
-        // non-principal and not refute the overlap.
-        let vars = params(&["T"]);
-        let t = param("T");
-        let mut bounds = TypeVarBoundsMap::default();
-        bounds.insert(t.clone(), vec![constraint("I")]);
-
-        let u_name = crate::test_roots::local(Name::new("U"));
-        let mut aliases = TestGenericAliasMap::default();
-        aliases.generic_aliases.insert(
-            u_name.clone(),
-            (
-                vec![t],
-                Ty::union([class1("Box", Ty::type_var("T")), class1("Box", Ty::Unknown)]),
-            ),
-        );
-
-        let pat = class1(
-            "Wrap",
-            Ty::GenericTypeAlias(u_name, Box::new([Ty::type_var("T")])),
-        );
-        let member = class1(
-            "Wrap",
-            Ty::union([class1("Box", Ty::int()), class1("Box", Ty::Unknown)]),
-        );
-        assert_eq!(
-            pattern_overlap(
-                &pat,
-                &member,
-                &PatternOverlapEnv {
-                    lang: crate::test_roots::lang(),
-                    vars: &vars,
-                    bounds: &bounds,
-                    aliases: &aliases,
-                    enum_variants: &stub_enum_variants,
-                    implements: &|_, _| false,
-                },
             ),
             Overlap::Yes
         );

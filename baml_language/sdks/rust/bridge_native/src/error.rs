@@ -84,23 +84,43 @@ pub enum Error<E = Infallible> {
 impl<E: fmt::Debug> fmt::Display for Error<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Thrown { value, .. } => write!(f, "BAML function threw: {value:?}"),
+            Error::Thrown { value, trace, .. } => {
+                write!(f, "BAML function threw: {value:?}")?;
+                for line in trace {
+                    write!(f, "\n{line}")?;
+                }
+                Ok(())
+            }
             Error::Runtime {
                 class_name,
                 message,
+                trace,
                 ..
-            } => match class_name {
-                Some(name) => write!(f, "BAML error [{name}]: {message}"),
-                None => write!(f, "BAML error: {message}"),
-            },
+            } => {
+                match class_name {
+                    Some(name) => write!(f, "BAML error [{name}]: {message}")?,
+                    None => write!(f, "BAML error: {message}")?,
+                }
+                for line in trace {
+                    write!(f, "\n{line}")?;
+                }
+                Ok(())
+            }
             Error::Panic {
                 class_name,
                 message,
+                trace,
                 ..
-            } => match class_name {
-                Some(name) => write!(f, "BAML panic [{name}]: {message}"),
-                None => write!(f, "BAML panic: {message}"),
-            },
+            } => {
+                match class_name {
+                    Some(name) => write!(f, "BAML panic [{name}]: {message}")?,
+                    None => write!(f, "BAML panic: {message}")?,
+                }
+                for line in trace {
+                    write!(f, "\n{line}")?;
+                }
+                Ok(())
+            }
             Error::Argument(e) => write!(f, "BAML SDK could not send the call: {e}"),
             Error::Decode(e) => write!(f, "failed to decode BAML result: {e}"),
             Error::Sdk(e) => write!(f, "BAML SDK error: {e}"),

@@ -187,8 +187,11 @@ fn emit_binding_in(
         .map(|argument| names.param(callable, &argument.name))
         .collect();
 
-    let ret = translate_ty::translate(&function.return_type, &gctx)
-        .map_err(|u| skip(format!("return: {}", u.reason)))?;
+    let ret = match &function.return_type {
+        baml_sdkgen_types::Ty::Never => quote! { ::core::convert::Infallible },
+        other => translate_ty::translate(other, &gctx)
+            .map_err(|u| skip(format!("return: {}", u.reason)))?,
+    };
     let throws = match &function.throws {
         None => quote! { ::core::convert::Infallible },
         Some(ty) => translate_ty::translate_throws(ty, &gctx)

@@ -683,12 +683,6 @@ pub trait ModuleHost: Send + Sync {
 
 static MODULE_HOST: Mutex<Option<Arc<dyn ModuleHost>>> = Mutex::new(None);
 
-/// Installs the WASM module host (on wasm32, `wasm_host::WasmModuleHost` is
-/// installed automatically on first use).
-pub fn set_module_host(host: Arc<dyn ModuleHost>) {
-    *lock(&MODULE_HOST) = Some(host);
-}
-
 fn module_host() -> Option<Arc<dyn ModuleHost>> {
     let mut guard = lock(&MODULE_HOST);
     if guard.is_none() {

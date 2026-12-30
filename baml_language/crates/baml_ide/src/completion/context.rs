@@ -29,8 +29,8 @@ use baml_syntax::{
     index::TreeIndex,
     nodes::{
         Arg, ArgList, ArrayType, Attribute, BacktickString, Block, ClassDef, EnumDef, EnumVariant,
-        Field, FileTree, FunctionType, ImplementsBlock, ImplementsFor, InterfaceDef, LiteralType,
-        Name, ObjectLiteral, OptionalType, ParenType, PathType, QualifiedPath,
+        Field, FileTree, FunctionDef, FunctionType, ImplementsBlock, ImplementsFor, InterfaceDef,
+        LiteralType, Name, ObjectLiteral, OptionalType, ParenType, PathType, QualifiedPath,
         SourceFile as SourceFileNode, TemplateElif, TemplateForOpen, TemplateIfOpen,
         TemplateInterp, UnionType,
     },
@@ -316,6 +316,8 @@ fn attribute_position(spec: &Speculative, attribute: AnyNodeId) -> Option<Attrib
         Some(AttributePosition::Enum)
     } else if owner.cast::<InterfaceDef>().is_some() {
         Some(AttributePosition::Interface)
+    } else if owner.cast::<FunctionDef>().is_some() {
+        Some(AttributePosition::Function)
     } else if owner.cast::<Field>().is_some() {
         // A field is a class's or an interface's.
         member_attribute_position(spec.index.parent(owner)?)
@@ -357,8 +359,9 @@ fn attribute_at(tokens: &Tokens, token: TokenIdx) -> Option<TokenIdx> {
 }
 
 /// The name of an attribute no declaration owns. One written before what it
-/// will annotate is in a `Bogus`: in a body it will be a member's, and at the
-/// top level it may be a class's or an enum's. Any other names nothing to
+/// will annotate is in a `Bogus`: in a body it will be a member's, which may
+/// be a method, and at the top level it may be a class's, an enum's, or a
+/// function's. Any other names nothing to
 /// offer: one after the member it was meant for.
 fn unowned_attribute(spec: &Speculative, token: TokenIdx) -> Option<Position> {
     let tokens = spec.tree.tokens();
@@ -375,9 +378,23 @@ fn unowned_attribute(spec: &Speculative, token: TokenIdx) -> Option<Position> {
         .and_then(|bogus| spec.index.parent(bogus))
         .and_then(|body| {
             if body.cast::<SourceFileNode>().is_some() {
-                Some(vec![AttributePosition::Class, AttributePosition::Enum])
+                Some(vec![
+                    AttributePosition::Class,
+                    AttributePosition::Enum,
+                    AttributePosition::Function,
+                ])
+            } else if body.cast::<ImplementsBlock>().is_some()
+                || body.cast::<ImplementsFor>().is_some()
+            {
+                Some(vec![AttributePosition::Function])
             } else {
-                Some(vec![member_attribute_position(body)?])
+                let member = member_attribute_position(body)?;
+                let takes_methods = member != AttributePosition::EnumVariant;
+                Some(
+                    std::iter::once(member)
+                        .chain(takes_methods.then_some(AttributePosition::Function))
+                        .collect(),
+                )
             }
         });
     Some(

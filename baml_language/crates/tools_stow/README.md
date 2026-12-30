@@ -12,7 +12,6 @@
 - **Dependency sorting** - Keep deps organized (internal first, then external)
 - **Structure validation** - Enforce flat crate layout, naming conventions
 - **Dependency rules** - Control who can depend on what
-- **Dependency graph** - Visualize workspace structure as SVG
 - **Auto-fix** - Automatically fix sortable issues
 
 ## Installation
@@ -27,7 +26,6 @@ cargo install cargo-stow
 cargo stow init        # Generate config
 cargo stow             # Validate (default)
 cargo stow --fix       # Auto-fix sortable issues
-cargo stow --graph deps.svg  # Generate dependency graph
 ```
 
 ## Why cargo-stow?
@@ -39,7 +37,6 @@ Rust workspaces are powerful, but as they grow, they need governance:
 | Dependency sorting | ✅ | ❌ | ❌ |
 | Workspace structure validation | ✅ | ❌ | ❌ |
 | Crate naming conventions | ✅ | ❌ | ❌ |
-| Dependency graph visualization | ✅ | ❌ | ❌ |
 | Namespace/prefix enforcement | ✅ | ❌ | ❌ |
 | License checking | ❌ | ✅ | ❌ |
 | Unused dependency detection | ❌ | ❌ | ✅ |

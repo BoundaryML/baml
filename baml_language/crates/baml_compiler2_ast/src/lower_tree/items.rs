@@ -138,50 +138,6 @@ pub fn lower_file_with_stdlib(
     (out, items.diags, items.env_var_refs)
 }
 
-/// A top-level `test`/`testset` declaration that registers: the declarations
-/// the file's `$init_test_<key>` registrar registers, in registration order,
-/// so the `i`-th is the one whose site key is
-/// [`crate::lower_cst::test_site_key`]`(key, i)`. One with no name or no body
-/// (both parse errors) registers nothing and is left out, as in [`lower_file`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TestDecl {
-    /// The whole declaration, keyword to closing brace.
-    pub range: TextRange,
-    /// The name expression.
-    pub name_range: TextRange,
-    /// The `with` runner clause, if any.
-    pub runner_range: Option<TextRange>,
-    /// The body block.
-    pub body_range: TextRange,
-    /// A `testset` rather than a `test`.
-    pub is_set: bool,
-}
-
-/// The registering top-level `test`/`testset` declarations of `tree`, in
-/// registration order (see [`TestDecl`]).
-pub fn test_decls(tree: &FileTree) -> Vec<TestDecl> {
-    let v = View::new(tree);
-    v.tree
-        .list(v.node(v.tree.root()).items)
-        .iter()
-        .filter_map(|&item| {
-            let AnyItem::Test(id) = item else {
-                return None;
-            };
-            let def = *v.node(id);
-            let name = def.name.ok()?;
-            let body = def.body.ok()?;
-            Some(TestDecl {
-                range: v.range_of(id),
-                name_range: v.range_any(&name),
-                runner_range: def.with.map(|with| v.range_of(with)),
-                body_range: v.range_of(body),
-                is_set: v.tree.tokens().kind(def.kw.idx) == TokenKind::Testset,
-            })
-        })
-        .collect()
-}
-
 /// The file being lowered and what the lowering collects.
 struct Items<'t> {
     v: View<'t>,
@@ -616,6 +572,11 @@ impl<'t> Items<'t> {
         let is_language_internal =
             self.is_stdlib && self.has_directive(func.docs, DirectiveKind::Internal);
         let is_inline = func.inline_kw.is_some();
+        let mut tag_ctx = LoweringContext::new();
+        let attributes = self.attributes(func.docs, &mut tag_ctx);
+        let (tag_expr_body, tag_source_map, tag_diags, tag_env_refs) = tag_ctx.finish(None);
+        self.diags.extend(tag_diags);
+        self.env_var_refs.extend(tag_env_refs);
 
         Some(ast::FunctionDef {
             name,
@@ -643,6 +604,11 @@ impl<'t> Items<'t> {
             rust_crate,
             rust_crate_span,
             trace_hook,
+            attributes,
+            tag_exprs: TagExprs {
+                exprs: tag_expr_body,
+                source_map: tag_source_map,
+            },
             span,
             name_span,
         })

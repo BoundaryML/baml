@@ -212,7 +212,9 @@ impl InferenceContext<'_> {
                 BodyOwnerId::ParameterDefaults(_) => {
                     Some(ReturnEscape::Outside(ReturnContext::ParameterDefault))
                 }
-                BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
+                BodyOwnerId::ClassTags(_)
+                | BodyOwnerId::EnumTags(_)
+                | BodyOwnerId::FunctionTags(_) => {
                     Some(ReturnEscape::Outside(ReturnContext::TagArgument))
                 }
                 BodyOwnerId::Let(_) => self

@@ -7,6 +7,4 @@ require (
 	github.com/ebitengine/purego v0.11.3
 )
 
-require google.golang.org/protobuf v1.36.6 // indirect
-
 replace github.com/boundaryml/baml-go => ../
