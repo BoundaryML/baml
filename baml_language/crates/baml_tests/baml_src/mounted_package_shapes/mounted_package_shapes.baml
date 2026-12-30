@@ -7,7 +7,7 @@
 function scores() -> reflect.Package {
     reflect.Package.compile({ "lib.baml": `
         type Score = int
-        class Board { best Score }
+        class Board { best: Score }
         function bump(s: Score) -> Score throws never { s + 1 }
         function board(best: Score) -> Board throws never { Board { best: best } }
     ` })
@@ -106,7 +106,7 @@ test "a mounted runtime class with an omitted optional field constructs a real i
 function widgets() -> reflect.Package {
     reflect.Package.compile({ "models/w.baml": `
         class W {
-            n int
+            n: int
             function m(self) -> int throws never { self.n }
             function make(n: int) -> W throws never { W { n: n } }
         }

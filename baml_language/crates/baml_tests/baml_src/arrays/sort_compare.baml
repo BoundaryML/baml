@@ -69,7 +69,7 @@ test "compare_float_nan_total_order" {
 // `Compare requires Equals`, so an ordered user type implements both.
 
 class CompareScore {
-    points int
+    points: int
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
             self.points == other.points
@@ -183,8 +183,8 @@ test "sort_floats_nan_sorts_last" {
 // element type is a downstream class the stdlib cannot see, so this pins that
 // `Sortable.sort`'s fallback reaches it by virtual dispatch on `T`.
 class SortableItem {
-    rank int
-    label string
+    rank: int
+    label: string
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { self.rank == other.rank }
         function hash(self, state: baml.hash.Hasher) -> void throws never { self.rank.hash(state) }
@@ -236,11 +236,11 @@ test "sort_user_class_is_stable" {
 // `throws E` — including the roll-back-on-throw contract.
 
 class SortCompareError {
-    message string
+    message: string
 }
 
 class Flaky {
-    value int?
+    value: int?
 }
 
 function flaky_cmp(a: Flaky, b: Flaky) -> baml.ops.Ordering throws SortCompareError {
@@ -325,7 +325,7 @@ test "sort_generic_propagation" {
 // spelled at the impl site), in this file's namespace. Pins that `sort()`'s
 // runtime dispatch finds them for class elements.
 class OutOfBodyScore {
-    points int
+    points: int
 }
 
 implements baml.ops.Equals for OutOfBodyScore {

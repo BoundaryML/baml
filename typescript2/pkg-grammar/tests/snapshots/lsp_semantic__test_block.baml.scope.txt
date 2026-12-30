@@ -2,7 +2,8 @@
 1:7-12       "Input"            source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 1:13-14      "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 2:3-7        "text"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-2:8-14       "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+2:7-8        ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+2:9-15       "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 3:1-2        "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 5:1-6        "const"            source.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
 5:7-11       "GPT4"             source.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml

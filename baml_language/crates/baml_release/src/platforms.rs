@@ -1,11 +1,11 @@
 //! The repository-owned platform contract (`release/platforms.json`): the
 //! single machine-readable source for the release target set, each target's
-//! per-artifact support, and the `bridge_cffi` cdylib build config.
+//! per-artifact support.
 //!
-//! The cffi, toolchain, python, Java, and C# build matrices are generated from
-//! this file (each in its own workflow); the Rust target list is kept in sync
-//! with [`crate::SUPPORTED_RELEASE_TARGETS`] by the tests below. The nodejs
-//! matrix keeps its bespoke per-target build recipes in its own workflow.
+//! The toolchain and wrapper build matrices are generated from this file; the
+//! Rust target list is kept in sync with [`crate::SUPPORTED_RELEASE_TARGETS`]
+//! by the tests below. The wrapper entries are read by
+//! `scripts/baml_release_platforms.py`.
 //!
 //! Support is encoded structurally: an artifact that is `None` in [`Artifacts`]
 //! is not built for the target (unsupported), so "unsupported but configured"
@@ -43,16 +43,6 @@ pub struct Platform {
 pub struct Artifacts {
     #[serde(default)]
     pub toolchain: Option<ToolchainArtifact>,
-    #[serde(default)]
-    pub python: Option<PythonArtifact>,
-    #[serde(default)]
-    pub nodejs: Option<SdkArtifact>,
-    #[serde(default)]
-    pub java: Option<JavaArtifact>,
-    #[serde(default)]
-    pub cffi: Option<CffiArtifact>,
-    #[serde(default)]
-    pub csharp: Option<CSharpArtifact>,
 }
 
 /// The CLI toolchain artifact (baml-cli + pack host, archived per target).
@@ -67,90 +57,6 @@ pub struct ToolchainArtifact {
     /// Container image invoked by `cross` for a cross-compiled build.
     #[serde(default)]
     pub cross_image: Option<String>,
-    /// Built best-effort: a build failure must not block the release.
-    #[serde(default)]
-    pub experimental: bool,
-}
-
-/// The python wheel artifact built per target.
-#[derive(Debug, Clone, Deserialize)]
-pub struct PythonArtifact {
-    /// GitHub Actions runner label (distinct from the target's `os` family).
-    pub runner: String,
-    /// `manylinux`/`musllinux` platform tag for maturin (Linux targets only).
-    #[serde(default)]
-    pub manylinux: Option<String>,
-    /// Explicit maturin build container (otherwise the action selects its default).
-    #[serde(default)]
-    pub container: Option<String>,
-    /// Python-setup architecture override (arm64-Windows only).
-    #[serde(default)]
-    pub architecture: Option<String>,
-    /// Built best-effort: a build failure must not block the release.
-    #[serde(default)]
-    pub experimental: bool,
-}
-
-/// A registry-packaged SDK artifact (nodejs). Carries only the support tier for
-/// now; per-target runner + setup config move here when its matrix migrates
-/// onto the contract.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct SdkArtifact {
-    /// Built best-effort: a build failure must not block the release.
-    #[serde(default)]
-    pub experimental: bool,
-}
-
-/// The per-target `bridge_java` native jar (`baml_bridge`'s `natives-<platform>`
-/// classifier artifact carrying the `bridge_java` cdylib).
-#[derive(Debug, Clone, Deserialize)]
-pub struct JavaArtifact {
-    /// `<os>-<arch>` classifier token for the natives jar
-    /// (`baml-bridge-<version>-natives-<platform>.jar`), also passed to Gradle
-    /// as `-PbamlNativePlatform` and used as the `/native/<platform>/` resource
-    /// dir the loader reads. musl targets carry a `-musl` suffix so their jar
-    /// does not collide with the gnu jar (the runtime loader resolves only the
-    /// bare `<os>-<arch>` token today; the `-musl` jars are for explicit-
-    /// classifier consumers and are experimental).
-    pub platform: String,
-    /// GitHub Actions runner label (native-arch, distinct from the `os` family):
-    /// the cdylib is built natively per target so `cargo build --target` needs
-    /// no cross C toolchain except the musl linker (`setup-musl-cross`).
-    pub runner: String,
-    /// Built best-effort: a build failure must not block the release.
-    #[serde(default)]
-    pub experimental: bool,
-}
-
-/// The standalone `bridge_cffi` engine cdylib built per target.
-#[derive(Debug, Clone, Deserialize)]
-pub struct CffiArtifact {
-    /// Engine cdylib asset filename the dylib loader constructs for this target.
-    pub asset: String,
-    /// GitHub Actions runner label (distinct from the target's `os` family).
-    pub runner: String,
-    /// Build via `cross` (Linux cross-compile targets).
-    #[serde(default)]
-    pub use_cross: bool,
-    /// A native dlopen + `version()` smoke runs on this target.
-    #[serde(default)]
-    pub smoke: bool,
-    /// Built best-effort: a build failure must not block the release.
-    #[serde(default)]
-    pub experimental: bool,
-}
-
-/// The C# projection of a shared `bridge_cffi` producer artifact.
-#[derive(Debug, Clone, Deserialize)]
-pub struct CSharpArtifact {
-    /// Portable .NET Runtime Identifier used below `runtimes/{rid}/native/`.
-    pub rid: String,
-    /// Canonical native filename installed in the RID directory.
-    pub native_asset: String,
-    /// Native GitHub Actions runner for executing the assembled package.
-    pub consumer_runner: String,
-    /// Packaging contract used by this target.
-    pub package_policy: String,
     /// Built best-effort: a build failure must not block the release.
     #[serde(default)]
     pub experimental: bool,
@@ -173,22 +79,6 @@ fn validate_platforms(platforms: &Platforms) -> Result<(), String> {
         {
             return Err(format!(
                 "{}: toolchain container and cross_image are mutually exclusive",
-                target.triple
-            ));
-        }
-
-        let Some(csharp) = &target.artifacts.csharp else {
-            continue;
-        };
-        let Some(cffi) = &target.artifacts.cffi else {
-            return Err(format!(
-                "{}: C# requires a CFFI source artifact",
-                target.triple
-            ));
-        };
-        if !csharp.experimental && cffi.experimental {
-            return Err(format!(
-                "{}: required C# cannot consume experimental CFFI",
                 target.triple
             ));
         }
@@ -246,22 +136,6 @@ mod tests {
         assert!(serde_json::from_str::<ToolchainArtifact>(json).is_err());
     }
 
-    #[test]
-    fn every_target_has_a_python_runner() {
-        for t in platforms().targets {
-            let python = t
-                .artifacts
-                .python
-                .as_ref()
-                .unwrap_or_else(|| panic!("{}: python artifact missing", t.triple));
-            assert!(
-                !python.runner.is_empty(),
-                "{}: empty python runner",
-                t.triple
-            );
-        }
-    }
-
     /// The denormalized `os`/`arch`/`libc`/`archive_suffix` fields are
     /// convenience documentation but derivable from the triple; keep them from
     /// drifting out of sync with it.
@@ -303,129 +177,6 @@ mod tests {
         }
     }
 
-    /// Every target ships a Java native jar, on a native-arch runner.
-    #[test]
-    fn every_target_has_a_java_runner() {
-        for t in platforms().targets {
-            let java = t
-                .artifacts
-                .java
-                .as_ref()
-                .unwrap_or_else(|| panic!("{}: java artifact missing", t.triple));
-            assert!(!java.runner.is_empty(), "{}: empty java runner", t.triple);
-        }
-    }
-
-    /// The Java `platform` token is the `<os>-<arch>` classifier the natives jar
-    /// and the `NativeLibraryLoader` resource path are built from (musl gets a
-    /// `-musl` suffix so its jar does not collide with the gnu jar).
-    #[test]
-    fn java_platform_tokens_follow_the_natives_classifier_convention() {
-        for t in platforms().targets {
-            let Some(java) = &t.artifacts.java else {
-                continue;
-            };
-            let os_token = match t.os.as_str() {
-                "macos" => "macos",
-                "linux" => "linux",
-                "windows" => "windows",
-                other => panic!("{}: unknown os {other}", t.triple),
-            };
-            let base = format!("{os_token}-{}", t.arch);
-            let expected = if t.libc.as_deref() == Some("musl") {
-                format!("{base}-musl")
-            } else {
-                base
-            };
-            assert_eq!(
-                java.platform, expected,
-                "{}: unexpected java platform token",
-                t.triple
-            );
-        }
-    }
-
-    /// The recorded cffi asset name must match the loader's filename convention
-    /// (`libbaml_cffi-<triple>.{so,dylib}` / `baml_cffi-<triple>.dll`).
-    #[test]
-    fn cffi_asset_names_follow_the_loader_convention() {
-        for t in platforms().targets {
-            let Some(cffi) = &t.artifacts.cffi else {
-                continue;
-            };
-            let expected = match t.os.as_str() {
-                "windows" => format!("baml_cffi-{}.dll", t.triple),
-                "macos" => format!("libbaml_cffi-{}.dylib", t.triple),
-                _ => format!("libbaml_cffi-{}.so", t.triple),
-            };
-            assert_eq!(cffi.asset, expected, "{}: unexpected cffi asset", t.triple);
-        }
-    }
-
-    #[test]
-    fn csharp_runtime_assets_follow_the_platform_contract() {
-        let expected_rids = BTreeSet::from([
-            "linux-arm64".to_string(),
-            "linux-musl-arm64".to_string(),
-            "linux-musl-x64".to_string(),
-            "linux-x64".to_string(),
-            "osx-arm64".to_string(),
-            "osx-x64".to_string(),
-            "win-arm64".to_string(),
-            "win-x64".to_string(),
-        ]);
-        let mut actual_rids = BTreeSet::new();
-
-        for t in platforms().targets {
-            let Some(csharp) = &t.artifacts.csharp else {
-                continue;
-            };
-            assert!(t.artifacts.cffi.is_some(), "{}: C# requires CFFI", t.triple);
-            assert!(
-                !csharp.experimental,
-                "{}: the eight-RID C# package is all-required",
-                t.triple
-            );
-            let arch = match t.arch.as_str() {
-                "aarch64" => "arm64",
-                "x86_64" => "x64",
-                other => panic!("{}: unsupported .NET architecture {other}", t.triple),
-            };
-            let rid = match (t.os.as_str(), t.libc.as_deref()) {
-                ("macos", _) => format!("osx-{arch}"),
-                ("linux", Some("musl")) => format!("linux-musl-{arch}"),
-                ("linux", _) => format!("linux-{arch}"),
-                ("windows", _) => format!("win-{arch}"),
-                (other, _) => panic!("{}: unsupported .NET OS {other}", t.triple),
-            };
-            let native_asset = match t.os.as_str() {
-                "macos" => "libbridge_cffi.dylib",
-                "windows" => "bridge_cffi.dll",
-                _ => "libbridge_cffi.so",
-            };
-            assert_eq!(csharp.rid, rid, "{}: unexpected .NET RID", t.triple);
-            assert!(
-                actual_rids.insert(csharp.rid.clone()),
-                "{}: duplicate .NET RID {}",
-                t.triple,
-                csharp.rid
-            );
-            assert_eq!(
-                csharp.native_asset, native_asset,
-                "{}: unexpected .NET native filename",
-                t.triple
-            );
-            assert!(
-                !csharp.consumer_runner.is_empty(),
-                "{}: empty .NET consumer runner",
-                t.triple
-            );
-            assert_eq!(csharp.package_policy, "rid-native");
-        }
-
-        assert_eq!(actual_rids, expected_rids);
-    }
-
     /// The linchpin of the schema: a missing artifact key deserializes to
     /// `None`, i.e. "not built for this target" — the only way to express
     /// unsupported, so it can never carry a contradictory build config.
@@ -434,78 +185,9 @@ mod tests {
         let json = r#"{
             "triple": "x86_64-unknown-linux-gnu", "os": "linux", "arch": "x86_64",
             "libc": "gnu", "archive_suffix": ".tar.gz",
-            "artifacts": { "toolchain": { "runner": "ubuntu-latest" } }
+            "artifacts": {}
         }"#;
         let p: Platform = serde_json::from_str(json).unwrap();
-        assert!(p.artifacts.toolchain.is_some(), "present key is supported");
-        assert!(p.artifacts.cffi.is_none(), "absent cffi is unsupported");
-        assert!(p.artifacts.python.is_none());
-        assert!(p.artifacts.nodejs.is_none());
-        assert!(p.artifacts.java.is_none());
-        assert!(p.artifacts.csharp.is_none());
-    }
-
-    #[test]
-    fn cffi_support_does_not_imply_csharp_support() {
-        let json = r#"{
-            "schema": 1,
-            "targets": [{
-                "triple": "x86_64-unknown-linux-gnu", "os": "linux", "arch": "x86_64",
-                "libc": "gnu", "archive_suffix": ".tar.gz",
-                "artifacts": { "cffi": {
-                    "asset": "libbaml_cffi-x86_64-unknown-linux-gnu.so",
-                    "runner": "ubuntu-22.04"
-                } }
-            }]
-        }"#;
-        let p: Platforms = serde_json::from_str(json).unwrap();
-        assert!(validate_platforms(&p).is_ok());
-        assert!(p.targets[0].artifacts.cffi.is_some());
-        assert!(p.targets[0].artifacts.csharp.is_none());
-    }
-
-    #[test]
-    fn csharp_without_cffi_is_rejected() {
-        let json = r#"{
-            "schema": 1,
-            "targets": [{
-                "triple": "x86_64-unknown-linux-gnu", "os": "linux", "arch": "x86_64",
-                "libc": "gnu", "archive_suffix": ".tar.gz",
-                "artifacts": { "csharp": {
-                    "rid": "linux-x64",
-                    "native_asset": "libbridge_cffi.so",
-                    "consumer_runner": "ubuntu-24.04",
-                    "package_policy": "rid-native"
-                } }
-            }]
-        }"#;
-        let p: Platforms = serde_json::from_str(json).unwrap();
-        assert!(validate_platforms(&p).is_err());
-    }
-
-    #[test]
-    fn required_csharp_cannot_consume_experimental_cffi() {
-        let json = r#"{
-            "schema": 1,
-            "targets": [{
-                "triple": "x86_64-unknown-linux-gnu", "os": "linux", "arch": "x86_64",
-                "libc": "gnu", "archive_suffix": ".tar.gz",
-                "artifacts": {
-                    "cffi": {
-                        "asset": "libbaml_cffi-x86_64-unknown-linux-gnu.so",
-                        "runner": "ubuntu-22.04",
-                        "experimental": true
-                    },
-                    "csharp": {
-                        "rid": "linux-x64",
-                        "native_asset": "libbridge_cffi.so",
-                        "consumer_runner": "ubuntu-24.04",
-                        "package_policy": "rid-native"
-                    }
-                }
-            }]
-        }"#;
-        let p: Platforms = serde_json::from_str(json).unwrap();
-        assert!(validate_platforms(&p).is_err());
+        assert!(p.artifacts.toolchain.is_none());
     }
 }

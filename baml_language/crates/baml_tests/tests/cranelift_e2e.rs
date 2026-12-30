@@ -538,7 +538,7 @@ function main_test() -> string throws never {
 fn e2e_gc_stress_indirect_calls_with_omitted_and_type_args() {
     let src = r#"
 class Tools {
-    prefix string,
+    prefix: string,
     function greet(self, name: string, punct: string = "!") -> string throws never {
         `${self.prefix} ${name}${punct}`
     }
@@ -1493,7 +1493,7 @@ function main_test(waves: int, per_wave: int) -> int throws never {
 fn e2e_concurrency_single_worker_cooperative_preemption() {
     let src = r#"
 class StopFlag {
-    done bool
+    done: bool
 }
 
 function busy_spin(flag: StopFlag) -> int throws never {
@@ -2862,6 +2862,95 @@ function main_test() -> int throws never {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "10");
 }
 
+/// The optimizer picks the impl that the run time picks when the two write a
+/// union or a recursive alias differently, and still calls the impl directly
+/// when no such type is in the way.
+#[test]
+fn e2e_devirtualize_agrees_with_runtime_on_unions_and_recursive_aliases() {
+    use baml_bcu::mir::{Constant, MirFunctionKind, Operand, Terminator};
+
+    let src = r#"
+interface Describe {
+    function describe(self) -> string throws never;
+}
+
+default implements<T> Describe for T {
+    function describe(self) -> string throws never { "default" }
+}
+
+type A = int | A[];
+type B = int | B[];
+
+class Box<T> { value: T }
+class Lists<T> { value: T }
+class Pair<T, U> { left: T, right: U }
+class Rec<T> { value: T }
+class Plain<T> { value: T }
+
+implements<T> Describe for Box<T | null> {
+    function describe(self) -> string throws never { "nullable" }
+}
+implements<T> Describe for Lists<(T | null)[]> {
+    function describe(self) -> string throws never { "nullables" }
+}
+implements<T> Describe for Pair<T | null, T> {
+    function describe(self) -> string throws never { "pair" }
+}
+implements Describe for Rec<A> {
+    function describe(self) -> string throws never { "recursive" }
+}
+implements Describe for Plain<int> {
+    function describe(self) -> string throws never { "plain" }
+}
+
+function show(x: Describe) -> string throws never { x.describe() }
+
+function nullable() -> string throws never { show(Box<int?> { value: 1 }) }
+function nullables() -> string throws never { show(Lists<int?[]> { value: [1] }) }
+function pair() -> string throws never { show(Pair<int?, int> { left: 1, right: 1 }) }
+function recursive() -> string throws never { show(Rec<B> { value: 1 }) }
+
+function plain() -> string throws never { show(Plain<int> { value: 1 }) }
+function other_plain() -> string throws never { show(Plain<string> { value: "" }) }
+function not_a_union() -> string throws never { show(Box<int> { value: 1 }) }
+
+function main_test() -> string throws never {
+    `${nullable()} ${nullables()} ${pair()} ${recursive()} ${plain()} ${other_plain()} ${not_a_union()}`
+}
+"#;
+
+    for options in [O0_CHECKED, O2_CHECKED] {
+        let opt_level = options.opt_level;
+        assert_eq!(
+            compile_and_run_single(src, "main_test", &[], &[], options),
+            "nullable nullables pair recursive plain default default",
+            "at {opt_level:?}"
+        );
+    }
+
+    let program = link_single_package(src, OptLevel::Two);
+    let show = find_root_func(&program, "show");
+    for name in ["plain", "other_plain", "not_a_union"] {
+        let (_, func) = program.func(find_root_func(&program, name));
+        let MirFunctionKind::Bytecode(body) = &func.body.kind else {
+            panic!("`{name}` should be a bytecode MIR function");
+        };
+        assert!(
+            !body.blocks.iter().any(|block| match &block.terminator {
+                Some(Terminator::VirtualCall { .. }) => true,
+                // `show` makes the call through the interface: one left
+                // here would hide it.
+                Some(Terminator::Call {
+                    callee: Operand::Constant(Constant::Function(callee)),
+                    ..
+                }) => *callee == show,
+                _ => false,
+            }),
+            "`{name}` should call its impl directly:\n{body:?}"
+        );
+    }
+}
+
 #[test]
 fn e2e_stdlib_heap_op_inlines_at_o2() {
     use baml_bcu::mir::{
@@ -2935,6 +3024,83 @@ function main_test() -> int throws never {
     );
     // "héllo": 5 chars + 6 UTF-8 bytes + xs.at(1) (20) = 31
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "31");
+}
+
+/// A literal type or an enum variant satisfies a bound that its primitive or
+/// enum satisfies, to the optimizer as to the run time.
+#[test]
+fn e2e_devirtualize_agrees_with_runtime_on_literal_and_variant_bounds() {
+    use baml_bcu::mir::{Constant, MirFunctionKind, Operand, Terminator};
+
+    let src = r#"
+interface Describe {
+    function describe(self) -> string throws never;
+}
+
+default implements<T> Describe for T {
+    function describe(self) -> string throws never { "default" }
+}
+
+interface Tag {
+    function tag(self) -> string throws never;
+}
+
+enum Color { Red, Green }
+
+implements Tag for int {
+    function tag(self) -> string throws never { "int" }
+}
+implements Tag for Color {
+    function tag(self) -> string throws never { "color" }
+}
+
+class Box<T> { value: T }
+
+implements<T extends Tag> Describe for Box<T> {
+    function describe(self) -> string throws never { "tagged" }
+}
+
+function show(x: Describe) -> string throws never { x.describe() }
+
+function literal() -> string throws never { show(Box<1> { value: 1 }) }
+function variant() -> string throws never { show(Box<Color.Red> { value: Color.Red }) }
+function untagged() -> string throws never { show(Box<"a"> { value: "a" }) }
+
+function main_test() -> string throws never {
+    `${literal()} ${variant()} ${untagged()}`
+}
+"#;
+
+    for options in [O0_CHECKED, O2_CHECKED] {
+        let opt_level = options.opt_level;
+        assert_eq!(
+            compile_and_run_single(src, "main_test", &[], &[], options),
+            "tagged tagged default",
+            "at {opt_level:?}"
+        );
+    }
+
+    let program = link_single_package(src, OptLevel::Two);
+    let show = find_root_func(&program, "show");
+    for name in ["literal", "variant", "untagged"] {
+        let (_, func) = program.func(find_root_func(&program, name));
+        let MirFunctionKind::Bytecode(body) = &func.body.kind else {
+            panic!("`{name}` should be a bytecode MIR function");
+        };
+        assert!(
+            !body.blocks.iter().any(|block| match &block.terminator {
+                Some(Terminator::VirtualCall { .. }) => true,
+                // `show` makes the call through the interface: one left here
+                // would hide it.
+                Some(Terminator::Call {
+                    callee: Operand::Constant(Constant::Function(callee)),
+                    ..
+                }) => *callee == show,
+                _ => false,
+            }),
+            "`{name}` should call its impl directly:\n{body:?}"
+        );
+    }
 }
 
 #[test]
@@ -3332,7 +3498,7 @@ fn e2e_static_metadata_fidelity_from_real_baml() {
 /// A generic box container.
 class Box<T> {
     /// The boxed item.
-    value T
+    value: T
 
     function describe_with<U>(self) -> string {
         reflect.Type.of<U>().to_string()
@@ -3342,11 +3508,11 @@ class Box<T> {
 type Tree = int | Tree[]
 
 class SigOnlyParam {
-    x int
+    x: int
 }
 
 class SigOnlyRet {
-    y string
+    y: string
 }
 
 interface Container {
@@ -3355,7 +3521,7 @@ interface Container {
 }
 
 class IntBag {
-    items int[]
+    items: int[]
 
     implements Container {
         type Item = int;
@@ -4143,8 +4309,8 @@ function main_test() -> string throws never {{
 #[test]
 fn e2e_generic_arg_union_match_jump_table() {
     let src = r#"
-class Id<T> { raw int }
-class Pair<A, B> { first int }
+class Id<T> { raw: int }
+class Pair<A, B> { first: int }
 class N0 {}
 class N1 {}
 class N2 {}
@@ -4193,7 +4359,7 @@ function dispatch_pair(p: AnyPair) -> int {
     }
 }
 
-class Box<T> { val int }
+class Box<T> { val: int }
 type AnyBox = Box<int> | Box<string> | Box<bool> | Box<int | 1> | Box<true | false> | string
 
 function dispatch_box_chain(b: AnyBox) -> int {

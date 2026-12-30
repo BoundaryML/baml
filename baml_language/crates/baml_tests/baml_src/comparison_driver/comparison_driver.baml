@@ -587,7 +587,7 @@ test "operator_in_place_primitive_pairs" {
 test "runtime_compiled_equality_goes_through_the_driver" {
     let result = root.mixed_phase1_support.call(
         `
-            class Point { x int }
+            class Point { x: int }
 
             function same(a: int | string | Point, b: int | string | Point) -> bool throws never {
                 a == b

@@ -5,7 +5,7 @@
 test "current package inside a compiled package is the compiled package" {
     let pkg = reflect.Package.compile({
         "own.baml": `
-            class Own { id int }
+            class Own { id: int }
 
             function names() -> string {
                 reflect.Package.current().classes().keys().collect().join("|")

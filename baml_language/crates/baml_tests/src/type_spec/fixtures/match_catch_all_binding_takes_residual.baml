@@ -5,16 +5,16 @@
 // that could be written as the arm's pattern cheaply). A guarded arm
 // subtracts nothing, because its guard can send the value on.
 class A {
-    a int
+    a: int
 }
 
 class B {
-    b string
+    b: string
 }
 
 class Holder {
-    hook ((int) -> string throws never)?
-    item (A | B)?
+    hook: ((int) -> string throws never)?
+    item: (A | B)?
 
     function call(self, n: int) -> string throws never {
         match (self.hook) {

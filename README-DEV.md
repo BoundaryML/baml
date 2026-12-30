@@ -121,7 +121,6 @@ workspace. Common commands (run from `baml_language/`):
 
 ```bash
 # Rust library tests (SDK harnesses need nextest's setup scripts)
-cargo build -p bridge_cffi  # Rust bridge tests load this local engine library
 cargo test --lib --workspace --exclude 'sdk_test_*'
 
 # SDK harnesses: generates fixtures and installs each language's dependencies

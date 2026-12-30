@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/boundaryml/baml-go/internal/cffi"
-	"google.golang.org/protobuf/proto"
 )
 
 func TestPromptPortablePayloadCanBeDecodedPersistedAndReentered(t *testing.T) {
@@ -27,16 +26,12 @@ func TestPromptPortablePayloadCanBeDecodedPersistedAndReentered(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	payload, err := encodeCall(7, map[string]Input{"prompt": restored.BAMLInput()})
+	encoded, _, err := encodeInputs(map[string]Input{"prompt": restored.BAMLInput()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var call cffi.CallFunctionArgs
-	if err := proto.Unmarshal(payload, &call); err != nil {
-		t.Fatal(err)
-	}
-	got := call.Kwargs[0].Value.GetPromptAstValue().GetSimple().GetString_()
-	if got != "hello" || call.Kwargs[0].Value.GetHandle() != nil {
-		t.Fatalf("portable prompt = %q / handle %#v", got, call.Kwargs[0].Value.GetHandle())
+	got := encoded["prompt"].GetPromptAstValue().GetSimple().GetString_()
+	if got != "hello" || encoded["prompt"].GetHandle() != nil {
+		t.Fatalf("portable prompt = %q / handle %#v", got, encoded["prompt"].GetHandle())
 	}
 }

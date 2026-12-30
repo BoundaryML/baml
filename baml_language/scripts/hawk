@@ -43,8 +43,6 @@ fi
 external_crates=(
   baml_bridge
   baml_native_rt
-  bridge_cffi
-  bridge_ctypes
   sys_wasm
 )
 

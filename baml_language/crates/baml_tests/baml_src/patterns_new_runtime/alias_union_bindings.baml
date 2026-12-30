@@ -3,11 +3,11 @@
 // reachable from the binding.
 
 class AubBox<T> {
-    value T
+    value: T
 }
 
 class AubPoint {
-    x int
+    x: int
 }
 
 type AubBoxA = AubBox<int>

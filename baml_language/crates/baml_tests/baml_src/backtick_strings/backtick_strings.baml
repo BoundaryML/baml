@@ -346,7 +346,7 @@ test "backtick_case_i_multi_tick_with_interpolation" {
 // (J) A class controlling its own rendering via `implements baml.ToString` —
 // `${p}` renders through `string.from`, which dispatches to the override.
 class Person {
-    name string
+    name: string
     implements baml.ToString {
         function to_string(self) -> string throws never {
             self.name
@@ -366,8 +366,8 @@ test "backtick_case_j_user_class_with_to_string" {
 // §11: a class that does NOT implement `baml.ToString` is still interpolatable
 // — `string.from` falls back to a structural rendering of the instance.
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 function bt_point_structural() -> string {
@@ -680,8 +680,8 @@ test "backtick_m3_ws_case7_if_introduces_content_only_when_true" {
 // is the inner for-body's last `\n`, emitted by each outer iteration — body
 // content, not block-tag whitespace.
 class Group {
-    name string
-    items string[]
+    name: string
+    items: string[]
 }
 
 function bt_m3_ws_case8() -> string {

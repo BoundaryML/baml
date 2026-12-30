@@ -41,8 +41,6 @@ def target_triple() -> str:
         return f"{architecture}-apple-darwin"
     if system == "Linux":
         return f"{architecture}-unknown-linux-gnu"
-    if system == "Windows":
-        return f"{architecture}-pc-windows-msvc"
     fail(f"unsupported operating system {system!r}")
 
 
@@ -179,9 +177,12 @@ sdk_import_path = "example.com/baml-go-release-smoke/baml_sdk"
     (root / "go.mod").write_text(
         f"""module example.com/baml-go-release-smoke
 
-go 1.23
+go 1.25.0
 
-require {GO_MODULE} {module_version}
+require (
+\t{GO_MODULE} {module_version}
+\t{GO_MODULE}/bamllib {module_version}
+)
 """,
         encoding="utf-8",
     )
@@ -276,7 +277,6 @@ def main() -> None:
     target = target_triple()
     try:
         toolchain = manifest["artifacts"][target]
-        runtime_artifact = manifest["cffi"][target]
     except KeyError as error:
         fail(f"manifest lacks {error.args[0]!r} for {target}")
 
@@ -286,8 +286,7 @@ def main() -> None:
         fail("toolchain archive checksum mismatch")
     toolchain_root = root / "toolchain"
     extract_archive(archive, toolchain_root)
-    executable = ".exe" if platform.system() == "Windows" else ""
-    cli = toolchain_root / "bin" / f"baml-cli{executable}"
+    cli = toolchain_root / "bin" / "baml-cli"
     if not cli.is_file():
         fail(f"released CLI is missing: {cli}")
 
@@ -297,7 +296,6 @@ def main() -> None:
     write_consumer(consumer, module_version)
 
     baml_home = root / "baml-home"
-    runtime_cache = baml_home / "bridges"
     env = os.environ.copy()
     for name in list(env):
         if name.startswith("BAML_BRIDGE_") or name in {
@@ -326,6 +324,15 @@ def main() -> None:
 
     run([str(cli), "--version"], cwd=consumer, env=env)
     run([str(cli), "bridge", "build", "--project-dir", "."], cwd=consumer, env=env)
+    # Generated Go code calls the project's own shared library, so build it the
+    # way a user does, with the released toolchain.
+    library = root / f"libgo_release_smoke{'.dylib' if platform.system() == 'Darwin' else '.so'}"
+    run(
+        [str(cli), "build", "--shared", "--project-dir", ".", "-o", str(library)],
+        cwd=consumer,
+        env=env,
+    )
+    env["BAML_LIBRARY"] = str(library)
     if "replace " in (consumer / "go.mod").read_text(encoding="utf-8"):
         fail("external consumer unexpectedly contains a Go replace directive")
     run(
@@ -356,10 +363,6 @@ def main() -> None:
         env=env,
         attempts=4,
     )
-    expected_runtime_sha = runtime_artifact["sha256"].lower()
-    cached_runtimes = [path for path in runtime_cache.rglob("*") if path.is_file()]
-    if not any(sha256(path) == expected_runtime_sha for path in cached_runtimes):
-        fail("the clean consumer did not cache the manifest-selected native runtime")
 
     # Prove the published bamllib submodule resolves from the public Go proxy
     # without any local replace directives.
@@ -389,7 +392,7 @@ def main() -> None:
 
     print(
         f"ok: external Go consumer used {module_version} (including {bamllib_module}), "
-        f"released CLI {version}, and native runtime {target}"
+        f"and released CLI {version} for {target}"
     )
 
 

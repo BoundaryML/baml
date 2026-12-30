@@ -2,7 +2,8 @@
 1:7-11       "User"             source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 1:12-13      "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 2:3-7        "name"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-2:8-14       "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+2:7-8        ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+2:9-15       "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 3:1-2        "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 5:1-9        "function"         source.baml meta.function.baml keyword.declaration.function.baml
 5:10-30      "BindingAndDeferForms" source.baml meta.function.baml entity.name.function.baml

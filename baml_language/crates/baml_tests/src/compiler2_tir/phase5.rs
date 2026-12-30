@@ -446,7 +446,7 @@ fn user_package_unaffected_by_builtins() {
     use super::support::{make_db as make_tir_db, render_tir};
 
     let mut db = make_tir_db();
-    let file = db.file("test.baml", "class Foo { name string }");
+    let file = db.file("test.baml", "class Foo { name: string }");
 
     // Render should only show user.Foo, not any baml builtins
     let output = render_tir(&db, file);
@@ -467,10 +467,10 @@ fn cross_namespace_type_resolution_via_root() {
     let mut db = make_db();
 
     // Root namespace: defines Config
-    let _root_file = db.file("main.baml", "class Config { key string }");
+    let _root_file = db.file("main.baml", "class Config { key: string }");
 
     // llm namespace: defines Response
-    let ns_file = db.file("llm/models.baml", "class Response { text string }");
+    let ns_file = db.file("llm/models.baml", "class Response { text: string }");
 
     // From root namespace: resolve root.llm.Response
     let segments = vec![Name::new("root"), Name::new("llm"), Name::new("Response")];
@@ -523,8 +523,8 @@ fn same_namespace_resolution_no_prefix() {
     let mut db = make_db();
 
     // Both files in llm namespace
-    let _f1 = db.file("llm/types.baml", "class LLMConfig { model string }");
-    let _f2 = db.file("llm/client.baml", "class LLMClient { name string }");
+    let _f1 = db.file("llm/types.baml", "class LLMConfig { model: string }");
+    let _f2 = db.file("llm/client.baml", "class LLMClient { name: string }");
 
     // From within llm namespace: resolve LLMConfig (no root. prefix)
     let segments = vec![Name::new("LLMConfig")];
@@ -556,10 +556,10 @@ fn same_namespace_resolution_no_prefix() {
 fn nested_namespace_resolution() {
     let mut db = make_db();
 
-    let _root_file = db.file("main.baml", "class Config { key string }");
+    let _root_file = db.file("main.baml", "class Config { key: string }");
     let _nested_file = db.file(
         "llm/openai/client.baml",
-        "class ResponsesClient { model string }",
+        "class ResponsesClient { model: string }",
     );
 
     let pkg_id = db.workspace_root().unwrap();
@@ -606,8 +606,8 @@ fn bare_name_cross_namespace_rejected() {
     // Config is in root, but ns_context is ["llm"] — bare "Config" should not resolve
 
     let mut db = make_db();
-    let _root_file = db.file("main.baml", "class Config { key string }");
-    let _ns_file = db.file("llm/models.baml", "class Response { text string }");
+    let _root_file = db.file("main.baml", "class Config { key: string }");
+    let _ns_file = db.file("llm/models.baml", "class Response { text: string }");
 
     let segments = vec![Name::new("Config")];
     let (ty, diags) = lower_type_expr_hir_in(
@@ -643,8 +643,8 @@ fn multi_segment_bare_path_rejected() {
     // "ns2.MyClass" from ns1 without root. prefix should fail
 
     let mut db = make_db();
-    let _f1 = db.file("ns1/a.baml", "class Foo { x int }");
-    let _f2 = db.file("ns2/b.baml", "class MyClass { y string }");
+    let _f1 = db.file("ns1/a.baml", "class Foo { x: int }");
+    let _f2 = db.file("ns2/b.baml", "class MyClass { y: string }");
 
     let segments = vec![Name::new("ns2"), Name::new("MyClass")];
     let (ty, diags) = lower_type_expr_hir_in(

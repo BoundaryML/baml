@@ -72,8 +72,8 @@ function mixed_join(a: bool, b: bool, cond: bool) -> bool {
 // coalesced values must not ride the stack there, since the second would sit
 // on top of the first. Each gets a slot, and the result stays right.
 class ShortCircuitBox {
-    items int[]?
-    tags map<string, int>?
+    items: int[]?
+    tags: map<string, int>?
 }
 
 function coalesced_lengths_compared_apart() -> bool {

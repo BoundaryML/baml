@@ -2,7 +2,7 @@
 // does, and give the same value back. Each function returns its argument.
 
 class C0 {
-  a int
+  a: int
 }
 
 // A `null` inside a union member refuses any other value.
@@ -50,7 +50,7 @@ function bytes_unknown(x: uint8array) -> unknown { x }
 
 // A class no typed signature reaches: it crosses only through `unknown`.
 class Lonely {
-  q int
+  q: int
 }
 function make_lonely() -> unknown { Lonely { q: 3 } }
 
@@ -69,11 +69,11 @@ function fu4(x: AN | null) -> AN | null { x }
 function fu5(x: Color | Color.Red) -> Color | Color.Red { x }
 function fu6(x: (Color.Red | null) | Color) -> (Color.Red | null) | Color { x }
 class FlatHolder {
-  a (int | bool)? | bool
-  b A1 | bool
-  c Color | Color.Red
-  d ((Color.Red | null) | Color)[]
-  e map<string, AN | null>
+  a: (int | bool)? | bool
+  b: A1 | bool
+  c: Color | Color.Red
+  d: ((Color.Red | null) | Color)[]
+  e: map<string, AN | null>
 }
 function fu_holder(x: FlatHolder) -> FlatHolder { x }
 function fu_throw(x: int) -> int throws (int | bool)? | bool { throw true }
@@ -87,7 +87,7 @@ function lt(x: int[] | (int, int)) -> int[] | (int, int) { x }
 
 // A class whose BAML field name is not a Python attribute name.
 class Aliased {
-  model_config string
+  model_config: string
 }
 function p_aliased(x: Aliased) -> Aliased { x }
 // Enums: a member of another enum is not this enum.

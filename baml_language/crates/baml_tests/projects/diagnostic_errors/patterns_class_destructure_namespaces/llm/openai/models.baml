@@ -1,7 +1,7 @@
 class Box<T> {
-    value T
+    value: T
 }
 
 class Response {
-    score int
+    score: int
 }

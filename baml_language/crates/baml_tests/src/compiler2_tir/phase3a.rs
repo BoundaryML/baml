@@ -259,7 +259,7 @@ fn class_property_shorthand_suggests_explicit_mapping_for_nearby_variable() {
     let file = db.file(
         "test.baml",
         r#"
-class Config { options string }
+class Config { options: string }
 function build(option: string) -> Config {
   Config { options }
 }
@@ -312,7 +312,7 @@ fn class_property_shorthand_suggests_a_pattern_binder() {
     let file = db.file(
         "test.baml",
         r#"
-class Config { options string }
+class Config { options: string }
 function build(v: string?) -> Config {
   if let option: string = v { Config { options } } else { Config { options: "" } }
 }
@@ -334,7 +334,7 @@ fn class_property_shorthand_in_parameter_default_uses_structural_syntax() {
     let file = db.file(
         "test.baml",
         r#"
-class Config { options string }
+class Config { options: string }
 function build(option: string, config: Config = Config { options }) -> Config {
   config
 }
@@ -356,7 +356,7 @@ fn class_property_shorthand_uses_the_value_expression_scope() {
     let file = db.file(
         "test.baml",
         r#"
-class Config { options string }
+class Config { options: string }
 function build(input: string?) -> Config {
   if let option: string = input {
     Config { options }
@@ -404,7 +404,7 @@ fn class_property_shorthand_suggests_field_to_variable_mapping() {
     let file = db.file(
         "test.baml",
         r#"
-class Config { options string }
+class Config { options: string }
 function build(option: string) -> Config {
   Config { option }
 }
@@ -430,7 +430,7 @@ fn explicit_unknown_class_field_is_rejected() {
     let file = db.file(
         "test.baml",
         r#"
-class Config { goodField int }
+class Config { goodField: int }
 function build() -> Config {
   Config { badField: 5 }
 }
@@ -453,7 +453,7 @@ fn explicit_same_name_unknown_class_field_is_not_shorthand() {
     let file = db.file(
         "test.baml",
         r#"
-class Config { goodField int }
+class Config { goodField: int }
 function build(badField: int) -> Config {
   Config { badField: badField }
 }
@@ -476,7 +476,7 @@ fn inferred_object_rejects_explicit_unknown_class_field() {
     let file = db.file(
         "test.baml",
         r#"
-class Config { goodField int }
+class Config { goodField: int }
 function build() -> Config {
   let config = Config { badField: 5 };
   config
@@ -602,7 +602,7 @@ fn raw_generic_constructor_infers_typevar_from_field_value() {
         "test.baml",
         r#"
 class Box<T> {
-  value T
+  value: T
   function unwrap(self) -> T { self.value }
 }
 
@@ -629,9 +629,9 @@ fn misspelled_explicit_constructor_in_checked_context_errors() {
         "test.baml",
         r#"
 class ValidationIssue {
-  path string
-  severity string
-  message string
+  path: string
+  severity: string
+  message: string
 }
 
 function f() -> ValidationIssue[] {
@@ -724,7 +724,7 @@ fn self_param_default_reports_single_semantic_error() {
         "test.baml",
         r#"
 class Counter {
-  value int
+  value: int
 
   function Current(self = null) -> int {
     self.value
@@ -811,7 +811,7 @@ fn calling_class_as_function() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
-        "class Foo { name string }\nfunction f() -> int { return Foo(1); }",
+        "class Foo { name: string }\nfunction f() -> int { return Foo(1); }",
     );
     insta::assert_snapshot!(render_tir(&db, file), @"
     class user.Foo {
@@ -821,7 +821,7 @@ fn calling_class_as_function() {
       { : never
         return Foo(1) : !error
       }
-      !! 55..58: unresolved name: Foo
+      !! 56..59: unresolved name: Foo
     }
     ");
 }
@@ -970,7 +970,7 @@ fn ordering_unrelated_classes_is_error() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
-        "class Dog { name string }\nclass Cat { name string }\n\
+        "class Dog { name: string }\nclass Cat { name: string }\n\
          function f(a: Dog, b: Cat) -> bool { return a < b; }",
     );
     let tir = render_tir(&db, file);
@@ -1003,7 +1003,7 @@ fn ordering_non_compare_class_is_error() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
-        "class Widget { id int }\n\
+        "class Widget { id: int }\n\
          function f(a: Widget, b: Widget) -> bool { return a < b; }",
     );
     let tir = render_tir(&db, file);
@@ -1101,7 +1101,7 @@ fn array_filled_with_class_instance_literal_warns_aliasing() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
-        r#"class Cell { n int }
+        r#"class Cell { n: int }
 function f() -> int {
   let rows = baml.Array.filled(3, Cell { n: 0 })
   return rows.length()
@@ -1355,10 +1355,10 @@ fn union_field_access_without_interface_is_rejected() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
-        r#"class Cat { name string
-legs int }
-class Dog { name string
-legs int }
+        r#"class Cat { name: string
+legs: int }
+class Dog { name: string
+legs: int }
 function f(x: Cat | Dog) -> string { return x.name; }"#,
     );
     insta::assert_snapshot!(render_tir(&db, file), @"
@@ -1374,7 +1374,7 @@ function f(x: Cat | Dog) -> string { return x.name; }"#,
       { : never
         return x.name : !error
       }
-      !! 114..120: type `Cat | Dog` has no member `name`: its members implement no common interface that declares `name`
+      !! 118..124: type `Cat | Dog` has no member `name`: its members implement no common interface that declares `name`
     }
     ");
 }
@@ -1384,10 +1384,10 @@ fn union_field_access_missing_on_some() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
-        r#"class Cat { name string
-whiskers int }
-class Dog { name string
-tail bool }
+        r#"class Cat { name: string
+whiskers: int }
+class Dog { name: string
+tail: bool }
 function f(x: Cat | Dog) -> int { return x.whiskers; }"#,
     );
     insta::assert_snapshot!(render_tir(&db, file), @"
@@ -1403,7 +1403,7 @@ function f(x: Cat | Dog) -> int { return x.whiskers; }"#,
       { : never
         return x.whiskers : !error
       }
-      !! 116..126: type `Cat | Dog` has no member `whiskers`: its members implement no common interface that declares `whiskers`
+      !! 120..130: type `Cat | Dog` has no member `whiskers`: its members implement no common interface that declares `whiskers`
     }
     ");
 }
@@ -1413,9 +1413,9 @@ fn union_field_access_missing_on_one_of_three() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
-        r#"class A { name string }
-class B { name string }
-class C { age int }
+        r#"class A { name: string }
+class B { name: string }
+class C { age: int }
 function f(x: A | B | C) -> string { return x.name; }"#,
     );
     // C has no `name` field → error on the whole union
@@ -1433,7 +1433,7 @@ function f(x: A | B | C) -> string { return x.name; }"#,
       { : never
         return x.name : !error
       }
-      !! 112..118: type `A | B | C` has no member `name`: its members implement no common interface that declares `name`
+      !! 115..121: type `A | B | C` has no member `name`: its members implement no common interface that declares `name`
     }
     ");
 }
@@ -1443,9 +1443,9 @@ fn union_field_access_missing_on_two_of_three() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
-        r#"class A { name string }
-class B { age string }
-class C { age int }
+        r#"class A { name: string }
+class B { age: string }
+class C { age: int }
 function f(x: A | B | C) -> string { return x.name; }"#,
     );
     // C has no `name` field → error on the whole union
@@ -1463,7 +1463,7 @@ function f(x: A | B | C) -> string { return x.name; }"#,
       { : never
         return x.name : !error
       }
-      !! 111..117: type `A | B | C` has no member `name`: its members implement no common interface that declares `name`
+      !! 114..120: type `A | B | C` has no member `name`: its members implement no common interface that declares `name`
     }
     ");
 }
@@ -1473,8 +1473,8 @@ fn union_field_access_different_types() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
-        r#"class A { value int }
-class B { value string }
+        r#"class A { value: int }
+class B { value: string }
 function f(x: A | B) -> string { return x.value; }"#,
     );
     insta::assert_snapshot!(render_tir(&db, file), @"
@@ -1488,7 +1488,7 @@ function f(x: A | B) -> string { return x.value; }"#,
       { : never
         return x.value : !error
       }
-      !! 87..94: type `A | B` has no member `value`: its members implement no common interface that declares `value`
+      !! 89..96: type `A | B` has no member `value`: its members implement no common interface that declares `value`
     }
     ");
 }
@@ -1498,8 +1498,8 @@ fn union_field_assignment_without_interface_is_rejected() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
-        r#"class A { value int }
-class B { value string }
+        r#"class A { value: int }
+class B { value: string }
 function f(x: A | B) -> int {
   x.value = 1;
   return 0;
@@ -1519,8 +1519,8 @@ fn union_field_access_optional_member() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
-        r#"class A { name string }
-class B { name string }
+        r#"class A { name: string }
+class B { name: string }
 function f(x: A | B | null) -> string { return x.name; }"#,
     );
     // null in union → can't access field (needs narrowing first)
@@ -1535,7 +1535,7 @@ function f(x: A | B | null) -> string { return x.name; }"#,
       { : never
         return x.name : !error
       }
-      !! 95..101: type `A | B | null` has no member `name`: its members implement no common interface that declares `name`
+      !! 97..103: type `A | B | null` has no member `name`: its members implement no common interface that declares `name`
     }
     ");
 }
@@ -1593,7 +1593,7 @@ fn optional_field_access() {
     let file = db.file(
         "test.baml",
         r#"
-class User { name string }
+class User { name: string }
 function f(u: User?) -> string? { u?.name }
 "#,
     );
@@ -1606,7 +1606,7 @@ fn optional_chaining_with_null_coalesce() {
     let file = db.file(
         "test.baml",
         r#"
-class User { name string }
+class User { name: string }
 function f(u: User?, fallback: string) -> string { u?.name ?? fallback }
 "#,
     );
@@ -1619,8 +1619,8 @@ fn chained_optional_field_access() {
     let file = db.file(
         "test.baml",
         r#"
-class Address { street string }
-class User { address Address? }
+class Address { street: string }
+class User { address: Address? }
 function f(u: User?) -> string? { u?.address?.street }
 "#,
     );
@@ -1635,7 +1635,7 @@ fn optional_method_call_basic() {
         r#"
 class User {
     function getName(self) -> string { self.name }
-    name string
+    name: string
 }
 function f(u: User?) -> string? { u?.getName() }
 "#,
@@ -1649,7 +1649,7 @@ fn optional_call_chain_continues() {
     let file = db.file(
         "test.baml",
         r#"
-class User { name string }
+class User { name: string }
 function f(callback: (() -> User throws never)?) -> string? {
     callback?.()?.name
 }
@@ -1664,7 +1664,7 @@ fn optional_field_access_through_optional_alias() {
     let file = db.file(
         "test.baml",
         r#"
-class User { name string }
+class User { name: string }
 type MaybeUser = User?
 function f(u: MaybeUser) -> string? { u?.name }
 "#,
@@ -1743,8 +1743,8 @@ fn contextual_nested_generic_bare_return_is_rejected_after_inference() {
         "test.baml",
         r#"
 class Pair<A, B> {
-  first A
-  second B
+  first: A
+  second: B
 }
 
 function accept<T>(callback: () -> Pair<T, int>, value: T) -> bool { true }

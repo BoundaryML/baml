@@ -18,7 +18,7 @@ interface Driver<Input> {
 }
 
 class Task<T> {
-    value T
+    value: T
 
     function drive<O, E, D extends Driver<Task<T>, Output = O, Error = E>>(
         self,
@@ -29,7 +29,7 @@ class Task<T> {
 }
 
 class Generate<T> {
-    tag string
+    tag: string
 }
 
 implement<T> Driver<Task<T>> for Generate<T> {

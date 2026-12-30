@@ -14,12 +14,12 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × duplicate field `HasDuplicateField.name`
     ╭─[test.baml:11:3]
- 11 │   name string
+ 11 │   name: string
     ·   ──┬─
     ·     ╰── first defined as field here
     ╰────
     ╭─[test.baml:13:3]
- 13 │   name int
+ 13 │   name: int
     ·   ──┬─
     ·     ╰── duplicate field definition
     ╰────

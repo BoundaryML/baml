@@ -982,9 +982,9 @@ function later() -> string {
     #[test]
     fn redundant_hints_are_suppressed_and_useful_hints_link_to_declarations() {
         let source = r#"
-class File { name string }
-class Conversation { text string }
-class Hello { text string }
+class File { name: string }
+class Conversation { text: string }
+class Hello { text: string }
 
 function load_files() -> File[] { [File { name: "a" }] }
 function load_file() -> File { File { name: "a" } }

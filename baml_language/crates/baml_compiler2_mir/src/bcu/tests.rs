@@ -15,7 +15,11 @@ use baml_bcu::{
     BcuFileId, BcuModule, BcuSpan, FuncId, FuncKey, GlobalId, LocalTypeDecl, TableEntry, TypeDefId,
     mir as bcu_mir,
 };
-use baml_compiler2_hir::item_data::{file_functions, function_data, is_required_interface_method};
+use baml_compiler2_hir::{
+    contributions::Definition,
+    item_data::{file_functions, function_data, is_required_interface_method},
+    package::package_items,
+};
 use baml_compiler2_hir_ty::package_interface::interface_digest;
 use baml_type::wire::{DepSlot, Dependencies, Locator};
 use rustc_hash::FxHashMap;
@@ -23,7 +27,7 @@ use salsa::Setter;
 
 use super::{
     BcuLookup, BcuResolver, ResolvedFunc,
-    lower::{build_package_local_with_mode, inline_package_with_mode},
+    lower::{PANIC_AND_ERROR_CLASSES, build_package_local_with_mode, inline_package_with_mode},
     lower_package, lower_package_local,
 };
 use crate::OptLevel;
@@ -525,6 +529,53 @@ fn verify_bcu_module(
     }
 }
 
+/// A class added to `baml.panics` or `baml.errors` must be given a decision in
+/// [`PANIC_AND_ERROR_CLASSES`], and one renamed or removed must leave it.
+#[test]
+fn every_stdlib_panic_and_error_class_is_in_the_table() {
+    let (db, stdlib_roots) = BridgeTestDb::new_with_stdlib();
+    let (_, baml) = stdlib_roots
+        .iter()
+        .find(|(name, _)| name == baml_base::LangPackage::Baml.manifest_name())
+        .expect("the stdlib has a `baml` package");
+    let items = package_items(&db, *baml);
+
+    let mut declared = Vec::new();
+    for namespace in ["panics", "errors"] {
+        let classes: Vec<String> = items.namespaces[&vec![Name::new(namespace)]]
+            .types
+            .iter()
+            .filter(|(_, definition)| matches!(definition, Definition::Class(_)))
+            .map(|(name, _)| format!("baml.{namespace}.{name}"))
+            .collect();
+        assert!(
+            !classes.is_empty(),
+            "no classes found in `baml.{namespace}`"
+        );
+        declared.extend(classes);
+    }
+    let listed: Vec<String> = PANIC_AND_ERROR_CLASSES
+        .iter()
+        .map(|(item, _)| item.to_string())
+        .collect();
+
+    let missing: Vec<&String> = declared.iter().filter(|c| !listed.contains(c)).collect();
+    let stale: Vec<&String> = listed.iter().filter(|c| !declared.contains(c)).collect();
+    let repeated: Vec<&String> = listed
+        .iter()
+        .enumerate()
+        .filter(|&(index, class)| listed[..index].contains(class))
+        .map(|(_, class)| class)
+        .collect();
+    assert!(
+        missing.is_empty() && stale.is_empty() && repeated.is_empty(),
+        "`PANIC_AND_ERROR_CLASSES` in `baml_compiler2_mir/src/bcu/lower.rs` does not match the stdlib\n\
+         stdlib classes missing from the table: {missing:?}\n\
+         table entries with no stdlib class: {stale:?}\n\
+         classes listed more than once: {repeated:?}"
+    );
+}
+
 #[test]
 fn round_trip_all_stdlib_packages_o0() {
     let (db, stdlib_roots) = BridgeTestDb::new_with_stdlib();
@@ -552,7 +603,7 @@ fn round_trip_rich_multi_file_multi_package_fixture_o0_and_o2() {
         r#"
 class Tag {
   @sap.Description(text = "A core tag")
-  label string
+  label: string
 }
 
 function make_tag(s: string) -> Tag {
@@ -580,7 +631,7 @@ interface Describable {
 }
 
 class Tagged {
-  tag core.Tag
+  tag: core.Tag
 }
 
 const LIB_PREFIX: string = "LIB";
@@ -605,11 +656,11 @@ class Resource<T> {
   @sap.Description(text = "Numeric ID")
   @sap.Alias(name = "resource_id")
   @baml.json.Rename(key = "resourceId")
-  id int
+  id: int
   @trace.Redact
-  secret string
-  payload T
-  note string?
+  secret: string
+  payload: T
+  note: string?
 
   function get_id(self) -> int throws never {
     self.id
@@ -634,7 +685,7 @@ enum Status {
 type JsonNode = int | string | JsonNode[]
 
 interface Printable {
-  label string
+  label: string
   function fmt(self) -> string throws never
   function fmt_loud(self) -> string throws never {
     self.fmt() + "!"
@@ -642,7 +693,7 @@ interface Printable {
 }
 
 class Entry {
-  label string
+  label: string
   implements Printable {
     function fmt(self) -> string throws never {
       self.label
@@ -905,15 +956,15 @@ fn parallel_lowering_and_inlining_match_serial_byte_for_byte() {
         "core.baml",
         r#"
 class Alpha {
-  a int
+  a: int
 }
 
 class Beta {
-  b string
+  b: string
 }
 
 class Gamma {
-  g bool
+  g: bool
 }
 
 const CORE_BIAS: int = 7;
@@ -951,16 +1002,16 @@ interface Labelled {
 }
 
 class BoxA {
-  x int
+  x: int
 }
 
 class BoxB {
-  y string
+  y: string
 }
 
 class Wrapper {
-  alpha core.Alpha
-  beta core.Beta
+  alpha: core.Alpha
+  beta: core.Beta
 }
 
 const LIB_OFFSET: int = 3;
@@ -997,8 +1048,8 @@ function pick_triple(k: int) -> core.Gamma | core.Alpha | core.Beta {
         "base.baml",
         r#"
 class LocalItem {
-  name string
-  count int
+  name: string
+  count: int
 
   function score(self) -> int throws never {
     self.count * 2
@@ -1221,7 +1272,7 @@ fn parallel_lowering_and_inlining_invalidate_on_body_edits() {
         "core.baml",
         r#"
 class CoreItem {
-  v int
+  v: int
 }
 "#,
     );

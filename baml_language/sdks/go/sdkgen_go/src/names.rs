@@ -2333,7 +2333,6 @@ mod tests {
         let ctx = left.member(&BaseName::new("ctx"));
         let err_local = left.member(&BaseName::new("err_"));
         let nil = left.member(&BaseName::new("nil"));
-        let bootstrap = left.member(&BaseName::new("bootstrap"));
         let type_ = left.member(&BaseName::new("type"));
         let requests = vec![
             request(
@@ -2353,11 +2352,6 @@ mod tests {
                 GoVisibility::Exported,
             ),
             request(nil.clone(), GoNameKind::Parameter, GoVisibility::Exported),
-            request(
-                bootstrap.clone(),
-                GoNameKind::Parameter,
-                GoVisibility::Exported,
-            ),
             request(type_.clone(), GoNameKind::Parameter, GoVisibility::Exported),
         ];
         let names = GoNames::new(&generated_package(), requests);
@@ -2402,13 +2396,6 @@ mod tests {
                 .identifier(&generated_package())
                 .to_string(),
             "nil_"
-        );
-        assert_eq!(
-            names
-                .project(&bootstrap, GoNameKind::Parameter, GoVisibility::Exported,)
-                .identifier(&generated_package())
-                .to_string(),
-            "bootstrap_"
         );
         assert_eq!(
             names

@@ -321,7 +321,7 @@ fn array_pattern(p: &mut Parser<'_, '_>, l: Token!["["]) -> Id<ArrayPattern> {
         p.alloc(
             Mark::of(colon),
             TypeAscription {
-                colon: Some(colon),
+                colon: Ok(colon),
                 ty,
             },
         )

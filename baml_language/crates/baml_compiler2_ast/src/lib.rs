@@ -627,7 +627,7 @@ interface ToJson {
 }
 
 class Dog {
-  name string
+  name: string
 }
 
 implements ToJson for other.Dog {
@@ -655,7 +655,7 @@ interface ToJson {
 }
 
 class Dog<T> {
-  value T
+  value: T
 }
 
 implements ToJson for Dog<int> {
@@ -679,11 +679,11 @@ implements ToJson for Dog<int> {
     fn ast_preserves_interface_generic_param_bounds() {
         let source = r#"
 interface Named {
-  name string
+  name: string
 }
 
 interface Box<T extends Named, E> {
-  value T
+  value: T
 }
 "#;
         let items = parse_and_lower(source);
@@ -700,15 +700,15 @@ interface Box<T extends Named, E> {
     fn ast_preserves_every_bound_in_a_generic_param_intersection() {
         let source = r#"
 interface Named {
-  name string
+  name: string
 }
 
 interface Sized {
-  size int
+  size: int
 }
 
 interface Box<T extends Named & Sized, E> {
-  value T
+  value: T
 }
 
 function pack<U extends Named & Sized>(value: U) -> U {
@@ -733,7 +733,7 @@ function pack<U extends Named & Sized>(value: U) -> U {
     fn ast_preserves_required_interface_method_generic_param_bounds() {
         let source = r#"
 interface Named {
-  name string
+  name: string
 }
 
 interface Mapper {
@@ -889,7 +889,7 @@ class Response {
     fn ast_lowers_keyword_named_class_field() {
         let source = r#"
 class InterfaceTwo {
-  interface string
+  interface: string
 }
 "#;
         let items = parse_and_lower(source);
@@ -1002,7 +1002,7 @@ class Map<K, V> {
     fn ast_class_def_has_empty_generic_params_for_non_generic_class() {
         let source = r#"
 class User {
-  name string
+  name: string
 }
 "#;
         let items = parse_and_lower(source);
@@ -1576,7 +1576,7 @@ function main() -> string {
         let source = r#"
 class C {
   @description("\d")
-  a string
+  a: string
 }
 
 type T = "\d" | "ok"
@@ -1685,12 +1685,12 @@ function main() -> string {
 class Foo {
   @alias("bar")
   @stream.done
-  a Fizz
+  a: Fizz
   @custom("read-back")
-  b A | B
+  b: A | B
   @description("next line")
-  c string?
-  d string
+  c: string?
+  d: string
 }
 "#;
         let items = parse_and_lower(source);
@@ -1726,7 +1726,7 @@ class Foo {
         let source = r#"
 interface Named {
   @alias("label")
-  name string
+  name: string
 }
 "#;
         let items = parse_and_lower(source);
@@ -1948,7 +1948,7 @@ function Demo(name: string) -> string {
     fn class_property_syntax_is_structural_ast_data() {
         let items = parse_and_lower(
             r#"
-class Config { name string }
+class Config { name: string }
 function build(name: string) -> unknown {
   let shorthand_object = Config { name };
   let explicit_object = Config { name: name };

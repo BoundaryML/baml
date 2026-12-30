@@ -1,7 +1,7 @@
 // BEP-007: Basic throws syntax on function declarations
 
 class MyError {
-  message string
+  message: string
 }
 
 // Function with throws clause

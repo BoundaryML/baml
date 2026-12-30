@@ -6,13 +6,13 @@
 // ═══════════════════════════════════════════════════════════════════
 
 class Config {
-    model string
-    temperature float
+    model: string
+    temperature: float
 }
 
 class Error {
-    reason string
-    retryable bool
+    reason: string
+    retryable: bool
 }
 
 enum Status {
@@ -27,8 +27,8 @@ enum Model {
 }
 
 class Response {
-    text string
-    tokens int
+    text: string
+    tokens: int
 }
 
 type ConfigAlias = Config
@@ -175,19 +175,19 @@ function LlmMixedConfigs(
 
 // llm class with fields from root and sibling namespaces
 class LlmWithCrossNsFields {
-    own_config Config
-    own_response Response
-    root_config root.fixtures.namespaces_type_resolution.Config
-    root_error root.fixtures.namespaces_type_resolution.Error
-    auth_config root.fixtures.namespaces_type_resolution.auth.Config
-    nested_client root.fixtures.namespaces_type_resolution.llm.openai.Client
-    own_status Status
-    own_alias ConfigAlias
-    root_alias root.fixtures.namespaces_type_resolution.ConfigAlias
+    own_config: Config
+    own_response: Response
+    root_config: root.fixtures.namespaces_type_resolution.Config
+    root_error: root.fixtures.namespaces_type_resolution.Error
+    auth_config: root.fixtures.namespaces_type_resolution.auth.Config
+    nested_client: root.fixtures.namespaces_type_resolution.llm.openai.Client
+    own_status: Status
+    own_alias: ConfigAlias
+    root_alias: root.fixtures.namespaces_type_resolution.ConfigAlias
 }
 
 // llm class referencing root type alias (this was the alias stream bug)
 class LlmWithRootAlias {
-    root_alias root.fixtures.namespaces_type_resolution.ConfigAlias
-    own_alias ResponseAlias
+    root_alias: root.fixtures.namespaces_type_resolution.ConfigAlias
+    own_alias: ResponseAlias
 }

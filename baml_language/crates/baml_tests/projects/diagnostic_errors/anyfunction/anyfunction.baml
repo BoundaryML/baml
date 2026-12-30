@@ -3,7 +3,7 @@
 // functions, classes, impl generics, or associated types.
 
 class MyTool {
-    name string
+    name: string
 }
 
 implements reflect.AnyFunction for MyTool {
@@ -14,7 +14,7 @@ function pick<T extends reflect.AnyFunction>(f: T) -> T throws never {
 }
 
 class Holder<T extends reflect.AnyFunction> {
-    f T
+    f: T
 }
 
 interface Registry {
@@ -27,11 +27,11 @@ interface Registry {
 // widening only goes narrow-to-wide.
 
 class ToolError {
-    message string
+    message: string
 }
 
 class Doc {
-    title string
+    title: string
 }
 
 function web_search(q: string) -> Doc[] throws ToolError {

@@ -163,7 +163,7 @@ mod tests {
             "test.baml",
             r#"
 class Foo {
-    name string
+    name: string
 }
 "#,
         );
@@ -192,7 +192,7 @@ class Foo {
             "test.baml",
             r#"
 class Bar {
-    value int
+    value: int
 }
 "#,
         );
@@ -222,7 +222,7 @@ class Bar {
             "test.baml",
             r#"
 class Original {
-    field string
+    field: string
 }
 "#,
         );
@@ -235,7 +235,7 @@ class Original {
         // Modify the file
         file.set_text(test_db.db_mut()).to(r#"
 class Modified {
-    field string
+    field: string
 }
 "#
         .to_string());
@@ -259,7 +259,7 @@ class Modified {
         let file = test_db.db_mut().file(
             "test.baml",
             r#"class Foo {
-    name string
+    name: string
 }"#,
         );
 
@@ -270,7 +270,7 @@ class Modified {
 
         // Add whitespace only
         file.set_text(test_db.db_mut()).to(r#"class Foo {
-    name string
+    name: string
 }
 
 "#

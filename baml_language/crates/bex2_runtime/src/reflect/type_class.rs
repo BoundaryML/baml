@@ -579,7 +579,7 @@ fn render_baml_source(
                 let fty =
                     f.ty.substitute(&key.args, &ctx)
                         .unwrap_or(RealizedTy::Unknown);
-                let _ = writeln!(buf, "  {} {}", &*f.name, render_ty_source(&fty));
+                let _ = writeln!(buf, "  {}: {}", &*f.name, render_ty_source(&fty));
             }
             buf.push('}');
             sections.push(buf);

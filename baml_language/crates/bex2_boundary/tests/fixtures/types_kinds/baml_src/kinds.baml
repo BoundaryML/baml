@@ -2,20 +2,20 @@
 
 /// A person.
 class Person {
-  name string
-  age int
-  nick string?
-  tags string[]
+  name: string
+  age: int
+  nick: string?
+  tags: string[]
 }
 
 class Secret {
-  _token string
-  label string
+  _token: string
+  label: string
 }
 
 class Box<T> {
-  value T
-  others T[]
+  value: T
+  others: T[]
 }
 
 enum Mood {
@@ -25,7 +25,7 @@ enum Mood {
 }
 
 class Boom {
-  code int
+  code: int
 }
 
 interface Shape {
@@ -33,7 +33,7 @@ interface Shape {
 }
 
 class Sq {
-  s int,
+  s: int,
   implements Shape {
     function area(self) -> int {
       self.s * self.s
@@ -42,7 +42,7 @@ class Sq {
 }
 
 class Counter {
-  n int
+  n: int
 
   function zero() -> Counter {
     Counter { n: 0 }

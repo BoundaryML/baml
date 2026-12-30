@@ -1545,28 +1545,39 @@ fn call_sync_that_sleeps() {
 #[test]
 fn sync_calls_beyond_the_guest_pool() {
     let h = Host::load_with(&pack("lib_guests", "library.baml"), true, 4, 0);
-    let before = h.stats()["sync_submitted"].as_u64().unwrap();
-    let barrier = Arc::new(std::sync::Barrier::new(24));
+    let token = h.handle_from("make_token", &[]);
+    let submitted = |h: &Host| h.stats()["sync_submitted"].as_u64().unwrap();
+    let before = submitted(&h);
     let threads: Vec<_> = (0..24)
         .map(|_| {
-            let (h, b) = (Arc::clone(&h), Arc::clone(&barrier));
+            let h = Arc::clone(&h);
             thread::spawn(move || {
-                b.wait();
-                // Long enough that all 24 overlap; it never waits, so it holds its guest.
-                let (st, _) = h.sync("spin", &int_arg(20_000_000));
+                let (st, _) = h.sync("spin_until", &W::new().arg().u64(token).bytes());
                 assert_eq!(st, RETURNED);
             })
         })
         .collect();
+    // No call ends before the token is cancelled, so 16 hold every guest and
+    // the other 8 go to the workers. Once those 8 are counted, no call is still
+    // asking for a guest (which raises `guests` for a moment).
+    let all_started = h.wait_for(Duration::from_secs(60), |h| submitted(h) >= before + 8);
+    // Read before the cancel, which is a sync call too.
+    let stats = h.stats();
+    // Cancel before any assertion: the calls would compute forever.
+    assert_eq!(
+        h.sync("cancel_it", &W::new().arg().u64(token).bytes()),
+        (RETURNED, i64b(1))
+    );
     for t in threads {
         t.join().unwrap();
     }
-    let stats = h.stats();
     assert!(stats["guests"].as_u64().unwrap() <= 16, "{stats}");
     assert!(
         stats["sync_submitted"].as_u64().unwrap() > before,
         "{stats}"
     );
+    assert!(all_started, "{stats}");
+    assert_eq!(h.release(token), OK);
     h.shutdown();
 }
 

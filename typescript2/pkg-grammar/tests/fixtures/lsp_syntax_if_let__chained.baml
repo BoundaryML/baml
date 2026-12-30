@@ -1,9 +1,9 @@
 // `else if let` and `else if` chains.
 class Ok {
-  value string
+  value: string
 }
 class Err {
-  message string
+  message: string
 }
 class Empty {}
 

@@ -36,9 +36,6 @@ cargo build --tests --bins -p baml_tests -p baml_cli -p baml_pack_host --all-fea
 RUSTDOCFLAGS="-D warnings" cargo doc --all --no-deps
 # The cargo commands of the sdk setup scripts, one package for each command.
 cargo build -p sdk_test_codegen
-cargo build -p bridge_cffi
-cargo build -p bridge_java
-cargo build -p bridge_cffi --no-default-features --features ring-crypto,bundle-http
 
 # cargo test (x86_64-unknown-linux-musl)
 (

@@ -52,40 +52,6 @@ function families() -> Family[] {
             },
         },
         Family {
-            name: "bridge-cffi-",
-            expectation: Fingerprinted { unpack: [], binaries: ["*baml_cffi-*.{so,dylib,dll}"] },
-        },
-        Family {
-            name: "python-sdk-",
-            expectation: Fingerprinted { unpack: ["*.whl"], binaries: ["**/baml_bridge/baml_py*.{so,pyd}"] },
-        },
-        Family {
-            name: "nodejs-sdk-",
-            expectation: Fingerprinted { unpack: [], binaries: ["**/*.node"] },
-        },
-        Family {
-            name: "java-sdk-natives-",
-            expectation: Fingerprinted {
-                unpack: ["*.jar"],
-                binaries: ["**/native/**/*bridge_java.{so,dylib,dll}"],
-            },
-        },
-        Family {
-            name: "csharp-product-package",
-            expectation: Fingerprinted {
-                unpack: ["*.nupkg"],
-                binaries: ["**/runtimes/*/native/*bridge_cffi.{so,dylib,dll}"],
-            },
-        },
-        Family {
-            name: "swift-xcframework",
-            expectation: Fingerprinted { unpack: ["*.xcframework.zip"], binaries: ["**/*.xcframework/**/*.a"] },
-        },
-        Family {
-            name: "web-sdk-dist",
-            expectation: Fingerprinted { unpack: [], binaries: ["**/bridge_web_core_bg.wasm"] },
-        },
-        Family {
             name: "wrapper-baml",
             expectation: Fingerprinted {
                 unpack: ["**/*.tar.gz", "**/*.zip"],
@@ -118,23 +84,11 @@ function families() -> Family[] {
         },
         Family {
             name: "rust-sdk-crate",
-            expectation: Unfingerprinted { why: "source crate that loads bridge-cffi at run time" },
+            expectation: Unfingerprinted { why: "source crate, no native code" },
         },
         Family {
             name: "go-sdk-mirror",
-            expectation: Unfingerprinted { why: "source mirror that loads bridge-cffi at run time" },
-        },
-        Family {
-            name: "swift-sdk-mirror",
-            expectation: Unfingerprinted { why: "source mirror of the swift-xcframework bindings" },
-        },
-        Family {
-            name: "java-sdk-main",
-            expectation: Unfingerprinted { why: "JVM classes; the natives are java-sdk-natives-*" },
-        },
-        Family {
-            name: "nodejs-umbrella-dist",
-            expectation: Unfingerprinted { why: "JavaScript umbrella; the natives are nodejs-sdk-*" },
+            expectation: Unfingerprinted { why: "source mirror, no native code" },
         },
         // Uploaded by jobs after the gate; present only when a run is retried.
         Family { name: "release-plan", expectation: Unfingerprinted { why: "release metadata" } },
@@ -145,10 +99,6 @@ function families() -> Family[] {
         Family {
             name: "dry-run-release-files",
             expectation: Unfingerprinted { why: "release metadata" },
-        },
-        Family {
-            name: "csharp-verification-fixtures",
-            expectation: Unfingerprinted { why: "post-release verification inputs" },
         },
     ]
 }
@@ -321,16 +271,6 @@ test "commit ids are full lowercase hex" {
 test "every artifact name belongs to exactly one family" {
     let names = [
         "toolchain-aarch64-unknown-linux-gnu",
-        "bridge-cffi-x86_64-pc-windows-msvc",
-        "python-sdk-aarch64-unknown-linux-musl",
-        "nodejs-sdk-x86_64-apple-darwin",
-        "nodejs-umbrella-dist",
-        "java-sdk-natives-linux-aarch64-musl",
-        "java-sdk-main",
-        "csharp-product-package",
-        "swift-xcframework",
-        "swift-sdk-mirror",
-        "web-sdk-dist",
         "rust-wrapper-x86_64-unknown-linux-musl",
         "wrapper-baml",
         "baml-wrapper-tests-x86_64-unknown-linux-gnu",

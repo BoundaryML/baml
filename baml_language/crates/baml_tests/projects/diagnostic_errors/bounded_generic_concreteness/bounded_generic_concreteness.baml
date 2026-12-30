@@ -43,7 +43,7 @@ function unbounded<T>(a: T, done: (() -> void)? = null) -> T {
 }
 
 class Pairer<K> {
-    key K
+    key: K
 
     function pair<T extends Combinable>(self, a: T, b: T, done: (() -> void)? = null) -> string {
         a.combine(b)
@@ -105,7 +105,7 @@ interface Holds<X> {
 }
 
 class Holder<T> {
-    item T
+    item: T
 }
 
 implements<T extends Combinable> Holds<string> for Holder<T> {
@@ -174,7 +174,7 @@ implement Combinable for Side {
 }
 
 class LiteralHolder<T extends Combinable> {
-    value T
+    value: T
 }
 
 function literal_type_arguments_rejected() -> void {

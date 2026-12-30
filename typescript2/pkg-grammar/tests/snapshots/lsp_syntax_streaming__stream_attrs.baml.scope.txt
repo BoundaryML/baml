@@ -6,21 +6,24 @@
 2:12-13      "."                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.accessor.baml
 2:13-21      "not_null"         source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 3:5-8        "bar"              source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-3:9-12       "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+3:8-9        ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+3:10-13      "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 4:5-6        "@"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.definition.annotation.baml storage.type.annotation.baml
 4:6-12       "stream"           source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 4:12-13      "."                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.accessor.baml
 4:13-17      "done"             source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 5:5-8        "baz"              source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-5:9-15       "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-5:16-17      "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
-5:18-21      "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+5:8-9        ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+5:10-16      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+5:17-18      "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
+5:19-22      "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 6:5-6        "@"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.definition.annotation.baml storage.type.annotation.baml
 6:6-12       "stream"           source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 6:12-13      "."                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.accessor.baml
 6:13-23      "with_state"       source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 7:5-9        "quux"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-7:10-14      "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+7:9-10       ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+7:11-15      "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 8:1-2        "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 10:1-2       "@"                source.baml meta.attribute.baml punctuation.definition.annotation.baml storage.type.annotation.baml
 10:2-8       "stream"           source.baml meta.attribute.baml storage.type.annotation.baml
@@ -30,7 +33,9 @@
 11:7-11      "Foo2"             source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 11:12-13     "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 12:5-14      "something"        source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-12:15-18     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+12:14-15     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+12:16-19     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 13:5-19      "tomething_else"   source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-13:20-24     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+13:19-20     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+13:21-25     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 14:1-2       "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml

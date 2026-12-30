@@ -4,25 +4,25 @@
 // explicit key-value entries.
 
 class PropertyShorthandRequest {
-    options map<string, string>
-    retries int
-    label string
+    options: map<string, string>
+    retries: int
+    label: string
 }
 
 class PropertyShorthandEnvelope {
-    request PropertyShorthandRequest
+    request: PropertyShorthandRequest
 }
 
 class PropertyShorthandLeaf {
-    value string
+    value: string
 }
 
 class PropertyShorthandMiddle {
-    leaf PropertyShorthandLeaf
+    leaf: PropertyShorthandLeaf
 }
 
 class PropertyShorthandOuter {
-    middle PropertyShorthandMiddle
+    middle: PropertyShorthandMiddle
 }
 
 function property_shorthand_class(

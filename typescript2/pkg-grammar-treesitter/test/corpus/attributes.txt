@@ -4,16 +4,16 @@ field attributes: plain, dotted, argumentless
 
 class AttributeVariety {
   @skip
-  a string
+  a: string
   @description("desc")
   @alias("alt")
-  b string
+  b: string
   @stream.done
-  c string
+  c: string
   @stream.not_null
-  d string
+  d: string
   @stream.with_state
-  e string
+  e: string
 }
 
 ---
@@ -76,7 +76,7 @@ attributes on class and enum
 @dynamic
 @alias("AKA")
 class Foo2 {
-  something int
+  something: int
 }
 
 @dynamic
@@ -124,7 +124,7 @@ comments: line, block, header, doc
 /// doc comment
 /* block comment */
 class /* inline */ A {
-  x int // trailing
+  x: int // trailing
 }
 
 ---

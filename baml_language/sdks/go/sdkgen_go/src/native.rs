@@ -1,15 +1,14 @@
-//! The native back end (`backend = "native"`): the generated package calls a
+//! How a generated package calls BAML: the package calls a
 //! BAML program compiled with `baml pack --native --shared` through its
 //! `baml_lib_*` C functions, using the runtime package
 //! `github.com/boundaryml/baml-go/bamllib`.
 //!
-//! Everything that does not depend on how calls are made is shared with the
-//! default back end: names, packages, the Go types (`types.go`), option
-//! types, docs, and the skip logic. This module adds, for the root package:
+//! Names, packages, the Go types (`types.go`) and the skip logic of
+//! signatures are in the crate root. This module adds, for the root package:
 //!
 //! - `native_functions.go`: one body per BAML function the library can run
 //!   (encode the arguments, call, turn the status into a result or an error,
-//!   decode), with the same signature as the default back end, plus
+//!   decode), plus
 //!   straight-line encode and decode functions for every type those
 //!   functions reach, in the byte format of `bex2_boundary/README.md`;
 //! - `native/native.go`: the manifest (function, type and union-site names
@@ -82,8 +81,7 @@ pub(crate) fn route(
     skip_reason(routed, pool, projection).map_or(Ok(NativeRoute::Static), Err)
 }
 
-/// Functions the default back end answers from its own engine
-/// (`trace.current_context`).
+/// Functions the library does not implement (`trace.current_context`).
 fn common_skip_reason(routed: &GeneratedFunction<'_>) -> Option<String> {
     if routed.go_name.wire().to_string() == "trace.current_context" {
         return Some("trace functions are not implemented by the native runtime".to_string());
@@ -1364,7 +1362,6 @@ impl<'a> NativeRenderer<'a> {
         for (index, variant) in variants.iter().enumerate() {
             let _ = writeln!(out, "\tcase {variant}:\n\t\treturn {index}");
         }
-        // The same text as the default back end's error.
         let wire = self
             .names
             .project(
@@ -2922,8 +2919,8 @@ impl<'a> NativeRenderer<'a> {
                 }
             }
         }
-        // Any other Go value (an `int`, a `[]any`, ...) is written plain, as
-        // the default back end does, and BAML picks the member or refuses it.
+        // Any other Go value (an `int`, a `[]any`, ...) is written plain,
+        // and BAML picks the member or refuses it.
         self.register_members(&members, owner);
         let _ = writeln!(
             out,
@@ -3060,8 +3057,8 @@ impl<'a> NativeRenderer<'a> {
             GoCallbackReturn::Value(ret) => {
                 let stmt = self.dyn_stmt(ret, owner, "result", "0", 2, Some(&place.step("r")));
                 body.push_str(&stmt);
-                // A result the SDK cannot write broke the declared contract,
-                // as the default back end reports it.
+                // A result the SDK cannot write broke the declared
+                // contract.
                 let _ = writeln!(
                     body,
                     "\t\tif err := w.Err(); err != nil {{\n\t\t\treturn w.ContractViolation({NATIVE}.Program, \"the callable's result does not inhabit its declared type: \"+err.Error())\n\t\t}}"
@@ -3155,7 +3152,7 @@ impl<'a> NativeRenderer<'a> {
     /// the sites under `place` (the function's result: `p<k>` its
     /// parameters), and a self-describing result. A failure is returned when
     /// the function type's Go surface returns an error, and panics
-    /// otherwise, as the default back end does.
+    /// otherwise.
     fn closure_expr(&mut self, key: &GoFunctionKey, owner: &BaseName, place: &Place) -> String {
         self.lib_import();
         self.native_import();
@@ -4064,7 +4061,6 @@ impl<'a> NativeRenderer<'a> {
         let function = routed.function;
         let root = self.current_baml.clone();
         let index = self.funcs.len();
-        // Type parameters are named as the default back end names them.
         self.type_scope = TypeScope {
             callable: Some(routed.fqn.clone()),
             helper: routed.method_helper,
@@ -4156,7 +4152,7 @@ impl<'a> NativeRenderer<'a> {
         let go_name = routed.go_name.identifier(&self.current_go).to_string();
         let type_scope = self.type_scope.clone();
         let scope = type_scope.scope();
-        // The Go type parameters, as the default back end declares them: a
+        // The Go type parameters: a
         // method helper's (and a static method's) class parameters first,
         // then the function's own. A method's class parameters come with its
         // receiver's type.
@@ -4246,7 +4242,7 @@ impl<'a> NativeRenderer<'a> {
             stated.push(name.clone());
         }
 
-        // Option type and setters: the same names as the default back end.
+        // Option type and setters.
         let option_type = routed
             .option_type
             .as_ref()
@@ -4263,8 +4259,8 @@ impl<'a> NativeRenderer<'a> {
                     .as_ref()
                     .expect("defaulted argument must have an option setter");
                 let surface = self.signature_type(&argument.argument.ty, scope);
-                // A value over the function's type parameters needs its own,
-                // as the default back end writes it.
+                // A value over the function's type parameters needs its
+                // own.
                 let mut vars = Vec::new();
                 type_vars_of(&self.projection.project(&argument.argument.ty), &mut vars);
                 let setter_params = vars
@@ -4357,7 +4353,6 @@ impl<'a> NativeRenderer<'a> {
             }
         };
 
-        // Docs: the same as the default back end.
         let mut notes = Vec::new();
         for argument in &routed.arguments {
             notes.extend(dynamic_union_doc_notes(
@@ -5113,9 +5108,8 @@ mod tests {
     };
 
     use crate::{
-        Backend, DEFAULT_MAX_TYPED_UNION_ARITY, DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY,
-        DEFAULT_PACKAGE_NAME, Generated, GoGenOptions, try_to_source_code_with_backend,
-        try_to_source_code_with_bytecode_and_options,
+        DEFAULT_MAX_TYPED_UNION_ARITY, DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY, DEFAULT_PACKAGE_NAME,
+        Generated, GoGenOptions, try_to_source_code,
     };
 
     const IMPORT: &str = "example.com/project/baml_sdk";
@@ -5132,8 +5126,7 @@ mod tests {
     fn native(pool: &SymbolPool) -> Generated {
         let mut opts = options();
         opts.max_typed_union_arity = DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY;
-        try_to_source_code_with_backend(pool, &[], None, &opts, Backend::Native, None)
-            .expect("native generation")
+        try_to_source_code(pool, &opts, None).expect("native generation")
     }
 
     fn origin() -> Origin {
@@ -5224,8 +5217,7 @@ mod tests {
     }
 
     /// Generic functions, and functions whose values reach an instantiated
-    /// generic class, keep the default back end's body with the call going
-    /// to `Program.CallDynamic`, and are listed as dynamic in the manifest.
+    /// generic class, have codecs like any other.
     #[test]
     fn generic_functions_are_generated_codecs() {
         let t = || Ty::TypeVar(baml_sdkgen_types::ParamTy::new(0, BaseName::new("T")));
@@ -5324,24 +5316,6 @@ mod tests {
     }
 
     #[test]
-    fn default_backend_output_is_native() {
-        let pool = person_pool();
-        let before = try_to_source_code_with_bytecode_and_options(&pool, &[1, 2], &options())
-            .expect("native generation");
-        let after = try_to_source_code_with_backend(
-            &pool,
-            &[1, 2],
-            None,
-            &options(),
-            Backend::Native,
-            None,
-        )
-        .expect("native generation");
-        assert_eq!(before.files, after.files);
-        assert_eq!(before.warnings, after.warnings);
-    }
-
-    #[test]
     fn native_backend_keeps_signatures_and_calls_the_library() {
         let pool = person_pool();
         let generated = native(&pool);
@@ -5358,13 +5332,6 @@ mod tests {
         // Straight-line class codecs.
         assert!(functions.contains("w.String(v.Name)"));
         assert!(functions.contains("v.Age = r.I64()"));
-        // No embedded engine, no bridge function bodies.
-        assert!(
-            !generated
-                .files
-                .contains_key(&PathBuf::from("internal/bootstrap/bootstrap.go"))
-        );
-        assert!(!file(&generated, "functions.go").contains("CallWithPreparedOptions"));
         let manifest = file(&generated, "native/native.go");
         assert!(
             manifest.contains(r#"{Name: "round_trip_person", Params: []string{"class:Person"}, Returns: "class:Person", Types: []int{0}, ParamNames: []string{"person"}, Defaulted: []bool{false}}"#),
@@ -5996,8 +5963,8 @@ mod tests {
                 .map(|warning| warning.reason.clone())
                 .unwrap_or_default()
         };
-        // The default back end's own rules already refuse a list of
-        // functions; the native rule covers what they let through.
+        // The shared signature rules already refuse a list of functions;
+        // the native rule covers what they let through.
         assert!(!reason("user.hof").is_empty(), "hof is generated");
         assert!(
             reason("user.opt").contains("optional parameters"),
@@ -6079,9 +6046,8 @@ mod tests {
             vec![argument("s", lit_union.clone())],
             lit_union,
         )]);
-        let bridge = crate::try_to_source_code_with_bytecode_and_options(&pool, &[], &options())
-            .expect("bridge");
-        let functions = file(&bridge, "functions.go");
+        let generated = try_to_source_code(&pool, &options(), None).expect("native generation");
+        let functions = file(&generated, "functions.go");
         assert!(
             functions.contains(r#"untaggedErr == nil && untagged == "draft""#),
             "{functions}"

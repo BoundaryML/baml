@@ -437,7 +437,7 @@ function dispatch_f<T extends baml.ops.Compare>(xs: T[]) -> T[] throws never {
 }
 
 class RouteItem {
-    rank int
+    rank: int
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { self.rank == other.rank }
         function hash(self, state: baml.hash.Hasher) -> void throws never { self.rank.hash(state) }
@@ -474,7 +474,7 @@ test "element_is_dispatch_runtime_both_branches" {
 // user-class domain rides along as a sanity check (both sides take the
 // comparator path there).
 class ParityItem {
-    rank int
+    rank: int
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { self.rank == other.rank }
         function hash(self, state: baml.hash.Hasher) -> void throws never { self.rank.hash(state) }
@@ -569,8 +569,8 @@ test "sort_user_class_with_out_of_body_comparable_impl" {
 // native `sort_by` + the `a.cmp(b)` lambda (the dispatch's fallback
 // branch) and still sorts stably, in place, returning self.
 class Ranked {
-    rank int
-    tag string
+    rank: int
+    tag: string
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { self.rank == other.rank }
         function hash(self, state: baml.hash.Hasher) -> void throws never { self.rank.hash(state) }

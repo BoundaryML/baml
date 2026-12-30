@@ -7,11 +7,11 @@
 // runtime but never part of any `throws` contract, so they fold in per-arm
 // beside the facts.
 class CfNet {
-    message string
+    message: string
 }
 
 class CfParse {
-    key string
+    key: string
 }
 
 function cf_risky(x: int) -> int throws CfNet | CfParse {

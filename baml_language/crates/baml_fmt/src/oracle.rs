@@ -10,8 +10,8 @@
 //! the tests check it on every case and corpus file.
 //!
 //! "The same" allows exactly what the rules canonicalise: a member's or
-//! statement's optional separator (`,`, `;`, a field's `:`), a list's
-//! separators, `=>` for `->`, `implement` for `implements`, a stray `;`, redundant parentheses
+//! statement's optional separator (`,`, `;`), a list's separators, `=>` for
+//! `->`, `implement` for `implements`, a stray `;`, redundant parentheses
 //! around an expression — but not around a call's callee or a generic
 //! application's base, nor around a receiver that ends an optional chain
 //! (`(a?.b).c` reads `.c` on `null` where `a?.b.c` skips it), which the
@@ -234,7 +234,7 @@ fn shape(tree: &FileTree) -> Vec<String> {
             let kind = self.tree.tokens().kind(token);
             let text = match (field, self.tree.token_text(token)) {
                 // Optional punctuation the rules add or replace.
-                ("sep" | "semi" | "comma" | "colon", _) => return,
+                ("sep" | "semi" | "comma", _) => return,
                 ("arrow", "=>") => "->",
                 ("kw", "implement") => "implements",
                 // A template's own chunks are compared dedented, by the

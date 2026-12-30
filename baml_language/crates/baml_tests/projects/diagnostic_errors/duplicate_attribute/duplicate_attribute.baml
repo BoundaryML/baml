@@ -11,14 +11,14 @@
 class TwoFieldAlias {
   @sap.Alias(name = "first")
   @sap.Alias(name = "second")
-  a string
+  a: string
 }
 
 // Case 2: two `@description` on one class field.
 class TwoFieldDescription {
   @sap.Description(text = "first")
   @sap.Description(text = "second")
-  a string
+  a: string
 }
 
 // Case 3: two `@alias` on a single enum variant.
@@ -34,14 +34,14 @@ enum TwoVariantAlias {
 // A single `@alias` is fine.
 class SingleAlias {
   @sap.Alias(name = "only")
-  a string
+  a: string
 }
 
 // `@alias` and `@description` together are two different attributes — fine.
 class AliasAndDescription {
   @sap.Alias(name = "id")
   @sap.Description(text = "the identifier")
-  a string
+  a: string
 }
 
 // A single `@alias` on a variant is fine.

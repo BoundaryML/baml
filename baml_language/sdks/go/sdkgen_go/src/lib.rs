@@ -21,7 +21,7 @@ use std::{
 };
 
 use baml_base::{ConcreteMediaKind, Name as BaseName};
-pub use baml_sdkgen_types::{Backend, DEFAULT_PACKAGE_NAME};
+pub use baml_sdkgen_types::DEFAULT_PACKAGE_NAME;
 use baml_sdkgen_types::{
     Class, ClassCrossing, ClassProperty, Enum, Function, FunctionArgument, Name, NamingConvention,
     SkipWarning, Symbol, SymbolPool, Ty, TypeAlias,
@@ -43,7 +43,7 @@ use packages::{GoPackage, GoPackages};
 use rendering::{
     CallbackArgumentIdent, CallbackCodecIdent, CallbackTypeParameterIdent, ClassCodecIdent,
     EnumCodecDirection, EnumCodecIdent, GeneratorIdent, GoImports, ReferenceWrapperMethod,
-    TupleCodecIdent, TupleSlotField, TupleSlotLocal, UnionCodecDirection, UnionCodecIdent,
+    TupleCodecIdent, TupleSlotField, UnionCodecDirection, UnionCodecIdent,
 };
 use types::{
     GoCallbackReturn, GoCallbackThrows, GoFunctionKey, GoLiteral, GoTupleKey, GoTy,
@@ -172,126 +172,26 @@ pub struct GoGenOptions<'a> {
     pub max_typed_union_arity: usize,
 }
 
-/// Generate files relative to the SDK root directory.
-pub fn to_source_code_with_bytecode(
+/// Generates the files, relative to the SDK root directory, of a package that
+/// calls a library built with `baml build --shared` (see the `native`
+/// module). `default_library` is the name pack gives the library by default
+/// (the project's name); the package looks for `lib<name>.<so|dylib>` next to
+/// the executable. `None` uses the package name.
+pub fn try_to_source_code(
     pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    naming_convention: NamingConvention,
-    sdk_import_path: &str,
-) -> Generated {
-    try_to_source_code_with_bytecode(pool, baml_bytecode, naming_convention, sdk_import_path)
-        .unwrap_or_else(|error| panic!("Go SDK generation failed: {error}"))
-}
-
-pub fn try_to_source_code_with_bytecode(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    naming_convention: NamingConvention,
-    sdk_import_path: &str,
-) -> Result<Generated, GoGenerationError> {
-    try_to_source_code_with_bytecode_and_options(
-        pool,
-        baml_bytecode,
-        &GoGenOptions {
-            naming_convention,
-            sdk_import_path,
-            package_name: DEFAULT_PACKAGE_NAME,
-            max_typed_union_arity: DEFAULT_MAX_TYPED_UNION_ARITY,
-        },
-    )
-}
-
-pub fn try_to_source_code_with_bytecode_and_options(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
     options: &GoGenOptions<'_>,
-) -> Result<Generated, GoGenerationError> {
-    try_to_source_code_with_bytecode_metadata_and_options(pool, baml_bytecode, None, options)
-}
-
-pub fn try_to_source_code_with_bytecode_and_metadata_and_options(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    embedded_baml_toml: &str,
-    options: &GoGenOptions<'_>,
-) -> Result<Generated, GoGenerationError> {
-    try_to_source_code_with_bytecode_metadata_and_options(
-        pool,
-        baml_bytecode,
-        Some(embedded_baml_toml),
-        options,
-    )
-}
-
-/// Like [`try_to_source_code_with_bytecode_and_metadata_and_options`], with
-/// the back end chosen by `backend` (`[generator.x] backend = ...`).
-/// [`Backend::Native`] produces a package that calls a library built with
-/// `baml build --shared` (see the `native` module).
-/// `default_library` is the name pack gives the library by default (the
-/// project's name); the native package looks for `lib<name>.<so|dylib>`
-/// next to the executable. `None` uses the package name.
-pub fn try_to_source_code_with_backend(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    embedded_baml_toml: Option<&str>,
-    options: &GoGenOptions<'_>,
-    backend: Backend,
     default_library: Option<&str>,
 ) -> Result<Generated, GoGenerationError> {
-    let Generated { files, warnings } = render_source_code_with_backend(
-        pool,
-        baml_bytecode,
-        embedded_baml_toml,
-        options,
-        backend,
-        default_library,
-    );
+    let Generated { files, warnings } = render_source_code(pool, options, default_library);
     Ok(Generated {
         files: formatting::gofmt_generated_files(files)?,
         warnings,
     })
 }
 
-fn try_to_source_code_with_bytecode_metadata_and_options(
+fn render_source_code(
     pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    embedded_baml_toml: Option<&str>,
     options: &GoGenOptions<'_>,
-) -> Result<Generated, GoGenerationError> {
-    let Generated { files, warnings } = render_source_code_with_bytecode_and_options(
-        pool,
-        baml_bytecode,
-        embedded_baml_toml,
-        options,
-    );
-    Ok(Generated {
-        files: formatting::gofmt_generated_files(files)?,
-        warnings,
-    })
-}
-
-fn render_source_code_with_bytecode_and_options(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    embedded_baml_toml: Option<&str>,
-    options: &GoGenOptions<'_>,
-) -> Generated {
-    render_source_code_with_backend(
-        pool,
-        baml_bytecode,
-        embedded_baml_toml,
-        options,
-        Backend::Native,
-        None,
-    )
-}
-
-fn render_source_code_with_backend(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    embedded_baml_toml: Option<&str>,
-    options: &GoGenOptions<'_>,
-    backend: Backend,
     default_library: Option<&str>,
 ) -> Generated {
     // The pool as Go reads it: the projections it types (`T.Item`) kept,
@@ -299,7 +199,6 @@ fn render_source_code_with_backend(
     let view = projections::go_view(pool);
     let interface_tokens = public_interface_tokens(&view);
     let pool = &view;
-    let native = backend == Backend::Native;
     assert!(
         matches!(options.naming_convention, NamingConvention::Language),
         "sdkgen_go requires naming_convention = language"
@@ -312,37 +211,23 @@ fn render_source_code_with_backend(
     let root_import_path = packages
         .get(&BaseName::new("user"))
         .import_path(options.sdk_import_path);
-    let renderable_classes = renderable_class_names(pool, &projection, native);
+    let renderable_classes = renderable_class_names(pool, &projection);
     let renderable_aliases = renderable_alias_names(pool, &renderable_classes, &projection);
     let wireable_classes = wireable_class_names(pool, &renderable_classes, &projection);
     let cyclic_edges = cyclic_class_edges(pool, &renderable_classes);
     let mut warnings =
         declaration_skip_warnings(pool, &renderable_classes, &renderable_aliases, &projection);
     let mut files = HashMap::new();
-    // The native back end has no embedded engine to start, and reflection
-    // (`reflect/`) runs on that engine.
-    if !native {
-        files.insert(
-            PathBuf::from("internal/bootstrap/bootstrap.go"),
-            render_bootstrap(baml_bytecode, embedded_baml_toml),
-        );
-        files.insert(
-            PathBuf::from("reflect/reflect.go"),
-            render_reflect_facade(options.sdk_import_path),
-        );
-    }
     let root_go_package = packages.get(&BaseName::new("user")).go_name().clone();
-    let mut native_renderer = native.then(|| {
-        native::NativeRenderer::new(
-            pool,
-            &names,
-            &packages,
-            &projection,
-            &cyclic_edges,
-            options.sdk_import_path,
-            &root_go_package,
-        )
-    });
+    let mut native_renderer = native::NativeRenderer::new(
+        pool,
+        &names,
+        &packages,
+        &projection,
+        &cyclic_edges,
+        options.sdk_import_path,
+        &root_go_package,
+    );
 
     for package in packages.iter() {
         let functions = generated_functions(
@@ -352,48 +237,39 @@ fn render_source_code_with_backend(
             &renderable_classes,
             &wireable_classes,
             &projection,
-            native,
             &mut warnings,
         );
-        // The native back end renders its own function bodies (into the
-        // root package's native_functions.go); this package's functions.go
-        // keeps only the codecs its types' methods use.
+        // Function bodies go into native_functions.go; this package's
+        // functions.go keeps only the codecs its types' methods use.
         let mut unavailable = HashMap::new();
-        let functions = match native_renderer.as_mut() {
-            None => functions,
-            Some(renderer) => {
-                renderer.enter_package(package.baml_name());
-                for routed in functions {
-                    match native::route(&routed, pool, &projection) {
-                        Err(reason) => warnings.push(native_skip_warning(&routed, reason)),
-                        Ok(native::NativeRoute::Static) => renderer.render_function(&routed),
-                    }
-                }
-                // The methods of this package's classes' `implements`
-                // blocks: a helper each, which the views call.
-                for routed in
-                    implementation_methods(pool, &names, package.baml_name(), &renderable_classes)
-                {
-                    if let Some(reason) = implementation_scope_error(&routed, &projection) {
-                        unavailable.insert(
-                            routed.go_name.identifier(package.go_name()).to_string(),
-                            reason,
-                        );
-                        continue;
-                    }
-                    match native::route(&routed, pool, &projection) {
-                        Err(reason) => {
-                            unavailable.insert(
-                                routed.go_name.identifier(package.go_name()).to_string(),
-                                reason,
-                            );
-                        }
-                        Ok(native::NativeRoute::Static) => renderer.render_function(&routed),
-                    }
-                }
-                Vec::new()
+        native_renderer.enter_package(package.baml_name());
+        for routed in functions {
+            match native::route(&routed, pool, &projection) {
+                Err(reason) => warnings.push(native_skip_warning(&routed, reason)),
+                Ok(native::NativeRoute::Static) => native_renderer.render_function(&routed),
             }
-        };
+        }
+        // The methods of this package's classes' `implements`
+        // blocks: a helper each, which the views call.
+        for routed in implementation_methods(pool, &names, package.baml_name(), &renderable_classes)
+        {
+            if let Some(reason) = implementation_scope_error(&routed, &projection) {
+                unavailable.insert(
+                    routed.go_name.identifier(package.go_name()).to_string(),
+                    reason,
+                );
+                continue;
+            }
+            match native::route(&routed, pool, &projection) {
+                Err(reason) => {
+                    unavailable.insert(
+                        routed.go_name.identifier(package.go_name()).to_string(),
+                        reason,
+                    );
+                }
+                Ok(native::NativeRoute::Static) => native_renderer.render_function(&routed),
+            }
+        }
         let classes = generated_classes(pool, &names, package, &renderable_classes);
         let enums = generated_enums(pool, &names, package);
         let aliases = generated_aliases(pool, &names, package, &renderable_aliases);
@@ -415,8 +291,7 @@ fn render_source_code_with_backend(
             })
             .cloned()
             .collect::<Vec<_>>();
-        let codecs = WireCodecs::for_functions(
-            &functions,
+        let codecs = WireCodecs::for_package(
             &classes,
             &wireable_classes,
             DeclaredStructuralTypes {
@@ -427,11 +302,10 @@ fn render_source_code_with_backend(
             &projection,
             package.baml_name(),
         );
-        if !functions.is_empty() || !codecs.is_empty() || package.baml_name().as_str() == "user" {
+        if !codecs.is_empty() || package.baml_name().as_str() == "user" {
             files.insert(
                 package.file("functions.go"),
                 render_functions(
-                    &functions,
                     &codecs,
                     &FunctionRenderContext {
                         current_baml_package: package.baml_name(),
@@ -473,7 +347,6 @@ fn render_source_code_with_backend(
                         sdk_import_path: options.sdk_import_path,
                         projection: &projection,
                         codecs: &codecs,
-                        native,
                         renderable: &renderable_classes,
                         unavailable: &unavailable,
                     },
@@ -527,11 +400,9 @@ fn render_source_code_with_backend(
             .identifier(trace_package.go_name())
             .to_string();
         let root_package = packages.get(&BaseName::new("user")).go_name().as_str();
-        if native {
-            // The same options surface without `Invoke`, which runs on the
-            // embedded engine. `WithOptions` makes a call fail with
-            // baml_go.ErrOptionNotNative until the library takes controls.
-            files.insert(PathBuf::from("invocation.go"), format!(r#"{BANNER}package {root_package}
+        // `WithOptions` makes a call fail with baml_go.ErrOptionNotNative
+        // until the library takes controls.
+        files.insert(PathBuf::from("invocation.go"), format!(r#"{BANNER}package {root_package}
 import (
     "time"
     baml_go "{BAML_GO_MODULE}"
@@ -547,48 +418,6 @@ func WithOptions(value BamlOptions) CallOption {{
     return baml_go.WithInvocationOptions(controls)
 }}
 "#, cancel_package.import_path(options.sdk_import_path), trace_package.import_path(options.sdk_import_path)));
-        } else {
-            files.insert(PathBuf::from("invocation.go"), format!(r#"{BANNER}package {root_package}
-import (
-    "context"
-    "time"
-    baml_go "{BAML_GO_MODULE}"
-    cancel_package {:?}
-    trace {:?}
-    bootstrap "{}/internal/bootstrap"
-)
-type BamlOptions struct {{ Trace trace.Selection; Cancel *cancel_package.{cancel}; Timeout time.Duration }}
-type CallOption = baml_go.CallOption
-func WithOptions(value BamlOptions) CallOption {{
-    controls := baml_go.InvocationControls{{Timeout: value.Timeout}}
-    if value.Trace != nil {{ controls.Trace = value.Trace.BAMLTraceSelection() }}
-    if value.Cancel != nil {{ controls.Cancel = value.Cancel.BAMLInput() }}
-    return baml_go.WithInvocationOptions(controls)
-}}
-type Target = baml_go.Target
-type Arguments = baml_go.Arguments
-type TypeBindings = baml_go.TypeBindings
-type Value = baml_go.Value
-func NamedTarget(name string) Target {{ return baml_go.NamedTarget(name) }}
-func FunctionTarget(value interface {{ BAMLFunction() baml_go.Function }}) Target {{ return baml_go.FunctionTarget(value) }}
-func Invoke(ctx context.Context, target Target, args Arguments, types TypeBindings, options ...CallOption) (Value, error) {{ if err := bootstrap.Ensure(); err != nil {{ return Value{{}}, err }}; return baml_go.Invoke(ctx, target, args, types, options...) }}
-"#, cancel_package.import_path(options.sdk_import_path), trace_package.import_path(options.sdk_import_path), options.sdk_import_path));
-        }
-        if !native {
-            files.insert(PathBuf::from("invocation/invocation.go"), format!(r#"{BANNER}package invocation
-import (
-    "context"
-    baml_go "{BAML_GO_MODULE}"
-    cancel_package {:?}
-)
-type Invocation struct {{ Cancel *cancel_package.{cancel}; active *baml_go.Invocation }}
-func Current(ctx context.Context) *Invocation {{
-    active := baml_go.CurrentInvocation(ctx); if active == nil {{ return nil }}
-    cancel, err := baml_go.DecodeAs[cancel_package.{cancel}](active.CancelValue()); if err != nil {{ panic(err) }}
-    return &Invocation{{Cancel: &cancel, active: active}}
-}}
-"#, cancel_package.import_path(options.sdk_import_path)));
-        }
         files.insert(
             trace_package.file("invocation_selection.go"),
             format!(
@@ -604,17 +433,15 @@ func (value {reserved}) BAMLTraceSelection() baml_go.Input {{ return value.BAMLI
             ),
         );
     }
-    if let Some(mut renderer) = native_renderer {
-        renderer.enter_package(&BaseName::new("user"));
-        renderer.render_type_codecs(&renderable_classes);
-        for (package, file) in renderer.render_files() {
-            files.insert(packages.get(&package).file("native_functions.go"), file);
-        }
-        files.insert(
-            PathBuf::from("native/native.go"),
-            renderer.render_manifest(default_library.unwrap_or(options.package_name)),
-        );
+    native_renderer.enter_package(&BaseName::new("user"));
+    native_renderer.render_type_codecs(&renderable_classes);
+    for (package, file) in native_renderer.render_files() {
+        files.insert(packages.get(&package).file("native_functions.go"), file);
     }
+    files.insert(
+        PathBuf::from("native/native.go"),
+        native_renderer.render_manifest(default_library.unwrap_or(options.package_name)),
+    );
     warnings.sort_by(|left, right| left.fqn.cmp(&right.fqn));
     Generated { files, warnings }
 }
@@ -659,178 +486,6 @@ fn render_interface_tokens(
     out
 }
 
-/// The hand-written `reflect` facade: runtime classes, enums and packages over
-/// the stdlib's `reflect` API. It calls the stdlib directly, so the Go
-/// `function_calls` fixture exercises it end to end
-/// (`test_reflect_facade_test.go`).
-fn render_reflect_facade(sdk_import_path: &str) -> String {
-    let source = r#"// Code generated by BAML. DO NOT EDIT.
-
-package reflect
-
-import (
-	"context"
-	"errors"
-	"fmt"
-
-	baml_go "github.com/boundaryml/baml-go"
-	"__SDK_IMPORT__/internal/bootstrap"
-)
-
-// Type is the opaque host representation of a first-class BAML type.
-type Type = baml_go.BAMLType
-type Metadata = baml_go.BAMLTypeMetadata
-type MetadataOption = baml_go.MetadataOption
-type Diagnostic = baml_go.Diagnostic
-type CompilationError = baml_go.CompilationError
-type NotFound = baml_go.NotFound
-
-func WithAlias(value string) MetadataOption { return baml_go.WithAlias(value) }
-func WithDescription(value string) MetadataOption { return baml_go.WithDescription(value) }
-func WithDocstring(value string) MetadataOption { return baml_go.WithDocstring(value) }
-func WithOther(value map[string]string) MetadataOption { return baml_go.WithOther(value) }
-
-// Field is one ordered runtime-class field.
-type Field struct {
-	Name string
-	Metadata Metadata
-}
-
-func NewField(name string, ty Type, options ...MetadataOption) Field {
-	return Field{Name: name, Metadata: ty.Meta(options...)}
-}
-
-// NewMetadataField accepts a row previously produced by Type.Meta.
-func NewMetadataField(name string, metadata Metadata) Field {
-	return Field{Name: name, Metadata: metadata}
-}
-
-// EnumValue is one ordered runtime-enum row.
-type EnumValue struct {
-	Name string
-	Metadata Metadata
-}
-
-func NewEnumValue(name string, options ...MetadataOption) EnumValue {
-	metadata := baml_go.PrimitiveBAMLType(baml_go.StringType).Meta(options...)
-	return EnumValue{Name: name, Metadata: metadata}
-}
-
-// TypeOf converts a supported Go token to its BAML type.
-func TypeOf[T any]() Type { return baml_go.TypeOf[T]() }
-
-func hasUnsupportedMetadata(m Metadata) bool {
-	return m.Alias != nil || m.Description != nil || m.Docstring != nil || len(m.Other) > 0
-}
-
-// Class validates and constructs a closed runtime class. Slice order is BAML
-// definition order; duplicate rows are intentionally preserved for diagnostics.
-func Class(ctx context.Context, name string, fields []Field) (Type, error) {
-	if err := bootstrap.Ensure(); err != nil { return Type{}, err }
-	rows := make([]baml_go.NamedInput, len(fields))
-	for index, field := range fields {
-		if hasUnsupportedMetadata(field.Metadata) {
-			return Type{}, fmt.Errorf("reflect.Class: field %q metadata options are not supported; attach typed tags on BAML declarations instead", field.Name)
-		}
-		rows[index] = baml_go.NamedInput{Name: field.Name, Value: baml_go.Type(field.Metadata.Type)}
-	}
-	result, err := baml_go.Call(ctx, "reflect.Class.new", map[string]baml_go.Input{
-		"name": baml_go.String(name),
-		"fields": baml_go.OrderedMap(baml_go.InterfaceBAMLType("reflect.TypeView"), rows),
-	})
-	if err != nil { return Type{}, err }
-	return viewType(result, "reflect.Class")
-}
-
-// viewType is the type a reflection kind view (reflect.Class, reflect.Enum)
-// wraps: its _ty field.
-func viewType(result baml_go.Value, view string) (Type, error) {
-	class, err := result.Class(view)
-	if err != nil { return Type{}, err }
-	ty, err := class.Field("_ty")
-	if err != nil { return Type{}, err }
-	return ty.Type()
-}
-
-// Enum validates and constructs a closed runtime enum in slice order.
-func Enum(ctx context.Context, name string, values []EnumValue) (Type, error) {
-	if err := bootstrap.Ensure(); err != nil { return Type{}, err }
-	rows := make([]baml_go.Input, len(values))
-	for index, value := range values {
-		if hasUnsupportedMetadata(value.Metadata) {
-			return Type{}, fmt.Errorf("reflect.Enum: value %q metadata options are not supported; attach typed tags on BAML declarations instead", value.Name)
-		}
-		rows[index] = baml_go.String(value.Name)
-	}
-	result, err := baml_go.Call(ctx, "reflect.Enum.new", map[string]baml_go.Input{
-		"name": baml_go.String(name),
-		"values": baml_go.ListEncoderWithType(baml_go.UnionBAMLType(baml_go.PrimitiveBAMLType(baml_go.StringType), baml_go.ClassBAMLType("reflect.enum.Value")), func(value baml_go.Input) baml_go.Input { return value })(rows),
-	})
-	if err != nil { return Type{}, err }
-	return viewType(result, "reflect.Enum")
-}
-
-// Package is an isolated runtime-compiled package. It is the runtime's own
-// instance: Go holds a reference to it and passes it back, and has no
-// constructor besides CompilePackage. The context used for the compile is
-// retained for its subsequent flat finder methods.
-type Package struct {
-	ctx context.Context
-	handle baml_go.OpaqueHandle
-}
-
-func CompilePackage(ctx context.Context, files map[string]string) (*Package, error) {
-	if err := bootstrap.Ensure(); err != nil { return nil, err }
-	result, err := baml_go.Call(ctx, "reflect.Package.compile", map[string]baml_go.Input{
-		"files": baml_go.MapEncoderWithType(baml_go.PrimitiveBAMLType(baml_go.StringType), baml_go.String)(files),
-	})
-	if err != nil { return nil, err }
-	handle, err := result.OpaqueHandle("reflect.Package")
-	if err != nil { return nil, err }
-	return &Package{ctx: ctx, handle: handle}, nil
-}
-
-func (pkg *Package) input() baml_go.Input { return baml_go.OpaqueHandleInput(pkg.handle) }
-
-// Equal reports whether pkg and other reference the same compiled package
-// instance through the same handle.
-func (pkg *Package) Equal(other *Package) bool {
-	if pkg == nil || other == nil { return pkg == other }
-	return pkg.handle.Equal(other.handle)
-}
-
-// GetClass returns the exported class called name. A miss is a *NotFound
-// error; FindClass reports a miss as nil instead.
-func (pkg *Package) GetClass(name string) (Type, error) {
-	if pkg == nil { return Type{}, errors.New("reflect: GetClass called on a nil *Package") }
-	result, err := baml_go.Call(pkg.ctx, "reflect.Package.get_class", map[string]baml_go.Input{
-		"self": pkg.input(),
-		"name": baml_go.String(name),
-	})
-	if err != nil { return Type{}, err }
-	return viewType(result, "reflect.Class")
-}
-
-// FindClass returns the exported class called name, or nil if the package
-// exports none.
-func (pkg *Package) FindClass(name string) (*Type, error) {
-	if pkg == nil { return nil, nil }
-	result, err := baml_go.Call(pkg.ctx, "reflect.Package.find_class", map[string]baml_go.Input{
-		"self": pkg.input(),
-		"name": baml_go.String(name),
-	})
-	if err != nil { return nil, err }
-	isNull, err := result.IsNull()
-	if err != nil { return nil, err }
-	if isNull { return nil, nil }
-	ty, err := viewType(result, "reflect.Class")
-	if err != nil { return nil, err }
-	return &ty, nil
-}
-"#;
-    source.replace("__SDK_IMPORT__", sdk_import_path)
-}
-
 #[cfg(test)]
 mod go_doc_comment_tests {
     use super::render_go_doc_comment_indented;
@@ -868,14 +523,13 @@ fn generated_functions<'a>(
     renderable_classes: &BTreeSet<Name>,
     wireable_classes: &BTreeSet<Name>,
     projection: &GoTypeProjection<'_>,
-    native: bool,
     warnings: &mut Vec<SkipWarning>,
 ) -> Vec<GeneratedFunction<'a>> {
     let mut functions = pool
         .iter()
         .filter_map(|(name, symbol)| match symbol {
             Symbol::Function(function) if name.package() == package.baml_name() => {
-                supported_function(function, wireable_classes, projection, native)
+                supported_function(function, wireable_classes, projection)
                     .map_err(|reason| warnings.push(SkipWarning::new(name, reason)))
                     .ok()
                     .map(|()| (name, function))
@@ -981,7 +635,7 @@ fn generated_functions<'a>(
                 let supported = if class.crossing == ClassCrossing::Opaque
                     || wireable_classes.contains(owner_name)
                 {
-                    supported_function(method, wireable_classes, projection, native)
+                    supported_function(method, wireable_classes, projection)
                 } else if renderable_classes.contains(owner_name) {
                     Err(format!(
                         "receiver class `{owner_name}` reaches a cycle of required class fields, so its values cannot cross the Go boundary"
@@ -1011,13 +665,7 @@ fn generated_functions<'a>(
                 fqn: method_fqn.clone(),
                 owner_name: Some(owner_name),
                 owner_type_parameters: class.generic_params.iter().collect(),
-                receiver: Some(GeneratedReceiver {
-                    owner_name,
-                    class,
-                    go_name: names
-                        .project(&class_fqn, GoNameKind::Class, GoVisibility::Exported)
-                        .clone(),
-                }),
+                receiver: Some(GeneratedReceiver { owner_name, class }),
                 method_syntax: method.generic_params.is_empty(),
                 method_helper: !method.generic_params.is_empty(),
                 go_name: names
@@ -1076,7 +724,7 @@ fn generated_functions<'a>(
             .static_methods
             .iter()
             .filter(|method| {
-                supported_function(method, wireable_classes, projection, native)
+                supported_function(method, wireable_classes, projection)
                     .map_err(|reason| {
                         warnings.push(SkipWarning::member(owner_name, &method.name, reason));
                     })
@@ -1228,9 +876,6 @@ fn implementation_methods<'a>(
                 receiver: Some(GeneratedReceiver {
                     owner_name: class_name,
                     class,
-                    go_name: names
-                        .project(&class_fqn, GoNameKind::Class, GoVisibility::Exported)
-                        .clone(),
                 }),
                 method_syntax: false,
                 method_helper: true,
@@ -1283,7 +928,6 @@ struct GeneratedFunction<'a> {
 struct GeneratedReceiver<'a> {
     owner_name: &'a Name,
     class: &'a Class,
-    go_name: GoName,
 }
 
 impl GeneratedReceiver<'_> {
@@ -1369,8 +1013,7 @@ impl WireCodecs {
             && self.callback_keys.is_empty()
     }
 
-    fn for_functions(
-        functions: &[GeneratedFunction<'_>],
+    fn for_package(
         declared_classes: &[GeneratedClass<'_>],
         wireable_classes: &BTreeSet<Name>,
         declared: DeclaredStructuralTypes<'_>,
@@ -1379,32 +1022,6 @@ impl WireCodecs {
         current_package: &BaseName,
     ) -> Self {
         let mut collected = CollectedCodecTypes::default();
-        for routed in functions {
-            if let Some(receiver) = &routed.receiver {
-                collect_projected_codec_types(
-                    &projection.project(&receiver.ty()),
-                    current_package,
-                    pool,
-                    projection,
-                    &mut collected,
-                );
-            }
-            for ty in routed
-                .function
-                .arguments
-                .iter()
-                .map(|argument| &argument.ty)
-                .chain(std::iter::once(&routed.function.return_type))
-            {
-                collect_projected_codec_types(
-                    &projection.project(ty),
-                    current_package,
-                    pool,
-                    projection,
-                    &mut collected,
-                );
-            }
-        }
         for key in declared.unions {
             collect_projected_codec_types(
                 &GoTy::TypedUnion(key.clone()),
@@ -1754,7 +1371,7 @@ fn generated_classes<'a>(
                     .project(&fqn, GoNameKind::Class, GoVisibility::Exported)
                     .clone(),
                 // An opaque class crosses as a reference: whatever fields it
-                // declares stay in the engine.
+                // declares stay in the library.
                 fields: class
                     .properties
                     .iter()
@@ -1893,11 +1510,7 @@ fn declaration_skip_warnings(
         .collect()
 }
 
-fn renderable_class_names(
-    pool: &SymbolPool,
-    projection: &GoTypeProjection<'_>,
-    native: bool,
-) -> BTreeSet<Name> {
+fn renderable_class_names(pool: &SymbolPool, projection: &GoTypeProjection<'_>) -> BTreeSet<Name> {
     let mut candidates = pool
         .iter()
         .filter_map(|(name, symbol)| match symbol {
@@ -1933,8 +1546,7 @@ fn renderable_class_names(
                 };
                 class.properties.iter().all(|property| {
                     supported_declared_type(&property.ty, &candidates, projection)
-                        || (native
-                            && function_field_supported(&property.ty, &candidates, projection))
+                        || function_field_supported(&property.ty, &candidates, projection)
                 })
             })
             .cloned()
@@ -2345,7 +1957,6 @@ fn supported_function(
     function: &Function,
     wireable_classes: &BTreeSet<Name>,
     projection: &GoTypeProjection<'_>,
-    native: bool,
 ) -> Result<(), String> {
     for argument in &function.arguments {
         supported_signature_type(&argument.ty, wireable_classes, projection)
@@ -2354,13 +1965,6 @@ fn supported_function(
     let return_type = &function.return_type;
     if function_returns_only_error(return_type) {
         return Ok(());
-    }
-    // The native back end reads such a result (bamllib.UnionOf).
-    if !native && projected_contains_type_var_dynamic_union(&projection.project(return_type)) {
-        return Err(format!(
-            "return type `{}` puts a type parameter in a union, which Go cannot decode yet",
-            user_facing(return_type)
-        ));
     }
     if let Ty::Function { params, .. } = return_type
         && params.iter().any(|param| param.name.is_none())
@@ -2428,11 +2032,7 @@ struct FunctionRenderContext<'a> {
     projection: &'a GoTypeProjection<'a>,
 }
 
-fn render_functions(
-    functions: &[GeneratedFunction<'_>],
-    codecs: &WireCodecs,
-    render: &FunctionRenderContext<'_>,
-) -> String {
+fn render_functions(codecs: &WireCodecs, render: &FunctionRenderContext<'_>) -> String {
     let current_baml_package = render.current_baml_package;
     let current_package = render.current_package;
     let pool = render.pool;
@@ -2440,34 +2040,13 @@ fn render_functions(
     let packages = render.packages;
     let sdk_import_path = render.sdk_import_path;
     let projection = render.projection;
-    let context_package = GeneratorIdent::ContextPackage;
-    let bootstrap_package = GeneratorIdent::BootstrapPackage;
     let runtime_package = GeneratorIdent::RuntimePackage;
-    let context_parameter = GeneratorIdent::ContextParameter;
-    let receiver_parameter = GeneratorIdent::ReceiverParameter;
-    let error_local = GeneratorIdent::ErrorLocal;
-    let result_local = GeneratorIdent::ResultLocal;
-    let zero_local = GeneratorIdent::ZeroLocal;
-    let arguments_local = GeneratorIdent::ArgumentsLocal;
-    let type_arguments_local = GeneratorIdent::TypeArgumentsLocal;
-    let options_parameter = GeneratorIdent::OptionsParameter;
-    let string_type = GeneratorIdent::StringType;
-    let error_type = GeneratorIdent::ErrorType;
     let mut out = String::from(BANNER);
     let _ = writeln!(out, "package {}\n", current_package.as_str());
-    if functions.is_empty() && codecs.is_empty() {
+    if codecs.is_empty() {
         return out;
     }
     let mut imports = GoImports::default();
-    if !functions.is_empty() {
-        imports.add_generator(context_package, "context");
-    }
-    if !functions.is_empty() {
-        imports.add_generator(
-            bootstrap_package,
-            &format!("{sdk_import_path}/internal/bootstrap"),
-        );
-    }
     imports.add_generator(runtime_package, BAML_GO_MODULE);
     let mut visited_class_imports = HashSet::new();
     let import_context = TypeImportContext {
@@ -2490,55 +2069,7 @@ fn render_functions(
             );
         }
     }
-    for routed in functions {
-        if let Some(receiver) = &routed.receiver {
-            add_function_surface_imports(
-                &projection.project(&receiver.ty()),
-                current_baml_package,
-                &import_context,
-                &mut imports,
-            );
-        }
-        for ty in routed
-            .function
-            .arguments
-            .iter()
-            .map(|argument| &argument.ty)
-        {
-            add_function_surface_imports(
-                &projection.project(ty),
-                current_baml_package,
-                &import_context,
-                &mut imports,
-            );
-        }
-        match expanded_return_slots(&routed.function.return_type, projection) {
-            Some(slots) => {
-                for slot in slots.slots() {
-                    add_function_surface_imports(
-                        slot,
-                        current_baml_package,
-                        &import_context,
-                        &mut imports,
-                    );
-                }
-            }
-            None => add_function_surface_imports(
-                &projection.project(&routed.function.return_type),
-                current_baml_package,
-                &import_context,
-                &mut imports,
-            ),
-        }
-        for argument in &routed.function.arguments {
-            add_input_encoder_imports(
-                &projection.project(&argument.ty),
-                current_baml_package,
-                &import_context,
-                &mut imports,
-            );
-        }
-    }
+
     for name in &codecs.class_names {
         let target = packages.get(name.package());
         if target.go_name() != current_package {
@@ -2631,433 +2162,6 @@ fn render_functions(
         names,
     );
 
-    for routed in functions {
-        let owner_class_fqn = routed.owner_name.map(BamlFqn::symbol);
-        let type_var_scope = TypeVarScope {
-            callback: None,
-            helper: routed.method_helper.then_some(&routed.fqn),
-            callable: Some(&routed.fqn),
-            class: owner_class_fqn.as_ref(),
-        };
-        let codec_context = CodecRenderContext {
-            current_baml_package,
-            current_package,
-            names,
-            codecs,
-            projection,
-            type_vars: type_var_scope,
-        };
-        render_function_options(&mut out, routed, &codec_context);
-        let function = routed.function;
-        let go_name = routed.go_name.identifier(current_package);
-        let mut type_parameters = routed
-            .owner_type_parameters
-            .iter()
-            .filter(|_| !routed.method_syntax)
-            .map(|parameter| {
-                format!(
-                    "{} any",
-                    names
-                        .project(
-                            &routed.fqn.member(parameter),
-                            GoNameKind::HelperTypeParameter,
-                            GoVisibility::Exported,
-                        )
-                        .identifier(current_package)
-                )
-            })
-            .collect::<Vec<_>>();
-        let callable_param = |parameter: &BaseName| {
-            names
-                .project(
-                    &routed.fqn.member(parameter),
-                    if routed.method_helper {
-                        GoNameKind::HelperTypeParameter
-                    } else {
-                        GoNameKind::CallableTypeParameter
-                    },
-                    GoVisibility::Exported,
-                )
-                .identifier(current_package)
-                .to_string()
-        };
-        let interface_ident = |interface: &Name| view_ident(interface, names, current_package);
-        // `T.Item`: a Go type parameter per associated type, before the
-        // function's own, which the interfaces constrain.
-        type_parameters.extend(
-            projections::projection_params(function, pool)
-                .iter()
-                .map(|parameter| format!("{} any", callable_param(parameter))),
-        );
-        type_parameters.extend(
-            function
-                .generic_params
-                .iter()
-                .map(|parameter| {
-                    format!(
-                        "{} {}",
-                        callable_param(parameter),
-                        projections::constraint(
-                            function,
-                            pool,
-                            parameter,
-                            &interface_ident,
-                            &callable_param
-                        )
-                    )
-                })
-                .collect::<Vec<_>>(),
-        );
-        let type_parameter_clause = if type_parameters.is_empty() {
-            String::new()
-        } else {
-            format!("[{}]", type_parameters.join(", "))
-        };
-        let args = routed
-            .arguments
-            .iter()
-            .filter(|argument| argument.argument.default.is_none())
-            .map(|argument| {
-                format!(
-                    "{} {}",
-                    argument.go_name.identifier(current_package),
-                    function_go_type(
-                        &argument.argument.ty,
-                        current_baml_package,
-                        current_package,
-                        names,
-                        projection,
-                        type_var_scope,
-                    )
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut params = vec![format!("{context_parameter} {context_package}.Context")];
-        if let Some(receiver) = &routed.receiver
-            && !routed.method_syntax
-        {
-            let receiver_args = receiver
-                .class
-                .generic_params
-                .iter()
-                .map(|parameter| type_var_scope.identifier(parameter, names, current_package))
-                .collect::<Vec<_>>();
-            let receiver_type = if receiver_args.is_empty() {
-                receiver.go_name.identifier(current_package).to_string()
-            } else {
-                format!(
-                    "{}[{}]",
-                    receiver.go_name.identifier(current_package),
-                    receiver_args.join(", ")
-                )
-            };
-            params.push(format!("{receiver_parameter} {receiver_type}"));
-        }
-        params.extend(args);
-        let option_type = routed
-            .option_type
-            .as_ref()
-            .map(|name| name.identifier(current_package).to_string())
-            .unwrap_or_else(|| format!("{runtime_package}.CallOption"));
-        params.push(format!("{options_parameter} ...{option_type}"));
-
-        out.push('\n');
-        let mut dynamic_notes = Vec::new();
-        for argument in &routed.arguments {
-            dynamic_notes.extend(dynamic_union_doc_notes(
-                &projection.project(&argument.argument.ty),
-                &format!("Parameter {}", argument.go_name.identifier(current_package)),
-                current_baml_package,
-                current_package,
-                names,
-                DynamicDocContext::Argument,
-                type_var_scope,
-            ));
-        }
-        dynamic_notes.extend(dynamic_union_doc_notes(
-            &projection.project(&function.return_type),
-            "The return value",
-            current_baml_package,
-            current_package,
-            names,
-            DynamicDocContext::Return,
-            type_var_scope,
-        ));
-        if function.throws.is_some() || matches!(function.return_type, Ty::Never) {
-            dynamic_notes.push(
-                "BAML failures are returned as Go errors containing the current runtime trace text; structured BAML error values are not exposed yet."
-                    .to_string(),
-            );
-        }
-        let docstring =
-            docstring_with_generated_notes(function.docstring.as_deref(), &dynamic_notes);
-        render_go_doc_comment(&mut out, &go_name.to_string(), docstring.as_deref());
-        let receiver = routed
-            .receiver
-            .as_ref()
-            .filter(|_| routed.method_syntax)
-            .map(|receiver| {
-                let receiver_args = receiver
-                    .class
-                    .generic_params
-                    .iter()
-                    .map(|parameter| type_var_scope.identifier(parameter, names, current_package))
-                    .collect::<Vec<_>>();
-                let receiver_type = if receiver_args.is_empty() {
-                    receiver.go_name.identifier(current_package).to_string()
-                } else {
-                    format!(
-                        "{}[{}]",
-                        receiver.go_name.identifier(current_package),
-                        receiver_args.join(", ")
-                    )
-                };
-                format!("({receiver_parameter} {receiver_type}) ")
-            });
-        let receiver = receiver.as_deref().unwrap_or("");
-        let expanded_return = expanded_return_slots(&function.return_type, projection);
-        let expanded_return_types = expanded_return.as_ref().map(|slots| {
-            slots
-                .slots()
-                .iter()
-                .map(|slot| {
-                    render_projected_go_type(
-                        slot,
-                        current_baml_package,
-                        current_package,
-                        names,
-                        type_var_scope,
-                    )
-                })
-                .collect::<Vec<_>>()
-        });
-        let expanded_zeros = expanded_return_types.as_ref().map(|types| {
-            types
-                .iter()
-                .map(|ty| format!("*new({ty})"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        });
-        if function_returns_only_error(&function.return_type) {
-            let _ = writeln!(
-                out,
-                "func {receiver}{go_name}{type_parameter_clause}({}) {error_type} {{",
-                params.join(", ")
-            );
-        } else if let Some(types) = &expanded_return_types {
-            let _ = writeln!(
-                out,
-                "func {receiver}{go_name}{type_parameter_clause}({}) ({}, {error_type}) {{",
-                params.join(", "),
-                types.join(", ")
-            );
-        } else {
-            let _ = writeln!(
-                out,
-                "func {receiver}{go_name}{type_parameter_clause}({}) ({}, {error_type}) {{",
-                params.join(", "),
-                function_return_go_type(
-                    &function.return_type,
-                    current_baml_package,
-                    current_package,
-                    names,
-                    projection,
-                    type_var_scope,
-                )
-            );
-        }
-        let _ = writeln!(
-            out,
-            "\tif {error_local} := {bootstrap_package}.Ensure(); {error_local} != nil {{"
-        );
-        if function_returns_only_error(&function.return_type) {
-            let _ = writeln!(out, "\t\treturn {error_local}\n\t}}");
-        } else if let Some(zeros) = &expanded_zeros {
-            let _ = writeln!(out, "\t\treturn {zeros}, {error_local}\n\t}}");
-        } else {
-            let _ = writeln!(
-                out,
-                "\t\tvar {zero_local} {}",
-                function_return_go_type(
-                    &function.return_type,
-                    current_baml_package,
-                    current_package,
-                    names,
-                    projection,
-                    type_var_scope,
-                )
-            );
-            let _ = writeln!(out, "\t\treturn {zero_local}, {error_local}\n\t}}");
-        }
-
-        if routed.go_name.wire().to_string() == "trace.current_context" {
-            let context_type = function_return_go_type(
-                &function.return_type,
-                current_baml_package,
-                current_package,
-                names,
-                projection,
-                type_var_scope,
-            );
-            let _ = writeln!(
-                out,
-                "\t{result_local}, {error_local} := {runtime_package}.CurrentTraceContext({context_parameter})"
-            );
-            let _ = writeln!(
-                out,
-                "\tif {error_local} != nil {{ var {zero_local} {context_type}; return {zero_local}, {error_local} }}"
-            );
-            let _ = writeln!(
-                out,
-                "\treturn {runtime_package}.DecodeAs[{context_type}]({result_local})\n}}\n"
-            );
-            continue;
-        }
-        let required_arguments = routed
-            .arguments
-            .iter()
-            .filter(|argument| argument.argument.default.is_none())
-            .collect::<Vec<_>>();
-        let receiver_type_arguments = routed.owner_type_parameters.iter().copied();
-        let callable_type_arguments = function.generic_params.iter();
-        let type_arguments = receiver_type_arguments
-            .chain(callable_type_arguments)
-            .collect::<Vec<_>>();
-        let _ = write!(
-            out,
-            "\t{arguments_local} := map[{string_type}]{runtime_package}.Input{{"
-        );
-        if routed.receiver.is_some() || !required_arguments.is_empty() {
-            out.push('\n');
-        }
-        if let Some(receiver) = &routed.receiver {
-            let _ = writeln!(
-                out,
-                "\t\t\"self\": {},",
-                input_expression(
-                    &receiver.ty(),
-                    &receiver_parameter.to_string(),
-                    &codec_context,
-                )
-            );
-        }
-        for argument in &required_arguments {
-            let argument_identifier = argument.go_name.identifier(current_package).to_string();
-            let _ = writeln!(
-                out,
-                "\t\t{:?}: {},",
-                argument.go_name.wire().to_string(),
-                input_expression(&argument.argument.ty, &argument_identifier, &codec_context,)
-            );
-        }
-        if routed.receiver.is_some() || !required_arguments.is_empty() {
-            out.push('\t');
-        }
-        out.push_str("}\n");
-        let _ = write!(
-            out,
-            "\t{type_arguments_local} := {runtime_package}.ApplyInvocationOptions({arguments_local}, []{runtime_package}.TypeArgument{{"
-        );
-        for (index, parameter) in type_arguments.iter().enumerate() {
-            if index > 0 {
-                out.push_str(", ");
-            }
-            let identifier = type_var_scope.identifier(parameter, names, current_package);
-            let _ = write!(
-                out,
-                "{{Name: {:?}, Type: {runtime_package}.TypeOf[{identifier}]()}}",
-                parameter.as_str()
-            );
-        }
-        let _ = writeln!(out, "}}, {options_parameter}...)");
-        if function_returns_only_error(&function.return_type) {
-            let _ = write!(
-                out,
-                "\t_, {error_local} := {runtime_package}.CallWithPreparedOptions({context_parameter}, "
-            );
-        } else {
-            let _ = write!(
-                out,
-                "\t{result_local}, {error_local} := {runtime_package}.CallWithPreparedOptions({context_parameter}, "
-            );
-        }
-        let _ = write!(
-            out,
-            "{:?}, {arguments_local}, {type_arguments_local}",
-            routed.go_name.wire().to_string()
-        );
-        out.push_str(")\n");
-        if function.return_type.is_unit() {
-            let _ = writeln!(out, "\treturn {error_local}");
-        } else if matches!(function.return_type, Ty::Never) {
-            let _ = writeln!(out, "\tif {error_local} != nil {{");
-            let _ = writeln!(out, "\t\treturn {error_local}\n\t}}");
-            let _ = writeln!(
-                out,
-                "\treturn {runtime_package}.UnexpectedNeverReturn({:?})",
-                routed.go_name.wire().to_string()
-            );
-        } else if let (Some(slots), Some(zeros)) = (&expanded_return, &expanded_zeros) {
-            let slots_local = GeneratorIdent::TupleSlotsLocal;
-            let _ = writeln!(out, "\tif {error_local} != nil {{");
-            let _ = writeln!(out, "\t\treturn {zeros}, {error_local}\n\t}}");
-            let _ = writeln!(
-                out,
-                "\t{slots_local}, {error_local} := {result_local}.Tuple({})",
-                slots.slots().len()
-            );
-            let _ = writeln!(out, "\tif {error_local} != nil {{");
-            let _ = writeln!(out, "\t\treturn {zeros}, {error_local}\n\t}}");
-            for (index, slot) in slots.slots().iter().enumerate() {
-                let decoder = projected_output_decoder(
-                    slot,
-                    current_baml_package,
-                    current_package,
-                    names,
-                    codecs,
-                    type_var_scope,
-                );
-                let _ = writeln!(
-                    out,
-                    "\t{}, {error_local} := {runtime_package}.DecodeTupleSlot({slots_local}, {index}, {decoder})",
-                    TupleSlotLocal::new(index)
-                );
-                let _ = writeln!(out, "\tif {error_local} != nil {{");
-                let _ = writeln!(out, "\t\treturn {zeros}, {error_local}\n\t}}");
-            }
-            let results = (0..slots.slots().len())
-                .map(|index| TupleSlotLocal::new(index).to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let _ = writeln!(out, "\treturn {results}, nil");
-        } else {
-            let _ = writeln!(out, "\tif {error_local} != nil {{");
-            let _ = writeln!(
-                out,
-                "\t\tvar {zero_local} {}",
-                function_return_go_type(
-                    &function.return_type,
-                    current_baml_package,
-                    current_package,
-                    names,
-                    projection,
-                    type_var_scope,
-                )
-            );
-            let _ = writeln!(out, "\t\treturn {zero_local}, {error_local}\n\t}}");
-            let _ = writeln!(
-                out,
-                "\treturn {}",
-                output_expression(
-                    &function.return_type,
-                    &result_local.to_string(),
-                    &codec_context,
-                )
-            );
-        }
-        out.push_str("}\n");
-    }
-
     out
 }
 
@@ -3068,68 +2172,6 @@ fn expanded_return_slots(
     match projection.project(return_type) {
         GoTy::Tuple(key) => Some(key),
         _ => None,
-    }
-}
-
-fn render_function_options(
-    out: &mut String,
-    function: &GeneratedFunction<'_>,
-    context: &CodecRenderContext<'_, '_>,
-) {
-    let Some(option_type) = &function.option_type else {
-        return;
-    };
-    let runtime_package = GeneratorIdent::RuntimePackage;
-    let value_parameter = GeneratorIdent::OptionValueParameter;
-    let option_type = option_type.identifier(context.current_package);
-    let _ = writeln!(out, "\ntype {option_type} = {runtime_package}.CallOption");
-
-    for argument in function
-        .arguments
-        .iter()
-        .filter(|argument| argument.argument.default.is_some())
-    {
-        let setter = argument
-            .option_setter
-            .as_ref()
-            .expect("defaulted argument must have an option setter");
-        let setter = setter.identifier(context.current_package);
-        // A value mentioning the function's type parameters needs its own:
-        // the option type is shared by every instantiation.
-        let mut type_vars = Vec::new();
-        collect_projected_type_vars(
-            &context.projection.project(&argument.argument.ty),
-            &mut type_vars,
-        );
-        let type_parameters = type_parameter_clause(type_vars.iter().map(|name| {
-            context
-                .type_vars
-                .identifier(name, context.names, context.current_package)
-        }));
-        let _ = writeln!(
-            out,
-            "\nfunc {setter}{type_parameters}({value_parameter} {}) {option_type} {{",
-            function_go_type(
-                &argument.argument.ty,
-                context.current_baml_package,
-                context.current_package,
-                context.names,
-                context.projection,
-                context.type_vars,
-            )
-        );
-        let _ = writeln!(
-            out,
-            "\treturn {runtime_package}.WithArgument({:?}, {})",
-            argument
-                .option_setter
-                .as_ref()
-                .expect("defaulted argument must have an option setter")
-                .wire()
-                .to_string(),
-            input_expression(&argument.argument.ty, &value_parameter.to_string(), context,)
-        );
-        out.push_str("}\n");
     }
 }
 
@@ -4091,27 +3133,6 @@ fn projected_input_encoder(
     }
 }
 
-fn output_expression(ty: &Ty, value: &str, context: &CodecRenderContext<'_, '_>) -> String {
-    let projected = context.projection.project(ty);
-    if matches!(&projected, GoTy::Optional(inner) if matches!(inner.as_ref(), GoTy::Bigint)) {
-        return format!(
-            "{}.DecodeOptionalBigInt({value})",
-            GeneratorIdent::RuntimePackage
-        );
-    }
-    format!(
-        "{}({value})",
-        projected_output_decoder(
-            &projected,
-            context.current_baml_package,
-            context.current_package,
-            context.names,
-            context.codecs,
-            context.type_vars,
-        )
-    )
-}
-
 fn projected_output_decoder(
     ty: &GoTy,
     current_baml_package: &BaseName,
@@ -4695,8 +3716,8 @@ fn render_class_inputs(
                     "\t\t\t{:?}: {},",
                     field.wire().to_string(),
                     match function_field_key(&projection.project(&property.ty)) {
-                        // The default back end sends no function value
-                        // inside a value (only the native back end does).
+                        // BAMLInput carries no function value inside a
+                        // value; the native codecs do.
                         Some((_, false)) => format!("baml_go.ReturnedFunctionInput({field_value})"),
                         Some((_, true)) => {
                             format!("baml_go.OptionalReturnedFunctionInput({field_value})")
@@ -4851,7 +3872,7 @@ fn render_union_codecs(
         );
         if is_typed {
             let _ = writeln!(out, "\tif {error_local} != nil {{");
-            // A value the engine built itself can come without its member
+            // A value the library built itself can come without its member
             // (a trace context's metadata): the first member that takes it.
             for member in key.members() {
                 let member_decoder = projected_output_decoder(
@@ -5469,158 +4490,14 @@ fn render_callback_codecs(
         let _ = writeln!(out, "\t}}, {function_type})\n}}\n");
 
         let decoder = callback_decoder_ident(codecs, package, key);
-        let mut closure_parameters = vec![format!(
-            "{} {}.Context",
-            GeneratorIdent::ContextParameter,
-            GeneratorIdent::ContextPackage
-        )];
-        closure_parameters.extend(key.required_params().enumerate().map(|(index, param)| {
-            format!(
-                "{} {}",
-                CallbackArgumentIdent::new(index),
-                render_projected_go_type(
-                    param.ty(),
-                    package,
-                    current_package,
-                    names,
-                    callback_scope,
-                )
-            )
-        }));
-        if key.has_optional_params() {
-            closure_parameters.push(format!(
-                "{options} {}",
-                names
-                    .callback_options(package, key)
-                    .type_name()
-                    .identifier(current_package)
-            ));
-        }
         let _ = writeln!(
             out,
             "func {decoder}{type_parameters}({value} {runtime}.Value) ({returned_go_type}, error) {{"
         );
-        let _ = writeln!(out, "\tfunction, {error} := {value}.Function()");
         let _ = writeln!(
             out,
-            "\tif {error} != nil {{ var zero {returned_go_type}; return zero, {error} }}"
+            "\tvar zero {returned_go_type}; return zero, {runtime}.ErrFunctionInValue\n}}\n"
         );
-        closure_parameters.push(format!("invocationOptions_ ...{runtime}.CallOption"));
-        let _ = writeln!(
-            out,
-            "\treturn {runtime}.NewReturnedFunction(function, func({}){} {{",
-            closure_parameters.join(", "),
-            match (key.ret(), key.throws().returns_error()) {
-                (Some(ret), false) => format!(
-                    " {}",
-                    render_projected_go_type(ret, package, current_package, names, callback_scope,)
-                ),
-                (Some(ret), true) => format!(
-                    " ({}, error)",
-                    render_projected_go_type(ret, package, current_package, names, callback_scope,)
-                ),
-                (None, false) => String::new(),
-                (None, true) => " error".to_string(),
-            }
-        );
-        let _ = writeln!(out, "\t\trequiredArgs_ := []{runtime}.Input{{");
-        for (index, param) in key.required_params().enumerate() {
-            let argument = CallbackArgumentIdent::new(index);
-            let _ = writeln!(
-                out,
-                "\t\t\t{}({argument}),",
-                projected_input_encoder(
-                    param.ty(),
-                    package,
-                    current_package,
-                    names,
-                    codecs,
-                    callback_scope,
-                )
-            );
-        }
-        out.push_str("\t\t}\n");
-        let _ = writeln!(out, "\t\toptionalArgs_ := map[string]{runtime}.Input{{}}");
-        if key.has_optional_params() {
-            let option_names = names.callback_options(package, key);
-            for param in key.optional_params() {
-                let wire_name = param
-                    .name()
-                    .expect("optional callback parameter must have a wire name");
-                let field = option_names.field(wire_name).identifier(current_package);
-                let encoder = projected_input_encoder(
-                    param.ty(),
-                    package,
-                    current_package,
-                    names,
-                    codecs,
-                    callback_scope,
-                );
-                let _ = writeln!(
-                    out,
-                    "\t\tif optionalValue_, ok_ := {options}.{field}.Get(); ok_ {{ optionalArgs_[{:?}] = {encoder}(optionalValue_) }}",
-                    wire_name.as_str()
-                );
-            }
-        }
-        let result_binding = if key.ret().is_some() {
-            result.to_string()
-        } else {
-            "_".to_string()
-        };
-        let _ = writeln!(
-            out,
-            "\t\t{result_binding}, {error} := function.CallPositional({}, requiredArgs_, optionalArgs_, invocationOptions_...)",
-            GeneratorIdent::ContextParameter
-        );
-        if key.throws().returns_error() {
-            match key.ret() {
-                Some(ret) => {
-                    let ret_ty = render_projected_go_type(
-                        ret,
-                        package,
-                        current_package,
-                        names,
-                        callback_scope,
-                    );
-                    let _ = writeln!(
-                        out,
-                        "\t\tif {error} != nil {{ var zero {ret_ty}; return zero, {error} }}"
-                    );
-                    let output_decoder = projected_output_decoder(
-                        ret,
-                        package,
-                        current_package,
-                        names,
-                        codecs,
-                        callback_scope,
-                    );
-                    let _ = writeln!(out, "\t\treturn {output_decoder}({result})");
-                }
-                None => {
-                    let _ = writeln!(out, "\t\treturn {error}");
-                }
-            }
-        } else {
-            let _ = writeln!(out, "\t\tif {error} != nil {{ panic({error}) }}");
-            if let Some(ret) = key.ret() {
-                let output_decoder = projected_output_decoder(
-                    ret,
-                    package,
-                    current_package,
-                    names,
-                    codecs,
-                    callback_scope,
-                );
-                let _ = writeln!(
-                    out,
-                    "\t\t{decoded_local}, {error} := {output_decoder}({result})"
-                );
-                let _ = writeln!(out, "\t\tif {error} != nil {{ panic({error}) }}");
-                let _ = writeln!(out, "\t\treturn {decoded_local}");
-            }
-        }
-        out.push_str("\t}), nil\n}\n\n");
     }
 }
 
@@ -5928,8 +4805,6 @@ struct TypeRenderContext<'a> {
     sdk_import_path: &'a str,
     projection: &'a GoTypeProjection<'a>,
     codecs: &'a WireCodecs,
-    /// The native back end (the views call each method's helper).
-    native: bool,
     /// The classes Go renders (a view method over another is left out).
     renderable: &'a BTreeSet<Name>,
     /// Native helpers of implementation methods the library cannot run,
@@ -6307,7 +5182,7 @@ fn render_types(
 
 /// The Go type of an opaque class: the reference an instance crosses as, at
 /// the class's type arguments. It passes back as that reference, decodes an
-/// instance of its class without checking the type arguments (the engine
+/// instance of its class without checking the type arguments (the library
 /// judges the live object whenever it comes back), and compares by the
 /// instance it references.
 fn render_reference_wrapper(
@@ -6566,10 +5441,8 @@ struct ClassTypeRenderer<'a> {
 /// package. Each implementation on a class of this package gives the class
 /// an `As` method returning the view (BAML's `upcast<Animal>()`), an
 /// unexported struct implementing it, and the methods the shared model
-/// makes plain (`access`). The native back end calls each method through
-/// its helper (`DogAsAnimalSpeak`); the default back end cannot (the VM
-/// names no method of an `implements` block), so there they return
-/// `baml_go.NativeOnly`. `T.Item` constrains on the `As` method.
+/// makes plain (`access`). Each method calls its helper
+/// (`DogAsAnimalSpeak`). `T.Item` constrains on the `As` method.
 fn render_interface_views(
     body: &mut String,
     classes: &[GeneratedClass<'_>],
@@ -6939,7 +5812,7 @@ fn render_implementation(
             describe_name_of(class_name)
         )
     };
-    // How a method's body reaches the library: its helper (native), or the
+    // How a method's body reaches the library: its helper, or the
     // error why it cannot.
     let call = |method: &baml_sdkgen_types::ImplementationMethod,
                 self_value: &str,
@@ -6957,8 +5830,8 @@ fn render_implementation(
             .identifier(context.current_package)
             .to_string();
         let describe = describe_method(&method.function.name);
-        match (context.native, context.unavailable.get(&helper)) {
-            (true, None) => {
+        match context.unavailable.get(&helper) {
+            None => {
                 let renamed_return = rename_type_vars(&method.function.return_type, &renamed);
                 if let Some(slots) = expanded_return_slots(&renamed_return, context.projection) {
                     let vars = (0..slots.slots().len())
@@ -6991,11 +5864,10 @@ fn render_implementation(
                     format!("\treturn {helper}(ctx_, {self_value}{args}, options_...)\n")
                 }
             }
-            (true, Some(reason)) => fail_body(
+            Some(reason) => fail_body(
                 result,
                 &format!("baml_go.NativeUnavailable({describe:?}, {reason:?})"),
             ),
-            (false, _) => fail_body(result, &format!("baml_go.NativeOnly({describe:?})")),
         }
     };
 
@@ -7779,32 +6651,4 @@ fn render_go_literal_value(literal: &GoLiteral, runtime: &str) -> String {
         GoLiteral::Float(value) => format!("{runtime}.MustFloatLiteral({value:?})"),
         GoLiteral::Bool(value) => value.to_string(),
     }
-}
-
-fn render_bootstrap(bytecode: &[u8], embedded_baml_toml: Option<&str>) -> String {
-    let mut out = String::from(BANNER);
-    out.push_str("package bootstrap\n\n");
-    out.push_str("import (\n\t\"sync\"\n\n");
-    let _ = writeln!(out, "\t\"{BAML_GO_MODULE}\"\n)\n");
-    out.push_str("var (\n\tonce          sync.Once\n\tinitializeErr error\n)\n\n");
-    // One line of encoded bytecode, passed to the runtime as bytes; the
-    // bridge decodes it natively.
-    let _ = writeln!(
-        out,
-        "const bytecode = \"{}\"\n",
-        baml_sdkgen_types::embedded_bytecode_base64(bytecode)
-    );
-    if let Some(embedded_baml_toml) = embedded_baml_toml {
-        let _ = writeln!(out, "const embeddedBamlToml = {embedded_baml_toml:?}\n");
-    }
-    out.push_str("func Ensure() error {\n");
-    if embedded_baml_toml.is_some() {
-        out.push_str("\tonce.Do(func() { initializeErr = baml_go.InitializeWithMetadata([]byte(bytecode), embeddedBamlToml) })\n");
-    } else {
-        out.push_str(
-            "\tonce.Do(func() { initializeErr = baml_go.Initialize([]byte(bytecode)) })\n",
-        );
-    }
-    out.push_str("\treturn initializeErr\n}\n");
-    out
 }

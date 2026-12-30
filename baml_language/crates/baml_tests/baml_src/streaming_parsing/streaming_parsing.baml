@@ -13,9 +13,9 @@ const StreamParseClient = openai.ResponsesClient.new(
 );
 
 class Doc {
-    title string
-    body string?
-    word_count int
+    title: string
+    body: string?
+    word_count: int
 }
 
 function ExtractDoc_spec(input: string) -> ai.FunctionSpec<Doc> {

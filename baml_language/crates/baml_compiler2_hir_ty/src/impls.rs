@@ -3785,7 +3785,7 @@ interface ConcreteSubWriter requires Writer<int> {}
         use std::fmt::Write as _;
 
         let mut source =
-            String::from("class Box<T> { value T }\ninterface Marker {}\ntype A0<T> = Box<T>\n");
+            String::from("class Box<T> { value: T }\ninterface Marker {}\ntype A0<T> = Box<T>\n");
         for i in 1..=24 {
             let _ = writeln!(source, "type A{i}<T> = A{}<(T, T)>", i - 1);
         }

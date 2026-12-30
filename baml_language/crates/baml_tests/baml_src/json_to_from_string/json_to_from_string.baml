@@ -11,7 +11,7 @@
 
 // ─── Simple class round-trip ──────────────────────────────────────────────────
 
-class User { name string  age int }
+class User { name: string  age: int }
 
 test "to_string_simple_class" {
     assert.equal(
@@ -57,7 +57,7 @@ test "roundtrip_simple" {
     assert.equal(roundtrip_simple_age(), 30)
 }
 
-class BigintRecord { id bigint  exact 42n }
+class BigintRecord { id: bigint  exact: 42n }
 
 function bigint_record_json_roundtrip_is_exact() -> bool {
     let expected = 123456789012345678901234567890n;
@@ -258,7 +258,7 @@ test "to_bigint_rejects_invalid_strings_and_literal_mismatches" {
 
 // ─── Composite generic ─────────────────────────────────────────────────────────
 
-class Container<T> { item T }
+class Container<T> { item: T }
 
 function composite_generic_roundtrip_name() -> string {
     let c: Container<User> = Container<User> { item: User { name: "Ada", age: 30 } };
@@ -297,7 +297,7 @@ test "generic_forwarding_composite" {
 
 // ─── Three-level forwarding ───────────────────────────────────────────────────
 
-class UserSimple { name string }
+class UserSimple { name: string }
 
 function level1<T>(s: string) -> T throws baml.json.ParseError | baml.json.DecodeError {
     baml.json.decode<T>(s)
@@ -356,7 +356,7 @@ test "enum_variant_from_string" {
 
 // ─── Optional field round-trip ────────────────────────────────────────────────
 
-class Profile { nickname string? }
+class Profile { nickname: string? }
 
 test "optional_field_present" {
     assert.equal(
@@ -380,7 +380,7 @@ test "optional_field_decode_missing" {
 
 // ─── Recursive class round-trip ───────────────────────────────────────────────
 
-class Tree { value int  children Tree[] }
+class Tree { value: int  children: Tree[] }
 
 function recursive_class_roundtrip_value() -> int {
     let t: Tree = Tree {
@@ -433,8 +433,8 @@ test "serialize_throws_uint8array" {
 // the field in `message`.  The check is done inside a helper to avoid the
 // test-block local-boxing bug when operating on a caught error via a local.
 
-class Inner { value int }
-class Outer { inner Inner }
+class Inner { value: int }
+class Outer { inner: Inner }
 
 function check_decode_error_path_contains_field() -> bool {
     {
@@ -468,7 +468,7 @@ test "enum_variant_roundtrip" {
 
 // ─── Media field round-trip ──────────────────────────────────────────────────
 
-class ProfileMedia { avatar image }
+class ProfileMedia { avatar: image }
 
 test "media_field_to_string" {
     assert.equal(
@@ -493,7 +493,7 @@ test "media_field_roundtrip" {
 
 // ─── Field-level attributes ──────────────────────────────────────────────────
 
-class ProfileAlias { @sap.Alias(name = "displayName") display_name string }
+class ProfileAlias { @sap.Alias(name = "displayName") display_name: string }
 
 test "alias_field_uses_raw_name_in_json" {
     assert.equal(
@@ -512,12 +512,12 @@ test "alias_field_decodes_raw_name" {
 }
 
 class ProfileSkip {
-    name string
+    name: string
     @sap.Skip
-    internal_id string
+    internal_id: string
 }
 
-class Bad { x uint8array }
+class Bad { x: uint8array }
 
 test "skip_field_still_emitted_in_json" {
     assert.equal(

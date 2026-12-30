@@ -61,7 +61,6 @@ baml_parser = { path = "crates/baml_parser" }
 baml_syntax = { path = "crates/baml_syntax" }
 baml_syntax_macros = { path = "crates/baml_syntax_macros" }
 baml_builtins2 = { path = "crates/baml_builtins2" }
-baml_builtins2_codegen = { path = "crates/baml_builtins2_codegen" }
 sdkgen_typescript_shared = { path = "sdks/typescript/sdkgen_typescript_shared" }
 sdkgen_python_pydantic2 = { path = "sdks/python/rust/sdkgen_python_pydantic2" }
 sdkgen_go = { path = "sdks/go/sdkgen_go" }
@@ -212,7 +211,6 @@ ignore = { version = "0.4" }
 base64 = "0.22"
 # LZ4 frames compress the bytecode that generated SDKs embed.
 lz4_flex = { version = "0.13" }
-bytecount = "0.6"
 reqwest = { version = "0.13.1", default-features = false, features = [
   "stream",
 ] }

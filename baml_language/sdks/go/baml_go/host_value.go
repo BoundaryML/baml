@@ -35,13 +35,6 @@ func NewHostValue(value any) HostValue {
 	return HostValue{cell: &hostValueCell{value: value}}
 }
 
-// registerHostCell registers a fresh cell for value, for one send.
-func registerHostCell(value any) (*hostValueCell, uint64) {
-	cell := &hostValueCell{value: value}
-	cell.key = registerHostObject(cell)
-	return cell, cell.key
-}
-
 // Value returns the Go value.
 func (value HostValue) Value() any {
 	if value.cell == nil {
