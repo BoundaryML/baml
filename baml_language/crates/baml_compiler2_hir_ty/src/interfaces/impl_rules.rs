@@ -668,12 +668,8 @@ pub fn validate_impl_signatures<'db>(
             .enumerate()
         {
             // The satisfying class field: explicit link, else same name. Absent → E0124.
-            let class_field = block
-                .field_links
-                .iter()
-                .find(|link| link.interface_field == field)
-                .map_or(&field, |link| &link.class_field);
-            let Some((_, got)) = class_fields.iter().find(|(name, _)| name == class_field) else {
+            let class_field = layout::backing_field(db, DeclRef::Source(impl_loc), &field);
+            let Some((_, got)) = class_fields.iter().find(|(name, _)| *name == class_field) else {
                 continue;
             };
             let Some(declared) = layout::interface_field_ty(db, data.interface, index) else {

@@ -1652,30 +1652,17 @@ impl PatCtx for InferenceContext<'_> {
         if class.has_error() {
             return None;
         }
-        let Some(Definition::Class(class_loc)) = self.facts.definition_of(class_name) else {
-            return None;
-        };
+        let class_ref = layout::class_ref_of(self.db, class_name)?;
         // The block for these arguments: a class may implement one interface
         // at several argument lists, each with field links of its own.
         let goal = InferInterface::new(name.clone(), args.clone(), pins.clone());
         let resolved = crate::impls::resolve_impl(self.db, class, &goal)?;
-        // An interface with fields is implemented in the class body, so in
-        // source.
-        let DeclRef::Source(block) = resolved.block else {
-            return None;
-        };
-        let links = &baml_compiler2_hir::item_data::impl_block_data(self.db, block).field_links;
-        let class_fields = &baml_compiler2_hir::item_data::class_data(self.db, class_loc).fields;
         self.interface_field_names(name)
             .iter()
             .map(|field| {
-                let supplied_by = links
-                    .iter()
-                    .find(|link| link.interface_field == *field)
-                    .map_or(field, |link| &link.class_field);
-                class_fields
-                    .iter()
-                    .position(|candidate| candidate.name == *supplied_by)
+                let supplied_by = layout::backing_field(self.db, resolved.block, field);
+                let slot = layout::class_field_index(self.db, class_ref, &supplied_by)?;
+                usize::try_from(slot).ok()
             })
             .collect()
     }

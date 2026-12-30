@@ -56,11 +56,9 @@ impl<'db> InferenceContext<'db> {
             // fields (or explicit `field as class_field` links). Name the
             // backing class field, and still type the value against it so a
             // wrong value ALSO reports (both diagnostics carry signal).
-            let link = match class {
-                DeclRef::Source(class) if field_ty.is_none() => {
-                    self.constructor_interface_field_link(class, &field.name)
-                }
-                _ => None,
+            let link = match field_ty {
+                Some(_) => None,
+                None => self.constructor_interface_field_link(class, &field.name),
             };
             if let Some(class_field) = &link {
                 field_ty = declared(class_field);

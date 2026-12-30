@@ -10,6 +10,7 @@ use super::{
     is_cleanup_method_resolution, rendered_plain, substitute_params,
 };
 use crate::{
+    extern_loc::ClassRef,
     layout,
     lower::TypePosition,
     method_resolution::{
@@ -467,38 +468,24 @@ impl<'db> InferenceContext<'db> {
     /// receiver's, through the impl registry.
     pub(super) fn constructor_interface_field_link(
         &self,
-        class: baml_compiler2_hir::loc::ClassLoc<'db>,
+        class: ClassRef<'db>,
         name: &baml_type::Name,
     ) -> Option<baml_type::Name> {
         let db = self.db;
-        let pkg = baml_compiler2_hir::file_package::file_package(db, class.file(db));
-        let self_ty = crate::lower::class_self_ty(db, class);
-        for resolved in crate::impls::impls_for_type(db, pkg.root, &self_ty) {
-            // Field links are source data (an interface with fields is
-            // implemented in-body, so the block is in this compilation).
-            let baml_compiler2_hir::loc::DeclRef::Source(impl_loc) = resolved.block else {
-                continue;
-            };
-            let Some(Definition::Interface(interface)) =
-                self.facts.definition_of(&resolved.implemented().name)
-            else {
-                continue;
-            };
-            let declares = interface_data(db, interface)
-                .fields
-                .iter()
-                .any(|field| field.name == *name);
-            if !declares {
-                continue;
-            }
-            let link = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc)
-                .field_links
-                .iter()
-                .find(|link| link.interface_field == *name)
-                .map_or_else(|| name.clone(), |link| link.class_field.clone());
-            return Some(link);
-        }
-        None
+        let head = layout::class_head(db, class);
+        let root = head.root();
+        let args = layout::class_generic_params(db, class)
+            .into_iter()
+            .map(baml_type::Ty::TypeVar)
+            .collect();
+        crate::impls::impls_for_type(db, root, &baml_type::Ty::Class(head, args))
+            .into_iter()
+            .find(|resolved| {
+                layout::interface_ref_of(db, &resolved.implemented().name).is_some_and(
+                    |interface| layout::interface_field_names(db, interface).contains(name),
+                )
+            })
+            .map(|resolved| layout::backing_field(db, resolved.block, name))
     }
 
     /// Where the language packages are installed.
