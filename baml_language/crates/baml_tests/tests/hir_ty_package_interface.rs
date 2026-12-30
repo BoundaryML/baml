@@ -2575,3 +2575,169 @@ function greet(name: string, excited: bool = false) -> string {
     assert_eq!(greet.origin, baml_bcu::mir::FunctionOrigin::UserDefined);
     assert_eq!(greet.params[1].mode, baml_type::FunctionParamMode::Optional);
 }
+
+/// Error diagnostics of `consumer` against `library`, reached as `app`: first
+/// from the library's source, then from its exported interface.
+fn errors_from_source_and_mount(library: &str, consumer: &str) -> [Vec<String>; 2] {
+    let errors = |mut db: ProjectDatabase| {
+        db.file("main.baml", consumer);
+        collect_diagnostics(&db)
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == baml_compiler_diagnostics::Severity::Error)
+            .map(|diagnostic| format!("[{}] {}", diagnostic.code(), diagnostic.message))
+            .collect::<Vec<_>>()
+    };
+    let source = dependency_db(library);
+    let blob = baml_artifact::encode(
+        baml_artifact::ArtifactKind::PackageInterface,
+        &export_interface(&source, app_root(&source)),
+    )
+    .expect("package interface serializes");
+    let mut mounted = ProjectDatabase::new();
+    mounted.workspace(std::path::Path::new("/hir-ty-package-interface-inference"));
+    mounted.mount("app", blob);
+    [errors(source), errors(mounted)]
+}
+
+/// Impl selection for a goal with unsolved variables reads a mounted
+/// package's impls, as it reads a source dependency's: the impl decides the
+/// interface's type argument or associated type.
+#[test]
+fn a_mounted_impl_decides_an_inferred_interface_argument() {
+    let argument = r#"
+interface Source<T> { function next(self) -> T throws never }
+class Counter {
+    start: int
+    implements Source<int> { function next(self) -> int throws never { self.start + 1 } }
+}
+function first<T, S extends Source<T>>(source: S) -> T throws never { source.next() }
+"#;
+    let associated = r#"
+interface Source { type Item
+    function next(self) -> Self.Item throws never }
+class Counter {
+    start: int
+    implements Source { type Item = int
+        function next(self) -> int throws never { self.start + 1 } }
+}
+function first<T, S extends Source<Item = T>>(source: S) -> T throws never { source.next() }
+"#;
+    // The interface's own default supplies the associated type.
+    let associated_default = r#"
+interface Source<U> { type Item = U
+    function next(self) -> Self.Item throws never }
+class Counter {
+    start: int
+    implements Source<int> { function next(self) -> int throws never { self.start + 1 } }
+}
+function first<T, U, S extends Source<U, Item = T>>(source: S) -> T throws never { source.next() }
+"#;
+    // `n + 1` needs `n: int`, and nothing but the impl says so.
+    let consumer = r#"
+function main() -> int throws never {
+    let n = app.first(app.Counter { start: 41 });
+    n + 1
+}
+"#;
+    for library in [argument, associated, associated_default] {
+        let [source, mounted] = errors_from_source_and_mount(library, consumer);
+        assert!(source.is_empty(), "{library}\n{source:#?}");
+        assert!(mounted.is_empty(), "{library}\n{mounted:#?}");
+    }
+}
+
+/// Several mounted impls that could prove a goal are still ambiguous, and a
+/// class with none still does not implement the interface.
+#[test]
+fn mounted_impls_that_do_not_decide_a_goal_are_reported_as_source_ones_are() {
+    let library = r#"
+interface Source<T> { function next(self) -> T throws never }
+class Counter {
+    implements Source<int> { function next(self) -> int throws never { 1 } }
+    implements Source<string> { function next(self) -> string throws never { "s" } }
+}
+class Plain {}
+function first<T, S extends Source<T>>(source: S) -> T throws never { source.next() }
+"#;
+    for (class, code, verdict) in [
+        ("Counter", "E0155", "more than one implementation"),
+        ("Plain", "E0001", "does not implement interface"),
+    ] {
+        let consumer = format!(
+            "function main() -> int throws never {{ let n = app.first(app.{class} {{}}); 1 }}"
+        );
+        let [source, mounted] = errors_from_source_and_mount(library, &consumer);
+        assert_eq!(source, mounted, "{class}");
+        assert!(
+            mounted.len() == 1 && mounted[0].contains(code) && mounted[0].contains(verdict),
+            "{class}: {mounted:#?}"
+        );
+    }
+}
+
+/// A mounted out-of-body impl provides its methods on a receiver whose type
+/// argument is not known yet; two that provide the same method do not.
+#[test]
+fn a_mounted_impl_method_is_found_on_a_partly_inferred_receiver() {
+    let library = r#"
+interface Size { function size(self) -> int throws never }
+interface Weight { function size(self) -> int throws never }
+class Bag<T> { items: T[] }
+implement<T> Size for Bag<T> { function size(self) -> int throws never { self.items.length() } }
+function empty<T>() -> Bag<T> throws never { Bag<T> { items: [] } }
+"#;
+    let consumer = r#"
+function main() -> int throws never {
+    let bag = app.empty();
+    let n = bag.size();
+    bag.items.push(1);
+    n
+}
+"#;
+    let [source, mounted] = errors_from_source_and_mount(library, consumer);
+    assert!(source.is_empty(), "{source:#?}");
+    assert!(mounted.is_empty(), "{mounted:#?}");
+
+    let two = format!(
+        "{library}\nimplement<T> Weight for Bag<T> {{ function size(self) -> int throws never {{ 9 }} }}"
+    );
+    let [source, mounted] = errors_from_source_and_mount(&two, consumer);
+    assert!(
+        source.len() == 1 && source[0].starts_with("[E0121]"),
+        "{source:#?}"
+    );
+    assert!(
+        mounted.len() == 1 && mounted[0].starts_with("[E0155]"),
+        "{mounted:#?}"
+    );
+}
+
+/// The runtime compiler serves the standard library from its interfaces, so
+/// an empty list's methods, which its impls provide, come from a mount.
+#[test]
+fn the_precompiled_stdlib_provides_methods_on_an_empty_list() {
+    let sources = {
+        let mut db = ProjectDatabase::new();
+        db.ensure_stdlib_sources();
+        db
+    };
+    let mut db = ProjectDatabase::new();
+    db.ensure_precompiled_stdlib(&baml_db::stdlib_prefix::stdlib_interfaces(&sources));
+    db.add_source_root(baml_db::SourceRootSpec::new(
+        "/hir-ty-package-interface-stdlib",
+        baml_base::SourceRootKind::Workspace,
+    ))
+    .expect("a workspace root");
+    db.file(
+        "main.baml",
+        r#"
+function main() -> int throws never {
+    let xs = [];
+    let n = xs.iter().filter((x) -> bool { true }).count();
+    xs.push(1);
+    n
+}
+"#,
+    );
+    assert_no_diagnostic_errors(&db);
+}

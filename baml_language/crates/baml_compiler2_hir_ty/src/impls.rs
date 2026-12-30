@@ -676,6 +676,14 @@ pub enum ResolvedImplFacts<'db> {
 }
 
 impl<'db> ResolvedImplFacts<'db> {
+    /// The header these facts carry, wherever the block is declared.
+    pub fn header(&self) -> &'db ImplHeader {
+        match self {
+            Self::Source { facts, .. } => &facts.header,
+            Self::External { facts, .. } => facts,
+        }
+    }
+
     /// The block these facts describe, wherever it is declared.
     pub fn block(&self) -> crate::extern_loc::ImplRef<'db> {
         match self {
@@ -709,12 +717,8 @@ impl<'db> ResolvedImplFacts<'db> {
 impl std::ops::Deref for ResolvedImplFacts<'_> {
     type Target = ImplHeader;
 
-    /// The header these facts carry, wherever the block is declared.
     fn deref(&self) -> &ImplHeader {
-        match self {
-            Self::Source { facts, .. } => facts,
-            Self::External { facts, .. } => facts,
-        }
+        self.header()
     }
 }
 
@@ -1812,49 +1816,44 @@ pub(crate) fn exported_impl_facts(row: &crate::package_interface::ExportedImpl) 
 /// packages the goal's qualified names point into plus the interface's
 /// own package - SELECTION's candidate set (rustc's candidate assembly
 /// for a goal that may still carry inference variables). The orphan
-/// rule makes these roots complete, exactly as in `search_roots`.
+/// rule makes these roots complete, exactly as in `search_roots`. Source
+/// blocks and the exported rows of a package served from its interface
+/// alike: both come from [`package_impl_index`], as on the ground path.
 pub(crate) fn impl_candidates<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     goal: &Ty,
     interface_name: &DeclName,
-) -> Vec<&'db ImplFacts<'db>> {
+) -> Vec<&'db ImplHeader> {
     let lang = lang_roots(db);
     let mut roots: Vec<baml_base::SourceRoot> = vec![interface_name.root()];
     collect_packages(lang, goal, &mut roots);
     roots.sort();
     roots.dedup();
-    let mut out = Vec::new();
-    for package in roots {
-        for &block in package_impl_locs(db, package) {
-            if baml_compiler2_hir::item_data::impl_block_data(db, block).is_default {
-                continue;
-            }
-            if let Some(facts) = impl_facts(db, block).resolved()
-                && facts.interface.name == *interface_name
-            {
-                out.push(facts);
-            }
-        }
-    }
-    out
+    roots
+        .into_iter()
+        .flat_map(|package| {
+            package_impl_candidates_for_interface_and_head(db, package, interface_name, None)
+        })
+        .map(|facts| facts.header())
+        // The index also yields the blocks whose interface it could not name.
+        .filter(|header| header.interface.name == *interface_name)
+        .collect()
 }
 
 /// Every impl block `viewer` can see, for the method PROBE's candidate
 /// assembly: the receiver's interface is unknown there, so no name
 /// filter applies - every visible package, the same walk the ground
-/// registry (`impls_for_type`) does.
-pub(crate) fn all_impl_facts(
+/// registry (`impls_for_type`) does, over source blocks and exported rows
+/// alike.
+pub(crate) fn all_impl_headers(
     db: &dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
-) -> Vec<&ImplFacts<'_>> {
+) -> Vec<&ImplHeader> {
     let mut out = Vec::new();
     for &package in baml_compiler2_hir::package::visible_packages(db, viewer) {
-        for &block in package_impl_locs(db, package) {
-            if baml_compiler2_hir::item_data::impl_block_data(db, block).is_default {
-                continue;
-            }
-            if let Some(facts) = impl_facts(db, block).resolved() {
-                out.push(facts);
+        for &block in &package_impl_index(db, package).all {
+            if let Some(facts) = rehydrate_indexed_impl(db, block) {
+                out.push(facts.header());
             }
         }
     }
