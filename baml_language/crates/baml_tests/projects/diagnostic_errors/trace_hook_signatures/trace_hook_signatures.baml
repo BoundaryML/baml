@@ -18,15 +18,15 @@ function optional_settings_hook(value: int, settings: trace.Settings? = null) ->
 /// baml:$trace=optional_settings_hook
 function optional_settings_target(value: int) -> int { value }
 
-// A default expression the call omits may not throw.
+// A default the call omits may not throw: it is part of what the hook throws.
 function throwing_default() -> int throws string { throw "bad"; }
-function throwing_default_hook(value: int = throwing_default()) -> trace.Options throws never { trace.timing() }
+function throwing_default_hook(value: int = throwing_default()) -> trace.Options throws string { trace.timing() }
 /// baml:$trace=throwing_default_hook
 function throwing_default_target() -> int { 1 }
 
 // Default effects are checked at the call's generic instantiation: here `E`
 // is `string`, so the omitted `callback()` default may throw.
-function generic_default_hook<E>(callback: () -> int throws E, settings: trace.Settings, extra: int = callback()) -> trace.Options throws never {
+function generic_default_hook<E>(callback: () -> int throws E, settings: trace.Settings, extra: int = callback()) -> trace.Options throws E {
     trace.timing()
 }
 /// baml:$trace=generic_default_hook

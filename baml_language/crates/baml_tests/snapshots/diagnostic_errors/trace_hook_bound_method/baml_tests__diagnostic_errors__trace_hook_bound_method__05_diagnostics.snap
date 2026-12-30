@@ -1,0 +1,33 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0105
+
+  × Invalid trace hook `POLICY.pick` for function `method_of_a_value`.
+  │ The hook is a method of a value, but a hook is called without a `self`.
+  │ help: Attach a function, or a method declared without `self`.
+    ╭─[main.baml:20:1]
+ 20 │ /// baml:$trace=POLICY.pick
+    · ───────────────────────────
+    ╰────
+  ╰─▶   ☞ hook declared here
+          ╭─[main.baml:12:14]
+       12 │     function pick(self, value: int, settings: trace.Settings) -> trace.Options throws never { trace.timing() }
+          ·              ────
+          ╰────
+
+  [type] E0105
+
+  × Invalid trace hook `PICKER.choose` for function `method_of_an_interface_value`.
+  │ The hook is a method of a value, but a hook is called without a `self`.
+  │ help: Attach a function, or a method declared without `self`.
+    ╭─[main.baml:23:1]
+ 23 │ /// baml:$trace=PICKER.choose
+    · ─────────────────────────────
+    ╰────
+  ╰─▶   ☞ hook declared here
+         ╭─[main.baml:4:14]
+       4 │     function choose(self) -> trace.Options throws never
+         ·              ──────
+         ╰────

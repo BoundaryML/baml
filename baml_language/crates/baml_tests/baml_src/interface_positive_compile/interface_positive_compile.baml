@@ -999,3 +999,84 @@ test "arithmetic_on_bounded_typevar_with_pinned_output_is_ok" {
         },
     )
 }
+
+test "blanket_impl_meets_requires_through_its_bound" {
+    root.compiler.AssertCompiles(
+        {
+            "blanket_impl_meets_requires_through_its_bound.baml": `
+                interface Parent { function p(self) -> string throws never }
+                interface Mid requires Parent {}
+                interface Child requires Parent {}
+                interface Other requires Parent {}
+                interface Tagged requires baml.Concrete {}
+                class Box<T> {
+                    v: T
+                    implements Parent { function p(self) -> string throws never { "p" } }
+                }
+                type Boxed<T> = Box<T>
+                implement<T extends Parent> Child for T {}
+                implement<T extends Mid> Other for T {}
+                implement<T extends baml.Concrete> Tagged for T {}
+                implement<T> Mid for Boxed<T> {}
+            `,
+        },
+    )
+}
+
+test "requires_reaches_every_ancestor" {
+    root.compiler.AssertCompiles(
+        {
+            "requires_reaches_every_ancestor.baml": `
+                interface I0 { function z(self) -> int throws never }
+                interface I1 requires I0 {}
+                interface I2 requires I1 {}
+                interface I3 requires I2 {}
+                interface I4 requires I3 {}
+                interface I5 requires I4 {}
+                interface I6 requires I5 {}
+                interface I7 requires I6 {}
+                interface I8 requires I7 {}
+                interface I9 requires I8 {}
+                interface I10 requires I9 {}
+                function base<T extends I0>(t: T) -> int throws never { t.z() }
+                function bounded<T extends I10>(t: T) -> int throws never { t.z() + base(t) }
+                function existential(t: I10) -> I0 throws never { t }
+            `,
+        },
+    )
+}
+
+test "bound_member_shadows_the_one_it_requires" {
+    root.compiler.AssertCompiles(
+        {
+            "bound_member_shadows_the_one_it_requires.baml": `
+                function first<T extends baml.iter.Iterator>(it: T) -> T.Item? throws T.Error {
+                    match (it.next()) {
+                        baml.iter.Done => null,
+                        let item: T.Item => item,
+                    }
+                }
+            `,
+        },
+    )
+}
+
+// A program compiled at run time reads the stdlib from its interface, where the
+// implementations have no source block.
+test "mounted_impl_applies_to_a_type_not_yet_inferred" {
+    root.compiler.AssertCompiles(
+        {
+            "mounted_impl_applies_to_a_type_not_yet_inferred.baml": `
+                function first() -> int? {
+                    let xs = [];
+                    let it = xs.iter();
+                    xs.push(1);
+                    match (it.next()) {
+                        baml.iter.Done => null,
+                        let i: int => i,
+                    }
+                }
+            `,
+        },
+    )
+}

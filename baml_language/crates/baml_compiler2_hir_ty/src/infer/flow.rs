@@ -1,58 +1,39 @@
-//! Flow-sensitive narrowing (S10b) - the settled eager-forward design
-//! from the pyright/TS + Kotlin/Roslyn/Sorbet survey, carried directly on
-//! the structured AST walk (BAML has no unstructured control flow, so no
-//! CFG layer is needed):
+//! Flow-sensitive narrowing, carried on the walk that types the body: BAML
+//! has no unstructured control flow, so the AST is the control-flow graph.
 //!
 //! - The environment is the `flow` overlay on `InferenceContext`
-//!   (`BindingId -> Ty`), cloned at branch points, consulted before the
-//!   declared/widened binding type.
-//! - [`CondFacts`] carries a condition's `when_true`/`when_false` fact
-//!   maps, combined with walk-time De Morgan over `&&`/`||`/`!` (B-688) -
-//!   the AST still has the boolean structure, so no bind-time target
-//!   threading is required. The walk that types a tested expression
-//!   returns them ([`InferenceContext::infer_test`]): a test is judged
-//!   once, in the flow that holds where it is evaluated.
-//! - `&&` / `||` short-circuit, so their RIGHT operand is typed under the
-//!   left operand's facts (true facts for `&&`, false facts for `||`). Only
-//!   a bare local that no closure captures carries a fact: BAML tasks
-//!   interleave between statements, so a field path or an index path, which
-//!   is read a second time, can change between the test and the read.
+//!   ([`Flow`]), cloned at branch points and read before a binding's declared
+//!   type.
+//! - The walk that types a tested expression returns what each outcome proves
+//!   ([`InferenceContext::infer_test`]), so a test is judged once, in the
+//!   flow that holds where it is evaluated.
+//! - Only a bare local that no closure captures carries a fact
+//!   ([`InferenceContext::narrowable_binding`]): anything else is read a
+//!   second time, and another task can write it between the test and the
+//!   read.
 //! - An operand that may be skipped - the right operand of `&&`/`||`, a
 //!   `??` fallback, the links of a `?.` chain after the first `?.` - is
-//!   typed from a [`SkipPoint`] and rejoined there: its divergence is not
-//!   the expression's, and a binding it assigns keeps a refinement only
-//!   where the taken and the skipped path agree.
-//! - Branch merges are divergence-aware: a diverged branch contributes
-//!   nothing, so guard-with-early-return narrowing is the ordinary merge
-//!   rule, not a special case.
-//! - A loop drops the facts about every binding its condition, body or
-//!   update slot assigns before typing each of them once (a `for let`
-//!   collection runs once, before the loop, so it is typed in the entry
-//!   flow and not dropped), and the post-loop environment is the merge of
-//!   its exit edges, each with the flow where it is taken: every `break`,
-//!   plus the header's miss edge (a `while` condition's false edge, a
-//!   `while let` pattern's failure), which leaves that havoced flow
-//!   (zero-iteration soundness, B-735 - the TS/pyright structural rule). A
-//!   `for let` ends at its header too, so its exits are loop entry, the
-//!   body's end and every `continue`, plus its `break`s. A jump written
-//!   where the flow has already diverged is no edge. A loop with no exit
+//!   typed from a [`SkipPoint`] and rejoined there
+//!   ([`InferenceContext::rejoin_skipped`]).
+//! - Paths merge where they meet, and a path that diverged is not among them
+//!   ([`InferenceContext::merge_flows`]).
+//! - A loop drops the facts about every binding it assigns before it types
+//!   its parts once, and the flow after it is the merge of its exit edges,
+//!   each with the flow where it is taken ([`LoopFrame`]). A jump written
+//!   where the flow has already diverged is no edge, and a loop with no exit
 //!   edge diverges.
-//! - Assignments check against the DECLARED binding type, never the
-//!   overlay (B-618), then re-narrow the overlay to the assigned value.
-//! - Else-side subtraction is gated on [`super::pat::PatternOutcome::
-//!   consumes_matched`]: only a pattern refutable by type alone may be
-//!   subtracted (B-1069).
+//! - An assignment is checked against the declared type, never the overlay,
+//!   and then narrows the binding to the assigned value.
+//! - A failed pattern rules out what it matches only if the pattern is
+//!   refutable by type alone ([`super::pat::PatternOutcome::consumes_matched`]).
 
 use baml_compiler2_ast::{Expr, ExprBody, ExprId, Stmt, StmtId, traverse::BodyNode};
 use baml_compiler2_hir::semantic_index::BindingId;
-use baml_type::{
-    interned::{InferTy, Ty},
-    normalize::TypeContext as _,
-};
+use baml_type::interned::{InferTy, Ty};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{Diverges, Expectation, InferenceContext};
-use crate::diagnostics::LoopHeaderSlot;
+use super::{Diverges, Expectation, InferenceContext, truthy::member_truthiness};
+use crate::{diagnostics::LoopHeaderSlot, exhaustiveness::type_values};
 
 /// The narrowing overlay: a binding's flow type where a fact about it is in
 /// force. A binding with no entry has its declared type.
@@ -61,6 +42,7 @@ pub(super) type Flow = FxHashMap<BindingId, Ty>;
 /// One enclosing loop while its header, body and update slot are typed: the
 /// flows at the `break`s and `continue`s that bind to it, all written in
 /// its body.
+#[derive(Default)]
 pub(super) struct LoopFrame {
     /// The flow at each `break`: an exit edge of the loop.
     pub breaks: Vec<Flow>,
@@ -70,8 +52,7 @@ pub(super) struct LoopFrame {
     /// havoced flow, which covers these edges, so theirs go unread.
     pub continues: Vec<Flow>,
     /// The header slot being typed, if any: a `break`/`continue` written
-    /// there is rejected (rustc's E0590 rule for `while` conditions), since
-    /// a loop is left from its body only.
+    /// there is rejected, since a loop is left from its body only.
     pub header: Option<LoopHeaderSlot>,
     /// Whether a `break`/`continue` that would have bound to this loop was
     /// rejected (in its header, or behind a lambda or template inside it).
@@ -125,8 +106,8 @@ pub(super) struct SkipPoint {
 /// A condition's narrowing consequences for each polarity.
 #[derive(Default)]
 pub(super) struct CondFacts {
-    pub when_true: FxHashMap<BindingId, Ty>,
-    pub when_false: FxHashMap<BindingId, Ty>,
+    pub when_true: Flow,
+    pub when_false: Flow,
 }
 
 impl CondFacts {
@@ -147,34 +128,9 @@ pub(super) enum TestPosition {
     Value,
 }
 
-/// The operators that evaluate their right operand for one outcome of the
-/// left operand only.
-#[derive(Clone, Copy)]
-pub(super) enum ShortCircuit {
-    And,
-    Or,
-}
-
-impl From<ShortCircuit> for baml_compiler2_ast::BinaryOp {
-    fn from(op: ShortCircuit) -> Self {
-        match op {
-            ShortCircuit::And => Self::And,
-            ShortCircuit::Or => Self::Or,
-        }
-    }
-}
-
 impl InferenceContext<'_> {
     /// Infers an expression that is tested for truthiness and returns, with
-    /// its type, what each outcome proves about bare locals. Leaves:
-    /// `x == S` / `x != S` for a single value `S`, `x is <pattern>` and a
-    /// bare `x`;
-    /// combinators: `&&`/`||`/`!` with De Morgan.
-    ///
-    /// The facts come from the same walk that types the expression, so each
-    /// test is judged in the flow that holds where it is evaluated: after
-    /// the assignments of the operands before it, and under the facts of a
-    /// left operand that had to hold for it to run.
+    /// its type, what each outcome proves about bare locals.
     pub(super) fn infer_test(
         &mut self,
         body: &ExprBody,
@@ -188,33 +144,27 @@ impl InferenceContext<'_> {
                 expr: operand,
             } => self.infer_not(body, *operand, position),
             Expr::Binary {
-                op: BinaryOp::And,
+                op: op @ (BinaryOp::And | BinaryOp::Or),
                 lhs,
                 rhs,
-            } => self.infer_short_circuit(body, ShortCircuit::And, *lhs, *rhs, position),
-            Expr::Binary {
-                op: BinaryOp::Or,
-                lhs,
-                rhs,
-            } => self.infer_short_circuit(body, ShortCircuit::Or, *lhs, *rhs, position),
+            } => self.infer_short_circuit(body, *op, *lhs, *rhs, position),
             Expr::Is { scrutinee, pattern } => self.infer_is(body, *scrutinee, *pattern, position),
-            Expr::Binary {
-                op: op @ (BinaryOp::Eq | BinaryOp::Ne),
-                lhs,
-                rhs,
-            } => {
+            leaf => {
                 let ty = self.infer_expr(body, expr, &Expectation::None);
-                let facts = self.equality_facts(body, expr, *lhs, *rhs);
-                let facts = if matches!(op, BinaryOp::Eq) {
-                    facts
-                } else {
-                    facts.swapped()
+                let facts = match leaf {
+                    Expr::Binary {
+                        op: BinaryOp::Eq,
+                        lhs,
+                        rhs,
+                    } => self.equality_facts(body, expr, *lhs, *rhs),
+                    Expr::Binary {
+                        op: BinaryOp::Ne,
+                        lhs,
+                        rhs,
+                    } => self.equality_facts(body, expr, *lhs, *rhs).swapped(),
+                    _ => self.truthiness_facts(body, expr),
                 };
-                return (ty, facts);
-            }
-            _ => {
-                let ty = self.infer_expr(body, expr, &Expectation::None);
-                return (ty, self.truthiness_facts(body, expr));
+                (ty, facts)
             }
         };
         self.result.type_of_expr.insert(expr, ty.clone());
@@ -223,80 +173,64 @@ impl InferenceContext<'_> {
 
     /// `lhs && rhs` / `lhs || rhs`.
     ///
-    /// The operators short-circuit: the right operand runs only after the
-    /// left one was true (`&&`) or false (`||`), so it is typed under the
-    /// left operand's facts for that outcome. The facts are about bare
-    /// local bindings that no closure captures ([`Self::narrowable_binding`]):
-    /// such a binding belongs to this call, so nothing can change it between
-    /// the test on the left and the read on the right. A field path is read a
-    /// second time on the right, and another task or an alias can change it
-    /// between the two reads, so it is never narrowed.
-    ///
-    /// The right operand may be skipped ([`Self::rejoin_skipped`]), and a
-    /// binding it assigns no longer has the type that the left operand
+    /// The right operand runs only after the left one was true (`&&`) or
+    /// false (`||`), so it is typed under the left operand's facts for that
+    /// outcome. A binding it assigns no longer has the type the left operand
     /// found, so the left operand's facts about it are dropped:
     /// `x is A && { x = b; true }` proves nothing about `x`.
     pub(super) fn infer_short_circuit(
         &mut self,
         body: &ExprBody,
-        op: ShortCircuit,
+        op: baml_compiler2_ast::BinaryOp,
         lhs: ExprId,
         rhs: ExprId,
         position: TestPosition,
     ) -> (Ty, CondFacts) {
-        let (lhs_ty, mut left) = self.check_truthy_operand(body, lhs, true, position);
+        // `a || b` is `!(!a && !b)`: with the facts of both operands and of
+        // the result swapped, `||` is `&&`.
+        let is_or = op == baml_compiler2_ast::BinaryOp::Or;
+        let as_and = |facts: CondFacts| if is_or { facts.swapped() } else { facts };
+        let (lhs_ty, left) = self.check_truthy_operand(body, lhs, true, position);
+        let mut left = as_and(left);
         let skip = self.skip_point();
-        self.apply_facts(match op {
-            ShortCircuit::And => &left.when_true,
-            ShortCircuit::Or => &left.when_false,
-        });
+        self.apply_facts(&left.when_true);
         let (rhs_ty, right) = self.check_truthy_operand(body, rhs, true, position);
+        let right = as_and(right);
         let reassigned = self.assigned_bindings(body, rhs);
         self.rejoin_skipped(skip, &reassigned);
-        left.when_true
-            .retain(|binding, _| !reassigned.contains(binding));
-        left.when_false
-            .retain(|binding, _| !reassigned.contains(binding));
-        let facts = match op {
-            ShortCircuit::And => CondFacts {
-                when_true: self.all_facts(left.when_true, right.when_true),
-                when_false: self.any_facts(&left.when_false, &right.when_false),
-            },
-            ShortCircuit::Or => CondFacts {
-                when_true: self.any_facts(&left.when_true, &right.when_true),
-                when_false: self.all_facts(left.when_false, right.when_false),
-            },
-        };
+        for facts in [&mut left.when_true, &mut left.when_false] {
+            facts.retain(|binding, _| !reassigned.contains(binding));
+        }
+        let facts = as_and(CondFacts {
+            when_true: self.all_facts(left.when_true, right.when_true),
+            when_false: self.merge_flows(left.when_false, [right.when_false]),
+        });
         let lhs_ty = self.table.resolve_completely(&lhs_ty);
         let rhs_ty = self.table.resolve_completely(&rhs_ty);
-        let ty = super::const_fold_binary(op.into(), &lhs_ty, &rhs_ty).unwrap_or_else(Ty::bool);
+        let ty = super::const_fold_binary(op, &lhs_ty, &rhs_ty).unwrap_or_else(Ty::bool);
         (ty, facts)
     }
 
-    /// Truthiness (B-1563): a bare narrowable value as a whole test narrows
-    /// by POLARITY - the true branch drops the always-falsy values (`null`,
-    /// `false`, zero/empty literals), the false branch the always-truthy ones
-    /// (instances, functions, non-falsy literals). Runtime-decided members
-    /// (`string`, `int`, containers) survive both sides - the language has no
-    /// "non-empty string" type to narrow to.
+    /// The facts of a bare narrowable value as a whole test: the true branch
+    /// drops the always falsy values, the false branch the always truthy
+    /// ones. A value whose type does not decide (`string`, `int`) survives on
+    /// both sides.
     fn truthiness_facts(&mut self, body: &ExprBody, expr: ExprId) -> CondFacts {
-        use crate::infer::truthy::{Truthiness, truthiness};
         let Some((binding, scrut)) = self.narrowable_value(body, expr) else {
             return CondFacts::default();
         };
-        if scrut.has_error() || scrut.has_infer() {
+        if scrut.has_error() {
             return CondFacts::default();
         }
-        let mut keep = |polarity: Truthiness| {
-            self.refine_values(&scrut, |_, value| {
-                (truthiness(value) != polarity).then(|| value.clone())
-            })
+        let mut without = |dropped: bool| {
+            let kept = self.refine_values(&scrut, |_, value| {
+                (member_truthiness(value) != Some(dropped)).then(|| value.clone())
+            });
+            Flow::from_iter([(binding, kept)])
         };
-        let when_true = keep(Truthiness::AlwaysFalsy);
-        let when_false = keep(Truthiness::AlwaysTruthy);
         CondFacts {
-            when_true: FxHashMap::from_iter([(binding, when_true)]),
-            when_false: FxHashMap::from_iter([(binding, when_false)]),
+            when_true: without(false),
+            when_false: without(true),
         }
     }
 
@@ -373,49 +307,25 @@ impl InferenceContext<'_> {
         matched: &Ty,
         exhaustive: bool,
     ) -> CondFacts {
-        let mut facts = CondFacts::default();
-        if exhaustive {
-            facts
-                .when_false
-                .insert(binding, self.narrow_minus(scrut, matched));
+        let passes = self.narrow_meet(scrut, matched);
+        let fails = exhaustive.then(|| (binding, self.narrow_minus(scrut, matched)));
+        CondFacts {
+            when_true: Flow::from_iter([(binding, passes)]),
+            when_false: fails.into_iter().collect(),
         }
-        facts
-            .when_true
-            .insert(binding, self.narrow_meet(scrut, matched));
-        facts
     }
 
     /// Conjunction of fact maps: both hold, so entries merge and a shared
     /// binding takes their meet.
-    fn all_facts(
-        &mut self,
-        mut left: FxHashMap<BindingId, Ty>,
-        right: FxHashMap<BindingId, Ty>,
-    ) -> FxHashMap<BindingId, Ty> {
+    fn all_facts(&mut self, mut left: Flow, right: Flow) -> Flow {
         for (binding, ty) in right {
-            let entry = match left.remove(&binding) {
-                Some(existing) => self.narrow_meet(&existing, &ty),
+            let both = match left.get(&binding) {
+                Some(existing) => self.narrow_meet(existing, &ty),
                 None => ty,
             };
-            left.insert(binding, entry);
+            left.insert(binding, both);
         }
         left
-    }
-
-    /// Disjunction of fact maps: only facts BOTH sides establish survive,
-    /// joined.
-    fn any_facts(
-        &mut self,
-        left: &FxHashMap<BindingId, Ty>,
-        right: &FxHashMap<BindingId, Ty>,
-    ) -> FxHashMap<BindingId, Ty> {
-        let mut out = FxHashMap::default();
-        for (binding, left_ty) in left {
-            if let Some(right_ty) = right.get(binding) {
-                out.insert(*binding, self.join(&[left_ty.clone(), right_ty.clone()]));
-            }
-        }
-        out
     }
 
     // -- The narrowing algebra ------------------------------------------------
@@ -428,22 +338,33 @@ impl InferenceContext<'_> {
     // its input; one that removes everything is `never`. Aliases are
     // expanded first, so a test sees through them.
 
-    /// The members of `ty` as a union, through the aliases that spell it.
-    fn union_members(&self, ty: &Ty) -> Vec<Ty> {
-        fn go(this: &InferenceContext<'_>, ty: &Ty, fuel: u8, out: &mut Vec<Ty>) {
-            let expanded = crate::impls::expand_alias_head(ty, &this.facts);
-            match expanded.kind() {
-                InferTy::Union(members) if fuel > 0 => {
-                    for member in members {
-                        go(this, member, fuel - 1, out);
-                    }
-                }
-                _ if fuel > 0 && expanded != *ty => go(this, &expanded, fuel - 1, out),
-                _ => out.push(ty.clone()),
+    /// The distinct members of `ty` as a union, through the aliases that spell it.
+    pub(super) fn union_members(&self, ty: &Ty) -> Vec<Ty> {
+        // An alias met again inside itself, with no type between, adds
+        // nothing; the length bounds one that grows at every step.
+        fn go(this: &InferenceContext<'_>, ty: &Ty, open: &mut Vec<Ty>, out: &mut Vec<Ty>) {
+            if open.contains(ty) {
+                return;
             }
+            let expanded = this.expand_alias_ty(ty);
+            let InferTy::Union(members) = expanded.kind() else {
+                if !out.contains(&expanded) {
+                    out.push(expanded);
+                }
+                return;
+            };
+            if open.len() == 16 {
+                out.push(ty.clone());
+                return;
+            }
+            open.push(ty.clone());
+            for member in members {
+                go(this, member, open, out);
+            }
+            open.pop();
         }
         let mut out = Vec::new();
-        go(self, ty, 16, &mut out);
+        go(self, ty, &mut Vec::new(), &mut out);
         out
     }
 
@@ -451,20 +372,9 @@ impl InferenceContext<'_> {
     /// They are fresh, so a binding of one still widens to the whole.
     fn member_values(&self, member: &Ty) -> Vec<Ty> {
         match member.kind() {
-            InferTy::Bool => [true, false]
-                .map(|value| {
-                    Ty::intern(InferTy::Literal(
-                        baml_type::Literal::Bool(value),
-                        baml_type::Freshness::Fresh,
-                    ))
-                })
-                .to_vec(),
-            InferTy::Enum(qtn) => self
-                .facts
-                .enum_variants(qtn)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|variant| Ty::intern(InferTy::FreshEnumVariant(qtn.clone(), variant)))
+            InferTy::Bool | InferTy::Enum(_) => type_values(self, member)
+                .iter()
+                .map(|value| value.with_freshness(baml_type::Freshness::Fresh))
                 .collect(),
             _ => vec![member.clone()],
         }
@@ -479,14 +389,14 @@ impl InferenceContext<'_> {
     ) -> Ty {
         let mut kept = Vec::new();
         let mut changed = false;
-        for member in &self.union_members(ty) {
-            let values = self.member_values(member);
+        for member in self.union_members(ty) {
+            let values = self.member_values(&member);
             let refined: Vec<Ty> = values
                 .iter()
                 .filter_map(|value| refine(self, value))
                 .collect();
             if refined == values {
-                kept.push(member.clone());
+                kept.push(member);
             } else {
                 changed = true;
                 kept.extend(refined);
@@ -508,8 +418,7 @@ impl InferenceContext<'_> {
 
     /// The values `a` and `b` share: each value of `a` inside `b` stays, one
     /// that holds values of `b` gives way to them (fresh, as the values it
-    /// splits into are), and one provably disjoint
-    /// from `b` goes. Where neither is provable (a type parameter against a
+    /// splits into are), and one provably disjoint from `b` goes. Where neither is provable (a type parameter against a
     /// concrete type, two interfaces) the meet falls back to whichever side
     /// is provably the smaller, else to `b`: a test of `b` proves at least
     /// that.
@@ -534,21 +443,21 @@ impl InferenceContext<'_> {
             }
             (!inside.is_empty()).then(|| crate::infer::syntactic_union(&inside))
         });
-        match undecided {
-            false => meet,
-            true if self.provable_subtype(a, b) => a.clone(),
-            true => b.clone(),
+        if !undecided {
+            meet
+        } else if self.provable_subtype(a, b) {
+            a.clone()
+        } else {
+            b.clone()
         }
     }
 
-    /// A binding's current flow type: the overlay, else the declared type
-    /// (the recorded binding type for locals, the signature/deduced type
-    /// for parameters - mirroring `infer_path`).
+    /// The type a binding holds here: the overlay's, else the declared one.
     pub(super) fn binding_flow_ty(&self, binding: BindingId) -> Ty {
-        if let Some(narrowed) = self.flow.get(&binding) {
-            return narrowed.clone();
+        match self.flow.get(&binding) {
+            Some(narrowed) => narrowed.clone(),
+            None => self.binding_declared_ty(binding),
         }
-        self.binding_declared_ty(binding)
     }
 
     /// The un-narrowed type a binding declares.
@@ -577,9 +486,8 @@ impl InferenceContext<'_> {
 
     /// Applies one polarity's facts onto the flow overlay.
     pub(super) fn apply_facts(&mut self, facts: &FxHashMap<BindingId, Ty>) {
-        for (binding, ty) in facts {
-            self.flow.insert(*binding, ty.clone());
-        }
+        self.flow
+            .extend(facts.iter().map(|(binding, ty)| (*binding, ty.clone())));
     }
 
     /// The state at the point from which an operand may be skipped; the
@@ -591,64 +499,52 @@ impl InferenceContext<'_> {
         }
     }
 
-    /// Ends an operand that may not have run (`&&`/`||` right operands,
-    /// `??` fallbacks, the links of a `?.` chain after the first `?.`):
-    /// its divergence is not the expression's, since after `a || { return; }`
-    /// execution can proceed, and the overlay is the one from the skip
-    /// point. A binding the operand assigns - `reassigned`, its assigned
-    /// set - keeps a refinement only where the taken and the skipped path
-    /// agree, joined; an operand that diverged is not a path that reaches
-    /// here, and the facts a test in the operand established do not outlive
-    /// it.
+    /// Ends an operand that may not have run. Its divergence is not the
+    /// expression's, since after `a || { return; }` execution can proceed,
+    /// and the facts a test in it established do not outlive it: the flow is
+    /// the one from the skip point. A binding the operand assigns
+    /// (`reassigned`) keeps a refinement only where the taken and the skipped
+    /// path agree, unless the taken one diverged and does not reach here.
     pub(super) fn rejoin_skipped(&mut self, skip: SkipPoint, reassigned: &FxHashSet<BindingId>) {
-        let taken_diverged = self.diverges() == Diverges::Always;
+        let taken = self.end_branch(skip.flow);
         self.set_diverges(skip.diverges);
-        let taken_flow = std::mem::replace(&mut self.flow, skip.flow);
-        if taken_diverged {
-            return;
-        }
-        for binding in reassigned {
-            match (taken_flow.get(binding), self.flow.get(binding)) {
-                (Some(taken), Some(skipped)) if taken == skipped => {}
-                (Some(taken), Some(skipped)) => {
-                    let joined = self.join(&[taken.clone(), skipped.clone()]);
-                    self.flow.insert(*binding, joined);
-                }
-                (_, None) | (None, Some(_)) => {
-                    self.flow.remove(binding);
-                }
-            }
+        if let Some(taken) = taken {
+            let skipped: Flow = self
+                .flow
+                .extract_if(|binding, _| reassigned.contains(binding))
+                .collect();
+            let agreed = self.merge_flows(taken, [skipped]);
+            self.flow.extend(agreed);
         }
     }
 
-    /// The divergence-aware merge of the live paths into one point. A path
-    /// that diverged is not among them and contributes nothing, which is
-    /// why early-return narrowing is the ordinary merge rule and not a
-    /// special case. A binding keeps an overlay only when EVERY path
-    /// narrowed it, joined: narrowed on one path only, the other path keeps
-    /// the wider type, so the join is the declared type - no overlay.
+    /// The merge of the live paths into one point. A path that diverged is
+    /// not among them, which is why narrowing by early return needs no rule
+    /// of its own. A binding keeps an overlay only when EVERY path narrowed
+    /// it, joined: a path that did not still has the declared type.
     pub(super) fn merge_flows(
         &mut self,
         first: Flow,
         rest: impl IntoIterator<Item = Flow>,
     ) -> Flow {
-        let mut merged = first;
-        for flow in rest {
-            let mut next = Flow::default();
-            for (binding, ty) in merged {
-                let Some(other) = flow.get(&binding) else {
-                    continue;
+        let rest: Vec<Flow> = rest.into_iter().collect();
+        first
+            .into_iter()
+            .filter_map(|(binding, ty)| {
+                let mut types = vec![ty];
+                for flow in &rest {
+                    let other = flow.get(&binding)?;
+                    if !types.contains(other) {
+                        types.push(other.clone());
+                    }
+                }
+                let joined = match types.len() {
+                    1 => types.remove(0),
+                    _ => self.join(&types),
                 };
-                let joined = if ty == *other {
-                    ty
-                } else {
-                    self.join(&[ty, other.clone()])
-                };
-                next.insert(binding, joined);
-            }
-            merged = next;
-        }
-        merged
+                Some((binding, joined))
+            })
+            .collect()
     }
 
     /// [`Self::merge_flows`] over paths that may all have diverged: `None`
@@ -685,11 +581,8 @@ impl InferenceContext<'_> {
     pub(super) fn enter_loop(&mut self) {
         let defer_floor = self.block_defer_writes.len();
         self.control_frame_mut().loops.push(LoopFrame {
-            breaks: Vec::new(),
-            continues: Vec::new(),
-            header: None,
-            has_rejected_jump: false,
             defer_floor,
+            ..LoopFrame::default()
         });
     }
 
@@ -706,13 +599,12 @@ impl InferenceContext<'_> {
         }
     }
 
-    /// The innermost loop of the frame, between `enter_loop` and
-    /// `leave_loop`.
+    /// The innermost loop of the frame, where one is known to be open.
     fn innermost_loop_mut(&mut self) -> &mut LoopFrame {
         self.control_frame_mut()
             .loops
             .last_mut()
-            .unwrap_or_else(|| unreachable!("called between `enter_loop` and `leave_loop`"))
+            .unwrap_or_else(|| unreachable!("the caller is inside a loop"))
     }
 
     /// Marks which header slot of the innermost loop is being typed, or
@@ -754,12 +646,7 @@ impl InferenceContext<'_> {
         if self.diverges() == Diverges::Always {
             return;
         }
-        let defer_floor = self
-            .control_frame()
-            .loops
-            .last()
-            .unwrap_or_else(|| unreachable!("the caller checked that a loop is open"))
-            .defer_floor;
+        let defer_floor = self.innermost_loop_mut().defer_floor;
         let mut flow = self.flow.clone();
         for writes in &self.block_defer_writes[defer_floor..] {
             for binding in writes {
@@ -797,9 +684,8 @@ impl InferenceContext<'_> {
             if !seen.insert(node) {
                 continue;
             }
-            let mut children = Vec::new();
             match node {
-                BodyNode::Expr(expr) => body.expr_children(expr, &mut children),
+                BodyNode::Expr(expr) => body.expr_children(expr, &mut stack),
                 BodyNode::Stmt(stmt) => {
                     if let Stmt::Assign { target, .. } | Stmt::AssignOp { target, .. } =
                         &body.stmts[stmt]
@@ -807,10 +693,9 @@ impl InferenceContext<'_> {
                     {
                         out.insert(binding);
                     }
-                    body.stmt_children(stmt, &mut children);
+                    body.stmt_children(stmt, &mut stack);
                 }
             }
-            stack.extend(children);
         }
         out
     }

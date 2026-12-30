@@ -1,0 +1,302 @@
+//! What an expectation says about containers, spreads and constructors.
+
+use baml_type::DeclName;
+
+use super::{
+    Expectation, Expr, ExprBody, ExprId, InferTy, InferenceContext, PendingDiag, SpreadContainer,
+    Ty, substitute_params,
+};
+
+impl InferenceContext<'_> {
+    /// The expectation's SHAPE for aggregate-literal adoption: nominal
+    /// aliases expanded through the oracle (fuel-bounded), so the
+    /// recursive `baml.json.json` union answers structurally.
+    pub(super) fn expectation_shape(&mut self, expected: &Expectation) -> Option<Ty> {
+        let ty = expected.only_has_type()?.clone();
+        Some(self.structurally_resolve(&ty))
+    }
+
+    /// The type an alias head denotes, for the tiers that need a type's
+    /// SHAPE - the recursive `baml.json.json` union answers structurally.
+    pub(super) fn expand_alias_ty(&self, ty: &Ty) -> Ty {
+        crate::impls::expand_alias_head(ty, &self.facts)
+    }
+
+    /// The sole concrete function type at a callback root: `ty` itself, or
+    /// the unique function member nested through unions and type aliases.
+    ///
+    /// A lambda literal can use that signature even when the other union arms
+    /// are non-callable values (`string | Callback`, for example). Multiple
+    /// function arms remain ambiguous and provide no context.
+    pub(super) fn callback_root_fn(&self, ty: &Ty) -> Option<Ty> {
+        self.unique_expected_arm(
+            ty,
+            |arm| matches!(arm.kind(), InferTy::Function { .. }).then(|| arm.clone()),
+            |_, _| false,
+        )
+    }
+
+    /// The one arm of an expected type that `pick` accepts: the expected type
+    /// itself, or the UNIQUE such member of an expected union. Containers are
+    /// INVARIANT (spec: Variance), so adopting it is what makes `[1, 2, 3]` a
+    /// `json[]` against the recursive `json` union; an ambiguous union adopts
+    /// nothing and the literal synthesizes.
+    fn expected_arm<T: PartialEq>(
+        &mut self,
+        expected: &Expectation,
+        pick: impl Fn(&Ty) -> Option<T>,
+    ) -> Option<T> {
+        let shape = self.expectation_shape(expected)?;
+        self.unique_expected_arm(&shape, pick, PartialEq::eq)
+    }
+
+    /// The element type an array literal adopts from its expectation.
+    pub(super) fn expected_list_element(&mut self, expected: &Expectation) -> Option<Ty> {
+        self.expected_arm(expected, |arm| match arm.kind() {
+            InferTy::List(element) => Some(element.clone()),
+            _ => None,
+        })
+    }
+
+    /// The slot types a tuple literal of `arity` adopts from its expectation.
+    pub(super) fn expected_tuple_elements(
+        &mut self,
+        expected: &Expectation,
+        arity: usize,
+    ) -> Option<Vec<Ty>> {
+        self.expected_arm(expected, |arm| match arm.kind() {
+            InferTy::Tuple(elements) if elements.len() == arity => Some(elements.to_vec()),
+            _ => None,
+        })
+    }
+
+    /// The key and value types a map literal adopts from its expectation.
+    pub(super) fn expected_map_entry(&mut self, expected: &Expectation) -> Option<(Ty, Ty)> {
+        self.expected_arm(expected, |arm| match arm.kind() {
+            InferTy::Map { key, value, .. } => Some((key.clone(), value.clone())),
+            _ => None,
+        })
+    }
+
+    /// Types the operand of a `...operand` in a list or map literal and
+    /// answers what it contributes: what `pick` reads off its SHAPE (unsolved
+    /// variables committed from their bounds, aliases expanded, unions
+    /// normalized), or `None` after reporting that the operand is statically
+    /// no `container`. An operand whose own typing already failed stays quiet.
+    ///
+    /// The operand is typed exactly once, with no expectation. The literal's
+    /// own expectation says nothing about the operand as a whole: the
+    /// literal is a fresh container, so only the operand's element (or key
+    /// and value) types meet it, in [`Self::check_spread_part`]. The throws
+    /// and divergence of the operand flow as any subexpression's do.
+    ///
+    /// Only a type whose shape IS the container qualifies. A nullable one, a
+    /// union with any other member (the `baml.json.json` union included),
+    /// `unknown`, a class, an interface existential, a type variable (a bound
+    /// is an interface, never a container) and a variable inference has no
+    /// evidence for are all rejected: nothing is spread dynamically and
+    /// `null` is never read as an empty container. `never` has no values, so
+    /// it contributes nothing and is accepted as any diverging element is.
+    fn infer_spread<T>(
+        &mut self,
+        body: &ExprBody,
+        operand: ExprId,
+        container: SpreadContainer,
+        pick: impl Fn(&Ty) -> Option<T>,
+    ) -> Option<T> {
+        let ty = self.infer_expr(body, operand, &Expectation::None);
+        // The operand's value is consumed here. An implicit unit it carries
+        // is a `null` operand, which the shape test rejects by itself.
+        self.take_units(operand);
+        let shape = self.structurally_resolve(&ty);
+        let part = pick(&shape);
+        if part.is_none() && !ty.has_error() && !shape.has_error() {
+            self.report(PendingDiag::InvalidSpreadOperand {
+                expr: operand,
+                ty,
+                container,
+            });
+        }
+        part
+    }
+
+    /// The element type a `...operand` contributes to a list literal.
+    pub(super) fn infer_list_spread(&mut self, body: &ExprBody, operand: ExprId) -> Option<Ty> {
+        self.infer_spread(body, operand, SpreadContainer::List, |shape| {
+            match shape.kind() {
+                InferTy::List(element) => Some(element.clone()),
+                InferTy::Never => Some(Ty::never()),
+                _ => None,
+            }
+        })
+    }
+
+    /// The key and value types a `...operand` contributes to a map literal.
+    pub(super) fn infer_map_spread(
+        &mut self,
+        body: &ExprBody,
+        operand: ExprId,
+    ) -> Option<(Ty, Ty)> {
+        self.infer_spread(body, operand, SpreadContainer::Map, |shape| {
+            match shape.kind() {
+                InferTy::Map { key, value, .. } => Some((key.clone(), value.clone())),
+                InferTy::Never => Some((Ty::never(), Ty::never())),
+                _ => None,
+            }
+        })
+    }
+
+    /// Checks one type a spread operand contributes (`part`: a list's
+    /// element type, a map's key or value type) against the slot the
+    /// literal's expectation gives it: the subtype check a plain element of
+    /// that type gets. The mismatch is recorded at the operand and reads as
+    /// a spread's, not as a mismatch of the operand's own type.
+    pub(super) fn check_spread_part(
+        &mut self,
+        operand: ExprId,
+        part: &Ty,
+        expected: &Ty,
+        container: SpreadContainer,
+    ) -> bool {
+        self.spread_sites.insert(operand, container);
+        self.check_fits(operand, part, expected)
+    }
+
+    /// Whether `expected` gives `expr` a shape to build at: an aggregate
+    /// literal needs a unique list/map arm, a lambda a callback arm. Any
+    /// other expression takes the expectation as-is.
+    pub(super) fn expectation_shapes(
+        &mut self,
+        body: &ExprBody,
+        expr: ExprId,
+        expected: &Expectation,
+    ) -> bool {
+        match &body.exprs[expr] {
+            Expr::Array { .. } => self.expected_list_element(expected).is_some(),
+            Expr::Map { .. } => self.expected_map_entry(expected).is_some(),
+            Expr::Tuple { elements } => self
+                .expected_tuple_elements(expected, elements.len())
+                .is_some(),
+            Expr::Lambda(_) => self
+                .expectation_shape(expected)
+                .and_then(|ty| self.callback_root_fn(&ty))
+                .is_some(),
+            _ => true,
+        }
+    }
+
+    /// The instantiation that INFORMS a generic constructor's field values:
+    /// each still-open slot takes the argument the expected type gives the
+    /// same class. `Box {value: [1]}` returned as `Box<(int | string)[]>`
+    /// then builds `[1]` at `(int | string)[]`, instead of committing it
+    /// to `int[]` before the return relates `?T`. `None` when every slot
+    /// is already determined or the expectation names no unique arm.
+    pub(super) fn constructor_arg_hints(
+        &mut self,
+        expected: &Expectation,
+        head: &baml_type::DeclName,
+        instantiation: &[Ty],
+    ) -> Option<Vec<Ty>> {
+        let open: Vec<bool> = instantiation
+            .iter()
+            .map(|arg| self.table.resolve_completely(arg).has_infer())
+            .collect();
+        if !open.contains(&true) {
+            return None;
+        }
+        // Class arguments are invariant, so the unique arm naming the class is
+        // the only instantiation the object can take there.
+        let expected_args = self.expected_arm(expected, |arm| match arm.kind() {
+            InferTy::Class(name, args) if name == head => Some(args.to_vec()),
+            _ => None,
+        })?;
+        (expected_args.len() == instantiation.len()).then(|| {
+            instantiation
+                .iter()
+                .zip(expected_args)
+                .zip(open)
+                .map(|((arg, hint), open)| if open { hint } else { arg.clone() })
+                .collect()
+        })
+    }
+
+    /// Checks a constructor field value against its declared type at the
+    /// object's `instantiation`. With `hints`, the value is first inferred
+    /// against the declared type at the hinted arguments; this only
+    /// INFORMS the value (its literals take their shape from it), while
+    /// the check that constrains the open slots remains against the
+    /// object's own instantiation.
+    pub(super) fn check_object_field(
+        &mut self,
+        body: &ExprBody,
+        value: ExprId,
+        field_ty: &Ty,
+        instantiation: &[Ty],
+        hints: Option<&[Ty]>,
+    ) {
+        let declared = substitute_params(field_ty, instantiation);
+        match hints {
+            Some(hints) => {
+                let hint = substitute_params(field_ty, hints);
+                let ty = self.infer_expr_with_hint(body, value, Some(&hint));
+                self.check_inferred(value, ty, &declared);
+            }
+            None => {
+                self.check_expr(body, value, &declared);
+            }
+        }
+    }
+
+    /// The single arm of `ty` that `pick` accepts, looking through nested
+    /// unions and type aliases. An optional `json` expectation is
+    /// `baml.json.json | null`, so resolving only the outer union would
+    /// leave the recursive JSON alias hiding its list and map arms. Two
+    /// distinct accepted arms are ambiguous and give no context.
+    ///
+    /// Each alias expands at most once per search, so recursive aliases
+    /// terminate without a depth limit; a depth limit would make the answer
+    /// depend on how many aliases spell the same type.
+    pub(super) fn unique_expected_arm<T>(
+        &self,
+        ty: &Ty,
+        pick: impl Fn(&Ty) -> Option<T>,
+        same: impl Fn(&T, &T) -> bool,
+    ) -> Option<T> {
+        fn search<T>(
+            this: &InferenceContext<'_>,
+            ty: &Ty,
+            pick: &impl Fn(&Ty) -> Option<T>,
+            same: &impl Fn(&T, &T) -> bool,
+            expanded: &mut Vec<DeclName>,
+            found: &mut Option<T>,
+        ) -> bool {
+            match ty.kind() {
+                InferTy::TypeAlias(name) => {
+                    if expanded.contains(name) {
+                        return true;
+                    }
+                    expanded.push(name.clone());
+                    // A head that denotes no type (a cycle, an unknown alias)
+                    // comes back an alias.
+                    search(this, &this.expand_alias_ty(ty), pick, same, expanded, found)
+                }
+                InferTy::Union(members) => members
+                    .iter()
+                    .all(|member| search(this, member, pick, same, expanded, found)),
+                _ => match pick(ty) {
+                    Some(arm) if found.as_ref().is_some_and(|prior| !same(prior, &arm)) => false,
+                    Some(arm) => {
+                        *found = Some(arm);
+                        true
+                    }
+                    None => true,
+                },
+            }
+        }
+
+        let mut found = None;
+        search(self, ty, &pick, &same, &mut Vec::new(), &mut found)
+            .then_some(found)
+            .flatten()
+    }
+}

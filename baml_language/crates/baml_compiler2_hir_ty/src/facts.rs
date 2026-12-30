@@ -5,9 +5,8 @@
 //!
 //! Alias definitions (lazy, cycle-guarded by the normalizer's mu-binders),
 //! enum variant sets (complete-set collapse), and the interface facts
-//! (`implements_interface`, `interface_requires`, bounds, projections) -
-//! all LIVE since I1/I2/I5, backed by the impl registry and the scope's
-//! param env.
+//! (`implements_interface`, `interface_requires`, bounds, projections),
+//! backed by the impl registry and the scope's param env.
 
 use baml_base::SourceRoot;
 use baml_compiler2_hir::{
@@ -22,6 +21,8 @@ use baml_type::{
     },
 };
 
+use crate::layout;
+
 /// The `implements` block that `Self` stands for in one of its own bindings,
 /// where the block's target is one of its parameters
 /// (`implement<T> I for T`). No search among the blocks finds such a block by
@@ -35,12 +36,12 @@ pub(crate) struct SelfBlock<'db> {
 }
 
 pub struct Facts<'db> {
-    db: &'db dyn baml_compiler2_hir::Db,
+    pub(crate) db: &'db dyn baml_compiler2_hir::Db,
     /// The order of the package whose compilation asks, which a type this
     /// context normalizes is written in. `None` only for a context that
     /// judges and writes nothing ([`Facts::judging`]).
     written: Option<ByPackage<&'db WrittenPackageOrder>>,
-    /// The current scope's param env (I2): each rigid variable's declared
+    /// The current scope's param env: each rigid variable's declared
     /// bound conjunction, as plain constraints (the trait's vocabulary).
     bounds: rustc_hash::FxHashMap<ParamTy, Vec<Interface>>,
     self_block: Option<SelfBlock<'db>>,
@@ -160,20 +161,10 @@ pub fn definition_of<'db>(
 }
 
 /// The type a reference to the alias `name` stands for, resolved without
-/// retaining the result in a memo. One-shot
-/// fact-poor contexts use this directly; repeated scans use a cached context.
+/// retaining the result in a memo. One-shot fact-poor contexts use this
+/// directly; repeated scans use a cached context.
 pub(crate) fn uncached_alias_def(db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> Option<Ty> {
-    if let Some(Definition::TypeAlias(alias)) = definition_of(db, name) {
-        return Some(crate::lower::type_alias_value(db, alias));
-    }
-    match crate::package_interface::mounted_type_row(db, name) {
-        // A package exports an alias as it is written. A reference by name
-        // stands for it as a type (`crate::lower::type_alias_value`).
-        Some(crate::package_interface::ExportedType::TypeAlias { resolved, .. }) => {
-            Some(crate::lower::interface_as_type(db, resolved))
-        }
-        _ => None,
-    }
+    Some(layout::alias_value(db, layout::alias_ref_of(db, name)?))
 }
 
 /// Resolves enum variants without retaining the result in a memo. One-shot
@@ -182,21 +173,7 @@ pub(crate) fn uncached_enum_variants(
     db: &dyn baml_compiler2_hir::Db,
     name: &DeclName,
 ) -> Option<Vec<Name>> {
-    if let Some(Definition::Enum(enum_loc)) = definition_of(db, name) {
-        return Some(
-            baml_compiler2_hir::item_data::enum_data(db, enum_loc)
-                .variants
-                .iter()
-                .map(|variant| variant.name.clone())
-                .collect(),
-        );
-    }
-    match crate::package_interface::mounted_type_row(db, name) {
-        Some(crate::package_interface::ExportedType::Enum { variants, .. }) => {
-            Some(variants.clone())
-        }
-        _ => None,
-    }
+    Some(layout::enum_variants(db, layout::enum_ref_of(db, name)?))
 }
 
 impl TypeContext for Facts<'_> {
@@ -232,18 +209,10 @@ impl TypeContext for Facts<'_> {
         resolved
     }
 
-    // -- Interface facts (I1: the impl registry answers; bounds and
-    // projections stay conservative until I2/I5) ------------------------------
-
     fn implements_interface(&self, concrete: &Ty, interface: &Interface) -> bool {
         let concrete = crate::impls::interned_ty(concrete);
         let target = InferInterface::from_constraint(interface);
-        if let Some(eligible) =
-            crate::impls::tuple_compare_verdict(self.db, self, &concrete, &target)
-        {
-            return eligible;
-        }
-        crate::impls::implements_interface(self.db, &concrete, &target)
+        crate::impls::implements_interface(self.db, self, &concrete, &target)
     }
 
     fn interface_has_unconditional_default(&self, interface: &Interface) -> bool {
@@ -266,7 +235,6 @@ impl TypeContext for Facts<'_> {
             &sub,
             &InferInterface::from_constraint(sup),
             &subject,
-            8,
         )
     }
 
@@ -281,32 +249,21 @@ impl TypeContext for Facts<'_> {
             .map(|bound| {
                 // Reduce sibling-pin projections the substitution left behind
                 // (`Producer<(Self as Parser).Item>` with `Item` pinned on the
-                // qualifier -> the pin): TIR re-lowered the bound with the
-                // realized pins in scope, so its callers always saw the
-                // collapsed form; hir_ty realizes a once-lowered form by
-                // substitution, so collapse here at the oracle boundary — the
-                // qualifier's own pins first (the declared bound's projection
-                // rides the pinless declaration ref, which `project` cannot
-                // answer from a bare symbolic `Self`), then normalize.
+                // qualifier -> the pin): the qualifier's own pins first (the
+                // declared bound's projection rides the pinless declaration
+                // ref, which `project` cannot answer from a bare symbolic
+                // `Self`), then normalize.
                 let collapse = |ty: &baml_type::Ty| {
                     let collapsed = crate::interfaces::collapse_self_assoc_projections(
                         ty,
                         &[&symbolic_self],
-                        Some(&interface.name),
+                        &interface.name,
                         &interface.generics,
                         &interface.associated_types,
                     );
                     baml_type::normalize::normalize(&collapsed, self)
                 };
-                Interface {
-                    name: bound.name,
-                    generics: bound.generics.iter().map(collapse).collect(),
-                    associated_types: bound
-                        .associated_types
-                        .iter()
-                        .map(|(name, ty)| (name.clone(), collapse(ty)))
-                        .collect(),
-                }
+                bound.map_tys(collapse)
             })
             .into_iter()
             .collect()
@@ -318,17 +275,17 @@ impl TypeContext for Facts<'_> {
     /// closure - several DISAGREEING candidates are an ambiguity and stay
     /// Opaque, never pick-first), then the base's own reference (an
     /// existential's pin or its interface's default), then impl candidates
-    /// (the registry; binding-else-default inside `resolved_pin`). An
-    /// unpinned member of a written reference realizes its declared
-    /// DEFAULT - the spec's fill-at-reference rule, deliberately broader
-    /// than rustc (documented at `realized_assoc_default`).
+    /// (the registry, through `resolved_pin`). An unpinned member of a
+    /// written reference realizes its declared DEFAULT - the spec's
+    /// fill-at-reference rule, deliberately broader than rustc (documented
+    /// at `realized_assoc_default`).
     fn project(
         &self,
         base: &Ty,
         interface: &Interface,
         member: &Name,
         // Single-step: the canonical `from_ty` walk decrements its own
-        // fuel across the reduction chain (the TIR-side precedent).
+        // fuel across the reduction chain.
         _fuel: u32,
     ) -> ProjectionStep {
         if let Some((_, pin)) = interface
@@ -364,127 +321,65 @@ impl TypeContext for Facts<'_> {
                 None => ProjectionStep::Opaque,
             };
         }
-        if let Ty::TypeVar(param) = base {
-            let base_interned = crate::impls::interned_ty(base);
-            let mut candidates: Vec<baml_type::interned::Ty> = Vec::new();
-            for bound in self.type_var_bound(param) {
-                let have = InferInterface::from_constraint(&bound);
-                for head in crate::impls::requires_heads(self.db, &have, &base_interned, 8) {
-                    if !crate::impls::head_matches(&head, &target, &eq) {
-                        continue;
-                    }
-                    // Param-env pins ONLY (rustc's projection discipline
-                    // for a param base): the declared default belongs to
-                    // impl selection - an impl may override it - so an
-                    // unpinned member stays a rigid projection, resolved
-                    // per-receiver at runtime.
-                    let value = head
-                        .associated_types
-                        .iter()
-                        .find(|(name, _)| name == member)
-                        .map(|(_, ty)| ty.clone());
-                    // Identity dedup (hash-consing makes handle equality
-                    // structural identity): merging by relate-equivalence
-                    // let compatible-but-distinct candidates collapse into
-                    // a forced pick; distinct spellings now stay distinct
-                    // and disagree into Opaque, the ambiguity disposition.
-                    if let Some(value) = value
-                        && !candidates.contains(&value)
-                    {
-                        candidates.push(value);
-                    }
-                }
-            }
-            // A rigid var reaches no impl, so the param env decides alone.
-            return match candidates.as_slice() {
-                [only] => match baml_type::interned::ClosedTy::try_from(only) {
-                    Ok(only) => ProjectionStep::Reduced(only.to_plain()),
-                    // An open candidate cannot reduce — fail closed.
-                    Err(_) => ProjectionStep::Opaque,
-                },
-                _ => ProjectionStep::Opaque,
-            };
-        }
-        if let Ty::Interface(name, args, pins) = base {
-            if let Some((_, pin)) = pins.iter().find(|(pin_name, _)| pin_name == member) {
-                return ProjectionStep::Reduced(pin.clone());
-            }
-            // An existential fixes an omitted defaulted member to the
-            // default, with `Self` = the base itself (so a
-            // Self-referencing default resolves against the base's pins).
-            let base_target = InferInterface::new(
-                name.clone(),
-                args.iter()
-                    .map(crate::impls::interned_ty)
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-                pins.iter()
-                    .map(|(pin_name, ty)| (pin_name.clone(), crate::impls::interned_ty(ty)))
-                    .collect(),
-            );
-            let Some(base_interned) = crate::impls::try_interned_ty(base) else {
-                return ProjectionStep::Opaque;
-            };
-            // A pin inherited through the requires closure (`interface Child
-            // requires Parent<Item = int>`; the projection asks for
-            // `Parent.Item` on a `Child` existential): elaborate the base's
-            // closure and read the matching heads' pins — rustc's supertrait
-            // elaboration, after the base's own reference and before its
-            // declared default. Same discipline as the rigid-var branch: the
-            // closure keeps heads with different pins, so all matching heads
-            // vote — one agreed value reduces, a disagreement stays an
-            // opaque projection (never the declared default, which the
-            // conflicting requirements have both overridden).
-            let mut inherited = Vec::new();
-            for head in crate::impls::requires_heads(self.db, &base_target, &base_interned, 8) {
-                if !crate::impls::head_matches(&head, &target, &eq) {
-                    continue;
-                }
-                if let Some((_, ty)) = head
-                    .associated_types
-                    .iter()
-                    .find(|(name, _)| name == member)
-                    && !inherited
-                        .iter()
-                        .any(|have| crate::impls::eq_admitted(have, ty, &eq))
-                {
-                    inherited.push(ty.clone());
-                }
-            }
-            match inherited.as_slice() {
-                [only] => {
-                    // Fail closed, as the other answers here do: an open
-                    // candidate cannot reduce.
-                    return match baml_type::interned::ClosedTy::try_from(only) {
-                        Ok(only) => ProjectionStep::Reduced(only.to_plain()),
-                        Err(_) => ProjectionStep::Opaque,
-                    };
-                }
-                [] => {}
-                _ => return ProjectionStep::Opaque,
-            }
-            if let Some(default) =
-                crate::impls::realized_assoc_default(self.db, &base_target, &base_interned, member)
-            {
-                return match baml_type::interned::ClosedTy::try_from(&default) {
-                    Ok(default) => ProjectionStep::Reduced(default.to_plain()),
-                    Err(_) => ProjectionStep::Opaque,
-                };
-            }
-            return ProjectionStep::Opaque;
-        }
-        let Some(base_interned) = crate::impls::try_interned_ty(base) else {
-            return ProjectionStep::Opaque;
-        };
-        if let Some(resolved) = crate::impls::resolve_impl(self.db, &base_interned, &target)
-            && let Some(pin) =
-                crate::impls::resolved_pin(self.db, &resolved, &base_interned, member)
+        let base_interned = crate::impls::interned_ty(base);
+        // An open answer cannot reduce: fail closed.
+        let step = |value: Option<baml_type::interned::Ty>| match value
+            .map(|value| baml_type::interned::ClosedTy::try_from(&value))
         {
-            return match baml_type::interned::ClosedTy::try_from(&pin) {
-                Ok(pin) => ProjectionStep::Reduced(pin.to_plain()),
-                Err(_) => ProjectionStep::Opaque,
-            };
+            Some(Ok(value)) => ProjectionStep::Reduced(value.to_plain()),
+            _ => ProjectionStep::Opaque,
+        };
+        // What a type parameter or an existential is known to implement: its
+        // bounds, or the interface it names.
+        let named = base.as_interface();
+        let known = match base {
+            Ty::TypeVar(param) => Some(self.type_var_bound(param)),
+            _ => named.clone().map(|named| vec![named]),
+        };
+        if let Some(known) = known {
+            // The pins the matching heads of the `requires` closure write
+            // (rustc's supertrait elaboration). They all vote: one agreed
+            // value reduces, a disagreement stays an opaque projection.
+            let mut pins: Vec<baml_type::interned::Ty> = Vec::new();
+            for root in &known {
+                let root = InferInterface::from_constraint(root);
+                for head in crate::impls::requires_heads(self.db, &root, &base_interned) {
+                    if crate::impls::head_matches(&head, &target, &eq)
+                        && let Some((_, pin)) = head
+                            .associated_types
+                            .iter()
+                            .find(|(name, _)| name == member)
+                        && !pins
+                            .iter()
+                            .any(|have| crate::impls::eq_admitted(have, pin, &eq))
+                    {
+                        pins.push(pin.clone());
+                    }
+                }
+            }
+            if !pins.is_empty() {
+                return step(<[_; 1]>::try_from(pins).ok().map(|[pin]| pin));
+            }
+            // An existential fixes the defaults of the interface it names,
+            // with itself as `Self`. A bound and a required interface do not:
+            // the implementor may bind the member otherwise.
+            return step(
+                named
+                    .map(|named| InferInterface::from_constraint(&named))
+                    .filter(|named| crate::impls::head_matches(named, &target, &eq))
+                    .and_then(|named| {
+                        crate::impls::realized_assoc_default(
+                            self.db,
+                            &named,
+                            &base_interned,
+                            member,
+                        )
+                    }),
+            );
         }
-        ProjectionStep::Opaque
+        step(
+            crate::impls::resolve_impl(self.db, &base_interned, &target)
+                .and_then(|resolved| crate::impls::resolved_pin(self.db, &resolved, member)),
+        )
     }
 }
