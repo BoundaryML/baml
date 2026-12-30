@@ -4,7 +4,7 @@ expression: output
 ---
 field model  llm/models.baml:3-3
 
-    model string
+    model: string
 
 container:
   class            Config                           llm/models.baml:2

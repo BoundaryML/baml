@@ -14,199 +14,199 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0010
 
   × invalid syntax
-   ╭─[nested.baml:8:15]
- 8 │   field (NFoo @alias("inner"))[]
-   ·               ┬
-   ·               ╰── Unexpected '@' in type expression
+   ╭─[nested.baml:8:16]
+ 8 │   field: (NFoo @alias("inner"))[]
+   ·                ┬
+   ·                ╰── Unexpected '@' in type expression
    ╰────
 
   [parse] E0010
 
   × invalid syntax
-    ╭─[nested.baml:12:15]
- 12 │   field (NFoo @stream.done)[]
-    ·               ┬
-    ·               ╰── Unexpected '@' in type expression
+    ╭─[nested.baml:12:16]
+ 12 │   field: (NFoo @stream.done)[]
+    ·                ┬
+    ·                ╰── Unexpected '@' in type expression
     ╰────
 
   [hir] E0171
 
   × type `map` expects 2 type argument(s), got 1
-    ╭─[nested.baml:16:9]
- 16 │   field map<NFoo @alias("key"), NBar>
-    ·         ────┬───
-    ·             ╰── invalid builtin type arguments
+    ╭─[nested.baml:16:10]
+ 16 │   field: map<NFoo @alias("key"), NBar>
+    ·          ────┬───
+    ·              ╰── invalid builtin type arguments
     ╰────
 
   [parse] E0010
 
   × invalid syntax
-    ╭─[nested.baml:16:18]
- 16 │   field map<NFoo @alias("key"), NBar>
-    ·                  ──────┬──────
-    ·                        ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
+    ╭─[nested.baml:16:19]
+ 16 │   field: map<NFoo @alias("key"), NBar>
+    ·                   ──────┬──────
+    ·                         ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
     ╰────
 
   [parse] E0010
 
   × unexpected token
-    ╭─[nested.baml:16:18]
- 16 │   field map<NFoo @alias("key"), NBar>
-    ·                  ┬
-    ·                  ╰── expected `'>'`, found `'@'`
+    ╭─[nested.baml:16:19]
+ 16 │   field: map<NFoo @alias("key"), NBar>
+    ·                   ┬
+    ·                   ╰── expected `'>'`, found `'@'`
     ╰────
 
   [parse] E0010
 
   × invalid syntax
-    ╭─[nested.baml:16:33]
- 16 │   field map<NFoo @alias("key"), NBar>
-    ·                                 ──┬─
-    ·                                   ╰── field 'NBar' is missing a type annotation
+    ╭─[nested.baml:16:38]
+ 16 │   field: map<NFoo @alias("key"), NBar>
+    ·                                      ┬
+    ·                                      ╰── unmatched `>` in type expression (found 1 extra)
+    ╰────
+
+  [parse] E0010
+
+  × unexpected token
+    ╭─[nested.baml:16:38]
+ 16 │   field: map<NFoo @alias("key"), NBar>
+    ·                                      ┬
+    ·                                      ╰── expected `':'`, found `'>'`
+    ╰────
+
+  [hir] E0171
+
+  × type `map` expects 2 type argument(s), got 1
+    ╭─[nested.baml:20:10]
+ 20 │   field: map<NFoo @stream.done, NBar>
+    ·          ────┬───
+    ·              ╰── invalid builtin type arguments
     ╰────
 
   [parse] E0010
 
   × invalid syntax
-    ╭─[nested.baml:16:37]
- 16 │   field map<NFoo @alias("key"), NBar>
+    ╭─[nested.baml:20:19]
+ 20 │   field: map<NFoo @stream.done, NBar>
+    ·                   ──────┬─────
+    ·                         ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
+    ╰────
+
+  [parse] E0010
+
+  × unexpected token
+    ╭─[nested.baml:20:19]
+ 20 │   field: map<NFoo @stream.done, NBar>
+    ·                   ┬
+    ·                   ╰── expected `'>'`, found `'@'`
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[nested.baml:20:37]
+ 20 │   field: map<NFoo @stream.done, NBar>
     ·                                     ┬
     ·                                     ╰── unmatched `>` in type expression (found 1 extra)
     ╰────
 
-  [hir] E0171
-
-  × type `map` expects 2 type argument(s), got 1
-    ╭─[nested.baml:20:9]
- 20 │   field map<NFoo @stream.done, NBar>
-    ·         ────┬───
-    ·             ╰── invalid builtin type arguments
-    ╰────
-
-  [parse] E0010
-
-  × invalid syntax
-    ╭─[nested.baml:20:18]
- 20 │   field map<NFoo @stream.done, NBar>
-    ·                  ──────┬─────
-    ·                        ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
-    ╰────
-
   [parse] E0010
 
   × unexpected token
-    ╭─[nested.baml:20:18]
- 20 │   field map<NFoo @stream.done, NBar>
-    ·                  ┬
-    ·                  ╰── expected `'>'`, found `'@'`
+    ╭─[nested.baml:20:37]
+ 20 │   field: map<NFoo @stream.done, NBar>
+    ·                                     ┬
+    ·                                     ╰── expected `':'`, found `'>'`
     ╰────
 
   [parse] E0010
 
   × invalid syntax
-    ╭─[nested.baml:20:32]
- 20 │   field map<NFoo @stream.done, NBar>
-    ·                                ──┬─
-    ·                                  ╰── field 'NBar' is missing a type annotation
+    ╭─[nested.baml:24:16]
+ 24 │   field: (NFoo @alias("inner") | NBar)[]
+    ·                ┬
+    ·                ╰── Unexpected '@' in type expression
     ╰────
 
   [parse] E0010
 
   × invalid syntax
-    ╭─[nested.baml:20:36]
- 20 │   field map<NFoo @stream.done, NBar>
-    ·                                    ┬
-    ·                                    ╰── unmatched `>` in type expression (found 1 extra)
+    ╭─[nested.baml:28:16]
+ 28 │   field: (NFoo @alias("inner"))[] @stream.done
+    ·                ┬
+    ·                ╰── Unexpected '@' in type expression
     ╰────
 
   [parse] E0010
 
   × invalid syntax
-    ╭─[nested.baml:24:15]
- 24 │   field (NFoo @alias("inner") | NBar)[]
-    ·               ┬
-    ·               ╰── Unexpected '@' in type expression
+    ╭─[nested.baml:28:35]
+ 28 │   field: (NFoo @alias("inner"))[] @stream.done
+    ·                                   ──────┬─────
+    ·                                         ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
     ╰────
 
   [parse] E0010
 
   × invalid syntax
-    ╭─[nested.baml:28:15]
- 28 │   field (NFoo @alias("inner"))[] @stream.done
-    ·               ┬
-    ·               ╰── Unexpected '@' in type expression
+    ╭─[nested.baml:32:16]
+ 32 │   field: (NFoo @alias("inner")) @alias("outer")
+    ·                ┬
+    ·                ╰── Unexpected '@' in type expression
     ╰────
 
   [parse] E0010
 
   × invalid syntax
-    ╭─[nested.baml:28:34]
- 28 │   field (NFoo @alias("inner"))[] @stream.done
-    ·                                  ──────┬─────
+    ╭─[nested.baml:32:33]
+ 32 │   field: (NFoo @alias("inner")) @alias("outer")
+    ·                                 ───────┬───────
     ·                                        ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
     ╰────
 
-  [parse] E0010
-
-  × invalid syntax
-    ╭─[nested.baml:32:15]
- 32 │   field (NFoo @alias("inner")) @alias("outer")
-    ·               ┬
-    ·               ╰── Unexpected '@' in type expression
-    ╰────
-
-  [parse] E0010
-
-  × invalid syntax
-    ╭─[nested.baml:32:32]
- 32 │   field (NFoo @alias("inner")) @alias("outer")
-    ·                                ───────┬───────
-    ·                                       ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
-    ╰────
-
   [hir] E0171
 
   × type `map` expects 2 type argument(s), got 1
-    ╭─[nested.baml:36:21]
- 36 │   field map<string, map<NFoo @alias("key"), NBar>>
-    ·                     ────┬───
-    ·                         ╰── invalid builtin type arguments
+    ╭─[nested.baml:36:22]
+ 36 │   field: map<string, map<NFoo @alias("key"), NBar>>
+    ·                      ────┬───
+    ·                          ╰── invalid builtin type arguments
     ╰────
 
   [parse] E0010
 
   × invalid syntax
-    ╭─[nested.baml:36:30]
- 36 │   field map<string, map<NFoo @alias("key"), NBar>>
-    ·                              ──────┬──────
-    ·                                    ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
+    ╭─[nested.baml:36:31]
+ 36 │   field: map<string, map<NFoo @alias("key"), NBar>>
+    ·                               ──────┬──────
+    ·                                     ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
     ╰────
 
   [parse] E0010
 
   × unexpected token
-    ╭─[nested.baml:36:30]
- 36 │   field map<string, map<NFoo @alias("key"), NBar>>
-    ·                              ┬
-    ·                              ╰── expected `'>'`, found `'@'`
+    ╭─[nested.baml:36:31]
+ 36 │   field: map<string, map<NFoo @alias("key"), NBar>>
+    ·                               ┬
+    ·                               ╰── expected `'>'`, found `'@'`
     ╰────
 
   [parse] E0010
 
   × invalid syntax
-    ╭─[nested.baml:36:45]
- 36 │   field map<string, map<NFoo @alias("key"), NBar>>
-    ·                                             ──┬─
-    ·                                               ╰── field 'NBar' is missing a type annotation
+    ╭─[nested.baml:36:50]
+ 36 │   field: map<string, map<NFoo @alias("key"), NBar>>
+    ·                                                  ─┬
+    ·                                                   ╰── unmatched `>` in type expression (found 2 extra)
     ╰────
 
   [parse] E0010
 
-  × invalid syntax
-    ╭─[nested.baml:36:49]
- 36 │   field map<string, map<NFoo @alias("key"), NBar>>
-    ·                                                 ─┬
-    ·                                                  ╰── unmatched `>` in type expression (found 2 extra)
+  × unexpected token
+    ╭─[nested.baml:36:50]
+ 36 │   field: map<string, map<NFoo @alias("key"), NBar>>
+    ·                                                  ┬
+    ·                                                  ╰── expected `':'`, found `'>'`
     ╰────
 
   [parse] E0010
@@ -356,125 +356,116 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0010
 
   × invalid syntax
-   ╭─[unions.baml:9:17]
- 9 │   field UA | UB @stream.done | UC
-   ·                 ──────┬─────
-   ·                       ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
+   ╭─[unions.baml:9:18]
+ 9 │   field: UA | UB @stream.done | UC
+   ·                  ──────┬─────
+   ·                        ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
    ╰────
 
   [parse] E0010
 
   × unexpected token
-   ╭─[unions.baml:9:30]
- 9 │   field UA | UB @stream.done | UC
-   ·                              ┬
-   ·                              ╰── expected `Unexpected token in class body`, found `'|'`
+   ╭─[unions.baml:9:31]
+ 9 │   field: UA | UB @stream.done | UC
+   ·                               ┬
+   ·                               ╰── expected `Unexpected token in class body`, found `'|'`
    ╰────
 
   [parse] E0010
 
-  × invalid syntax
-   ╭─[unions.baml:9:32]
- 9 │   field UA | UB @stream.done | UC
-   ·                                ─┬
-   ·                                 ╰── field 'UC' is missing a type annotation
-   ╰────
+  × unexpected token
+    ╭─[unions.baml:10:1]
+ 10 │ }
+    · ┬
+    · ╰── expected `':'`, found `'}'`
+    ╰────
 
   [parse] E0010
 
   × invalid syntax
-    ╭─[unions.baml:13:12]
- 13 │   field UA @alias("first") | UB | UC
-    ·            ───────┬───────
-    ·                   ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
+    ╭─[unions.baml:13:13]
+ 13 │   field: UA @alias("first") | UB | UC
+    ·             ───────┬───────
+    ·                    ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
     ╰────
 
   [parse] E0010
 
   × unexpected token
-    ╭─[unions.baml:13:28]
- 13 │   field UA @alias("first") | UB | UC
-    ·                            ┬
-    ·                            ╰── expected `Unexpected token in class body`, found `'|'`
-    ╰────
-
-  [parse] E0010
-
-  × invalid syntax
-    ╭─[unions.baml:13:30]
- 13 │   field UA @alias("first") | UB | UC
-    ·                              ─┬
-    ·                               ╰── field 'UB' is missing a type annotation
+    ╭─[unions.baml:13:29]
+ 13 │   field: UA @alias("first") | UB | UC
+    ·                             ┬
+    ·                             ╰── expected `Unexpected token in class body`, found `'|'`
     ╰────
 
   [parse] E0010
 
   × unexpected token
-    ╭─[unions.baml:13:33]
- 13 │   field UA @alias("first") | UB | UC
-    ·                                 ┬
-    ·                                 ╰── expected `Unexpected token in class body`, found `'|'`
-    ╰────
-
-  [parse] E0010
-
-  × invalid syntax
-    ╭─[unions.baml:13:35]
- 13 │   field UA @alias("first") | UB | UC
-    ·                                   ─┬
-    ·                                    ╰── field 'UC' is missing a type annotation
-    ╰────
-
-  [parse] E0010
-
-  × invalid syntax
-    ╭─[unions.baml:17:17]
- 17 │   field UA | UB @stream.done | UC @alias("trailing")
-    ·                 ──────┬─────
-    ·                       ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
+    ╭─[unions.baml:13:34]
+ 13 │   field: UA @alias("first") | UB | UC
+    ·                                  ┬
+    ·                                  ╰── expected `':'`, found `'|'`
     ╰────
 
   [parse] E0010
 
   × unexpected token
-    ╭─[unions.baml:17:30]
- 17 │   field UA | UB @stream.done | UC @alias("trailing")
-    ·                              ┬
-    ·                              ╰── expected `Unexpected token in class body`, found `'|'`
+    ╭─[unions.baml:14:1]
+ 14 │ }
+    · ┬
+    · ╰── expected `':'`, found `'}'`
     ╰────
 
   [parse] E0010
 
   × invalid syntax
-    ╭─[unions.baml:17:32]
- 17 │   field UA | UB @stream.done | UC @alias("trailing")
-    ·                                ─┬
-    ·                                 ╰── field 'UC' is missing a type annotation
+    ╭─[unions.baml:17:18]
+ 17 │   field: UA | UB @stream.done | UC @alias("trailing")
+    ·                  ──────┬─────
+    ·                        ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
+    ╰────
+
+  [parse] E0010
+
+  × unexpected token
+    ╭─[unions.baml:17:31]
+ 17 │   field: UA | UB @stream.done | UC @alias("trailing")
+    ·                               ┬
+    ·                               ╰── expected `Unexpected token in class body`, found `'|'`
     ╰────
 
   [parse] E0010
 
   × invalid syntax
-    ╭─[unions.baml:17:35]
- 17 │   field UA | UB @stream.done | UC @alias("trailing")
-    ·                                   ─────────┬────────
-    ·                                            ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
+    ╭─[unions.baml:17:36]
+ 17 │   field: UA | UB @stream.done | UC @alias("trailing")
+    ·                                    ─────────┬────────
+    ·                                             ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
+    ╰────
+
+  [parse] E0010
+
+  × unexpected token
+    ╭─[unions.baml:17:36]
+ 17 │   field: UA | UB @stream.done | UC @alias("trailing")
+    ·                                    ┬
+    ·                                    ╰── expected `':'`, found `'@'`
     ╰────
 
   [parse] E0010
 
   × invalid syntax
-    ╭─[unions.baml:21:18]
- 21 │   field UA | (UB @alias("last"))
-    ·                  ┬
-    ·                  ╰── Unexpected '@' in type expression
+    ╭─[unions.baml:21:19]
+ 21 │   field: UA | (UB @alias("last"))
+    ·                   ┬
+    ·                   ╰── Unexpected '@' in type expression
     ╰────
 
   [parse] E0010
 
   × invalid syntax
-    ╭─[unions.baml:25:18]
- 25 │   field (UA | UB @alias("inner"))
-    ·                  ┬
-    ·                  ╰── Unexpected '@' in type expression
+    ╭─[unions.baml:25:19]
+ 25 │   field: (UA | UB @alias("inner"))
+    ·                   ┬
+    ·                   ╰── Unexpected '@' in type expression
     ╰────

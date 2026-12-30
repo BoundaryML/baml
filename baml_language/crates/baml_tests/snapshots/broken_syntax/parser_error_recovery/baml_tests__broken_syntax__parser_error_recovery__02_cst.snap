@@ -2,13 +2,13 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === invalid_syntax.baml ===
-SourceFile@0..181
+SourceFile@0..182
   items: ClassDef@0..5
     kw: Class "class" @0..5
     name: <missing @6>
     l: <missing @6>
     r: <missing @6>
-  items: Bogus@6..58
+  items: Bogus@6..59
     tokens: Integer "123" @6..9
     tokens: Word "Invalid" @9..16
     tokens: Whitespace " " @16..17
@@ -18,195 +18,203 @@ SourceFile@0..181
     tokens: Newline "\n" @41..42
     tokens: Whitespace "  " @42..44
     tokens: Word "field" @44..49
-    tokens: Whitespace " " @49..50
-    tokens: Word "string" @50..56
-    tokens: Newline "\n" @56..57
-    tokens: RBrace "}" @57..58
-  items: EnumDef@60..130
-    kw: Enum "enum" @60..64
-    name: Name@65..71
-      token: Word "Status" @65..71
-    l: LBrace "{" @72..73
-    members: EnumVariant@76..82
-      name: Name@76..82
-        token: Word "ACTIVE" @76..82
-    members: EnumVariant@85..93
-      name: Name@85..93
-        token: Word "INACTIVE" @85..93
-    members: EnumVariant@94..101
-      name: Name@94..101
-        token: Word "PENDING" @94..101
-    r: RBrace "}" @129..130
-  items: FunctionDef@132..181
-    kw: Function "function" @132..140
-    name: Name@141..144
-      token: Word "Foo" @141..144
-    params: ParamList@144..146
-      l: LParen "(" @144..145
-      r: RParen ")" @145..146
-    ret: ReturnType@147..149
-      arrow: Arrow "->" @147..149
-      ty: <missing @150>
-    body: Block@150..181
-      l: LBrace "{" @150..151
-      tail: LiteralExpr@178..179
-        token: Integer "1" @178..179
-      r: RBrace "}" @180..181
+    tokens: Colon ":" @49..50
+    tokens: Whitespace " " @50..51
+    tokens: Word "string" @51..57
+    tokens: Newline "\n" @57..58
+    tokens: RBrace "}" @58..59
+  items: EnumDef@61..131
+    kw: Enum "enum" @61..65
+    name: Name@66..72
+      token: Word "Status" @66..72
+    l: LBrace "{" @73..74
+    members: EnumVariant@77..83
+      name: Name@77..83
+        token: Word "ACTIVE" @77..83
+    members: EnumVariant@86..94
+      name: Name@86..94
+        token: Word "INACTIVE" @86..94
+    members: EnumVariant@95..102
+      name: Name@95..102
+        token: Word "PENDING" @95..102
+    r: RBrace "}" @130..131
+  items: FunctionDef@133..182
+    kw: Function "function" @133..141
+    name: Name@142..145
+      token: Word "Foo" @142..145
+    params: ParamList@145..147
+      l: LParen "(" @145..146
+      r: RParen ")" @146..147
+    ret: ReturnType@148..150
+      arrow: Arrow "->" @148..150
+      ty: <missing @151>
+    body: Block@151..182
+      l: LBrace "{" @151..152
+      tail: LiteralExpr@179..180
+        token: Integer "1" @179..180
+      r: RBrace "}" @181..182
 error @6..9: expected class name, found integer
 error @6..9: expected '{', found integer
 error @6..9: expected top-level declaration, found integer
-error @150..151: expected type, found '{'
+error @151..152: expected type, found '{'
 === missing_braces.baml ===
-SourceFile@0..118
-  items: ClassDef@0..26
+SourceFile@0..120
+  items: ClassDef@0..27
     kw: Class "class" @0..5
     name: Name@6..10
       token: Word "User" @6..10
     l: LBrace "{" @11..12
-    members: Field@15..26
+    members: Field@15..27
       name: Name@15..19
         token: Word "name" @15..19
-      ty: PathType@20..26
-        head: Name@20..26
-          token: Word "string" @20..26
-    r: <missing @55>
-  items: ClassDef@55..118
-    kw: Class "class" @55..60
-    name: Name@61..68
-      token: Word "Another" @61..68
-    l: LBrace "{" @69..70
-    members: Field@107..116
-      name: Name@107..112
-        token: Word "field" @107..112
-      ty: PathType@113..116
-        head: Name@113..116
-          token: Word "int" @113..116
-    r: RBrace "}" @117..118
-error @55..60: expected '}', found class
+      colon: Colon ":" @19..20
+      ty: PathType@21..27
+        head: Name@21..27
+          token: Word "string" @21..27
+    r: <missing @56>
+  items: ClassDef@56..120
+    kw: Class "class" @56..61
+    name: Name@62..69
+      token: Word "Another" @62..69
+    l: LBrace "{" @70..71
+    members: Field@108..118
+      name: Name@108..113
+        token: Word "field" @108..113
+      colon: Colon ":" @113..114
+      ty: PathType@115..118
+        head: Name@115..118
+          token: Word "int" @115..118
+    r: RBrace "}" @119..120
+error @56..61: expected '}', found class
 === partial_input.baml ===
-SourceFile@54..589
-  items: ClassDef@54..324
+SourceFile@54..593
+  items: ClassDef@54..328
     kw: Class "class" @54..59
     name: Name@60..67
       token: Word "Partial" @60..67
     l: LBrace "{" @68..69
-    members: Field@72..82
+    members: Field@72..83
       name: Name@72..78
         token: Word "field1" @72..78
-      ty: PathType@79..82
-        head: Name@79..82
-          token: Word "str" @79..82
-    members: Field@110..116
-      name: Name@110..116
-        token: Word "field2" @110..116
-      ty: <missing @110>
-    members: Field@145..187
-      docs: Attribute@145..146
-        at: At "@" @145..146
-        path: <missing @145>
-      name: Name@174..180
-        token: Word "field3" @174..180
-      ty: PathType@181..187
-        head: Name@181..187
-          token: Word "string" @181..187
-    members: Field@190..236
-      docs: Attribute@190..229
-        at: At "@" @190..191
-        path: DottedName@191..196
-          head: Name@191..196
-            token: Word "alias" @191..196
-        args: ArgList@196..229
-          l: LParen "(" @196..197
-          args: Arg@223..229
-            value: PathExpr@223..229
-              head: Name@223..229
-                token: Word "field4" @223..229
-          r: <missing @230>
-      name: Name@230..236
-        token: Word "string" @230..236
-      ty: <missing @230>
-    members: Field@309..322
-      name: Name@309..315
-        token: Word "field5" @309..315
-      ty: PathType@316..322
-        head: Name@316..322
-          token: Word "string" @316..322
-    r: RBrace "}" @323..324
-  items: FunctionDef@326..394
-    kw: Function "function" @326..334
-    name: Name@335..345
-      token: Word "Incomplete" @335..345
-    params: ParamList@345..394
-      l: LParen "(" @345..346
-      params: Param@380..394
-        name: Name@380..386
-          token: Word "param1" @380..386
-        ascription: TypeAscription@386..394
-          colon: Colon ":" @386..387
-          ty: PathType@388..394
-            head: Name@388..394
-              token: Word "string" @388..394
-      r: <missing @396>
-    ret: <missing @396>
-    body: <missing @396>
-  items: FunctionDef@396..479
-    kw: Function "function" @396..404
-    name: Name@405..417
-      token: Word "NextFunction" @405..417
-    params: ParamList@417..419
-      l: LParen "(" @417..418
-      r: RParen ")" @418..419
-    ret: ReturnType@420..429
-      arrow: Arrow "->" @420..422
-      ty: PathType@423..429
-        head: Name@423..429
-          token: Word "string" @423..429
-    body: Block@430..479
-      l: LBrace "{" @430..431
-      tail: ReturnExpr@462..477
-        kw: Return "return" @462..468
-        value: StringLit@469..477
-          token: String "\"parsed\"" @469..477
-      r: RBrace "}" @478..479
-  items: EnumDef@481..516
-    kw: Enum "enum" @481..485
-    name: Name@510..516
-      token: Word "VALUE1" @510..516
-    l: <missing @519>
-    r: <missing @519>
-  items: Bogus@519..527
-    tokens: Word "VALUE2" @519..525
-    tokens: Newline "\n" @525..526
-    tokens: RBrace "}" @526..527
-  items: EnumDef@529..589
-    kw: Enum "enum" @529..533
-    name: Name@534..543
-      token: Word "ValidEnum" @534..543
-    l: LBrace "{" @544..545
-    members: EnumVariant@570..577
-      name: Name@570..577
-        token: Word "OPTION1" @570..577
-    members: EnumVariant@580..587
-      name: Name@580..587
-        token: Word "OPTION2" @580..587
-    r: RBrace "}" @588..589
-error @110..116: field 'field2' is missing a type annotation
-error @145..146: attribute is missing a name
-error @230..236: expected ')', found identifier
-error @230..236: field 'string' is missing a type annotation
-error @396..404: expected ')', found function
-error @396..404: expected return type (->), found function
-error @396..404: expected function body, found function
-error @519..525: expected '{', found identifier
-error @519..525: expected top-level declaration, found identifier
+      colon: Colon ":" @78..79
+      ty: PathType@80..83
+        head: Name@80..83
+          token: Word "str" @80..83
+    members: Field@111..117
+      name: Name@111..117
+        token: Word "field2" @111..117
+      colon: <missing @146>
+      ty: <missing @146>
+    members: Field@146..189
+      docs: Attribute@146..147
+        at: At "@" @146..147
+        path: <missing @146>
+      name: Name@175..181
+        token: Word "field3" @175..181
+      colon: Colon ":" @181..182
+      ty: PathType@183..189
+        head: Name@183..189
+          token: Word "string" @183..189
+    members: Bogus@192..231
+      tokens: At "@" @192..193
+      tokens: Word "alias" @193..198
+      tokens: LParen "(" @198..199
+      tokens: Whitespace "  " @199..201
+      tokens: LineComment "// Unclosed attribute" @201..222
+      tokens: Newline "\n" @222..223
+      tokens: Whitespace "  " @223..225
+      tokens: Word "field4" @225..231
+    members: Bogus@231..232
+      tokens: Colon ":" @231..232
+    members: Field@233..239
+      name: Name@233..239
+        token: Word "string" @233..239
+      colon: <missing @312>
+      ty: <missing @312>
+    members: Field@312..326
+      name: Name@312..318
+        token: Word "field5" @312..318
+      colon: Colon ":" @318..319
+      ty: PathType@320..326
+        head: Name@320..326
+          token: Word "string" @320..326
+    r: RBrace "}" @327..328
+  items: FunctionDef@330..398
+    kw: Function "function" @330..338
+    name: Name@339..349
+      token: Word "Incomplete" @339..349
+    params: ParamList@349..398
+      l: LParen "(" @349..350
+      params: Param@384..398
+        name: Name@384..390
+          token: Word "param1" @384..390
+        ascription: TypeAscription@390..398
+          colon: Colon ":" @390..391
+          ty: PathType@392..398
+            head: Name@392..398
+              token: Word "string" @392..398
+      r: <missing @400>
+    ret: <missing @400>
+    body: <missing @400>
+  items: FunctionDef@400..483
+    kw: Function "function" @400..408
+    name: Name@409..421
+      token: Word "NextFunction" @409..421
+    params: ParamList@421..423
+      l: LParen "(" @421..422
+      r: RParen ")" @422..423
+    ret: ReturnType@424..433
+      arrow: Arrow "->" @424..426
+      ty: PathType@427..433
+        head: Name@427..433
+          token: Word "string" @427..433
+    body: Block@434..483
+      l: LBrace "{" @434..435
+      tail: ReturnExpr@466..481
+        kw: Return "return" @466..472
+        value: StringLit@473..481
+          token: String "\"parsed\"" @473..481
+      r: RBrace "}" @482..483
+  items: EnumDef@485..520
+    kw: Enum "enum" @485..489
+    name: Name@514..520
+      token: Word "VALUE1" @514..520
+    l: <missing @523>
+    r: <missing @523>
+  items: Bogus@523..531
+    tokens: Word "VALUE2" @523..529
+    tokens: Newline "\n" @529..530
+    tokens: RBrace "}" @530..531
+  items: EnumDef@533..593
+    kw: Enum "enum" @533..537
+    name: Name@538..547
+      token: Word "ValidEnum" @538..547
+    l: LBrace "{" @548..549
+    members: EnumVariant@574..581
+      name: Name@574..581
+        token: Word "OPTION1" @574..581
+    members: EnumVariant@584..591
+      name: Name@584..591
+        token: Word "OPTION2" @584..591
+    r: RBrace "}" @592..593
+error @146..147: expected ':', found '@'
+error @146..147: attribute is missing a name
+error @192..231: attributes must directly precede the class, enum, field or variant they annotate
+error @231..232: expected Unexpected token in class body, found ':'
+error @312..318: expected ':', found identifier
+error @400..408: expected ')', found function
+error @400..408: expected return type (->), found function
+error @400..408: expected function body, found function
+error @523..529: expected '{', found identifier
+error @523..529: expected top-level declaration, found identifier
 === unclosed_string.baml ===
-SourceFile@0..176
-  items: ClassDef@0..176
+SourceFile@0..179
+  items: ClassDef@0..179
     kw: Class "class" @0..5
     name: Name@6..10
       token: Word "Test" @6..10
     l: LBrace "{" @11..12
-    members: Field@15..54
+    members: Field@15..55
       docs: Attribute@15..38
         at: At "@" @15..16
         path: DottedName@16..21
@@ -220,32 +228,37 @@ SourceFile@0..176
           r: RParen ")" @37..38
       name: Name@41..47
         token: Word "field1" @41..47
-      ty: PathType@48..54
-        head: Name@48..54
-          token: Word "string" @48..54
-    members: Field@57..121
-      docs: Attribute@57..107
-        at: At "@" @57..58
-        path: DottedName@58..63
-          head: Name@58..63
-            token: Word "alias" @58..63
-        args: ArgList@63..107
-          l: LParen "(" @63..64
-          args: Arg@64..107
-            value: StringLit@64..107
-              token: String "\"unclosed string\n  field2 string\n  @alias(\"" @64..107
-          r: <missing @107>
-      name: Name@107..114
-        token: Word "another" @107..114
-      ty: PathType@115..121
-        head: Name@115..121
-          token: Word "closed" @115..121
-    members: Field@122..176
-      name: Name@122..128
-        token: Word "string" @122..128
-      ty: LiteralType@128..176
-        value: UnclosedString "\")  // Should still parse this\n  field3 string\n}" @128..176
-    r: <missing @176>
-error @107..114: expected ')', found identifier
-error @176..176: expected Unclosed string literal, found EOF
-error @176..176: expected '}', found EOF
+      colon: Colon ":" @47..48
+      ty: PathType@49..55
+        head: Name@49..55
+          token: Word "string" @49..55
+    members: Field@58..123
+      docs: Attribute@58..109
+        at: At "@" @58..59
+        path: DottedName@59..64
+          head: Name@59..64
+            token: Word "alias" @59..64
+        args: ArgList@64..109
+          l: LParen "(" @64..65
+          args: Arg@65..109
+            value: StringLit@65..109
+              token: String "\"unclosed string\n  field2: string\n  @alias(\"" @65..109
+          r: <missing @109>
+      name: Name@109..116
+        token: Word "another" @109..116
+      colon: <missing @117>
+      ty: PathType@117..123
+        head: Name@117..123
+          token: Word "closed" @117..123
+    members: Field@124..179
+      name: Name@124..130
+        token: Word "string" @124..130
+      colon: <missing @130>
+      ty: LiteralType@130..179
+        value: UnclosedString "\")  // Should still parse this\n  field3: string\n}" @130..179
+    r: <missing @179>
+error @109..116: expected ')', found identifier
+error @117..123: expected ':', found identifier
+error @130..179: expected ':', found '"'
+error @179..179: expected Unclosed string literal, found EOF
+error @179..179: expected '}', found EOF

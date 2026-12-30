@@ -404,6 +404,7 @@ SourceFile@0..747
       params: Param@703..717
         name: <missing @703>
         ascription: TypeAscription@703..717
+          colon: <missing @703>
           ty: ParenType@703..717
             l: LParen "(" @703..704
             inner: <missing @704>
@@ -455,6 +456,7 @@ error @555..556: expected expression, found ','
 error @640..641: expected initializer (=), found ':'
 error @640..641: expected expression, found ':'
 error @703..704: expected parameter name, found '('
+error @703..704: expected ':', found '('
 error @704..707: expected type, found let
 error @704..707: Unexpected 'let' in type expression
 error @717..718: expected ')', found ':'

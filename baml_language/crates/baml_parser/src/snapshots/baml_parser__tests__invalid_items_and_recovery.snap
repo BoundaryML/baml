@@ -1,9 +1,9 @@
 ---
 source: crates/baml_parser/src/tests.rs
-expression: "tree(\"classs Oops { a int }\\ntyppe Two = int\\n\")"
+expression: "tree(\"classs Oops { a: int }\\ntyppe Two = int\\n\")"
 ---
-SourceFile@0..37
-  items: Bogus@0..21
+SourceFile@0..38
+  items: Bogus@0..22
     tokens: Word "classs" @0..6
     tokens: Whitespace " " @6..7
     tokens: Word "Oops" @7..11
@@ -11,18 +11,19 @@ SourceFile@0..37
     tokens: LBrace "{" @12..13
     tokens: Whitespace " " @13..14
     tokens: Word "a" @14..15
-    tokens: Whitespace " " @15..16
-    tokens: Word "int" @16..19
-    tokens: Whitespace " " @19..20
-    tokens: RBrace "}" @20..21
-  items: Bogus@22..37
-    tokens: Word "typpe" @22..27
-    tokens: Whitespace " " @27..28
-    tokens: Word "Two" @28..31
-    tokens: Whitespace " " @31..32
-    tokens: Equals "=" @32..33
-    tokens: Whitespace " " @33..34
-    tokens: Word "int" @34..37
+    tokens: Colon ":" @15..16
+    tokens: Whitespace " " @16..17
+    tokens: Word "int" @17..20
+    tokens: Whitespace " " @20..21
+    tokens: RBrace "}" @21..22
+  items: Bogus@23..38
+    tokens: Word "typpe" @23..28
+    tokens: Whitespace " " @28..29
+    tokens: Word "Two" @29..32
+    tokens: Whitespace " " @32..33
+    tokens: Equals "=" @33..34
+    tokens: Whitespace " " @34..35
+    tokens: Word "int" @35..38
 ---
 InvalidSyntax { message: "unknown keyword `classs`; expected a top-level declaration", range: 0..6 }
-InvalidSyntax { message: "unknown keyword `typpe`; expected a top-level declaration", range: 22..27 }
+InvalidSyntax { message: "unknown keyword `typpe`; expected a top-level declaration", range: 23..28 }

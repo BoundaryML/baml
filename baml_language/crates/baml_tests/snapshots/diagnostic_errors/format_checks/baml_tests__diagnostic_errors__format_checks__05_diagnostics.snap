@@ -257,112 +257,112 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0015
 
   × unknown tag `stream.not_null`
-    ╭─[class_decls.baml:39:6]
- 39 │     @stream.not_null
+    ╭─[class_decls.baml:33:6]
+ 33 │     @stream.not_null
     ·      ───────────────
     ╰────
 
   [type] E0015
 
   × unknown tag `streaming`
-    ╭─[class_decls.baml:83:2]
- 83 │ @streaming
+    ╭─[class_decls.baml:77:2]
+ 77 │ @streaming
     ·  ─────────
     ╰────
 
   [type] E0015
 
   × unknown tag `first`
-    ╭─[class_decls.baml:89:2]
- 89 │ @first
+    ╭─[class_decls.baml:83:2]
+ 83 │ @first
     ·  ─────
     ╰────
 
   [type] E0015
 
   × unknown tag `streaming`
-    ╭─[class_decls.baml:90:2]
- 90 │ @streaming
+    ╭─[class_decls.baml:84:2]
+ 84 │ @streaming
     ·  ─────────
     ╰────
 
   [type] E0015
 
   × unknown tag `description`
-     ╭─[class_decls.baml:135:6]
- 135 │     @description // 8 attr name trailing
+     ╭─[class_decls.baml:129:6]
+ 129 │     @description // 8 attr name trailing
      ·      ───────────
      ╰────
 
   [type] E0015
 
   × unknown tag `description`
-     ╭─[class_decls.baml:153:6]
- 153 │     @description /* 8 attr name trailing */
+     ╭─[class_decls.baml:147:6]
+ 147 │     @description /* 8 attr name trailing */
      ·      ───────────
      ╰────
 
   [type] E0015
 
   × unknown tag `description`
-     ╭─[class_decls.baml:171:6]
- 171 │     @description // 27 attr name trailing
+     ╭─[class_decls.baml:165:6]
+ 165 │     @description // 27 attr name trailing
      ·      ───────────
      ╰────
 
   [type] E0015
 
   × unknown tag `description`
-     ╭─[class_decls.baml:206:6]
- 206 │     @description /* 27 attr name trailing */
+     ╭─[class_decls.baml:200:6]
+ 200 │     @description /* 27 attr name trailing */
      ·      ───────────
      ╰────
 
   [type] E0015
 
   × unknown tag `description`
-     ╭─[class_decls.baml:241:6]
- 241 │     @description // 8 first attr name trailing
+     ╭─[class_decls.baml:235:6]
+ 235 │     @description // 8 first attr name trailing
      ·      ───────────
      ╰────
 
   [type] E0015
 
   × unknown tag `alias`
-     ╭─[class_decls.baml:247:6]
- 247 │     @alias // 14 second attr name trailing
+     ╭─[class_decls.baml:241:6]
+ 241 │     @alias // 14 second attr name trailing
      ·      ─────
      ╰────
 
   [type] E0015
 
   × unknown tag `description`
-     ╭─[class_decls.baml:265:6]
- 265 │     @description /* 8 first attr name trailing */
+     ╭─[class_decls.baml:259:6]
+ 259 │     @description /* 8 first attr name trailing */
      ·      ───────────
      ╰────
 
   [type] E0015
 
   × unknown tag `alias`
-     ╭─[class_decls.baml:271:6]
- 271 │     @alias /* 14 second attr name trailing */
+     ╭─[class_decls.baml:265:6]
+ 265 │     @alias /* 14 second attr name trailing */
      ·      ─────
      ╰────
 
   [type] E0015
 
   × unknown tag `stream.not_null`
-     ╭─[class_decls.baml:306:6]
- 306 │     @stream.not_null
+     ╭─[class_decls.baml:300:6]
+ 300 │     @stream.not_null
      ·      ───────────────
      ╰────
 
   [type] E0015
 
   × unknown tag `stream.with_state`
-     ╭─[class_decls.baml:308:6]
- 308 │     @stream.with_state
+     ╭─[class_decls.baml:302:6]
+ 302 │     @stream.with_state
      ·      ─────────────────
      ╰────
 
@@ -514,8 +514,8 @@ source: crates/baml_tests/src/generated_tests.rs
      ·                ╰── duplicate enum definition
      ╰────
   ├─▶   ☞ first defined as class here
-  │        ╭─[class_decls.baml:313:10]
-  │    313 │ class    ExtraWhitespace    {
+  │        ╭─[class_decls.baml:307:10]
+  │    307 │ class    ExtraWhitespace    {
   │        ·          ───────────────
   │        ╰────
   ├─▶   ☞ duplicate function definition
