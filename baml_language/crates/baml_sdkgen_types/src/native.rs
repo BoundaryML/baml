@@ -421,10 +421,6 @@ impl NativePlan {
             .position(|c| &c.name == name && c.args == args)
     }
 
-    pub fn enum_(&self, name: &Name) -> Option<&NEnum> {
-        self.enums.iter().find(|e| &e.name == name)
-    }
-
     /// The reasons functions were left out, for skip warnings: `(fqn,
     /// reason)`.
     pub fn unsupported(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -644,67 +640,6 @@ impl NTy {
                     NThrows::Ty(t) => t.key(plan),
                 }
             ),
-        }
-    }
-
-    /// Returns `true` if this shape mentions any open [`NTy::TypeParam`].
-    pub fn has_type_param(&self) -> bool {
-        match self {
-            NTy::TypeParam(_) => true,
-            NTy::Class(_, args) => args.iter().any(Self::has_type_param),
-            NTy::Optional(t) | NTy::List(t) => t.has_type_param(),
-            NTy::Map(k, v) => k.has_type_param() || v.has_type_param(),
-            NTy::Tuple(items) => items.iter().any(Self::has_type_param),
-            NTy::Function(f) => {
-                f.params.iter().any(|(_, t)| t.has_type_param())
-                    || f.ret.has_type_param()
-                    || matches!(&f.throws, NThrows::Ty(t) if t.has_type_param())
-            }
-            NTy::Future(ok, throws) => {
-                ok.has_type_param()
-                    || matches!(throws.as_ref(), NThrows::Ty(t) if t.has_type_param())
-            }
-            _ => false,
-        }
-    }
-
-    /// Substitutes open [`NTy::TypeParam`]s using `env`.
-    #[must_use]
-    pub fn substitute(&self, env: &HashMap<String, NTy>) -> NTy {
-        if env.is_empty() {
-            return self.clone();
-        }
-        match self {
-            NTy::TypeParam(name) => env.get(name).cloned().unwrap_or_else(|| self.clone()),
-            NTy::Class(n, args) => {
-                NTy::Class(n.clone(), args.iter().map(|a| a.substitute(env)).collect())
-            }
-            NTy::Optional(t) => NTy::Optional(Box::new(t.substitute(env))),
-            NTy::List(t) => NTy::List(Box::new(t.substitute(env))),
-            NTy::Map(k, v) => NTy::Map(Box::new(k.substitute(env)), Box::new(v.substitute(env))),
-            NTy::Tuple(items) => NTy::Tuple(items.iter().map(|i| i.substitute(env)).collect()),
-            NTy::Function(f) => NTy::Function(Box::new(NFn {
-                params: f
-                    .params
-                    .iter()
-                    .map(|(n, t)| (n.clone(), t.substitute(env)))
-                    .collect(),
-                ret: f.ret.substitute(env),
-                throws: match &f.throws {
-                    NThrows::Undeclared => NThrows::Undeclared,
-                    NThrows::Never => NThrows::Never,
-                    NThrows::Ty(t) => NThrows::Ty(t.substitute(env)),
-                },
-            })),
-            NTy::Future(ok, throws) => NTy::Future(
-                Box::new(ok.substitute(env)),
-                Box::new(match throws.as_ref() {
-                    NThrows::Undeclared => NThrows::Undeclared,
-                    NThrows::Never => NThrows::Never,
-                    NThrows::Ty(t) => NThrows::Ty(t.substitute(env)),
-                }),
-            ),
-            other => other.clone(),
         }
     }
 }
@@ -2043,13 +1978,8 @@ mod tests {
         let plan = NativePlan::default();
         let tp = NTy::TypeParam("T".to_string());
         let list_t = NTy::List(Box::new(tp));
-        assert!(list_t.has_type_param());
         assert_eq!(list_t.key(&plan), "list(tp:T)");
-        let mut env = HashMap::new();
-        env.insert("T".to_string(), NTy::Int);
-        let inst = list_t.substitute(&env);
-        assert!(!inst.has_type_param());
-        assert_eq!(inst, NTy::List(Box::new(NTy::Int)));
+        let inst = NTy::List(Box::new(NTy::Int));
         assert_eq!(inst.key(&plan), "list(int)");
         assert_eq!(NTy::TypeVal.key(&plan), "type");
         assert_eq!(

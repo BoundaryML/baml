@@ -1454,63 +1454,6 @@ impl baml_type::TyRenderStrategy<baml_type::DeclName> for BodyPackageSpelling<'_
     }
 }
 
-/// The `where` suffix of an impl-provided interface body's DISPLAY: the
-/// impl's constraint set, rendered with frame indices. Display only — the
-/// body's identity is its structural `ImplBodyKey`, whose coherence part
-/// carries the same constraints.
-///
-/// The impl identity key must include every input coherence's admissibility
-/// check discriminates on (see `interfaces::coherence` in `hir_ty`). Under the
-/// open-world regime, positive bounds cannot separate two impls sharing a
-/// head — some later type can satisfy both — so coherence rejects such
-/// pairs and this suffix never distinguishes two admitted impls today. It
-/// exists because that argument is a property of the REGIME: negative
-/// bounds or specialization would admit same-head impls that differ only in
-/// constraints, so the constraint set joins the KEY now while the
-/// human-facing display stays head-only. Bound-side associated pins are
-/// inputs and participate; the impl's own associated BINDINGS are match
-/// outputs and do not.
-///
-/// `None` for anything that is not an impl-provided body (interface default
-/// bodies are interface-owned and carry no constraint set) and for an
-/// unbounded impl — so the common case's key is exactly its display spelling.
-/// Within a param the bounds are sorted by rendering, so a written reorder
-/// (`A + B` vs `B + A`) cannot fork the key.
-pub fn interface_body_link_bounds_suffix<'db>(
-    db: &'db dyn crate::Db,
-    func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
-) -> Option<String> {
-    use baml_compiler2_hir::item_data::{MethodOwner, method_owner};
-    let Some(MethodOwner::Impl(impl_loc)) = method_owner(db, func_loc) else {
-        return None;
-    };
-    let impl_params = baml_compiler2_hir_ty::lower::impl_frame(db, impl_loc);
-    let impl_bounds = baml_compiler2_hir_ty::lower::impl_generic_bounds(db, impl_loc);
-    let spelling = BodyPackageSpelling {
-        db,
-        body_root: file_package(db, impl_loc.file(db)).root,
-    };
-    let mut parts: Vec<String> = Vec::new();
-    for (index, param) in impl_params.iter().enumerate() {
-        let Some(bounds) = impl_bounds.get(param) else {
-            continue;
-        };
-        if bounds.is_empty() {
-            continue;
-        }
-        let mut rendered: Vec<String> = bounds
-            .iter()
-            .map(|bound| render_with_frame_indices(&bound.to_ty(), &impl_params, &spelling))
-            .collect();
-        rendered.sort_unstable();
-        parts.push(format!("#{index}: {}", rendered.join(" + ")));
-    }
-    if parts.is_empty() {
-        return None;
-    }
-    Some(format!(" where {}", parts.join(", ")))
-}
-
 /// Render `ty` canonically with the impl frame's type variables spelled as
 /// their frame indices (`#0`) instead of their declared names — the declared
 /// names are the block's private spelling, not part of its identity.
@@ -1597,34 +1540,6 @@ pub fn native_key_for<'db>(
         &pkg_info.namespace_path,
         &[item.as_str(), name.as_str()],
     )
-}
-
-/// True if `func_loc` is an interface-machinery *body*: an impl-block method
-/// (in-class or free — the compiler sees no distinction) or an interface
-/// default-method body.
-///
-/// An interface body is not itself a logical item — it belongs to every
-/// `implements`
-/// relation that selects it — so it gets no runtime name: emit pools and slots
-/// it like any function, but it enters no package table (so no rendered view
-/// of the executable names it) and carries `Function::is_interface_body`. The
-/// [`definition_display_name`] rendering of a body is display only.
-///
-/// Required interface methods (signature-only, no body) never reach the
-/// emit paths that ask this; the interface-owner arm still classifies them
-/// consistently as bodies.
-pub fn function_is_interface_body<'db>(
-    db: &'db dyn crate::Db,
-    func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
-) -> bool {
-    use baml_compiler2_hir::item_data::{MethodOwner, method_owner};
-    match method_owner(db, func_loc) {
-        // Impl blocks own their methods regardless of spelling (in-class
-        // blocks are pure syntax), so class-owned methods are always real
-        // logical items.
-        Some(MethodOwner::Interface(_) | MethodOwner::Impl(_)) => true,
-        Some(MethodOwner::Class(_)) | None => false,
-    }
 }
 
 /// Whether `func` is an I/O function written in Rust (IO `rust function`),

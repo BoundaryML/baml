@@ -34,12 +34,8 @@ pub use bex2_netpoll::PollMode;
 #[cfg(feature = "hyper")]
 pub use hyper_rt::{BexHyperExecutor, BexHyperTimer};
 pub use hyper_rt::{
-    BexSleep, ConnectDeadline, Elapsed, NativeTaskHandle, Timeout, sleep, sleep_until,
-    spawn_native, timeout,
+    BexSleep, ConnectDeadline, Elapsed, NativeTaskHandle, Timeout, sleep, spawn_native, timeout,
 };
-pub use net::{
-    AsyncTcpListener, AsyncTcpReadHalf, AsyncTcpStream, AsyncTcpWriteHalf, AsyncUdpSocket,
-    resolve_socket_addrs,
-};
+pub use net::{AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, resolve_socket_addrs};
 #[cfg(feature = "tls")]
 pub use tls::{MaybeTlsStream, TlsStream, server_name_from_host};

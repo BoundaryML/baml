@@ -29,28 +29,6 @@ pub enum DeclarationName {
 }
 
 impl DeclarationName {
-    /// The package-qualified name, if the declaration was compiled from
-    /// source. `None` for a runtime-created declaration: there is no spelling
-    /// to resolve, and callers must treat that as "not addressable by name" —
-    /// never invent one.
-    #[must_use]
-    pub fn declared(&self) -> Option<&crate::TypeName> {
-        match self {
-            Self::Declared(qtn) => Some(qtn),
-            Self::Anonymous(_) => None,
-        }
-    }
-
-    /// The bare item name (`Person`), present for every declaration. Display
-    /// and schema rendering only — it is not unique, even within one heap.
-    #[must_use]
-    pub fn item_name(&self) -> &crate::Name {
-        match self {
-            Self::Declared(qtn) => qtn.name(),
-            Self::Anonymous(name) => name,
-        }
-    }
-
     /// The user-facing display string (`ai.PromptMessage`, `Person`). An
     /// anonymous declaration displays as its bare item name.
     #[must_use]

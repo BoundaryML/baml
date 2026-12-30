@@ -1,6 +1,5 @@
 use std::{
     borrow::Cow,
-    collections::HashSet,
     hash::{Hash, Hasher},
 };
 
@@ -106,53 +105,6 @@ impl<'s> Value<'s> {
                 }
             }
             _ => self,
-        }
-    }
-
-    pub fn r#type(&self) -> String {
-        match self {
-            Value::String(_, _) => "String".to_string(),
-            Value::Number(_, _) => "Number".to_string(),
-            Value::Boolean(_) => "Boolean".to_string(),
-            Value::Null => "Null".to_string(),
-            Value::Object(k, _) => {
-                let mut s = "Object{".to_string();
-                for (key, value) in k {
-                    use std::fmt::Write;
-                    let _ = write!(s, "{}: {}, ", key, value.r#type());
-                }
-                s.push('}');
-                s
-            }
-            Value::Array(i, _) => {
-                let mut s = "Array[".to_string();
-                #[allow(clippy::redundant_closure_for_method_calls)]
-                let items = i
-                    .iter()
-                    .map(|v| v.r#type())
-                    .collect::<HashSet<String>>()
-                    .into_iter()
-                    .collect::<Vec<String>>()
-                    .join(" | ");
-                s.push_str(&items);
-                s.push(']');
-                s
-            }
-            Value::Markdown(tag, item, _) => {
-                format!("Markdown:{} - {}", tag, item.r#type())
-            }
-            Value::FixedJson(inner, fixes) => {
-                format!("{} ({} fixes)", inner.r#type(), fixes.len())
-            }
-            Value::AnyOf(items, _) => {
-                let mut s = "AnyOf[".to_string();
-                for item in items {
-                    s.push_str(&item.r#type());
-                    s.push_str(", ");
-                }
-                s.push(']');
-                s
-            }
         }
     }
 

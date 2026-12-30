@@ -138,19 +138,6 @@ pub fn link_dynamic(
     })
 }
 
-/// Synthesizes a minimal, valid stub [`BcuModule`] from a [`BcuMeta`] so the
-/// standard MIR linker can bind imports from a consumer package without ever
-/// compiling or carrying the dependency's MIR bodies.
-///
-/// Returns `(stub_module, impl_methods)` where each `impl_methods` entry is
-/// `(local_func_index, impl_index_in_meta, method_name)`.
-pub fn stub_bcu_from_meta(
-    meta: &BcuMeta,
-    kind: PackageKind,
-) -> (BcuModule, Vec<(u32, u32, String)>) {
-    stub_bcu_from_meta_in(None, meta, kind)
-}
-
 fn stub_bcu_from_meta_in(
     ctx: Option<MountedGraph<'_>>,
     meta: &BcuMeta,

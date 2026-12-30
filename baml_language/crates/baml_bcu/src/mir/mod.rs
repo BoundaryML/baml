@@ -279,11 +279,6 @@ impl MirFunctionBody {
             .filter_map(|block| block.landing.map(|landing| (block.id, landing)))
     }
 
-    /// Whether `block` is a handler block.
-    pub fn is_handler(&self, block: BlockId) -> bool {
-        self.blocks[block.0].landing.is_some()
-    }
-
     /// Iterate `(handler_block, error_local)` pairs, one per handler.
     pub fn unwind_error_locals(&self) -> impl Iterator<Item = (BlockId, Local)> + '_ {
         self.handlers()
@@ -1324,11 +1319,6 @@ impl Operand {
     /// Create a copy operand from a local.
     pub fn copy_local(local: Local) -> Self {
         Operand::Copy(Place::Local(local))
-    }
-
-    /// Create a constant operand.
-    pub fn constant(c: Constant) -> Self {
-        Operand::Constant(c)
     }
 }
 

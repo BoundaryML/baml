@@ -1,7 +1,8 @@
 //! BAML values → bytes (library to host).
 //!
 //! The library calls only
-//! [`Encoder::result`], [`Encoder::thrown`], [`Encoder::host_args`] and
+//! [`Encoder::result_held`], [`Encoder::thrown_held`],
+//! [`Encoder::host_args_held`] and
 //! [`classify_thrown`]. Encoding never allocates on the BAML heap and never
 //! parks, so values read here stay where they are for the whole encode (a
 //! collection waits for the worker running it).
@@ -141,52 +142,6 @@ pub struct Encoder<'a> {
 }
 
 impl Encoder<'_> {
-    /// The result of an export, in the typed form of its return type. A
-    /// function value or future in a typed position (the whole result, a
-    /// field, an element, a union member) is issued under that position's
-    /// declared type (it can be passed back where that type is).
-    pub fn result(&self, ty: &Ty, value: Value, out: &mut Vec<u8>) -> Result<(), String> {
-        let mut e = self.enc(out);
-        let r = e.typed(ty, value, 0);
-        e.finish(r)
-    }
-
-    /// A thrown or panic value, self-describing (in the member form when
-    /// `throws` is a union of two or more flat members). A runtime panic
-    /// raised as a message string crosses as an instance of its
-    /// `baml.panics` class.
-    pub fn thrown(&self, throws: &Ty, value: Value, out: &mut Vec<u8>) -> Result<(), String> {
-        let mut e = self.enc(out);
-        let r = (|| {
-            if value.is_panic() && e.runtime_panic(value)? {
-                return Ok(());
-            }
-            e.dynamic_as(value, throws, 0)
-        })();
-        e.finish(r)
-    }
-
-    /// The arguments of a host call: a `u32` count, then each value
-    /// self-describing (member form under a union parameter type).
-    pub fn host_args(
-        &self,
-        params: &[Ty],
-        args: &[Value],
-        out: &mut Vec<u8>,
-    ) -> Result<(), String> {
-        let mut e = self.enc(out);
-        let r = (|| {
-            e.out.put_count(args.len())?;
-            for (i, v) in args.iter().enumerate() {
-                let ty = params.get(i).unwrap_or(&Ty::Unknown);
-                e.dynamic_as(*v, ty, 0)
-                    .map_err(|err| format!("argument {i}: {err}"))?;
-            }
-            Ok(())
-        })();
-        e.finish(r)
-    }
-
     fn enc<'o>(&'o self, out: &'o mut Vec<u8>) -> Enc<'o> {
         Enc {
             program: self.program,
@@ -252,7 +207,8 @@ impl Encoder<'_> {
         e.finish(r).map(|()| std::mem::take(&mut e.holds))
     }
 
-    /// [`Self::host_args`], also returning the holds of the host values written.
+    /// Encodes the arguments of a call to the host, returning the holds of the
+    /// host values written.
     pub fn host_args_held(
         &self,
         params: &[Ty],
@@ -1273,11 +1229,6 @@ pub fn class_of(v: Value) -> Option<ThinPtr<ClassObject>> {
         }
         _ => None,
     }
-}
-
-/// The class of a (plain) instance value, if it is one.
-pub fn instance_class(v: Value) -> Option<ThinPtr<ClassObject>> {
-    class_of(v)
 }
 
 fn package_prefix(pkg: Option<&ThinPtr<PackageObject>>) -> &'static str {

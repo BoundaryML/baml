@@ -210,20 +210,6 @@ impl<'a> PositionCodec<'a> {
         Ok(TextSize::from(to_u32(content_end)))
     }
 
-    /// Convert an incoming LSP range to a byte range. Both positions must be
-    /// valid and start must not exceed end.
-    pub fn range_to_byte_range(
-        &self,
-        range: lsp_types::Range,
-    ) -> Result<TextRange, PositionCodecError> {
-        let start = self.position_to_offset(range.start)?;
-        let end = self.position_to_offset(range.end)?;
-        if start > end {
-            return Err(PositionCodecError::MalformedRange);
-        }
-        Ok(TextRange::new(start, end))
-    }
-
     // ── Outgoing: byte offset/span → LSP position/range ─────────────────
 
     /// Convert a byte offset to an LSP position. Lenient: out-of-bounds
@@ -356,19 +342,6 @@ mod tests {
             codec.position_to_offset(pos(9, 0)),
             Err(PositionCodecError::LineOutOfRange { .. })
         ));
-    }
-
-    #[test]
-    fn malformed_range_is_rejected() {
-        let codec = PositionCodec::new("abc", PositionEncoding::UTF8);
-        let range = lsp_types::Range {
-            start: pos(0, 2),
-            end: pos(0, 1),
-        };
-        assert_eq!(
-            codec.range_to_byte_range(range),
-            Err(PositionCodecError::MalformedRange)
-        );
     }
 
     #[test]

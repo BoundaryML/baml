@@ -28,9 +28,7 @@
 use std::{borrow::Cow, sync::Arc};
 
 use baml_type::RealizedTy;
-use bex2_abi::{
-    OSWorker, TAG_OBJ_ARRAY, TAG_OBJ_TUPLE, TAG_OBJ_TYPE, value_as_raw_ptr, value_layout,
-};
+use bex2_abi::{OSWorker, TAG_OBJ_ARRAY, TAG_OBJ_TUPLE, TAG_OBJ_TYPE, value_layout};
 use bex2_embed::heap::Worker;
 use bex2_heap::instance_to_value;
 use bex2_heap_types::{ClassObject, Object, ObjectLayout, ThinPtr, TypeObject, Value};
@@ -3074,12 +3072,6 @@ pub fn bigint_is_literal(lit: &str, neg: bool, mag: &[u64]) -> bool {
     }
     let neg = neg && !m.is_empty();
     lneg == neg && lmag == m
-}
-
-/// The type object pointer of a class, as the runtime compares it.
-#[allow(dead_code)]
-fn class_ptr(v: Value) -> usize {
-    value_as_raw_ptr(v) as usize
 }
 
 #[cfg(test)]

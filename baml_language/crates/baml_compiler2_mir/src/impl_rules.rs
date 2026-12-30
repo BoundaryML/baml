@@ -15,9 +15,7 @@ use baml_compiler2_hir::{
 use baml_compiler2_hir_ty::{extern_loc::InterfaceRef, layout};
 use baml_type::{DeclName, ParamTy, PathName, Ty, TypeName};
 
-use crate::{
-    BcuLookup, ImplRule, ModuleInterner, RuntimeInterfaceBound, RuntimeLowering, tir2_to_template,
-};
+use crate::{ImplRule, ModuleInterner, RuntimeInterfaceBound, RuntimeLowering, tir2_to_template};
 
 /// Generic-parameter bound sets, keyed by the declared parameter.
 type ImplBoundsMap = rustc_hash::FxHashMap<ParamTy, Vec<baml_type::Interface>>;
@@ -87,30 +85,6 @@ pub fn bound_sort_key_decl(
                 .collect(),
         }
     )
-}
-
-/// The key a bound conjunction is sorted by: the `Debug` rendering of the
-/// bound located from `body_root`.
-#[doc(hidden)]
-pub fn bound_sort_key<'db>(
-    lookup: &(impl BcuLookup<'db> + ?Sized),
-    body_root: SourceRoot,
-    bound: &RuntimeInterfaceBound,
-) -> String {
-    let interface = lookup
-        .resolve_type_def(bound.interface)
-        .expect("bound interface TypeDefId resolves");
-    let args: Vec<_> = bound
-        .args
-        .iter()
-        .map(|arg| lookup.resolve_template(arg))
-        .collect();
-    let assoc: Vec<_> = bound
-        .assoc
-        .iter()
-        .map(|(name, ty)| (name.clone(), lookup.resolve_template(ty)))
-        .collect();
-    bound_sort_key_decl(lookup.db(), body_root, &interface, &args, &assoc)
 }
 
 /// Build the [`ImplRule`] of one `implements` block, interning all type and

@@ -77,7 +77,6 @@ baml_compiler_diagnostics = { path = "crates/baml_compiler_diagnostics" }
 sys_regex = { path = "crates/sys_regex" }
 baml_env = { path = "crates/baml_env" }
 baml_project_root = { path = "crates/baml_project_root" }
-baml_path = { path = "crates/baml_path" }
 baml_db = { path = "crates/baml_db" }
 baml_fmt = { path = "crates/baml_fmt" }
 baml_ide = { path = "crates/baml_ide" }
@@ -92,7 +91,6 @@ bex2_embed = { path = "crates/bex2_embed" }
 bex2_heap = { path = "crates/bex2_heap" }
 bex2_heap_types = { path = "crates/bex2_heap_types" }
 bex2_heap_types_macros = { path = "crates/bex2_heap_types_macros" }
-bex2_io_core = { path = "crates/bex2_io_core" }
 bex2_netpoll = { path = "crates/bex2_netpoll" }
 bex2_runtime = { path = "crates/bex2_runtime" }
 bex2_scheduler = { path = "crates/bex2_scheduler" }
@@ -129,7 +127,6 @@ btel_records = { path = "crates/btel_records" }
 btel_processor = { path = "crates/btel_processor" }
 btel_recorder = { path = "crates/btel_recorder" }
 btel_file = { path = "crates/btel_file" }
-btel_ringbuffer = { path = "crates/btel_ringbuffer" }
 bex_chunkedringbuffer = { path = "crates/bex_chunkedringbuffer" }
 quanta = { path = "vendor/quanta", version = "=0.12.6", default-features = false }
 baml_cli = { path = "crates/baml_cli" }
@@ -267,7 +264,6 @@ webbrowser = "1.0.5"
 strum = { version = "0.26", features = [ "derive" ] }
 subenum = { version = "1.2.0" }
 wiremock = "0.6"
-vfs = "0.12"
 web-time = "1.1.0"
 getrandom = { version = "0.2" }
 # Pinned to the rand 0.8-era ecosystem (rand_core 0.6) to share the `RngCore`

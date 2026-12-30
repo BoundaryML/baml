@@ -24,9 +24,9 @@ use baml_type::{DeclName, Interface, ParamTy, Ty};
 
 use crate::extern_loc::{
     AliasRef, ClassRef, ClassRowBody, EnumRef, ImplRef, InterfaceRef, extern_alias_loc,
-    extern_alias_row, extern_class_loc, extern_class_row, extern_enum_row, extern_impl_row,
-    extern_interface_loc, extern_interface_row, mounted_alias_loc, mounted_class_loc,
-    mounted_enum_loc, mounted_interface_loc,
+    extern_alias_row, extern_class_row, extern_enum_row, extern_impl_row, extern_interface_loc,
+    extern_interface_row, mounted_alias_loc, mounted_class_loc, mounted_enum_loc,
+    mounted_interface_loc,
 };
 
 // ── Head → ref ───────────────────────────────────────────────────────────────
@@ -212,24 +212,6 @@ fn package_declarations<'db, L: 'db, E: 'db>(
             .flat_map(|namespace| namespace.types.values().copied())
             .filter_map(source)
             .map(DeclRef::Source),
-    )
-}
-
-/// Every class `root` declares.
-pub fn package_classes(
-    db: &dyn baml_compiler2_hir::Db,
-    root: SourceRoot,
-) -> impl Iterator<Item = ClassRef<'_>> + '_ {
-    use crate::package_interface::ExportedType;
-    package_declarations(
-        db,
-        root,
-        |def| match def {
-            Definition::Class(class) => Some(class),
-            _ => None,
-        },
-        |row| matches!(row, ExportedType::Class { .. }),
-        extern_class_loc,
     )
 }
 

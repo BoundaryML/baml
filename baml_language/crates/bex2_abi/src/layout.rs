@@ -6,7 +6,7 @@ use core::mem::{align_of, offset_of, size_of};
 
 pub use bex2_heap::{
     ARRAY_STORAGE_DATA_OFFSET, BIGINT_LIMBS_OFFSET, BOUND_METHOD_TYPE_ARGS_OFFSET,
-    CLASS_FIELDS_OFFSET, CLOSURE_CAPTURES_OFFSET, ENUM_VARIANTS_OFFSET, HOST_CLOSURE_PARAMS_OFFSET,
+    CLASS_FIELDS_OFFSET, CLOSURE_CAPTURES_OFFSET, ENUM_VARIANTS_OFFSET,
     IMPL_RULE_TABLE_RULES_OFFSET, INSTANCE_SLOTS_OFFSET, INTERFACE_METHODS_OFFSET,
     MAP_ENTRIES_RECORDS_OFFSET, MAP_INDEX_SLOTS_OFFSET, REALIZED_FUNCTION_TYPE_ARGS_OFFSET,
     RUST_INSTANCE_SLOTS_OFFSET, SAFEPOINT_AT_SAFEPOINT, SAFEPOINT_IDLE, SAFEPOINT_IN_NATIVE,
@@ -91,8 +91,6 @@ pub const CLASS_TYPE_ARGS_OFFSET: usize = offset_of!(ClassObject, type_args);
 pub const CLASS_KIND_OFFSET: usize = offset_of!(ClassObject, kind);
 pub const CLASS_TYPE_TAG_OFFSET: usize = offset_of!(ClassObject, type_tag);
 pub const CLASS_NAME_OFFSET: usize = offset_of!(ClassObject, name);
-pub const CLASS_METHODS_OFFSET: usize = offset_of!(ClassObject, methods);
-pub const CLASS_CLEANUP_OFFSET: usize = offset_of!(ClassObject, cleanup);
 
 const _: () = assert!(CLASS_FIELD_COUNT_OFFSET == 2);
 const _: () = assert!(CLASS_TYPE_ARGS_OFFSET == 4);

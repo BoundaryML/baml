@@ -56,14 +56,6 @@ impl PrimitiveType {
             .display_name()
     }
 
-    /// Resolve a lowercase source spelling to its semantic primitive.
-    pub fn from_alias(alias: &str) -> Option<Self> {
-        match crate::compiler_aliases::by_spelling(alias)?.target {
-            crate::compiler_aliases::AliasTarget::Primitive(primitive) => Some(primitive),
-            _ => None,
-        }
-    }
-
     /// Inverse of [`builtin_class_path`](Self::builtin_class_path): map a class
     /// path (relative to the `baml` package, e.g. `["media", "Image"]`) back to
     /// the primitive it is the companion class for.
@@ -178,17 +170,6 @@ impl fmt::Display for BuiltinTypeName {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn primitive_aliases_roundtrip() {
-        for primitive in PrimitiveType::ALL {
-            assert_eq!(
-                PrimitiveType::from_alias(primitive.alias()),
-                Some(primitive)
-            );
-        }
-        assert_eq!(PrimitiveType::from_alias("void"), None);
-    }
 
     #[test]
     fn builtin_type_names_distinguish_definitions_from_intrinsics() {

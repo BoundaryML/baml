@@ -41,9 +41,7 @@ pub use builder::SemanticIndexBuilder;
 pub use semantic_index::{ExprMetadataKey, ExprMetadataScope, PathResolution};
 
 use crate::{
-    contributions::FileSymbolContributions,
-    item_tree::ItemTree,
-    semantic_index::{FileSemanticIndex, ScopeBindings},
+    contributions::FileSymbolContributions, item_tree::ItemTree, semantic_index::FileSemanticIndex,
 };
 
 // ── Db trait ─────────────────────────────────────────────────────────────────
@@ -306,22 +304,4 @@ pub(crate) fn file_item_tree_source_map(
 ) -> Arc<crate::item_tree::ItemTreeSourceMap> {
     let index = file_semantic_index(db, file);
     Arc::clone(&index.item_tree_source_map)
-}
-
-/// Returns the `ScopeBindings` for a given scope.
-///
-/// Not tracked — callers use the pre-interned `ScopeId` to look up bindings.
-pub fn scope_bindings_query<'db>(
-    db: &'db dyn Db,
-    scope_id: crate::scope::ScopeId<'db>,
-) -> ScopeBindings {
-    let file = scope_id.file(db);
-    let index = file_semantic_index(db, file);
-    let local_id = scope_id.file_scope_id(db);
-    index.scope_bindings[local_id.index() as usize].clone()
-}
-
-/// Returns the env var references found in a file's expression bodies.
-pub fn file_env_var_refs(db: &dyn Db, file: SourceFile) -> &[baml_compiler2_ast::EnvVarRef] {
-    &file_ast(db, file).env_var_refs
 }

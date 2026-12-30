@@ -577,15 +577,6 @@ fn expand_alias_head_bounded(ty: &Ty, env: &AliasEquivCtx<'_>) -> (Ty, bool) {
     (current, exhausted)
 }
 
-/// Resolve a chain of top-level type env to the underlying type via `env`,
-/// bounded against alias cycles (those are a separate diagnostic). Only the *head* is
-/// resolved — env nested under a constructor are handled by `is_same_normalized_type`.
-/// Mirrors `expand_type_alias` in the diagnostics layer so the coherence valid-subject
-/// gate sees through the same env the E0138 concreteness gate does.
-pub fn expand_alias_head(ty: &Ty, env: &AliasEquivCtx<'_>) -> Ty {
-    expand_alias_head_bounded(ty, env).0
-}
-
 /// Resolve a chain of top-level type aliases to the underlying type via `env`,
 /// returning `None` if expansion exhausted its step budget while still on a
 /// resolvable alias.

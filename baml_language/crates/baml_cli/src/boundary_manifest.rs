@@ -4,7 +4,7 @@
 //! `bex2_boundary/src/manifest.rs` for the format). The linker side is
 //! `native_shared.rs`.
 //!
-//! What is exported ([`plan_exports`]):
+//! What is exported:
 //! - the root package's free functions and the methods of its classes;
 //! - functions and methods of other packages, the standard library included
 //!   (`baml.spawn.CancelToken.new`), under their qualified names, as
@@ -317,11 +317,6 @@ fn names_of(linked: &LinkedMirProgram, fid: FuncId) -> Option<(String, String, O
         }
         _ => None,
     }
-}
-
-/// Decides what the library exports (see the module doc).
-pub(crate) fn plan_exports(linked: &LinkedMirProgram) -> ExportPlan {
-    plan_exports_for_targets(linked, None, None)
 }
 
 /// Decides what the library exports, using an optional CLI `--export-packages`

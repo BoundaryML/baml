@@ -204,7 +204,7 @@ pub struct BuiltinCompanion {
     /// Whether a carrier can be CONSTRUCTED and whether its path is worth
     /// offering are different questions — every carrier here answers `no` to
     /// the first — so a surface that hides names asks this, not merely
-    /// whether [`builtin_companion_of`] (or its `_decl` twin) matched.
+    /// whether [`builtin_companion_of_decl`] matched.
     ///
     /// Derived by
     /// [`CompilerAlias::members_reachable_without_carrier`](crate::compiler_aliases::CompilerAlias::members_reachable_without_carrier),
@@ -227,12 +227,6 @@ pub struct BuiltinCompanion {
 #[cfg(feature = "salsa")]
 pub fn builtin_companion_of_decl(lang: LangRoots, name: &DeclName) -> Option<BuiltinCompanion> {
     companion(compiler_aliases::by_definition(lang, name)?)
-}
-
-/// `builtin_companion_of_decl` for a wire name (`baml.Int` spelled by the
-/// artifact's dependency edges).
-pub fn builtin_companion_of(name: &TypeName) -> Option<BuiltinCompanion> {
-    companion(compiler_aliases::by_type_name(name)?)
 }
 
 fn companion(alias: &CompilerAlias) -> Option<BuiltinCompanion> {
@@ -332,12 +326,6 @@ mod tests {
             ("baml.future.Future", "baml.future.Future"),
         ] {
             assert_eq!(
-                builtin_companion_of(&TypeName::from_dotted_path(path))
-                    .map(|companion| companion.builtin),
-                Some(builtin),
-                "{path} should be a companion carrier"
-            );
-            assert_eq!(
                 builtin_companion_of_decl(test_roots::lang(), &decl(path))
                     .map(|companion| companion.builtin),
                 Some(builtin),
@@ -359,11 +347,6 @@ mod tests {
             // rest name.
             "baml.media.Image",
         ] {
-            assert_eq!(
-                builtin_companion_of(&TypeName::from_dotted_path(path)),
-                None,
-                "{path} should not be a companion carrier"
-            );
             assert_eq!(
                 builtin_companion_of_decl(test_roots::lang(), &decl(path)),
                 None,
