@@ -157,6 +157,23 @@ impl<P> Processing<P> {
     where
         P: Publisher<I, V>,
     {
+        macro_rules! completed {
+            ($outcome:ident, $reentry:literal) => {{
+                assert!(thread.is_some(), "span completion without thread selector");
+                // Only aggregated here: the announcement form does not matter.
+                let done = record
+                    .completion_as(InvocationOutcome::$outcome, $reentry, false, false)
+                    .expect("matched a function completion");
+                self.sample::<I, V>(
+                    done.call_path,
+                    done.entered_at,
+                    done.exited_at,
+                    done.await_time,
+                    done.reentry,
+                    done.outcome,
+                );
+            }};
+        }
         match record {
             SpanRecord::ThreadSelected { thread_id } => {
                 *thread = Some(*thread_id);
@@ -178,253 +195,37 @@ impl<P> Processing<P> {
             }
             // Every function completion form is one population invocation. Its
             // variant fixes the outcome; thread completions are not invocations.
-            SpanRecord::FunctionSpanCompletionOk {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
+            SpanRecord::FunctionSpanCompletionOk { .. }
+            | SpanRecord::FunctionSpanCompletionOkNeedsAnnouncement { .. }
+            | SpanRecord::LateFunctionSpanCompletionOk { .. } => completed!(Ok, false),
+            SpanRecord::FunctionSpanCompletionErrored { .. }
+            | SpanRecord::FunctionSpanCompletionErroredNeedsAnnouncement { .. }
+            | SpanRecord::LateFunctionSpanCompletionErrored { .. } => completed!(Errored, false),
+            SpanRecord::FunctionSpanCompletionCancelled { .. }
+            | SpanRecord::FunctionSpanCompletionCancelledNeedsAnnouncement { .. }
+            | SpanRecord::LateFunctionSpanCompletionCancelled { .. } => {
+                completed!(Cancelled, false);
             }
-            | SpanRecord::FunctionSpanCompletionOkNeedsAnnouncement {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
+            SpanRecord::FunctionSpanCompletionPanicked { .. }
+            | SpanRecord::FunctionSpanCompletionPanickedNeedsAnnouncement { .. }
+            | SpanRecord::LateFunctionSpanCompletionPanicked { .. } => completed!(Panicked, false),
+            SpanRecord::FunctionSpanCompletionOkReentry { .. }
+            | SpanRecord::FunctionSpanCompletionOkReentryNeedsAnnouncement { .. }
+            | SpanRecord::LateFunctionSpanCompletionOkReentry { .. } => completed!(Ok, true),
+            SpanRecord::FunctionSpanCompletionErroredReentry { .. }
+            | SpanRecord::FunctionSpanCompletionErroredReentryNeedsAnnouncement { .. }
+            | SpanRecord::LateFunctionSpanCompletionErroredReentry { .. } => {
+                completed!(Errored, true);
             }
-            | SpanRecord::LateFunctionSpanCompletionOk {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            } => {
-                assert!(thread.is_some(), "span completion without thread selector");
-                self.sample::<I, V>(
-                    *call_path,
-                    *entered_at,
-                    *exited_at,
-                    *await_time,
-                    false,
-                    InvocationOutcome::Ok,
-                );
+            SpanRecord::FunctionSpanCompletionCancelledReentry { .. }
+            | SpanRecord::FunctionSpanCompletionCancelledReentryNeedsAnnouncement { .. }
+            | SpanRecord::LateFunctionSpanCompletionCancelledReentry { .. } => {
+                completed!(Cancelled, true);
             }
-            SpanRecord::FunctionSpanCompletionErrored {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            }
-            | SpanRecord::FunctionSpanCompletionErroredNeedsAnnouncement {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            }
-            | SpanRecord::LateFunctionSpanCompletionErrored {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            } => {
-                assert!(thread.is_some(), "span completion without thread selector");
-                self.sample::<I, V>(
-                    *call_path,
-                    *entered_at,
-                    *exited_at,
-                    *await_time,
-                    false,
-                    InvocationOutcome::Errored,
-                );
-            }
-            SpanRecord::FunctionSpanCompletionCancelled {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            }
-            | SpanRecord::FunctionSpanCompletionCancelledNeedsAnnouncement {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            }
-            | SpanRecord::LateFunctionSpanCompletionCancelled {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            } => {
-                assert!(thread.is_some(), "span completion without thread selector");
-                self.sample::<I, V>(
-                    *call_path,
-                    *entered_at,
-                    *exited_at,
-                    *await_time,
-                    false,
-                    InvocationOutcome::Cancelled,
-                );
-            }
-            SpanRecord::FunctionSpanCompletionPanicked {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            }
-            | SpanRecord::FunctionSpanCompletionPanickedNeedsAnnouncement {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            }
-            | SpanRecord::LateFunctionSpanCompletionPanicked {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            } => {
-                assert!(thread.is_some(), "span completion without thread selector");
-                self.sample::<I, V>(
-                    *call_path,
-                    *entered_at,
-                    *exited_at,
-                    *await_time,
-                    false,
-                    InvocationOutcome::Panicked,
-                );
-            }
-            SpanRecord::FunctionSpanCompletionOkReentry {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            }
-            | SpanRecord::FunctionSpanCompletionOkReentryNeedsAnnouncement {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            }
-            | SpanRecord::LateFunctionSpanCompletionOkReentry {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            } => {
-                assert!(thread.is_some(), "span completion without thread selector");
-                self.sample::<I, V>(
-                    *call_path,
-                    *entered_at,
-                    *exited_at,
-                    *await_time,
-                    true,
-                    InvocationOutcome::Ok,
-                );
-            }
-            SpanRecord::FunctionSpanCompletionErroredReentry {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            }
-            | SpanRecord::FunctionSpanCompletionErroredReentryNeedsAnnouncement {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            }
-            | SpanRecord::LateFunctionSpanCompletionErroredReentry {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            } => {
-                assert!(thread.is_some(), "span completion without thread selector");
-                self.sample::<I, V>(
-                    *call_path,
-                    *entered_at,
-                    *exited_at,
-                    *await_time,
-                    true,
-                    InvocationOutcome::Errored,
-                );
-            }
-            SpanRecord::FunctionSpanCompletionCancelledReentry {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            }
-            | SpanRecord::FunctionSpanCompletionCancelledReentryNeedsAnnouncement {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            }
-            | SpanRecord::LateFunctionSpanCompletionCancelledReentry {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            } => {
-                assert!(thread.is_some(), "span completion without thread selector");
-                self.sample::<I, V>(
-                    *call_path,
-                    *entered_at,
-                    *exited_at,
-                    *await_time,
-                    true,
-                    InvocationOutcome::Cancelled,
-                );
-            }
-            SpanRecord::FunctionSpanCompletionPanickedReentry {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            }
-            | SpanRecord::FunctionSpanCompletionPanickedReentryNeedsAnnouncement {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            }
-            | SpanRecord::LateFunctionSpanCompletionPanickedReentry {
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                ..
-            } => {
-                assert!(thread.is_some(), "span completion without thread selector");
-                self.sample::<I, V>(
-                    *call_path,
-                    *entered_at,
-                    *exited_at,
-                    *await_time,
-                    true,
-                    InvocationOutcome::Panicked,
-                );
+            SpanRecord::FunctionSpanCompletionPanickedReentry { .. }
+            | SpanRecord::FunctionSpanCompletionPanickedReentryNeedsAnnouncement { .. }
+            | SpanRecord::LateFunctionSpanCompletionPanickedReentry { .. } => {
+                completed!(Panicked, true);
             }
             _ => {}
         }

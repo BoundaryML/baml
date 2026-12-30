@@ -634,7 +634,7 @@ fn all_completions_combine_once_and_borrowed_spans_release_captures() {
 
 /// Every function completion form, with the outcome and reentry it implies.
 #[expect(clippy::type_complexity, reason = "test table of record builders")]
-fn completion_forms<I, V>() -> [(fn(CallPathId) -> SpanRecord<I, V>, InvocationOutcome, bool); 18] {
+fn completion_forms<I, V>() -> [(fn(CallPathId) -> SpanRecord<I, V>, InvocationOutcome, bool); 24] {
     macro_rules! forms {
         ($($variant:ident: $outcome:ident, $reentry:literal;)*) => {
             [$((
@@ -665,12 +665,18 @@ fn completion_forms<I, V>() -> [(fn(CallPathId) -> SpanRecord<I, V>, InvocationO
         FunctionSpanCompletionCancelledNeedsAnnouncement: Cancelled, false;
         FunctionSpanCompletionCancelledReentry: Cancelled, true;
         FunctionSpanCompletionCancelledReentryNeedsAnnouncement: Cancelled, true;
+        FunctionSpanCompletionPanicked: Panicked, false;
+        FunctionSpanCompletionPanickedNeedsAnnouncement: Panicked, false;
+        FunctionSpanCompletionPanickedReentry: Panicked, true;
+        FunctionSpanCompletionPanickedReentryNeedsAnnouncement: Panicked, true;
         LateFunctionSpanCompletionOk: Ok, false;
         LateFunctionSpanCompletionOkReentry: Ok, true;
         LateFunctionSpanCompletionErrored: Errored, false;
         LateFunctionSpanCompletionErroredReentry: Errored, true;
         LateFunctionSpanCompletionCancelled: Cancelled, false;
         LateFunctionSpanCompletionCancelledReentry: Cancelled, true;
+        LateFunctionSpanCompletionPanicked: Panicked, false;
+        LateFunctionSpanCompletionPanickedReentry: Panicked, true;
     }
 }
 
@@ -707,7 +713,7 @@ fn outcome_totals(deltas: &[AggregateDelta]) -> FxHashMap<CallPathNodeId, [u64; 
 fn expected_outcome(outcome: InvocationOutcome) -> [u64; 3] {
     [
         1,
-        u64::from(outcome == InvocationOutcome::Errored),
+        u64::from(outcome.is_error()),
         u64::from(outcome == InvocationOutcome::Cancelled),
     ]
 }
@@ -773,8 +779,8 @@ fn every_completion_form_and_timing_outcome_counts_once_by_outcome() {
     assert!(processor.process_available().complete);
     let publisher = processor.publisher();
     assert_eq!(outcome_totals(&publisher.deltas), expected);
-    assert_eq!(expected.len(), 24);
-    assert_eq!(publisher.threads.len(), 18 + 3, "each span forwarded once");
+    assert_eq!(expected.len(), 30);
+    assert_eq!(publisher.threads.len(), 24 + 3, "each span forwarded once");
 }
 
 #[test]
