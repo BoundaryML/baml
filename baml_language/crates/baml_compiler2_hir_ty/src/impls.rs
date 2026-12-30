@@ -716,7 +716,7 @@ impl ResolvedImpl<'_> {
     ) -> InferInterface {
         let header = self.implemented();
         let declared: Vec<baml_type::Name> = {
-            match crate::facts::definition_of(db, &header.name) {
+            match crate::facts::source_definition_of(db, &header.name) {
                 Some(baml_compiler2_hir::contributions::Definition::Interface(loc)) => {
                     baml_compiler2_hir::item_data::interface_data(db, loc)
                         .associated_types
@@ -809,7 +809,7 @@ pub fn interface_default_body<'db>(
     name: &Name,
 ) -> Option<crate::extern_loc::FunctionRef<'db>> {
     let Some(baml_compiler2_hir::contributions::Definition::Interface(source)) =
-        crate::facts::definition_of(db, interface)
+        crate::facts::source_definition_of(db, interface)
     else {
         return crate::extern_loc::extern_interface_default(db, interface, name)
             .map(baml_compiler2_hir::loc::DeclRef::External);
@@ -1002,7 +1002,7 @@ fn assoc_realization_env<'db>(
 )> {
     let facts = crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default());
     let Some(baml_compiler2_hir::contributions::Definition::Interface(interface)) =
-        facts.definition_of(&target.name)
+        facts.source_definition_of(&target.name)
     else {
         return None;
     };
@@ -1905,7 +1905,7 @@ pub(crate) fn valid_default_impl_interface(
     }
     // Rule 5: No associated types, no fields, and not `in_class_only` on `I` in v1.
     if let Some(baml_compiler2_hir::contributions::Definition::Interface(iface_loc)) =
-        crate::facts::definition_of(db, &iface_qtn)
+        crate::facts::source_definition_of(db, &iface_qtn)
     {
         let iface_data = baml_compiler2_hir::item_data::interface_data(db, iface_loc);
         if !iface_data.associated_types.is_empty()

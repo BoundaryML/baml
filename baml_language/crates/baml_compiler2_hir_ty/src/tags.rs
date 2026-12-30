@@ -610,7 +610,7 @@ fn reflect_tag_interface(
 }
 
 fn class_generic_param_count(db: &dyn baml_compiler2_hir::Db, head: &DeclName) -> usize {
-    match crate::facts::definition_of(db, head) {
+    match crate::facts::source_definition_of(db, head) {
         Some(Definition::Class(loc)) => class_data(db, loc).generic_params.len(),
         _ => match mounted_type_row(db, head) {
             Some(ExportedType::Class { generic_params, .. }) => generic_params.len(),

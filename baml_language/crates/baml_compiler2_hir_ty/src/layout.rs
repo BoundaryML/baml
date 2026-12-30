@@ -13,7 +13,7 @@
 //! consumer can hold a layout the declaration does not have.
 //!
 //! The lane a ROOT is served on decides which arm an enumerator mints — the
-//! same law as [`crate::facts::definition_of`]: a root served from its
+//! same law as [`crate::facts::source_definition_of`]: a root served from its
 //! interface has rows, not items, whatever files it happens to carry.
 
 use baml_base::{Name, SourceRoot};
@@ -40,7 +40,7 @@ fn source_definition<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     head: &DeclName,
 ) -> Option<Definition<'db>> {
-    crate::facts::definition_of(db, head)
+    crate::facts::source_definition_of(db, head)
 }
 
 /// The class `head` names, wherever it is declared.

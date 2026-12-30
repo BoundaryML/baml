@@ -490,7 +490,8 @@ fn resolve_ref_to_interface_loc<'db>(
     let Tir2Ty::Interface(qtn, ..) = lowered else {
         return None;
     };
-    match baml_compiler2_hir_ty::facts::Facts::judging(db, FxHashMap::default()).definition_of(&qtn)
+    match baml_compiler2_hir_ty::facts::Facts::judging(db, FxHashMap::default())
+        .source_definition_of(&qtn)
     {
         Some(baml_compiler2_hir::contributions::Definition::Interface(loc)) => Some(loc),
         _ => None,

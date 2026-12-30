@@ -271,14 +271,13 @@ fn mounted_overlap_errors(lib: &str, user: &str) -> Vec<String> {
 }
 
 #[test]
-fn mounted_partner_keeps_tuple_bindings_past_a_disjoint_element() {
-    // The source impl's `Iter<(string, T, AI[])>` meets the mounted row's
+fn a_mounted_partner_is_judged_like_a_source_one_past_a_disjoint_tuple_element() {
+    // The local impl's `Iter<(string, T, AI[])>` meets the dependency's
     // `AI = Iter<(int, string, AI[])>` in a union. Their tuples are disjoint
-    // at the first element, yet the covering search takes the pair as a
-    // possible member, keeping `T := string` from the second element. With
-    // `U := T = string`, the mounted impl's `U extends Bound` fails (only
-    // `int` implements `Bound`), so the pair is disjoint. (Two source impls
-    // stop at the disjoint element and report this pair.)
+    // at the first element, so the second must not bind `T := string`: a
+    // binding from a comparison that failed is no evidence, and using it to
+    // refute `U extends Bound` would call the pair disjoint. The overlap
+    // stays undisproved, however the dependency is served.
     let lib = r#"
 interface Iter<X> {}
 interface Bound {}
@@ -292,5 +291,18 @@ implement<U extends Bound, V> Foo<AI | Box<int> | Box<string>, U> for V {}
 class Mine { x: int }
 implement<T> app.Foo<app.Iter<(string, T, app.AI[])> | app.Box<T>, T> for Mine {}
 "#;
-    assert_eq!(mounted_overlap_errors(lib, user), Vec::<String>::new());
+    let mut db = ProjectDatabase::new();
+    db.workspace(std::path::Path::new("/coherence-source"));
+    db.dependency("app");
+    db.file("<builtin>/app/lib.baml", lib);
+    db.file("main.baml", user);
+    let from_source: Vec<String> = baml_db::collect_diagnostics(&db)
+        .into_iter()
+        .filter(|diagnostic| diagnostic.code() == "E0132")
+        .map(|diagnostic| diagnostic.message)
+        .collect();
+    let mounted = mounted_overlap_errors(lib, user);
+    assert_eq!(from_source.len(), 1, "{from_source:?}");
+    assert_eq!(mounted.len(), 1, "{mounted:?}");
+    assert!(mounted[0].starts_with(&from_source[0]), "{mounted:?}");
 }

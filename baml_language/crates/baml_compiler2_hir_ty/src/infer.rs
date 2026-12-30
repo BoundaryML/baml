@@ -9027,7 +9027,7 @@ impl<'db> InferenceContext<'db> {
 
     /// The interface a qualified type name denotes, wherever it is declared.
     fn interface_ref_for(&self, qtn: &baml_type::DeclName) -> Option<InterfaceRef<'db>> {
-        match self.facts.definition_of(qtn) {
+        match self.facts.source_definition_of(qtn) {
             Some(baml_compiler2_hir::contributions::Definition::Interface(loc)) => {
                 Some(DeclRef::Source(loc))
             }
@@ -10579,7 +10579,7 @@ impl<'db> InferenceContext<'db> {
             return Err(ConstructorMiss::Reported);
         };
         let pinned = Some(pinned);
-        match crate::facts::definition_of(db, &head) {
+        match crate::facts::source_definition_of(db, &head) {
             Some(Definition::Class(class)) => Ok((DeclRef::Source(class), pinned)),
             Some(_) => Err(ConstructorMiss::Unresolved),
             None => mounted_class_loc(db, &head)
@@ -10803,7 +10803,7 @@ impl<'db> InferenceContext<'db> {
             return None;
         };
         if let Some(baml_compiler2_hir::contributions::Definition::Class(class)) =
-            self.facts.definition_of(qtn)
+            self.facts.source_definition_of(qtn)
             && let Some((_, field_ty)) = crate::lower::class_field_types(self.db, class)
                 .iter()
                 .find(|(field, _)| field == member)
@@ -12783,7 +12783,7 @@ impl<'db> InferenceContext<'db> {
                 .lang_decl(baml_base::LangPackage::Baml, &["errors"], "Context")
                 .filter(|context| {
                     matches!(
-                        self.facts.definition_of(context),
+                        self.facts.source_definition_of(context),
                         Some(baml_compiler2_hir::contributions::Definition::Class(_))
                     ) || mounted_class_loc(self.db, context).is_some()
                 }) {

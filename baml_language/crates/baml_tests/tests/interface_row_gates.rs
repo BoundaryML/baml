@@ -15,7 +15,7 @@ const GATED: [&str; 4] = [
 ];
 
 /// Paths under `crates/` allowed to name a gated symbol, and why.
-const ALLOWED: [(&str, &str); 13] = [
+const ALLOWED: [(&str, &str); 12] = [
     (
         "baml_bcu/src/meta.rs",
         "the wire schema: defines ExportedType and PackageInterface",
@@ -54,10 +54,6 @@ const ALLOWED: [(&str, &str); 13] = [
     ),
     ("baml_ide/src/describe.rs", "renders rows on purpose"),
     ("baml_ide/src/info.rs", "renders rows on purpose"),
-    (
-        "baml_db/src/check.rs",
-        "coherence replay over mounted rows, recorded for the coherence epic",
-    ),
     (
         "baml_sdkpool/src/",
         "builds the SDK generators' symbol pool purely from .bmeta package interfaces",

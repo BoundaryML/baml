@@ -1443,7 +1443,7 @@ impl<'db> LowerCtx<'db> {
             }
             existing_pins.extend(bindings);
             if let Some(Definition::Interface(iface_loc)) =
-                crate::facts::definition_of(self.db, &iface_qtn)
+                crate::facts::source_definition_of(self.db, &iface_qtn)
             {
                 return self.lower_definition(
                     Definition::Interface(iface_loc),
@@ -1596,7 +1596,7 @@ impl<'db> LowerCtx<'db> {
             && let Some((item, namespace)) = segments[1..].split_last()
         {
             // A served dependency answers from its interface ONLY: it has
-            // no files (`definition_of`).
+            // no files (`source_definition_of`).
             if is_served_from_interface(self.db, package) {
                 if let Some(exported) =
                     crate::package_interface::exported_type_row(self.db, package, namespace, item)
@@ -1624,7 +1624,7 @@ impl<'db> LowerCtx<'db> {
     /// TIR's value-path ladder, mirrored, with ONE answer per lane: a
     /// source-served package's definition, or a served package's exported
     /// function or top-level binding by its identity. A served dependency
-    /// answers from its interface ONLY — it has no files (`definition_of`).
+    /// answers from its interface ONLY — it has no files (`source_definition_of`).
     pub fn resolve_value(
         &self,
         head: PathHead,
@@ -3093,7 +3093,7 @@ pub fn package_decl_cycles(
             continue;
         }
         let external =
-            if let Some(Definition::TypeAlias(loc)) = crate::facts::definition_of(db, &qn) {
+            if let Some(Definition::TypeAlias(loc)) = crate::facts::source_definition_of(db, &qn) {
                 Some((type_alias_generic_frame(db, loc), type_alias_value(db, loc)))
             } else if let Some(crate::package_interface::ExportedType::TypeAlias {
                 generic_params,
@@ -3814,7 +3814,7 @@ pub(crate) struct InterfaceAssocMeta {
 
 pub(crate) fn is_type_alias_qtn(db: &dyn baml_compiler2_hir::Db, qtn: &DeclName) -> bool {
     matches!(
-        crate::facts::definition_of(db, qtn),
+        crate::facts::source_definition_of(db, qtn),
         Some(Definition::TypeAlias(_))
     ) || matches!(
         crate::package_interface::mounted_type_row(db, qtn),
@@ -3826,7 +3826,7 @@ pub(crate) fn interface_assoc_meta(
     db: &dyn baml_compiler2_hir::Db,
     qtn: &DeclName,
 ) -> Option<InterfaceAssocMeta> {
-    if let Some(Definition::Interface(iface_loc)) = crate::facts::definition_of(db, qtn) {
+    if let Some(Definition::Interface(iface_loc)) = crate::facts::source_definition_of(db, qtn) {
         let data = baml_compiler2_hir::item_data::interface_data(db, iface_loc);
         let generic_params = interface_declared_params(db, iface_loc);
         let self_param = interface_frame(db, iface_loc)
@@ -3935,7 +3935,7 @@ pub(crate) fn complete_existential_pins<T>(
 }
 
 fn interface_has_associated_types(db: &dyn baml_compiler2_hir::Db, qtn: &DeclName) -> bool {
-    if let Some(Definition::Interface(iface_loc)) = crate::facts::definition_of(db, qtn) {
+    if let Some(Definition::Interface(iface_loc)) = crate::facts::source_definition_of(db, qtn) {
         return !baml_compiler2_hir::item_data::interface_data(db, iface_loc)
             .associated_types
             .is_empty();
@@ -3950,7 +3950,7 @@ fn interface_has_associated_types(db: &dyn baml_compiler2_hir::Db, qtn: &DeclNam
 }
 
 fn alias_has_generic_bounds(db: &dyn baml_compiler2_hir::Db, qtn: &DeclName) -> bool {
-    if let Some(Definition::TypeAlias(alias)) = crate::facts::definition_of(db, qtn) {
+    if let Some(Definition::TypeAlias(alias)) = crate::facts::source_definition_of(db, qtn) {
         return baml_compiler2_hir::item_data::type_alias_data(db, alias)
             .generic_params
             .iter()
@@ -3977,7 +3977,7 @@ fn alias_head_may_be_interface(db: &dyn baml_compiler2_hir::Db, head: &DeclName)
             return false;
         }
         seen.push(cur.clone());
-        if let Some(Definition::TypeAlias(alias)) = crate::facts::definition_of(db, &cur) {
+        if let Some(Definition::TypeAlias(alias)) = crate::facts::source_definition_of(db, &cur) {
             let data = baml_compiler2_hir::item_data::type_alias_data(db, alias);
             let Some(value) = data.value else {
                 return false;

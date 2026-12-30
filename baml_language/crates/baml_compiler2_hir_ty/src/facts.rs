@@ -122,10 +122,9 @@ impl<'db> Facts<'db> {
         lang_roots(self.db)
     }
 
-    /// Resolves a qualified name back to its definition through the owning
-    /// package's canonical HIR items.
-    pub fn definition_of(&self, name: &DeclName) -> Option<Definition<'db>> {
-        definition_of(self.db, name)
+    /// [`source_definition_of`] in this scope's database.
+    pub fn source_definition_of(&self, name: &DeclName) -> Option<Definition<'db>> {
+        source_definition_of(self.db, name)
     }
 }
 
@@ -136,7 +135,7 @@ impl<'db> Facts<'db> {
 /// files, so it has no declarations of this kind. Its declarations are its
 /// ROWS, read through the `extern_loc` row reads — one lane for every
 /// consumer.
-pub fn definition_of<'db>(
+pub fn source_definition_of<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     name: &DeclName,
 ) -> Option<Definition<'db>> {
@@ -150,7 +149,7 @@ pub fn definition_of<'db>(
 /// Resolves an alias without retaining the result in a memo. One-shot
 /// fact-poor contexts use this directly; repeated scans use a cached context.
 pub(crate) fn uncached_alias_def(db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> Option<Ty> {
-    if let Some(Definition::TypeAlias(alias)) = definition_of(db, name) {
+    if let Some(Definition::TypeAlias(alias)) = source_definition_of(db, name) {
         return Some(crate::lower::type_alias_value(db, alias));
     }
     match crate::package_interface::mounted_type_row(db, name) {
@@ -166,7 +165,7 @@ pub(crate) fn uncached_generic_alias_template(
     db: &dyn baml_compiler2_hir::Db,
     name: &DeclName,
 ) -> Option<(Vec<ParamTy>, Ty)> {
-    if let Some(Definition::TypeAlias(alias)) = definition_of(db, name) {
+    if let Some(Definition::TypeAlias(alias)) = source_definition_of(db, name) {
         let params = crate::lower::type_alias_generic_frame(db, alias);
         let body = crate::lower::type_alias_value(db, alias);
         return Some((params, body));
@@ -347,7 +346,7 @@ pub(crate) fn uncached_enum_variants(
     db: &dyn baml_compiler2_hir::Db,
     name: &DeclName,
 ) -> Option<Vec<Name>> {
-    if let Some(Definition::Enum(enum_loc)) = definition_of(db, name) {
+    if let Some(Definition::Enum(enum_loc)) = source_definition_of(db, name) {
         return Some(
             baml_compiler2_hir::item_data::enum_data(db, enum_loc)
                 .variants

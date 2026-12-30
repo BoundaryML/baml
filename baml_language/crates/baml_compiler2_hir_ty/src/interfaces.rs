@@ -887,7 +887,7 @@ fn collect_type_generic_bound_errors<'db>(
             }
             // The head's declared bounds: its source declaration's, or its
             // served package's row's, which carries them the same way.
-            if let Some(Definition::Class(class)) = facts.definition_of(qtn) {
+            if let Some(Definition::Class(class)) = facts.source_definition_of(qtn) {
                 let params = crate::lower::class_generic_frame(db, class);
                 let declared = crate::lower::class_generic_bounds(db, class);
                 check_head_args(db, facts, &params, &declared, args, errors);
@@ -904,7 +904,7 @@ fn collect_type_generic_bound_errors<'db>(
             for (_, pin) in pins {
                 collect_type_generic_bound_errors(db, facts, pin, seen_aliases, errors);
             }
-            if let Some(Definition::Interface(iface)) = facts.definition_of(qtn) {
+            if let Some(Definition::Interface(iface)) = facts.source_definition_of(qtn) {
                 let params = crate::lower::interface_declared_params(db, iface);
                 let declared = interface_declared_param_bounds(db, iface);
                 check_head_args(db, facts, &params, &declared, args, errors);
@@ -963,7 +963,7 @@ fn collect_type_generic_bound_errors<'db>(
             for arg in args {
                 collect_type_generic_bound_errors(db, facts, arg, seen_aliases, errors);
             }
-            if let Some(Definition::TypeAlias(alias)) = facts.definition_of(qtn) {
+            if let Some(Definition::TypeAlias(alias)) = facts.source_definition_of(qtn) {
                 let params = crate::lower::type_alias_generic_frame(db, alias);
                 let declared = crate::lower::type_alias_generic_bounds(db, alias);
                 check_head_args(db, facts, &params, &declared, args, errors);
@@ -2016,7 +2016,7 @@ fn projection_interface_loc<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     qtn: &DeclName,
 ) -> Option<baml_compiler2_hir::loc::InterfaceLoc<'db>> {
-    match crate::facts::definition_of(db, qtn)? {
+    match crate::facts::source_definition_of(db, qtn)? {
         Definition::Interface(loc) => Some(loc),
         _ => None,
     }

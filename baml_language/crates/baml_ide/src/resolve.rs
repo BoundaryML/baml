@@ -793,7 +793,7 @@ pub fn object_literal_at<'db>(
                 db,
                 std::collections::HashMap::default(),
             );
-            let Some(Definition::Class(class)) = facts.definition_of(qtn) else {
+            let Some(Definition::Class(class)) = facts.source_definition_of(qtn) else {
                 continue;
             };
             // Innermost wins: `Outer { inner: Inner { … } }`.
