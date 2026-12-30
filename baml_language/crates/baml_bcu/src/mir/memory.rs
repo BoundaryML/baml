@@ -27,8 +27,8 @@ use std::{
 };
 
 use super::{
-    BinOp, CellId, IntrinsicOp, Local, MirFunctionBody, MirVisitor, MirVisitorMut, Operand,
-    OperandKind, Place, PlaceUse, Rvalue, StatementKind, Terminator, TyTemplate,
+    CellId, IntrinsicOp, Local, MirFunctionBody, MirVisitor, MirVisitorMut, Operand, Place,
+    PlaceUse, Rvalue, StatementKind, Terminator, TyTemplate,
 };
 
 /// A set of resources, read by an evaluation or written by an instruction.
@@ -673,16 +673,10 @@ pub fn rvalue_allocates_identity(rvalue: &Rvalue) -> bool {
 ///
 /// A trap is an observable event: moving an evaluation that can trap past a
 /// store, a call, or a handler boundary changes which effects run before the
-/// trap and which handler receives it. On `int` and `bigint`, `/` and `%`
-/// trap on a zero divisor (`DivisionByZero`) and `<<` and `>>` on a
-/// negative count (`NegativeBitShift`). A `bigint` `+`, `-`, `*` or `<<`
-/// whose result is past `MAX_BIGINT_BITS` raises `AllocFailure`; the
-/// operands decide that, so it is a trap like the others. `bigint` `-x`,
-/// `/`, `%`, `>>` and bitwise and/or/xor never give a result wider than
-/// their widest operand. `int` arithmetic and negation wrap, `float`
-/// arithmetic gives `±Infinity` or `NaN`, `string + string` concatenates,
-/// and the comparisons, `!`, `truthy` and the conversions stay in range
-/// whatever the operands are.
+/// trap and which handler receives it. Which operators can is
+/// [`BinOp::can_trap`](super::BinOp::can_trap). Negation (`int` wraps, `bigint` is no wider than its
+/// operand), `!`, `truthy` and the conversions stay in range whatever the
+/// operand is.
 ///
 /// Matched exhaustively on purpose. This is a soundness predicate, and a
 /// wrong `false` miscompiles silently — so a new `Rvalue` variant must fail to
@@ -692,24 +686,7 @@ pub fn rvalue_can_trap(rvalue: &Rvalue) -> bool {
         // Treat this state transition as an ordering event even when the
         // selected hook needs no allocating snapshot.
         Rvalue::TraceHookSettings { .. } => true,
-        Rvalue::BinaryOp { op, kind, .. } => match op {
-            // A zero divisor or a negative count. `float` division and
-            // remainder give `±Infinity` or `NaN` instead (`DivFloat`).
-            BinOp::Div | BinOp::Mod | BinOp::Shl | BinOp::Shr => {
-                matches!(kind, OperandKind::Int | OperandKind::Bigint)
-            }
-            // A result past the size cap.
-            BinOp::Add | BinOp::Sub | BinOp::Mul => matches!(kind, OperandKind::Bigint),
-            BinOp::Eq
-            | BinOp::Ne
-            | BinOp::Lt
-            | BinOp::Le
-            | BinOp::Gt
-            | BinOp::Ge
-            | BinOp::BitAnd
-            | BinOp::BitOr
-            | BinOp::BitXor => false,
-        },
+        Rvalue::BinaryOp { op, kind, .. } => op.can_trap(*kind),
         // `-int::MIN` wraps to itself.
         Rvalue::UnaryOp { .. } => false,
         Rvalue::Convert { .. } => false,

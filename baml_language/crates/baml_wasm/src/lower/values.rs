@@ -1373,7 +1373,7 @@ impl FnCx<'_, '_> {
                         A::V(l),
                         A::V(r),
                     ];
-                    let v = if matches!(op, BinOp::Div | BinOp::Mod | BinOp::Shl | BinOp::Shr) {
+                    let v = if op.can_trap(kind) {
                         self.rt_out_check(RtImport::BigintBinop, &args)?
                     } else {
                         self.rt_out(RtImport::BigintBinop, &args)?

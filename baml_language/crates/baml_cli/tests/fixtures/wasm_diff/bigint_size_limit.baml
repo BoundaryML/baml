@@ -6,6 +6,8 @@ function shl(a: bigint, n: bigint) -> bigint { a << n }
 
 function mul(a: bigint, b: bigint) -> bigint { a * b }
 
+function add(a: bigint, b: bigint) -> bigint { a + b }
+
 function bits_of(f: () -> bigint throws never) -> string {
   `${f().abs().ilog(2n)}` catch_all_panics (e) {
     baml.panics.AllocFailure => "AllocFailure",
@@ -29,6 +31,10 @@ function main() -> string {
     bits_of(() -> bigint { big }),
     bits_of(() -> bigint { mul(big, big) }),
     bits_of(() -> bigint { mul(big, 1n << 60n) }),
+    bits_of(() -> bigint {
+      let top = shl(1n, 268435455n);
+      add(top, top)
+    }),
   ];
   results.join("\n")
 }
