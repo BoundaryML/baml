@@ -1,6 +1,6 @@
 use std::iter::Peekable;
 
-use super::json_collection::JsonCollection;
+use super::json_collection::{JsonCollection, TextKind};
 use crate::jsonish::{CompletionState, JsonishError, Value, value::Fixes};
 
 /// Tracks quote and backslash state incrementally for quoted strings
@@ -132,73 +132,38 @@ impl<'s> JsonParseState<'s> {
     /// Appends a character to the current string-like collection on top of the stack.
     /// Returns `Ok(0)` on success (no additional characters to skip).
     fn consume(&mut self, token: char) -> Result<usize, JsonishError> {
-        // First check if we're in a QuotedString and need to update tracking
-        // (done before getting mutable borrow to avoid borrow checker conflict)
-        let is_quoted_string = matches!(
-            self.collection_stack.last(),
-            Some((JsonCollection::QuotedString(..), _))
-        );
-        if is_quoted_string {
+        if self.in_quoted_string() {
             // Track quote/backslash state incrementally for O(1) quote counting
             self.update_quote_tracking(token);
         }
-
-        // Now get mutable access to push the token
-        let Some((last, _)) = self.collection_stack.last_mut() else {
-            return Err(JsonishError::NoCollectionForToken(token));
-        };
-        match last {
-            JsonCollection::QuotedString(s, _)
-            | JsonCollection::TripleQuotedString(s, _)
-            | JsonCollection::BlockComment(s, _)
-            | JsonCollection::SingleQuotedString(s, _)
-            | JsonCollection::BacktickString(s, _)
-            | JsonCollection::TripleBacktickString {
-                content: (s, _), ..
-            }
-            | JsonCollection::UnquotedString(s, _)
-            | JsonCollection::TrailingComment(s, _) => {
-                // println!("Consuming: {s} + {:?}", token);
-                s.to_mut().push(token);
-            }
-            JsonCollection::Object(_, _, _) | JsonCollection::Array(_, _, _) => {
-                panic!("Unexpected token: {token:?} in: {last:?}");
-            }
-        }
-        Ok(0)
+        self.push_char(token)
     }
 
     /// Appends a decoded character (e.g. from `\"` or `\uXXXX`) to the current
     /// string-like collection without counting it as a raw source quote delimiter.
     fn consume_decoded(&mut self, token: char) -> Result<usize, JsonishError> {
-        let is_quoted_string = matches!(
-            self.collection_stack.last(),
-            Some((JsonCollection::QuotedString(..), _))
-        );
-        if is_quoted_string {
+        if self.in_quoted_string() {
             self.string_quote_tracking.trailing_backslashes = 0;
         }
-        let Some((last, _)) = self.collection_stack.last_mut() else {
-            return Err(JsonishError::NoCollectionForToken(token));
-        };
-        match last {
-            JsonCollection::QuotedString(s, _)
-            | JsonCollection::TripleQuotedString(s, _)
-            | JsonCollection::BlockComment(s, _)
-            | JsonCollection::SingleQuotedString(s, _)
-            | JsonCollection::BacktickString(s, _)
-            | JsonCollection::TripleBacktickString {
-                content: (s, _), ..
+        self.push_char(token)
+    }
+
+    fn in_quoted_string(&self) -> bool {
+        matches!(
+            self.collection_stack.last(),
+            Some((JsonCollection::Text(TextKind::Quoted, ..), _))
+        )
+    }
+
+    fn push_char(&mut self, token: char) -> Result<usize, JsonishError> {
+        match self.collection_stack.last_mut() {
+            None => Err(JsonishError::NoCollectionForToken(token)),
+            Some((JsonCollection::Text(_, s, _), _)) => {
+                s.push(token);
+                Ok(0)
             }
-            | JsonCollection::UnquotedString(s, _)
-            | JsonCollection::TrailingComment(s, _) => {
-                s.to_mut().push(token);
-            }
-            JsonCollection::Object(_, _, _) | JsonCollection::Array(_, _, _) => {
-                panic!("Unexpected token: {token:?} in: {last:?}");
-            }
+            Some((last, _)) => panic!("Unexpected token: {token:?} in: {last:?}"),
         }
-        Ok(0)
     }
 
     /// Determines whether the current unquoted string should be closed based on
@@ -276,8 +241,10 @@ impl<'s> JsonParseState<'s> {
                     match c {
                         ',' => {
                             // Check if we have just numeric values in the string so far.
-                            let Some((JsonCollection::UnquotedString(current_value, _), _)) =
-                                self.collection_stack.last()
+                            let Some((
+                                JsonCollection::Text(TextKind::Unquoted, current_value, _),
+                                _,
+                            )) = self.collection_stack.last()
                             else {
                                 return CloseStringResult::Close(idx, CompletionState::Complete);
                             };
@@ -433,7 +400,7 @@ impl<'s> JsonParseState<'s> {
         let closing_char_count = if closing_char == '"' {
             let (last, _) = self.collection_stack.last().unwrap();
             match last {
-                JsonCollection::QuotedString(..) => {
+                JsonCollection::Text(TextKind::Quoted, ..) => {
                     self.string_quote_tracking.unescaped_quote_count
                 }
                 _ => 0,
@@ -552,7 +519,7 @@ impl<'s> JsonParseState<'s> {
                         _ => self.find_any_starting_value(token, next),
                     }
                 }
-                JsonCollection::TripleQuotedString(_, _) => {
+                JsonCollection::Text(TextKind::TripleQuoted, ..) => {
                     // We should be expecting:
                     if token == '"' {
                         let is_triple_quoted = next
@@ -570,7 +537,7 @@ impl<'s> JsonParseState<'s> {
                         self.consume(token)
                     }
                 }
-                JsonCollection::QuotedString(_, _) => {
+                JsonCollection::Text(TextKind::Quoted, ..) => {
                     // We could be expecting:
                     // - A closing quote
                     // - A character
@@ -700,7 +667,7 @@ impl<'s> JsonParseState<'s> {
                         _ => self.consume(token),
                     }
                 }
-                JsonCollection::TripleBacktickString { .. } => {
+                JsonCollection::Text(TextKind::TripleBacktick, ..) => {
                     // We could be expecting:
                     // - A closing backtick
                     // - A character
@@ -720,7 +687,7 @@ impl<'s> JsonParseState<'s> {
                         self.consume(token)
                     }
                 }
-                JsonCollection::BacktickString(_, _) => {
+                JsonCollection::Text(TextKind::Backtick, ..) => {
                     // We could be expecting:
                     // - A closing backtick
                     // - A character
@@ -736,7 +703,7 @@ impl<'s> JsonParseState<'s> {
                         _ => self.consume(token),
                     }
                 }
-                JsonCollection::SingleQuotedString(_, _) => {
+                JsonCollection::Text(TextKind::SingleQuoted, ..) => {
                     // We could be expecting:
                     // - A closing quote
                     // - A character
@@ -755,7 +722,7 @@ impl<'s> JsonParseState<'s> {
                         _ => self.consume(token),
                     }
                 }
-                JsonCollection::UnquotedString(_, _) => {
+                JsonCollection::Text(TextKind::Unquoted, ..) => {
                     // We could be expecting:
                     // - A terminating json character (comma, colon, bracket, space, newline)
                     // - A character
@@ -769,7 +736,7 @@ impl<'s> JsonParseState<'s> {
                         res
                     }
                 }
-                JsonCollection::TrailingComment(_, _) => {
+                JsonCollection::Text(TextKind::TrailingComment, ..) => {
                     // We could be expecting:
                     // - A newline
                     // - A character
@@ -782,7 +749,7 @@ impl<'s> JsonParseState<'s> {
                         _ => self.consume(token),
                     }
                 }
-                JsonCollection::BlockComment(_, _) => {
+                JsonCollection::Text(TextKind::BlockComment, ..) => {
                     // We could be expecting:
                     // - A closing comment
                     // - A character
@@ -812,24 +779,23 @@ impl<'s> JsonParseState<'s> {
         }
     }
 
-    fn push_collection(&mut self, collection: JsonCollection<'s>) -> Result<(), JsonishError> {
-        let is_container = matches!(
-            collection,
-            JsonCollection::Object(..) | JsonCollection::Array(..)
-        );
-        if is_container {
-            let open_containers = self
-                .collection_stack
-                .iter()
-                .filter(|(c, _)| {
-                    matches!(c, JsonCollection::Object(..) | JsonCollection::Array(..))
-                })
-                .count();
-            if open_containers >= super::MAX_COLLECTION_DEPTH {
-                return Err(JsonishError::DepthLimitReached);
-            }
+    fn push_text(&mut self, kind: TextKind, initial: impl Into<String>) {
+        self.collection_stack.push((
+            JsonCollection::Text(kind, initial.into(), CompletionState::Incomplete),
+            Vec::default(),
+        ));
+    }
+
+    fn push_container(&mut self, container: JsonCollection<'s>) -> Result<(), JsonishError> {
+        let open_containers = self
+            .collection_stack
+            .iter()
+            .filter(|(c, _)| !matches!(c, JsonCollection::Text(..)))
+            .count();
+        if open_containers >= super::MAX_COLLECTION_DEPTH {
+            return Err(JsonishError::DepthLimitReached);
         }
-        self.collection_stack.push((collection, Vec::default()));
+        self.collection_stack.push((container, Vec::default()));
         Ok(())
     }
 
@@ -843,14 +809,14 @@ impl<'s> JsonParseState<'s> {
     ) -> Result<usize, JsonishError> {
         match token {
             '{' => {
-                self.push_collection(JsonCollection::Object(
+                self.push_container(JsonCollection::Object(
                     vec![],
                     vec![],
                     CompletionState::Incomplete,
                 ))?;
             }
             '[' => {
-                self.push_collection(JsonCollection::Array(
+                self.push_container(JsonCollection::Array(
                     vec![],
                     CompletionState::Incomplete,
                     ']',
@@ -858,16 +824,13 @@ impl<'s> JsonParseState<'s> {
             }
             '(' => {
                 if super::is_tuple_start(next.clone().map(|(_, c)| c))? {
-                    self.push_collection(JsonCollection::Array(
+                    self.push_container(JsonCollection::Array(
                         vec![],
                         CompletionState::Incomplete,
                         ')',
                     ))?;
                 } else {
-                    self.push_collection(JsonCollection::UnquotedString(
-                        '('.to_string().into(),
-                        CompletionState::Incomplete,
-                    ))?;
+                    self.push_text(TextKind::Unquoted, "(");
                     if let CloseStringResult::Close(count, completion) =
                         self.should_close_unescaped_string(next)
                     {
@@ -885,24 +848,15 @@ impl<'s> JsonParseState<'s> {
                 };
 
                 if is_triple_quoted {
-                    self.push_collection(JsonCollection::TripleQuotedString(
-                        "".into(),
-                        CompletionState::Incomplete,
-                    ))?;
+                    self.push_text(TextKind::TripleQuoted, "");
                     return Ok(2);
                 }
                 // Reset quote tracking for the new string
                 self.reset_quote_tracking();
-                self.push_collection(JsonCollection::QuotedString(
-                    "".into(),
-                    CompletionState::Incomplete,
-                ))?;
+                self.push_text(TextKind::Quoted, "");
             }
             '\'' => {
-                self.push_collection(JsonCollection::SingleQuotedString(
-                    "".into(),
-                    CompletionState::Incomplete,
-                ))?;
+                self.push_text(TextKind::SingleQuoted, "");
             }
             '`' => {
                 // Peek if next 2 characters are also quotes
@@ -913,33 +867,20 @@ impl<'s> JsonParseState<'s> {
                 };
 
                 if is_triple_quoted {
-                    self.push_collection(JsonCollection::TripleBacktickString {
-                        lang: None,
-                        path: None,
-                        content: ("".into(), CompletionState::Incomplete),
-                    })?;
+                    self.push_text(TextKind::TripleBacktick, "");
                     return Ok(2);
                 }
-                self.push_collection(JsonCollection::BacktickString(
-                    "".into(),
-                    CompletionState::Incomplete,
-                ))?;
+                self.push_text(TextKind::Backtick, "");
             }
             '/' => {
                 // Could be a comment
                 match next.peek() {
                     Some((_, '/')) => {
-                        self.push_collection(JsonCollection::TrailingComment(
-                            "".into(),
-                            CompletionState::Incomplete,
-                        ))?;
+                        self.push_text(TextKind::TrailingComment, "");
                         return Ok(1);
                     }
                     Some((_, '*')) => {
-                        self.push_collection(JsonCollection::BlockComment(
-                            "".into(),
-                            CompletionState::Incomplete,
-                        ))?;
+                        self.push_text(TextKind::BlockComment, "");
                         return Ok(1);
                     }
                     _ => {
@@ -949,10 +890,7 @@ impl<'s> JsonParseState<'s> {
                             self.collection_stack.last(),
                             Some((JsonCollection::Object(_, _, _), _))
                         ) {
-                            self.push_collection(JsonCollection::UnquotedString(
-                                token.to_string().into(),
-                                CompletionState::Incomplete,
-                            ))?;
+                            self.push_text(TextKind::Unquoted, token.to_string());
                             return Ok(0);
                         }
                     }
@@ -960,10 +898,7 @@ impl<'s> JsonParseState<'s> {
             }
             x if x.is_whitespace() => {}
             x => {
-                self.push_collection(JsonCollection::UnquotedString(
-                    x.to_string().into(),
-                    CompletionState::Incomplete,
-                ))?;
+                self.push_text(TextKind::Unquoted, x.to_string());
                 if let CloseStringResult::Close(count, completion) =
                     self.should_close_unescaped_string(next)
                 {
@@ -1006,7 +941,11 @@ mod tests {
             Vec::default(),
         ));
         state.collection_stack.push((
-            JsonCollection::UnquotedString("hello".into(), CompletionState::Incomplete),
+            JsonCollection::Text(
+                TextKind::Unquoted,
+                "hello".into(),
+                CompletionState::Incomplete,
+            ),
             Vec::default(),
         ));
 
