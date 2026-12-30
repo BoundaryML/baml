@@ -1,7 +1,10 @@
 //! BEP-066 package-interface schema and source-less resolution checkpoints.
 
-use baml_base::{Name, SourceRoot};
-use baml_compiler2_hir::loc::{DeclRef, FunctionLoc};
+use baml_base::{Name, SourceFile, SourceRoot};
+use baml_compiler2_hir::{
+    loc::{DeclRef, FunctionLoc},
+    package::path_head,
+};
 use baml_compiler2_hir_ty::{
     callable::{
         ExternalCallTarget, ExternalLinkability, callable_signature, callable_takes_self,
@@ -13,11 +16,12 @@ use baml_compiler2_hir_ty::{
         extern_interface_method, extern_signature_ty, impl_identity,
     },
     impls::{ResolvedImplFacts, impl_facts, package_impl_locs},
+    lower::{lower_ctx_for_file, reject_holes},
     package_interface::{
         BcuMeta, ExportedClassBody, ExportedFunction, ExportedImpl, ExportedImplOrigin,
-        ExportedType, PackageInterface, ReExport, ResolvedValue, export_interface,
+        ExportedType, ExportedValue, PackageInterface, ReExport, ResolvedValue, export_interface,
         exported_takes_self, import_interface, interface_digest, package_interface,
-        package_resolution_context, reduce_ground_projections,
+        reduce_ground_projections,
     },
     render::Viewpoint,
 };
@@ -568,6 +572,38 @@ fn a_row_under_an_unlisted_namespace_is_refused() {
     );
 }
 
+/// A value row is what its key says, and shares its name with no function.
+#[test]
+fn a_value_row_its_key_does_not_name_is_refused() {
+    let refusal = |namespace: &[&str], key: &str, name: &str| {
+        mount_refusal(forged_library_blob(|interface| {
+            interface
+                .values
+                .entry(namespace.iter().copied().map(Name::new).collect())
+                .or_default()
+                .insert(
+                    Name::new(key),
+                    ExportedValue {
+                        name: Name::new(name),
+                        ty: baml_type::Ty::Int,
+                    },
+                );
+        }))
+    };
+    assert_eq!(
+        refusal(&["hidden"], "X", "X"),
+        "the value row `app.hidden.X` is exported under a namespace the interface does not list"
+    );
+    assert_eq!(
+        refusal(&[], "X", "Y"),
+        "the value row exported as `app.X` claims to be `app.Y`"
+    );
+    assert_eq!(
+        refusal(&[], "choose", "choose"),
+        "the interface exports two value rows as `app.choose`"
+    );
+}
+
 /// An impl row's header names the interface and its arguments only; its
 /// bindings are the row's `associated_types`. The identity is built from the
 /// header, so a pinned one is refused before an identity is asked of it.
@@ -970,19 +1006,12 @@ fn mounted_lookup_returns_owned_exported_results_without_source_locs() {
     let mut db = ProjectDatabase::new();
     db.workspace(std::path::Path::new("/hir-ty-package-interface-consumer"));
     db.mount("app", library_blob());
-    db.file("main.baml", "function main() -> int throws never { 0 }");
-    let context = package_resolution_context(&db, db.workspace_root().unwrap());
+    let file = db.file("main.baml", "function main() -> int throws never { 0 }");
 
-    let (_, ty) = context
-        .resolve_type(&db, &[Name::new("app"), Name::new("View")], &[])
-        .expect("mounted interface type resolves");
-    assert!(matches!(
-        ty,
-        baml_type::Ty::Interface(ref qtn, ..) if qtn.root() == db.dependency_named("app")
-    ));
-    let baml_type::Ty::Interface(qtn, args, pins) = ty else {
-        unreachable!()
+    let baml_type::Ty::Interface(qtn, args, pins) = named_type(&db, file, "app.View") else {
+        panic!("mounted interface type resolves");
     };
+    assert_eq!(qtn.root(), db.dependency_named("app"));
     let root = baml_type::Interface::new(
         qtn,
         if args.is_empty() {
@@ -1035,8 +1064,12 @@ fn mounted_lookup_returns_owned_exported_results_without_source_locs() {
             .collect::<Vec<_>>()
     );
 
-    let ResolvedValue::External(function) = context
-        .resolve_value(&db, &[Name::new("app"), Name::new("choose")], &[])
+    let path = [Name::new("app"), Name::new("choose")];
+    let ResolvedValue::External(function) = lower_ctx_for_file(&db, file)
+        .resolve_value(
+            path_head(&db, db.workspace_root().unwrap(), &[], &path),
+            &path,
+        )
         .expect("mounted function resolves")
     else {
         panic!("mounted result must not contain a FunctionLoc");
@@ -1231,8 +1264,6 @@ function raw_only_value_is_available() -> string throws never {
 "#,
     );
 
-    let user_pkg = db.workspace_root().unwrap();
-    let context = package_resolution_context(&db, user_pkg);
     let reflect_items =
         baml_compiler2_hir::package::package_items(&db, db.dependency_named("reflect"));
     assert!(
@@ -1245,12 +1276,7 @@ function raw_only_value_is_available() -> string throws never {
             .lookup_value(&[], &Name::new("raw_only"))
             .is_some()
     );
-    let exported_reflect = context
-        .dep_interfaces
-        .iter()
-        .find(|(name, _, _)| name.as_str() == "reflect")
-        .map(|(_, _, interface)| interface)
-        .expect("user package can access reflect");
+    let exported_reflect = package_interface(&db, db.dependency_named("reflect"));
     assert!(
         exported_reflect
             .lookup_type(&[], &Name::new("RawOnly"))
@@ -1471,6 +1497,14 @@ fn mounted_consumer() -> ProjectDatabase {
     db.mount("app", library_blob());
     db.file("main.baml", "function main() -> int throws never { 0 }");
     db
+}
+
+/// The type the dotted `path` names when it is written in `file`, at the root
+/// of its package.
+fn named_type(db: &ProjectDatabase, file: SourceFile, path: &str) -> baml_type::Ty {
+    let path: Vec<Name> = path.split('.').map(Name::new).collect();
+    let head = path_head(db, db.workspace_root().unwrap(), &[], &path);
+    reject_holes(&lower_ctx_for_file(db, file).lower_type_path(head, &path))
 }
 
 fn dependency_db(source: &str) -> ProjectDatabase {
@@ -2012,12 +2046,9 @@ fn an_interface_only_namespace_is_exported() {
 /// language package (`baml`) and a mounted one (`app`) alike.
 #[test]
 fn a_dependency_item_resolves_only_from_its_edge_name() {
-    let db = mounted_consumer();
-    let context = package_resolution_context(&db, db.workspace_root().unwrap());
-    let resolves = |path: &str| {
-        let path: Vec<Name> = path.split('.').map(Name::new).collect();
-        context.resolve_type(&db, &path, &[]).is_some()
-    };
+    let mut db = mounted_consumer();
+    let file = db.file("paths.baml", "");
+    let resolves = |path: &str| !matches!(named_type(&db, file, path), baml_type::Ty::Error);
     for path in ["baml.iter.Iterator", "baml.iter.Range", "app.View"] {
         assert!(resolves(path), "{path}");
     }

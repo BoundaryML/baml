@@ -304,17 +304,15 @@ user                     ← depends on baml (and possibly others), resolved las
 
 **Why this matters for incremental compilation:** The standard library, testing, and other non-user packages are resolved once and cached. Only the user's package changes during editing, so only it needs to be recomputed in the editor.
 
-### Package Resolution Context
+### Name Resolution
 
-The `PackageResolutionContext` is the **single point of entry** for all name resolution from the TIR. It handles three cases:
+`path_head` decides which package a path starts in, and `LowerCtx` (`resolve_type`, `resolve_value`) reads the rest of it:
 
 | Syntax | Resolution Strategy |
 |---|---|
 | `root.SomeName` | Look in the current package's root namespace |
-| `SomeName` (unqualified) | Look in the current local scope, then walk up scopes |
-| `some_package.SomeName` | Look in the external package's interface |
-
-**Important invariant:** If you find code that accesses type system information outside of the package resolution context, that is a bug. Fix it and route through the resolution context to maintain a single point of entry.
+| `SomeName` (unqualified) | Look in the current local scope, then in the namespace that the file is in |
+| `some_package.SomeName` | Look in the package that the edge names: its interface, when it is served from one |
 
 ### Package Interface
 

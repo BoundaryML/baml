@@ -1056,7 +1056,7 @@ pub(crate) mod support {
                                         .field_tags
                                         .get(idx)
                                         .map(|tags| {
-                                            baml_compiler2_hir_ty::tags::stdlib_field_tags(db, tags)
+                                            baml_compiler2_hir_ty::tags::stdlib_tags(db, tags)
                                         })
                                         .unwrap_or_default();
                                     let mut field_attr_strs: Vec<String> = Vec::new();

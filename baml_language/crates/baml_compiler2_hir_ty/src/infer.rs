@@ -597,7 +597,7 @@ fn infer_enum_tags<'db>(
 fn infer_tags<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
-    arg_checks: &[(ExprId, Option<baml_type::Ty>)],
+    arg_checks: &[(ExprId, baml_type::Ty)],
 ) -> InferenceResult<'db> {
     if arg_checks.is_empty() {
         return InferenceResult::empty(baml_type::Ty::Never);
@@ -869,10 +869,10 @@ fn infer_body_impl<'db>(
 }
 
 /// Each matched tag argument, with its `build_tag` parameter's declared type.
-fn tag_roots(arg_checks: &[(ExprId, Option<baml_type::Ty>)]) -> Vec<(ExprId, Option<Ty>)> {
+fn tag_roots(arg_checks: &[(ExprId, baml_type::Ty)]) -> Vec<(ExprId, Option<Ty>)> {
     arg_checks
         .iter()
-        .map(|(arg, expected)| (*arg, expected.as_ref().map(crate::impls::interned_ty)))
+        .map(|(arg, expected)| (*arg, Some(crate::impls::interned_ty(expected))))
         .collect()
 }
 

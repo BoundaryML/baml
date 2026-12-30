@@ -20,16 +20,17 @@
 //!   nothing may call it during `$init`: a stored thunk can be invoked by a
 //!   later initializer, and deciding whether one is would need the values.
 //! - References are taken from inference's resolution tables
-//!   ([`InferenceResult::path_resolutions`] and the member resolutions), never from
-//!   spellings, so a local that shadows a global is not an edge, and a
-//!   qualified `root.ns.x` is.
+//!   ([`crate::infer::InferenceResult`]), never from spellings, so a local
+//!   that shadows a global is not an edge, and a qualified `root.ns.x` is.
 //! - The walk stays inside the package. A dependency's bodies cannot name this
 //!   package's globals, and its own globals are initialized first, by its own
 //!   `$init` (the linker orders packages).
 //! - Dynamic dispatch (a virtual interface call, a function value received as
-//!   an argument) resolves to no body here, so it adds no edge. The engine
-//!   reports a read of a global that has not been initialized yet, so such a
-//!   program fails loudly at startup rather than reading a placeholder.
+//!   an argument) resolves to no body here, so it adds no edge. Neither does a
+//!   method that syntax calls (an operator, an index, the iterator of a `for`,
+//!   an interpolation), since inference does not record which one it is.
+//!   Nothing stops such a call from reading a global that is not initialized
+//!   yet.
 //!
 //! Globals run in dependency order; independent globals run in source order
 //! (file path, then position), which does not depend on the order files were
@@ -42,12 +43,15 @@ use baml_base::{Name, SourceFile, SourceRoot};
 use baml_compiler2_ast::ExprId;
 use baml_compiler2_hir::{
     body::BodyOwnerId,
-    item_data::{file_lets, let_data},
-    loc::{FunctionLoc, LetLoc},
+    item_data::{self, MethodOwner, file_lets, let_data},
+    loc::{DeclRef, FunctionLoc, LetLoc},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::infer::InferenceResult;
+use crate::{
+    diagnostics::TirTypeError,
+    infer::{MemberResolution, MethodCallee, infer_body},
+};
 
 /// The type every reader of global `binding` sees: its annotation when it has
 /// one, else its initializer's type widened as at any binding site (`let n =
@@ -67,159 +71,126 @@ pub fn global_value_type(
     let baml_compiler2_hir::body::LetBody::Expr(body) = body.as_ref() else {
         return None;
     };
-    let inference = crate::infer::infer_body(db, BodyOwnerId::Let(binding));
+    let inference = infer_body(db, BodyOwnerId::Let(binding));
     let root_ty = inference.type_of_expr.get(&body.root_expr?)?;
     Some(root_ty.clone().widen_fresh())
 }
 
-/// What one body refers to that can matter to initialization order.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct InitRefs<'db> {
-    /// Globals read, each at the first expression (arena order) that reads it.
-    pub globals: Vec<(ExprId, LetLoc<'db>)>,
-    /// Same-package functions referred to — called, or taken as a value —
-    /// each at the first expression that does.
-    pub functions: Vec<(ExprId, FunctionLoc<'db>)>,
+/// One same-package declaration a body refers to that can matter to
+/// initialization order, at the first expression (arena order) that does.
+#[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
+struct InitRef<'db> {
+    expr: ExprId,
+    target: InitTarget<'db>,
 }
 
-// SAFETY: This type owns its data. Its database lifetime only appears in Salsa
-// identities; it contains no references into query storage.
-#[allow(unsafe_code)]
-unsafe impl salsa::SalsaValue for InitRefs<'_> {}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, salsa::SalsaValue)]
+enum InitTarget<'db> {
+    /// A global that is read.
+    Global(LetLoc<'db>),
+    /// A function that is called, or taken as a value.
+    Function(FunctionLoc<'db>),
+}
 
-fn body_init_refs<'db>(
+/// What `owners`, the bodies of one item of `package`, refer to.
+fn init_refs<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    owner: BodyOwnerId<'db>,
     package: SourceRoot,
-    out: &mut InitRefs<'db>,
-) {
-    let inference: &InferenceResult<'db> = crate::infer::infer_body(db, owner);
-    let same_package =
-        |file: SourceFile| baml_compiler2_hir::file_package::file_package(db, file).root == package;
-    let mut push_function = |expr: ExprId, resolution: &crate::infer::MemberResolution<'db>| {
-        if let Some(function) = resolved_function(resolution)
-            && same_package(function.file(db))
-        {
-            out.functions.push((expr, function));
+    owners: &[BodyOwnerId<'db>],
+) -> Vec<InitRef<'db>> {
+    let mut refs = Vec::new();
+    let mut refer = |expr: ExprId, file: SourceFile, target: InitTarget<'db>| {
+        if file.source_root(db) == package {
+            refs.push(InitRef { expr, target });
         }
     };
-    for (&expr, resolution) in &inference.member_resolutions {
-        push_function(expr, resolution);
-    }
-    for (&expr, path) in &inference.path_resolutions {
-        // A served package's global belongs to another package, initialized
-        // by that package's `$init` first.
-        if let Some(baml_compiler2_hir::loc::DeclRef::Source(binding)) = path.base.global()
-            && same_package(binding.file(db))
-        {
-            out.globals.push((expr, binding));
-        }
+    for &owner in owners {
+        let inference = infer_body(db, owner);
+        let members = inference
+            .member_resolutions
+            .iter()
+            .map(|(&expr, resolution)| (expr, resolution));
         // A value-rooted path (`x.method.field`) resolves its intermediate
         // segments here rather than in `member_resolutions`.
-        for resolution in path.resolutions() {
-            push_function(expr, resolution);
+        let segments = inference
+            .path_resolutions
+            .iter()
+            .flat_map(|(&expr, path)| path.resolutions().map(move |resolution| (expr, resolution)));
+        for (expr, resolution) in members.chain(segments) {
+            // A virtual call and a served package's function have no body to
+            // walk here.
+            if let MemberResolution::Free {
+                func: DeclRef::Source(function),
+            }
+            | MemberResolution::Method {
+                callee:
+                    MethodCallee::Inherent(DeclRef::Source(function))
+                    | MethodCallee::Concrete {
+                        func: DeclRef::Source(function),
+                        ..
+                    },
+                ..
+            } = resolution
+            {
+                refer(expr, function.file(db), InitTarget::Function(*function));
+            }
+        }
+        for (&expr, path) in &inference.path_resolutions {
+            if let Some(DeclRef::Source(global)) = path.base.global() {
+                refer(expr, global.file(db), InitTarget::Global(global));
+            }
         }
     }
-}
-
-/// The statically-known same-database callee behind a member resolution, when
-/// there is one. Virtual calls and interface-served externals have no local
-/// body to walk here.
-fn resolved_function<'db>(
-    resolution: &crate::infer::MemberResolution<'db>,
-) -> Option<FunctionLoc<'db>> {
-    use baml_compiler2_hir::loc::DeclRef;
-
-    use crate::infer::{MemberResolution, MethodCallee};
-    let func = match resolution {
-        MemberResolution::Free { func }
-        | MemberResolution::Method {
-            callee: MethodCallee::Inherent(func) | MethodCallee::Concrete { func, .. },
-            ..
-        } => *func,
-        MemberResolution::Method {
-            callee: MethodCallee::Virtual { .. },
-            ..
-        }
-        | MemberResolution::Field { .. }
-        | MemberResolution::Variant { .. }
-        | MemberResolution::InterfaceVirtualField { .. } => return None,
-    };
-    match func {
-        DeclRef::Source(func) => Some(func),
-        DeclRef::External(_) => None,
-    }
-}
-
-fn finish_refs(mut refs: InitRefs<'_>) -> InitRefs<'_> {
-    // Arena order is deterministic (and close to source order), so the anchor
+    // Arena order is deterministic (and close to source order), so the entry
     // kept for each target is the first place the body names it.
-    refs.globals.sort_by_key(|(expr, _)| *expr);
+    refs.sort_by_key(|init_ref| init_ref.expr);
     let mut seen = FxHashSet::default();
-    refs.globals.retain(|(_, global)| seen.insert(*global));
-    refs.functions.sort_by_key(|(expr, _)| *expr);
-    let mut seen = FxHashSet::default();
-    refs.functions
-        .retain(|(_, function)| seen.insert(*function));
+    refs.retain(|init_ref| seen.insert(init_ref.target));
     refs
 }
 
 /// What a global's initializer refers to.
 #[salsa::tracked(returns(ref))]
-pub fn let_init_refs<'db>(
+fn let_init_refs<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     binding: LetLoc<'db>,
-) -> InitRefs<'db> {
-    let package = baml_compiler2_hir::file_package::file_package(db, binding.file(db)).root;
-    let mut refs = InitRefs::default();
-    body_init_refs(db, BodyOwnerId::Let(binding), package, &mut refs);
-    finish_refs(refs)
+) -> Vec<InitRef<'db>> {
+    let package = binding.file(db).source_root(db);
+    init_refs(db, package, &[BodyOwnerId::Let(binding)])
 }
 
 /// What a function refers to when it runs: its body and, because a call
 /// evaluates them, its parameter defaults.
 #[salsa::tracked(returns(ref))]
-pub fn function_init_refs<'db>(
+fn function_init_refs<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
-) -> InitRefs<'db> {
-    let package = baml_compiler2_hir::file_package::file_package(db, function.file(db)).root;
-    let mut refs = InitRefs::default();
-    body_init_refs(db, BodyOwnerId::Function(function), package, &mut refs);
+) -> Vec<InitRef<'db>> {
+    let package = function.file(db).source_root(db);
     let has_defaults = baml_compiler2_hir::signature::function_parameter_defaults(db, function)
         .params
         .iter()
         .any(Option::is_some);
+    let body = BodyOwnerId::Function(function);
     if has_defaults {
-        body_init_refs(
-            db,
-            BodyOwnerId::ParameterDefaults(function),
-            package,
-            &mut refs,
-        );
+        let defaults = BodyOwnerId::ParameterDefaults(function);
+        init_refs(db, package, &[body, defaults])
+    } else {
+        init_refs(db, package, &[body])
     }
-    finish_refs(refs)
 }
 
 /// One global another global's initializer needs, and how it is reached.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GlobalDep<'db> {
-    pub global: LetLoc<'db>,
+#[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
+struct GlobalDep<'db> {
+    global: LetLoc<'db>,
     /// The expression in the DEPENDENT initializer the path starts at: the
     /// global's own read, or the call/reference of the first function.
-    pub anchor: ExprId,
+    anchor: ExprId,
     /// The functions the path passes through, in call order (empty when the
     /// initializer reads the global directly).
-    pub via: Vec<FunctionLoc<'db>>,
+    via: Vec<FunctionLoc<'db>>,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct GlobalDeps<'db>(pub Vec<GlobalDep<'db>>);
-
-// SAFETY: This type owns its data. Its database lifetime only appears in Salsa
-// identities; it contains no references into query storage.
-#[allow(unsafe_code)]
-unsafe impl salsa::SalsaValue for GlobalDeps<'_> {}
 
 /// The same-package globals `binding`'s initializer needs initialized first,
 /// each with the shortest path that needs it. May include `binding` itself.
@@ -227,59 +198,46 @@ unsafe impl salsa::SalsaValue for GlobalDeps<'_> {}
 /// A breadth-first walk over the memoized per-body reference tables, on an
 /// explicit queue: recursion in user code is a revisit, not a query cycle.
 #[salsa::tracked(returns(ref))]
-pub fn global_init_deps<'db>(
+fn global_init_deps<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     binding: LetLoc<'db>,
-) -> GlobalDeps<'db> {
+) -> Vec<GlobalDep<'db>> {
     // A file's test global holds its registrar without calling it: nothing
     // the tests reach runs during `$init`, so it waits on no other global.
     // Walking the registrar would visit every function the file's tests call.
     if let_data(db, binding).origin == baml_compiler2_ast::LetOrigin::TestFile {
-        return GlobalDeps(Vec::new());
+        return Vec::new();
     }
-    let refs = let_init_refs(db, binding);
     let mut deps = Vec::new();
-    let mut seen_globals = FxHashSet::default();
-    for &(anchor, global) in &refs.globals {
-        if seen_globals.insert(global) {
-            deps.push(GlobalDep {
-                global,
-                anchor,
-                via: Vec::new(),
-            });
-        }
-    }
-    let mut visited = FxHashSet::default();
-    let mut queue = VecDeque::new();
-    for &(anchor, function) in &refs.functions {
-        if visited.insert(function) {
-            queue.push_back((function, anchor, vec![function]));
-        }
-    }
-    while let Some((function, anchor, via)) = queue.pop_front() {
-        let refs = function_init_refs(db, function);
-        for &(_, global) in &refs.globals {
-            if seen_globals.insert(global) {
-                deps.push(GlobalDep {
+    let mut seen = FxHashSet::default();
+    // Each body with the functions the path to it passes through and, once
+    // the path has left the initializer, the anchor it left at.
+    let mut queue = VecDeque::from([(let_init_refs(db, binding), Vec::new(), None)]);
+    while let Some((refs, via, left_at)) = queue.pop_front() {
+        for init_ref in refs {
+            if !seen.insert(init_ref.target) {
+                continue;
+            }
+            let anchor = left_at.unwrap_or(init_ref.expr);
+            let mut via = via.clone();
+            match init_ref.target {
+                InitTarget::Global(global) => deps.push(GlobalDep {
                     global,
                     anchor,
-                    via: via.clone(),
-                });
-            }
-        }
-        for &(_, callee) in &refs.functions {
-            if visited.insert(callee) {
-                let mut path = via.clone();
-                path.push(callee);
-                queue.push_back((callee, anchor, path));
+                    via,
+                }),
+                InitTarget::Function(function) => {
+                    via.push(function);
+                    queue.push_back((function_init_refs(db, function), via, Some(anchor)));
+                }
             }
         }
     }
-    GlobalDeps(deps)
+    deps
 }
 
 /// One initialization cycle, reported at its first global in source order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct GlobalCycle<'db> {
     /// The global the cycle is reported at.
     pub global: LetLoc<'db>,
@@ -290,20 +248,15 @@ pub struct GlobalCycle<'db> {
     pub chain: Vec<Name>,
 }
 
-/// How a set of globals is initialized: the order, and any cycles.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// How a package's globals are initialized: the order, and any cycles.
+#[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct GlobalInitPlan<'db> {
     /// The order `$init` evaluates the initializers in. Every global of the
-    /// set appears once; members of a cycle (a compile error) are placed in
+    /// package appears once; members of a cycle (a compile error) are placed in
     /// source order after everything they need outside the cycle.
     pub order: Vec<LetLoc<'db>>,
     pub cycles: Vec<GlobalCycle<'db>>,
 }
-
-// SAFETY: This type owns its data. Its database lifetime only appears in Salsa
-// identities; it contains no references into query storage.
-#[allow(unsafe_code)]
-unsafe impl salsa::SalsaValue for GlobalInitPlan<'_> {}
 
 /// The initialization plan for every global of `root` (the package `$init`).
 #[salsa::tracked(returns(ref))]
@@ -311,129 +264,111 @@ pub fn package_global_init_plan<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     root: SourceRoot,
 ) -> GlobalInitPlan<'db> {
-    let lets: Vec<LetLoc<'db>> = root
+    let mut globals: Vec<LetLoc<'db>> = root
         .files(db)
         .iter()
         .flat_map(|&file| file_lets(db, file).iter().copied())
         .collect();
-    plan_global_init(db, &lets)
-}
-
-/// Source order within one package: file path, then position. Independent of
-/// the order files were added to the database, which is not stable across
-/// processes.
-fn source_key<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    binding: LetLoc<'db>,
-) -> (&'db baml_base::SourcePath, u32) {
-    let span = baml_compiler2_hir::item_data::let_source_map(db, binding).span;
-    (binding.file(db).path(db), u32::from(span.start()))
-}
-
-/// The initialization plan for `lets`: dependencies on globals outside the
-/// set are already satisfied (an earlier package's `$init`) and impose no
-/// order.
-pub fn plan_global_init<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    lets: &[LetLoc<'db>],
-) -> GlobalInitPlan<'db> {
-    let mut sorted: Vec<LetLoc<'db>> = lets.to_vec();
-    sorted.sort_by_cached_key(|&binding| source_key(db, binding));
-    sorted.dedup();
-    let index: FxHashMap<LetLoc<'db>, usize> = sorted
+    // Source order: file path, then position. Independent of the order files
+    // were added to the database, which is not stable across processes.
+    globals.sort_by_cached_key(|&binding| {
+        let span = item_data::let_source_map(db, binding).span;
+        (binding.file(db).path(db), span.start())
+    });
+    let position: FxHashMap<LetLoc<'db>, usize> = globals
         .iter()
         .enumerate()
         .map(|(position, &binding)| (binding, position))
         .collect();
-    // Edges in source-position space, restricted to the set.
-    let edges: Vec<Vec<usize>> = sorted
+    let edges: Vec<Vec<usize>> = globals
         .iter()
         .map(|&binding| {
             global_init_deps(db, binding)
-                .0
                 .iter()
-                .filter_map(|dep| index.get(&dep.global).copied())
+                .map(|dep| position[&dep.global])
                 .collect()
         })
         .collect();
 
-    let components = strongly_connected_components(&edges);
-    let mut component_of = vec![0usize; sorted.len()];
-    for (component, members) in components.iter().enumerate() {
-        for &member in members {
-            component_of[member] = component;
+    // A component goes by its first member: `component_of` maps each global
+    // to it, and only its entries of the tables below are used.
+    let mut component_of = vec![0; globals.len()];
+    let mut members = vec![Vec::new(); globals.len()];
+    for component in strongly_connected_components(&edges) {
+        let first = component[0];
+        for &member in &component {
+            component_of[member] = first;
         }
+        members[first] = component;
     }
 
     // Kahn's algorithm over the condensation, always taking the ready
     // component whose first member comes first in source order.
-    let mut needs = vec![FxHashSet::default(); components.len()];
-    let mut needed_by = vec![Vec::new(); components.len()];
+    let mut unmet = vec![0usize; globals.len()];
+    let mut needed_by = vec![Vec::new(); globals.len()];
     for (from, targets) in edges.iter().enumerate() {
         for &to in targets {
-            let (from_c, to_c) = (component_of[from], component_of[to]);
-            if from_c != to_c && needs[from_c].insert(to_c) {
-                needed_by[to_c].push(from_c);
+            let (from, to) = (component_of[from], component_of[to]);
+            if from != to {
+                unmet[from] += 1;
+                needed_by[to].push(from);
             }
         }
     }
-    let first_member = |component: usize| components[component][0];
-    let mut ready: BTreeSet<(usize, usize)> = (0..components.len())
-        .filter(|&component| needs[component].is_empty())
-        .map(|component| (first_member(component), component))
+    let mut ready: BTreeSet<usize> = (0..globals.len())
+        .filter(|&global| component_of[global] == global && unmet[global] == 0)
         .collect();
-    let mut order = Vec::with_capacity(sorted.len());
+    let mut order = Vec::with_capacity(globals.len());
     let mut cycles = Vec::new();
-    while let Some((_, component)) = ready.pop_first() {
-        let members = &components[component];
-        let cyclic = members.len() > 1 || edges[members[0]].contains(&members[0]);
-        if cyclic {
-            cycles.push(describe_cycle(db, &sorted, &index, members));
+    while let Some(first) = ready.pop_first() {
+        if members[first].len() > 1 || edges[first].contains(&first) {
+            let cycle: FxHashSet<_> = members[first].iter().map(|&at| globals[at]).collect();
+            cycles.push(describe_cycle(db, globals[first], &cycle));
         }
-        order.extend(members.iter().map(|&member| sorted[member]));
-        for &dependent in &needed_by[component] {
-            needs[dependent].remove(&component);
-            if needs[dependent].is_empty() {
-                ready.insert((first_member(dependent), dependent));
+        order.extend(members[first].iter().map(|&member| globals[member]));
+        for &dependent in &needed_by[first] {
+            unmet[dependent] -= 1;
+            if unmet[dependent] == 0 {
+                ready.insert(dependent);
             }
         }
     }
-    debug_assert_eq!(order.len(), sorted.len(), "the condensation is acyclic");
+    debug_assert_eq!(order.len(), globals.len(), "the condensation is acyclic");
     GlobalInitPlan { order, cycles }
 }
 
 /// Tarjan's algorithm, iterative. Each component's members are sorted, so for
-/// globals a component's first member is its earliest in source order.
+/// globals a component's first member is its earliest in source order. A
+/// component comes after every component it has an edge to.
 pub fn strongly_connected_components(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
-    let n = edges.len();
-    let mut index_of = vec![usize::MAX; n];
-    let mut lowlink = vec![0usize; n];
-    let mut on_stack = vec![false; n];
+    const UNSEEN: usize = usize::MAX;
+    /// The index of a node whose component is complete: above every other, so
+    /// an edge to it lowers no `lowlink`.
+    const COMPLETE: usize = usize::MAX - 1;
+
+    let mut index_of = vec![UNSEEN; edges.len()];
+    let mut lowlink = vec![0usize; edges.len()];
+    let mut next_index = 0usize;
     let mut stack = Vec::new();
     let mut components = Vec::new();
-    let mut next_index = 0usize;
-    for start in 0..n {
-        if index_of[start] != usize::MAX {
+    for start in 0..edges.len() {
+        if index_of[start] != UNSEEN {
             continue;
         }
         // (node, next edge to visit)
         let mut work = vec![(start, 0usize)];
-        index_of[start] = next_index;
-        lowlink[start] = next_index;
-        next_index += 1;
-        stack.push(start);
-        on_stack[start] = true;
         while let Some(&mut (node, ref mut edge)) = work.last_mut() {
+            if index_of[node] == UNSEEN {
+                index_of[node] = next_index;
+                lowlink[node] = next_index;
+                next_index += 1;
+                stack.push(node);
+            }
             if let Some(&target) = edges[node].get(*edge) {
                 *edge += 1;
-                if index_of[target] == usize::MAX {
-                    index_of[target] = next_index;
-                    lowlink[target] = next_index;
-                    next_index += 1;
-                    stack.push(target);
-                    on_stack[target] = true;
+                if index_of[target] == UNSEEN {
                     work.push((target, 0));
-                } else if on_stack[target] {
+                } else {
                     lowlink[node] = lowlink[node].min(index_of[target]);
                 }
                 continue;
@@ -445,7 +380,7 @@ pub fn strongly_connected_components(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
             if lowlink[node] == index_of[node] {
                 let mut members = Vec::new();
                 while let Some(member) = stack.pop() {
-                    on_stack[member] = false;
+                    index_of[member] = COMPLETE;
                     members.push(member);
                     if member == node {
                         break;
@@ -459,54 +394,44 @@ pub fn strongly_connected_components(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
     components
 }
 
-/// The cycle through `members` (one strongly connected component) as the
-/// path a reader can follow: from its first global, through every function
-/// and global on the way, back to it.
+/// The shortest cycle through `global`, which is on one, as the path a reader
+/// can follow: from it, through every function and global on the way, back.
 fn describe_cycle<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    sorted: &[LetLoc<'db>],
-    index: &FxHashMap<LetLoc<'db>, usize>,
-    members: &[usize],
+    global: LetLoc<'db>,
+    component: &FxHashSet<LetLoc<'db>>,
 ) -> GlobalCycle<'db> {
-    let in_component: FxHashSet<usize> = members.iter().copied().collect();
-    let start = members[0];
-    // Shortest global-to-global path from `start` back to itself, within the
-    // component: BFS over dependency hops, remembering the hop taken.
-    let mut parent: FxHashMap<usize, (usize, GlobalDep<'db>)> = FxHashMap::default();
-    let mut queue = VecDeque::from([start]);
-    let mut closing: Option<(usize, GlobalDep<'db>)> = None;
-    'search: while let Some(node) = queue.pop_front() {
-        for dep in &global_init_deps(db, sorted[node]).0 {
-            let Some(&target) = index.get(&dep.global) else {
-                continue;
-            };
-            if !in_component.contains(&target) {
-                continue;
-            }
-            if target == start {
-                closing = Some((node, dep.clone()));
-                break 'search;
-            }
-            if target != start && !parent.contains_key(&target) {
-                parent.insert(target, (node, dep.clone()));
-                queue.push_back(target);
-            }
+    // Breadth-first over dependency hops, remembering the first hop to each
+    // global, until one closes the cycle.
+    let mut hop_to: FxHashMap<LetLoc<'db>, (LetLoc<'db>, &GlobalDep<'db>)> = FxHashMap::default();
+    let mut queue = VecDeque::from([global]);
+    while !hop_to.contains_key(&global) {
+        let from = queue
+            .pop_front()
+            .unwrap_or_else(|| unreachable!("a cyclic component reaches its first member"));
+        let deps = global_init_deps(db, from).iter();
+        // What is outside of the component leads to no way back.
+        for dep in deps.filter(|dep| component.contains(&dep.global)) {
+            hop_to.entry(dep.global).or_insert_with(|| {
+                queue.push_back(dep.global);
+                (from, dep)
+            });
         }
     }
-    let (last, closing_dep) =
-        closing.unwrap_or_else(|| unreachable!("a cyclic component reaches its first member"));
-    // Rebuild the hops start → … → last, then last → start.
-    let mut hops = vec![(last, closing_dep)];
-    let mut node = last;
-    while node != start {
-        let (previous, dep) = parent[&node].clone();
-        hops.push((previous, dep));
-        node = previous;
+    let mut hops = Vec::new();
+    let mut at = global;
+    loop {
+        let (from, dep) = hop_to[&at];
+        hops.push(dep);
+        at = from;
+        if at == global {
+            break;
+        }
     }
     hops.reverse();
-    let anchor = hops[0].1.anchor;
-    let mut chain = vec![let_data(db, sorted[start]).name.clone()];
-    for (_, dep) in &hops {
+
+    let mut chain = vec![let_data(db, global).name.clone()];
+    for dep in &hops {
         chain.extend(
             dep.via
                 .iter()
@@ -515,8 +440,8 @@ fn describe_cycle<'db>(
         chain.push(let_data(db, dep.global).name.clone());
     }
     GlobalCycle {
-        global: sorted[start],
-        anchor,
+        global,
+        anchor: hops[0].anchor,
         chain,
     }
 }
@@ -524,22 +449,22 @@ fn describe_cycle<'db>(
 /// A function as a reader finds it in source: `name`, or `Owner.name` for a
 /// method.
 fn function_display_name(db: &dyn baml_compiler2_hir::Db, function: FunctionLoc<'_>) -> Name {
-    let name = baml_compiler2_hir::item_data::function_data(db, function)
-        .name
-        .clone();
-    match baml_compiler2_hir::item_data::method_owner(db, function) {
-        Some(baml_compiler2_hir::item_data::MethodOwner::Class(class)) => Name::new(format!(
-            "{}.{name}",
-            baml_compiler2_hir::item_data::class_data(db, class).name
-        )),
-        Some(baml_compiler2_hir::item_data::MethodOwner::Interface(interface)) => {
-            Name::new(format!(
-                "{}.{name}",
-                baml_compiler2_hir::item_data::interface_data(db, interface).name
-            ))
+    let name = &item_data::function_data(db, function).name;
+    let owner = match item_data::method_owner(db, function) {
+        Some(MethodOwner::Class(class)) => &item_data::class_data(db, class).name,
+        Some(MethodOwner::Interface(interface)) => &item_data::interface_data(db, interface).name,
+        Some(MethodOwner::Impl(block)) => {
+            let facts = crate::impls::impl_facts(db, block).resolved();
+            match facts.map(|facts| facts.for_ty_pattern.to_plain()) {
+                Some(baml_type::Ty::Class(head, _) | baml_type::Ty::Enum(head)) => {
+                    return Name::new(format!("{}.{name}", head.name()));
+                }
+                _ => return name.clone(),
+            }
         }
-        _ => name,
-    }
+        None => return name.clone(),
+    };
+    Name::new(format!("{owner}.{name}"))
 }
 
 /// E0181 for one global: the initialization cycle it is the reported member
@@ -547,18 +472,17 @@ fn function_display_name(db: &dyn baml_compiler2_hir::Db, function: FunctionLoc<
 pub fn let_init_cycle_diagnostics<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     binding: LetLoc<'db>,
-) -> Vec<(text_size::TextRange, crate::diagnostics::TirTypeError)> {
-    let package = baml_compiler2_hir::file_package::file_package(db, binding.file(db)).root;
-    let plan = package_global_init_plan(db, package);
+) -> Vec<(text_size::TextRange, TirTypeError)> {
+    let plan = package_global_init_plan(db, binding.file(db).source_root(db));
     let Some(cycle) = plan.cycles.iter().find(|cycle| cycle.global == binding) else {
         return Vec::new();
     };
     let span = baml_compiler2_hir::body::body_source_map(db, BodyOwnerId::Let(binding))
         .map(|source_map| source_map.expr_span(cycle.anchor))
-        .unwrap_or_else(|| baml_compiler2_hir::item_data::let_source_map(db, binding).name_span);
+        .unwrap_or_else(|| item_data::let_source_map(db, binding).name_span);
     vec![(
         span,
-        crate::diagnostics::TirTypeError::GlobalInitializationCycle {
+        TirTypeError::GlobalInitializationCycle {
             chain: cycle.chain.clone(),
         },
     )]
@@ -577,22 +501,49 @@ pub fn let_init_cycle_diagnostics<'db>(
 pub fn let_init_throw_diagnostics<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     binding: LetLoc<'db>,
-) -> Vec<(text_size::TextRange, crate::diagnostics::TirTypeError)> {
+) -> Vec<(text_size::TextRange, TirTypeError)> {
     let data = let_data(db, binding);
     if data.origin != baml_compiler2_ast::LetOrigin::Source {
         return Vec::new();
     }
-    let inference = crate::infer::infer_body(db, BodyOwnerId::Let(binding));
+    let inference = infer_body(db, BodyOwnerId::Let(binding));
     if matches!(inference.throws, baml_type::Ty::Never)
-        || baml_type::contains_ty_where(&inference.throws, &|ty| matches!(ty, baml_type::Ty::Error))
+        || baml_type::contains_error(&inference.throws)
     {
         return Vec::new();
     }
     vec![(
-        baml_compiler2_hir::item_data::let_source_map(db, binding).name_span,
-        crate::diagnostics::TirTypeError::InitThrowNotHandled {
+        item_data::let_source_map(db, binding).name_span,
+        TirTypeError::InitThrowNotHandled {
             declaration: data.name.clone(),
             thrown: inference.throws.clone(),
         },
     )]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cycle_names_the_owner_of_an_impl_method() {
+        let (db, root) = crate::test_heads::make_test_db(
+            "\
+interface I { function g(self) -> int throws never }
+class C { n: int
+    implements I { function g(self) -> int throws never { A } }
+}
+class E { n: int }
+implement I for E { function g(self) -> int throws never { C { n: 1 }.g() } }
+const A: int = E { n: 1 }.g()
+",
+        );
+        let plan = package_global_init_plan(&db, root);
+        let chains: Vec<Vec<&str>> = plan
+            .cycles
+            .iter()
+            .map(|cycle| cycle.chain.iter().map(Name::as_str).collect())
+            .collect();
+        assert_eq!(chains, [["A", "E.g", "C.g", "A"]]);
+    }
 }

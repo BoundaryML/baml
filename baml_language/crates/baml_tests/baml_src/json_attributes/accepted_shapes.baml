@@ -36,3 +36,7 @@ class FallbackSharesNoKey {
     @baml.json.Rename(key = "raw")
     other: "x",
 }
+
+// A member may take its tag from a type argument.
+class AcceptedTagged<T> { type: T, n: int }
+type AcceptedTaggedThing = AcceptedTagged<"a"> | AcceptedTagged<"b"> | AcceptedOther

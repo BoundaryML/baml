@@ -736,7 +736,7 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 &data.name,
             );
             let renames = checked_enum.variant_tags.iter().any(|tags| {
-                baml_compiler2_hir_ty::tags::stdlib_variant_tags(db, tags)
+                baml_compiler2_hir_ty::tags::stdlib_tags(db, tags)
                     .json_rename
                     .is_some()
             });
