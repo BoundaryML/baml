@@ -76,13 +76,7 @@ use crate::{
     },
 };
 
-/// Maximum epoch-mismatch retries after custom `Equals` hooks during a mutating
-/// `Map` operation before throwing a bounded panic instead of livelocking (`NB-57`).
 pub(crate) const MAX_MAP_HOOK_RETRIES: u32 = 64;
-
-// ============================================================================
-// Box<T> RustPayloadVTable, GC-Rooted RootPool, and Shared Helpers
-// ============================================================================
 
 struct BoxPayloadVTableStorage<T>(PhantomData<T>);
 
@@ -106,8 +100,6 @@ impl<T: Send + 'static> BoxPayloadVTableStorage<T> {
     };
 }
 
-/// Returns the `'static` [`RustPayloadVTable`] for a `Box<T>` payload stored
-/// directly via `Box::into_raw`.
 #[inline]
 const fn box_payload_vtable<T: Send + 'static>() -> &'static RustPayloadVTable {
     &BoxPayloadVTableStorage::<T>::VTABLE
@@ -172,7 +164,6 @@ impl RootPool {
         len - 1
     }
 
-    /// Roots `b` across `push(a)` and returns `(r_a, r_b)`.
     #[inline]
     fn push_pair(&self, w: &mut OSWorker, a: Value, b: Value) -> (usize, usize) {
         let tmark = w.root_mark();
@@ -183,7 +174,6 @@ impl RootPool {
         (r_a, r_b)
     }
 
-    /// Roots a raw `(Value, Value)` list on `w.root_stack` and pushes every pair into `self`.
     fn push_pairs_from_raw(
         &self,
         w: &mut OSWorker,
@@ -204,7 +194,6 @@ impl RootPool {
         out
     }
 
-    /// Snapshots all live `(key, value)` entries of a `MapObject` into `self` via seqlock.
     fn push_map_entries_snapshot(&self, w: &mut OSWorker, map_val: Value) -> Vec<(usize, usize)> {
         let tmark = w.root_mark();
         let tr_map = w.push_root(map_val);
@@ -265,7 +254,6 @@ impl RootPool {
         out
     }
 
-    /// Pushes `active` pool entries onto `w.root_stack` for GC-safe fast-path cycle checks.
     fn push_active_roots(&self, w: &mut OSWorker, active: &[usize]) -> Vec<usize> {
         active
             .iter()
@@ -276,7 +264,6 @@ impl RootPool {
             .collect()
     }
 
-    /// Pushes `active` pool pairs onto `w.root_stack` for `CompareDriver` fast-path cycle checks.
     fn push_active_pair_roots(
         &self,
         w: &mut OSWorker,
@@ -347,8 +334,6 @@ enum DriverStep<T> {
     Call(HookCall),
 }
 
-/// Resolves a virtual interface method (and its leading `frame_type_args` if generic)
-/// into a [`HookCall`] backed by `pool`.
 unsafe fn resolve_virtual_hook_call(
     w: &mut OSWorker,
     pool: &RootPool,
@@ -469,9 +454,6 @@ fn is_cancelled_exception(w: &OSWorker, exc: Value) -> bool {
     *inst.class() == cls
 }
 
-/// Shared resumable exception/value formatter that re-propagates `Cancelled`,
-/// tries `format_value_fast` synchronously, and falls back to [`FormatDriver`] with
-/// a `fallback` message if formatting itself throws.
 enum HookFormatStart {
     Ready(String),
     NeedCall(HookCall, HookExceptionFormatter),
@@ -490,7 +472,6 @@ struct HookExceptionFormatter {
 }
 
 impl HookExceptionFormatter {
-    /// Starts formatting a caught exception `(exc, ctx)` (re-raising if `Cancelled`).
     fn start_caught(
         w: &mut OSWorker,
         pool: &RootPool,
@@ -506,7 +487,6 @@ impl HookExceptionFormatter {
         Self::start_rooted(w, pool, r_exc, fallback)
     }
 
-    /// Starts formatting an already-rooted value (used by `MapOpDriver::FormatMissingKey`).
     fn start_rooted(
         w: &mut OSWorker,
         pool: &RootPool,
@@ -539,10 +519,6 @@ impl HookExceptionFormatter {
         }
     }
 }
-
-// ============================================================================
-// Sub-Machine 1: HashDriver (Map Key Hashing with Custom `baml.Hash` Hooks)
-// ============================================================================
 
 enum HashFrame {
     Tuple {
@@ -602,7 +578,6 @@ impl HashDriver {
         hook_ret: Option<Value>,
     ) -> DriverStep<Result<u32, String>> {
         if hook_ret.is_some() {
-            // Resumed after custom `$hook.hash(inst, default_hasher)`.
             let Some(HashFrame::AfterCustomHook { r_hasher }) = self.frames.pop() else {
                 return DriverStep::Done(Ok(1));
             };
@@ -661,7 +636,6 @@ impl HashDriver {
             }
 
             if let Some(r_val) = self.pending_r_val.take() {
-                // Delegate leaves and non-hooked subtrees to single-source-of-truth `hash_value_depth_fast`.
                 let tmark = w.root_mark();
                 let mut active_roots = pool.push_active_roots(w, &self.active);
                 let val = pool.get(w, r_val);
@@ -677,7 +651,6 @@ impl HashDriver {
                     Err(FastHashErr::NeedsResumable) => {}
                 }
 
-                // Only container/hook layouts can return `NeedsResumable`.
                 let val = pool.get(w, r_val);
                 match unsafe { value_layout(val) } {
                     Some(ObjectLayout::Cell) => {
@@ -854,7 +827,6 @@ impl HashDriver {
                 continue;
             }
 
-            // Advance the top frame.
             let Some(top) = self.frames.last_mut() else {
                 return DriverStep::Done(Ok(1));
             };
@@ -952,10 +924,6 @@ impl HashDriver {
     }
 }
 
-// ============================================================================
-// Sub-Machine 2: FormatDriver (`ToString` + `NB-56` Cycle & 256-Node Cap)
-// ============================================================================
-
 enum FormatFrame {
     Array {
         r_arr: usize,
@@ -1021,7 +989,6 @@ impl FormatDriver {
 
         loop {
             if let Some((r_val, skip_hook, nested)) = self.pending.take() {
-                // Delegate leaves, cycles, budget caps, and non-hooked subtrees to `format_value_depth`.
                 let tmark = w.root_mark();
                 let mut active_roots = pool.push_active_roots(w, &self.active);
                 let mut rem = self.budget;
@@ -1296,10 +1263,6 @@ impl FormatDriver {
     }
 }
 
-// ============================================================================
-// Driver: FormatOpDriver (ToString / ToStringDefault / Eprintln / ArrayJoin / ErrorContext)
-// ============================================================================
-
 enum FormatOpDriverMode {
     ReturnString,
     Eprintln {
@@ -1380,10 +1343,6 @@ impl FormatOpDriver {
     }
 }
 
-// ============================================================================
-// Sub-Machine 3: EqDriver (Structural Equality with Custom `Equals` & `Hash` Hooks)
-// ============================================================================
-
 enum MapEntryStage {
     NextEntry,
     ProbingCandidates {
@@ -1436,17 +1395,13 @@ impl EqFrame {
     }
 }
 
-/// Maximum number of proven-equal non-hooked container pairs memoized per [`EqDriver`].
 const EQ_DRIVER_MAX_SEEN_EQUAL: usize = 65_536;
 
 struct EqDriver {
     frames: Vec<EqFrame>,
     active: Vec<(usize, usize)>,
-    /// Parallel to `active`: `(used_hook, used_cycle)` for each open container frame.
     active_flags: Vec<(bool, bool)>,
-    /// Rooted proven-equal non-hooked, non-cycle-dependent container pairs (`RootPool` slots).
     seen_roots: Vec<(usize, usize)>,
-    /// Normalized `(min_payload, max_payload)` index of `seen_roots` valid for `seen_epoch`.
     seen_index: HashSet<(u64, u64)>,
     seen_epoch: u64,
     pending_pair: Option<(usize, usize)>,
@@ -1652,7 +1607,6 @@ impl EqDriver {
                     continue;
                 }
 
-                // Only Cell / Instance / RustInstance (hooked) / Array / Tuple / Map can return `NeedsResumable`.
                 let vl = pool.get(w, r_l);
                 let vr = pool.get(w, r_r);
                 if vl.is_object()
@@ -1679,7 +1633,6 @@ impl EqDriver {
                         if c_ll != Some(ObjectLayout::Cell) && c_rl != Some(ObjectLayout::Cell) {
                             break;
                         }
-                        // The same object on both sides is equal, even inside a cycle.
                         if cur_l.is_object()
                             && cur_r.is_object()
                             && value_raw_payload(cur_l) == value_raw_payload(cur_r)
@@ -1996,10 +1949,6 @@ impl EqDriver {
     }
 }
 
-// ============================================================================
-// Driver: MapOpDriver (All 6 Map Ops, `NB-34` Single-Lookup Set, `NB-57` Retry Cap)
-// ============================================================================
-
 #[derive(Clone, Copy)]
 pub(crate) enum MapOpKind {
     Has,
@@ -2021,8 +1970,6 @@ pub(crate) enum SyncHashErr {
     Unhashable(String),
 }
 
-/// Runs [`EqDriver`] synchronously for hook-free deep/large/DAG values.
-/// Returns `Err(NeedsResumable)` only when an actual custom `Equals` hook is hit.
 pub(crate) fn value_eq_sync_fallback(
     w: &mut OSWorker,
     lhs: Value,
@@ -2041,7 +1988,6 @@ pub(crate) fn value_eq_sync_fallback(
     res
 }
 
-/// Runs [`HashDriver`] synchronously for hook-free deep/nested-map keys.
 pub(crate) fn hash_value_sync_fallback(w: &mut OSWorker, val: Value) -> Result<u32, SyncHashErr> {
     let mark = w.root_mark();
     let t_v = w.push_root(val);
@@ -2056,8 +2002,6 @@ pub(crate) fn hash_value_sync_fallback(w: &mut OSWorker, val: Value) -> Result<u
     res
 }
 
-/// Runs [`MapOpDriver`] synchronously for hook-free deep/large/DAG/nested-map keys.
-/// Returns `Err(SyncMapHookKind)` only when an actual custom `Hash`/`Equals`/`ToString` hook is hit.
 pub(crate) fn map_op_sync_fallback(
     w: &mut OSWorker,
     kind: MapOpKind,
@@ -2561,10 +2505,6 @@ impl MapOpDriver {
     }
 }
 
-// ============================================================================
-// Driver: CompareDriver (`baml._compare_structural_default`)
-// ============================================================================
-
 enum CompareFrame {
     Tuple {
         r_l: usize,
@@ -2609,7 +2549,6 @@ impl CompareDriver {
 
         loop {
             if let Some((r_l, r_r, allow_custom)) = self.pending.take() {
-                // Delegate leaves, cycles, and non-hooked subtrees to `compare_structural_depth_fast`.
                 let tmark = w.root_mark();
                 let mut active_roots = pool.push_active_pair_roots(w, &self.active);
                 let vl = pool.get(w, r_l);
@@ -2640,8 +2579,6 @@ impl CompareDriver {
                     continue;
                 }
 
-                // Only custom `Compare.cmp` or same-layout containers (Tuple / Array / Instance)
-                // can return `NeedsResumable`.
                 let (Some(ul_v), Some(ur_v)) = (
                     unwrap_cells(pool.get(w, r_l)),
                     unwrap_cells(pool.get(w, r_r)),
@@ -2797,10 +2734,6 @@ impl CompareDriver {
     }
 }
 
-// ============================================================================
-// Driver: HashStructuralDriver (`baml._hash_structural_default`)
-// ============================================================================
-
 enum HashStructFrame {
     PopActive,
     Array {
@@ -2895,7 +2828,6 @@ impl HashStructuralDriver {
                     .iter()
                     .filter(|f| !matches!(f, HashStructFrame::PopActive))
                     .count();
-                // Delegate leaves, cycles, and non-hooked subtrees to `hash_structural_depth_fast`.
                 let saved_buf_len = self.buf.len();
                 let tmark = w.root_mark();
                 let mut active_roots = pool.push_active_roots(w, &self.active);
@@ -2918,7 +2850,6 @@ impl HashStructuralDriver {
                     Err(NeedsResumable) => self.buf.truncate(saved_buf_len),
                 }
 
-                // Only containers or custom `Equals.hash` overrides can return `NeedsResumable`.
                 let val = pool.get(w, r_val);
                 let layout = unsafe { value_layout(val) };
                 let is_container = matches!(
@@ -3143,7 +3074,6 @@ impl HashStructuralDriver {
                         *stage = 2;
                         self.pending = Some((entries[*idx].1, true));
                     } else {
-                        // Flush buffered bytes directly into `DefaultHasher` and finish.
                         let eh_r = *cur_r_entry_hasher;
                         if !self.buf.is_empty() {
                             let bytes_val = w.alloc_bytes_val(&self.buf);
@@ -3171,10 +3101,6 @@ impl HashStructuralDriver {
     }
 }
 
-// ============================================================================
-// Owned Type Representation (`Send + 'static`) for JSON Drivers
-// ============================================================================
-
 #[derive(Clone)]
 enum OwnedJsonTy {
     Realized(RealizedTy<TypeHead>),
@@ -3199,10 +3125,6 @@ impl OwnedJsonTy {
         }
     }
 }
-
-// ============================================================================
-// Driver: JsonDecodeDriver (`baml.json.decode` / `baml.json.to` / `cli_entry`)
-// ============================================================================
 
 struct DecodeTask {
     node: JsonNode,
@@ -3649,7 +3571,6 @@ impl JsonDecodeDriver {
             skip_top_custom_hook,
         } = task;
 
-        // Resolve `TypeArgRef` before fast-path or container dispatch.
         let eff_ty = match ty {
             OwnedJsonTy::Template(TyTemplate::TypeArgRef(idx)) => {
                 let resolved = type_args
@@ -3668,7 +3589,6 @@ impl JsonDecodeDriver {
             structural_only: false,
         };
 
-        // Delegate all primitives, enums, literals, and non-hooked subtrees to `parse_json_node_depth_fast`.
         match unsafe {
             parse_json_node_depth_fast(
                 w,
@@ -3690,7 +3610,6 @@ impl JsonDecodeDriver {
             Err(FastDecodeErr::NeedsResumable) => {}
         }
 
-        // Only compound/hooked types (Class, Enum, List, Map, Tuple, Union, TypeAlias) can return `NeedsResumable`.
         match eff_ty {
             OwnedJsonTy::Realized(RealizedTy::Enum(head))
             | OwnedJsonTy::Template(TyTemplate::Enum(head)) => {
@@ -4028,10 +3947,6 @@ impl JsonDecodeDriver {
     }
 }
 
-// ============================================================================
-// Driver: JsonEncodeDriver (`baml.json.stringify` / `baml.json.from` / `to_json_default`)
-// ============================================================================
-
 enum EncodeOutput {
     Text(String),
     /// A BAML `json` value, built by the function given (always
@@ -4175,7 +4090,6 @@ impl JsonEncodeDriver {
             Err(FastSerializeErr::NeedsResumable) => {}
         }
 
-        // Only Cell / Array / Tuple / Map / Instance can return `NeedsResumable`.
         let val = pool.get(w, task.r_val);
         let child_opts = JsonWriteOpts {
             aliased: task.opts.aliased,
@@ -4594,11 +4508,6 @@ impl JsonEncodeDriver {
     }
 }
 
-// ============================================================================
-// Top-Level DriverState Enum & `baml_rt_driver_resume`
-// ============================================================================
-
-/// The resumable operation a [`DriverState`] runs.
 enum DriverKind {
     Eq(EqDriver),
     Format(FormatOpDriver),
@@ -4726,8 +4635,6 @@ impl DriverState {
     }
 }
 
-/// Runs the first step of a newly constructed [`DriverState`], allocating the
-/// `RustInstanceObject` wrapper ONLY if it actually yields a [`HookCall`].
 fn start_driver(
     w: &mut OSWorker,
     pool: &RootPool,
@@ -4790,8 +4697,6 @@ fn start_with_2_roots(
     start_driver(w, &pool, mark, build(r_a, r_b), step)
 }
 
-/// Initializes a caller-allocated (potentially uninitialized) `HookStepOut`
-/// stack slot before forming `&mut HookStepOut`.
 #[inline]
 unsafe fn init_step_out<'a>(step: *mut HookStepOut) -> &'a mut HookStepOut {
     unsafe {
@@ -4800,8 +4705,6 @@ unsafe fn init_step_out<'a>(step: *mut HookStepOut) -> &'a mut HookStepOut {
     }
 }
 
-/// Shared C-ABI resume entrypoint invoked by compiled `emit_resumable_op_loop`
-/// (and `cli_entry::run_driver_in_cli`) after each `HOOK_STEP_CALL` returns.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_driver_resume(
     worker: *mut OSWorker,
@@ -4869,10 +4772,6 @@ pub unsafe extern "C" fn baml_rt_driver_resume(
     status
 }
 
-// ============================================================================
-// Resumable C-ABI `baml_rt_*_start` Entrypoints
-// ============================================================================
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_value_eq_start(
     worker: *mut OSWorker,
@@ -4896,7 +4795,6 @@ pub unsafe extern "C" fn baml_rt_value_eq_start(
     let lhs = w.get_root(r_l);
     let rhs = w.get_root(r_r);
     w.pop_roots_to(mark);
-    // Single-step tail call when top-level `(lhs, rhs)` is a class with `$hook.eq`!
     if unsafe { value_layout(lhs) } == Some(ObjectLayout::Instance)
         && unsafe { value_layout(rhs) } == Some(ObjectLayout::Instance)
     {
@@ -4945,7 +4843,6 @@ pub unsafe extern "C" fn baml_rt_value_to_string_start(
     }
     let val = w.get_root(r_val);
     w.pop_roots_to(mark);
-    // Single-step tail call when top-level `val` has `$hook.to_string`!
     if let Some(cls_ref) = unsafe { instance_class_ref(val) }
         && let Some(to_str_fn) = lookup_class_hook(w, cls_ref, HookKind::ToString)
     {
@@ -5292,7 +5189,6 @@ pub unsafe extern "C" fn baml_rt_map_get_start(
     start_map_op_driver(w, MapOpKind::Get, map, key, Value::NULL, step)
 }
 
-/// Single-lookup `Map.set` returning the previous value (or `NULL` if absent) (`NB-34`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_set_start(
     worker: *mut OSWorker,
@@ -5521,7 +5417,6 @@ fn start_json_parse_from_node_owned(
     }
 }
 
-/// Starts a resumable JSON decode from an already-parsed [`serde_json::Value`] (used by `cli_entry`).
 pub(crate) unsafe fn start_json_parse_from_node(
     w: &mut OSWorker,
     node: serde_json::Value,
@@ -5540,7 +5435,6 @@ pub(crate) unsafe fn start_json_parse_from_node(
     start_json_parse_from_node_owned(w, json_node, owned_ty, opts, step)
 }
 
-/// Starts a resumable JSON decode from a raw UTF-8 JSON string (used by `cli_entry`).
 #[cfg(not(stackless))]
 pub(crate) unsafe fn start_json_parse_from_str(
     w: &mut OSWorker,

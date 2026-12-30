@@ -1,7 +1,3 @@
-//! Shared [`ExportTable`] v3 reader used by both native (`bex2_embed` /
-//! `bex2_boundary`) and WebAssembly (`bex2_runtime::embed` / `bex2_wasm`)
-//! embeddings so every target inspects compiled exports through one contract.
-
 use std::fmt;
 
 use bex2_heap_types::{TypeObject, usize_from_u64};
@@ -10,12 +6,9 @@ use crate::abi::{
     EXPORT_TABLE_VERSION, ExportTable, ExportedFunc, ExportedParam, ExportedType, TrampolineFn,
 };
 
-/// Failure to read a compiled program's [`ExportTable`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DescribeError {
-    /// The export table pointer was null.
     NullTable,
-    /// The table version does not match [`EXPORT_TABLE_VERSION`].
     UnsupportedVersion { found: u32, expected: u32 },
 }
 
@@ -33,7 +26,6 @@ impl fmt::Display for DescribeError {
 
 impl std::error::Error for DescribeError {}
 
-/// One parameter of an exported BAML function from [`ExportTable`].
 #[derive(Debug, Clone, Copy)]
 pub struct ParamDescriptor<'a> {
     pub name: &'a str,
@@ -41,7 +33,6 @@ pub struct ParamDescriptor<'a> {
     pub has_default: bool,
 }
 
-/// One exported BAML function from [`ExportTable`] v3 (including `throws_ty`).
 #[derive(Debug, Clone)]
 pub struct FuncDescriptor<'a> {
     pub name: &'a str,
@@ -67,14 +58,12 @@ impl FuncDescriptor<'_> {
     }
 }
 
-/// One exported BAML type from [`ExportTable`].
 #[derive(Debug, Clone, Copy)]
 pub struct TypeDescriptor<'a> {
     pub name: &'a str,
     pub ty: *const TypeObject,
 }
 
-/// Decoded view over a static compiled [`ExportTable`] v3.
 #[derive(Debug, Clone)]
 pub struct ProgramExportInfo<'a> {
     pub version: u32,

@@ -77,8 +77,6 @@ pub fn callable_args(program: &Program, fn_ty: &FnTy, bytes: &[u8]) -> Found {
     s.found
 }
 
-/// A host reply with `status` to a host function of type `fn_ty`. An
-/// unknown status has no known layout: nothing.
 pub fn reply(program: &Program, fn_ty: &FnTy, status: u32, bytes: &[u8]) -> Found {
     if crate::decode::needs_deep_stack(bytes) {
         return crate::decode::on_deep_stack(|| reply(program, fn_ty, status, bytes));
@@ -107,7 +105,6 @@ pub fn reply(program: &Program, fn_ty: &FnTy, status: u32, bytes: &[u8]) -> Foun
     s.found
 }
 
-/// The type id of `baml.errors.HostCallable`, if the program lists it.
 pub fn host_callable(program: &Program) -> Option<TypeId> {
     program
         .types
@@ -116,15 +113,11 @@ pub fn host_callable(program: &Program) -> Option<TypeId> {
         .map(|i| i as TypeId)
 }
 
-/// Whether a listed type is `baml.host.Value`.
 pub fn is_host_value_type(program: &Program, id: TypeId) -> bool {
     let t = program.type_def(id);
     matches!(t.kind, TypeKind::HostValue) || t.qualified_name == "baml.host.Value"
 }
 
-/// Per export: whether its argument bytes can name a handle, a host value
-/// or a host function (so they must be scanned when accepted). Built once
-/// per program; calls whose types cannot hold any are not scanned.
 pub struct ScanPlan {
     exports: Vec<bool>,
 }
@@ -140,15 +133,11 @@ impl ScanPlan {
         }
     }
 
-    /// Whether the argument bytes of `func` need a scan (true for an unknown id).
     pub fn export_needs_scan(&self, func: FuncId) -> bool {
         self.exports.get(func as usize).copied().unwrap_or(true)
     }
 }
 
-/// Whether bytes of declared type `ty` can name a handle, a host value or a
-/// host function: an opaque class, a function, a future, `unknown`, an
-/// interface, a host value, or anything holding one.
 pub fn can_hold_ids(program: &Program, ty: &Ty) -> bool {
     fn walk(program: &Program, ty: &Ty, seen: &mut HashSet<TypeId>) -> bool {
         match ty {
@@ -192,12 +181,6 @@ pub fn can_hold_ids(program: &Program, ty: &Ty) -> bool {
     walk(program, ty, &mut HashSet::new())
 }
 
-/// `ty` with every `TypeParam(i)` replaced by `args[i]`: the one
-/// substitution of the library ([`Program::substitute`]), which normalises
-/// as the README's flat rules say (an optional of an optional is one
-/// optional, a union that collapses to one member is that member), so the
-/// codec and the scanner read an instantiated type exactly as `describe`
-/// and derived functions state it.
 pub fn substitute(ty: &Ty, args: &[Ty]) -> Ty {
     if args.is_empty() {
         return ty.clone();
@@ -224,7 +207,6 @@ impl<'p, 'a> Scan<'p, 'a> {
         }
     }
 
-    /// One value more, at `depth` (the decoder's limits).
     fn charge(&mut self, depth: usize) -> Step {
         if depth >= MAX_DEPTH {
             return Err(());
@@ -346,7 +328,6 @@ impl<'p, 'a> Scan<'p, 'a> {
         }
     }
 
-    /// A self-describing value.
     fn dynamic(&mut self, depth: usize) -> Step {
         self.charge(depth)?;
         match self.u8()? {
@@ -411,8 +392,6 @@ impl<'p, 'a> Scan<'p, 'a> {
         }
     }
 
-    /// The typed form of an instance of listed type `id` (its value already
-    /// charged), with type arguments `args` for a generic class.
     fn class(&mut self, id: TypeId, args: &[Ty], depth: usize) -> Step {
         if is_host_value_type(self.program, id) {
             return self.host_value();
@@ -431,7 +410,6 @@ impl<'p, 'a> Scan<'p, 'a> {
         }
     }
 
-    /// A value of declared type `ty` in the typed form (host → library).
     fn typed(&mut self, ty: &Ty, depth: usize) -> Step {
         match ty {
             Ty::Alias(_, body) => return self.typed(body, depth),
@@ -523,16 +501,12 @@ impl<'p, 'a> Scan<'p, 'a> {
                 Ok(())
             }
             Ty::Future(..) => self.handle(),
-            // A `reflect.Type` value: its description, no ids.
             Ty::Type => self.blob(),
             _ => Err(()),
         }
     }
 }
 
-/// The flat members of a declared type and whether null is in it (the
-/// README's flat view; `Ty` is already flat, so this only unwraps one
-/// optional).
 pub fn flat_view(ty: &Ty) -> (&[Ty], bool) {
     match ty {
         Ty::Optional(inner) => match &**inner {
@@ -549,8 +523,6 @@ pub fn flat_view(ty: &Ty) -> (&[Ty], bool) {
 mod tests {
     use super::*;
 
-    /// The scanner's substitution is the library's: one presence byte for
-    /// `T?` with T = `int?`, a collapsed union for `T | int` with T = `int`.
     #[test]
     fn substitution_normalises_like_the_type_model() {
         let opt = |t: Ty| Ty::Optional(Box::new(t));
