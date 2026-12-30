@@ -130,7 +130,7 @@ impl<'s> JsonParseState<'s> {
                 JsonCollection::Array(values, _, _) => {
                     values.push(value);
                 }
-                _ => {
+                JsonCollection::Text(..) => {
                     // TODO: this should never happen as we should only be pushing objects and arrays
                     panic!("Unexpected value: {value:?} in collection stack: {last:?}");
                 }
@@ -395,7 +395,7 @@ impl<'s> JsonParseState<'s> {
                             self.consume(token)
                         }
                     }
-                    (TextKind::Quoted, '\\') => self.process_escape(next),
+                    (TextKind::Quoted, '\\') => self.process_escape(&mut next),
                     (TextKind::Unquoted, _) => {
                         // We could be expecting:
                         // - A terminating json character (comma, colon, bracket, space, newline)
@@ -451,7 +451,7 @@ impl<'s> JsonParseState<'s> {
     /// quoted string. Returns the number of characters consumed from `next`.
     fn process_escape(
         &mut self,
-        mut next: Peekable<impl Iterator<Item = (usize, char)>>,
+        next: &mut Peekable<impl Iterator<Item = (usize, char)> + Clone>,
     ) -> Result<usize, JsonishError> {
         let decoded = match next.peek() {
             Some((_, 'n')) => '\n',
@@ -480,27 +480,32 @@ impl<'s> JsonParseState<'s> {
     /// just read. Returns the number of characters consumed, counting the `u`.
     fn process_unicode_escape(
         &mut self,
-        mut next: Peekable<impl Iterator<Item = (usize, char)>>,
+        next: &mut Peekable<impl Iterator<Item = (usize, char)> + Clone>,
     ) -> Result<usize, JsonishError> {
-        let hex = take_hex_digits(&mut next);
-        let unit = code_unit(&hex);
-        // Only read by `decode_utf16` if `unit` is a high surrogate.
-        let following = unit.and_then(|_| {
-            let is_escape = next.next()?.1 == '\\' && next.next()?.1 == 'u';
-            is_escape.then(|| take_hex_digits(&mut next))
-        });
-        let units = [unit, following.as_deref().and_then(code_unit)];
-        if let Some(Ok(decoded)) = char::decode_utf16(units.into_iter().flatten()).next() {
+        let digits = next.clone().map(|(_, c)| c);
+        let (count, unit) = take_code_unit(next);
+        let is_high_surrogate = unit.is_some_and(|unit| (0xD800..=0xDBFF).contains(&unit));
+        let low = if is_high_surrogate
+            && matches!(next.next(), Some((_, '\\')))
+            && matches!(next.next(), Some((_, 'u')))
+        {
+            take_code_unit(next).1
+        } else {
+            None
+        };
+        if let Some(Ok(decoded)) = char::decode_utf16([unit, low].into_iter().flatten()).next() {
             self.consume_decoded(decoded)?;
             let low_surrogate = if decoded.len_utf16() == 2 { 6 } else { 0 };
-            return Ok(1 + hex.len() + low_surrogate);
+            return Ok(1 + count + low_surrogate);
         }
         // Incomplete or invalid `\u...` escape: preserve literally and
         // advance only by the characters actually consumed.
-        for c in ['\\', 'u'].into_iter().chain(hex.chars()) {
+        self.consume('\\')?;
+        self.consume('u')?;
+        for c in digits.take(count) {
             self.consume(c)?;
         }
-        Ok(1 + hex.len())
+        Ok(1 + count)
     }
 
     fn push_text(&mut self, kind: TextKind, initial: impl Into<String>) {
@@ -613,21 +618,21 @@ fn next_two_are(next: &mut Peekable<impl Iterator<Item = (usize, char)>>, quote:
     (0..2).all(|_| next.next_if(|&(_, c)| c == quote).is_some())
 }
 
-/// Takes the hex digits of a `\u` escape: up to 4 of them.
-fn take_hex_digits(next: &mut Peekable<impl Iterator<Item = (usize, char)>>) -> String {
-    std::iter::from_fn(|| next.next_if(|(_, c)| c.is_ascii_hexdigit()))
-        .take(4)
-        .map(|(_, c)| c)
-        .collect()
-}
-
-/// The UTF-16 code unit written as exactly 4 hex digits.
-fn code_unit(hex: &str) -> Option<u16> {
-    if hex.len() == 4 {
-        u16::from_str_radix(hex, 16).ok()
-    } else {
-        None
+/// Takes up to 4 hex digits. Returns how many there were and, if all 4 were,
+/// the UTF-16 code unit they spell.
+fn take_code_unit(
+    next: &mut Peekable<impl Iterator<Item = (usize, char)>>,
+) -> (usize, Option<u16>) {
+    let mut count = 0;
+    let mut unit = 0;
+    while count < 4
+        && let Some(digit) = next.peek().and_then(|(_, c)| c.to_digit(16))
+    {
+        next.next();
+        unit = unit * 16 + digit;
+        count += 1;
     }
+    (count, u16::try_from(unit).ok().filter(|_| count == 4))
 }
 
 /// Looks past a comma and space inside an unquoted object value for a comment,
