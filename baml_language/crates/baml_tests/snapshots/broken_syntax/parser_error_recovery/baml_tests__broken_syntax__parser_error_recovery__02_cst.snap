@@ -199,7 +199,7 @@ SourceFile@54..593
     r: RBrace "}" @592..593
 error @146..147: expected ':', found '@'
 error @146..147: attribute is missing a name
-error @192..231: attributes must directly precede the class, enum, field or variant they annotate
+error @192..231: attributes must directly precede the function, class, enum, field or variant they annotate
 error @231..232: expected Unexpected token in class body, found ':'
 error @312..318: expected ':', found identifier
 error @400..408: expected ')', found function

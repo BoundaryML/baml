@@ -683,7 +683,7 @@ pub(crate) fn compile_dynamic_scion(
 
     // 1. Open-world reachability rooted at every callable and global of the new package.
     // `CompileRoots::root_package` already includes all user-callable free functions and globals;
-    // add methods, interface defaults, and impl methods in O(N) using a seen set.
+    // add macros, methods, interface defaults, and impl methods in O(N) using a seen set.
     let root_pkg = program.package(plan.root_package());
     let mut roots = CompileRoots::root_package(program);
     let mut seen_funcs: rustc_hash::FxHashSet<baml_bcu::FuncId> =
@@ -694,13 +694,14 @@ pub(crate) fn compile_dynamic_scion(
         if !matches!(lf.body.kind, baml_bcu::mir::MirFunctionKind::Bytecode(_)) {
             continue;
         }
-        let expose = matches!(
-            &lf.key,
+        let expose = match &lf.key {
+            baml_bcu::FuncKey::Free(_) => lf.body.origin.is_exported(),
             baml_bcu::FuncKey::Method { .. }
-                | baml_bcu::FuncKey::InterfaceDefault { .. }
-                | baml_bcu::FuncKey::DefaultImplMethod { .. }
-                | baml_bcu::FuncKey::ImplMethod { .. }
-        );
+            | baml_bcu::FuncKey::InterfaceDefault { .. }
+            | baml_bcu::FuncKey::DefaultImplMethod { .. }
+            | baml_bcu::FuncKey::ImplMethod { .. } => true,
+            _ => false,
+        };
         if expose && seen_funcs.insert(fid) {
             roots.funcs.push(fid);
         }

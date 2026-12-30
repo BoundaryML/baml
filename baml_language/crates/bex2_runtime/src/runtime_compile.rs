@@ -27,9 +27,9 @@ use std::{
 };
 
 use bex2_abi::{
-    DiagnosticSeverity, DynamicCompileRequest, MountedPackageNode, OSWorker, ProgramDescriptor,
-    ProgramInitFn, Scion, ScionCode, ScionCompileResponse, UnitDiagnostic, rust_instance_to_value,
-    value_as_raw_ptr, value_layout,
+    CompilerRequest, DiagnosticSeverity, DynamicCompileRequest, MacroRuns, MountedPackageNode,
+    OSWorker, ProgramDescriptor, ProgramInitFn, Scion, ScionCode, ScionCompileResponse,
+    UnitDiagnostic, rust_instance_to_value, value_as_raw_ptr, value_layout, write_out,
 };
 use bex2_heap_types::{
     Object, ObjectLayout, PackageKind, PackageObject, RustInstanceData, RustInstanceObject,
@@ -43,7 +43,7 @@ use crate::{
         baml_native_rt_set_async_fast_result, baml_native_rt_waker_clone,
         baml_native_rt_waker_drop, baml_native_rt_waker_wake,
     },
-    ops::{array_get, array_len, map_keys, map_values, read_str},
+    ops::{array_get, array_len, array_push, map_keys, map_values, read_str},
     reflect::{
         arg_at,
         package::{alloc_package_val, read_package_ptr},
@@ -547,7 +547,7 @@ impl From<UnitDiagnostic> for CompileDiagnostic {
 /// WebAssembly, prebuilt `libbaml_native_compiler.a` on Native).
 #[derive(Clone, Copy)]
 pub struct CompilerHooks {
-    pub compile: fn(&DynamicCompileRequest) -> ScionCompileResponse,
+    pub compile: fn(&CompilerRequest) -> ScionCompileResponse,
 }
 
 static COMPILER: Mutex<Option<CompilerHooks>> = Mutex::new(None);
@@ -564,13 +564,13 @@ pub use native_compiler_bridge::{NativeCompileFn, NativeFreeFn, baml_rt_register
 mod native_compiler_bridge {
     use std::sync::Mutex;
 
-    use bex2_abi::{DynamicCompileRequest, ScionCompileResponse, UnitDiagnostic};
+    use bex2_abi::{CompilerRequest, ScionCompileResponse, UnitDiagnostic};
 
     use super::{CompilerHooks, lock, set_compiler_hooks};
 
     /// C-ABI callback implemented by `libbaml_native_compiler.a`.
     ///
-    /// Receives a Borsh-encoded [`DynamicCompileRequest`] at `(req_ptr, req_len)`
+    /// Receives a Borsh-encoded [`CompilerRequest`] at `(req_ptr, req_len)`
     /// and writes an owned Borsh-encoded [`ScionCompileResponse`] buffer pointer
     /// and length into `(*out_ptr, *out_len)`. Returns `0` on success.
     pub type NativeCompileFn = unsafe extern "C" fn(
@@ -595,7 +595,7 @@ mod native_compiler_bridge {
         ScionCompileResponse::Err(vec![UnitDiagnostic::error(code, message)])
     }
 
-    fn invoke_native_compiler(req: &DynamicCompileRequest) -> ScionCompileResponse {
+    fn invoke_native_compiler(req: &CompilerRequest) -> ScionCompileResponse {
         let Some(fns) = *lock(&NATIVE_FNS) else {
             return bridge_err(
                 "E_NO_COMPILER",
@@ -728,6 +728,9 @@ mod host_platform {
 /// exact live `PackageObject` mount pins it was compiled against.
 struct Artifact {
     scion: Scion,
+    /// The macros to run before the package can be compiled: the name of the
+    /// program, which is `scion`, and its argument.
+    macro_step: Option<[String; 2]>,
     mounts: Vec<(String, ThinPtr<PackageObject>)>,
 }
 
@@ -763,7 +766,7 @@ fn alloc_artifact(w: &mut OSWorker, artifact: Artifact) -> Value {
     unsafe { rust_instance_to_value(ri) }
 }
 
-fn take_artifact(val: Value) -> Option<Artifact> {
+fn artifact_of(val: Value) -> Option<NonNull<Option<Artifact>>> {
     if unsafe { value_layout(val) } != Some(ObjectLayout::RustInstance) {
         return None;
     }
@@ -774,7 +777,12 @@ fn take_artifact(val: Value) -> Option<Artifact> {
     if (vtable.type_id)() != TypeId::of::<Option<Artifact>>() || payload.data().is_null() {
         return None;
     }
-    unsafe { (*payload.data().cast::<Option<Artifact>>()).take() }
+    NonNull::new(payload.data().cast())
+}
+
+fn take_artifact(val: Value) -> Option<Artifact> {
+    // SAFETY: `val` is live, and nothing else uses its payload during the call.
+    unsafe { artifact_of(val)?.as_mut() }.take()
 }
 
 // ============================================================================
@@ -860,28 +868,27 @@ fn read_package_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, ThinPtr
 // `_compile`
 // ============================================================================
 
-/// `reflect.Package._compile(files, packages) -> CompileArtifact throws
-/// reflect.errors.CompilationError`. Completes synchronously.
+/// `reflect.Package._compile(files, packages, answers) -> CompileArtifact
+/// throws reflect.errors.CompilationError`. Completes synchronously.
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_9__ucompile")]
 pub unsafe extern "C" fn reflect_package_compile(
     worker: *mut OSWorker,
     argv: *const Value,
 ) -> *mut c_void {
     let w = unsafe { &mut *worker };
-    let files_val = unsafe { arg_at(argv, 0) };
-    let packages_val = unsafe { arg_at(argv, 1) };
     let mark = w.root_mark();
-    let r_packages = w.push_root(packages_val);
-    let Some(files) = read_string_map(w, files_val) else {
-        w.pop_roots_to(mark);
-        return ptr::null_mut();
-    };
-    let packages_val = w.get_root(r_packages);
+    // Reading one can move the others.
+    let [files, packages, answers] = [0, 1, 2].map(|at| w.push_root(unsafe { arg_at(argv, at) }));
+    let input = read_string_map(w, w.get_root(files)).and_then(|files| {
+        let answers = read_string_map(w, w.get_root(answers))?;
+        let mounts = read_package_map(w, w.get_root(packages))?;
+        Some((files, MacroRuns { answers }, mounts))
+    });
     w.pop_roots_to(mark);
-    let Some(mounts) = read_package_map(w, packages_val) else {
+    let Some((files, macros, mounts)) = input else {
         return ptr::null_mut();
     };
-    match compile_job(w, files, mounts) {
+    match compile_job(w, files, mounts, macros) {
         Ok(artifact) => {
             let val = alloc_artifact(w, artifact);
             unsafe { baml_native_rt_set_async_fast_result(worker, &raw const val) }
@@ -898,8 +905,8 @@ fn pkg_ptr_id(pkg: ThinPtr<PackageObject>) -> u64 {
 }
 
 struct CompileCall {
-    compile: fn(&DynamicCompileRequest) -> ScionCompileResponse,
-    request: *const DynamicCompileRequest,
+    compile: fn(&CompilerRequest) -> ScionCompileResponse,
+    request: *const CompilerRequest,
     response: Option<ScionCompileResponse>,
 }
 
@@ -927,6 +934,7 @@ fn compile_job(
     w: &mut OSWorker,
     files: Vec<(String, String)>,
     mounts: Vec<(String, ThinPtr<PackageObject>)>,
+    macros: MacroRuns,
 ) -> Result<Artifact, Vec<CompileDiagnostic>> {
     let unavailable = |what: &str| {
         vec![CompileDiagnostic::error(
@@ -1001,20 +1009,45 @@ fn compile_job(
         .map(|(alias, pkg)| (alias.clone(), pkg_ptr_id(*pkg)))
         .collect();
 
-    let request = DynamicCompileRequest {
+    let request = CompilerRequest::Compile(DynamicCompileRequest {
         package_name: "user".to_owned(),
         files,
         nodes,
         direct_mounts,
+        macros,
+    });
+    let (scion, macro_step) = match ask_compiler(w, hooks, &request) {
+        ScionCompileResponse::Ok(scion) => (*scion, None),
+        ScionCompileResponse::Macros(step) => (*step.package, Some([step.program, step.requests])),
+        ScionCompileResponse::Err(diags) => {
+            return Err(diags.into_iter().map(Into::into).collect());
+        }
+        ScionCompileResponse::Tree(_) => {
+            return Err(vec![CompileDiagnostic::error(
+                "E_COMPILER_DECODE",
+                "the compiler answered another question",
+            )]);
+        }
     };
+    Ok(Artifact {
+        scion,
+        macro_step,
+        mounts,
+    })
+}
 
+fn ask_compiler(
+    w: &mut OSWorker,
+    hooks: CompilerHooks,
+    request: &CompilerRequest,
+) -> ScionCompileResponse {
     // Compilation touches no GC heap values; enter `IN_NATIVE` so peer workers
     // can run STW GC freely, and switch onto the worker's 8 MiB thread/scheduler
     // stack so deep compiler recursion cannot overflow the 256 KiB task stack.
     let worker_ptr: *mut OSWorker = ptr::from_mut(w);
     let mut call = CompileCall {
         compile: hooks.compile,
-        request: &raw const request,
+        request: ptr::from_ref(request),
         response: None,
     };
     w.in_native(|| {
@@ -1029,16 +1062,68 @@ fn compile_job(
             );
         }
     });
-    match call
-        .response
+    call.response
         .expect("run_compile_on_thread_stack populates response")
+}
+
+/// `reflect.Package._macro_step(artifact) -> string[]? throws never`.
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_13__umacro_ustep")]
+pub unsafe extern "C" fn reflect_package_macro_step(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    // SAFETY: the argument is live, and nothing else uses its payload during the call.
+    let step = artifact_of(unsafe { arg_at(argv, 0) })
+        .and_then(|artifact| unsafe { artifact.as_ref() }.as_ref()?.macro_step.clone());
+    let value = step.map_or(Value::NULL, |step| {
+        let mark = w.root_mark();
+        let array = w.alloc_array_val(step.len(), w.sentinels().string_type);
+        let r_array = w.push_root(array);
+        for text in step {
+            let text = w.alloc_string_val(&text);
+            unsafe { array_push(w, w.get_root(r_array), text) };
+        }
+        let array = w.get_root(r_array);
+        w.pop_roots_to(mark);
+        array
+    });
+    unsafe { write_out(out, value) };
+}
+
+/// `ast._reply(message) -> string? throws never`. Completes synchronously.
+#[unsafe(export_name = "__baml_rust_F_3_ast_0_7__ureply")]
+pub unsafe extern "C" fn ast_reply(worker: *mut OSWorker, argv: *const Value) -> *mut c_void {
+    let w = unsafe { &mut *worker };
+    let message = unsafe { read_str(arg_at(argv, 0)) }
+        .unwrap_or_default()
+        .to_owned();
+    #[cfg(not(target_family = "wasm"))]
+    let mut reply = crate::macro_pipe::reply(&message);
+    #[cfg(target_family = "wasm")]
+    let mut reply = None;
+    // The compiler of this program answers only questions about code.
+    let question = message.strip_prefix("parse ").map(str::to_owned);
+    let hooks = *lock(&COMPILER);
+    if reply.is_none()
+        && let Some((question, hooks)) = question.zip(hooks)
     {
-        ScionCompileResponse::Ok(scion) => Ok(Artifact {
-            scion: *scion,
-            mounts,
-        }),
-        ScionCompileResponse::Err(diags) => Err(diags.into_iter().map(Into::into).collect()),
+        match ask_compiler(w, hooks, &CompilerRequest::Tree(question)) {
+            ScionCompileResponse::Tree(answer) => reply = Some(answer),
+            // A web page can leave the compiler out.
+            ScionCompileResponse::Err(errors)
+                if errors
+                    .iter()
+                    .any(|error| error.code == "E_RUNTIME_COMPILER_UNAVAILABLE") => {}
+            _ => {
+                throw_user_panic(w, "ast: the compiler failed to read the code");
+                return ptr::null_mut();
+            }
+        }
     }
+    let value = reply.map_or(Value::NULL, |reply| w.alloc_string_val(&reply));
+    unsafe { baml_native_rt_set_async_fast_result(worker, &raw const value) }
 }
 
 // ============================================================================
@@ -1496,9 +1581,7 @@ unsafe extern "C" fn finish_poll(
             Phase::Done => {
                 let pkg = op.package.expect("a finished load has a package");
                 let val = alloc_package_val(w, pkg);
-                if !out.is_null() {
-                    unsafe { *out = val };
-                }
+                unsafe { write_out(out, val) };
                 return NATIVE_ASYNC_DONE;
             }
         }

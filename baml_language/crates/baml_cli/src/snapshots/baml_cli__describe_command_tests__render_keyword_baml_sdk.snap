@@ -10,6 +10,7 @@ Syntax:
   language = "python/pydantic"     # python/pydantic | python/pydantic/v1 | typescript/node
   destination = "../app"
   naming_convention = "language"   # language | preserve-case
+  client_mode = "async"            # async | sync
   
   # 2. build the typed client
   baml bridge build

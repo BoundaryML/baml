@@ -2040,6 +2040,8 @@ pub unsafe extern "C" fn baml_rt_main(
         "bex2 requires x86-64 CMPXCHG16B (CX16) support for lock-free 128-bit GC slots"
     );
 
+    #[cfg(not(target_family = "wasm"))]
+    crate::macro_pipe::take();
     #[cfg(unix)]
     crash_signal_handler::install_signal_handlers_once();
     let mut args = Vec::new();

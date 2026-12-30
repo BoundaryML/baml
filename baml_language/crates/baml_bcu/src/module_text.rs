@@ -222,6 +222,9 @@ impl<'a> ModuleRenderer<'a> {
                 Some(m) => format!("{}.$member_{m}.$tag_{index}", self.type_def_name(*owner)),
                 None => format!("{}.$tag_{index}", self.type_def_name(*owner)),
             },
+            FuncKey::FunctionTagThunk { function, index } => {
+                format!("{}.$tag_{index}", self.func_key_name(function))
+            }
         }
     }
 
@@ -1271,6 +1274,7 @@ mod tests {
                 key: FuncKey::Free(WireName::own(Vec::new(), Name::new("main"))),
                 file: Some(BcuFileId::new(0)),
                 body: main_mir,
+                tags: Vec::new(),
             }),
             main_fn
         );
@@ -1282,6 +1286,7 @@ mod tests {
                 },
                 file: Some(BcuFileId::new(0)),
                 body: trivial_return(RuntimeTy::String),
+                tags: Vec::new(),
             }),
             user_greet_fn
         );
@@ -1293,6 +1298,7 @@ mod tests {
                 },
                 file: Some(BcuFileId::new(0)),
                 body: trivial_return(RuntimeTy::Null),
+                tags: Vec::new(),
             }),
             user_cleanup_fn
         );
@@ -1304,6 +1310,7 @@ mod tests {
                 },
                 file: Some(BcuFileId::new(0)),
                 body: trivial_return(RuntimeTy::String),
+                tags: Vec::new(),
             }),
             show_default_fn
         );
@@ -1330,6 +1337,7 @@ mod tests {
                     has_trace_hook: false,
                     inline_scopes: Vec::new(),
                 },
+                tags: Vec::new(),
             }),
             builtin_eq_fn
         );
@@ -1342,6 +1350,7 @@ mod tests {
                 },
                 file: Some(BcuFileId::new(0)),
                 body: trivial_return(RuntimeTy::String),
+                tags: Vec::new(),
             }),
             impl_show_fn
         );
@@ -1386,6 +1395,7 @@ mod tests {
                     has_trace_hook: false,
                     inline_scopes: Vec::new(),
                 },
+                tags: Vec::new(),
             }),
             global_init_fn
         );
@@ -1457,6 +1467,7 @@ mod tests {
                     has_trace_hook: false,
                     inline_scopes: Vec::new(),
                 },
+                tags: Vec::new(),
             }),
             pkg_init_fn
         );
@@ -1465,6 +1476,7 @@ mod tests {
                 key: FuncKey::TestInit,
                 file: None,
                 body: trivial_return(RuntimeTy::Null),
+                tags: Vec::new(),
             }),
             test_init_fn
         );
@@ -2022,6 +2034,7 @@ mod tests {
                 has_trace_hook: false,
                 inline_scopes: Vec::new(),
             },
+            tags: Vec::new(),
         };
 
         module.funcs.push_local(make_builtin(

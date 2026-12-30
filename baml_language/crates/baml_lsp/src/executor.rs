@@ -105,7 +105,7 @@ impl Executor for Inline {
     }
 }
 
-/// The owner's three job lanes, separated by what can block them.
+/// The owner's job lanes, separated by what can block them.
 ///
 /// Snapshot-holding jobs are bounded by query granularity (a mutation cancels
 /// them at the next query entry), but filesystem jobs are not bounded by
@@ -123,6 +123,11 @@ pub struct Executors {
     pub requests: Arc<dyn Executor>,
     /// Snapshot-holding diagnostics sweeps (at most one in flight per root).
     pub diagnostics: Arc<dyn Executor>,
+    /// Diagnostics of roots that use macros. Never hold a snapshot, and can
+    /// take seconds: on the diagnostics lane, a job with a snapshot would wait
+    /// for them, and every mutation for that job. A macro that never ends holds
+    /// its worker until its root is edited, so other roots need others.
+    pub macros: Arc<dyn Executor>,
     /// Filesystem jobs (discovery walks, disk reloads). Never hold a
     /// snapshot, so a stall here can delay freshness but never a mutation.
     pub io: Arc<dyn Executor>,
@@ -134,6 +139,7 @@ impl Executors {
         Self {
             requests: Arc::clone(&executor),
             diagnostics: Arc::clone(&executor),
+            macros: Arc::clone(&executor),
             io: executor,
         }
     }
@@ -144,11 +150,12 @@ impl Executors {
     }
 
     /// The native default: a request pool sized to the machine, one
-    /// diagnostics worker, and two filesystem workers.
+    /// diagnostics worker, a pool for macros, and two filesystem workers.
     pub fn native_default() -> Self {
         Self {
             requests: Arc::new(ThreadPool::new(ThreadPool::default_size())),
             diagnostics: Arc::new(ThreadPool::new(1)),
+            macros: Arc::new(ThreadPool::new(ThreadPool::default_size())),
             io: Arc::new(ThreadPool::new(2)),
         }
     }

@@ -18,6 +18,7 @@ pub mod check;
 pub mod db;
 pub mod discovery;
 pub mod dynamic;
+mod macro_signature;
 pub mod manifest;
 pub mod outside;
 pub mod program;

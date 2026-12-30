@@ -706,6 +706,7 @@ mod tests {
             },
             linkability: ExternalLinkability::Linkable,
             is_language_internal: false,
+            is_tagged_template_tag: false,
             inline: None,
             origin: baml_bcu::mir::FunctionOrigin::UserDefined,
         }

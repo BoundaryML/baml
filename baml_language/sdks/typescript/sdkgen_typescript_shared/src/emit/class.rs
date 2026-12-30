@@ -14,8 +14,8 @@ use crate::emit::method::TypeScriptMethodBinding;
 pub(crate) struct TypeScriptClass {
     /// TS identifier (bare name).
     pub(crate) name: String,
-    /// Source pool key. Retained for typemap registration and to detect
-    /// the five runtime-owned stdlib types (media + stream).
+    /// Source pool key. The native back end looks the class up by it, and it
+    /// marks the five runtime-owned stdlib types (media + stream).
     pub(crate) source: Name,
     /// `TypeVar` names declared on this class.
     pub(crate) generic_params: Vec<String>,

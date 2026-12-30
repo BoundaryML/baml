@@ -22,7 +22,6 @@ workspace = true
 [dependencies]
 cargo_metadata = { workspace = true }
 clap = { workspace = true, features = [ "derive" ] }
-graphviz-rust = { workspace = true }
 serde = { workspace = true, features = [ "derive" ] }
 taplo = { workspace = true }
 toml = { workspace = true }

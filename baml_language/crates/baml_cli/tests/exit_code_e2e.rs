@@ -72,7 +72,8 @@ fn create_project_with_generator(dir: &Path, source: &str) {
          [bridge.py]\n\
          language = \"python/pydantic\"\n\
          destination = \"..\"\n\
-         naming_convention = \"preserve-case\"\n",
+         naming_convention = \"preserve-case\"\n\
+         client_mode = \"async\"\n",
     )
     .unwrap();
 }
@@ -263,7 +264,8 @@ fn generate_reports_identifier_renames_on_stderr() {
          [bridge.py]\n\
          language = \"python/pydantic\"\n\
          destination = \"generated\"\n\
-         naming_convention = \"preserve-case\"\n",
+         naming_convention = \"preserve-case\"\n\
+         client_mode = \"async\"\n",
     )
     .unwrap();
 
@@ -314,7 +316,8 @@ fn generate_typescript_language_naming_convention_returns_diagnostic() {
          [bridge.ts_client]\n\
          language = \"typescript/node\"\n\
          destination = \".\"\n\
-         naming_convention = \"language\"\n",
+         naming_convention = \"language\"\n\
+         client_mode = \"async\"\n",
     )
     .unwrap();
 
@@ -367,11 +370,13 @@ fn generate_language_naming_convention_respells_rust_and_python_bindings() {
          [bridge.rust]\n\
          language = \"rust\"\n\
          destination = \"rust\"\n\
-         naming_convention = \"language\"\n\n\
+         naming_convention = \"language\"\n\
+         client_mode = \"async\"\n\n\
          [bridge.py]\n\
          language = \"python/pydantic\"\n\
          destination = \"python\"\n\
-         naming_convention = \"language\"\n",
+         naming_convention = \"language\"\n\
+         client_mode = \"async\"\n",
     )
     .unwrap();
 
@@ -392,7 +397,7 @@ fn generate_language_naming_convention_respells_rust_and_python_bindings() {
     )
     .unwrap();
     assert!(rust.contains("pub async fn create_token("), "{rust}");
-    assert!(rust.contains("pub fn create_token_sync("), "{rust}");
+    assert!(!rust.contains("create_token_sync"), "{rust}");
     assert!(!rust.contains("pub fn create_token("), "{rust}");
     assert!(rust.contains("\"groupId\""), "{rust}");
     assert!(rust.contains("pub next_cursor:"), "{rust}");
@@ -575,7 +580,8 @@ fn generate_rust_summarizes_standard_library_skips() {
          [bridge.rust_client]\n\
          language = \"rust\"\n\
          destination = \".\"\n\
-         naming_convention = \"preserve-case\"\n",
+         naming_convention = \"preserve-case\"\n\
+         client_mode = \"async\"\n",
     )
     .unwrap();
 

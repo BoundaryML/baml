@@ -319,7 +319,7 @@ pub type EnvHandler = Arc<dyn EnvProvider>;
 /// `SysopKind::Filesystem` or `SysopKind::WebSocket`).
 pub type RawSysopHandler = Arc<dyn Fn(SysopKind, u32, u32, &[u8], SysopCompleter) + Send + Sync>;
 
-/// Configuration passed to `init_with_config` or [`crate::Library::load_with_config`].
+/// Configuration passed to `init_with_config` or [`super::Library::load_with_config`].
 #[must_use]
 #[derive(Default)]
 pub struct InitConfig {
@@ -545,13 +545,13 @@ impl InitConfig {
     }
 
     /// Serializes static `env_overrides` as UTF-8 JSON bytes when present.
-    pub(crate) fn encode_env_overrides(&self) -> Result<Option<Vec<u8>>, crate::SdkError> {
+    pub(crate) fn encode_env_overrides(&self) -> Result<Option<Vec<u8>>, super::SdkError> {
         let Some(ref map) = self.env_overrides else {
             return Ok(None);
         };
         serde_json::to_vec(map)
             .map(Some)
-            .map_err(|e| crate::SdkError::new(format!("cannot encode env_overrides as JSON: {e}")))
+            .map_err(|e| super::SdkError::new(format!("cannot encode env_overrides as JSON: {e}")))
     }
 
     /// Builds the runtime dispatcher state for dynamic host sysop events.

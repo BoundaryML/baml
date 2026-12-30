@@ -71,11 +71,3 @@ test_crate_exceptions = []
 # Useful for vendored dependencies or generated code.
 
 # ignore_crates = ["vendored_*", "generated_*"]
-
-# =============================================================================
-# DEPENDENCY GRAPH
-# =============================================================================
-# External dependencies to include when generating dependency graphs.
-# By default, only workspace crates are shown.
-
-# graph_external_deps = ["tokio", "serde"]

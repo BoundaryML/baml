@@ -108,3 +108,35 @@ source: crates/baml_tests/src/generated_tests.rs
  80 │     let type U extends Named & Holder<int> = t;
     ·     ───────────────────────────────────────────
     ╰────
+
+  [type] E0001
+
+  × associated type binding `Item` = `string` does not implement bound `Named` declared by interface `Source`
+     ╭─[scoped_type_binding_forms.baml:103:24]
+ 103 │     let type A extends Source<Item = string> = t else { return 0 };
+     ·                        ─────────────────────
+     ╰────
+
+  [type] E0001
+
+  × associated type binding `Item` = `int` does not implement bound `Named` declared by interface `Source`
+     ╭─[scoped_type_binding_forms.baml:104:32]
+ 104 │     let type B extends Named & Source<Item = int> = t else { return 0 };
+     ·                                ──────────────────
+     ╰────
+
+  [type] E0001
+
+  × associated type binding `Item` = `string` does not implement bound `Named` declared by interface `Source`
+     ╭─[scoped_type_binding_forms.baml:109:60]
+ 109 │ function generic_pin_misses_the_associated_bound<T extends Source<Item = string>>() -> int { 1 }
+     ·                                                            ─────────────────────
+     ╰────
+
+  [type] E0001
+
+  × associated type binding `Item` = `string` does not implement bound `Named` declared by interface `Source`
+     ╭─[scoped_type_binding_forms.baml:114:28]
+ 114 │         let type A extends Source<Item = string> = t else { return 0 };
+     ·                            ─────────────────────
+     ╰────

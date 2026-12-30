@@ -41,30 +41,6 @@ pub fn callable_throws<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
 ) -> CallableThrows {
-    // A seeded value from a previous compile short-circuits body inference
-    // for a clean function. `by_file(db)` is a tracked read of the
-    // `SeededCallableThrows` input, so a later seed invalidates this memo;
-    // the lookup is skipped when no seeds were injected.
-    // A seed's heads are located by edge path from the seeded function's own
-    // root. A seed whose path leaves that root's edges is not this compile's
-    // fact and is inferred honestly below.
-    if let Some(seeds) = db.seeded_callable_throws() {
-        let by_file = seeds.by_file(db);
-        if !by_file.is_empty() {
-            let file = function.file(db);
-            if let Some(ty) = by_file
-                .get(&file)
-                .and_then(|by_id| by_id.get(&function.id(db).as_u32()))
-            {
-                let root = baml_compiler2_hir::file_package::file_package(db, file).root;
-                if let Ok(ty) = ty.try_map_heads::<_, (), _>(&mut |name| {
-                    baml_compiler2_hir::package::resolve_located(db, root, name).ok_or(())
-                }) {
-                    return CallableThrows(ty);
-                }
-            }
-        }
-    }
     // An interface method's contract is what its signature declares, never
     // what a default body does: that body is an implementation kept alongside
     // the interface, and no implementor is bound by it. Deferring to the one

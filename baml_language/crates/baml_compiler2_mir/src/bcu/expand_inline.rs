@@ -301,6 +301,7 @@ pub(super) fn expand_package_inline_calls<'db>(
                 super::intern::TagOwnerDecl::Class(c) => c.file(db),
                 super::intern::TagOwnerDecl::Enum(e) => e.file(db),
             }),
+            Some(LocalFuncSpec::FunctionTagThunk { function, .. }) => Some(function.file(db)),
             Some(LocalFuncSpec::PackageInit) | None => continue,
         };
         let callee = InlineCallee::Func(fid);
@@ -1582,7 +1583,7 @@ fn materialize_site_rvalue<'db>(
             let (line, col) = match call_span {
                 Some(span) => {
                     if let Some(Some(sf)) = interner.file_sources.get(span.file.as_usize()) {
-                        byte_offset_to_line_col(sf.text(db), span.start as usize)
+                        byte_offset_to_line_col(sf.written_text(db), span.start as usize)
                     } else if let Some(line_starts) =
                         interner.file_line_starts.get(span.file.as_usize())
                     {
@@ -1831,6 +1832,10 @@ fn pack_inline_mir_section(
             } => FuncKey::TagThunk {
                 owner,
                 member,
+                index,
+            },
+            LocalFuncSpec::FunctionTagThunk { function, index } => FuncKey::FunctionTagThunk {
+                function: Box::new(interner.source_func_key(function)),
                 index,
             },
         };

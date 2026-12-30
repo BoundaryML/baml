@@ -1889,6 +1889,11 @@ struct VirtualFieldTarget {
     field_index: u32,
 }
 
+/// The internal error for a `?.member` assignment target with no enclosing
+/// optional chain to exit to.
+const OPTIONAL_MEMBER_OUTSIDE_CHAIN: &str =
+    "an optional member access in assignment position outside an optional chain";
+
 /// A class field as one receiver type sees it.
 struct FieldSlot {
     /// The field's position in the class's layout.
@@ -3166,10 +3171,15 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     .name
                     .clone()
             }
-            _ => unreachable!("new_for_tag_owner only accepts ClassTags or EnumTags"),
+            baml_compiler2_hir::body::BodyOwnerId::FunctionTags(function) => {
+                baml_compiler2_hir::item_data::function_data(db, function)
+                    .name
+                    .clone()
+            }
+            _ => unreachable!("new_for_tag_owner only accepts a declaration's tags"),
         };
         let scope_id = baml_compiler2_hir::body::body_scope(db, owner)
-            .expect("every item-tree class/enum has a recorded scope")
+            .expect("every tagged declaration has a recorded tag scope")
             .file_scope_id(db);
 
         let inference = tables.body();
@@ -6104,6 +6114,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // Declare return place _0, then parameter locals _1..=_n.
         let ret = self.declare_local(Some(Name::new("_0")), ret_local_ty);
 
+        // Labels, as in the type: a variable that a macro declares has another name.
+        let sig_param_names: Vec<String> = (param_types.iter())
+            .map(|param| param.name.as_ref().map(ToString::to_string))
+            .map(Option::unwrap_or_default)
+            .collect();
         let mut sig_param_types = Vec::with_capacity(func_def.params.len());
         let mut sig_display_param_types = Vec::with_capacity(func_def.params.len());
         let mut takes_never = false;
@@ -6141,7 +6156,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 generic_param_bounds: Vec::new(),
                 display_param_types: sig_display_param_types,
                 display_return_type: sig_display_return_type,
-                param_names: func_def.params.iter().map(|p| p.name.to_string()).collect(),
+                param_names: sig_param_names,
                 param_has_default: func_def
                     .params
                     .iter()
@@ -6393,91 +6408,39 @@ impl<'db> LoweringContext<'_, 'db> {
         segments: &[baml_compiler2_ast::TemplateSegment],
         dest: Place,
     ) -> Lowered<()> {
-        // ── Resolve the tag function. TIR (M4d.3) already validated it is a
-        //    //baml:tagged_string fn whose first param is
-        //    `body: (...) -> baml.TaggedString`; resolve again for its callee
-        //    + signature (the body-lambda param names/types). ──
-        let tag_span_start = self
-            .source_map
-            .as_ref()
-            .map(|sm| sm.expr_span(tag).start())
-            .unwrap_or_default();
-        // Prefer the resolution TIR recorded for the tag expression. A qualified
-        // tag like `ai.prompt` is a multi-segment path whose `func_loc`
-        // lives in `resolutions` (`infer_multi_segment_path`); resolving only
-        // the bare last segment (`prompt`) in the user's scope would miss it.
-        // Fall back to bare-name resolution for unqualified, in-file tags.
-        let tag_func_loc = self
-            .tir_resolution(tag)
-            .and_then(|r| resolution_func_loc(r))
-            .or_else(|| {
-                let tag_name = match &self.body.exprs[tag] {
-                    AstExpr::Path(segs) => segs.last().cloned(),
-                    _ => None,
-                };
-                match tag_name.as_ref().map(|n| {
-                    resolve_name_at_in_scope(
-                        self.db,
-                        self.file,
-                        tag_span_start,
-                        n,
-                        self.scope_func_name.as_ref(),
-                    )
-                }) {
-                    Some(
-                        ResolvedName::Item(Definition::Function(fl))
-                        | ResolvedName::Builtin(Definition::Function(fl)),
-                    ) => Some(fl),
-                    _ => None,
-                }
-            });
-        let Some(tag_func_loc) = tag_func_loc else {
+        // ── The tag function, as the checker resolved it: marked
+        //    `//baml:tagged_string`, with a first parameter
+        //    `body: (...) -> baml.TaggedString`. ──
+        let Some(&crate::inference_provider::MemberResolution::Free { func: tag_callee }) =
+            self.tir_resolution(tag)
+        else {
             // Unreachable in well-typed programs (TIR rejects non-function
             // tags); guard so codegen never proceeds on a malformed tag.
             return Err(
                 self.internal_error("tagged-template tag did not resolve to a function", expr_id)
             );
         };
-        let tag_callee = DeclRef::Source(tag_func_loc);
 
         // ── Body-lambda params + closure type from the tag's `body` param. ──
-        let tag_sig = baml_compiler2_hir::signature::function_signature(self.db, tag_func_loc);
-        let tag_pkg_info = file_package(self.db, tag_func_loc.file(self.db));
-        let tag_pkg_items = package_items(self.db, tag_pkg_info.root);
+        let tag_sig = baml_compiler2_hir_ty::callable::callable_signature(self.db, tag_callee);
+        // An effect that `body` does not write is a type parameter of the tag, which
+        // this function does not have: the closure can throw anything.
+        let frame = callable_generic_frame(self.db, tag_callee).params;
+        let any_effect = baml_type_runtime::bind_type_vars(
+            &frame,
+            &frame.iter().map(|_| Tir2Ty::Unknown).collect::<Vec<_>>(),
+        );
+        let body_ty = (tag_sig.params.first())
+            .map(|param| baml_type_runtime::substitute_ty(&param.ty, &any_effect));
         let mut body_params: Vec<(Name, RuntimeTy)> = Vec::new();
-        let closure_ty = match tag_sig.params.first().map(|p| &*p.ty) {
-            Some(
-                body_te @ baml_compiler2_ast::TypeExpr {
-                    kind: baml_compiler2_ast::TypeExprKind::Function { params, .. },
-                    ..
-                },
-            ) => {
-                for (i, p) in params.iter().enumerate() {
-                    let name = p
-                        .name
-                        .clone()
-                        .unwrap_or_else(|| Name::new(format!("__arg{i}")));
-                    let tir_ty = lower_expr_in_scope(
-                        self.db,
-                        &p.ty,
-                        tag_pkg_items,
-                        &tag_pkg_info.namespace_path,
-                        &[],
-                        &FxHashMap::default(),
-                        None,
-                    );
-                    body_params.push((name, self.runtime().convert(&tir_ty)));
+        let closure_ty = match &body_ty {
+            Some(ty @ Tir2Ty::Function { params, .. }) => {
+                for (i, param) in params.iter().enumerate() {
+                    let name =
+                        (param.name.clone()).unwrap_or_else(|| Name::new(format!("__arg{i}")));
+                    body_params.push((name, self.runtime().convert(&param.ty)));
                 }
-                let tir_ty = lower_expr_in_scope(
-                    self.db,
-                    body_te,
-                    tag_pkg_items,
-                    &tag_pkg_info.namespace_path,
-                    &[],
-                    &FxHashMap::default(),
-                    None,
-                );
-                self.runtime().convert(&tir_ty)
+                self.runtime().convert(ty)
             }
             _ => RuntimeTy::Null,
         };
@@ -6497,16 +6460,10 @@ impl<'db> LoweringContext<'_, 'db> {
         // `body` parameter (a tag with type parameters of its own needs
         // explicit arguments, which a template cannot write); that effect is
         // the body closure's.
-        let frame = callable_generic_frame(self.db, tag_callee).params;
-        let body_throws =
-            match baml_compiler2_hir_ty::callable::callable_signature(self.db, tag_callee)
-                .params
-                .first()
-                .map(|param| &param.ty)
-            {
-                Some(Tir2Ty::Function { throws, .. }) => Some((**throws).clone()),
-                _ => None,
-            };
+        let body_throws = match tag_sig.params.first().map(|param| &param.ty) {
+            Some(Tir2Ty::Function { throws, .. }) => Some((**throws).clone()),
+            _ => None,
+        };
         let closure_throws =
             match crate::dispatch::operand_ty(self.interner, self.builder.declared(), &closure_op)
                 .map(Tir2Ty::from)
@@ -7172,13 +7129,14 @@ impl LoweringContext<'_, '_> {
 
             AstExpr::SiteToken(site) => {
                 let mir_site = match site {
-                    baml_compiler2_ast::SiteToken::File => SiteToken::File,
+                    baml_compiler2_ast::SiteToken::File
+                    | baml_compiler2_ast::SiteToken::QuoteFile => SiteToken::File,
                     baml_compiler2_ast::SiteToken::Line => SiteToken::Line,
                     baml_compiler2_ast::SiteToken::Column => SiteToken::Column,
                     baml_compiler2_ast::SiteToken::Function => SiteToken::Function,
                     baml_compiler2_ast::SiteToken::PackageName => SiteToken::PackageName,
                 };
-                if self.is_inline_lowering {
+                if self.is_inline_lowering && site != baml_compiler2_ast::SiteToken::QuoteFile {
                     self.builder.assign(dest, Rvalue::Site(mir_site));
                 } else {
                     let rvalue = self.materialize_site_token(mir_site, expr_id);
@@ -9189,11 +9147,13 @@ impl LoweringContext<'_, '_> {
         // Push shared null exit — Optional* nodes inside will jump here on null
         self.chain_null_exits.push((bb_null, None));
 
-        // Lower target as lvalue (this will trigger null checks at each ?. node)
-        let place = self.lower_lvalue(inner_target)?;
-
-        // Lower value and assign.
-        self.lower_expr(value, place)?;
+        // Lower the target (this will trigger null checks at each ?. node),
+        // then the value, and assign. An interface field has no `Place`; see
+        // `AstStmt::Assign`.
+        if !self.try_lower_virtual_field_assign(inner_target, value)? {
+            let place = self.lower_lvalue(inner_target)?;
+            self.lower_expr(value, place)?;
+        }
 
         let (_, first_branch_depth) = self
             .chain_null_exits
@@ -9228,8 +9188,10 @@ impl LoweringContext<'_, '_> {
 
         self.chain_null_exits.push((bb_null, None));
 
-        let place = self.lower_lvalue(inner_target)?;
-        self.emit_assign_op(place, inner_target, op, value)?;
+        if !self.try_lower_virtual_field_assign_op(inner_target, op, value)? {
+            let place = self.lower_lvalue(inner_target)?;
+            self.emit_assign_op(place, inner_target, op, value)?;
+        }
 
         let (_, first_branch_depth) = self
             .chain_null_exits
@@ -10353,10 +10315,12 @@ impl<'db> LoweringContext<'_, 'db> {
                 Rvalue::Use(Operand::Constant(Constant::String(path)))
             }
             SiteToken::Line | SiteToken::Column => {
-                let text = self.file.text(self.db);
+                let text = self.file.written_text(self.db);
                 let byte_offset = self
                     .span_for_expr(expr_id)
-                    .map_or(0usize, |s| usize::from(s.range.start()))
+                    .map_or(0usize, |s| {
+                        usize::from(self.file.written_range(self.db, s.range).start())
+                    })
                     .min(text.len());
                 let (line, col) = byte_offset_to_line_col(text, byte_offset);
                 let value = if matches!(token, SiteToken::Line) {
@@ -13473,9 +13437,10 @@ impl<'db> LoweringContext<'_, 'db> {
     }
 
     /// The [`VirtualFieldTarget`] an assignment target denotes when it is an
-    /// interface-field access, for either spelling: `a.b` reaches MIR as a
+    /// interface-field access, for any spelling: `a.b` reaches MIR as a
     /// multi-segment `Path` when its root is a local, and as a `MemberAccess` when the
-    /// base is a general expression. `None` for an ordinary place.
+    /// base is a general expression; `a?.b`, inside an optional chain, is an
+    /// `OptionalMemberAccess`. `None` for an ordinary place.
     ///
     /// Every fallible step runs *before* any operand is lowered, so a `None` leaves no
     /// emitted code behind. That ordering is load-bearing: the caller falls through to
@@ -13487,7 +13452,9 @@ impl<'db> LoweringContext<'_, 'db> {
         target: AstExprId,
     ) -> Lowered<Option<VirtualFieldTarget>> {
         match &self.body.exprs[target] {
-            AstExpr::MemberAccess { base, member } => {
+            expr @ (AstExpr::MemberAccess { base, member }
+            | AstExpr::OptionalMemberAccess { base, member }) => {
+                let optional = matches!(expr, AstExpr::OptionalMemberAccess { .. });
                 let (base, field) = (*base, member.clone());
                 let Some(view) = self.virtual_field_assign_view(target, base, &field)? else {
                     return Ok(None);
@@ -13496,8 +13463,14 @@ impl<'db> LoweringContext<'_, 'db> {
                 else {
                     return Ok(None);
                 };
-                let recv_op = self.lower_to_operand(base)?;
-                let receiver = self.operand_to_local(recv_op, self.expr_ty(base)?);
+                let (recv_op, recv_ty) = if optional {
+                    let (present, present_ty) =
+                        self.lvalue_present_base(target, base, OPTIONAL_MEMBER_OUTSIDE_CHAIN)?;
+                    (Operand::Copy(present), present_ty)
+                } else {
+                    (self.lower_to_operand(base)?, self.expr_ty(base)?)
+                };
+                let receiver = self.operand_to_local(recv_op, recv_ty);
                 Ok(Some(VirtualFieldTarget {
                     receiver,
                     field,
@@ -14496,12 +14469,8 @@ impl LoweringContext<'_, '_> {
 
                 // Project the member from the base narrowed past its null
                 // test — no second evaluation.
-                let (base_place, present_ty) = self.lvalue_present_base(
-                    expr_id,
-                    base_id,
-                    "an optional member access in assignment position outside an optional \
-                     chain",
-                )?;
+                let (base_place, present_ty) =
+                    self.lvalue_present_base(expr_id, base_id, OPTIONAL_MEMBER_OUTSIDE_CHAIN)?;
                 if let RuntimeTy::Class(tn, _) = &present_ty {
                     if let Some(idx) =
                         layout::class_field_index(self.db, self.class_ref_of(tn)?, &member_name)
@@ -14520,17 +14489,15 @@ impl LoweringContext<'_, '_> {
                         base_id,
                     ));
                 }
-                // Dynamic map access
-                let key_local = self.temp(RuntimeTy::String);
-                self.assign_constant(
-                    Place::local(key_local),
-                    Constant::String(member_name.to_string()),
-                );
-                Ok(Place::Index {
-                    base: Box::new(base_place),
-                    index: key_local,
-                    kind: IndexKind::Map,
-                })
+                // TIR rejects `?.member` assignment on every other base; see
+                // `lower_member_access_with_base`.
+                Err(self.internal_error(
+                    &format!(
+                        "MIR failed to resolve optional member assignment target \
+                         .{member_name} on `{present_ty:?}`: TIR recorded no resolution for it"
+                    ),
+                    base_id,
+                ))
             }
             AstExpr::OptionalIndex { base, index } => {
                 let base_id = *base;

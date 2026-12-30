@@ -381,6 +381,17 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
+            e2e_baml_typesys_optional_chain_interface_assignment:
+                root = "baml_src",
+                suite = "optional_chain_interface_assignment",
+                files = [
+                    "optional_chain_interface_assignment/optional_chain_interface_assignment.baml",
+                ],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
             e2e_baml_typesys_generic_function_values:
                 root = "baml_src",
                 suite = "generic_function_values",
@@ -698,6 +709,7 @@ macro_rules! for_each_corpus_suite {
                 root = "native_baml_src",
                 suite = "native_only",
                 files = [
+                    "impl_matching/blanket_impl_on_tuples_and_functions.baml",
                     "impl_matching/generic_function_type_impl.baml",
                     "impl_matching/large_union_without_a_match.baml",
                     "impl_matching/union_binding_across_members.baml",
@@ -783,6 +795,15 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
+            e2e_baml_suite_mounted_package_patterns:
+                root = "baml_src",
+                suite = "mounted_package_patterns",
+                files = ["mounted_package_patterns/mounted_package_patterns.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
             e2e_baml_suite_runtime_package_compile_phase1:
                 root = "baml_src",
                 suite = "runtime_package_compile_phase1",
@@ -832,7 +853,7 @@ macro_rules! for_each_corpus_suite {
             e2e_baml_suite_typed_tags:
                 root = "native_baml_src",
                 suite = "typed_tags",
-                files = ["typed_tags/typed_tags.baml"],
+                files = ["typed_tags/typed_tags.baml", "typed_tags/function_tags.baml"],
                 excludes = [],
                 cranelift_excludes = [],
                 wasm_excludes = [],

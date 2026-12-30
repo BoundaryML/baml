@@ -15,15 +15,15 @@
 use baml_bcu::{
     FuncId, FuncKey, LocalFunc,
     mir::{
-        BasicBlock, BlockId, BoundFrame, BuiltinKind, CallLayout, CellId, Constant, InlineCallee,
-        InlineScope, InlineScopeId, IntrinsicOp, Local, LocalDecl, MirFunction, MirFunctionBody,
+        BlockId, BuiltinKind, CallLayout, CellId, Constant, InlineCallee, InlineScope,
+        InlineScopeId, IntrinsicOp, Local, LocalDecl, MirFunction, MirFunctionBody,
         MirFunctionKind, Operand, Place, RealizedTy, RuntimeInterface, RuntimeTy, Rvalue,
-        Statement, StatementKind, SyntheticKind, Terminator, TyTemplate, TypeTest,
-        inline_scope_chain,
-        memory::{
-            for_each_statement_template, for_each_statement_template_mut,
-            for_each_terminator_template, for_each_terminator_template_mut,
-            walk_statement_type_slots, walk_terminator_type_slots,
+        Statement, StatementKind, SyntheticKind, Terminator, TyTemplate, inline_scope_chain,
+        memory::{for_each_statement_template_mut, for_each_terminator_template_mut},
+        passes::inline::{
+            Argument, Binding, Callable, KnownClosure, argument_local, bind_arguments, body_cost,
+            callable_of, called_function, calls_a_value, loaded_type, read_through_captured_cell,
+            substitute, substitutes,
         },
     },
 };
@@ -32,7 +32,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use super::{
-    count_local_defs, count_local_uses, defines,
+    count_local_defs, count_local_uses,
     devirtualize::{self, ImplIndex},
     for_each_place_in_statement, for_each_place_in_terminator, normalize_runtime_union,
     rewrite_block_ids_in_terminator, rewrite_locals_in_statement, rewrite_locals_in_terminator,
@@ -69,23 +69,6 @@ struct CalleeSnapshot {
     cost: usize,
     reads_frame_types: bool,
     calls_a_value: bool,
-}
-
-/// Whether `body` invokes a function value (making it a higher-order function
-/// eligible for closure-fusing inlining up to [`MAX_HIGHER_ORDER_CALLEE_SIZE`]).
-fn calls_a_value(body: &MirFunctionBody) -> bool {
-    body.blocks.iter().any(|block| {
-        matches!(
-            &block.terminator,
-            Some(
-                Terminator::CallValue { .. }
-                    | Terminator::Call {
-                        callee: Operand::Copy(Place::Local(_)) | Operand::Move(Place::Local(_)),
-                        ..
-                    }
-            )
-        )
-    })
 }
 
 /// Read-only inlining environment shared across all parallel workers.
@@ -158,7 +141,7 @@ pub(crate) fn inline_funcs(
             if !mir.lambdas.is_empty() || body.locals.iter().any(|l| l.is_captured) {
                 return None;
             }
-            let (cost, reads_frame_types) = body_cost(&meta, Some(func_id), body)?;
+            let (cost, reads_frame_types) = callee_cost(&meta, Some(func_id), body)?;
             let higher_order = calls_a_value(body);
             let eligible_size =
                 cost <= MAX_CALLEE_SIZE || (cost <= MAX_HIGHER_ORDER_CALLEE_SIZE && higher_order);
@@ -313,7 +296,12 @@ fn inline_body(
             lambdas,
             &mut defs_cache,
         ) && growth + callee.cost <= MAX_GROWTH
-            && let Some(binding) = bind_arguments(&callee, &body.blocks[index])
+            && let Some(binding) = bind_arguments(
+                callee.receiver.as_ref(),
+                callee.declared,
+                callee.arity,
+                &body.blocks[index],
+            )
             && splice(ctx.impl_index, body, inline_scopes, site, &callee, &binding)
         {
             growth += callee.cost;
@@ -408,12 +396,7 @@ fn callee_of<'a>(
             })?
         }
         Operand::Constant(Constant::GenericFunction { func, type_args }) if ntypeargs == 0 => {
-            let type_arguments: Vec<Option<TyTemplate>> = type_args
-                .iter()
-                .cloned()
-                .map(|arg| Some(TyTemplate::from(arg)))
-                .collect();
-            declared_callee(ctx, *func, type_arguments, || {
+            declared_callee(ctx, *func, concrete_frame(type_args), || {
                 let defs = defs_cache.get_or_insert_with(|| count_local_defs(body));
                 passes_a_closure_to_inline(
                     &ctx.meta,
@@ -436,8 +419,8 @@ fn callee_of<'a>(
                     let lambda = lambdas.get(closure.lambda)?;
                     closure_callee(&ctx.meta, current_callee, lambda, closure)?
                 }
-                Callable::Function(func_id, type_arguments) => {
-                    declared_callee(ctx, func_id, type_arguments, || {
+                Callable::Function(func_id, type_args) => {
+                    declared_callee(ctx, func_id, concrete_frame(&type_args), || {
                         passes_a_closure_to_inline(
                             &ctx.meta,
                             current_callee,
@@ -477,6 +460,14 @@ fn callee_of<'a>(
     }
 
     (!callee.reads_frame_types || substitutes(callee.body, &callee.frame)).then_some(callee)
+}
+
+fn concrete_frame(type_args: &[RealizedTy]) -> Vec<Option<TyTemplate>> {
+    type_args
+        .iter()
+        .cloned()
+        .map(|arg| Some(TyTemplate::from(arg)))
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -558,7 +549,7 @@ fn closure_callee<'a>(
     if !lambda.lambdas.is_empty() || body.locals.iter().any(|l| l.is_captured) {
         return None;
     }
-    let (cost, reads_frame_types) = body_cost(meta, None, body)?;
+    let (cost, reads_frame_types) = callee_cost(meta, None, body)?;
     if cost > MAX_CALLEE_SIZE || reads_frame_types {
         return None;
     }
@@ -582,199 +573,13 @@ fn closure_callee<'a>(
     })
 }
 
-enum Callable {
-    Closure(KnownClosure),
-    Function(FuncId, Vec<Option<TyTemplate>>),
-    BoundMethod(FuncId, Operand),
+fn calls_io_function(meta: &[FuncInlineMeta], terminator: &Terminator) -> bool {
+    called_function(terminator)
+        .and_then(|func_id| meta.get(func_id.as_usize()))
+        .is_some_and(|m| m.is_io_builtin)
 }
 
-struct KnownClosure {
-    lambda: usize,
-    cells: Vec<CellId>,
-}
-
-fn callable_of(
-    body: &MirFunctionBody,
-    defs: &[usize],
-    arity: usize,
-    site: BlockId,
-    mut value: Local,
-) -> Option<Callable> {
-    let mut steps = vec![(site, body.blocks[site.0].statements.len())];
-
-    for _ in 0..body.locals.len() {
-        if defs[value.0] != 1 || value.0 <= arity {
-            return None;
-        }
-        let (at, definition) = body.blocks.iter().find_map(|block| {
-            block
-                .statements
-                .iter()
-                .enumerate()
-                .find_map(|(idx, stmt)| match &stmt.kind {
-                    StatementKind::Assign {
-                        destination: Place::Local(local),
-                        value: def,
-                    } if *local == value => Some(((block.id, idx), def)),
-                    _ => None,
-                })
-        })?;
-        steps.push(at);
-
-        if let Some(source) = definition.moved_local() {
-            value = source;
-            continue;
-        }
-
-        match definition {
-            Rvalue::MakeClosure {
-                lambda_idx,
-                captures,
-                ..
-            } => {
-                let cells: Vec<CellId> = captures
-                    .iter()
-                    .map(|cap| match cap {
-                        Operand::Copy(place) | Operand::Move(place) => {
-                            CellId::try_from(place.clone()).ok()
-                        }
-                        Operand::Constant(_) => None,
-                    })
-                    .collect::<Option<_>>()?;
-                let captured_locals: Vec<Local> = cells.iter().filter_map(CellId::local).collect();
-                if !captured_locals.is_empty()
-                    && steps
-                        .windows(2)
-                        .any(|step| fresh_cell_between(body, step[1], step[0], &captured_locals))
-                {
-                    return None;
-                }
-                return Some(Callable::Closure(KnownClosure {
-                    lambda: *lambda_idx,
-                    cells,
-                }));
-            }
-            Rvalue::Use(Operand::Constant(Constant::Function(func_id))) => {
-                return Some(Callable::Function(*func_id, Vec::new()));
-            }
-            Rvalue::Use(Operand::Constant(Constant::GenericFunction { func, type_args })) => {
-                let frame = type_args
-                    .iter()
-                    .cloned()
-                    .map(|arg| Some(TyTemplate::from(arg)))
-                    .collect();
-                return Some(Callable::Function(*func, frame));
-            }
-            Rvalue::MakeBoundMethod {
-                func,
-                receiver:
-                    receiver @ (Operand::Copy(Place::Local(bound)) | Operand::Move(Place::Local(bound))),
-                frame: BoundFrame::Receiver,
-            } => {
-                let written = defs[bound.0];
-                let unchanged = if bound.0 <= arity {
-                    written == 0
-                } else {
-                    written == 1
-                };
-                return (unchanged && !body.locals[bound.0].is_captured)
-                    .then(|| Callable::BoundMethod(*func, receiver.clone()));
-            }
-            _ => return None,
-        }
-    }
-    None
-}
-
-fn statement_between(
-    body: &MirFunctionBody,
-    from: (BlockId, usize),
-    to: (BlockId, usize),
-    matches_stmt: impl Fn(&Statement) -> bool,
-) -> bool {
-    let has_match = |stmts: &[Statement]| stmts.iter().any(&matches_stmt);
-
-    let (start, end) = (&body.blocks[from.0.0], &body.blocks[to.0.0]);
-    if from.0 == to.0 && from.1 < to.1 {
-        return has_match(&start.statements[from.1 + 1..to.1]);
-    }
-    if has_match(&start.statements[from.1 + 1..]) || has_match(&end.statements[..to.1]) {
-        return true;
-    }
-
-    let successors = |block: &BasicBlock| -> Vec<BlockId> {
-        block
-            .terminator
-            .iter()
-            .flat_map(Terminator::successors)
-            .chain(block.unwind)
-            .collect()
-    };
-    let mut preds: Vec<Vec<BlockId>> = vec![Vec::new(); body.blocks.len()];
-    for block in &body.blocks {
-        for succ in successors(block) {
-            preds[succ.0].push(block.id);
-        }
-    }
-    let reach = |seeds: Vec<BlockId>, next: &dyn Fn(BlockId) -> Vec<BlockId>| -> Vec<bool> {
-        let mut seen = vec![false; body.blocks.len()];
-        let mut pending = seeds;
-        while let Some(b) = pending.pop() {
-            if b != from.0 && !std::mem::replace(&mut seen[b.0], true) {
-                pending.extend(next(b));
-            }
-        }
-        seen
-    };
-    let after = reach(successors(start), &|b| successors(&body.blocks[b.0]));
-    let before = reach(preds[to.0.0].clone(), &|b| preds[b.0].clone());
-    body.blocks
-        .iter()
-        .any(|block| after[block.id.0] && before[block.id.0] && has_match(&block.statements))
-}
-
-fn fresh_cell_between(
-    body: &MirFunctionBody,
-    from: (BlockId, usize),
-    to: (BlockId, usize),
-    locals: &[Local],
-) -> bool {
-    statement_between(body, from, to, |stmt| {
-        matches!(
-            &stmt.kind,
-            StatementKind::FreshCell { local, .. } if locals.contains(local)
-        )
-    })
-}
-
-fn bind_type_between(
-    body: &MirFunctionBody,
-    from: (BlockId, usize),
-    to: (BlockId, usize),
-    slots: &[u32],
-) -> bool {
-    if slots.is_empty() {
-        return false;
-    }
-    let matches_bind = |stmt: &Statement| {
-        matches!(
-            &stmt.kind,
-            StatementKind::Intrinsic {
-                op: IntrinsicOp::BindType { slot, .. },
-                ..
-            } if slots.contains(slot)
-        )
-    };
-    if !body
-        .blocks
-        .iter()
-        .any(|block| block.statements.iter().any(&matches_bind))
-    {
-        return false;
-    }
-    statement_between(body, from, to, matches_bind)
-}
-
+/// The template over the caller's frame a call passes in `argument`.
 fn type_argument(
     body: &MirFunctionBody,
     defs: &[usize],
@@ -782,316 +587,20 @@ fn type_argument(
     site: BlockId,
     argument: &Operand,
 ) -> Option<TyTemplate> {
-    let (Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))) = argument else {
-        return None;
-    };
-    if defs[local.0] != 1 || local.0 <= arity {
-        return None;
-    }
-    body.blocks.iter().find_map(|block| {
-        block
-            .statements
-            .iter()
-            .enumerate()
-            .find_map(|(stmt_idx, stmt)| match &stmt.kind {
-                StatementKind::Assign {
-                    destination: Place::Local(defined),
-                    value: Rvalue::LoadType { template, .. },
-                } if defined == local => {
-                    let mut slots = Vec::new();
-                    template.for_each_type_arg_ref(&mut |slot| {
-                        if !slots.contains(&slot) {
-                            slots.push(slot);
-                        }
-                    });
-                    let to = (site, body.blocks[site.0].statements.len());
-                    (!bind_type_between(body, (block.id, stmt_idx), to, &slots))
-                        .then(|| template.clone())
-                }
-                _ => None,
-            })
-    })
+    let loaded = loaded_type(body, defs, arity, site, argument)?;
+    loaded.holds_at_call.then(|| loaded.template.clone())
 }
 
-fn substitute_template(template: &mut TyTemplate, frame: &[Option<TyTemplate>]) {
-    template.replace_type_arg_refs(&mut |slot| {
-        frame
-            .get(slot as usize)
-            .cloned()
-            .flatten()
-            .unwrap_or(TyTemplate::TypeArgRef(slot))
-    });
-}
-
-fn tests_a_frame_type(test: &TypeTest) -> bool {
-    let mut reads = false;
-    if let TypeTest::Template(template) = test {
-        template.for_each_type_arg_ref(&mut |_| reads = true);
-    }
-    reads
-}
-
-fn template_substitutes(template: &TyTemplate, frame: &[Option<TyTemplate>]) -> bool {
-    let mut reads = false;
-    let mut all_bound = true;
-    template.for_each_type_arg_ref(&mut |slot| {
-        reads = true;
-        match frame.get(slot as usize).and_then(Option::as_ref) {
-            Some(arg) if !arg.has_projection() => {}
-            _ => all_bound = false,
-        }
-    });
-    !reads || (all_bound && !template.has_projection())
-}
-
-fn substitutes(body: &MirFunctionBody, frame: &[Option<TyTemplate>]) -> bool {
-    for block in &body.blocks {
-        for stmt in &block.statements {
-            if let StatementKind::Assign {
-                value: Rvalue::IsType { test, .. },
-                ..
-            } = &stmt.kind
-                && tests_a_frame_type(test)
-            {
-                return false;
-            }
-            if let StatementKind::Assign {
-                value:
-                    Rvalue::MakeVirtualFunction {
-                        self_ty, type_args, ..
-                    },
-                ..
-            } = &stmt.kind
-                && !type_args.is_empty()
-            {
-                let mut reads_frame = false;
-                self_ty.for_each_type_arg_ref(&mut |_| reads_frame = true);
-                if reads_frame {
-                    return false;
-                }
-            }
-            if let StatementKind::Assign {
-                value:
-                    Rvalue::LoadType {
-                        template,
-                        scoped_ty: Some(_),
-                    },
-                ..
-            } = &stmt.kind
-            {
-                let mut replaced = template.clone();
-                substitute_template(&mut replaced, frame);
-                if !replaced.is_fully_concrete() {
-                    return false;
-                }
-            }
-            let mut whole = true;
-            for_each_statement_template(&stmt.kind, &mut |template| {
-                if whole && !template_substitutes(template, frame) {
-                    whole = false;
-                }
-            });
-            if !whole {
-                return false;
-            }
-        }
-        if let Some(term) = &block.terminator {
-            if let Terminator::NarrowBind { test, .. } = term
-                && tests_a_frame_type(test)
-            {
-                return false;
-            }
-            let mut whole = true;
-            for_each_terminator_template(term, &mut |template| {
-                if whole && !template_substitutes(template, frame) {
-                    whole = false;
-                }
-            });
-            if !whole {
-                return false;
-            }
-        }
-    }
-
-    true
-}
-
-fn calls_io_function(meta: &[FuncInlineMeta], term: &Terminator) -> bool {
-    let Terminator::Call { callee, .. } = term else {
-        return false;
-    };
-    let func_id = match callee {
-        Operand::Constant(Constant::Function(id) | Constant::GenericFunction { func: id, .. }) => {
-            *id
-        }
-        _ => return false,
-    };
-    meta.get(func_id.as_usize())
-        .is_some_and(|m| m.is_io_builtin)
-}
-
-fn body_cost(
+/// [`body_cost`] of `self_func_id`'s body, or of a lambda's for `None`.
+fn callee_cost(
     meta: &[FuncInlineMeta],
     self_func_id: Option<FuncId>,
     body: &MirFunctionBody,
 ) -> Option<(usize, bool)> {
-    let mut reads_frame_types = false;
-    let mut cost = 0usize;
-
-    for block in &body.blocks {
-        if block.unwind.is_some()
-            || block.handling.is_some()
-            || block.landing.is_some()
-            || block.shielded
-        {
-            return None;
-        }
-        for stmt in &block.statements {
-            match &stmt.kind {
-                kind if kind.is_hidden_trace_hook() => {}
-                StatementKind::Intrinsic {
-                    op: IntrinsicOp::KeepAlive,
-                    ..
-                } => {}
-                StatementKind::Intrinsic { .. } | StatementKind::FreshCell { .. } => return None,
-                StatementKind::Assign { value, .. } => {
-                    if matches!(
-                        value,
-                        Rvalue::TraceHookSettings { .. }
-                            | Rvalue::Site(_)
-                            | Rvalue::MakeClosure { .. }
-                    ) {
-                        return None;
-                    }
-                }
-                StatementKind::Drop(_)
-                | StatementKind::VirtualFieldStore { .. }
-                | StatementKind::StoreGlobal { .. }
-                | StatementKind::Nop => {}
-            }
-            walk_statement_type_slots(&stmt.kind, &mut |_| reads_frame_types = true);
-        }
-
-        let term = block.terminator.as_ref()?;
-        match term {
-            Terminator::Spawn { .. } | Terminator::Await { .. } | Terminator::Rethrow { .. } => {
-                return None;
-            }
-            Terminator::HeapCall { op, .. } if op.may_suspend() => {
-                return None;
-            }
-            t if calls_io_function(meta, t) => return None,
-            Terminator::Call {
-                has_trace: true, ..
-            }
-            | Terminator::CallValue {
-                has_trace: true, ..
-            }
-            | Terminator::VirtualCall {
-                has_trace: true, ..
-            } => return None,
-            // Direct self-recursion gains nothing from inlining.
-            Terminator::Call {
-                callee:
-                    Operand::Constant(
-                        Constant::Function(id) | Constant::GenericFunction { func: id, .. },
-                    ),
-                ..
-            } if self_func_id == Some(*id) => return None,
-            _ => {}
-        }
-        walk_terminator_type_slots(term, &mut |_| reads_frame_types = true);
-
-        let takes_only = !block.statements.is_empty()
-            && block.statements.iter().all(|stmt| {
-                matches!(
-                    stmt.kind,
-                    StatementKind::Assign {
-                        value: Rvalue::Take(_),
-                        ..
-                    }
-                )
-            });
-        if !takes_only {
-            let free = block
-                .statements
-                .iter()
-                .filter(|stmt| {
-                    matches!(
-                        stmt.kind,
-                        StatementKind::Assign {
-                            value: Rvalue::Narrow(_) | Rvalue::Widen(_),
-                            ..
-                        } | StatementKind::Intrinsic {
-                            op: IntrinsicOp::KeepAlive,
-                            ..
-                        }
-                    ) || stmt.kind.is_hidden_trace_hook()
-                })
-                .count();
-            cost += block.statements.len() - free + 1;
-        }
-    }
-
-    Some((cost, reads_frame_types))
-}
-
-struct Binding {
-    parameters: Vec<Argument>,
-}
-
-struct Argument {
-    operand: Option<Operand>,
-    optional: bool,
-}
-
-fn bind_arguments(callee: &Callee<'_>, block: &BasicBlock) -> Option<Binding> {
-    let (mut args, mut argument_layout) = match &block.terminator {
-        Some(Terminator::Call {
-            args, ntypeargs, ..
-        }) => {
-            if *ntypeargs > args.len() {
-                return None;
-            }
-            (args[*ntypeargs..].to_vec(), None)
-        }
-        Some(Terminator::CallValue { args, layout, .. }) => (args.clone(), Some(layout.clone())),
-        _ => return None,
-    };
-
-    if let Some(receiver) = &callee.receiver {
-        args.insert(0, receiver.clone());
-        if let Some(layout) = &mut argument_layout {
-            layout.0.insert(0, None);
-        }
-    }
-
-    let declared = callee.declared;
-    let arity = callee.arity;
-    if declared.len() != arity {
-        return None;
-    }
-
-    let slots: Vec<Option<usize>> = match &argument_layout {
-        None => (0..arity).map(Some).collect(),
-        Some(layout) => layout.map_to(declared).ok()?,
-    };
-    if argument_layout.as_ref().map_or(arity, CallLayout::len) != args.len() {
-        return None;
-    }
-
-    let parameters = slots
-        .into_iter()
-        .zip(&declared.0)
-        .map(|(slot, decl)| Argument {
-            operand: slot
-                .map(|s| args[s].clone())
-                .filter(|op| !matches!(op, Operand::Constant(Constant::OmittedArg))),
-            optional: decl.is_some(),
-        })
-        .collect();
-
-    Some(Binding { parameters })
+    body_cost(body, |terminator| {
+        calls_io_function(meta, terminator)
+            || self_func_id.is_some() && called_function(terminator) == self_func_id
+    })
 }
 
 fn splice(
@@ -1273,13 +782,13 @@ fn splice(
                     ..
                 } = &mut stmt.kind
                 {
-                    substitute_template(template, &callee.frame);
+                    substitute(template, &callee.frame);
                     if template.is_fully_concrete() {
                         *scoped_ty = None;
                     }
                 } else {
                     for_each_statement_template_mut(&mut stmt.kind, &mut |tmpl| {
-                        substitute_template(tmpl, &callee.frame);
+                        substitute(tmpl, &callee.frame);
                     });
                 }
             }
@@ -1305,7 +814,7 @@ fn splice(
             Some(term) => {
                 if callee.reads_frame_types {
                     for_each_terminator_template_mut(term, &mut |tmpl| {
-                        substitute_template(tmpl, &callee.frame);
+                        substitute(tmpl, &callee.frame);
                     });
                 }
                 rewrite_locals_in_terminator(term, &local_map);
@@ -1713,42 +1222,4 @@ fn substitute_runtime_ty(
         | RuntimeTy::Unknown
         | RuntimeTy::Never => ty.clone(),
     }
-}
-
-fn read_through_captured_cell(place: &mut Place, cells: &[CellId]) {
-    match place {
-        Place::Deref(cell) => {
-            if let CellId::Capture(idx) = cell {
-                *cell = cells[*idx];
-            }
-        }
-        Place::Field { base, .. } | Place::Index { base, .. } => {
-            read_through_captured_cell(base, cells);
-        }
-        Place::Local(_) | Place::Capture(_) => {}
-    }
-}
-
-fn argument_local(body: &MirFunctionBody, site: BlockId, operand: &Operand) -> Option<Local> {
-    let (Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))) = operand else {
-        return None;
-    };
-    let mut local = *local;
-    let statements = &body.blocks[site.0].statements;
-    if body.locals[local.0].name.is_none()
-        && let Some(def_idx) = statements
-            .iter()
-            .rposition(|stmt| defines(&stmt.kind, local))
-        && let StatementKind::Assign {
-            destination: Place::Local(_),
-            value:
-                Rvalue::Use(Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source))),
-        } = &statements[def_idx].kind
-        && !statements[def_idx + 1..]
-            .iter()
-            .any(|stmt| defines(&stmt.kind, *source))
-    {
-        local = *source;
-    }
-    (!body.locals[local.0].is_captured).then_some(local)
 }

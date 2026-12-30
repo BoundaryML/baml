@@ -8,22 +8,24 @@ use std::{
     process::{Command, Output},
 };
 
-use baml_base::{Dependency, Name, SourceRoot, SourceRootKind};
+use baml_base::{Dependency, Name, SourceRootKind};
 use baml_bcu::{FuncId, FuncKey, mir::OptLevel};
 use baml_cli::native_link;
-use baml_compiler_diagnostics::Severity;
 use baml_cranelift::{
     CompileOptions, CompileRoots, NativeObject, PackMode, PackTargetSpec, RuntimeProfile,
     TargetTriple,
 };
-use baml_db::{
-    CheckedWorld, ProjectDatabase, ProjectDiagnostics, SerializedProgram, SourceRootSpec,
-};
+use baml_db::{ProjectDatabase, SourceRootSpec};
 use baml_mir_linker::LinkedMirProgram;
 use baml_tests::engine::TestDbExt;
 
 #[path = "common/corpus_suites.rs"]
 mod corpus_suites;
+#[path = "common/e2e.rs"]
+mod e2e;
+use e2e::{
+    corpus_driver, corpus_suite, decode_and_link, find_root_func, serialize_world_and_drop_db,
+};
 
 /// Compiles a single-package BAML source string through the full drop-Salsa
 /// `.bmeta` + `.bcu` -> `baml_mir_linker::link` + `optimize` pipeline.
@@ -32,51 +34,6 @@ fn link_single_package(source: &str, opt: OptLevel) -> LinkedMirProgram {
     let app = db.workspace(Path::new("/cranelift-e2e-app"));
     db.file("main.baml", source);
     decode_and_link(&serialize_world_and_drop_db(db, app), opt)
-}
-
-/// Asserts `db` has no error diagnostics, serializes `app`'s world to raw
-/// `.bmeta` + `.bcu` artifact bytes and drops `db` before returning.
-fn serialize_world_and_drop_db(db: ProjectDatabase, app: SourceRoot) -> SerializedProgram {
-    let serialized = {
-        let diagnostics = ProjectDiagnostics::collect(&db);
-        let errors: Vec<_> = diagnostics
-            .iter()
-            .filter(|d| d.severity == Severity::Error)
-            .collect();
-        assert!(
-            errors.is_empty(),
-            "BAML fixture should have zero diagnostics:\n{errors:#?}"
-        );
-        CheckedWorld::check(&diagnostics, app)
-            .expect("world checks clean")
-            .serialize()
-            .expect("serialize the world")
-    };
-    drop(db);
-    serialized
-}
-
-/// 100% Salsa-free decoding, MIR linking, and post-link optimization.
-fn decode_and_link(serialized: &SerializedProgram, opt: OptLevel) -> LinkedMirProgram {
-    serialized
-        .decode_and_link(opt, false)
-        .expect("MIR link succeeds")
-}
-
-/// Finds the `FuncId` of a root-package free function by short name.
-fn find_root_func(program: &LinkedMirProgram, name: &str) -> FuncId {
-    let pkg = program.package(program.root_package);
-    for raw in pkg.func_range.clone() {
-        let fid = FuncId::new(raw);
-        let (_, lf) = program.func(fid);
-        if let FuncKey::Free(wire) = &lf.key
-            && wire.namespace().is_empty()
-            && wire.name().as_str() == name
-        {
-            return fid;
-        }
-    }
-    panic!("root function `{name}` not found");
 }
 
 /// Locates archive `filename` (`libbex2_runtime.a`, `libstd_<crate>.a`, `libbaml_native_compiler.a`) built by
@@ -1304,6 +1261,45 @@ function main_test() -> string throws never {
             },
         );
         assert_eq!(out, expected, "failed at opt={opt:?}");
+    }
+}
+
+/// A blanket impl runs for tuple and function receivers with and without the
+/// optimizer: called directly, through the interface and through a bound, and
+/// as the bound that selects another impl.
+#[test]
+fn e2e_blanket_impl_on_tuple_and_function_receivers_o0_and_o2() {
+    let src = r#"
+interface Label { function label(self) -> string throws never; }
+implements<T> Label for T {
+    function label(self) -> string throws never { reflect.Type.of<Self>().to_string() }
+}
+
+class Box<T> { item: T }
+interface Pick { function pick(self) -> string throws never; }
+default implements<T> Pick for T { function pick(self) -> string throws never { "default" } }
+implements<T extends Label> Pick for Box<T> {
+    function pick(self) -> string throws never { "box" }
+}
+
+function double(x: int) -> int throws never { x * 2 }
+function via(value: Label) -> string throws never { value.label() }
+function bound<T extends Label>(value: T) -> string throws never { value.label() }
+function pick_via(value: Pick) -> string throws never { value.pick() }
+
+function main_test() -> string throws never {
+    let pair = (1, "a");
+    let f = double;
+    let boxed = Box<(int, string)> { item: pair };
+    `${pair.label()};${via(pair)};${bound(pair)}|${f.label()};${via(f)};${bound(f)}|${boxed.pick()};${pick_via(boxed)}`
+}
+"#;
+    let tuple = "(int, string)";
+    let function = "(int) -> int throws never";
+    let expected = format!("{tuple};{tuple};{tuple}|{function};{function};{function}|box;box");
+    for options in [O0_CHECKED, O2_CHECKED] {
+        let out = compile_and_run_single(src, "main_test", &[], &[], options);
+        assert_eq!(out, expected, "failed at opt={:?}", options.opt_level);
     }
 }
 
@@ -2862,6 +2858,95 @@ function main_test() -> int throws never {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "10");
 }
 
+/// The optimizer picks the impl that the run time picks when the two write a
+/// union or a recursive alias differently, and still calls the impl directly
+/// when no such type is in the way.
+#[test]
+fn e2e_devirtualize_agrees_with_runtime_on_unions_and_recursive_aliases() {
+    use baml_bcu::mir::{Constant, MirFunctionKind, Operand, Terminator};
+
+    let src = r#"
+interface Describe {
+    function describe(self) -> string throws never;
+}
+
+default implements<T> Describe for T {
+    function describe(self) -> string throws never { "default" }
+}
+
+type A = int | A[];
+type B = int | B[];
+
+class Box<T> { value: T }
+class Lists<T> { value: T }
+class Pair<T, U> { left: T, right: U }
+class Rec<T> { value: T }
+class Plain<T> { value: T }
+
+implements<T> Describe for Box<T | null> {
+    function describe(self) -> string throws never { "nullable" }
+}
+implements<T> Describe for Lists<(T | null)[]> {
+    function describe(self) -> string throws never { "nullables" }
+}
+implements<T> Describe for Pair<T | null, T> {
+    function describe(self) -> string throws never { "pair" }
+}
+implements Describe for Rec<A> {
+    function describe(self) -> string throws never { "recursive" }
+}
+implements Describe for Plain<int> {
+    function describe(self) -> string throws never { "plain" }
+}
+
+function show(x: Describe) -> string throws never { x.describe() }
+
+function nullable() -> string throws never { show(Box<int?> { value: 1 }) }
+function nullables() -> string throws never { show(Lists<int?[]> { value: [1] }) }
+function pair() -> string throws never { show(Pair<int?, int> { left: 1, right: 1 }) }
+function recursive() -> string throws never { show(Rec<B> { value: 1 }) }
+
+function plain() -> string throws never { show(Plain<int> { value: 1 }) }
+function other_plain() -> string throws never { show(Plain<string> { value: "" }) }
+function not_a_union() -> string throws never { show(Box<int> { value: 1 }) }
+
+function main_test() -> string throws never {
+    `${nullable()} ${nullables()} ${pair()} ${recursive()} ${plain()} ${other_plain()} ${not_a_union()}`
+}
+"#;
+
+    for options in [O0_CHECKED, O2_CHECKED] {
+        let opt_level = options.opt_level;
+        assert_eq!(
+            compile_and_run_single(src, "main_test", &[], &[], options),
+            "nullable nullables pair recursive plain default default",
+            "at {opt_level:?}"
+        );
+    }
+
+    let program = link_single_package(src, OptLevel::Two);
+    let show = find_root_func(&program, "show");
+    for name in ["plain", "other_plain", "not_a_union"] {
+        let (_, func) = program.func(find_root_func(&program, name));
+        let MirFunctionKind::Bytecode(body) = &func.body.kind else {
+            panic!("`{name}` should be a bytecode MIR function");
+        };
+        assert!(
+            !body.blocks.iter().any(|block| match &block.terminator {
+                Some(Terminator::VirtualCall { .. }) => true,
+                // `show` makes the call through the interface: one left
+                // here would hide it.
+                Some(Terminator::Call {
+                    callee: Operand::Constant(Constant::Function(callee)),
+                    ..
+                }) => *callee == show,
+                _ => false,
+            }),
+            "`{name}` should call its impl directly:\n{body:?}"
+        );
+    }
+}
+
 #[test]
 fn e2e_stdlib_heap_op_inlines_at_o2() {
     use baml_bcu::mir::{
@@ -2935,6 +3020,83 @@ function main_test() -> int throws never {
     );
     // "héllo": 5 chars + 6 UTF-8 bytes + xs.at(1) (20) = 31
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "31");
+}
+
+/// A literal type or an enum variant satisfies a bound that its primitive or
+/// enum satisfies, to the optimizer as to the run time.
+#[test]
+fn e2e_devirtualize_agrees_with_runtime_on_literal_and_variant_bounds() {
+    use baml_bcu::mir::{Constant, MirFunctionKind, Operand, Terminator};
+
+    let src = r#"
+interface Describe {
+    function describe(self) -> string throws never;
+}
+
+default implements<T> Describe for T {
+    function describe(self) -> string throws never { "default" }
+}
+
+interface Tag {
+    function tag(self) -> string throws never;
+}
+
+enum Color { Red, Green }
+
+implements Tag for int {
+    function tag(self) -> string throws never { "int" }
+}
+implements Tag for Color {
+    function tag(self) -> string throws never { "color" }
+}
+
+class Box<T> { value: T }
+
+implements<T extends Tag> Describe for Box<T> {
+    function describe(self) -> string throws never { "tagged" }
+}
+
+function show(x: Describe) -> string throws never { x.describe() }
+
+function literal() -> string throws never { show(Box<1> { value: 1 }) }
+function variant() -> string throws never { show(Box<Color.Red> { value: Color.Red }) }
+function untagged() -> string throws never { show(Box<"a"> { value: "a" }) }
+
+function main_test() -> string throws never {
+    `${literal()} ${variant()} ${untagged()}`
+}
+"#;
+
+    for options in [O0_CHECKED, O2_CHECKED] {
+        let opt_level = options.opt_level;
+        assert_eq!(
+            compile_and_run_single(src, "main_test", &[], &[], options),
+            "tagged tagged default",
+            "at {opt_level:?}"
+        );
+    }
+
+    let program = link_single_package(src, OptLevel::Two);
+    let show = find_root_func(&program, "show");
+    for name in ["literal", "variant", "untagged"] {
+        let (_, func) = program.func(find_root_func(&program, name));
+        let MirFunctionKind::Bytecode(body) = &func.body.kind else {
+            panic!("`{name}` should be a bytecode MIR function");
+        };
+        assert!(
+            !body.blocks.iter().any(|block| match &block.terminator {
+                Some(Terminator::VirtualCall { .. }) => true,
+                // `show` makes the call through the interface: one left here
+                // would hide it.
+                Some(Terminator::Call {
+                    callee: Operand::Constant(Constant::Function(callee)),
+                    ..
+                }) => *callee == show,
+                _ => false,
+            }),
+            "`{name}` should call its impl directly:\n{body:?}"
+        );
+    }
 }
 
 #[test]
@@ -3706,60 +3868,14 @@ fn run_baml_test_suite_from_root(
     excludes: &[&str],
     envs: &[(&str, &str)],
 ) -> String {
-    let baml_src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join(root_dir);
-    let excludes_literal: String = excludes
-        .iter()
-        .map(|pat| format!("{pat:?}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let driver = format!(
-        r#"
-function __cranelift_run_tests() -> string {{
-    let excludes: string[] = [{excludes_literal}];
-    let report = testing.registry().run_filtered([], [], [], excludes, 1, 30000, "off");
-    let summary = "passed=" + report.passed.to_string()
-        + " failed=" + report.failed.to_string()
-        + " total=" + report.total.to_string();
-    if (report.total == 0) {{
-        throw ("NO TESTS DISCOVERED: " + summary);
-    }}
-    if (report.failed > 0) {{
-        let details = "";
-        for (let name in report.failed_names) {{
-            details = details + "\nFAILED: " + name;
-        }}
-        for (let msg in report.messages) {{
-            details = details + "\n" + msg;
-        }}
-        throw (summary + details);
-    }}
-    summary
-}}
-"#
-    );
-
-    let serialized = {
-        let mut db = ProjectDatabase::new();
-        let app = db.workspace(Path::new("/cranelift-baml-suite"));
-        for &rel in rel_files {
-            let full = baml_src_root.join(rel);
-            let content = std::fs::read_to_string(&full)
-                .unwrap_or_else(|e| panic!("failed to read {}: {e}", full.display()));
-            db.file(rel, &content);
-        }
-        db.file("__cranelift_test_driver.baml", &driver);
-        serialize_world_and_drop_db(db, app)
-    };
+    let entry_fn = "__cranelift_run_tests";
+    let serialized = corpus_suite(root_dir, rel_files, excludes, entry_fn);
 
     let options = CompileOptions::default();
     let program = decode_and_link(&serialized, options.opt_level);
     let obj = compile_root(
         &program,
-        Some(&single(
-            &program,
-            "__cranelift_run_tests",
-            "__cranelift_run_tests",
-        )),
+        Some(&single(&program, entry_fn, entry_fn)),
         &options,
     );
 
@@ -3822,30 +3938,8 @@ fn e2e_cleanup_keep_alive_o0_and_o2() {
         let mut db = ProjectDatabase::new();
         let app = db.workspace(Path::new("/cranelift-cleanup-o0-o2"));
         db.file("cleanup/cleanup.baml", &src);
-        let driver = r#"
-function __cleanup_o0_o2_driver() -> string {
-    let excludes: string[] = [];
-    let report = testing.registry().run_filtered([], [], [], excludes, 8, 30000, "off");
-    let summary = "passed=" + report.passed.to_string()
-        + " failed=" + report.failed.to_string()
-        + " total=" + report.total.to_string();
-    if (report.total == 0) {
-        throw ("NO TESTS DISCOVERED: " + summary);
-    }
-    if (report.failed > 0) {
-        let details = "";
-        for (let name in report.failed_names) {
-            details = details + "\nFAILED: " + name;
-        }
-        for (let msg in report.messages) {
-            details = details + "\n" + msg;
-        }
-        throw (summary + details);
-    }
-    summary
-}
-"#;
-        db.file("__cleanup_o0_o2_driver.baml", driver);
+        let driver = corpus_driver("__cleanup_o0_o2_driver", &[], 8);
+        db.file("__cleanup_o0_o2_driver.baml", &driver);
         serialize_world_and_drop_db(db, app)
     };
 
@@ -4591,165 +4685,7 @@ function main_test() -> string {
 /// cross-package `<T>`, and erased `unknown`.
 #[test]
 fn e2e_default_impls_multipackage() {
-    let mut db = ProjectDatabase::new();
-    db.ensure_stdlib_sources();
-
-    let add_pkg = |db: &mut ProjectDatabase,
-                   name: &str,
-                   kind: SourceRootKind,
-                   deps: Vec<(&str, SourceRoot)>,
-                   src: &str|
-     -> SourceRoot {
-        let dir = PathBuf::from(format!("/bep104-native-e2e/{name}"));
-        let root = db
-            .add_source_root(
-                SourceRootSpec::new(&dir, kind)
-                    .named(Name::new(name))
-                    .depending_on(
-                        deps.into_iter()
-                            .map(|(n, r)| Dependency {
-                                name: Name::new(n),
-                                root: r,
-                            })
-                            .collect(),
-                    ),
-            )
-            .expect("add_source_root");
-        db.add_or_update_file_in(root, &dir.join("main.baml"), src)
-            .expect("add_or_update_file_in");
-        root
-    };
-
-    let validate = add_pkg(
-        &mut db,
-        "validate",
-        SourceRootKind::Dependency,
-        vec![],
-        r#"
-class ValidationError { message: string }
-interface Check {
-    function check(self) -> ValidationError[] throws never;
-}
-default implements<T> Check for T {
-    function check(self) -> ValidationError[] throws never {
-        [ValidationError { message: "validate-default" }]
-    }
-}
-function check_all<T>(v: T) -> ValidationError[] throws never {
-    v.upcast<Check>().check()
-}
-"#,
-    );
-
-    let lint = add_pkg(
-        &mut db,
-        "lint",
-        SourceRootKind::Dependency,
-        vec![],
-        r#"
-class Warning { text: string }
-interface Check {
-    function check(self) -> Warning[] throws never;
-}
-default implements<T> Check for T {
-    function check(self) -> Warning[] throws never {
-        [Warning { text: "lint-default" }]
-    }
-}
-"#,
-    );
-
-    let audit = add_pkg(
-        &mut db,
-        "audit",
-        SourceRootKind::Dependency,
-        vec![],
-        r#"
-interface MyCheck {
-    function check(self) -> bool throws never;
-}
-"#,
-    );
-
-    let orders = add_pkg(
-        &mut db,
-        "orders",
-        SourceRootKind::Dependency,
-        vec![("audit", audit)],
-        r#"
-class Order { id: string }
-class CustomOrder {
-    id: string,
-    function check(self) -> bool throws never { self.id == "ok" }
-}
-class Invoice {
-    id: string,
-    implements audit.MyCheck {
-        function check(self) -> bool throws never { self.id == "inv" }
-    }
-}
-"#,
-    );
-
-    let billing = add_pkg(
-        &mut db,
-        "billing",
-        SourceRootKind::Dependency,
-        vec![("validate", validate)],
-        r#"
-class Money {
-    cents: int,
-    implements validate.Check {
-        function check(self) -> validate.ValidationError[] throws never {
-            [validate.ValidationError { message: `money-explicit:${self.cents}` }]
-        }
-    }
-}
-"#,
-    );
-
-    let app = add_pkg(
-        &mut db,
-        "app",
-        SourceRootKind::Workspace,
-        vec![
-            ("orders", orders),
-            ("billing", billing),
-            ("validate", validate),
-            ("lint", lint),
-            ("audit", audit),
-        ],
-        r#"
-function erased_validate(u: unknown) -> string throws never {
-    u.upcast<validate.Check>().check()[0].message
-}
-function erased_lint(u: unknown) -> string throws never {
-    u.upcast<lint.Check>().check()[0].text
-}
-function main_test() -> string throws never {
-    let order = orders.Order { id: "o1" };
-    let money = billing.Money { cents: 42 };
-    let custom = orders.CustomOrder { id: "ok" };
-    let inv = orders.Invoice { id: "inv" };
-
-    let r1 = order.upcast<validate.Check>().check()[0].message;
-    let r2 = order.upcast<lint.Check>().check()[0].text;
-    let r3 = money.upcast<validate.Check>().check()[0].message;
-    let r4 = validate.check_all(order)[0].message;
-    let r5 = validate.check_all(money)[0].message;
-    let r6 = orders.CustomOrder.check(custom);
-    let r7 = custom.upcast<validate.Check>().check()[0].message;
-    let r8 = inv.upcast<audit.MyCheck>().check();
-    let r9 = inv.upcast<validate.Check>().check()[0].message;
-    let r10 = erased_validate(order);
-    let r11 = erased_validate(money);
-    let r12 = erased_lint(money);
-    `${r1}|${r2}|${r3}|${r4}|${r5}|${r6}|${r7}|${r8}|${r9}|${r10}|${r11}|${r12}`
-}
-"#,
-    );
-
-    let serialized = serialize_world_and_drop_db(db, app);
+    let serialized = e2e::default_impls_multipackage();
     let program = decode_and_link(&serialized, OptLevel::Two);
     let pack = single(&program, "main_test", "default_impls_multipackage");
     let exe = Exe::link(
@@ -4829,104 +4765,7 @@ function main_test() -> string throws never {
 
 #[test]
 fn e2e_inline_functions_multipackage_o0_vs_o2() {
-    use std::path::Path;
-
-    use baml_base::{Dependency, Name, SourceRoot, SourceRootKind};
-    use baml_db::{ProjectDatabase, SourceRootSpec};
-
-    let mut db = ProjectDatabase::new();
-    db.ensure_stdlib_sources();
-    let add_pkg = |db: &mut ProjectDatabase,
-                   name: &str,
-                   kind: SourceRootKind,
-                   deps: Vec<(&str, SourceRoot)>,
-                   src: &str|
-     -> SourceRoot {
-        let dir = Path::new("/bep105-pkgs").join(name);
-        let root = db
-            .add_source_root(
-                SourceRootSpec::new(&dir, kind)
-                    .named(Name::new(name))
-                    .depending_on(
-                        deps.into_iter()
-                            .map(|(n, r)| Dependency {
-                                name: Name::new(n),
-                                root: r,
-                            })
-                            .collect(),
-                    ),
-            )
-            .expect("add_source_root");
-        db.add_or_update_file_in(root, &dir.join(format!("{name}.baml")), src)
-            .expect("add_or_update_file_in");
-        root
-    };
-
-    let lib_a = add_pkg(
-        &mut db,
-        "lib_a",
-        SourceRootKind::Dependency,
-        vec![],
-        r#"
-// Regular helper containing site tokens: MUST stay pinned to `lib_a` at BOTH -O0 and -O2!
-function regular_origin() -> (string, string, reflect.Package) throws never {
-    (`${__FILE__}:${__LINE__}:${__FUNCTION__}`, __PACKAGE_NAME__, reflect.Package.current())
-}
-
-function lib_a_pkg() -> reflect.Package throws never {
-    reflect.Package.current()
-}
-
-// Private helper called by an exported `inline function`: works across packages.
-function _format_site(tag: string, file: string, line: int, func: string, pkg_name: string, pkg: reflect.Package) -> (string, string, reflect.Package) throws never {
-    (`${tag}|${file}:${line}|${func}`, pkg_name, pkg)
-}
-
-inline function leaf_site(tag: string) -> (string, string, reflect.Package) throws never {
-    _format_site(tag, __FILE__, __LINE__, __FUNCTION__, __PACKAGE_NAME__, reflect.Package.current())
-}
-"#,
-    );
-
-    let lib_b = add_pkg(
-        &mut db,
-        "lib_b",
-        SourceRootKind::Dependency,
-        vec![("lib_a", lib_a)],
-        r#"
-// Cross-package `inline -> inline` wrapper: pre-flattened into `lib_b`'s `.bmeta`
-// while keeping site tokens deferred until `app`'s call site!
-inline function mid_site(tag: string) -> (string, string, reflect.Package) throws never {
-    lib_a.leaf_site(tag)
-}
-"#,
-    );
-
-    let app = add_pkg(
-        &mut db,
-        "app",
-        SourceRootKind::Workspace,
-        vec![("lib_a", lib_a), ("lib_b", lib_b)],
-        r#"
-function main_test() -> string throws never {
-    let reg = lib_a.regular_origin();
-    let expected_inline_line = __LINE__ + 1;
-    let inl = lib_b.mid_site("HOP");
-    let expected_inl = `HOP|app.baml:${expected_inline_line}|main_test`;
-    assert.equal(inl.0, expected_inl);
-    assert.equal(inl.1, "app");
-    assert.equal(inl.1, __PACKAGE_NAME__);
-    assert.equal(inl.2, reflect.Package.current());
-    assert.equal(reg.0, "lib_a.baml:4:regular_origin");
-    assert.equal(reg.1, "lib_a");
-    assert.equal(reg.2, lib_a.lib_a_pkg());
-    assert.is_true(reg.2 != reflect.Package.current());
-    `${reg.0}@${reg.1}::${inl.0}@${inl.1}`
-}
-"#,
-    );
-
-    let serialized = serialize_world_and_drop_db(db, app);
+    let serialized = e2e::inline_functions_multipackage(true);
     let mut outputs = Vec::new();
     let o0_opts = options(OptLevel::Zero, RuntimeProfile::Release, false);
     for (opt, cl_opt, suffix) in [(OptLevel::Zero, &o0_opts, "o0"), (OptLevel::Two, &O2, "o2")] {
@@ -4951,86 +4790,7 @@ function main_test() -> string throws never {
 /// `lib_b`'s `.bmeta` and private helper calls into `lib_a` at `-O0` and `-O2`.
 #[test]
 fn e2e_inline_functions_three_hop_transitive_no_direct_dep() {
-    use std::path::Path;
-
-    use baml_base::{Dependency, Name, SourceRoot, SourceRootKind};
-    use baml_db::{ProjectDatabase, SourceRootSpec};
-
-    let mut db = ProjectDatabase::new();
-    db.ensure_stdlib_sources();
-    let add_pkg = |db: &mut ProjectDatabase,
-                   name: &str,
-                   kind: SourceRootKind,
-                   deps: Vec<(&str, SourceRoot)>,
-                   src: &str|
-     -> SourceRoot {
-        let dir = Path::new("/bep105-3hop").join(name);
-        let root = db
-            .add_source_root(
-                SourceRootSpec::new(&dir, kind)
-                    .named(Name::new(name))
-                    .depending_on(
-                        deps.into_iter()
-                            .map(|(n, r)| Dependency {
-                                name: Name::new(n),
-                                root: r,
-                            })
-                            .collect(),
-                    ),
-            )
-            .expect("add_source_root");
-        db.add_or_update_file_in(root, &dir.join(format!("{name}.baml")), src)
-            .expect("add_or_update_file_in");
-        root
-    };
-
-    let lib_a = add_pkg(
-        &mut db,
-        "lib_a",
-        SourceRootKind::Dependency,
-        vec![],
-        r#"
-function _priv_tag(tag: string, file: string, line: int, func: string) -> string throws never {
-    `${tag}@${file}:${line}#${func}`
-}
-
-inline function leaf_tag(tag: string) -> (string, string, reflect.Package) throws never {
-    (_priv_tag(tag, __FILE__, __LINE__, __FUNCTION__), __PACKAGE_NAME__, reflect.Package.current())
-}
-"#,
-    );
-
-    let lib_b = add_pkg(
-        &mut db,
-        "lib_b",
-        SourceRootKind::Dependency,
-        vec![("lib_a", lib_a)],
-        r#"
-inline function mid_tag(tag: string) -> (string, string, reflect.Package) throws never {
-    lib_a.leaf_tag(tag)
-}
-"#,
-    );
-
-    // `app` depends ONLY on `lib_b` — NOT `lib_a`!
-    let app = add_pkg(
-        &mut db,
-        "app",
-        SourceRootKind::Workspace,
-        vec![("lib_b", lib_b)],
-        r#"
-function main_test() -> string throws never {
-    let expected_line = __LINE__ + 1;
-    let res = lib_b.mid_tag("TRANSITIVE");
-    assert.equal(res.0, `TRANSITIVE@app.baml:${expected_line}#main_test`);
-    assert.equal(res.1, "app");
-    assert.equal(res.2, reflect.Package.current());
-    res.0
-}
-"#,
-    );
-
-    let serialized = serialize_world_and_drop_db(db, app);
+    let serialized = e2e::inline_functions_three_hop();
     let mut outputs = Vec::new();
     let o0_opts = options(OptLevel::Zero, RuntimeProfile::Release, false);
     for (opt, cl_opt, suffix) in [(OptLevel::Zero, &o0_opts, "o0"), (OptLevel::Two, &O2, "o2")] {

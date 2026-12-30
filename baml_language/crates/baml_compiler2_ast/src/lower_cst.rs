@@ -215,6 +215,8 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
         rust_crate: None,
         rust_crate_span: None,
         trace_hook: None,
+        attributes: Vec::new(),
+        tag_exprs: crate::ast::TagExprs::empty(),
         span,
         name_span: span,
     }
@@ -302,7 +304,10 @@ pub(crate) fn synthesize_test_file_let(
             Some(path) => test_file_global_name(path),
             None => "$tests_".to_string(),
         }),
-        type_annotation: None,
+        // Written, so that typing `$tests` does not infer every test body.
+        type_annotation: Some(
+            crate::ast::TypeExprKind::named(compiler_path!(testing.TestFile)).at(span),
+        ),
         initializer: Some((body, source_map)),
         origin: crate::ast::LetOrigin::TestFile,
         docstring: None,

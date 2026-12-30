@@ -24,6 +24,7 @@ use crate::{
     discovery::{LayoutProblem, LoadedRoot, NoFs, ProjectFs},
     error::LspError,
     executor::{Executor, Executors, ReadOutcome},
+    macros::{CancelOnDrop, MacroExpander, ProjectCopy},
     mutation::SourceMutation,
     paths,
     position_codec::PositionEncoding,
@@ -215,6 +216,8 @@ pub struct RootState {
     pub diagnostics_due: Option<Instant>,
     /// A diagnostics job is currently running on the pool.
     pub diagnostics_in_flight: bool,
+    /// The running diagnostics job, until an edit makes it useless.
+    pub(crate) diagnostics_pass: Option<CancelOnDrop>,
     /// Sessions that have received the fence's `last_published` state. A
     /// session outside this set gets a full publication (every file), one
     /// inside it only the files that changed.
@@ -274,6 +277,14 @@ pub struct ReferencedFile {
 /// A read job's answer to a request, ready to be sent.
 pub type Responder = Box<dyn FnOnce(Result<serde_json::Value, LspError>) + Send + 'static>;
 
+/// What a diagnostics job found.
+#[derive(Debug)]
+pub enum DiagnosticsPass {
+    Done(DiagnosticCandidate),
+    /// The root uses macros, which a second job runs without a snapshot.
+    RunMacros(ProjectCopy),
+}
+
 /// Everything the owner reacts to. Posted by hosts, timers, and pool jobs.
 pub enum OwnerEvent {
     RequestDone {
@@ -289,7 +300,7 @@ pub enum OwnerEvent {
     },
     DiagnosticsResult {
         root: SourceRoot,
-        outcome: ReadOutcome<DiagnosticCandidate>,
+        outcome: ReadOutcome<DiagnosticsPass>,
     },
     /// Discovery finished: everything `folder` leads to, with the on-disk
     /// contents of the roots. It replaces what the folder led to before.
@@ -399,6 +410,8 @@ pub struct GlobalState {
     /// short instead of letting it burn to completion.
     in_flight_reads: HashMap<(SessionKey, lsp_server::RequestId), salsa::CancellationToken>,
     fs: Arc<dyn ProjectFs>,
+    /// Runs macros. Without it each `#[...]` is an error that says so.
+    macros: Option<MacroExpander>,
     handle: OwnerHandle,
     events: crossbeam_channel::Receiver<OwnerEvent>,
 }
@@ -434,6 +447,7 @@ impl GlobalState {
             executors,
             in_flight_reads: HashMap::new(),
             fs,
+            macros: None,
             handle: OwnerHandle { tx },
             events,
         };
@@ -446,6 +460,15 @@ impl GlobalState {
     pub fn set_stdlib_dir(&mut self, stdlib_dir: Option<PathBuf>) {
         self.stdlib_dir = stdlib_dir.map(|dir| paths::canonical_physical_path(&dir));
         self.rebuild_roots_view();
+    }
+
+    /// Run macros with `expander` before a package that uses them is checked.
+    pub fn set_macro_expander(&mut self, expander: MacroExpander) {
+        self.macros = Some(expander);
+    }
+
+    pub(crate) fn macro_expander(&self) -> Option<&MacroExpander> {
+        self.macros.as_ref()
     }
 
     pub fn fs(&self) -> &Arc<dyn ProjectFs> {
@@ -487,6 +510,11 @@ impl GlobalState {
     /// The lane for diagnostics sweeps.
     pub fn diagnostics_executor(&self) -> &dyn Executor {
         self.executors.diagnostics.as_ref()
+    }
+
+    /// The lane for diagnostics that run macros. Jobs here never hold a snapshot.
+    pub fn macros_executor(&self) -> &dyn Executor {
+        self.executors.macros.as_ref()
     }
 
     /// The lane for filesystem jobs (discovery, reloads). Jobs here never
@@ -943,6 +971,7 @@ impl GlobalState {
         for &root in &applied.touched {
             if let Some(state) = self.root_state.get_mut(&root) {
                 state.last_mutated = self.revision;
+                state.diagnostics_pass = None;
                 state.fence.mark_dirty(self.revision);
                 state.diagnostics_due = Some(Instant::now() + DIAGNOSTICS_DEBOUNCE);
             }
@@ -957,6 +986,7 @@ impl GlobalState {
             let revision = self.revision;
             for state in self.root_state.values_mut() {
                 state.last_mutated = revision;
+                state.diagnostics_pass = None;
                 state.fence.mark_dirty(revision);
                 state.diagnostics_due = Some(Instant::now() + DIAGNOSTICS_DEBOUNCE);
             }

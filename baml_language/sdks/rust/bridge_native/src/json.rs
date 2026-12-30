@@ -1,4 +1,4 @@
-//! [`Json`](crate::Json): BAML's `baml.json.json` as `serde_json::Value`,
+//! [`Json`](super::Json): BAML's `baml.json.json` as `serde_json::Value`,
 //! with today's rules (`bridge_rust/src/json.rs`):
 //!
 //! - Integers: every `i64` crosses as a BAML `int`; a wider integer (a
@@ -20,7 +20,7 @@
 use num_bigint::BigInt;
 use serde_json::{Map as JsonMap, Number, Value as Json};
 
-use crate::{
+use super::{
     DecodeError, Reader, Writer,
     codec::{EncodeDynamic, FromDynamic},
     tag,

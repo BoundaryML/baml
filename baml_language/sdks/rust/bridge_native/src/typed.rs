@@ -8,7 +8,7 @@
 use num_bigint::BigInt;
 use serde_json::{Value as Json, json};
 
-use crate::{
+use super::{
     DecodeError, HostValue, Map, Reader, Writer,
     codec::{BamlType, Decode, Encode},
     json::{decode_json, encode_json},
@@ -514,7 +514,7 @@ impl UnionLayout {
             w.bool(true);
         }
         if !self.single() {
-            w.u8(crate::tag::MEMBER);
+            w.u8(super::tag::MEMBER);
             w.u32(self.number(arm));
         }
     }
@@ -524,7 +524,7 @@ impl UnionLayout {
     pub fn after_value(&self, w: &mut Writer<'_>, arm: usize, start: usize) {
         if self.optional(arm) && !self.single() && w.byte_at(start) == Some(1) {
             let [b0, b1, b2, b3] = self.number(arm).to_le_bytes();
-            w.splice(start + 1, 0, &[crate::tag::MEMBER, b0, b1, b2, b3]);
+            w.splice(start + 1, 0, &[super::tag::MEMBER, b0, b1, b2, b3]);
         }
     }
 
@@ -548,9 +548,9 @@ impl UnionLayout {
         if self.optional(arm) {
             if w.byte_at(start) == Some(1) {
                 let [b0, b1, b2, b3] = self.number(arm).to_le_bytes();
-                w.splice(start, 1, &[crate::tag::MEMBER, b0, b1, b2, b3]);
+                w.splice(start, 1, &[super::tag::MEMBER, b0, b1, b2, b3]);
             } else {
-                w.splice(start, 1, &[crate::tag::NULL]);
+                w.splice(start, 1, &[super::tag::NULL]);
             }
         }
     }
