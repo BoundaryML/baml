@@ -65,7 +65,7 @@ fn duplicate_in_body_impls_overlap() {
 interface Marker {}
 
 class C {
-    x int
+    x: int
     implements Marker {}
     implements Marker {}
 }
@@ -85,8 +85,8 @@ fn complementary_blankets_share_common_instance() {
 interface Marker {}
 
 class Pair<A, B> {
-    a A
-    b B
+    a: A
+    b: B
 }
 
 implement<T> Marker for Pair<T, int> {}
@@ -141,11 +141,11 @@ interface Marker {}
 interface Other {}
 
 class Box<T> {
-    value T
+    value: T
 }
 
 class C {
-    x int
+    x: int
 }
 
 implement<T extends Other> Marker for Box<T> {}
@@ -166,11 +166,11 @@ interface Marker {}
 interface Other {}
 
 class Box<T> {
-    value T
+    value: T
 }
 
 class C {
-    x int
+    x: int
     implements Other {}
 }
 
@@ -189,7 +189,7 @@ fn orphan_local_type_covers_foreign_interface() {
     check_orphans(
         r#"
 class C {
-    x int
+    x: int
     implements baml.ops.Equals {
         function eq(self, other: C) -> bool throws never {
             true
@@ -261,13 +261,13 @@ fn mounted_partner_keeps_tuple_bindings_past_a_disjoint_element() {
 interface Iter<X> {}
 interface Bound {}
 interface Foo<A, B> {}
-class Box<T> { value T }
+class Box<T> { value: T }
 type AI = Iter<(int, string, AI[])>
 implement Bound for int {}
 implement<U extends Bound, V> Foo<AI | Box<int> | Box<string>, U> for V {}
 "#;
     let user = r#"
-class Mine { x int }
+class Mine { x: int }
 implement<T> app.Foo<app.Iter<(string, T, app.AI[])> | app.Box<T>, T> for Mine {}
 "#;
     assert_eq!(mounted_overlap_errors(lib, user), Vec::<String>::new());

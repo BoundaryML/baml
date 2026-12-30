@@ -7,7 +7,7 @@
 // assert.
 
 class PsbBox {
-    key string
+    key: string
 }
 
 function psb_lookup(m: map<string, string>) -> string {

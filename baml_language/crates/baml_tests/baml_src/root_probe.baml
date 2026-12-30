@@ -4,5 +4,5 @@
 // this file "resolve a root-package definition from inside a namespace"
 // would have no coverage at all.
 class RootFallbackProbe {
-    tag string
+    tag: string
 }

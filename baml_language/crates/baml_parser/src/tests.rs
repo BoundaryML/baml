@@ -345,7 +345,7 @@ fn recovery_decides_after_parsing() {
 #[test]
 fn unclosed_bodies_resync_at_the_next_item() {
     insta::assert_snapshot!(tree(
-        "function f() -> int {\n\nclass Foo { a int }\nconst X = 1;\n\ninterface R {\n\nenum E { A }\n"
+        "function f() -> int {\n\nclass Foo { a: int }\nconst X = 1;\n\ninterface R {\n\nenum E { A }\n"
     ));
 }
 
@@ -364,7 +364,7 @@ fn trailing_minus_at_end_of_file() {
 #[test]
 fn unclosed_block_comment_is_reported_once() {
     insta::assert_snapshot!(tree(
-        "class A { a int }\n/* never closed\nclass B { b int }\n"
+        "class A { a: int }\n/* never closed\nclass B { b: int }\n"
     ));
 }
 

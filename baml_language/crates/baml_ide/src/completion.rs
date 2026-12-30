@@ -813,7 +813,7 @@ function f() -> int {
     #[test]
     fn hash_completion_follows_universal_equals() {
         let structural = CursorTest::new(
-            r#"class Key { id int }
+            r#"class Key { id: int }
 function f(value: Key) -> void {
     value.<[CURSOR]
 }
@@ -825,7 +825,7 @@ function f(value: Key) -> void {
         // explicit `implements baml.ops.Equals` block also offer `hash`.
         let custom_equals = CursorTest::new(
             r#"class Key {
-    id int
+    id: int
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { self.id == other.id }
         function hash(self, state: baml.hash.Hasher) -> void throws never { self.id.hash(state) }

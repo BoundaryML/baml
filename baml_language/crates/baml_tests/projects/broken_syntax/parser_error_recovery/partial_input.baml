@@ -1,12 +1,12 @@
 // Test parser recovery with partial/incomplete input
 class Partial {
-  field1 str  // Incomplete type name
+  field1: str  // Incomplete type name
   field2  // Missing type entirely
   @  // Incomplete attribute
-  field3 string
+  field3: string
   @alias(  // Unclosed attribute
   field4 string  // This should break as `field4` is treated as part of the attribute
-  field5 string
+  field5: string
 }
 
 function Incomplete(  // Missing parameters closing

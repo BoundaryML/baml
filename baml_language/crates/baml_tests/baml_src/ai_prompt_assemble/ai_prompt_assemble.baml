@@ -19,8 +19,8 @@ function apa_prompt(
 }
 
 class ApaPoint {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 enum ApaCategory {
@@ -29,7 +29,7 @@ enum ApaCategory {
 }
 
 class ApaLabeled {
-    tag string
+    tag: string
     implements baml.ToString {
         function to_string(self) -> string throws never {
             "LBL<" + self.tag + ">"
@@ -38,25 +38,25 @@ class ApaLabeled {
 }
 
 class ApaMediaBundle {
-    picture image
-    sound audio
-    clip video
-    document pdf
+    picture: image
+    sound: audio
+    clip: video
+    document: pdf
 }
 
 class ApaMediaEnvelope {
-    primary ApaMediaBundle
-    gallery ApaMediaBundle[]
-    lookup map<string, ApaMediaBundle>
+    primary: ApaMediaBundle
+    gallery: ApaMediaBundle[]
+    lookup: map<string, ApaMediaBundle>
 }
 
 class ApaLabeledMedia {
-    label ApaLabeled
-    picture image
+    label: ApaLabeled
+    picture: image
 }
 
 class ApaRedactedMedia {
-    picture image
+    picture: image
     implements baml.ToString {
         function to_string(self) -> string throws never {
             "REDACTED"

@@ -552,7 +552,7 @@ fn round_trip_rich_multi_file_multi_package_fixture_o0_and_o2() {
         r#"
 class Tag {
   @sap.Description(text = "A core tag")
-  label string
+  label: string
 }
 
 function make_tag(s: string) -> Tag {
@@ -580,7 +580,7 @@ interface Describable {
 }
 
 class Tagged {
-  tag core.Tag
+  tag: core.Tag
 }
 
 const LIB_PREFIX: string = "LIB";
@@ -605,11 +605,11 @@ class Resource<T> {
   @sap.Description(text = "Numeric ID")
   @sap.Alias(name = "resource_id")
   @baml.json.Rename(key = "resourceId")
-  id int
+  id: int
   @trace.Redact
-  secret string
-  payload T
-  note string?
+  secret: string
+  payload: T
+  note: string?
 
   function get_id(self) -> int throws never {
     self.id
@@ -634,7 +634,7 @@ enum Status {
 type JsonNode = int | string | JsonNode[]
 
 interface Printable {
-  label string
+  label: string
   function fmt(self) -> string throws never
   function fmt_loud(self) -> string throws never {
     self.fmt() + "!"
@@ -642,7 +642,7 @@ interface Printable {
 }
 
 class Entry {
-  label string
+  label: string
   implements Printable {
     function fmt(self) -> string throws never {
       self.label
@@ -905,15 +905,15 @@ fn parallel_lowering_and_inlining_match_serial_byte_for_byte() {
         "core.baml",
         r#"
 class Alpha {
-  a int
+  a: int
 }
 
 class Beta {
-  b string
+  b: string
 }
 
 class Gamma {
-  g bool
+  g: bool
 }
 
 const CORE_BIAS: int = 7;
@@ -951,16 +951,16 @@ interface Labelled {
 }
 
 class BoxA {
-  x int
+  x: int
 }
 
 class BoxB {
-  y string
+  y: string
 }
 
 class Wrapper {
-  alpha core.Alpha
-  beta core.Beta
+  alpha: core.Alpha
+  beta: core.Beta
 }
 
 const LIB_OFFSET: int = 3;
@@ -997,8 +997,8 @@ function pick_triple(k: int) -> core.Gamma | core.Alpha | core.Beta {
         "base.baml",
         r#"
 class LocalItem {
-  name string
-  count int
+  name: string
+  count: int
 
   function score(self) -> int throws never {
     self.count * 2
@@ -1221,7 +1221,7 @@ fn parallel_lowering_and_inlining_invalidate_on_body_edits() {
         "core.baml",
         r#"
 class CoreItem {
-  v int
+  v: int
 }
 "#,
     );

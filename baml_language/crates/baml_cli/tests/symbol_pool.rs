@@ -325,14 +325,14 @@ fn test_class_method_self_lowers_to_owning_codegen_class() {
         root.join("main.baml").as_path(),
         r#"
 class Mirror {
-  value string
+  value: string
   function clone(self, other: Self?) -> map<string, Self> { {"value": self} }
   function pick(self, value: Self | int) -> Self | string { self }
   function wrap(value: Self[]) -> Self { value[0] }
 }
 
 class GenericMirror<T> {
-  value T
+  value: T
   function nested(self, other: Self?) -> map<string, Self[]> { {"value": [self]} }
   function identity(value: Self) -> Self { value }
 }
@@ -641,11 +641,11 @@ type MaybeText = null | TextChain | null
 type Rec = int | Rec[]
 
 class Holder {
-  direct Text
-  chain TextChain
-  maybe MaybeText
-  nested MaybeText[]
-  mapped map<string, TextChain[]>
+  direct: Text
+  chain: TextChain
+  maybe: MaybeText
+  nested: MaybeText[]
+  mapped: map<string, TextChain[]>
 }
 
 function normalize(value: null | string | null) -> null | string | null { value }
@@ -871,7 +871,7 @@ interface Source {
 }
 
 class TextSource {
-  text string
+  text: string
 
   implements Source {
     type Item = string
@@ -883,7 +883,7 @@ class TextSource {
 }
 
 class CountSource {
-  count int
+  count: int
 
   implements Source {
     type Item = int
@@ -1037,7 +1037,7 @@ fn a_generic_implementor_binds_over_its_own_parameter() {
         "/tmp/codegen_projection_generic_implementor",
         r#"
 class Boxed<V> {
-  value V
+  value: V
 
   implements Source {
     type Item = V

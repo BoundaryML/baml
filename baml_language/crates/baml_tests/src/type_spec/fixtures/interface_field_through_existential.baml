@@ -1,6 +1,6 @@
 // I3: interface FIELDS type through an existential receiver.
 interface Named {
-    name string
+    name: string
 }
 
 function f(n: Named) -> string {

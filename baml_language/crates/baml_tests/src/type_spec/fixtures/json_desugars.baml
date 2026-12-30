@@ -7,8 +7,8 @@
 // `(j: json) -> T throws baml.json.DecodeError`. Throws charge through the
 // real stdlib signatures.
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 function ser(p: Point) -> json throws baml.json.SerializationError {

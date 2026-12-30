@@ -145,13 +145,13 @@ fn adding_class_invalidates_item_tree() {
         "test.baml",
         r#"
 class Person {
-    name string
-    age int
+    name: string
+    age: int
 }
 
 class Address {
-    street string
-    city string
+    street: string
+    city: string
 }
 "#,
     );
@@ -167,17 +167,17 @@ class Address {
     // Add a new class
     file.set_text(test_db.db_mut()).to(r#"
 class Person {
-    name string
-    age int
+    name: string
+    age: int
 }
 
 class Address {
-    street string
-    city string
+    street: string
+    city: string
 }
 
 class NewClass {
-    value string
+    value: string
 }
 "#
     .to_string());
@@ -200,7 +200,7 @@ fn comment_changes_recompute_item_tree() {
         "test.baml",
         r#"
 class MyClass {
-    field string
+    field: string
 }
 "#,
     );
@@ -217,7 +217,7 @@ class MyClass {
     file.set_text(test_db.db_mut()).to(r#"
 // This is a comment
 class MyClass {
-    field string
+    field: string
 }
 "#
     .to_string());
@@ -240,7 +240,7 @@ fn editing_one_file_doesnt_affect_other() {
         "file_a.baml",
         r#"
 class ClassA {
-    field string
+    field: string
 }
 "#,
     );
@@ -249,7 +249,7 @@ class ClassA {
         "file_b.baml",
         r#"
 class ClassB {
-    value int
+    value: int
 }
 "#,
     );
@@ -261,8 +261,8 @@ class ClassB {
     // Modify only file_a
     file_a.set_text(test_db.db_mut()).to(r#"
 class ClassA {
-    field string
-    newField int
+    field: string
+    newField: int
 }
 "#
     .to_string());
@@ -792,7 +792,7 @@ interface Greeter {
 }
 
 class Person {
-    name string
+    name: string
 
     function rename(self, name: string) -> string throws never {
         name
@@ -806,7 +806,7 @@ class Person {
 }
 
 class Robot {
-    id string
+    id: string
 }
 
 // A simple `implements I for C` is merged onto the class during AST lowering
@@ -823,7 +823,7 @@ interface Valued<T> {
 }
 
 class Box<T> {
-    value T
+    value: T
 }
 
 implements<T> Valued<T> for Box<T> {

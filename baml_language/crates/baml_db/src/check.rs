@@ -3380,7 +3380,7 @@ interface Pair<A, B> {
     fn check_file_reports_builtin_self_default_constraint() {
         let (db, file) = single_file(
             r#"class Counter {
-  value int
+  value: int
 
   rust function Current(self = null) -> int
 }

@@ -66,7 +66,7 @@ implements Speaker for int {
 }
 
 class Pack<T> {
-    leader T
+    leader: T
 }
 
 implements<T> Speaker for Pack<T> {

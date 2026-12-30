@@ -61,7 +61,7 @@ function AskDocs(query: string, max_results: int, filter: string, client: ai.Cli
 }
 
 class SearchService {
-  base string
+  base: string
 
   function Run(self, query: string, limit: int = 20) -> int {
     Search(query = query, max_results = limit, filter = self.base)

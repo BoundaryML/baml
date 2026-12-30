@@ -196,7 +196,7 @@ fn primitive_template_holes_skip_the_generic_renderer() {
     let file = db.file(
         "test.baml",
         r#"
-class Point { x int }
+class Point { x: int }
 function holes(a: string, k: int, f: float, b: bool, tag: "x" | "y") -> string {
   `${a}/${k}/${f}/${b}/${tag}`
 }
@@ -241,8 +241,8 @@ fn primitive_to_string_calls_skip_the_generic_renderer() {
     let file = db.file(
         "test.baml",
         r#"
-class Point { x int }
-class Holder { k int }
+class Point { x: int }
+class Holder { k: int }
 function methods(k: int, f: float, b: bool, a: string, h: Holder) -> string {
   k.to_string() + f.to_string() + b.to_string() + a.to_string() + h.k.to_string()
 }
@@ -290,7 +290,7 @@ fn string_plus_chains_join_in_one_step() {
     let file = db.file(
         "test.baml",
         r#"
-class Point { x int }
+class Point { x: int }
 function template(a: string, b: string, k: int) -> string {
   `/v1/items/${a}/tags/${b}?n=${k}`
 }
@@ -454,11 +454,11 @@ fn a_bound_method_of_a_field_holds_its_receiver_at_the_receivers_type() {
         "test.baml",
         r#"
 interface Describe { function tag<U>(self, u: U) -> string throws never }
-class Box<T> { value T }
+class Box<T> { value: T }
 implements Describe for Box<int> {
   function tag<U>(self, u: U) -> string throws never { "tag" }
 }
-class Holder { box Box<int> }
+class Holder { box: Box<int> }
 function bind(holder: Holder) -> (u: string) -> string throws never {
   holder.box.tag
 }
@@ -476,7 +476,7 @@ fn a_replaced_generic_field_bound_to_unknown_is_the_programs_unknown() {
     let file = db.file(
         "test.baml",
         r#"
-class Box<T> { value T }
+class Box<T> { value: T }
 function either(x: unknown, y: unknown, c: bool) -> unknown[] {
   let b = if (c) { Box { value: x } } else { Box { value: y } };
   let out: unknown[] = [];
@@ -540,7 +540,7 @@ fn structural_defaults_keep_unresolved_receivers_virtual() {
         "test.baml",
         r#"
 class Box<T> {
-  value T
+  value: T
 }
 function generic<T>(value: T) -> string {
   value.to_string()
@@ -565,7 +565,7 @@ fn structural_defaults_are_direct_for_nominal_receivers() {
     let file = db.file(
         "test.baml",
         r#"
-class Record { value int }
+class Record { value: int }
 enum Choice { A B }
 function roundtrip(value: Record) -> bool {
   let decoded = Record.from_json(value.to_json());
@@ -774,10 +774,10 @@ fn narrowed_union_field_access_recovers_shared_interface_view() {
     let file = db.file(
         "test.baml",
         r#"
-interface HasValue { value string }
-class Ok { value string implements HasValue {} }
-class Warn { value string implements HasValue {} }
-class Err { message string }
+interface HasValue { value: string }
+class Ok { value: string implements HasValue {} }
+class Warn { value: string implements HasValue {} }
+class Err { message: string }
 
 function f(result: Ok | Warn | Err) -> string {
     if let value: Ok | Warn = result {
@@ -966,7 +966,7 @@ fn generic_class_destructure_field_projection_uses_instantiated_type() {
         "test.baml",
         r#"
         class Box<T> {
-            value T
+            value: T
         }
 
         function f(boxed: Box<int>) -> int {
@@ -1056,7 +1056,7 @@ fn match_or_mixed_array_class_binding_uses_branch_local_rest_type() {
         "test.baml",
         r#"
         class NumberBag {
-            field int[]
+            field: int[]
         }
 
         function f(v: NumberBag | int[][]) -> int {
@@ -1183,8 +1183,8 @@ fn bounded_type_binding_checks_its_bounds_after_binding_the_slot() {
     let file = db.file(
         "test.baml",
         r#"
-interface Named { name string }
-interface Tagged { tag string }
+interface Named { name: string }
+interface Tagged { tag: string }
 
 function erase<T>() -> string { "ok" }
 

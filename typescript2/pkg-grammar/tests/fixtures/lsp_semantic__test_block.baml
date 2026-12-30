@@ -1,5 +1,5 @@
 class Input {
-  text string
+  text: string
 }
 
 const GPT4 = openai.ResponsesClient.new(model = "gpt-4");

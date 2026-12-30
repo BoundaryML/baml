@@ -6,12 +6,13 @@ use baml_syntax::{
     Token,
     nodes::{
         AnyClassMember, AnyDoc, AnyEnumMember, AnyFunctionBody, AnyImplMember, AnyInterfaceMember,
-        AnyItem, ArgList, AssocBound, AssocDefault, AssocTypeDecl, AssocTypeDef, Attribute,
-        BoundArm, ClassDef, DefaultValue, Directive, DirectiveKind, DocLine, DottedName, EnumDef,
-        EnumVariant, Field, FunctionDef, GenericParam, GenericParamBounds, GenericParamList,
-        ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink, LetItem, MethodSig, Name,
-        Param, ParamList, PathSegment, RequiresClause, ReturnType, SourceFile, StringLit, TestDef,
-        ThrowsClause, TypeAliasDef, TypeAscription, TypeBindingStmt,
+        AnyItem, AnyType, ArgList, AssocBound, AssocDefault, AssocTypeDecl, AssocTypeDef,
+        Attribute, BoundArm, ClassDef, DefaultValue, Directive, DirectiveKind, DocLine, DottedName,
+        EnumDef, EnumVariant, Field, FunctionDef, GenericParam, GenericParamBounds,
+        GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink,
+        LetItem, MethodSig, Name, Param, ParamList, PathSegment, RequiresClause, ReturnType,
+        SourceFile, StringLit, TestDef, ThrowsClause, TypeAliasDef, TypeAscription,
+        TypeBindingStmt,
     },
     token::{
         Ident, KindSet, TokenIdx, TokenKind, TokenSet, ctx, doc, kw, punct,
@@ -794,8 +795,7 @@ pub(crate) fn param_list(
     p.alloc(Mark::of(l), ParamList { l, params, r })
 }
 
-/// `name: T = default`; `self` takes no type. The colon is optional, but
-/// without it the type must share the name's line.
+/// `name: T = default`; `self` takes no type.
 fn param(p: &mut Parser<'_, '_>, annotation: Annotation) -> Option<Id<Param>> {
     let mark = p.cur.mark();
     let is_self = p.cur.at(TokenKind::SelfValue);
@@ -812,30 +812,10 @@ fn param(p: &mut Parser<'_, '_>, annotation: Annotation) -> Option<Id<Param>> {
         None
     } else {
         let ascription_mark = p.cur.mark();
-        let colon = p.cur.eat::<punct::Colon>();
-        let newline_before_type = p.cur.has_newline_ahead();
-        match annotation {
-            Annotation::Required => {
-                let ty = if is_at_type_start(p.cur) && (!newline_before_type || colon.is_some()) {
-                    any_type(p)
-                } else {
-                    Err(p.missing("type annotation"))
-                };
-                reject_unmatched_greater(p);
-                Some(p.alloc(ascription_mark, TypeAscription { colon, ty }))
-            }
-            Annotation::Optional => colon.map(|colon| {
-                let ty = any_type(p);
-                reject_unmatched_greater(p);
-                p.alloc(
-                    ascription_mark,
-                    TypeAscription {
-                        colon: Some(colon),
-                        ty,
-                    },
-                )
-            }),
-        }
+        (annotation == Annotation::Required || p.cur.at(TokenKind::Colon)).then(|| {
+            let (colon, ty) = colon_type(p);
+            p.alloc(ascription_mark, TypeAscription { colon, ty })
+        })
     };
     // `self` consumes a default too, so lowering can reject it specifically.
     let default = p.cur.eat::<punct::Equals>().map(|eq| {
@@ -854,6 +834,18 @@ fn param(p: &mut Parser<'_, '_>, annotation: Annotation) -> Option<Id<Param>> {
             default,
         },
     ))
+}
+
+/// `: T` after the name of a field or a parameter. Without the colon, a type
+/// on the name's line is kept, so the missing colon is the only error.
+fn colon_type(p: &mut Parser<'_, '_>) -> (Result<Token![":"], Missing>, Result<AnyType, Missing>) {
+    let colon = p.expect::<punct::Colon>();
+    let ty = match colon {
+        Err(missing) if p.cur.has_newline_ahead() || !is_at_type_start(p.cur) => Err(missing),
+        _ => any_type(p),
+    };
+    reject_unmatched_greater(p);
+    (colon, ty)
 }
 
 // ----- functions ------------------------------------------------------------------------
@@ -1246,28 +1238,15 @@ fn class_def(
     }
 }
 
-/// `name: T,` — the colon is optional, but without it the type must
-/// share the name's line.
-/// A field after its name.
+/// `name: T,` after the name.
 impl Parse for Field {
     type Head = (Vec<DocPart>, Token![NameToken]);
     fn parse(p: &mut Parser<'_, '_>, (docs, name): Self::Head) -> Id<Self> {
         let mark = prefixed_mark(&docs, name);
         let docs = alloc_docs(p, docs, DocOwner::Data);
         let docs = p.out.alloc_list(docs);
-        let name_idx = name.idx;
         let name = p.name(name);
-        let colon = p.cur.eat::<punct::Colon>();
-        let newline_before_type = p.cur.has_newline_ahead();
-        let ty = if is_at_type_start(p.cur) && (!newline_before_type || colon.is_some()) {
-            any_type(p)
-        } else {
-            let text = p.cur.text_of(name_idx);
-            let message = format!("field '{text}' is missing a type annotation");
-            let range = p.cur.token_range(name_idx);
-            Err(p.missing_because(message, range))
-        };
-        reject_unmatched_greater(p);
+        let (colon, ty) = colon_type(p);
         reject_trailing_attributes(p);
         let sep = p.cur.eat_in::<MemberSep>();
         p.alloc(

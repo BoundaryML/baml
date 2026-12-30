@@ -881,8 +881,8 @@ function foo(xs: int[]) -> int {
             "dup_class_pattern.baml",
             r#"
 class User {
-  a int
-  b int
+  a: int
+  b: int
 }
 
 function foo(user: User) -> int {
@@ -908,7 +908,7 @@ function foo(user: User) -> int {
             "dup_chain_pattern.baml",
             r#"
 class User {
-  name string
+  name: string
 }
 
 function foo(user: User) -> string {
@@ -1204,7 +1204,7 @@ function foo(user: User) -> string {
             "user_rust_items.baml",
             r#"
 class MyError {
-    msg string
+    msg: string
 }
 
 rust class ForeignHandle {}
@@ -1876,7 +1876,7 @@ function spanning(x: int) -> int { x }
 function detached(x: int) -> int { x }
 
 class Holder {
-  n int
+  n: int
 
   /// The method's own doc.
   //baml:mut_self
@@ -1920,7 +1920,7 @@ class Holder {
         let src = r##"/// Alias docs.
 type MyAlias = string
 
-class MyClass { name string }
+class MyClass { name: string }
 
 enum MyEnum { A }
 

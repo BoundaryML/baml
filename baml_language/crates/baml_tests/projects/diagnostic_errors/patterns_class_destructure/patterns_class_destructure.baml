@@ -1,26 +1,26 @@
 // Class destructure pattern diagnostics.
 
 class Address {
-    zip int
+    zip: int
 }
 
 class Person {
-    age int
-    flexible_age int | string
-    address Address
+    age: int
+    flexible_age: int | string
+    address: Address
 }
 
 class SameNameInner {
-    field int
+    field: int
 }
 
 class SameNameOuter {
-    field SameNameInner
-    other SameNameInner
+    field: SameNameInner
+    other: SameNameInner
 }
 
 class Box<T> {
-    value T
+    value: T
 }
 
 // ============================================================================
@@ -157,7 +157,7 @@ function class_destructure_box(boxed: Box<int>) -> int {
 // ============================================================================
 
 class OptionalPerson {
-    age int?
+    age: int?
 }
 
 function let_top_level_class_narrows_union_scrutinee_is_refutable(v: Person | int) -> int {
@@ -229,7 +229,7 @@ function let_generic_class_field_type_narrower_than_substituted_field_is_refutab
 // ============================================================================
 
 class Admin {
-    age string
+    age: string
 }
 
 function class_destructure_or_pattern_must_bind_same_names(v: Person | int) -> int {

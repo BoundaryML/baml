@@ -475,8 +475,8 @@ mod tests {
             "types.baml",
             r#"
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 "#,
         );
@@ -484,8 +484,8 @@ class Point {
             "llm/models.baml",
             r#"
 class Config {
-    model string
-    temperature float
+    model: string
+    temperature: float
 }
 
 function llm_identity(input: string) -> string {
@@ -497,7 +497,7 @@ function llm_identity(input: string) -> string {
             "lorem/types.baml",
             r#"
 class Resume {
-    name string
+    name: string
 }
 "#,
         );
@@ -510,7 +510,7 @@ class Resume {
             "foo/bar/types.baml",
             r#"
 class Baz {
-    field int
+    field: int
 }
 "#,
         );

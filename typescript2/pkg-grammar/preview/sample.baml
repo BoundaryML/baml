@@ -6,9 +6,9 @@
 */
 
 class Resume {
-  name string
+  name: string
   // inline field comment
-  skills string[]
+  skills: string[]
 }
 
 function ExtractResume(text: string) -> Resume {

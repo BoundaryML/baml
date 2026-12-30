@@ -28,7 +28,7 @@ function free_fn(x: int) -> int throws never {
 }
 
 class Widget {
-    size int
+    size: int
 
     function describe(self) -> string throws never {
         "widget"
@@ -57,11 +57,11 @@ function use_widget(w: app.Widget, g: app.Greeter) -> int throws never {
 const ROW_LIBRARY: &str = r#"
 class Widget {
     /// How wide.
-    size int
+    size: int
 }
 
 class Box<T> {
-    value T
+    value: T
 
     function get(self) -> T throws never {
         self.value
@@ -92,13 +92,13 @@ enum Status {
 }
 
 interface Labeled {
-    label string
+    label: string
 
     function tag(self) -> string throws never
 }
 
 class Card {
-    label string
+    label: string
 
     implements Labeled {
         function tag(self) -> string throws never {

@@ -15,32 +15,32 @@
 // COMMENTED OUT below — they hit a compiler2 bug (`TypeError: expected Instance/Array, got Any`).
 
 class Counter {
-  value int
+  value: int
 }
 
 class Data {
-  value int
-  active bool
+  value: int
+  active: bool
 }
 
 class Stats {
-  score int
+  score: int
 }
 
 class Inner {
-  value int
+  value: int
 }
 
 class Outer {
-  inner Inner
+  inner: Inner
 }
 
 class Item {
-  count int
+  count: int
 }
 
 class Factory {
-  counter Counter
+  counter: Counter
 
   function get_counter(self) -> Counter {
     self.counter

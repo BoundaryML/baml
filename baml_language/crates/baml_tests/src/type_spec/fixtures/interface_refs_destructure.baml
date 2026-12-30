@@ -33,7 +33,7 @@ interface IqAnimal {
 }
 
 class IqDog {
-    name string
+    name: string
 
     implements IqAnimal {}
 }

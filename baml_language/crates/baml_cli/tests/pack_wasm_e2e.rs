@@ -479,15 +479,15 @@ const sandbox = {{
     return globalThis.clearTimeout(id);
   }},
   MessageChannel: class ForbiddenInWorkersMessageChannel {{
-    constructor() {{
-      forbidGlobalScope("MessageChannel");
-      throw new Error("MessageChannel should not be used in Cloudflare Workers");
+    constructor:() {{
+      forbidGlobalScope:("MessageChannel");
+      throw new: Error("MessageChannel should not be used in Cloudflare Workers");
     }}
   }},
   WebSocket: class WorkerdWebSocket {{
-    constructor() {{
-      forbidGlobalScope("WebSocket");
-      throw new Error("unexpected WebSocket construction in test");
+    constructor:() {{
+      forbidGlobalScope:("WebSocket");
+      throw new: Error("unexpected WebSocket construction in test");
     }}
   }},
   fetch: async (url, init) => {{
@@ -3697,7 +3697,7 @@ fn pack_wasm_reflect_compile_sidecar_e2e() {
         &src,
         r####"
 class HostInput {
-  x int
+  x: int
 }
 
 function host_double(n: int) -> int {

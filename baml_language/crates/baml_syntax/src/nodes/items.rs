@@ -111,13 +111,12 @@ pub enum AnyClassMember {
     Bogus(Id<Bogus>),
 }
 
-/// `name: T,` — the colon may be omitted (`name T`), and the member
-/// owns its separator.
+/// `name: T,` — the member owns its separator.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Field {
     pub docs: List<AnyDoc>,
     pub name: Id<Name>,
-    pub colon: Option<Token![":"]>,
+    pub colon: Result<Token![":"], Missing>,
     pub ty: Result<AnyType, Missing>,
     pub sep: Option<Token![MemberSep]>,
 }
@@ -376,10 +375,10 @@ pub struct Param {
     pub default: Option<Id<DefaultValue>>,
 }
 
-/// `: T` — the colon may be omitted where the grammar allows `name T`.
+/// `: T`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TypeAscription {
-    pub colon: Option<Token![":"]>,
+    pub colon: Result<Token![":"], Missing>,
     pub ty: Result<AnyType, Missing>,
 }
 

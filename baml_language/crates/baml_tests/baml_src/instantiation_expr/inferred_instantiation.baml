@@ -76,7 +76,7 @@ class InferredHolder {
 }
 
 class InferredBox<T> {
-    v T
+    v: T
     function wrap(x: T) -> InferredBox<T> { InferredBox { v: x } }
 }
 

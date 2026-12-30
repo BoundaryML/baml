@@ -1,7 +1,7 @@
 class ProviderSchemaExample {
-  name string
-  nickname string?
-  tags string[]
+  name: string
+  nickname: string?
+  tags: string[]
 }
 
 function provider_schema() -> json {
@@ -42,10 +42,10 @@ enum ProviderSchemaGymType {
 @sap.Description(text = "A gym to save for the user.")
 class ProviderSchemaGym {
   @sap.Description(text = "Short gym name.")
-  name string
+  name: string
   @sap.Description(text = "Where the user trains.")
-  gym_type ProviderSchemaGymType
-  notes string?
+  gym_type: ProviderSchemaGymType
+  notes: string?
 }
 
 /// Saves a gym.
@@ -77,12 +77,12 @@ test "a reflected tool schema carries class, field and enum documentation" {
 }
 
 class ProviderSchemaAddress {
-  city string
+  city: string
 }
 
 class ProviderSchemaVenue {
-  name string
-  address ProviderSchemaAddress?
+  name: string
+  address: ProviderSchemaAddress?
 }
 
 /// Books a venue.
@@ -134,8 +134,8 @@ test "a reflected tool keeps same-name parameter definitions distinct" {
 
 class ProviderSchemaNode {
   @sap.Description(text = "Keep #/$defs/Node as documentation.")
-  value string
-  next ProviderSchemaNode?
+  value: string
+  next: ProviderSchemaNode?
 }
 
 test "a reflected tool rebases recursive refs without changing documentation" {

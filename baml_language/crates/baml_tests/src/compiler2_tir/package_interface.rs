@@ -30,7 +30,7 @@ interface Source {
     type Item extends Anchor
     type Items = Self.Item[]
 
-    label string
+    label: string
 
     function next(self) -> Self.Item throws never
 
@@ -53,7 +53,7 @@ interface Swapped<A, B> requires Pair<B, A> {
 class Card {
     @sap.Alias(name = "t")
     @sap.Description(text = "card title")
-    title string
+    title: string
 
     implements Anchor {
         function id(self) -> string throws never {
@@ -63,7 +63,7 @@ class Card {
 }
 
 class Box<T extends Anchor> {
-    item T
+    item: T
 }
 
 function pick<T extends Anchor>(a: T, b: T) -> T throws never {
@@ -86,11 +86,11 @@ implement Mergeable for Tone {
 }
 
 interface Labeled {
-    tag string
+    tag: string
 }
 
 class Sticker {
-    kind string
+    kind: string
 
     implements Labeled {
         tag as kind
@@ -104,8 +104,8 @@ implement<T extends Anchor> Pair<T, T> for Box<T> {
 }
 
 class Deck {
-    label string
-    top Card
+    label: string
+    top: Card
 
     implements Source {
         type Item = Card
@@ -1142,8 +1142,8 @@ interface Describable {
 }
 
 class Widget {
-    x int
-    label string
+    x: int
+    label: string
 
     implements Describable {
         function describe(self) -> string throws never {
@@ -1244,7 +1244,7 @@ function h(w: app.Widget) -> int throws never {
                 "main.baml",
                 r#"
 class Card {
-    title string
+    title: string
 
     implements app.Describable {
         function describe(self) -> string throws never {
@@ -1272,7 +1272,7 @@ function f(c: Card) -> int throws never {
                 "main.baml",
                 r#"
 class Card {
-    title string
+    title: string
 
     implements app.Describable {
     }
@@ -1294,7 +1294,7 @@ class Card {
                 "main.baml",
                 r#"
 class Card {
-    title string
+    title: string
 
     implements app.Describable {
         function describe(self) -> int throws never {
@@ -1434,7 +1434,7 @@ function r() -> int throws never {
                 "main.baml",
                 r#"
 class Mine {
-    x int
+    x: int
 }
 
 implement app.Taggable for Mine {

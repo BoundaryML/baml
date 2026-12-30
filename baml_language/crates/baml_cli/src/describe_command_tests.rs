@@ -132,8 +132,8 @@ fn simple_project() -> ProjectDatabase {
             "types.baml",
             r#"
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 enum Color {
@@ -162,7 +162,7 @@ fn deep_ns_project() -> ProjectDatabase {
         "foo/bar/types.baml",
         r#"
 class Baz {
-    field int
+    field: int
 }
 "#,
     )])
@@ -276,8 +276,8 @@ fn multi_ns_project() -> ProjectDatabase {
             "types.baml",
             r#"
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 "#,
         ),
@@ -285,8 +285,8 @@ class Point {
             "llm/models.baml",
             r#"
 class Config {
-    model string
-    temperature float
+    model: string
+    temperature: float
 }
 
 function LlmIdentity(input: string) -> string {
@@ -1234,8 +1234,8 @@ fn methods_project() -> ProjectDatabase {
         "methods.baml",
         r#"
 class User {
-    name string
-    age int
+    name: string
+    age: int
 
     function Greet(self) -> string {
         "Hello"
@@ -1247,7 +1247,7 @@ class User {
 }
 
 class Counter {
-    count int
+    count: int
 
     function increment(self) -> Counter {
         Counter { count: self.count + 1 }
@@ -1259,11 +1259,11 @@ class Counter {
 }
 
 class WrapperMarker {
-    reason string
+    reason: string
 }
 
 class Wrapper<T> {
-    value T
+    value: T
 
     function get_value(self) -> T {
         self.value
@@ -1448,7 +1448,7 @@ fn describe_user_defined_class_method_takes_precedence_over_builtin_fallback() {
         r#"
 /// A user-defined class that intentionally shares a builtin class name.
 class Array {
-    value string
+    value: string
 
     /// Return a user-defined reduction marker.
     function reduce(self) -> string {

@@ -41,7 +41,7 @@ interface Parent {
 interface View<T> requires Parent {
     type Item = T
     /// The view's label.
-    label string
+    label: string
 
     function get(self) -> Self.Item throws never
     function twice(self) -> Self.Item[] throws never {
@@ -52,7 +52,7 @@ interface View<T> requires Parent {
 class Box<T extends View<int>> {
     @sap.Description(text = "payload")
     @sap.Alias(name = "val")
-    value T
+    value: T
 
     function get_value(self) -> T throws never {
         self.value
@@ -60,8 +60,8 @@ class Box<T extends View<int>> {
 }
 
 class Entry {
-    label string
-    value int
+    label: string
+    value: int
 
     implements Parent {}
     implements View<int> {
@@ -659,7 +659,7 @@ fn an_impl_row_of_a_visible_dependency_interface_is_judged_against_it() {
         "<builtin>/app/lib.baml",
         r#"
 class Widget {
-    n int
+    n: int
 
     implements baml.ToString {
         function to_string(self) -> string throws never {
@@ -726,7 +726,7 @@ interface Marker {
 }
 
 class Entry {
-    value int
+    value: int
 
     implements Marker {
         function mark(self) -> int throws never {
@@ -787,7 +787,7 @@ interface Marker {
 }
 
 class Bar<T> {
-    value T
+    value: T
 }
 
 implement Marker for Bar<int | string> {
@@ -1453,8 +1453,8 @@ interface Marker<T> {
 }
 
 class Pair<A, B> {
-    first A
-    second B
+    first: A
+    second: B
 }
 
 implement<L, R extends Marker<int>> Marker<int> for Pair<L, R> {
@@ -1740,8 +1740,8 @@ interface Other {
 }
 
 class Pair<A, B> {
-    first A
-    second B
+    first: A
+    second: B
 }
 
 implement<L, R extends Marker<int> & Other> Marker<int> for Pair<L, R> {

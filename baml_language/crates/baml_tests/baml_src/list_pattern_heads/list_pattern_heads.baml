@@ -156,7 +156,7 @@ test "an or-alternative list pattern matches the lists among a union" {
 }
 
 class LphA {
-    value int
+    value: int
 }
 
 function lph_class_in_union_list(x: (LphA | string)[] | LphA[]) -> string {

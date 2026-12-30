@@ -2709,8 +2709,8 @@ mod tests {
             "types.baml",
             r#"
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 "#,
         );
@@ -2718,8 +2718,8 @@ class Point {
             "llm/models.baml",
             r#"
 class Config {
-    model string
-    temperature float
+    model: string
+    temperature: float
 }
 "#,
         );
@@ -2794,13 +2794,13 @@ class Config {
             "types.baml",
             r#"
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 class Person {
-    name string
-    age int
+    name: string
+    age: int
 }
 
 enum Color {

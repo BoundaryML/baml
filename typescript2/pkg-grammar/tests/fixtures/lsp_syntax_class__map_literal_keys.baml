@@ -5,9 +5,9 @@ enum MapKey {
 }
 
 class Fields {
-  e map<MapKey, string>
-  l1 map<"literal", string>
-  l2 map<"one" | "two" | ("three" | "four"), string>
+  e: map<MapKey, string>
+  l1: map<"literal", string>
+  l2: map<"one" | "two" | ("three" | "four"), string>
 }
 
 function InOutEnumKey(i1: map<MapKey, string>, i2: map<MapKey, string>) -> map<MapKey, string> {

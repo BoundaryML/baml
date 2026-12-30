@@ -17,11 +17,11 @@
 // ============================================================================
 
 class Success {
-    data string
+    data: string
 }
 
 class Failure {
-    reason string
+    reason: string
 }
 
 type Res = Success | Failure
@@ -71,12 +71,12 @@ test "match_typed_pattern_second_arm" {
 // match_typed_pattern_with_field_access: previously ignored; passes now when
 // using a type alias for the scrutinee (same conversion pattern as second_arm).
 class MtpPoint {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 class MtpCircle {
-    radius int
+    radius: int
 }
 
 type MtpShape = MtpPoint | MtpCircle
@@ -115,7 +115,7 @@ test "match_typed_discard_patterns_typetag_switch_path" {
 // ============================================================================
 
 class Score {
-    value int
+    value: int
 }
 
 // match_guard_true: scrutinee is a local instance → helper.
@@ -321,9 +321,9 @@ test "match_enum_four_variants_jump_table" {
 // Exhaustive and Non-Exhaustive Class Type Tests
 // ============================================================================
 
-class Cat { name string }
-class Dog { name string }
-class Bird { name string }
+class Cat { name: string }
+class Dog { name: string }
+class Bird { name: string }
 
 function classify_animal(animal: Cat | Dog | Bird) -> string {
     match (animal) {
@@ -378,8 +378,8 @@ test "match_union_type_four_patterns_type_tag" {
 // Multiple Typed Patterns with Guards
 // ============================================================================
 
-class SuccessCode { code int }
-class FailureCode { code int }
+class SuccessCode { code: int }
+class FailureCode { code: int }
 
 function classify_result_guarded(result: SuccessCode | FailureCode, strict: bool) -> string {
     match (result) {
@@ -398,7 +398,7 @@ test "match_multiple_typed_patterns_with_guards" {
 // Step 1.6 — Explicit TypeTag dispatch shape verification
 // ============================================================================
 
-class Fish { name string }
+class Fish { name: string }
 
 function describe_animal(animal: Cat | Dog | Bird | Fish) -> string {
     match (animal) {
@@ -424,7 +424,7 @@ test "match_class_type_is_type_chain" {
     assert.equal(describe_two(Cat { name: "Whiskers" }), "cat")
 }
 
-class MyClass { value int }
+class MyClass { value: int }
 
 function classify_mixed_class_primitive(x: MyClass | int | string | bool) -> string {
     match (x) {
@@ -443,18 +443,18 @@ test "match_mixed_class_primitive_type_tag_switch" {
 // Sparse Class Tags (Perfect Hash)
 // ============================================================================
 
-class Filler1 { x int }
-class Filler2 { x int }
-class Filler3 { x int }
-class Filler4 { x int }
-class Filler5 { x int }
-class Filler6 { x int }
-class Filler7 { x int }
-class Filler8 { x int }
-class Filler9 { x int }
-class Filler10 { x int }
-class Filler11 { x int }
-class Filler12 { x int }
+class Filler1 { x: int }
+class Filler2 { x: int }
+class Filler3 { x: int }
+class Filler4 { x: int }
+class Filler5 { x: int }
+class Filler6 { x: int }
+class Filler7 { x: int }
+class Filler8 { x: int }
+class Filler9 { x: int }
+class Filler10 { x: int }
+class Filler11 { x: int }
+class Filler12 { x: int }
 
 function describe_sparse(animal: Cat | Dog | Bird | Fish) -> string {
     match (animal) {

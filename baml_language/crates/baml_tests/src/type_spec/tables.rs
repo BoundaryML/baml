@@ -93,7 +93,7 @@ fn records_field_and_bound_method() {
     let resolutions = member_resolutions(
         r#"
 class Person {
-    name string
+    name: string
     function get_name(self) -> string throws never {
         self.name
     }
@@ -158,13 +158,13 @@ fn records_interface_dispatch_modes() {
     let resolutions = member_resolutions(
         r#"
 interface Named {
-    name string
+    name: string
     function describe(self) -> string throws never
 }
 class Dog {
-    dog_name string
+    dog_name: string
     implements Named {
-        name links dog_name
+        name: links dog_name
         function describe(self) -> string throws never {
             "dog"
         }
@@ -208,7 +208,7 @@ interface Counter {
     function start(self) -> int throws never
 }
 class Tally {
-    n int
+    n: int
     implements Counter {
         function start(self) -> int throws never {
             self.n
@@ -278,13 +278,13 @@ function mr_variant() -> Status throws never {
 fn records_path_ladders() {
     let source = r#"
 class City {
-    name string
+    name: string
 }
 class Address {
-    city City
+    city: City
 }
 class Person {
-    address Address
+    address: Address
     function home(self) -> City throws never {
         self.address.city
     }
@@ -802,7 +802,7 @@ fn assign_target_chain_records() {
     // them - and the field's type is the value's expectation.
     let source = r#"
 class FaNode {
-    value int
+    value: int
 }
 function fa_probe(n: FaNode) -> int throws never {
     n.value = 5;
@@ -829,14 +829,14 @@ fn union_field_access_records_virtual_view() {
     // virtual read instead of falling back to a tag switch.
     let source = r#"
 interface UvHasSound {
-    sound string
+    sound: string
 }
 class UvCat {
-    sound string
+    sound: string
     implements UvHasSound {}
 }
 class UvDog {
-    sound string
+    sound: string
     implements UvHasSound {}
 }
 function uv_probe(animal: UvCat | UvDog) -> string throws never {

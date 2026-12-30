@@ -3,8 +3,8 @@
 // followed by a call with `ntypeargs=1` for deserialization.
 
 class User {
-  name string
-  age int
+  name: string
+  age: int
 }
 
 function serialize_user(u: User) -> string throws baml.json.SerializationError {

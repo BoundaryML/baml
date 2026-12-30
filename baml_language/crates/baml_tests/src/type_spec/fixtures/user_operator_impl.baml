@@ -2,7 +2,7 @@
 // the stdlib's - `implement baml.ops.Add<Meters> for Meters` makes
 // `a + b` on Meters dispatch with Output read off the impl.
 class Meters {
-    value int
+    value: int
 }
 
 implement baml.ops.Add<Meters> for Meters {

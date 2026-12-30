@@ -9,8 +9,8 @@ function InputSimple(a: string, b: int | bool) -> int {
 }
 
 class Email {
-    subject string
-    body string
+    subject: string
+    body: string
 }
 
 function InputObject(email: Email) -> string {

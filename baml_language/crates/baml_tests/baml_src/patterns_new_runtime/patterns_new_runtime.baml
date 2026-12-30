@@ -14,31 +14,31 @@
 // ─── Shared generic Box class ─────────────────────────────────────────────────
 
 class BoxT<T> {
-    value T
+    value: T
 }
 
 class OuterT<T> {
-    inner BoxT<T>
+    inner: BoxT<T>
 }
 
 // ─── Shared Foo3 class (rustc port tests) ────────────────────────────────────
 
 class Foo3 {
-    first bool
-    second int[]?
+    first: bool
+    second: int[]?
 }
 
 // ─── Shared FooUnion class ────────────────────────────────────────────────────
 
 class FooUnion {
-    value int | float | bool
+    value: int | float | bool
 }
 
 // ─── Shared PairAB class ─────────────────────────────────────────────────────
 
 class PairAB {
-    a int
-    b int
+    a: int
+    b: int
 }
 
 // ─── Shared Direction enum ───────────────────────────────────────────────────
@@ -53,279 +53,279 @@ enum Direction {
 // ─── Coord/Addr/UserCoord hierarchy (zip-only, shared by many tests) ─────────
 
 class Coord {
-    zip int
+    zip: int
 }
 
 class Addr {
-    coordinate Coord
+    coordinate: Coord
 }
 
 class UserCoord {
-    address Addr
+    address: Addr
 }
 
 // ─── Deep User hierarchy (zip+plus4+city+score+active) ───────────────────────
 // Used by: let_deep_class_destructure_binds_inner_field
 
 class Coordinate2 {
-    zip int
-    plus4 int
+    zip: int
+    plus4: int
 }
 
 class Address2 {
-    coordinate Coordinate2
-    city string
+    coordinate: Coordinate2
+    city: string
 }
 
 class Profile2 {
-    address Address2
-    score int
+    address: Address2
+    score: int
 }
 
 class UserDeep {
-    profile Profile2
-    active bool
+    profile: Profile2
+    active: bool
 }
 
 // ─── Coordinate3/Address3/User3 (zip+plus4, no city/score) ───────────────────
 // Used by: match_or_deep_class_destructure_binds_when_second_alt_matches
 
 class Coordinate3 {
-    zip int
-    plus4 int
+    zip: int
+    plus4: int
 }
 
 class Address3 {
-    coordinate Coordinate3
+    coordinate: Coordinate3
 }
 
 class UserOr {
-    address Address3
+    address: Address3
 }
 
 // ─── Coordinate4/Address4/Profile4/User4 (nested, zip only) ──────────────────
 // Used by: match_deep_class_destructure_falls_through_to_binding_arm
 
 class Coordinate4 {
-    zip int
+    zip: int
 }
 
 class Address4 {
-    coordinate Coordinate4
+    coordinate: Coordinate4
 }
 
 class Profile4 {
-    address Address4
+    address: Address4
 }
 
 class UserNested {
-    profile Profile4
+    profile: Profile4
 }
 
 // ─── Person classes ───────────────────────────────────────────────────────────
 
 // let_class_destructure_binds_shorthand_and_ignores_omitted_fields
 class PersonANS {
-    name string
-    age int
-    score int
+    name: string
+    age: int
+    score: int
 }
 
 // let_class_destructure_renames_field_binding
 class PersonNA {
-    name string
-    age int
+    name: string
+    age: int
 }
 
 // let_class_destructure_nested_class
 class Address6 {
-    zip int
-    city string
+    zip: int
+    city: string
 }
 
 class PersonAddr6 {
-    age int
-    address Address6
+    age: int
+    address: Address6
 }
 
 // match_class_destructure_tests_field_literal_and_falls_through
 class PersonAS {
-    age int
-    score int
+    age: int
+    score: int
 }
 
 // match_top_level_class_destructure_tests_union_scrutinee
 class PersonAge {
-    age int
+    age: int
 }
 
 // match_class_destructure_binds_nested_field
 class Address5 {
-    zip int
+    zip: int
 }
 
 class PersonAddr5 {
-    address Address5
+    address: Address5
 }
 
 // ─── NestedInner/NestedOuter (same field name at different depths) ─────────────
 
 class NestedInner {
-    field int
+    field: int
 }
 
 class NestedOuter {
-    field NestedInner
-    other int
+    field: NestedInner
+    other: int
 }
 
 // ─── BoxUnion (non-generic Box with union field) ──────────────────────────────
 
 class BoxUnion {
-    value int | string
+    value: int | string
 }
 
 // ─── Team classes (all have `scores int[]`) ───────────────────────────────────
 
 class Team1 {
-    scores int[]
+    scores: int[]
 }
 
 class Team2 {
-    scores int[]
+    scores: int[]
 }
 
 class Team3 {
-    scores int[]
+    scores: int[]
 }
 
 class Team4 {
-    scores int[]
+    scores: int[]
 }
 
 // ─── UserScore (name + score) ─────────────────────────────────────────────────
 
 class UserScore {
-    name string
-    score int
+    name: string
+    score: int
 }
 
 // ─── Or-pattern class pairs ───────────────────────────────────────────────────
 
 // match_or_binding_from_class_field_or_nested_array_position
 class OPat_A {
-    x int
+    x: int
 }
 
 class OPat_B {
-    y int[]
+    y: int[]
 }
 
 // match_or_class_destructure_same_binding_name_compatible_types
 class PersonIdA {
-    id int
+    id: int
 }
 
 class PersonIdB {
-    id int
+    id: int
 }
 
 // match_or_class_destructure_same_binding_name_different_depths
 class DepthClass {
-    field int
+    field: int
 }
 
 class DepthClass3 {
-    field int
+    field: int
 }
 
 class DepthClass2 {
-    c DepthClass3
+    c: DepthClass3
 }
 
 // match_class_field_pattern_should_refine_parent_union_scrutinee
 class RefineA {
-    field int
+    field: int
 }
 
 class RefineB {
-    field string
+    field: string
 }
 
 // match_or_class_patterns_should_refine_parent_union_scrutinee
 // `ABCDE_A..D` share an `int field`; accessing it on the refined union scrutinee
 // (`(ABCDE_A | ABCDE_B | ABCDE_C | ABCDE_D).field`) goes through the interface
 // they implement. `ABCDE_E` has a `string field`, so it stays out of the union.
-interface HasIntField { field int }
+interface HasIntField { field: int }
 
 class ABCDE_A {
-    field int
+    field: int
     implements HasIntField {}
 }
 
 class ABCDE_B {
-    field int
+    field: int
     implements HasIntField {}
 }
 
 class ABCDE_C {
-    field int
+    field: int
     implements HasIntField {}
 }
 
 class ABCDE_D {
-    field int
+    field: int
     implements HasIntField {}
 }
 
 class ABCDE_E {
-    field string
+    field: string
 }
 
 // ─── UserFieldUser (shorthand field same name as class) ───────────────────────
 
 class UserFieldUser {
-    User int
-    other int
+    User: int
+    other: int
 }
 
 // ─── Wrap/Pair/Cell/Grid/Atom/Slot/Row/Sheet ─────────────────────────────────
 
 class Wrap1 {
-    inner int[]
+    inner: int[]
 }
 
 class Pair1 {
-    left Wrap1
-    right int[]
+    left: Wrap1
+    right: int[]
 }
 
 class Atom1 {
-    value int
+    value: int
 }
 
 class Slot1 {
-    atoms Atom1[]
+    atoms: Atom1[]
 }
 
 class Row1 {
-    slots Slot1[]
+    slots: Slot1[]
 }
 
 class Sheet1 {
-    rows Row1[]
+    rows: Row1[]
 }
 
 class Cell1 {
-    row int[]
+    row: int[]
 }
 
 class Grid1 {
-    cells Cell1[]
+    cells: Cell1[]
 }
 
 class Wrap2 {
-    grid int[][]
+    grid: int[][]
 }
 
 // ─── Helpers: top-level functions used by multiple tests ─────────────────────

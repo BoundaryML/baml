@@ -6,7 +6,7 @@
 
 // ─── shared top-level class declarations ─────────────────────────────────────
 
-class User { name string  age int }
+class User { name: string  age: int }
 
 // ─── simple_class_to_json_roundtrip ──────────────────────────────────────────
 
@@ -24,7 +24,7 @@ test "simple_class_to_json_roundtrip" {
 // ─── user_to_json_override_suppresses_auto_derive ────────────────────────────
 
 class Secret {
-    value string
+    value: string
 
     implements baml.ToJson {
         function to_json(self) -> baml.json.json throws baml.json.SerializationError {
@@ -100,7 +100,7 @@ test "array_of_int_to_json_returns_json_array" {
 
 // B[] with to_json override: each element maps to 99, result is [99,99].
 class BArr {
-    x int
+    x: int
 
     implements baml.ToJson {
         function to_json(self) -> baml.json.json throws baml.json.SerializationError {
@@ -132,7 +132,7 @@ test "map_of_int_to_json_returns_json_map" {
 // ─── Phase 5b.2.3: universal TypeVar to_json / from_json ─────────────────────
 
 class G<T> {
-    items T[]
+    items: T[]
     function f(self) -> baml.json.json[] throws baml.json.SerializationError | baml.json.ParseError {
         self.items.map((x: T) -> baml.json.json throws baml.json.SerializationError | baml.json.ParseError { x.to_json() })
     }
@@ -145,7 +145,7 @@ test "typevar_to_json_compiles_in_generic_class" {
 
 // ─── Phase 5b.6: per-field auto-derive, override-honoring, recursive, generic ─
 
-class C1 { x int }
+class C1 { x: int }
 
 function primitive_field_to_json_str() -> string throws baml.json.SerializationError | baml.json.ParseError {
     let c: C1 = C1 { x: 42 };
@@ -157,7 +157,7 @@ test "primitive_field_to_json" {
     assert.equal(primitive_field_to_json_str(), "{\"x\":42}")
 }
 
-class C2 { xs int[] }
+class C2 { xs: int[] }
 
 function array_of_primitive_to_json_str() -> string throws baml.json.SerializationError | baml.json.ParseError {
     let c: C2 = C2 { xs: [1, 2, 3] };
@@ -171,7 +171,7 @@ test "array_of_primitive_to_json" {
 
 // nested_class_override_honored_direct: A{b: B{y:7}}.to_json() → {"b":"[secret]"}
 class BSecret {
-    y int
+    y: int
 
     implements baml.ToJson {
         function to_json(self) -> baml.json.json throws baml.json.SerializationError {
@@ -180,7 +180,7 @@ class BSecret {
     }
 }
 
-class ASecret { b BSecret }
+class ASecret { b: BSecret }
 
 function nested_class_override_direct_str() -> string throws baml.json.SerializationError | baml.json.ParseError {
     let a: ASecret = ASecret { b: BSecret { y: 7 } };
@@ -194,7 +194,7 @@ test "nested_class_override_honored_direct" {
 
 // nested_class_override_honored_in_array: A{items:[B{y:1},B{y:2}]}.to_json() → {"items":[0,0]}
 class BZero {
-    y int
+    y: int
 
     implements baml.ToJson {
         function to_json(self) -> baml.json.json throws baml.json.SerializationError {
@@ -203,7 +203,7 @@ class BZero {
     }
 }
 
-class AItems { items BZero[] }
+class AItems { items: BZero[] }
 
 function nested_class_override_in_array_str() -> string throws baml.json.SerializationError | baml.json.ParseError {
     let a: AItems = AItems { items: [BZero { y: 1 }, BZero { y: 2 }] };
@@ -217,7 +217,7 @@ test "nested_class_override_honored_in_array" {
 
 // nested_class_override_honored_in_map: A{lookup:{k1:B{v:1},k2:B{v:2}}}.to_json() → both values "B"
 class BStr {
-    v int
+    v: int
 
     implements baml.ToJson {
         function to_json(self) -> baml.json.json throws baml.json.SerializationError {
@@ -226,7 +226,7 @@ class BStr {
     }
 }
 
-class ALookup { lookup map<string, BStr> }
+class ALookup { lookup: map<string, BStr> }
 
 function nested_class_override_in_map_str() -> string throws baml.json.SerializationError | baml.json.ParseError {
     let a: ALookup = ALookup { lookup: {"k1": BStr { v: 1 }, "k2": BStr { v: 2 }} };
@@ -242,8 +242,8 @@ test "nested_class_override_honored_in_map" {
 
 // recursive_class_to_json: Tree{value:1, children:[Tree{value:2, children:[]}]}.to_json()
 class Tree {
-    value int
-    children Tree[]
+    value: int
+    children: Tree[]
 }
 
 function recursive_class_to_json_str() -> string throws baml.json.SerializationError | baml.json.ParseError {
@@ -261,7 +261,7 @@ test "recursive_class_to_json" {
 }
 
 // generic_class_to_json_concrete: Box<int>{value:42}.to_json() → {"value":42}
-class Box1<T> { value T }
+class Box1<T> { value: T }
 
 function generic_class_to_json_concrete_str() -> string throws baml.json.SerializationError | baml.json.ParseError {
     let b: Box1<int> = Box1<int> { value: 42 };
@@ -274,7 +274,7 @@ test "generic_class_to_json_concrete" {
 }
 
 // generic_class_to_json_array_typearg: Box<int[]>{value:[1,2,3]}.to_json() → {"value":[1,2,3]}
-class Box2<T> { value T }
+class Box2<T> { value: T }
 
 function generic_class_to_json_array_typearg_str() -> string throws baml.json.SerializationError | baml.json.ParseError {
     let b: Box2<int[]> = Box2<int[]> { value: [1, 2, 3] };
@@ -288,7 +288,7 @@ test "generic_class_to_json_array_typearg" {
 
 // generic_class_honors_override_through_typevar: Box<Secret>{value:Secret{...}}.to_json()
 class SecretRedact {
-    data string
+    data: string
 
     implements baml.ToJson {
         function to_json(self) -> baml.json.json throws baml.json.SerializationError {
@@ -297,7 +297,7 @@ class SecretRedact {
     }
 }
 
-class Box3<T> { value T }
+class Box3<T> { value: T }
 
 function generic_class_honors_override_str() -> string throws baml.json.SerializationError | baml.json.ParseError {
     let b: Box3<SecretRedact> = Box3<SecretRedact> { value: SecretRedact { data: "hunter2" } };
@@ -310,7 +310,7 @@ test "generic_class_honors_override_through_typevar" {
 }
 
 // generic_class_with_optional_typevar_field: Box<int>{value:42}.to_json() → {"value":42}
-class Box4<T> { value T? }
+class Box4<T> { value: T? }
 
 function generic_class_optional_typevar_str() -> string throws baml.json.SerializationError | baml.json.ParseError {
     let b: Box4<int> = Box4<int> { value: 42 };
@@ -335,7 +335,7 @@ test "generic_class_with_optional_typevar_field_null" {
 
 // generic_class_with_optional_typevar_field_honors_override
 class SecretRedact2 {
-    data string
+    data: string
 
     implements baml.ToJson {
         function to_json(self) -> baml.json.json throws baml.json.SerializationError {
@@ -344,7 +344,7 @@ class SecretRedact2 {
     }
 }
 
-class Box5<T> { value T? }
+class Box5<T> { value: T? }
 
 function generic_class_optional_override_str() -> string throws baml.json.SerializationError | baml.json.ParseError {
     let b: Box5<SecretRedact2> = Box5<SecretRedact2> { value: SecretRedact2 { data: "hunter2" } };
@@ -358,7 +358,7 @@ test "generic_class_with_optional_typevar_field_honors_override" {
 
 // ─── Phase 5c: per-field auto-derive from_json with override-honoring ─────────
 
-class C3 { x int }
+class C3 { x: int }
 
 function primitive_field_from_json_val() -> int throws baml.json.ParseError | baml.json.DecodeError {
     let j: baml.json.json = baml.json.parse("{\"x\":42}");
@@ -370,7 +370,7 @@ test "primitive_field_from_json" {
     assert.equal(primitive_field_from_json_val(), 42)
 }
 
-class C4 { xs int[] }
+class C4 { xs: int[] }
 
 function array_of_primitive_from_json_sum() -> int throws baml.json.ParseError | baml.json.DecodeError {
     let j: baml.json.json = baml.json.parse("{\"xs\":[1,2,3]}");
@@ -384,7 +384,7 @@ test "array_of_primitive_from_json" {
 
 // nested_class_override_honored_direct_from_json: B.from_json override returns B{y:99}
 class BOverride {
-    y int
+    y: int
 
     implements baml.FromJson {
         function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
@@ -393,7 +393,7 @@ class BOverride {
     }
 }
 
-class AOverride { b BOverride }
+class AOverride { b: BOverride }
 
 function nested_class_override_direct_from_json_val() -> int throws baml.json.ParseError | baml.json.DecodeError {
     let j: baml.json.json = baml.json.parse("{\"b\":{\"y\":7}}");
@@ -407,7 +407,7 @@ test "nested_class_override_honored_direct_from_json" {
 
 // nested_class_override_honored_in_array_from_json: B.from_json always returns B{y:0}
 class BZeroFrom {
-    y int
+    y: int
 
     implements baml.FromJson {
         function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
@@ -416,7 +416,7 @@ class BZeroFrom {
     }
 }
 
-class AItemsFrom { items BZeroFrom[] }
+class AItemsFrom { items: BZeroFrom[] }
 
 function nested_class_override_array_from_json_sum() -> int throws baml.json.ParseError | baml.json.DecodeError {
     let j: baml.json.json = baml.json.parse("{\"items\":[{\"y\":1},{\"y\":2}]}");
@@ -430,7 +430,7 @@ test "nested_class_override_honored_in_array_from_json" {
 
 // nested_class_override_honored_in_map_from_json: B.from_json always returns B{v:0}
 class BMapFrom {
-    v int
+    v: int
 
     implements baml.FromJson {
         function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
@@ -439,7 +439,7 @@ class BMapFrom {
     }
 }
 
-class ALookupFrom { lookup map<string, BMapFrom> }
+class ALookupFrom { lookup: map<string, BMapFrom> }
 
 function nested_class_override_map_from_json_sum() -> int throws baml.json.ParseError | baml.json.DecodeError {
     let j: baml.json.json = baml.json.parse("{\"lookup\":{\"k1\":{\"v\":7},\"k2\":{\"v\":9}}}");
@@ -466,7 +466,7 @@ test "recursive_class_from_json" {
 }
 
 // generic_class_from_json_concrete: Box<int>.from_json(parse("{\"value\":42}"))
-class Box6<T> { value T }
+class Box6<T> { value: T }
 
 function generic_class_from_json_concrete_val() -> int throws baml.json.ParseError | baml.json.DecodeError {
     let j: baml.json.json = baml.json.parse("{\"value\":42}");
@@ -480,7 +480,7 @@ test "generic_class_from_json_concrete" {
 
 // generic_class_honors_override_through_typevar_from_json: Box<Secret>.from_json dispatches Secret.from_json
 class SecretReset {
-    data string
+    data: string
 
     implements baml.FromJson {
         function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
@@ -489,7 +489,7 @@ class SecretReset {
     }
 }
 
-class Box7<T> { value T }
+class Box7<T> { value: T }
 
 function generic_class_honors_override_from_json_val() -> string throws baml.json.ParseError | baml.json.DecodeError {
     let j: baml.json.json = baml.json.parse("{\"value\":{\"data\":\"hunter2\"}}");
@@ -505,7 +505,7 @@ test "generic_class_honors_override_through_typevar_from_json" {
 
 // optional_class_override_honored_from_json_non_null: A{b:B?} with B.from_json override
 class BOptFrom {
-    y int
+    y: int
 
     implements baml.FromJson {
         function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
@@ -514,7 +514,7 @@ class BOptFrom {
     }
 }
 
-class AOptFrom { b BOptFrom? }
+class AOptFrom { b: BOptFrom? }
 
 function optional_class_override_non_null_val() -> int throws baml.json.ParseError | baml.json.DecodeError {
     let j: baml.json.json = baml.json.parse("{\"b\":{\"y\":7}}");
@@ -544,7 +544,7 @@ test "optional_class_override_honored_from_json_null" {
 }
 
 // optional_primitive_field_from_json: C{x:int?}, tests both non-null and null paths
-class C5 { x int? }
+class C5 { x: int? }
 
 function optional_primitive_field_from_json_sum() -> int throws baml.json.ParseError | baml.json.DecodeError {
     let j1: baml.json.json = baml.json.parse("{\"x\":42}");
@@ -568,7 +568,7 @@ test "optional_primitive_field_from_json" {
 }
 
 // map_of_primitive_from_json: C{lookup:map<string,int>}
-class C6 { lookup map<string, int> }
+class C6 { lookup: map<string, int> }
 
 function map_of_primitive_from_json_sum() -> int throws baml.json.ParseError | baml.json.DecodeError {
     let j: baml.json.json = baml.json.parse("{\"lookup\":{\"a\":1,\"b\":2,\"c\":3}}");
@@ -581,7 +581,7 @@ test "map_of_primitive_from_json" {
 }
 
 // top_level_from_json_call_concrete_class
-class UserTL { name string  age int }
+class UserTL { name: string  age: int }
 
 function top_level_from_json_call_concrete_class_name() -> string throws baml.json.ParseError | baml.json.DecodeError {
     let j: baml.json.json = baml.json.parse("{\"name\":\"Ada\",\"age\":30}");
@@ -605,7 +605,7 @@ test "top_level_from_json_call_primitive" {
 
 // independent_synthesis_only_from_json_defined
 class BOnlyFrom {
-    y int
+    y: int
 
     implements baml.FromJson {
         function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
@@ -614,7 +614,7 @@ class BOnlyFrom {
     }
 }
 
-class AOnlyFrom { b BOnlyFrom }
+class AOnlyFrom { b: BOnlyFrom }
 
 function independent_synthesis_only_from_json_result() -> string throws baml.json.SerializationError | baml.json.ParseError | baml.json.DecodeError {
     let a_in: AOnlyFrom = AOnlyFrom { b: BOnlyFrom { y: 1 } };
@@ -632,7 +632,7 @@ test "independent_synthesis_only_from_json_defined" {
 
 // independent_synthesis_only_to_json_defined
 class BOnlyTo {
-    y int
+    y: int
 
     implements baml.ToJson {
         function to_json(self) -> baml.json.json throws baml.json.SerializationError {
@@ -641,7 +641,7 @@ class BOnlyTo {
     }
 }
 
-class AOnlyTo { b BOnlyTo }
+class AOnlyTo { b: BOnlyTo }
 
 function independent_synthesis_only_to_json_val() -> int throws baml.json.ParseError | baml.json.DecodeError {
     let j: baml.json.json = baml.json.parse("{\"b\":{\"y\":7}}");
@@ -656,7 +656,7 @@ test "independent_synthesis_only_to_json_defined" {
 
 // round_trip_with_overrides_both_directions
 class SecretBoth {
-    data string
+    data: string
 
     implements baml.ToJson {
         function to_json(self) -> baml.json.json throws baml.json.SerializationError {
@@ -685,7 +685,7 @@ test "round_trip_with_overrides_both_directions" {
 
 // alias_chain_dispatch_to_json: type Outer = Inner; type Inner = B; b.to_json() → B's override
 class BAliasTo {
-    y int
+    y: int
 
     implements baml.ToJson {
         function to_json(self) -> baml.json.json throws baml.json.SerializationError {
@@ -712,7 +712,7 @@ test "alias_chain_dispatch_to_json" {
 
 // alias_chain_dispatch_from_json: Outer.from_json(j) dispatches B's user from_json override
 class BAliasFrom {
-    y int
+    y: int
 
     implements baml.FromJson {
         function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
@@ -735,7 +735,7 @@ test "alias_chain_dispatch_from_json" {
 }
 
 // from_json_wrapper_body_fallback: class Holder { value unknown }
-class Holder { value unknown }
+class Holder { value: unknown }
 
 function from_json_wrapper_body_fallback_val() -> int throws baml.json.ParseError | baml.json.DecodeError {
     let j: baml.json.json = baml.json.parse("{\"value\":42}");

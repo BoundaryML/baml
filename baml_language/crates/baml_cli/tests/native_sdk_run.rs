@@ -436,15 +436,15 @@ fn line<'a>(output: &'a str, label: &str) -> &'a str {
 
 /// The reviewer's NC1 program (`t1`), and a thrown tuple.
 const THROWN: &str = r#"
-class Inner { a int  b int }
-class TE { i Inner }
+class Inner { a: int  b: int }
+class TE { i: Inner }
 enum Col { X  Y }
-class TE2 { c Col }
-class TE3 { l Inner[] }
-class TE4 { m map<string, Inner> }
-class TE5 { o Inner? }
-class Wrap { w TE }
-class Unrel { z int }
+class TE2 { c: Col }
+class TE3 { l: Inner[] }
+class TE4 { m: map<string, Inner> }
+class TE5 { o: Inner? }
+class Wrap { w: TE }
+class Unrel { z: int }
 
 function th_tr(k: int) -> int throws TE { throw TE { i: Inner { a: k, b: k + 100 } } }
 function th_tr_enum(k: int) -> int throws TE2 { if (k == 0) { throw TE2 { c: Col.X } } throw TE2 { c: Col.Y } }
@@ -602,12 +602,12 @@ function null_twice(k: int) -> AN | null { if (k == 0) { return null } k }
 function null_twice_list(k: int) -> (AN | null)[] { [null, k] }
 
 type A9 = bool | null
-class C0 { a int }
+class C0 { a: int }
 type A12 = null | C0
 class HoldOne {
-  v A9 | bool
-  l (A12 | C0)[]
-  m map<string, A9 | bool>
+  v: A9 | bool
+  l: (A12 | C0)[]
+  m: map<string, A9 | bool>
 }
 function one_mk(k: int) -> A9 | bool { if (k == 0) { return null } true }
 function one_id(x: A9 | bool) -> A9 | bool { x }
@@ -701,11 +701,11 @@ fn unions_with_repeated_members_and_nested_nulls_decode() {
 /// around them), and the unions the library lists flat with a member
 /// repeated or a null deep inside.
 const NESTED: &str = r#"
-class A { x int }
-class B { x int }
+class A { x: int }
+class B { x: int }
 type OAB = (A | B)?
-class N { v OAB | int }
-class H { u unknown  v OAB | int }
+class N { v: OAB | int }
+class H { u: unknown  v: OAB | int }
 type OIS = (int | string)?
 type L2 = (OIS | bool)?
 type L3 = L2 | float
@@ -1070,9 +1070,9 @@ fn a_library_shut_down_and_started_again_serves_async_calls() {
 /// union member: the null sits in `M`'s own `N` member, and the library
 /// writes one presence byte for the whole value).
 const BOXED: &str = r#"
-class Node { v (int | Node)? }
-class P { q (int | Q)?  l (int | P)[]  m map<string, (P | string)?>  t ((P | bool)?, int) }
-class Q { p (P | bool)? }
+class Node { v: (int | Node)? }
+class P { q: (int | Q)?  l: (int | P)[]  m: map<string, (P | string)?>  t: ((P | bool)?, int) }
+class Q { p: (P | bool)? }
 function mk_node(k: int) -> Node {
   if (k == 0) { return Node { v: null } }
   if (k == 1) { return Node { v: 5 } }
@@ -1085,10 +1085,10 @@ function mk_p(k: int) -> P {
 function id_p(x: P) -> P { x }
 function th_node(k: int) -> int throws Node { throw mk_node(k) }
 
-class C0 { a int }
+class C0 { a: int }
 type N = int?
 type M = N | C0
-class F { v M | string }
+class F { v: M | string }
 function mk_m(k: int) -> M | bool {
   if (k == 0) { return null }
   if (k == 1) { return 3 }

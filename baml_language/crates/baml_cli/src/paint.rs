@@ -689,7 +689,7 @@ mod tests {
             ))
             .unwrap_or_else(|e| unreachable!("workspace root must be addable: {e}"));
         let src = r#"/// Doc.
-class Point { x int }
+class Point { x: int }
 function make(v: int) -> Point {
   let p = Point { x: v };
   return p

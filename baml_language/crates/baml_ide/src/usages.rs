@@ -921,8 +921,8 @@ function use_status() -> Status {
         let test = CursorTest::new(
             r#"
 class Person {
-    <[CURSOR]name string
-    age int
+    <[CURSOR]name: string
+    age: int
 }
 
 function get_name(p: Person) -> string {
@@ -1064,7 +1064,7 @@ function process_person(p: Person) -> string {
         let test = CursorTest::new(
             r#"
 class Person {
-    name string
+    name: string
 }
 
 function greet(p: Person) -> string {
@@ -1104,11 +1104,11 @@ function shout(p: Person) -> string {
         let test = CursorTest::new(
             r#"
 class Wrap {
-    inner Wrap
+    inner: Wrap
 }
 
 class Holder {
-    <[CURSOR]value string
+    <[CURSOR]value: string
 }
 
 function f(h: Holder, k: Holder) -> string {
@@ -1136,11 +1136,11 @@ function f(h: Holder, k: Holder) -> string {
         let test = CursorTest::new(
             r#"
 class Inner {
-    data int
+    data: int
 }
 
 class Outer {
-    <[CURSOR]data Inner
+    <[CURSOR]data: Inner
 }
 
 function build() -> Outer {
@@ -1212,7 +1212,7 @@ function make() -> Status {
         let test = CursorTest::new(
             r#"
 class Counter {
-    n int
+    n: int
 
     function bump(self) -> int {
         self.n + 1

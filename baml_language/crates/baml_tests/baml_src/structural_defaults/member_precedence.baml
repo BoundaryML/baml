@@ -21,11 +21,11 @@ test "bare inherent eq and neq colliding with default implements are rejected" {
 }
 
 class StructuralNameFields {
-    eq int
-    neq string
-    to_string string
-    to_json int
-    from_json bool
+    eq: int
+    neq: string
+    to_string: string
+    to_json: int
+    from_json: bool
 }
 
 function optional_field(value: StructuralNameFields?) -> int? throws never {
@@ -51,13 +51,13 @@ test "fields win over implicit structural methods" {
 }
 
 interface StructuralCallbackView {
-    eq (other: int) -> string throws never
-    to_json () -> int throws never
+    eq: (other: int) -> string throws never
+    to_json: () -> int throws never
 }
 
 class StructuralCallbackFields {
-    eq (other: int) -> string throws never
-    to_json () -> int throws never
+    eq: (other: int) -> string throws never
+    to_json: () -> int throws never
 
     implements StructuralCallbackView {}
 }

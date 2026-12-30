@@ -609,7 +609,7 @@ fn own_class_method_lookup_matches_exported_implicit_self_type() {
         "service.baml",
         r#"
 class SearchService {
-    base string
+    base: string
 
     function Run(self, query: string, limit: int = 20) -> int {
         limit
@@ -884,9 +884,9 @@ fn class_spread_requires_the_same_nominal_class_and_generic_arguments() {
     let file = db.file(
         "test.baml",
         r#"
-class Left<T> { value T }
-class Right<T> { value T }
-class Wrapper<T, E> { body () -> T throws E }
+class Left<T> { value: T }
+class Right<T> { value: T }
+class Wrapper<T, E> { body: () -> T throws E }
 
 function infer_from_spread(source: Left<int>) -> int {
   let copy = Left { ...source };
@@ -940,7 +940,7 @@ fn interface_declaration_surface_resolves_symbolically() {
 interface Encoder {
   type Error
 
-  limit int
+  limit: int
 
   function encode(self, value: string) -> string throws Self.Error
   function pick<T extends Encoder>(self, options: T[]) -> T throws never
