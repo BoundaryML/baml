@@ -36,17 +36,15 @@ use crate::{
     },
     facts::Facts,
     impls::{
-        AliasOnlyFacts, ResolvedImpl, applicable_default_interface_roots, default_root_applies,
-        direct_requires_closure, eq_admitted, expand_alias_head, has_unconditional_default,
-        head_matches, implements_interface, impls_for_type, interface_requires, interned_ty,
-        is_concrete_type_member, realized_assoc_bound, reduce_closed_projections, requires_heads,
-        tuple_compare_verdict, visible_default_interface_candidates,
+        AliasOnlyFacts, REQUIRES_CLOSURE_FUEL, ResolvedImpl, applicable_default_interface_roots,
+        default_root_applies, direct_requires_closure, eq_admitted, expand_alias_head,
+        has_unconditional_default, head_matches, implements_interface, impls_for_type,
+        interface_requires, interned_ty, is_concrete_type_member, realized_assoc_bound,
+        reduce_closed_projections, requires_heads, tuple_compare_verdict,
+        visible_default_interface_candidates,
     },
     infer::{MemberResolution, MethodCallee, Receiver},
 };
-
-/// `requires` depth past which a closure is not followed.
-const REQUIRES_FUEL: u32 = 8;
 
 /// The class that declares `receiver`'s inherent members, and the generic
 /// arguments the receiver pins. A class owns itself; a builtin (`int`, `T[]`,
@@ -295,7 +293,7 @@ fn with_required(
         let required = if hides(&root) {
             Vec::new()
         } else {
-            direct_requires_closure(db, &root, receiver, REQUIRES_FUEL)
+            direct_requires_closure(db, &root, receiver, REQUIRES_CLOSURE_FUEL)
         };
         for interface in std::iter::once(root).chain(required) {
             if wanted(&interface) && !reached.contains(&interface) {
@@ -426,7 +424,7 @@ fn env_proves<'db>(
     let eq = AliasOnlyFacts::new(db);
     for bound in facts.type_var_bound(param) {
         let root = InferInterface::from_constraint(&bound);
-        let heads = requires_heads(db, &root, actual, REQUIRES_FUEL);
+        let heads = requires_heads(db, &root, actual, REQUIRES_CLOSURE_FUEL);
         if heads.iter().any(|head| head_matches(head, goal, &eq)) {
             return true;
         }
@@ -642,7 +640,7 @@ fn pick<'db>(
                             &other.realized,
                             &target.realized,
                             receiver,
-                            REQUIRES_FUEL,
+                            REQUIRES_CLOSURE_FUEL,
                         )
                 })
             })
