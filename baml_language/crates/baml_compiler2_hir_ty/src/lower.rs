@@ -3306,6 +3306,10 @@ fn type_alias_value_position<'db>(
 /// arguments the blocks are written with. Names alone do not show whether a
 /// projection does that ([`crate::alias`]).
 #[salsa::tracked(returns(ref), cycle_result = alias_reads_itself)]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "`alias_reads_itself` returns `None`"
+)]
 fn type_alias_value_as_type<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     alias: TypeAliasLoc<'db>,
