@@ -1562,7 +1562,7 @@ mod tests {
         modified.meta_digest = [0xef; 32];
         assert_ne!(digest_a, modified.finish().unwrap().payload_digest());
 
-        // Changing a transitive dependency's digest must change both payload and semantic digests.
+        // Changing a transitive dependency's digest must change the payload digest.
         let mut modified_transitive = module.clone();
         if let Locator::Package { digest, .. } = &mut modified_transitive.dependencies.entries[2] {
             *digest = [0x42; 32];
@@ -1572,18 +1572,9 @@ mod tests {
         assert_ne!(
             digest_a,
             modified_transitive
-                .clone()
                 .finish()
                 .unwrap()
                 .payload_digest()
-        );
-        assert_ne!(
-            module.clone().finish().unwrap().semantic_digest(),
-            modified_transitive
-                .clone()
-                .finish()
-                .unwrap()
-                .semantic_digest()
         );
 
         // Different NaN bit patterns must serialize and digest identically.

@@ -66,7 +66,16 @@ pub(crate) fn validate_and_bind(
                 source,
             })?;
 
-        let actual = input.meta.payload_digest();
+        debug_assert!(
+            input
+                .meta_digest
+                .is_none_or(|known| known == input.meta.payload_digest()),
+            "the caller's digest of package `{}`'s interface is of another one",
+            input.display_name
+        );
+        let actual = input
+            .meta_digest
+            .unwrap_or_else(|| input.meta.payload_digest());
         if input.module.meta_digest != actual {
             return Err(MirLinkError::MetaDigestMismatch {
                 package: input.display_name.clone(),

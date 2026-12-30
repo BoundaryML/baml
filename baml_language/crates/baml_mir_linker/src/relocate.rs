@@ -810,7 +810,6 @@ fn relocate_package(
         rust_digest: input.rust_digest,
         claimed_version: input.module.claimed_version.clone(),
         meta_digest,
-        module_digest: input.module.semantic_digest(),
         meta: input.meta.clone(),
         file_range: layout.files.clone(),
         type_def_range: layout.type_defs.clone(),

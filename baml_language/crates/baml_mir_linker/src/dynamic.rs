@@ -92,6 +92,7 @@ pub fn link_dynamic(
             // Not used: a stub never names a Rust symbol.
             rust_digest: stub.meta_digest,
             meta: pkg.meta,
+            meta_digest: Some(stub.meta_digest),
             module: stub,
         });
     }
@@ -103,6 +104,7 @@ pub fn link_dynamic(
         symbol_suffix: None,
         rust_digest: root_bcu.meta_digest,
         meta: root_meta,
+        meta_digest: None,
         module: root_bcu,
     });
 

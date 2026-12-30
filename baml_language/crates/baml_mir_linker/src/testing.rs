@@ -567,6 +567,7 @@ pub fn package<'a>(
         symbol_suffix: None,
         rust_digest: Default::default(),
         meta,
+        meta_digest: None,
         module,
     }
 }
@@ -601,7 +602,6 @@ pub fn linked_program(
             rust_digest: Default::default(),
             claimed_version: None,
             meta_digest: Default::default(),
-            module_digest: Default::default(),
             meta: BcuMeta {
                 claimed: ClaimedIdentity::default(),
                 compiler_version: String::new(),

@@ -9,7 +9,6 @@ use baml_type::{
     wire::{DepSlot, Dependencies, Digest},
 };
 use borsh::{BorshDeserialize, BorshSerialize};
-use sha2::Digest as _;
 
 use crate::{
     ids::{
@@ -17,7 +16,7 @@ use crate::{
         TypeDefId, TypeDefRef,
     },
     mir::{
-        ImplKey, ImplRule, MirFunction, MirVisitorMut, RealizedTy, RuntimeInterface, RuntimeTy,
+        ImplKey, ImplRule, MirFunction, RealizedTy, RuntimeInterface, RuntimeTy,
         TyTemplate,
     },
 };
@@ -517,90 +516,6 @@ impl BcuModule {
             .iter()
             .any(|ty| matches!(&ty.decl, LocalTypeDecl::Class(class) if class.rust.is_some()));
         has_function || has_class
-    }
-
-    /// Span- and line-table-insensitive SHA-256 digest of this [`BcuModule`]
-    /// for BEP-085 `compilation_unit_hash` derivation.
-    ///
-    /// Mirrors `bex_vm_types::identity::normalize_for_unit_hash`:
-    /// - Omits `files` and `file_line_starts` so trailing stripped `test` blocks,
-    ///   comments, or unreferenced test-only files cannot perturb the hash.
-    /// - Normalizes each [`LocalFunc::file`] path (`\` -> `/`) by string value
-    ///   rather than [`BcuFileId`] ordinal.
-    /// - Strips all [`BcuSpan`] offsets (`LocalGlobal::span`, `MirFunction::span`,
-    ///   `InlineScope::call_span`, `LocalDecl::{span, scope_span}`,
-    ///   `BasicBlock::{span, terminator_span}`, `Statement::span`).
-    pub fn semantic_digest(&self) -> Digest {
-        struct Sha256Writer(sha2::Sha256);
-        impl std::io::Write for Sha256Writer {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.update(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        struct StripSpans;
-        impl MirVisitorMut for StripSpans {
-            fn visit_span(&mut self, span: &mut Option<BcuSpan>) {
-                *span = None;
-            }
-        }
-
-        fn hash_borsh<T: BorshSerialize + ?Sized>(writer: &mut Sha256Writer, val: &T) {
-            val.serialize(writer)
-                .unwrap_or_else(|_| unreachable!("hashing BcuModule into Sha256 is infallible"));
-        }
-
-        let mut writer = Sha256Writer(sha2::Sha256::new());
-        writer.0.update(b"baml-bcu-semantic-v1");
-
-        hash_borsh(&mut writer, &self.meta_digest);
-        hash_borsh(&mut writer, &self.compiler_version);
-        hash_borsh(&mut writer, &self.claimed_version);
-        hash_borsh(&mut writer, &self.dependencies);
-        hash_borsh(&mut writer, &self.type_defs);
-
-        // Globals with spans cleared.
-        hash_borsh(
-            &mut writer,
-            &u32::try_from(self.globals.locals().len()).expect("globals fit u32"),
-        );
-        for g in self.globals.locals() {
-            hash_borsh(&mut writer, &g.namespace);
-            hash_borsh(&mut writer, &g.name);
-            hash_borsh(&mut writer, &g.ty);
-        }
-        hash_borsh(&mut writer, self.globals.imports());
-
-        // Functions with normalized `/`-separated source paths and spans cleared.
-        hash_borsh(
-            &mut writer,
-            &u32::try_from(self.funcs.locals().len()).expect("funcs fit u32"),
-        );
-        for f in self.funcs.locals() {
-            hash_borsh(&mut writer, &f.key);
-            let norm_file: Option<String> = f
-                .file
-                .and_then(|fid| self.files.get(fid.as_usize()))
-                .map(|p| p.replace('\\', "/"));
-            hash_borsh(&mut writer, &norm_file);
-            let mut stripped = f.body.clone();
-            StripSpans.visit_function(&mut stripped);
-            hash_borsh(&mut writer, &stripped);
-            hash_borsh(&mut writer, &f.tags);
-        }
-        hash_borsh(&mut writer, self.funcs.imports());
-
-        hash_borsh(&mut writer, &self.impl_rules);
-        hash_borsh(&mut writer, &self.global_init_order);
-        hash_borsh(&mut writer, &self.init_func);
-        hash_borsh(&mut writer, &self.test_init);
-        hash_borsh(&mut writer, &self.well_known_types);
-
-        writer.0.finalize().into()
     }
 }
 

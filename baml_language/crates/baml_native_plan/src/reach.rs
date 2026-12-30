@@ -3230,7 +3230,6 @@ mod tests {
             rust_digest: Default::default(),
             claimed_version: None,
             meta_digest: Digest::default(),
-            module_digest: Digest::default(),
             meta: BcuMeta {
                 claimed: ClaimedIdentity::default(),
                 compiler_version: String::new(),

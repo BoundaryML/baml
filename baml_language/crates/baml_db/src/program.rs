@@ -8,7 +8,7 @@ use baml_bcu::{BcuMeta, BcuModule};
 use baml_compiler_diagnostics::{Diagnostic, Severity};
 use baml_compiler2_hir::package::{edge_table, world_files, world_roots};
 use baml_compiler2_hir_ty::{
-    package_interface::{export_interface_ref, rust_interface_digest},
+    package_interface::{export_interface_ref, interface_digest, rust_interface_digest},
     render::Viewpoint,
 };
 use baml_compiler2_mir::OptLevel;
@@ -361,12 +361,12 @@ pub struct SerializedArtifacts {
 pub type SerializedProgram = ProgramPackages<SerializedArtifacts>;
 
 impl<A> ProgramPackages<A> {
-    /// Links the packages, `artifacts` giving each one's `.bmeta` and `.bcu`
-    /// in order, and optimizes the program in place at `opt`
+    /// Links the packages, `artifacts` giving each one's `.bmeta`, the digest
+    /// of it if that is known already, and `.bcu`, in order, and optimizes the program in place at `opt`
     /// ([`baml_mir_linker::optimize_with_options`] with `hotswap`).
     fn link<'a>(
         &'a self,
-        artifacts: impl IntoIterator<Item = (&'a BcuMeta, &'a BcuModule)>,
+        artifacts: impl IntoIterator<Item = (&'a BcuMeta, Option<Digest>, &'a BcuModule)>,
         opt: OptLevel,
         hotswap: bool,
     ) -> Result<baml_mir_linker::LinkedMirProgram, CompileProgramError> {
@@ -374,13 +374,14 @@ impl<A> ProgramPackages<A> {
             .packages
             .iter()
             .zip(artifacts)
-            .map(|(package, (meta, module))| MirPackageInput {
+            .map(|(package, (meta, meta_digest, module))| MirPackageInput {
                 display_name: package.display_name.clone(),
                 kind: package.kind,
                 edges: package.edges.clone(),
                 symbol_suffix: package.symbol_suffix.clone(),
                 rust_digest: package.rust_digest,
                 meta,
+                meta_digest,
                 module,
             })
             .collect();
@@ -414,7 +415,7 @@ impl SerializedProgram {
             })
             .collect::<Result<Vec<_>, baml_artifact::Error>>()?;
         self.link(
-            decoded.iter().map(|(meta, module)| (meta, module)),
+            decoded.iter().map(|(meta, module)| (meta, None, module)),
             opt,
             hotswap,
         )
@@ -435,7 +436,7 @@ fn compile_program_linked_mir(
                 || package.kind(db) != baml_base::SourceRootKind::Stdlib,
             "a stdlib root is installed as a language package"
         );
-        Ok((meta, module))
+        Ok((meta, Some(interface_digest(db, package)), module))
     })?;
     program.link(
         program.packages.iter().map(|package| package.artifacts),

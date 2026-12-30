@@ -65,6 +65,9 @@ pub struct MirPackageInput<'a> {
     /// (`baml_compiler2_hir_ty::package_interface::rust_interface_digest`).
     pub rust_digest: Digest,
     pub meta: &'a BcuMeta,
+    /// `meta`'s [`BcuMeta::payload_digest`] when the caller has it already;
+    /// `None` makes the link compute it.
+    pub meta_digest: Option<Digest>,
     pub module: &'a BcuModule,
 }
 
@@ -82,7 +85,6 @@ pub struct LinkedPackage {
     /// The version its `.bcu` claims.
     pub claimed_version: Option<String>,
     pub meta_digest: Digest,
-    pub module_digest: Digest,
     pub meta: BcuMeta,
     pub file_range: Range<u32>,
     pub type_def_range: Range<u32>,
