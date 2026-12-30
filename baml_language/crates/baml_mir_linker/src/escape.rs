@@ -57,6 +57,18 @@ pub enum EscapeState {
 /// parameters it holds as a bit mask.
 pub const MASKED_PARAMS: usize = 64;
 
+/// How much of a value may become reachable from another thread. Ordered:
+/// each covers the ones before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Shared {
+    #[default]
+    Nothing,
+    /// Something the value holds.
+    Contents,
+    /// The value, and all it holds with it.
+    Whole,
+}
+
 /// What a function does with one argument and everything reachable from it.
 ///
 /// A flow says that the argument meets its target, not at what depth: the
@@ -64,11 +76,8 @@ pub const MASKED_PARAMS: usize = 64;
 /// a flow therefore merges every level of both sides before joining them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ParamFlow {
-    /// The argument may become reachable from another thread, and all it holds
-    /// with it.
-    pub leaks: bool,
-    /// Something the argument holds may become reachable from another thread.
-    pub leaks_contents: bool,
+    /// What of the argument may become reachable from another thread.
+    pub leaks: Shared,
     /// The result and the argument may share an object.
     pub to_return: bool,
     /// One object may sit at several depths of the argument: the caller must
@@ -85,12 +94,10 @@ pub struct ParamFlow {
 pub struct FnEscapeSummary {
     /// One entry per parameter.
     pub params: Box<[ParamFlow]>,
-    /// The result may be an object that is not fresh: one from a global, an
-    /// unknown call, or another thread. An argument flowing to the result is
-    /// [`ParamFlow::to_return`] instead.
-    pub returns_shared: bool,
-    /// The result may hold such an object.
-    pub returns_shared_contents: bool,
+    /// What of the result may be an object that is not fresh: one from a
+    /// global, an unknown call, or another thread. An argument flowing to the
+    /// result is [`ParamFlow::to_return`] instead.
+    pub returns_shared: Shared,
     /// [`ParamFlow::levels_merged`], for the result.
     pub result_levels_merged: bool,
 }
@@ -101,8 +108,7 @@ impl FnEscapeSummary {
     fn bottom(arity: usize) -> Self {
         Self {
             params: vec![ParamFlow::default(); arity].into_boxed_slice(),
-            returns_shared: false,
-            returns_shared_contents: false,
+            returns_shared: Shared::Nothing,
             result_levels_merged: false,
         }
     }
@@ -115,15 +121,13 @@ impl FnEscapeSummary {
                 .iter()
                 .zip(other.params.iter())
                 .map(|(a, b)| ParamFlow {
-                    leaks: a.leaks | b.leaks,
-                    leaks_contents: a.leaks_contents | b.leaks_contents,
+                    leaks: a.leaks.max(b.leaks),
                     to_return: a.to_return | b.to_return,
                     levels_merged: a.levels_merged | b.levels_merged,
                     into_params: a.into_params | b.into_params,
                 })
                 .collect(),
-            returns_shared: self.returns_shared | other.returns_shared,
-            returns_shared_contents: self.returns_shared_contents | other.returns_shared_contents,
+            returns_shared: self.returns_shared.max(other.returns_shared),
             result_levels_merged: self.result_levels_merged | other.result_levels_merged,
         }
     }
@@ -673,10 +677,17 @@ impl EscapeFacts {
             self.chain(node)
                 .fold(0, |mask, node| mask | self.params[node])
         });
-        let shared = |node: usize| self.sink[node] == EscapeState::Global;
-        // What a node shares it shares with its contents, so this holds
-        // wherever `shared` does.
-        let shares_any = |node: usize| self.chain(node).any(shared);
+        // A node passes what it shares down to its contents.
+        let shared = |node: usize| {
+            let is_shared = |node: usize| self.sink[node] == EscapeState::Global;
+            if is_shared(node) {
+                Shared::Whole
+            } else if self.chain(node).any(is_shared) {
+                Shared::Contents
+            } else {
+                Shared::Nothing
+            }
+        };
         let param_nodes: Vec<Option<usize>> = (1..=arity)
             .map(|param| self.local_node.get(param).copied())
             .collect();
@@ -701,8 +712,7 @@ impl EscapeFacts {
                 };
                 if index >= MASKED_PARAMS {
                     return ParamFlow {
-                        leaks: true,
-                        leaks_contents: true,
+                        leaks: Shared::Whole,
                         to_return: true,
                         levels_merged: true,
                         into_params: 0,
@@ -711,7 +721,6 @@ impl EscapeFacts {
                 let bit = 1u64 << index;
                 ParamFlow {
                     leaks: shared(node),
-                    leaks_contents: shares_any(node),
                     to_return: returned_params & bit != 0,
                     levels_merged: self.levels_merged(node),
                     into_params: held
@@ -725,8 +734,7 @@ impl EscapeFacts {
             .collect();
         FnEscapeSummary {
             params,
-            returns_shared: returned.is_some_and(shared),
-            returns_shared_contents: returned.is_some_and(shares_any),
+            returns_shared: returned.map_or(Shared::Nothing, shared),
             result_levels_merged: returned.is_some_and(|node| self.levels_merged(node)),
         }
     }
@@ -1063,6 +1071,15 @@ impl<'a> Graph<'a> {
         self.sink[root] = self.sink[root].max(state);
     }
 
+    fn share(&mut self, node: usize, shared: Shared) {
+        let node = match shared {
+            Shared::Nothing => return,
+            Shared::Contents => self.contents_of(Some(node)),
+            Shared::Whole => node,
+        };
+        self.mark(node, EscapeState::Global);
+    }
+
     fn contents_of(&mut self, node: Option<usize>) -> usize {
         let Some(node) = node else {
             return self.shared();
@@ -1170,15 +1187,8 @@ impl<'a> Graph<'a> {
         destination: &Place,
     ) {
         let nodes: Vec<Option<usize>> = values.iter().map(|value| self.operand(value)).collect();
-        let result = if summary.returns_shared {
-            self.shared()
-        } else {
-            self.fresh()
-        };
-        if summary.returns_shared_contents {
-            let contents = self.contents_of(Some(result));
-            self.mark(contents, EscapeState::Global);
-        }
+        let result = self.fresh();
+        self.share(result, summary.returns_shared);
         if summary.result_levels_merged {
             self.collapse(result);
         }
@@ -1186,13 +1196,7 @@ impl<'a> Graph<'a> {
             let Some(node) = node else {
                 continue;
             };
-            if flow.leaks {
-                self.mark(node, EscapeState::Global);
-            }
-            if flow.leaks_contents {
-                let contents = self.contents_of(Some(node));
-                self.mark(contents, EscapeState::Global);
-            }
+            self.share(node, flow.leaks);
             if flow.levels_merged {
                 self.collapse(node);
             }
@@ -1457,7 +1461,7 @@ mod tests {
         },
     };
 
-    use super::{EscapeState, ProgramEscape, Release};
+    use super::{EscapeState, ProgramEscape, Release, Shared};
     use crate::{
         LinkedMirProgram,
         testing::{
@@ -1687,9 +1691,18 @@ mod tests {
         );
         let program = program(vec![caller]);
         let escape = ProgramEscape::analyze(&program);
-        assert!(escape.summary(PING).expect("summarized").params[0].leaks);
-        assert!(escape.summary(PONG).expect("summarized").params[0].leaks);
-        assert!(!escape.summary(KEEP).expect("summarized").params[0].leaks);
+        assert_eq!(
+            escape.summary(PING).expect("summarized").params[0].leaks,
+            Shared::Whole
+        );
+        assert_eq!(
+            escape.summary(PONG).expect("summarized").params[0].leaks,
+            Shared::Whole
+        );
+        assert_eq!(
+            escape.summary(KEEP).expect("summarized").params[0].leaks,
+            Shared::Nothing
+        );
         assert_eq!(
             states(&program, 6, &[1]),
             vec![(EscapeState::Global, false)]
@@ -2019,7 +2032,7 @@ mod tests {
         let program = linked_program("escape_test", Vec::new(), Vec::new(), vec![wide]);
         let escape = ProgramEscape::analyze(&program);
         let summary = escape.summary(FuncId::new(0)).expect("summarized");
-        assert!(summary.params[0].leaks);
+        assert_eq!(summary.params[0].leaks, Shared::Whole);
     }
 
     #[test]
@@ -2118,7 +2131,10 @@ mod tests {
         let escape = ProgramEscape::analyze(&program);
         assert!(escape.summary(LEAK).is_none());
         // `pong` calls it.
-        assert!(escape.summary(PONG).expect("summarized").params[0].leaks);
+        assert_eq!(
+            escape.summary(PONG).expect("summarized").params[0].leaks,
+            Shared::Whole
+        );
     }
 
     /// The class of a mounted package is a stub that does not say it has a
@@ -2208,7 +2224,10 @@ mod tests {
             let program = linked_program("escape_test", Vec::new(), Vec::new(), funcs);
             let escape = ProgramEscape::analyze(&program);
             for fid in [first, second] {
-                assert!(escape.summary(fid).expect("summarized").params[0].leaks);
+                assert_eq!(
+                    escape.summary(fid).expect("summarized").params[0].leaks,
+                    Shared::Whole
+                );
             }
         }
     }

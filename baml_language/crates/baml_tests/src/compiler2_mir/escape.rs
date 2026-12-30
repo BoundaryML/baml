@@ -13,7 +13,7 @@ use baml_bcu::{
 use baml_db::{CheckedWorld, OptLevel, ProjectDatabase, testing::assert_no_diagnostic_errors};
 use baml_mir_linker::{
     LinkedMirProgram,
-    escape::{EscapeFacts, ParamFlow, ProgramEscape},
+    escape::{EscapeFacts, ParamFlow, ProgramEscape, Shared},
 };
 
 use super::make_db;
@@ -58,8 +58,9 @@ function consume(it: baml.iter.Iterator<Item = int, Error = never>) -> int {
     // The incoming iterator may run user code and retain its receiver. Its
     // single body assignment must not make either next call an array step.
     assert_locality(source, "consume", &[("it", false), ("xs", false)]);
-    assert!(
+    assert_eq!(
         param_flows(source, "consume")[0].leaks,
+        Shared::Whole,
         "`it` must escape through the opaque iterator calls"
     );
 }
@@ -880,7 +881,7 @@ fn a_parameter_is_as_shared_as_its_argument() {
     );
     for flow in param_flows(MASKED, "forward") {
         assert!(
-            !flow.leaks && !flow.to_return && flow.into_params == 0,
+            flow.leaks == Shared::Nothing && !flow.to_return && flow.into_params == 0,
             "{flow:?}"
         );
     }
@@ -888,7 +889,7 @@ fn a_parameter_is_as_shared_as_its_argument() {
 
 #[test]
 fn a_parameter_the_body_leaks_is_a_leak_for_callers() {
-    assert!(param_flows(MASKED, "leaky")[0].leaks);
+    assert_eq!(param_flows(MASKED, "leaky")[0].leaks, Shared::Whole);
 }
 
 #[test]
@@ -896,7 +897,7 @@ fn callers_keep_what_a_callee_only_reads() {
     // `forward(xs, outside)`: a fresh array stays local, a parameter does not.
     assert_locality(MASKED, "main", &[("xs", true), ("outside", false)]);
     // Neither leaks through `forward` or `total`.
-    assert!(!param_flows(MASKED, "main")[0].leaks);
+    assert_eq!(param_flows(MASKED, "main")[0].leaks, Shared::Nothing);
 }
 
 #[test]
@@ -1309,8 +1310,8 @@ fn review_parameters_past_the_masked_ones_leak() {
         .join(", ");
     let source = format!("function main({params}) -> int {{ p64[0] }}");
     let flows = param_flows(&source, "main");
-    assert!(!flows[63].leaks);
-    assert!(flows[64].leaks);
+    assert_eq!(flows[63].leaks, Shared::Nothing);
+    assert_eq!(flows[64].leaks, Shared::Whole);
     assert_locality(&source, "main", &[("p63", false), ("p64", false)]);
 }
 
