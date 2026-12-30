@@ -799,12 +799,7 @@ pub(crate) fn param_list(
 fn param(p: &mut Parser<'_, '_>, annotation: Annotation) -> Option<Id<Param>> {
     let mark = p.cur.mark();
     let is_self = p.cur.at(TokenKind::SelfValue);
-    let name = if let Some(name) = eat_parameter_name(p) {
-        Ok(name)
-    } else if annotation == Annotation::Required && is_at_type_start(p.cur) {
-        // A bare type: the name is missing, the type is kept.
-        Err(p.missing("parameter name"))
-    } else {
+    let Some(name) = eat_parameter_name(p) else {
         p.unexpected("parameter name");
         return None;
     };
@@ -836,14 +831,10 @@ fn param(p: &mut Parser<'_, '_>, annotation: Annotation) -> Option<Id<Param>> {
     ))
 }
 
-/// `: T` after the name of a field or a parameter. Without the colon, a type
-/// on the name's line is kept, so the missing colon is the only error.
+/// `: T` after the name of a field or a parameter.
 fn colon_type(p: &mut Parser<'_, '_>) -> (Result<Token![":"], Missing>, Result<AnyType, Missing>) {
     let colon = p.expect::<punct::Colon>();
-    let ty = match colon {
-        Err(missing) if p.cur.has_newline_ahead() || !is_at_type_start(p.cur) => Err(missing),
-        _ => any_type(p),
-    };
+    let ty = colon.and_then(|_| any_type(p));
     reject_unmatched_greater(p);
     (colon, ty)
 }

@@ -924,10 +924,10 @@ fn dollar_names_are_errors() {
     );
 }
 
-/// A field or a declared parameter without its `:` is one error at the type,
-/// which is kept; a lambda's parameter may leave out its type altogether.
+/// A field or a declared parameter needs its `:`; a lambda's parameter may
+/// leave out its type altogether.
 #[test]
-fn a_type_without_its_colon_is_one_error() {
+fn a_type_needs_its_colon() {
     for text in [
         "class C { x int }",
         "interface I { x int }",
@@ -935,10 +935,7 @@ fn a_type_without_its_colon_is_one_error() {
         "function f(x int) -> int { 1 }",
         "function f(x) -> int { 1 }",
     ] {
-        let errors = errors(text);
-        assert_eq!(errors.lines().count(), 1, "{text}\n{errors}");
-        assert!(errors.contains("expected: \"':'\""), "{text}\n{errors}");
+        assert!(errors(text).contains("expected: \"':'\""), "{text}");
     }
-    assert!(tree("class C { x int }").contains("Word \"int\""));
     assert_eq!(errors("const f = (x) -> { x };"), "");
 }

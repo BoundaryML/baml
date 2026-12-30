@@ -366,11 +366,10 @@ pub struct ParamList {
     pub r: Result<Token![")"], Missing>,
 }
 
-/// `name: T = default`. `self` has no type. A parameter written as a bare
-/// type keeps the type and misses the name.
+/// `name: T = default`. `self` has no type.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Param {
-    pub name: Result<Id<Name>, Missing>,
+    pub name: Id<Name>,
     pub ascription: Option<Id<TypeAscription>>,
     pub default: Option<Id<DefaultValue>>,
 }
