@@ -494,7 +494,12 @@ impl InferenceContext<'_> {
                 .map(InferInterface::from_constraint)
                 .collect(),
             _ => match InferInterface::of_ty(lhs) {
-                Some(root) => crate::impls::requires_heads(self.db, &root, lhs, 8),
+                Some(root) => crate::impls::requires_heads(
+                    self.db,
+                    &root,
+                    lhs,
+                    crate::impls::REQUIRES_CLOSURE_FUEL,
+                ),
                 None => return crate::ops::operator_output(self.db, interface, lhs, rhs),
             },
         };
