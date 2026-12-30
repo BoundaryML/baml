@@ -12,21 +12,19 @@ Syntax:
   language = "python/pydantic"           # or "python/pydantic/v1"
   destination = "../app"
   naming_convention = "language"         # snake_case functions and fields
+  client_mode = "async"                  # "async" or "sync"
   
   baml bridge build                      # emits self-contained `baml_sdk` + native library
 
 `baml bridge build` emits a self-contained `baml_sdk` package (generated
 code, native runtime glue, and compiled shared library) — no external BAML
-runtime package is required. Functions become top-level Python functions;
-classes/enums become Pydantic models. Each function is async; its blocking
-twin ends in `_sync`:
+runtime package is required. Functions become top-level async Python
+functions; classes/enums become Pydantic models:
 
   import baml_sdk                       # initializes the BAML runtime
-  from baml_sdk import classify_ticket, classify_ticket_sync
+  from baml_sdk import classify_ticket
 
   async def main():
       ticket = await classify_ticket("login is broken")   # typed in, typed Pydantic out
-
-  ticket = classify_ticket_sync("login is broken")        # same call, blocking
 
 See also: `baml describe baml_sdk`, `baml describe typescript`.

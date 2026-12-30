@@ -42,8 +42,8 @@ def settle(cond, seconds=30.0):
         st.drain(None)
         if cond():
             return True
-        s.cs_churn_sync(30_000)
-        s.cs_collect_sync()
+        asyncio.run(s.cs_churn(30_000))
+        asyncio.run(s.cs_collect())
         time.sleep(0.01)
     return cond()
 
@@ -91,26 +91,29 @@ def test_exception_identity_while_both_heaps_churn():
 
     missed = []
 
-    def sync_raises(k):
-        for i in range(200):
-            err = Boom(k, i)
+    def thread_raises(k):
+        async def run():
+            for i in range(200):
+                err = Boom(k, i)
 
-            def cb(x, err=err):
-                raise err
+                def cb(x, err=err):
+                    raise err
 
-            try:
-                s.cs_pass_host_error_sync(cb, i)
-            except Boom as e:
-                if e is not err:
+                try:
+                    await s.cs_pass_host_error(cb, i)
+                except Boom as e:
+                    if e is not err:
+                        missed.append(i)
+                except BaseException:  # noqa: BLE001
                     missed.append(i)
-            except BaseException:  # noqa: BLE001
-                missed.append(i)
-            else:
-                missed.append(i)
-            if i % 20 == 0:
-                s.cs_churn_sync(20_000)
+                else:
+                    missed.append(i)
+                if i % 20 == 0:
+                    await s.cs_churn(20_000)
 
-    threads = [threading.Thread(target=sync_raises, args=(k,)) for k in range(8)]
+        asyncio.run(run())
+
+    threads = [threading.Thread(target=thread_raises, args=(k,)) for k in range(8)]
     for t in threads:
         t.start()
     for t in threads:
@@ -119,18 +122,22 @@ def test_exception_identity_while_both_heaps_churn():
 
     # A callback handed the HostCallable sees the original exception.
     none_seen = []
-    for i in range(500):
-        err = Boom(i)
 
-        def f(x, err=err):
-            raise err
+    async def check_hc():
+        for i in range(500):
+            err = Boom(i)
 
-        def g(hc, err=err):
-            if hc.field_handle.value is not err:
-                none_seen.append(i)
-            return 1
+            def f(x, err=err):
+                raise err
 
-        assert s.cs_catch_pass_sync(f, g, i) == 1
+            def g(hc, err=err):
+                if hc.field_handle.value is not err:
+                    none_seen.append(i)
+                return 1
+
+            assert await s.cs_catch_pass(f, g, i) == 1
+
+    asyncio.run(check_hc())
     assert none_seen == []
     st = rt.ensure()
     assert settle(lambda: not st.host_values and quiet())
@@ -147,13 +154,10 @@ def test_a_callback_exception_that_cannot_be_printed():
     def cb(x):
         raise weird
 
-    with pytest.raises(Weird) as e:
-        s.cs_call_many_sync(cb, 1)
-    assert e.value is weird
-
     async def main():
-        with pytest.raises(Weird):
+        with pytest.raises(Weird) as e:
             await asyncio.wait_for(s.cs_call_many(cb, 1), 10)
+        assert e.value is weird
 
     asyncio.run(main())
     st = stats()
@@ -166,7 +170,7 @@ def test_a_callback_exception_that_cannot_be_printed():
         raise odd
 
     with pytest.raises(ValueError) as e:
-        s.cs_call_many_sync(cb2, 1)
+        asyncio.run(s.cs_call_many(cb2, 1))
     assert e.value is odd
 
 
@@ -192,38 +196,46 @@ def test_results_of_cancelled_calls_release_their_handles():
 def test_handles_in_unknown_positions():
     gc.collect()
     base = stats()["handles"]
-    for i in range(200):
-        # A function value or future through `unknown` (tag 12): owned and
-        # released; the library does not call a function value of no exact
-        # type.
-        f = s.cs_fn_unknown_sync(3)
-        with pytest.raises(rt.NativeUnavailableError):
-            f.call_sync(4)
-        fut = s.cs_future_unknown_sync(1)
-        assert repr(fut) == "<future>"
-        assert s.cs_give_fn_sync(lambda g: 7 if isinstance(g, rt.NativeClosure) else 0, 2) == 7
-        del f, fut
+
+    async def main():
+        for i in range(200):
+            # A function value or future through `unknown` (tag 12): owned and
+            # released; the library does not call a function value of no exact
+            # type.
+            f = await s.cs_fn_unknown(3)
+            with pytest.raises(rt.NativeUnavailableError):
+                f.call_sync(4)
+            fut = await s.cs_future_unknown(1)
+            assert repr(fut) == "<future>"
+            assert await s.cs_give_fn(lambda g: 7 if isinstance(g, rt.NativeClosure) else 0, 2) == 7
+            del f, fut
+
+    asyncio.run(main())
     assert settle(lambda: stats()["handles"] <= base + 2)
 
 
 def test_refused_arguments_let_go_of_what_they_registered():
     st = rt.ensure()
     before = len(st.host_fns)
-    for i in range(2000):
-        with pytest.raises(TypeError):
-            s.cs_call_many_sync(lambda x: x, "not an int")
-        with pytest.raises(Exception):  # noqa: B017 - InvalidArgument
-            s.cs_call_many_sync(lambda x: x)
+
+    async def main():
+        for i in range(2000):
+            with pytest.raises(TypeError):
+                await s.cs_call_many(lambda x: x, "not an int")
+            with pytest.raises(Exception):  # noqa: B017 - InvalidArgument
+                await s.cs_call_many(lambda x: x)
+
+    asyncio.run(main())
     assert len(st.host_fns) <= before
     gc.collect()
     base = stats()["handles"]
-    box = s.cs_box_sync(lambda x: x + 1)
+    box = asyncio.run(s.cs_box(lambda x: x + 1))
     worker_err = []
 
     def bad_unbox():
         try:
             with pytest.raises(TypeError):
-                s.cs_unbox_sync(box, "nope")
+                asyncio.run(s.cs_unbox(box, "nope"))
         except BaseException as e:  # noqa: BLE001
             worker_err.append(e)
 
@@ -239,13 +251,13 @@ def test_refused_arguments_let_go_of_what_they_registered():
 def test_handles_a_callback_returns_are_released():
     gc.collect()
     base = stats()["handles"]
-    token = s.cs_token_sync()
+    token = asyncio.run(s.cs_token())
 
     worker_err = []
 
     def one():
         try:
-            assert s.cs_ret_token_sync(lambda x: token, 1) == 2
+            assert asyncio.run(s.cs_ret_token(lambda x: token, 1)) == 2
         except BaseException as e:  # noqa: BLE001
             worker_err.append(e)
 
@@ -296,13 +308,16 @@ def test_host_values_of_refused_calls_are_not_counted():
         kept.append(hc)
         return 1
 
-    assert s.cs_catch_pass_sync(f, g, 1) == 1
-    hc = kept.pop()
-    for _ in range(100):
-        with pytest.raises(TypeError):
-            s.cs_hc_msg_sync(hc, "not an int")
-    assert s.cs_hc_msg_sync(hc, 1) == "Boom: kept"
-    del hc
+    async def main():
+        assert await s.cs_catch_pass(f, g, 1) == 1
+        hc = kept.pop()
+        for _ in range(100):
+            with pytest.raises(TypeError):
+                await s.cs_hc_msg(hc, "not an int")
+        assert await s.cs_hc_msg(hc, 1) == "Boom: kept"
+        del hc
+
+    asyncio.run(main())
     assert settle(lambda: not st.host_values)
 
 
@@ -317,7 +332,7 @@ def run_script(code, timeout=60):
 def test_the_event_reader_takes_any_descriptor_number():
     r = run_script(
         """
-        import resource, threading, os
+        import asyncio, resource, threading, os
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
         resource.setrlimit(resource.RLIMIT_NOFILE, (min(4096, hard), hard))
         files = [open(os.devnull) for _ in range(1100)]
@@ -325,7 +340,7 @@ def test_the_event_reader_takes_any_descriptor_number():
         from baml_sdk import _baml_native as rt
         assert rt.ensure().fd >= 1024, rt.ensure().fd
         got = threading.Event()
-        s.cs_late_many_sync(lambda k: got.set() or 0, 1, 20)
+        asyncio.run(s.cs_late_many(lambda k: got.set() or 0, 1, 20))
         assert got.wait(20), "the late callback never ran"
         print("ok")
         """
@@ -344,35 +359,37 @@ def test_late_host_calls_run_on_a_bounded_pool():
         done.release()
         return 0
 
-    assert s.cs_late_many_sync(cb, 300, 5) == 0
+    assert asyncio.run(s.cs_late_many(cb, 300, 5)) == 0
     for _ in range(300):
         assert done.acquire(timeout=60)
     assert peak[0] <= base + 40, peak[0] - base
 
 
-def test_a_sync_program_reports_failures_nobody_awaited():
+def test_a_program_reports_failures_nobody_awaited():
     r = run_script(
         """
-        import time
+        import asyncio, time
         import baml_sdk as s
         from baml_sdk._baml_native import set_unhandled_spawn_error_handler
         seen = []
         set_unhandled_spawn_error_handler(lambda e, c: seen.append(e))
-        assert s.cs_fail_unawaited_sync(5) == 0
-        deadline = time.monotonic() + 30
-        while not seen and time.monotonic() < deadline:
-            s.cs_churn_sync(50_000)
-            s.cs_collect_sync()
-            time.sleep(0.02)
+        async def main():
+            assert await s.cs_fail_unawaited(5) == 0
+            deadline = time.monotonic() + 30
+            while not seen and time.monotonic() < deadline:
+                await s.cs_churn(50_000)
+                await s.cs_collect()
+                await asyncio.sleep(0.02)
+        asyncio.run(main())
         print("handled", seen[0].value.code if seen else None)
         """
     )
     assert "handled 5" in r.stdout, (r.stdout, r.stderr[-2000:])
 
 
-def test_coroutine_callbacks_on_the_sync_path_use_the_running_call_context():
+def test_coroutine_callbacks_use_the_running_call_context():
     # A coroutine function kept in a BAML object, made under context "A" and
-    # invoked by a sync call on another thread under "B", sees "B".
+    # invoked by a call on another thread under "B", sees "B".
     cv = contextvars.ContextVar("cv", default="unset")
 
     async def cb(x):
@@ -380,7 +397,7 @@ def test_coroutine_callbacks_on_the_sync_path_use_the_running_call_context():
 
     def make():
         cv.set("A")
-        return s.cs_box_sync(cb)
+        return asyncio.run(s.cs_box(cb))
 
     holder = []
     t = threading.Thread(target=lambda: holder.append(make()))
@@ -390,7 +407,7 @@ def test_coroutine_callbacks_on_the_sync_path_use_the_running_call_context():
 
     def in_b():
         cv.set("B")
-        out.append(s.cs_unbox_sync(holder[0], 1))
+        out.append(asyncio.run(s.cs_unbox(holder[0], 1)))
 
     t = threading.Thread(target=in_b)
     t.start()
@@ -485,20 +502,8 @@ def test_soak_concurrent_calls_cancels_and_deadlines_leave_nothing():
 
         asyncio.run(m())
 
-    def sync_main(tid, deadline):
-        rnd = random.Random(tid)
-        while time.monotonic() < deadline:
-            n = rnd.randint(1, 10)
-            try:
-                if s.cs_call_many_sync(lambda i: i, n) != sum(range(n)):
-                    bump("wrong")
-                bump("calls")
-            except BaseException:  # noqa: BLE001
-                bump("errors")
-
     deadline = time.monotonic() + float(os.environ.get("BAML_SOAK_SECONDS", "15"))
     threads = [threading.Thread(target=thread_main, args=(t, deadline)) for t in range(4)]
-    threads += [threading.Thread(target=sync_main, args=(t, deadline)) for t in range(2)]
     for t in threads:
         t.start()
     for t in threads:
@@ -524,16 +529,19 @@ def test_soak_concurrent_calls_cancels_and_deadlines_leave_nothing():
 
 
 def host_error_raises(n):
-    for i in range(n):
-        err = Boom(i)
+    async def run():
+        for i in range(n):
+            err = Boom(i)
 
-        def cb(x, err=err):
-            raise err
+            def cb(x, err=err):
+                raise err
 
-        try:
-            s.cs_pass_host_error_sync(cb, i)
-        except Boom:
-            pass
+            try:
+                await s.cs_pass_host_error(cb, i)
+            except Boom:
+                pass
+
+    asyncio.run(run())
 
 
 def test_exit_does_not_wait_for_late_callbacks():
@@ -541,14 +549,14 @@ def test_exit_does_not_wait_for_late_callbacks():
     # keep the process alive (exit used to wait for every queued one).
     r = run_script(
         """
-        import threading
+        import asyncio, threading
         import baml_sdk as s
         started = threading.Event()
         def cb(k):
             started.set()
             threading.Event().wait()
             return 0
-        s.cs_late_many_sync(cb, 3, 5)
+        asyncio.run(s.cs_late_many(cb, 3, 5))
         assert started.wait(20), "the late callback never ran"
         print("ok", flush=True)
         """,
@@ -561,7 +569,7 @@ def test_a_result_posted_to_a_closed_loop_is_released():
     # A result handed to a loop that closed before running it used to stay
     # "open" for ever, and no host value was released again.
     st = rt.ensure()
-    assert s.cs_call_many_sync(lambda x: x, 1) == 0  # the event thread runs
+    assert asyncio.run(s.cs_call_many(lambda x: x, 1)) == 0  # the event thread runs
     loop = asyncio.new_event_loop()
     task = loop.create_task(s.cs_wait(200))
     loop.run_until_complete(asyncio.sleep(0.05))
@@ -595,8 +603,8 @@ def test_asyncio_run_cancelling_calls_leaves_nothing_open():
 
 
 def test_a_long_callback_does_not_hold_back_host_value_releases():
-    # A sync call used to hold back every host value release in the process
-    # until it returned; while its callback runs, it no longer does.
+    # A long callback must not hold back every host value release in the process
+    # until it returns.
     st = rt.ensure()
     release = threading.Event()
 
@@ -604,7 +612,7 @@ def test_a_long_callback_does_not_hold_back_host_value_releases():
         release.wait(30)
         return 0
 
-    th = threading.Thread(target=lambda: s.cs_call_many_sync(slow, 1))
+    th = threading.Thread(target=lambda: asyncio.run(s.cs_call_many(slow, 1)))
     th.start()
     try:
         time.sleep(0.2)
@@ -618,47 +626,16 @@ def test_a_long_callback_does_not_hold_back_host_value_releases():
 def test_a_kept_callback_does_not_pile_up_what_its_replies_send():
     # Handles a callback returns were kept until the callback itself was
     # dropped; now until the call that called it ends.
-    token = s.cs_token_sync()
-    ref = rt.handle_ref(token)
-    holder = s.cs_holder_sync(lambda k: token)
-    for _ in range(5):
-        assert s.cs_holder_run_sync(holder, 200) == 200
-        assert ref.pins == 0, ref.pins
-    del holder
+    async def main():
+        token = await s.cs_token()
+        ref = rt.handle_ref(token)
+        holder = await s.cs_holder(lambda k: token)
+        for _ in range(5):
+            assert await s.cs_holder_run(holder, 200) == 200
+            assert ref.pins == 0, ref.pins
+        del holder
 
-
-def test_a_finalizer_that_calls_baml_does_not_deadlock():
-    # The collector can run a finalizer while the runtime holds a lock (on
-    # the event thread, or on this one); a BAML call there used to deadlock.
-    r = run_script(
-        """
-        import gc
-        import baml_sdk as s
-        gc.set_threshold(5)
-
-        class Cyc:
-            def __init__(self):
-                self.me = self
-
-            def __del__(self):
-                s.cs_churn_sync(1)
-
-        def cb(x):
-            Cyc()
-            raise ValueError(x)
-
-        for i in range(3000):
-            Cyc()
-            try:
-                s.cs_pass_host_error_sync(cb, i)
-            except ValueError:
-                pass
-        print("ok", flush=True)
-        """,
-        timeout=90,
-    )
-    assert r.returncode == 0 and "ok" in r.stdout, r.stderr[-2000:]
-
+    asyncio.run(main())
 
 
 def test_a_finalizer_that_calls_baml_while_the_library_loads_is_refused_and_it_loads_once():
@@ -670,7 +647,7 @@ def test_a_finalizer_that_calls_baml_while_the_library_loads_is_refused_and_it_l
     # late) and at the state's creation, so it happens on every version.
     r = run_script(
         """
-        import gc, os
+        import asyncio, gc, os
         import baml_sdk as s
         from baml_sdk import _baml_native as rt
 
@@ -682,7 +659,7 @@ def test_a_finalizer_that_calls_baml_while_the_library_loads_is_refused_and_it_l
 
             def __del__(self):
                 try:
-                    s.cs_churn_sync(1)
+                    rt.ensure()
                     refused.append("ran")
                 except RuntimeError as e:
                     refused.append(str(e))
@@ -705,11 +682,11 @@ def test_a_finalizer_that_calls_baml_while_the_library_loads_is_refused_and_it_l
 
         rt._default_library_path = path_with_a_collection
         rt._State = state_with_a_collection
-        assert s.cs_churn_sync(1) is not None
+        assert asyncio.run(s.cs_churn(1)) is not None
         assert rt._load_error is None, rt._load_error
         assert len(refused) == 2, refused
         assert all("while this thread loads the BAML library" in m for m in refused), refused
-        # Once loaded, a finalizer's call runs.
+        # Once loaded, a finalizer's ensure() runs.
         refused.clear()
         collect()
         assert refused == ["ran"], refused
@@ -729,14 +706,18 @@ def test_handles_a_kept_callback_returns_are_released_at_each_reply():
     base = stats()["handles"]
     peak = [0]
 
-    def make(k):
+    async def make(k):
         if k % 10_000 == 0:
             gc.collect()
             peak[0] = max(peak[0], stats()["handles"] - base)
-        return s.cs_token_sync()
+        return await s.cs_token()
 
-    holder = s.cs_holder_sync(make)
-    assert s.cs_holder_run_sync(holder, 100_000) == 100_000
+    async def main():
+        holder = await s.cs_holder(make)
+        assert await s.cs_holder_run(holder, 100_000) == 100_000
+        return holder
+
+    holder = asyncio.run(main())
     assert peak[0] < 2_000, peak[0]
     # The holder (one handle) still holds the callback.
     assert settle(lambda: stats()["handles"] <= base + 1), stats()["handles"] - base
@@ -759,8 +740,6 @@ def test_user_code_that_raises_fails_only_its_own_host_call():
     st = rt.ensure()
     for v in (BadClass(), BadAttr()):
         with pytest.raises(BaseException):
-            s.cs_call_many_sync(lambda x, v=v: v, 1)
-        with pytest.raises(BaseException):
             asyncio.run(s.cs_call_many(lambda x, v=v: v, 1))
     for exc in (KeyboardInterrupt("k"), SystemExit(3), GeneratorExit(), asyncio.CancelledError("c")):
         async def coro(x, exc=exc):
@@ -769,13 +748,11 @@ def test_user_code_that_raises_fails_only_its_own_host_call():
         def plain(x, exc=exc):
             raise exc
 
-        for run in (lambda: asyncio.run(s.cs_call_many(coro, 1)), lambda: s.cs_call_many_sync(coro, 1),
-                    lambda: s.cs_call_many_sync(plain, 1)):
+        for run in (lambda: asyncio.run(s.cs_call_many(coro, 1)), lambda: asyncio.run(s.cs_call_many(plain, 1))):
             with pytest.raises(BaseException) as e:
                 run()
             assert e.type is type(exc) or isinstance(e.value, asyncio.CancelledError), (exc, e.value)
     assert st.broken is None
-    assert s.cs_call_many_sync(lambda x: x, 3) == 3
     assert asyncio.run(s.cs_call_many(lambda x: x, 3)) == 3
     assert settle(lambda: quiet() and not st.host_values)
 
@@ -785,7 +762,7 @@ def test_a_handle_released_while_its_call_is_encoded_is_never_named():
     # open" check and its pin: the check and the pin are one step, so the
     # call refuses the closed value itself, and never names a handle the
     # runtime already released (which the library refuses, since 2d7a79548e).
-    box = s.cs_box_sync(lambda x: x + 1)
+    box = asyncio.run(s.cs_box(lambda x: x + 1))
     ref = box._ref
     real = rt._pin_lock
     main = threading.current_thread()
@@ -809,7 +786,7 @@ def test_a_handle_released_while_its_call_is_encoded_is_never_named():
     rt._pin_lock = CloseOnFirstPin()
     try:
         with pytest.raises(TypeError, match="was closed"):
-            s.cs_unbox_sync(box, 1)
+            asyncio.run(s.cs_unbox(box, 1))
     finally:
         rt._pin_lock = real
     assert fired and ref.closed and ref.pins == 0

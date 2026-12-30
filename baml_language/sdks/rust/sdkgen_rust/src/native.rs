@@ -2878,13 +2878,11 @@ pub(crate) struct Param<'a> {
     pub(crate) value: TokenStream,
 }
 
-/// The `(sync body, async body, timeout-taking sync body, async body)` of a
-/// native binding.
+/// The direct and options-taking bodies of a native binding in the configured
+/// [`crate::ClientMode`].
 pub(crate) struct Bodies {
-    pub(crate) sync: TokenStream,
-    pub(crate) async_: TokenStream,
-    pub(crate) sync_with: TokenStream,
-    pub(crate) async_with: TokenStream,
+    pub(crate) call: TokenStream,
+    pub(crate) call_with: TokenStream,
 }
 
 /// The bodies of a function's bindings: register the function in the table,
@@ -3032,57 +3030,49 @@ pub(crate) fn function_bodies(
     // A generic function is instantiated with the Rust types of its type
     // parameters (class parameters first), once per library generation, and
     // its derived function called.
-    let (call_sync, call_async, generic_args) = if type_params.is_empty() {
-        (quote! { call_sync }, quote! { call }, TokenStream::new())
+    let is_async = analysis.client_mode == crate::ClientMode::Async;
+    let (call_method, generic_args) = if type_params.is_empty() {
+        let method = if is_async {
+            quote! { call }
+        } else {
+            quote! { call_sync }
+        };
+        (method, TokenStream::new())
     } else {
         let args = type_params.iter().map(|p| {
             let ident = idents::ident(p);
             quote! { ::baml_bridge::TypeArg::of::<#ident>() }
         });
-        (
-            quote! { call_generic_sync },
-            quote! { call_generic },
-            quote! { &[#(#args),*], },
-        )
+        let method = if is_async {
+            quote! { call_generic }
+        } else {
+            quote! { call_generic_sync }
+        };
+        (method, quote! { &[#(#args),*], })
     };
-    let sync = quote! {
+    let await_suffix = if is_async {
+        quote! { .await }
+    } else {
+        TokenStream::new()
+    };
+    let call = quote! {
         #(#converts)*
         #(#binds)*
         crate::_native::library()
             .map_err(::baml_bridge::Error::Sdk)?
-            .#call_sync(#number, #generic_args ::baml_bridge::CallOptions::new(), #args)
+            .#call_method(#number, #generic_args ::baml_bridge::CallOptions::new(), #args)
+            #await_suffix
     };
-    let async_ = quote! {
-        #(#converts)*
-        #(#binds)*
-        crate::_native::library()
-            .map_err(::baml_bridge::Error::Sdk)?
-            .#call_async(#number, #generic_args ::baml_bridge::CallOptions::new(), #args)
-            .await
-    };
-    let sync_with = quote! {
-        #(#converts)*
-        #(#binds)*
-        let #call_options: ::baml_bridge::CallOptions = ::std::convert::Into::<crate::BamlOptions>::into(#control).into();
-        crate::_native::library()
-            .map_err(::baml_bridge::Error::Sdk)?
-            .#call_sync(#number, #generic_args #call_options, #args)
-    };
-    let async_with = quote! {
+    let call_with = quote! {
         #(#converts)*
         #(#binds)*
         let #call_options: ::baml_bridge::CallOptions = ::std::convert::Into::<crate::BamlOptions>::into(#control).into();
         crate::_native::library()
             .map_err(::baml_bridge::Error::Sdk)?
-            .#call_async(#number, #generic_args #call_options, #args)
-            .await
+            .#call_method(#number, #generic_args #call_options, #args)
+            #await_suffix
     };
-    Bodies {
-        sync,
-        async_,
-        sync_with,
-        async_with,
-    }
+    Bodies { call, call_with }
 }
 
 // ───────────── crate files ─────────────

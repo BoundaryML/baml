@@ -361,6 +361,7 @@ class BridgeShape {
     language: string?,
     recipe: string?,
     naming_convention: string?,
+    client_mode: string?,
     destination: string?,
     sdk_import_path: string?,
     package_name: string?,

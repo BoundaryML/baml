@@ -183,6 +183,9 @@ pub struct BridgeManifest {
     /// e.g. `"preserve-case"`, `"language"`.
     pub naming_convention: Option<Spanned<String>>,
 
+    /// Calling mode for generated functions and methods: `"async"` or `"sync"`.
+    pub client_mode: Option<Spanned<String>>,
+
     /// Import path of the generated SDK root. Required only by Go because
     /// generated subpackages must import one another by module path.
     pub sdk_import_path: Option<Spanned<String>>,
@@ -479,6 +482,7 @@ mod tests {
              [bridge.lang_python]\n\
              language = \"python/pydantic\"\n\
              naming_convention = \"preserve-case\"\n\
+             client_mode = \"async\"\n\
              destination = \"../python\"\n\
              sdk_import_path = \"example.com/project/baml_sdk\"\n\
              package_name = \"my_app._generated\"\n",
@@ -491,6 +495,7 @@ mod tests {
             g.get_ref().package_name.as_ref().unwrap().get_ref(),
             "my_app._generated"
         );
+        assert_eq!(g.get_ref().client_mode.as_ref().unwrap().get_ref(), "async");
         assert!(g.get_ref().unknown.is_empty());
         assert_eq!(
             g.get_ref().language.as_ref().unwrap().get_ref(),

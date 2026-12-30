@@ -12,8 +12,8 @@ use baml_db::{
     baml_compiler_diagnostics::{Diagnostic, DiagnosticId, DiagnosticPhase, Severity, render},
 };
 use baml_sdkgen_types::{
-    GeneratedOutputFile, Generator, NamingConvention, NamingSupport, OutputType, SkipWarning,
-    write_generated_output,
+    ClientMode, ClientModeSupport, GeneratedOutputFile, Generator, NamingConvention, NamingSupport,
+    OutputType, SkipWarning, write_generated_output,
 };
 use clap::{
     Args, Subcommand,
@@ -139,6 +139,15 @@ pub struct BridgeBuildArgs {
     )]
     pub backend: Option<baml_sdkgen_types::Backend>,
 
+    /// Calling mode for an ad-hoc `--language` bridge (`async` or `sync`).
+    #[arg(
+        long,
+        value_name = "MODE",
+        requires = "language",
+        help_heading = "Bridge options"
+    )]
+    pub client_mode: Option<ClientMode>,
+
     /// Generate SDK source files only without compiling the native shared library.
     #[arg(long, help_heading = "Bridge options")]
     pub sdk_only: bool,
@@ -173,6 +182,10 @@ pub struct AddBridgeArgs {
     /// Go module import path for the generated baml_sdk package.
     #[arg(long, value_name = "IMPORT_PATH")]
     pub sdk_import_path: Option<String>,
+
+    /// Calling mode stored in `[bridge.<name>].client_mode` (`async` or `sync`).
+    #[arg(long, value_name = "MODE")]
+    pub client_mode: Option<ClientMode>,
 }
 
 /// A validated language SDK bridge resolved from `[bridge.<name>]` or CLI flags.
@@ -188,6 +201,8 @@ struct LanguageBridgeDef {
     package_name: Option<String>,
     /// Required `naming_convention` from the bridge section.
     naming_convention: NamingConvention,
+    /// Required `client_mode` from the bridge section.
+    client_mode: ClientMode,
     /// Required for Go so generated packages can import the SDK root and one
     /// another. Other bridges leave this unset.
     sdk_import_path: Option<String>,
@@ -234,6 +249,15 @@ impl AddBridgeArgs {
 
         let output_type = self.language;
         let mut generator = Generator::from(output_type);
+        if let Some(mode) = self.client_mode {
+            if !output_type.client_mode_support().supports(mode) {
+                let required = output_type.client_mode_support().default_mode();
+                crate::usage_bail!(
+                    "language `{output_type}` requires `client_mode = \"{required}\"`"
+                );
+            }
+            generator.client_mode = mode;
+        }
         if let Some(dest) = &self.destination {
             generator.output_dir = Some(path_to_toml_string(dest));
         }
@@ -397,6 +421,7 @@ fn add_language_bridge_to_manifest(
         "naming_convention",
         value(generator.naming_convention.to_string()),
     );
+    table.insert("client_mode", value(generator.client_mode.to_string()));
     if let Some(sdk_import_path) = &generator.sdk_import_path {
         table.insert("sdk_import_path", value(sdk_import_path));
     }
@@ -507,6 +532,7 @@ impl BridgeBuildArgs {
                     eprintln!("  language = \"python/pydantic\"");
                     eprintln!("  destination = \"../python\"");
                     eprintln!("  naming_convention = \"preserve-case\"");
+                    eprintln!("  client_mode = \"async\"");
                 }
                 return Ok(ExitCode::Failure);
             }
@@ -556,6 +582,14 @@ impl BridgeBuildArgs {
             (_, None) => None,
         };
         let generator = Generator::from(output_type);
+        let client_mode = match self.client_mode {
+            Some(mode) if output_type.client_mode_support().supports(mode) => mode,
+            Some(_) => {
+                let required = output_type.client_mode_support().default_mode();
+                crate::usage_bail!("language `{output_type}` requires `--client-mode {required}`");
+            }
+            None => generator.client_mode,
+        };
         let output_root = match &self.destination {
             Some(dest) if dest.is_absolute() => dest.clone(),
             Some(dest) => std::env::current_dir()
@@ -572,6 +606,7 @@ impl BridgeBuildArgs {
             output_dir,
             package_name: None,
             naming_convention: generator.naming_convention,
+            client_mode,
             sdk_import_path,
             max_typed_union_arity: if output_type == OutputType::Go {
                 sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY
@@ -669,6 +704,7 @@ impl BridgeBuildArgs {
                         &pool,
                         &user_baml_files,
                         generator.naming_convention,
+                        generator.client_mode,
                     );
                     report_skipped(
                         reporter,
@@ -687,6 +723,7 @@ impl BridgeBuildArgs {
                     let generated = sdkgen_typescript_shared::sdkgen_typescript::generate_native(
                         &pool,
                         generator.naming_convention,
+                        generator.client_mode,
                     );
                     report_skipped(
                         reporter,
@@ -711,6 +748,7 @@ impl BridgeBuildArgs {
                         Some(&embedded_baml_toml),
                         &sdkgen_rust::RustGenOptions {
                             naming_convention: generator.naming_convention,
+                            client_mode: generator.client_mode,
                             package_name: crate_name.to_string(),
                             lib_name: crate_name.to_string(),
                             runtime_dep: format!("\"={}\"", baml_version::CANONICAL_VERSION),
@@ -1092,6 +1130,14 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
             table_range,
             &mut diags,
         );
+        let client_mode = parse_required_property::<ClientMode>(
+            name,
+            "client_mode",
+            entry.client_mode.as_ref(),
+            r#""async" or "sync""#,
+            table_range,
+            &mut diags,
+        );
         let sdk_import_path = if matches!(output_type, Some(OutputType::Go)) {
             parse_required_go_import_path(
                 name,
@@ -1155,8 +1201,8 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
             (None, Some(_)) => Err(()),
         };
 
-        let (Some(output_type), Some(naming_convention), Ok(package_name)) =
-            (output_type, naming_convention, package_name)
+        let (Some(output_type), Some(naming_convention), Some(client_mode), Ok(package_name)) =
+            (output_type, naming_convention, client_mode, package_name)
         else {
             continue;
         };
@@ -1186,6 +1232,32 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
                         range,
                     },
                     format!("use `{required_naming_convention}` for `{output_type}`"),
+                )
+                .with_phase(DiagnosticPhase::Validation),
+            );
+            continue;
+        }
+        if let ClientModeSupport::Only(required_client_mode) = output_type.client_mode_support()
+            && client_mode != required_client_mode
+        {
+            let range = entry
+                .client_mode
+                .as_ref()
+                .map(|value| to_text_range(value.span()))
+                .unwrap_or(table_range);
+            diags.push(
+                Diagnostic::error(
+                    DiagnosticId::InvalidGeneratorPropertyValue,
+                    format!(
+                        "bridge `{name}` with `language = \"{output_type}\"` requires `client_mode = \"{required_client_mode}\"`"
+                    ),
+                )
+                .with_primary(
+                    Span {
+                        file_id: manifest_file_id(),
+                        range,
+                    },
+                    format!("use `{required_client_mode}` for `{output_type}`"),
                 )
                 .with_phase(DiagnosticPhase::Validation),
             );
@@ -1264,6 +1336,7 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
             output_dir,
             package_name,
             naming_convention,
+            client_mode,
             sdk_import_path,
             max_typed_union_arity,
             backend,
@@ -1490,9 +1563,10 @@ mod tests {
     };
 
     use super::{
-        AddBridgeArgs, BridgeBuildArgs, Diagnostic, Generator, LanguageBridgeDef, NamingConvention,
-        NamingSupport, OutputType, add_language_bridge_to_manifest, build_embedded_baml_toml,
-        discover_bridges, generated_status, is_valid_go_import_path, parse_bridge_language,
+        AddBridgeArgs, BridgeBuildArgs, ClientMode, ClientModeSupport, Diagnostic, Generator,
+        LanguageBridgeDef, NamingConvention, NamingSupport, OutputType,
+        add_language_bridge_to_manifest, build_embedded_baml_toml, discover_bridges,
+        generated_status, is_valid_go_import_path, parse_bridge_language,
     };
     use crate::output::CommandContext;
 
@@ -1509,7 +1583,7 @@ mod tests {
             .map(|value| format!("max_typed_union_arity = {value}\n"))
             .unwrap_or_default();
         format!(
-            "[package]\nname = \"test\"\n\n[bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nsdk_import_path = \"example.com/test/baml_sdk\"\n{threshold}"
+            "[package]\nname = \"test\"\n\n[bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nclient_mode = \"sync\"\nsdk_import_path = \"example.com/test/baml_sdk\"\n{threshold}"
         )
     }
 
@@ -1523,11 +1597,11 @@ mod tests {
     fn bridge_backend_manifest_validation() {
         let (bridges, diags) = discover_with_manifest(
             "[package]\nname = \"test\"\n\n\
-             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"language\"\nbackend = \"native\"\n\n\
-             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nbackend = \"native\"\n\n\
-             [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nsdk_import_path = \"example.com/app/baml_sdk\"\nbackend = \"native\"\n\n\
-             [bridge.rs]\nlanguage = \"rust\"\nnaming_convention = \"language\"\nbackend = \"native\"\n\n\
-             [bridge.py_default]\nlanguage = \"python\"\nnaming_convention = \"language\"\n",
+             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\nbackend = \"native\"\n\n\
+             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\nbackend = \"native\"\n\n\
+             [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nclient_mode = \"sync\"\nsdk_import_path = \"example.com/app/baml_sdk\"\nbackend = \"native\"\n\n\
+             [bridge.rs]\nlanguage = \"rust\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\nbackend = \"native\"\n\n\
+             [bridge.py_default]\nlanguage = \"python\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\n",
         );
         assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
         assert_eq!(bridges.len(), 5);
@@ -1536,7 +1610,7 @@ mod tests {
 
         let (bridges, diags) = discover_with_manifest(
             "[package]\nname = \"test\"\n\n\
-             [bridge.bad_backend]\nlanguage = \"python\"\nnaming_convention = \"language\"\nbackend = \"bogus\"\n",
+             [bridge.bad_backend]\nlanguage = \"python\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\nbackend = \"bogus\"\n",
         );
         assert!(bridges.is_empty());
         assert_eq!(diags.len(), 1, "expected 1 diagnostic: {diags:?}");
@@ -1547,7 +1621,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         fs::write(
             directory.path().join("baml.toml"),
-            "[package]\nname = \"test\"\n\n[bridge.rust_default]\nlanguage = \"rust\"\nnaming_convention = \"language\"\n\n[bridge.rust_explicit]\nlanguage = \"rust\"\ndestination = \"generated\"\nnaming_convention = \"language\"\n\n[bridge.python]\nlanguage = \"python/pydantic\"\nnaming_convention = \"preserve-case\"\n",
+            "[package]\nname = \"test\"\n\n[bridge.rust_default]\nlanguage = \"rust\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\n\n[bridge.rust_explicit]\nlanguage = \"rust\"\ndestination = \"generated\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\n\n[bridge.python]\nlanguage = \"python/pydantic\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\n",
         )
         .unwrap();
 
@@ -1574,7 +1648,7 @@ mod tests {
 
     fn python_manifest(package_name: &str) -> String {
         format!(
-            "[package]\nname = \"test_app\"\n\n[bridge.py]\nlanguage = \"python/pydantic\"\nnaming_convention = \"language\"\ndestination = \"out\"\npackage_name = \"{package_name}\"\n"
+            "[package]\nname = \"test_app\"\n\n[bridge.py]\nlanguage = \"python/pydantic\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\ndestination = \"out\"\npackage_name = \"{package_name}\"\n"
         )
     }
 
@@ -1638,8 +1712,9 @@ mod tests {
 
     fn manifest_with_package_name(output_type: OutputType, extra: &str) -> String {
         let naming_convention = output_type.naming_support().default_convention();
+        let client_mode = output_type.client_mode_support().default_mode();
         format!(
-            "[package]\nname = \"test\"\n\n[bridge.client]\nlanguage = \"{output_type}\"\nnaming_convention = \"{naming_convention}\"\ndestination = \"out\"\npackage_name = \"alien_api\"\n{extra}"
+            "[package]\nname = \"test\"\n\n[bridge.client]\nlanguage = \"{output_type}\"\nnaming_convention = \"{naming_convention}\"\nclient_mode = \"{client_mode}\"\ndestination = \"out\"\npackage_name = \"alien_api\"\n{extra}"
         )
     }
 
@@ -1824,8 +1899,8 @@ mod tests {
         fs::write(
             project.path().join("baml.toml"),
             "[package]\nname = \"test_app\"\n\n\
-             [bridge.py]\nlanguage = \"python/pydantic\"\nnaming_convention = \"language\"\ndestination = \"py\"\n\n\
-             [bridge.ts]\nlanguage = \"typescript/node\"\nnaming_convention = \"preserve-case\"\ndestination = \"ts\"\n",
+             [bridge.py]\nlanguage = \"python/pydantic\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\ndestination = \"py\"\n\n\
+             [bridge.ts]\nlanguage = \"typescript/node\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\n",
         )
         .unwrap();
 
@@ -1837,20 +1912,20 @@ mod tests {
                 "python",
                 "py/baml_sdk/__init__.pyi",
                 "\nasync def classify_ticket(",
-                "\ndef classify_ticket_sync(",
+                "classify_ticket_sync",
                 "classify_ticket",
             ),
             (
                 "typescript",
                 "ts/baml_sdk/index.ts",
                 "\nexport const ClassifyTicket = (async (",
-                "\nexport const ClassifyTicket_sync = ((",
+                "ClassifyTicket_sync",
                 "ClassifyTicket",
             ),
         ] {
             let sdk = fs::read_to_string(project.path().join(sdk_file)).unwrap();
             assert!(sdk.contains(async_decl), "{sdk_file}: {sdk}");
-            assert!(sdk.contains(sync_decl), "{sdk_file}: {sdk}");
+            assert!(!sdk.contains(sync_decl), "{sdk_file}: {sdk}");
             let mut text = Vec::new();
             crate::describe_command::write_keyword(
                 &mut text,
@@ -1866,9 +1941,7 @@ mod tests {
                 calls,
                 "`baml describe {topic}` calls the async `{name}` without `await`:\n{text}"
             );
-            if topic == "python" {
-                assert!(text.contains(&format!("{name}_sync(")), "{topic}: {text}");
-            }
+            assert!(!text.contains(&format!("{name}_sync")), "{topic}: {text}");
         }
     }
 
@@ -1878,9 +1951,9 @@ mod tests {
         fs::write(
             project.path().join("baml.toml"),
             "[package]\nname = \"test_app\"\n\n\
-             [bridge.rs]\nlanguage = \"rust\"\nnaming_convention = \"language\"\ndestination = \"rust\"\npackage_name = \"alien_api\"\n\n\
-             [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\ndestination = \"go\"\npackage_name = \"alien_api\"\nsdk_import_path = \"example.com/test/alien_api\"\n\n\
-             [bridge.ts]\nlanguage = \"typescript/node\"\nnaming_convention = \"preserve-case\"\ndestination = \"ts\"\npackage_name = \"alien-api\"\n",
+             [bridge.rs]\nlanguage = \"rust\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\ndestination = \"rust\"\npackage_name = \"alien_api\"\n\n\
+             [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nclient_mode = \"sync\"\ndestination = \"go\"\npackage_name = \"alien_api\"\nsdk_import_path = \"example.com/test/alien_api\"\n\n\
+             [bridge.ts]\nlanguage = \"typescript/node\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\npackage_name = \"alien-api\"\n",
         )
         .unwrap();
 
@@ -1949,8 +2022,8 @@ mod tests {
         fs::write(
             project.path().join("baml.toml"),
             "[package]\nname = \"test_app\"\n\n\
-             [bridge.a]\nlanguage = \"python/pydantic\"\nnaming_convention = \"language\"\ndestination = \"out\"\npackage_name = \"first_sdk\"\n\n\
-             [bridge.b]\nlanguage = \"python/pydantic\"\nnaming_convention = \"language\"\ndestination = \"out\"\npackage_name = \"alien_sdk\"\n",
+             [bridge.a]\nlanguage = \"python/pydantic\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\ndestination = \"out\"\npackage_name = \"first_sdk\"\n\n\
+             [bridge.b]\nlanguage = \"python/pydantic\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\ndestination = \"out\"\npackage_name = \"alien_sdk\"\n",
         )
         .unwrap();
         let package = project.path().join("out/alien_sdk");
@@ -2090,6 +2163,7 @@ BAML_TELEMETRY = "ACME_TELEMETRY"
 [bridge.py]
 language = "python/pydantic"
 naming_convention = "language"
+client_mode = "async"
 "#,
         )
         .unwrap();
@@ -2135,7 +2209,7 @@ naming_convention = "language"
 
     #[test]
     fn add_bridge_preserves_manifest_and_uses_first_free_client_name() {
-        let content = "# keep this comment\n[package]\nname = \"test\"\n\n[bridge.client1]\nlanguage = \"rust\"\nnaming_convention = \"preserve-case\"\n";
+        let content = "# keep this comment\n[package]\nname = \"test\"\n\n[bridge.client1]\nlanguage = \"rust\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\n";
         let generator = Generator::from(OutputType::PythonPydantic);
 
         let (updated, name) = add_language_bridge_to_manifest(content, &generator, None).unwrap();
@@ -2152,6 +2226,7 @@ naming_convention = "language"
             added.naming_convention.as_ref().unwrap().get_ref(),
             "language"
         );
+        assert_eq!(added.client_mode.as_ref().unwrap().get_ref(), "async");
     }
 
     #[test]
@@ -2171,6 +2246,7 @@ naming_convention = "language"
             added.naming_convention.as_ref().unwrap().get_ref(),
             "language"
         );
+        assert_eq!(added.client_mode.as_ref().unwrap().get_ref(), "sync");
         assert_eq!(
             added.sdk_import_path.as_ref().unwrap().get_ref(),
             "example.com/test/baml_sdk"
@@ -2195,6 +2271,7 @@ naming_convention = "language"
             destination: Some(PathBuf::from("../ts")),
             name: None,
             sdk_import_path: None,
+            client_mode: None,
         }
         .run(&CommandContext::for_test(Some(directory.path())))
         .unwrap();
@@ -2207,6 +2284,7 @@ naming_convention = "language"
             added.language.as_ref().unwrap().get_ref(),
             "typescript/node"
         );
+        assert_eq!(added.client_mode.as_ref().unwrap().get_ref(), "async");
         assert_eq!(added.destination.as_deref(), Some("../ts"));
     }
 
@@ -2215,7 +2293,7 @@ naming_convention = "language"
         let directory = tempfile::tempdir().unwrap();
         fs::write(
             directory.path().join("baml.toml"),
-            "[package]\nname = \"test\"\n\n[bridge.rust]\nlanguage = \"rust\"\nnaming_convention = \"preserve-case\"\n",
+            "[package]\nname = \"test\"\n\n[bridge.rust]\nlanguage = \"rust\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\n",
         )
         .unwrap();
 
@@ -2271,7 +2349,7 @@ naming_convention = "language"
 
     #[test]
     fn go_union_threshold_on_non_go_bridge_is_rejected() {
-        let manifest = "[package]\nname = \"test\"\n\n[bridge.ts]\nlanguage = \"typescript/node\"\nnaming_convention = \"preserve-case\"\nmax_typed_union_arity = 3\n";
+        let manifest = "[package]\nname = \"test\"\n\n[bridge.ts]\nlanguage = \"typescript/node\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\nmax_typed_union_arity = 3\n";
         let (_, diagnostics) = discover_with_manifest(manifest);
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         assert!(
@@ -2283,13 +2361,14 @@ naming_convention = "language"
     #[test]
     fn naming_convention_is_validated_for_every_output_type() {
         let manifest = |output_type: OutputType, convention: NamingConvention| {
+            let client_mode = output_type.client_mode_support().default_mode();
             let sdk_import_path = if output_type == OutputType::Go {
                 "sdk_import_path = \"example.com/test/baml_sdk\"\n"
             } else {
                 ""
             };
             format!(
-                "[package]\nname = \"test\"\n\n[bridge.client]\nlanguage = \"{output_type}\"\nnaming_convention = \"{convention}\"\n{sdk_import_path}"
+                "[package]\nname = \"test\"\n\n[bridge.client]\nlanguage = \"{output_type}\"\nnaming_convention = \"{convention}\"\nclient_mode = \"{client_mode}\"\n{sdk_import_path}"
             )
         };
         for &output_type in OutputType::all() {
@@ -2319,5 +2398,91 @@ naming_convention = "language"
                 }
             }
         }
+    }
+
+    #[test]
+    fn client_mode_is_validated_for_every_output_type() {
+        let manifest = |output_type: OutputType, mode: ClientMode| {
+            let naming_convention = output_type.naming_support().default_convention();
+            let sdk_import_path = if output_type == OutputType::Go {
+                "sdk_import_path = \"example.com/test/baml_sdk\"\n"
+            } else {
+                ""
+            };
+            format!(
+                "[package]\nname = \"test\"\n\n[bridge.client]\nlanguage = \"{output_type}\"\nnaming_convention = \"{naming_convention}\"\nclient_mode = \"{mode}\"\n{sdk_import_path}"
+            )
+        };
+        for &output_type in OutputType::all() {
+            for mode in [ClientMode::Async, ClientMode::Sync] {
+                let (generators, diagnostics) =
+                    discover_with_manifest(&manifest(output_type, mode));
+                match output_type.client_mode_support() {
+                    ClientModeSupport::Only(required) if required != mode => {
+                        assert!(generators.is_empty(), "{output_type}");
+                        assert_eq!(diagnostics.len(), 1, "{output_type}: {diagnostics:?}");
+                        assert_eq!(
+                            diagnostics[0].id,
+                            baml_db::baml_compiler_diagnostics::DiagnosticId::InvalidGeneratorPropertyValue
+                        );
+                        assert_eq!(
+                            diagnostics[0].message,
+                            format!(
+                                "bridge `client` with `language = \"{output_type}\"` requires `client_mode = \"{required}\"`"
+                            )
+                        );
+                    }
+                    ClientModeSupport::Only(_) | ClientModeSupport::Either { .. } => {
+                        assert_eq!(generators.len(), 1, "{output_type}: {diagnostics:?}");
+                        assert_eq!(generators[0].client_mode, mode);
+                        assert!(diagnostics.is_empty(), "{output_type}: {diagnostics:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sync_client_mode_generates_unsuffixed_sync_sdks_for_python_ts_and_rust() {
+        let project = python_project("unused");
+        fs::write(
+            project.path().join("baml_src/main.baml"),
+            "function Greet(name: string) -> string {\n  \"hi \" + name\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            project.path().join("baml.toml"),
+            "[package]\nname = \"test_app\"\n\n\
+             [bridge.py]\nlanguage = \"python/pydantic\"\nnaming_convention = \"language\"\nclient_mode = \"sync\"\ndestination = \"py\"\n\n\
+             [bridge.ts]\nlanguage = \"typescript/node\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"sync\"\ndestination = \"ts\"\n\n\
+             [bridge.rs]\nlanguage = \"rust\"\nnaming_convention = \"language\"\nclient_mode = \"sync\"\ndestination = \"rs\"\n",
+        )
+        .unwrap();
+
+        let result = build_bridges_for_project(project.path()).unwrap();
+        assert!(matches!(result, crate::ExitCode::Success));
+
+        let py = fs::read_to_string(project.path().join("py/baml_sdk/__init__.py")).unwrap();
+        let pyi = fs::read_to_string(project.path().join("py/baml_sdk/__init__.pyi")).unwrap();
+        assert!(
+            py.contains("\ndef greet(") && !py.contains("async def greet("),
+            "{py}"
+        );
+        assert!(
+            pyi.contains("\ndef greet(") && !pyi.contains("async def greet("),
+            "{pyi}"
+        );
+        assert!(!py.contains("greet_sync"), "{py}");
+
+        let ts = fs::read_to_string(project.path().join("ts/baml_sdk/index.ts")).unwrap();
+        assert!(ts.contains("\nexport const Greet = (("), "{ts}");
+        assert!(!ts.contains("export const Greet = (async"), "{ts}");
+        assert!(!ts.contains("Greet_sync"), "{ts}");
+
+        let rs = fs::read_to_string(project.path().join("rs/baml_sdk/src/lib.rs")).unwrap();
+        assert!(rs.contains("pub fn greet("), "{rs}");
+        assert!(rs.contains("pub fn greet_with_options("), "{rs}");
+        assert!(!rs.contains("pub async fn greet"), "{rs}");
+        assert!(!rs.contains("greet_sync"), "{rs}");
     }
 }

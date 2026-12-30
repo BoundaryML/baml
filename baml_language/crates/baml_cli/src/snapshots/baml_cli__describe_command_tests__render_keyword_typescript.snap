@@ -12,6 +12,7 @@ Syntax:
   language = "typescript/node"
   destination = "../app"
   naming_convention = "preserve-case"
+  client_mode = "async"                  # "async" or "sync"
   
   baml bridge build                        # emits self-contained `baml_sdk` + native library
 

@@ -3,7 +3,7 @@
 use std::{collections::HashMap, path::PathBuf};
 
 use baml_sdkgen_types::SymbolPool;
-pub use baml_sdkgen_types::{NamingConvention, OutputType};
+pub use baml_sdkgen_types::{ClientMode, NamingConvention, OutputType};
 
 const RUNTIME_PACKAGE: &str = "@boundaryml/baml-bridge";
 
@@ -49,12 +49,15 @@ pub fn to_source_code_with_bytecode_and_metadata(
 pub fn generate_native(
     pool: &SymbolPool,
     naming_convention: NamingConvention,
+    client_mode: ClientMode,
 ) -> crate::GeneratedTypeScriptSdk {
     crate::generate(
         pool,
         &[],
         None,
         naming_convention,
-        crate::GeneratorConfig::new(RUNTIME_PACKAGE).with_backend(crate::Backend::Native),
+        crate::GeneratorConfig::new(RUNTIME_PACKAGE)
+            .with_backend(crate::Backend::Native)
+            .with_client_mode(client_mode),
     )
 }

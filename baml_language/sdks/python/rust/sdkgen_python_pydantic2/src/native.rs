@@ -2620,7 +2620,12 @@ mod tests {
     }
 
     fn generate(pool: &SymbolPool) -> crate::GeneratedPythonSdk {
-        crate::generate_native(pool, &[], NamingConvention::PreserveCase)
+        crate::generate_native(
+            pool,
+            &[],
+            NamingConvention::PreserveCase,
+            crate::ClientMode::Async,
+        )
     }
 
     fn file<'a>(sdk: &'a crate::GeneratedPythonSdk, path: &str) -> &'a str {
@@ -2634,15 +2639,13 @@ mod tests {
         let sdk = generate(&pool());
         let root = file(&sdk, "__init__.py");
         // The stub names its types; one runtime routine does the rest.
-        assert!(root.contains(
-            "_baml_f_birthday_sync = _baml_rt.function_spec(0, \"user.birthday\", (\"p\", ), (_baml_c.e_Person, ), (False, ), _baml_c.d_Person)\ndef birthday_sync(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return _baml_f_birthday_sync((p, ), _baml)\n"
-        ), "{root}");
+        assert!(!root.contains("birthday_sync"), "{root}");
         assert!(root.contains(
             "_baml_f_birthday = _baml_rt.function_spec(0, \"user.birthday\", (\"p\", ), (_baml_c.e_Person, ), (False, ), _baml_c.d_Person, \"async\")\nasync def birthday(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return await _baml_f_birthday((p, ), _baml)\n"
         ), "{root}");
         // Defaulted parameters are keyword-only and omitted as UNSET.
         assert!(root.contains(
-            "def pick_sync(x=_baml_UNSET, *, opt=_baml_UNSET, _baml=None, **_baml_extra):"
+            "async def pick(x=_baml_UNSET, *, opt=_baml_UNSET, _baml=None, **_baml_extra):"
         ));
         assert!(root.contains("from . import _baml_codecs as _baml_c, _baml_native as _baml_rt\n"));
         // No engine, no bytecode, no type map.
@@ -2790,7 +2793,7 @@ mod tests {
         let sdk = generate(&pool);
         let root = file(&sdk, "__init__.py");
         assert!(
-            root.contains("def init_native__sync(_baml_c_=_baml_UNSET, _c=_baml_UNSET, *, _baml=None, **_baml_extra):"),
+            root.contains("async def init_native_(_baml_c_=_baml_UNSET, _c=_baml_UNSET, *, _baml=None, **_baml_extra):"),
             "{root}"
         );
         assert!(root.contains("from ._baml_native import init as init_native\n"));
@@ -2801,7 +2804,8 @@ mod tests {
     fn unsupported_function_keeps_a_raising_binding_and_is_reported() {
         let sdk = generate(&pool());
         let root = file(&sdk, "__init__.py");
-        assert!(root.contains("Extract_sync = _define_function(\"user.Extract\""));
+        assert!(root.contains("Extract      = _define_function(\"user.Extract\""));
+        assert!(!root.contains("Extract_sync"), "{root}");
         assert!(root.contains("from ._baml_native import define_function as _define_function"));
         assert!(
             sdk.skipped
@@ -2824,7 +2828,8 @@ mod tests {
         assert!(!files.contains_key(std::path::Path::new("_baml_native.py")));
         assert!(!files.contains_key(std::path::Path::new("_baml_codecs.py")));
         let root = &files[std::path::Path::new("__init__.py")];
-        assert!(root.contains("birthday_sync = _define_function(\"user.birthday\""));
+        assert!(root.contains("birthday      = _define_function(\"user.birthday\""));
+        assert!(!root.contains("birthday_sync"), "{root}");
         assert!(root.contains("from baml_bridge import BamlRuntime, set_type_map"));
     }
 
@@ -2850,22 +2855,17 @@ mod tests {
         let mut pool = pool();
         pool.insert(
             name(&[], "foo"),
-            func(
-                "foo",
-                vec![arg("_baml_f_foo_sync", Ty::Int, None)],
-                Ty::Int,
-                40,
-            ),
+            func("foo", vec![arg("_baml_f_foo", Ty::Int, None)], Ty::Int, 40),
         );
         let sdk = generate(&pool);
         let root = file(&sdk, "__init__.py");
         assert!(
-            root.contains("_baml_f_foo_sync_ = _baml_rt.function_spec("),
+            root.contains("_baml_f_foo_ = _baml_rt.function_spec("),
             "{root}"
         );
         assert!(
             root.contains(
-                "def foo_sync(_baml_f_foo_sync=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.foo\", _baml_extra)\n    return _baml_f_foo_sync_((_baml_f_foo_sync, ), _baml)"
+                "async def foo(_baml_f_foo=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.foo\", _baml_extra)\n    return await _baml_f_foo_((_baml_f_foo, ), _baml)"
             ),
             "{root}"
         );
@@ -2954,19 +2954,43 @@ mod tests {
         );
         // Authored `upcast` method is renamed so `def upcast(self, interface)` is not clobbered.
         assert!(root.contains("    upcast_ = "), "{root}");
-        assert!(root.contains("    upcast__sync = "), "{root}");
+        assert!(!root.contains("upcast__sync"), "{root}");
         assert!(root.contains("    def upcast(self, interface):"), "{root}");
-        // View scope allocates distinct sync/async names for `f` and `f_sync` and reserves `_baml`.
+        // View scope allocates async names for `f` and authored `f_sync` and reserves `_baml`.
         assert!(root.contains("    f = _baml_rt.on_target("), "{root}");
-        assert!(root.contains("    f_sync_ = _baml_rt.on_target("), "{root}");
         assert!(root.contains("    f_sync = _baml_rt.on_target("), "{root}");
-        assert!(
-            root.contains("    f_sync_sync = _baml_rt.on_target("),
-            "{root}"
-        );
+        assert!(!root.contains("f_sync_sync"), "{root}");
         assert!(
             stub.contains("async def f(self, _baml_: int, *, _baml: _BamlOptions | None = None)"),
             "{stub}"
+        );
+    }
+
+    #[test]
+    fn sync_client_mode_emits_unsuffixed_sync_bindings() {
+        let sdk = crate::generate_native(
+            &pool(),
+            &[],
+            NamingConvention::PreserveCase,
+            crate::ClientMode::Sync,
+        );
+        let root = file(&sdk, "__init__.py");
+        let stub = file(&sdk, "__init__.pyi");
+        let exp = file(&sdk, "experimental/__init__.py");
+        let exp_stub = file(&sdk, "experimental/__init__.pyi");
+        assert!(root.contains(
+            "_baml_f_birthday = _baml_rt.function_spec(0, \"user.birthday\", (\"p\", ), (_baml_c.e_Person, ), (False, ), _baml_c.d_Person)\ndef birthday(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return _baml_f_birthday((p, ), _baml)\n"
+        ), "{root}");
+        assert!(!root.contains("async def birthday"), "{root}");
+        assert!(!root.contains("birthday_sync"), "{root}");
+        assert!(
+            stub.contains("\ndef birthday(") && !stub.contains("\nasync def birthday("),
+            "{stub}"
+        );
+        assert!(exp.contains("invoke_sync as invoke"), "{exp}");
+        assert!(
+            exp_stub.contains("\ndef invoke(") && !exp_stub.contains("async def invoke("),
+            "{exp_stub}"
         );
     }
 }

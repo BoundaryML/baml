@@ -14,7 +14,7 @@ pub(crate) mod typemap_file;
 use std::collections::{HashMap, HashSet};
 
 use baml_sdkgen_types::{
-    ClassCrossing, FunctionArgument, Name, Symbol, SymbolPool, Ty, allocate_one, is_nullable,
+    ClassCrossing, ClientMode, FunctionArgument, Name, Symbol, SymbolPool, Ty, is_nullable,
 };
 
 use crate::{
@@ -40,10 +40,16 @@ pub(crate) enum EmittedSymbol {
 /// derived from a `Symbol`'s `Origin`.
 pub(crate) type SortKey = (String, u32);
 
+fn sync_async(client_mode: ClientMode) -> SyncAsync {
+    match client_mode {
+        ClientMode::Async => SyncAsync::Async,
+        ClientMode::Sync => SyncAsync::Sync,
+    }
+}
+
 /// Walk every `(Name, Symbol)` in the pool and build the
 /// `(LeafPath, EmittedSymbol, SortKey)` triples that drive emission.
-/// Function symbols fan out into sync + async bindings; all other
-/// variants are 1:1.
+/// Each callable gets one binding in `client_mode`; all other variants are 1:1.
 ///
 /// `projected` is the pool as it was before `without_projections`, so a
 /// signature that reads `T.Item` gets its conditional type.
@@ -51,6 +57,7 @@ pub(crate) fn build_emitted(
     pool: &SymbolPool,
     projected: Option<&SymbolPool>,
     exported: &[baml_sdkgen_types::ExportedMethod],
+    client_mode: ClientMode,
 ) -> Vec<(LeafPath, EmittedSymbol, SortKey)> {
     // Determinism: SymbolPool is a HashMap, so iteration order is
     // nondeterministic. Sort pool entries by Name before the walk.
@@ -82,8 +89,13 @@ pub(crate) fn build_emitted(
                     })
                     .collect();
                 let class_fqn_root = key.to_string();
-                let static_methods =
-                    expand_methods(&c.static_methods, &class_fqn_root, MethodKind::Static, &[]);
+                let static_methods = expand_methods(
+                    &c.static_methods,
+                    &class_fqn_root,
+                    MethodKind::Static,
+                    &[],
+                    client_mode,
+                );
                 // Instance methods are class fields, so they share the
                 // property namespace.
                 let property_names: Vec<String> = c
@@ -96,6 +108,7 @@ pub(crate) fn build_emitted(
                     &class_fqn_root,
                     MethodKind::Instance,
                     &property_names,
+                    client_mode,
                 );
                 let generic_params = c
                     .generic_params
@@ -113,7 +126,7 @@ pub(crate) fn build_emitted(
                         properties,
                         static_methods,
                         instance_methods,
-                        views: expand_views(key, exported),
+                        views: expand_views(key, exported, client_mode),
                     }),
                     sort_key,
                 ));
@@ -166,6 +179,7 @@ pub(crate) fn build_emitted(
                     &sort_key,
                     (name, sync_name),
                     projection.as_ref(),
+                    client_mode,
                     &mut out,
                 );
             }
@@ -176,7 +190,8 @@ pub(crate) fn build_emitted(
     out
 }
 
-/// Fan out a `Symbol::Function` into its sync and async bindings.
+/// Emit a `Symbol::Function` binding in `client_mode`.
+#[allow(clippy::too_many_arguments)]
 fn expand_function(
     leaf: &LeafPath,
     key: &Name,
@@ -184,6 +199,7 @@ fn expand_function(
     sort_key: &SortKey,
     (name, sync_name): (&str, &str),
     projection: Option<&std::rc::Rc<TsProjection>>,
+    client_mode: ClientMode,
     out: &mut Vec<(LeafPath, EmittedSymbol, SortKey)>,
 ) {
     let fqn_root = key.to_string();
@@ -200,6 +216,7 @@ fn expand_function(
         &fqn_root,
         &f.arguments,
         &f.return_type,
+        sync_async(client_mode),
         |name, fqn, mode, params, arg_tys, arg_defaults, return_ty| {
             out.push((
                 leaf.clone(),
@@ -367,7 +384,11 @@ fn collect_raises_names(throws: Option<&baml_sdkgen_types::Ty>) -> Vec<String> {
 /// implementation, in the order of their export keys. Static methods of an
 /// implementation are left out of the view (an instance's view has no use
 /// for them).
-fn expand_views(key: &Name, exported: &[baml_sdkgen_types::ExportedMethod]) -> Vec<TsView> {
+fn expand_views(
+    key: &Name,
+    exported: &[baml_sdkgen_types::ExportedMethod],
+    client_mode: ClientMode,
+) -> Vec<TsView> {
     let mut groups: Vec<(String, Vec<&baml_sdkgen_types::ExportedMethod>)> = Vec::new();
     for method in exported.iter().filter(|m| &m.class == key && m.is_instance) {
         let text = method.interface_text();
@@ -393,6 +414,7 @@ fn expand_views(key: &Name, exported: &[baml_sdkgen_types::ExportedMethod]) -> V
                     &format!("{key}.<as {text}>"),
                     MethodKind::Instance,
                     &[],
+                    client_mode,
                 ),
                 interface_text: text,
             }
@@ -405,6 +427,7 @@ fn expand_methods(
     class_fqn_root: &str,
     kind: MethodKind,
     reserved: &[String],
+    client_mode: ClientMode,
 ) -> Vec<TypeScriptMethodBinding> {
     let mut sorted: Vec<&baml_sdkgen_types::Function> = methods.iter().collect();
     sorted.sort_by_key(|m| (origin_key(&m.origin), m.name.as_str()));
@@ -412,11 +435,12 @@ fn expand_methods(
         methods.iter().map(|m| m.name.as_str()),
         reserved.iter().cloned(),
     );
+    let mode = sync_async(client_mode);
 
     let mut out: Vec<TypeScriptMethodBinding> = Vec::new();
     for m in sorted {
         let m_name = m.name.as_str();
-        let (name, sync_name) = &names[m_name];
+        let (name, _) = &names[m_name];
         let fqn_root = format!("{class_fqn_root}.{m_name}");
         let method_generic_params: Vec<String> = m
             .generic_params
@@ -426,23 +450,18 @@ fn expand_methods(
         let method_docstring = m.docstring.clone();
         let raises_names = collect_raises_names(m.throws.as_ref());
         let (required_args, optional_args) = split_arguments(&m.arguments);
-        for (name, mode) in [
-            (name.clone(), SyncAsync::Async),
-            (sync_name.clone(), SyncAsync::Sync),
-        ] {
-            out.push(TypeScriptMethodBinding {
-                name,
-                baml_fqn: fqn_root.clone(),
-                mode,
-                kind,
-                required_args: required_args.clone(),
-                optional_args: optional_args.clone(),
-                return_ty: m.return_type.clone(),
-                generic_params: method_generic_params.clone(),
-                docstring: method_docstring.clone(),
-                raises_names: raises_names.clone(),
-            });
-        }
+        out.push(TypeScriptMethodBinding {
+            name: name.clone(),
+            baml_fqn: fqn_root,
+            mode,
+            kind,
+            required_args,
+            optional_args,
+            return_ty: m.return_type.clone(),
+            generic_params: method_generic_params,
+            docstring: method_docstring,
+            raises_names,
+        });
     }
     out
 }
@@ -540,31 +559,26 @@ fn allocate_free_callable_names(entries: &[(&Name, &Symbol)]) -> HashMap<String,
 /// authored name, another twin, or a `reserved` name. Without this, sibling `foo` and `foo_sync` would both export `foo_sync`.
 pub(crate) fn allocate_callable_pairs<'a>(
     raw_names: impl IntoIterator<Item = &'a str>,
-    reserved: impl IntoIterator<Item = String>,
+    _reserved: impl IntoIterator<Item = String>,
 ) -> HashMap<String, (String, String)> {
     let mut raw_names: Vec<&str> = raw_names.into_iter().collect();
     raw_names.sort_unstable();
     raw_names.dedup();
-    let mut used: HashSet<String> = reserved.into_iter().collect();
-    used.extend(raw_names.iter().map(|raw| (*raw).to_string()));
     raw_names
         .into_iter()
-        .map(|raw| {
-            let sync = allocate_one(&format!("{raw}_sync"), &mut used);
-            (raw.to_string(), (raw.to_string(), sync))
-        })
+        .map(|raw| (raw.to_string(), (raw.to_string(), raw.to_string())))
         .collect()
 }
 
-/// Shared fan-out for free functions. Calls `emit` twice: once for the async
-/// binding (the plain name) and once for the blocking `_sync` binding.
+/// Emit the binding for a free function in `mode`.
 #[allow(clippy::type_complexity)]
 fn expand_callable<F>(
     name: &str,
-    sync_name: &str,
+    _sync_name: &str,
     fqn_root: &str,
     arguments: &[baml_sdkgen_types::FunctionArgument],
     return_type: &Ty,
+    mode: SyncAsync,
     mut emit: F,
 ) where
     F: FnMut(
@@ -587,16 +601,7 @@ fn expand_callable<F>(
     emit(
         name.to_string(),
         fqn_root.to_string(),
-        SyncAsync::Async,
-        params.clone(),
-        arg_types.clone(),
-        arg_defaults.clone(),
-        return_type.clone(),
-    );
-    emit(
-        sync_name.to_string(),
-        fqn_root.to_string(),
-        SyncAsync::Sync,
+        mode,
         params,
         arg_types,
         arg_defaults,

@@ -30,7 +30,7 @@ use std::{
     path::PathBuf,
 };
 
-pub use baml_sdkgen_types::{Backend, NamingConvention, OutputType, SkipWarning};
+pub use baml_sdkgen_types::{Backend, ClientMode, NamingConvention, OutputType, SkipWarning};
 use baml_sdkgen_types::{Name, RuntimeImport, SymbolPool, public_interface_tokens};
 
 use crate::{
@@ -58,6 +58,7 @@ fn render_interface_tokens(tokens: impl Iterator<Item = Name>) -> String {
 pub struct GeneratorConfig {
     runtime_package: &'static str,
     backend: Backend,
+    client_mode: ClientMode,
 }
 
 impl GeneratorConfig {
@@ -65,6 +66,7 @@ impl GeneratorConfig {
         Self {
             runtime_package,
             backend: Backend::Native,
+            client_mode: ClientMode::Async,
         }
     }
 
@@ -73,6 +75,15 @@ impl GeneratorConfig {
     #[must_use]
     pub const fn with_backend(self, backend: Backend) -> Self {
         Self { backend, ..self }
+    }
+
+    /// The same target with another calling mode (`async` or `sync`).
+    #[must_use]
+    pub const fn with_client_mode(self, client_mode: ClientMode) -> Self {
+        Self {
+            client_mode,
+            ..self
+        }
     }
 }
 
@@ -208,7 +219,7 @@ pub fn generate(
     }
 
     // Build the populated-leaf bodies.
-    let triples = build_emitted(pool, Some(projected), &exported);
+    let triples = build_emitted(pool, Some(projected), &exported, config.client_mode);
     let mut bodies: BTreeMap<LeafPath, LeafBody> = group_and_sort(triples);
     let native =
         (config.backend == Backend::Native).then(|| native::NativeCtx::build(pool, &exported));
@@ -268,10 +279,16 @@ pub fn generate(
         PathBuf::from("_invocation.ts"),
         include_str!("invocation_facade.ts").replace("__RUNTIME__", &root_runtime_spec),
     );
-    out.insert(
-        PathBuf::from("experimental.ts"),
-        include_str!("experimental_facade.ts").replace("__RUNTIME__", &root_runtime_spec),
-    );
+    let exp_ts = match config.client_mode {
+        ClientMode::Async => {
+            include_str!("experimental_facade.ts").replace("__RUNTIME__", &root_runtime_spec)
+        }
+        ClientMode::Sync => include_str!("experimental_facade.ts")
+            .replace("__RUNTIME__", &root_runtime_spec)
+            .replace("_invoke", "_invokeSync")
+            .replace("=> Promise<unknown>;", "=> unknown;"),
+    };
+    out.insert(PathBuf::from("experimental.ts"), exp_ts);
     let root = out
         .get_mut(&PathBuf::from("index.ts"))
         .expect("root module");
