@@ -14,13 +14,6 @@ mod inference;
 #[cfg(test)]
 mod list_map_spread;
 #[cfg(test)]
-// Archived tests for the superseded TIR PackageInterface API. Re-enabling
-// requires porting the fixtures and assertions to hir_ty; keeping the module
-// disconnected makes that separate repair explicit instead of compiling a
-// misleading stale contract.
-#[cfg(any())]
-mod package_interface;
-#[cfg(test)]
 mod phase3a;
 mod phase3a_recursion;
 #[cfg(test)]
