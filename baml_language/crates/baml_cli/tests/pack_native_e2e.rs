@@ -339,7 +339,7 @@ function echo() -> string {
     );
 }
 
-/// The same calls run on wasm in `wasm_differential_e2e`.
+/// The same calls run on wasm in `pack_wasm_e2e`.
 #[test]
 fn pack_native_json_enum_rename() {
     let built = ensure_native_built();

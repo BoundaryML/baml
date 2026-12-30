@@ -18,6 +18,9 @@ use std::{
 #[path = "common/json_args_cases.rs"]
 mod json_args_cases;
 
+#[path = "common/json_enum_rename.rs"]
+mod json_enum_rename;
+
 fn baml_cli_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_baml-cli"))
 }
@@ -370,6 +373,23 @@ if (isMainThread) {{
         "invalid value for parameter `v`: integer exceeds bigint limit",
         "{out:?}"
     );
+}
+
+/// The same calls run natively in `pack_native_e2e`.
+#[test]
+fn json_enum_rename_matches_native() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = dir.path().join("colors");
+    let mut build = baml_cli_cmd();
+    build.args(["build", "--wasm", "-o"]).arg(&base);
+    json_enum_rename::check(build, || {
+        let mut run = Command::new("node");
+        run.arg(base.with_extension("mjs"));
+        run
+    });
 }
 
 #[test]

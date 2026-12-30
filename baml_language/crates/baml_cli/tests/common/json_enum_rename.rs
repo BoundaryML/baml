@@ -1,5 +1,5 @@
 //! One program and one table of calls for enum variants renamed in JSON, run
-//! by `pack_native_e2e` natively and by `wasm_differential_e2e` on wasm. The
+//! by `pack_native_e2e` natively and by `pack_wasm_e2e` on wasm. The
 //! program has no custom JSON hooks, so wasm links only its small JSON codec.
 
 use std::process::Command;
