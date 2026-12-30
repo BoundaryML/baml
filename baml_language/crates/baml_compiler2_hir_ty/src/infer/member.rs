@@ -42,7 +42,7 @@ impl<'db> InferenceContext<'db> {
                 _ => false,
             };
         if is_output_format {
-            self.report(PendingDiag::BareOutputFormatReference { expr });
+            self.report_error(expr, TirTypeError::OutputFormatNotCalled);
         }
     }
 
@@ -272,10 +272,12 @@ impl<'db> InferenceContext<'db> {
             // The report owns the receiver's open classes.
             self.table.taint_vars_in(&resolved);
             self.report(if resolved.has_infer() {
-                PendingDiag::ReceiverTypeMustBeKnown {
-                    expr: at,
-                    member: member.clone(),
-                }
+                PendingDiag::Final(TirDiagnostic::error(
+                    at,
+                    TirTypeError::ReceiverTypeMustBeKnown {
+                        member: member.clone(),
+                    },
+                ))
             } else {
                 PendingDiag::UnresolvedMember {
                     expr: at,
@@ -373,10 +375,12 @@ impl<'db> InferenceContext<'db> {
                     // The report owns the receiver's open classes.
                     self.table.taint_vars_in(union_ty);
                     self.report(if union_ty.has_infer() {
-                        PendingDiag::ReceiverTypeMustBeKnown {
-                            expr: at,
-                            member: member.clone(),
-                        }
+                        PendingDiag::Final(TirDiagnostic::error(
+                            at,
+                            TirTypeError::ReceiverTypeMustBeKnown {
+                                member: member.clone(),
+                            },
+                        ))
                     } else {
                         PendingDiag::UnionNoCommonInterface {
                             expr: at,
@@ -650,11 +654,13 @@ impl<'db> InferenceContext<'db> {
                 // is not on the row, so the message stays the general one.
                 DeclRef::External(_) => None,
             };
-            self.report(PendingDiag::SelflessInstanceMember {
-                expr: at,
-                interface_name,
-                member: member_name.clone(),
-            });
+            self.report_error(
+                at,
+                TirTypeError::SelflessInstanceMember {
+                    interface_name,
+                    method_name: member_name.clone(),
+                },
+            );
         }
         true
     }
@@ -750,11 +756,13 @@ impl<'db> InferenceContext<'db> {
         }
         if !self.suppressed(Suppress::MemberProbe) {
             let interface_name = self.member_declaring_interface(&member.declarer);
-            self.report(PendingDiag::SelflessInstanceMember {
-                expr: at,
-                interface_name,
-                member: member_name.clone(),
-            });
+            self.report_error(
+                at,
+                TirTypeError::SelflessInstanceMember {
+                    interface_name,
+                    method_name: member_name.clone(),
+                },
+            );
         }
         true
     }

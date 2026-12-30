@@ -116,12 +116,14 @@ impl<'db> InferenceContext<'db> {
         let offset = error
             .span
             .map(|(start, _)| sys_regex::char_offsets(pattern, &[start])[0]);
-        self.report(PendingDiag::InvalidRegexPattern {
+        self.report_error(
             expr,
-            kind: error.kind,
-            message: error.message,
-            offset,
-        });
+            TirTypeError::InvalidRegexPattern {
+                kind: error.kind,
+                message: error.message,
+                offset,
+            },
+        );
     }
 
     pub(super) fn report_mounted_reserved_call(&mut self, call: ExprId, callee: ExprId) {
@@ -146,10 +148,12 @@ impl<'db> InferenceContext<'db> {
         if row.linkability == crate::callable::ExternalLinkability::ReservedBuiltin
             && !trusted_callsite_lowering
         {
-            self.report(PendingDiag::MountedPackageCallUnsupported {
-                expr: call,
-                path: external_target_path(&self.viewpoint(), &function.slot(self.db)),
-            });
+            self.report_error(
+                call,
+                TirTypeError::MountedPackageCallUnsupported {
+                    path: external_target_path(&self.viewpoint(), &function.slot(self.db)),
+                },
+            );
         }
     }
 
@@ -174,7 +178,7 @@ impl<'db> InferenceContext<'db> {
                 .lang_decl(baml_base::LangPackage::Reflect, &["class"], "PendingType")
                 .is_some_and(|pending| pending == *name));
         if pending_type {
-            self.report(PendingDiag::LetTypePendingOperand { expr: operand });
+            self.report_error(operand, TirTypeError::LetTypePendingOperand);
             return;
         }
         // The operand contract is `reflect.Type | reflect.TypeView`: a kind
@@ -212,10 +216,12 @@ impl<'db> InferenceContext<'db> {
                 .is_some_and(|label| label.as_str() == "$trace")
             {
                 if seen_trace {
-                    self.report(PendingDiag::DuplicateNamedArg {
-                        expr: arg.expr,
-                        name: Name::new("$trace"),
-                    });
+                    self.report_error(
+                        arg.expr,
+                        TirTypeError::DuplicateNamedArgument {
+                            name: Name::new("$trace"),
+                        },
+                    );
                 }
                 seen_trace = true;
                 let expected =
@@ -233,7 +239,7 @@ impl<'db> InferenceContext<'db> {
                 self.check_expr(body, arg.expr, &expected);
             } else {
                 if seen_trace && arg.label.is_none() {
-                    self.report(PendingDiag::PositionalAfterNamed { expr: arg.expr });
+                    self.report_error(arg.expr, TirTypeError::PositionalArgumentAfterNamed);
                 }
                 ordinary_args.push(arg.clone());
             }
@@ -254,7 +260,7 @@ impl<'db> InferenceContext<'db> {
                 None => false,
             };
             if unsupported {
-                self.report(PendingDiag::TraceUnsupportedCall { expr: call });
+                self.report_error(call, TirTypeError::TraceUnsupportedCall);
             }
         }
         let args = ordinary_args.as_slice();
@@ -370,17 +376,19 @@ impl<'db> InferenceContext<'db> {
                 for issue in &match_result.arity_issues {
                     match issue {
                         crate::call_args::CallArgIssue::ArgCountMismatch { expected, got } => {
-                            self.report(PendingDiag::ArgCountMismatch {
-                                expr: call,
-                                expected: *expected,
-                                got: *got,
-                            });
+                            self.report_error(
+                                call,
+                                TirTypeError::ArgumentCountMismatch {
+                                    expected: *expected,
+                                    got: *got,
+                                },
+                            );
                         }
                         crate::call_args::CallArgIssue::MissingNamedArg { name } => {
-                            self.report(PendingDiag::MissingNamedArg {
-                                expr: call,
-                                name: name.clone(),
-                            });
+                            self.report_error(
+                                call,
+                                TirTypeError::MissingRequiredArgument { name: name.clone() },
+                            );
                         }
                         _ => {}
                     }
@@ -395,27 +403,27 @@ impl<'db> InferenceContext<'db> {
             for issue in &match_result.form_issues {
                 match issue {
                     crate::call_args::CallArgIssue::DuplicateNamedArg { expr, name, .. } => {
-                        self.report(PendingDiag::DuplicateNamedArg {
-                            expr: *expr,
-                            name: name.clone(),
-                        });
+                        self.report_error(
+                            *expr,
+                            TirTypeError::DuplicateNamedArgument { name: name.clone() },
+                        );
                     }
                     crate::call_args::CallArgIssue::PositionalAfterNamed { expr, .. } => {
-                        self.report(PendingDiag::PositionalAfterNamed { expr: *expr });
+                        self.report_error(*expr, TirTypeError::PositionalArgumentAfterNamed);
                     }
                     crate::call_args::CallArgIssue::PositionalDefaultedArg {
                         expr, name, ..
                     } => {
-                        self.report(PendingDiag::PositionalDefaultedArg {
-                            expr: *expr,
-                            name: name.clone(),
-                        });
+                        self.report_error(
+                            *expr,
+                            TirTypeError::DefaultedParamPassedPositionally { name: name.clone() },
+                        );
                     }
                     crate::call_args::CallArgIssue::UnknownNamedArg { name, .. } => {
-                        self.report(PendingDiag::UnknownNamedArg {
-                            expr: call,
-                            name: name.clone(),
-                        });
+                        self.report_error(
+                            call,
+                            TirTypeError::UnknownNamedArgument { name: name.clone() },
+                        );
                     }
                     _ => {}
                 }
@@ -737,7 +745,7 @@ impl<'db> InferenceContext<'db> {
         let candidate =
             crate::method_resolution::lookup_method(self.db, &self.facts, &resolved, member);
         if member.as_str().parse::<u32>().is_ok() {
-            self.report(PendingDiag::FunctionFieldNeedsParens { expr: member_expr });
+            self.report_error(member_expr, TirTypeError::FunctionFieldNeedsParens);
             return (Ty::error(), false, None);
         }
         // Callee position on a UNION: the member resolves through the
@@ -928,7 +936,7 @@ impl<'db> InferenceContext<'db> {
                         .declarer_resolution(&interface_member.declarer, member, Receiver::Bound)
                         .is_some_and(|res| is_cleanup_method_resolution(self.db, &res))
                 {
-                    self.report(PendingDiag::ExplicitCleanupCall { expr: member_expr });
+                    self.report_error(member_expr, TirTypeError::ExplicitCleanupCall);
                 }
                 let (ty, bound) = self.interface_member_callee(interface_member, call, true);
                 return (ty, bound, None);
@@ -942,7 +950,7 @@ impl<'db> InferenceContext<'db> {
                     MemberResolution::Field { .. } | MemberResolution::InterfaceVirtualField { .. }
                 )
             ) {
-                self.report(PendingDiag::FunctionFieldNeedsParens { expr: member_expr });
+                self.report_error(member_expr, TirTypeError::FunctionFieldNeedsParens);
                 return (Ty::error(), false, None);
             }
             // Every tier exhausted: the COMMITTED member failure reports
@@ -957,10 +965,12 @@ impl<'db> InferenceContext<'db> {
                     // with no member recorded, so a later solve cannot
                     // repair it - report rather than reach lowering.
                     self.table.taint_vars_in(&resolved);
-                    self.report(PendingDiag::ReceiverTypeMustBeKnown {
-                        expr: member_expr,
-                        member: member.clone(),
-                    });
+                    self.report_error(
+                        member_expr,
+                        TirTypeError::ReceiverTypeMustBeKnown {
+                            member: member.clone(),
+                        },
+                    );
                 } else if matches!(resolved.kind(), InferTy::Union(..)) {
                     self.report(PendingDiag::UnionNoCommonInterface {
                         expr: call,
@@ -1101,7 +1111,7 @@ impl<'db> InferenceContext<'db> {
         bind_self: bool,
     ) -> (Ty, bool) {
         if !interface_member.is_method {
-            self.report(PendingDiag::FunctionFieldNeedsParens { expr: call });
+            self.report_error(call, TirTypeError::FunctionFieldNeedsParens);
             return (Ty::error(), false);
         }
         // A `self`-LESS method binds no receiver whatever the spelling: the

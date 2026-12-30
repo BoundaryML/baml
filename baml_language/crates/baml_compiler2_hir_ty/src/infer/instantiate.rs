@@ -174,12 +174,14 @@ impl<'db> InferenceContext<'db> {
                 .filter(|param| !baml_type::is_synthetic_effect_param(param.name()))
                 .count();
             if written.len() != expected {
-                self.report(PendingDiag::WrongTypeArgArity {
-                    expr: site,
-                    callee: callee.clone(),
-                    expected,
-                    got: written.len(),
-                });
+                self.report_error(
+                    site,
+                    TirTypeError::WrongTypeArgArity {
+                        callee_name: callee.clone(),
+                        expected,
+                        got: written.len(),
+                    },
+                );
                 arity_reported = true;
             }
         }
@@ -292,17 +294,17 @@ impl<'db> InferenceContext<'db> {
             {
                 replaced = true;
             } else {
-                self.report(PendingDiag::BodyAnnot {
-                    type_ref: self.type_refs.diagnostic_id(lowering.type_ref),
-                    kind: lowering.kind,
-                });
+                self.report_error(
+                    self.type_refs.diagnostic_id(lowering.type_ref),
+                    crate::lower::lowering_diag_error(&lowering.kind),
+                );
             }
         }
         if replaced {
-            self.report(PendingDiag::ComputedGenericArgumentRequiresLetType {
-                expr: site,
-                name: name.clone(),
-            });
+            self.report_error(
+                site,
+                TirTypeError::ComputedGenericArgumentRequiresLetType { name: name.clone() },
+            );
         }
     }
 

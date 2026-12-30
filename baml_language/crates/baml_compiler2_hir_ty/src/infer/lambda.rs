@@ -40,11 +40,13 @@ impl<'db> InferenceContext<'db> {
             (expected_params.len() != def.params.len()).then_some(expected_params.len())
         });
         if let Some(expected) = expected_arity {
-            self.report(PendingDiag::ArgCountMismatch {
+            self.report_error(
                 expr,
-                expected,
-                got: def.params.len(),
-            });
+                TirTypeError::ArgumentCountMismatch {
+                    expected,
+                    got: def.params.len(),
+                },
+            );
         }
 
         let param_tys: Vec<Ty> = def

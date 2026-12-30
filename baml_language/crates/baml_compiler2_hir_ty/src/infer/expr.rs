@@ -165,6 +165,37 @@ impl<'db> InferenceContext<'db> {
         self.record_throw(value, &thrown);
     }
 
+    /// A tagged-template tag naming a function that fails BEP-049 SS10's
+    /// contract: it is not `marked` as a tag, or its first parameter is not
+    /// the template body. The note at the function is the remedy.
+    fn report_invalid_tag(
+        &mut self,
+        tag: ExprId,
+        name: Name,
+        func: Option<baml_compiler2_hir::loc::FunctionLoc<'db>>,
+        marked: bool,
+    ) {
+        let (error, note) = if marked {
+            (
+                TirTypeError::TaggedTagBadBodyParam { name },
+                "the first parameter must be `body: (...) -> baml.TaggedString`",
+            )
+        } else {
+            (
+                TirTypeError::TaggedTagNotMarked { name },
+                "add a `//baml:tagged_string` marker comment above this function",
+            )
+        };
+        let mut diag = TirDiagnostic::error(tag, error);
+        if let Some(func) = func {
+            diag = diag.with_related(crate::diagnostics::RelatedNote::new(
+                crate::diagnostics::RelatedLocation::Item(Definition::Function(func)),
+                note,
+            ));
+        }
+        self.report(PendingDiag::Final(diag));
+    }
+
     /// `at` is the `return` itself, for a bare `return;` to report at. A
     /// `return` that leaves a `defer` body or an expression context
     /// ([`Self::return_escape`]) is rejected and still typed against the
@@ -177,16 +208,16 @@ impl<'db> InferenceContext<'db> {
     ) {
         match self.return_escape() {
             Some(frames::ReturnEscape::Defer) => {
-                self.report(PendingDiag::DeferEscape {
-                    at: at.clone(),
-                    keyword: "return",
-                });
+                self.report_error(
+                    at.clone(),
+                    TirTypeError::DeferControlFlowEscape { keyword: "return" },
+                );
             }
             Some(frames::ReturnEscape::Outside(context)) => {
-                self.report(PendingDiag::ReturnOutsideFunctionBody {
-                    at: at.clone(),
-                    context,
-                });
+                self.report_error(
+                    at.clone(),
+                    TirTypeError::ReturnOutsideFunctionBody { context },
+                );
             }
             None => {}
         }
@@ -779,21 +810,8 @@ impl<'db> InferenceContext<'db> {
                                             )
                                     )
                             });
-                            if !is_tagged {
-                                self.report(PendingDiag::TaggedTagInvalid {
-                                    at: *tag,
-                                    name: tag_name,
-                                    func,
-                                    kind: TaggedTagIssue::NotMarked,
-                                });
-                                (Ty::error(), FxHashMap::default())
-                            } else if !body_param_ok {
-                                self.report(PendingDiag::TaggedTagInvalid {
-                                    at: *tag,
-                                    name: tag_name,
-                                    func,
-                                    kind: TaggedTagIssue::BadBodyParam,
-                                });
+                            if !is_tagged || !body_param_ok {
+                                self.report_invalid_tag(*tag, tag_name, func, is_tagged);
                                 (Ty::error(), FxHashMap::default())
                             } else {
                                 let mut template_params = FxHashMap::default();
@@ -816,12 +834,10 @@ impl<'db> InferenceContext<'db> {
                         // bare-path tag - no double report.
                         _ if resolved.has_error() => (Ty::error(), FxHashMap::default()),
                         _ => {
-                            self.report(PendingDiag::TaggedTagInvalid {
-                                at: *tag,
-                                name: tag_name,
-                                func: None,
-                                kind: TaggedTagIssue::NotAFunction,
-                            });
+                            self.report_error(
+                                *tag,
+                                TirTypeError::TaggedTagNotAFunction { name: tag_name },
+                            );
                             (Ty::error(), FxHashMap::default())
                         }
                     };

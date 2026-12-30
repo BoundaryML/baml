@@ -60,14 +60,12 @@ impl<'db> InferenceContext<'db> {
     ) {
         self.journals
             .pending_diags
-            .extend(
-                diagnostics
-                    .into_iter()
-                    .map(|diagnostic| PendingDiag::BodyAnnot {
-                        type_ref: self.type_refs.diagnostic_id(diagnostic.type_ref),
-                        kind: diagnostic.kind,
-                    }),
-            );
+            .extend(diagnostics.into_iter().map(|diagnostic| {
+                PendingDiag::Final(TirDiagnostic::error(
+                    self.type_refs.diagnostic_id(diagnostic.type_ref),
+                    crate::lower::lowering_diag_error(&diagnostic.kind),
+                ))
+            }));
     }
 
     /// Lower a body type reference at `position`; `holes` says whether the
@@ -192,7 +190,7 @@ impl<'db> InferenceContext<'db> {
             std::borrow::Cow::Owned(env)
         };
         for error in crate::interfaces::type_generic_bound_errors(self.db, &env, lowered) {
-            self.report(PendingDiag::AnnotWf { type_ref, error });
+            self.report_error(type_ref, error);
         }
     }
 
@@ -429,7 +427,7 @@ impl<'db> InferenceContext<'db> {
             &mut errors,
         );
         for error in errors {
-            self.report(PendingDiag::AnnotWf { type_ref, error });
+            self.report_error(type_ref, error);
         }
         Some(Ty::intern(InferTy::Interface(
             iface_qtn,
@@ -470,7 +468,7 @@ impl<'db> InferenceContext<'db> {
                 {
                     if idx == 0 || !reported.contains(&error) {
                         reported.push(error.clone());
-                        self.report(PendingDiag::AnnotWf { type_ref, error });
+                        self.report_error(type_ref, error);
                     }
                 }
             }
@@ -502,7 +500,7 @@ impl<'db> InferenceContext<'db> {
                     var_ty
                 }
                 IngestHoles::ExprPosition(expr) => {
-                    self.report(PendingDiag::ExprPositionHole { expr });
+                    self.report_error(expr, TirTypeError::CannotInferType);
                     // The report above owns the class, whatever it merges
                     // into: nothing it leaves undetermined reports again.
                     let var_ty = self.table.new_var_ty();

@@ -90,7 +90,8 @@ use crate::{
         instantiate_callable_signature,
     },
     diagnostics::{
-        ImplicitUnitForm, LoopHeaderSlot, ScopedTypeEscapeKind, SpreadContainer, UnitContext,
+        ImplicitUnitForm, LoopHeaderSlot, ScopedTypeEscapeKind, SpreadContainer, TirDiagnostic,
+        TirTypeError, UnitContext,
     },
     extern_loc::{
         ClassRef, EnumRef, FunctionRef, ImplRef, InterfaceRef, extern_class_method,
@@ -235,21 +236,6 @@ pub(crate) const PROJECTION_FINALIZE_FUEL: u32 = 32;
 /// Depth budget for the role-marker walk over an interpolated type; a
 /// recursive alias (`baml.json.json`) would otherwise never bottom out.
 const ROLE_MARKER_FUEL: u8 = 16;
-
-/// Inference side tables for one body owner, keyed by arena ids, mirroring
-/// rust-analyzer's `InferenceResult`. Generic over the type vocabulary: the
-/// public artifact (the default `T = baml_type::Ty`) is PLAIN-NATIVE —
-/// `finish` disposes of every inference variable and materializes through
-/// the one seam (`materialize_ty`), so no interned handle escapes
-/// inference. The engine itself records in the working instantiation
-/// ([`WorkingResult`], `T =` interned `Ty`), its native vocabulary.
-/// Which BEP-049 SS10 rule a tagged-template tag broke.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum TaggedTagIssue {
-    NotAFunction,
-    NotMarked,
-    BadBodyParam,
-}
 
 /// What the lowering→inference ingestion does with a written `_` hole.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1001,7 +987,7 @@ fn infer_body_impl<'db>(
                 if !crate::tags::is_const_tag_expr(db, arena, *expr_id, &ctx.result, |ty| {
                     ty.has_error()
                 }) {
-                    ctx.report(PendingDiag::TagArgNotConstant { expr: *expr_id });
+                    ctx.report_error(*expr_id, TirTypeError::TagArgNotConstant);
                 }
             }
             ctx.check_tag_values(arena);
@@ -2190,42 +2176,6 @@ fn is_cleanup_method_resolution<'db, T>(
                 && crate::layout::impl_is_cleanup(db, *impl_block)
         }
         _ => false,
-    }
-}
-
-/// Finalize every type a recorded member resolution carries. Both writeback
-/// sites (the expression table and each path-ladder segment) go through this,
-/// so a resolution variant that gains a type-carrying field is finalized in
-/// one place rather than two that can drift.
-fn finalize_member_resolution(
-    ctx: &mut InferenceContext<'_>,
-    resolution: &mut MemberResolution<'_, Ty>,
-) {
-    match resolution {
-        MemberResolution::InterfaceVirtualField { view, .. }
-        | MemberResolution::Method {
-            callee: MethodCallee::Virtual { view, .. },
-            ..
-        } => {
-            *view = ctx.finalize_ty(view).into_ty();
-        }
-        MemberResolution::Method {
-            callee: MethodCallee::Concrete {
-                frame_type_args, ..
-            },
-            ..
-        } => {
-            for ty in frame_type_args.iter_mut() {
-                *ty = ctx.finalize_ty(ty).into_ty();
-            }
-        }
-        MemberResolution::Method {
-            callee: MethodCallee::Inherent(_),
-            ..
-        }
-        | MemberResolution::Field { .. }
-        | MemberResolution::Variant { .. }
-        | MemberResolution::Free { .. } => {}
     }
 }
 
