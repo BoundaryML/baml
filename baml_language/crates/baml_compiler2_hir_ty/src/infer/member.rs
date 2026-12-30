@@ -160,10 +160,10 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// What [`lookup_member`] finds for a resolved receiver: the member's
-    /// instantiated type (a read method's bound to its receiver, a called
-    /// one's with its `self`) and its resolution, or
-    /// the reported reason it cannot be picked. `None` when there is no such
-    /// member, for the caller to try its own tiers and report.
+    /// type (a method read as a value is bound to its receiver, one called
+    /// keeps its `self` parameter) and its resolution, or the reported reason
+    /// it cannot be picked. `None` when there is no such member, for the
+    /// caller to try its own tiers and report.
     fn instance_member(
         &mut self,
         at: ExprId,
@@ -197,8 +197,8 @@ impl<'db> InferenceContext<'db> {
             MemberLookup::Interface(found) => {
                 let resolution = found.resolution.clone();
                 let ty = match call {
-                    Some(call) => self.interface_member_callee(found, at, call),
-                    None => self.interface_member_value(found, at),
+                    Some(call) => self.interface_member_callee(*found, at, call),
+                    None => self.interface_member_value(*found, at),
                 };
                 return Some((ty, Some(resolution)));
             }
@@ -293,9 +293,8 @@ impl<'db> InferenceContext<'db> {
 
     /// The instantiation of a named function: `owner` (the frame prefix a
     /// receiver pins), then the function's own generics, from the call's type
-    /// arguments or fresh. Records it, and registers the
-    /// declared bounds, which a method read as a VALUE owes as much as a
-    /// called one.
+    /// arguments or fresh. Records it, and registers the declared bounds,
+    /// which a method read as a VALUE owes as much as a called one.
     pub(super) fn instantiate_named(
         &mut self,
         method: FunctionRef<'db>,

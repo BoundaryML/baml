@@ -403,15 +403,7 @@ fn env_discharges_rigid_bounds<'db>(
         }
         for bound in bounds {
             // Pins are outputs, not part of the relation.
-            let goal = InferInterface::new(
-                bound.name.clone(),
-                bound
-                    .generics
-                    .iter()
-                    .map(|arg| arg.substitute_bindings(&resolved.bindings))
-                    .collect(),
-                Box::new([]),
-            );
+            let goal = without_pins(bound.as_reference()).substitute_bindings(&resolved.bindings);
             if !env_proves(db, facts, actual, &goal) {
                 return false;
             }
@@ -461,7 +453,7 @@ pub(crate) enum MemberLookup<'db> {
         method: FunctionRef<'db>,
         class_args: Vec<Ty>,
     },
-    Interface(InterfaceMember<'db>),
+    Interface(Box<InterfaceMember<'db>>),
     /// Unrelated interfaces declare the member (E0121/E0122); `sources` are
     /// the views `upcast<I>()` can name. `includes_inherent` when a method of
     /// the receiver's own class is one of the contenders.
@@ -519,6 +511,7 @@ enum InterfaceItem<'db> {
 }
 
 impl InterfaceItem<'_> {
+    /// The `Self` use that makes the member uncallable on an erased receiver.
     fn self_restriction(self, db: &dyn baml_compiler2_hir::Db) -> Option<SelfCallPosition> {
         let InterfaceItem::Method(method) = self else {
             return None;
@@ -536,9 +529,17 @@ fn interface_item<'db>(
     interface: InterfaceRef<'db>,
     name: &Name,
 ) -> Option<InterfaceItem<'db>> {
-    interface_fields(db, interface)
-        .into_iter()
-        .position(|field| field == name)
+    let field = match interface {
+        DeclRef::Source(interface) => interface_data(db, interface)
+            .fields
+            .iter()
+            .position(|field| field.name == *name),
+        DeclRef::External(interface) => extern_interface_row(db, interface)
+            .fields
+            .iter()
+            .position(|(field, ..)| field == name),
+    };
+    field
         .map(InterfaceItem::Field)
         .or_else(|| interface_method(db, interface, name).map(InterfaceItem::Method))
 }
@@ -553,14 +554,9 @@ struct Declarer<'db> {
     provider: Option<ResolvedImpl<'db>>,
 }
 
-impl<'db> Declarer<'db> {
+impl Declarer<'_> {
     fn is_field(&self) -> bool {
         matches!(self.item, InterfaceItem::Field(_))
-    }
-
-    /// The `Self` use that makes the member uncallable on an erased receiver.
-    fn self_restriction(&self, db: &'db dyn baml_compiler2_hir::Db) -> Option<SelfCallPosition> {
-        self.item.self_restriction(db)
     }
 }
 
@@ -674,7 +670,7 @@ fn pick<'db>(
     }
 }
 
-fn ambiguous<'db>(found: Vec<Declarer<'db>>) -> MemberLookup<'db> {
+fn ambiguous(found: Vec<Declarer<'_>>) -> MemberLookup<'_> {
     MemberLookup::Ambiguous {
         is_field: found[0].is_field(),
         sources: found.into_iter().map(|found| found.realized).collect(),
@@ -703,7 +699,9 @@ pub(crate) fn lookup_member<'db>(
         return picked
             .map(|declarer| {
                 interface_member(db, declarer, receiver, name)
-                    .map_or(MemberLookup::NotFound, MemberLookup::Interface)
+                    .map_or(MemberLookup::NotFound, |member| {
+                        MemberLookup::Interface(Box::new(member))
+                    })
             })
             .unwrap_or_else(|failure| failure);
     };
@@ -770,7 +768,7 @@ fn pick_interface_declarer<'db>(
     match receiver.kind() {
         InferTy::Interface(..) => {
             let mut restricted = None;
-            found.retain(|found| match found.self_restriction(db) {
+            found.retain(|found| match found.item.self_restriction(db) {
                 Some(position) => {
                     restricted.get_or_insert_with(|| MemberLookup::SelfRestricted {
                         interface: found.realized.clone(),
@@ -949,7 +947,7 @@ pub(crate) fn member_on_interface<'db>(
         item: interface_item(db, interface, name)?,
         provider: None,
     };
-    if existential && declarer.self_restriction(db).is_some() {
+    if existential && declarer.item.self_restriction(db).is_some() {
         return None;
     }
     interface_member(db, declarer, receiver, name)
@@ -1037,7 +1035,7 @@ fn lookup_union_member<'db>(
         Ok(declarer) => declarer,
         Err(failure) => return failure,
     };
-    if let Some(position) = declarer.self_restriction(db) {
+    if let Some(position) = declarer.item.self_restriction(db) {
         return MemberLookup::SelfRestricted {
             interface: declarer.realized,
             position,
@@ -1079,7 +1077,7 @@ fn lookup_union_member<'db>(
             instantiate_member_signature(db, facts, method, &frame, Some(arms))
         }
     };
-    MemberLookup::Interface(virtual_member(
+    MemberLookup::Interface(Box::new(virtual_member(
         interface,
         &realized,
         item,
@@ -1087,7 +1085,7 @@ fn lookup_union_member<'db>(
         ty,
         frame,
         Some(arms.to_vec()),
-    ))
+    )))
 }
 
 /// The view of one interface that two arms share: the pins both name, which

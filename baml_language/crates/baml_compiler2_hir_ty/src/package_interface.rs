@@ -1638,7 +1638,7 @@ fn lower_interface_export<'db>(
         .cloned()
         .expect("interface frame starts with Self");
     // The one-`Self` test over an exported signature
-    // (`callable_breaks_one_self`) recognizes `Self` as frame slot 0 by
+    // (`callable_self_dispatch`) recognizes `Self` as frame slot 0 by
     // this exact identity; a rename of the slot must be loud here, and
     // `import_interface` refuses a row that frames it otherwise
     // (`ImportError::InterfaceSelfParam`), so a blob cannot smuggle one in.
