@@ -10,6 +10,10 @@
 /// # Throws
 ///
 /// - `Io` if the prompt cannot be written or stdin cannot be read.
+///
+/// # Panics
+///
+/// - `baml.panics.HostUnavailable` if the host has no stdin (e.g. in a browser).
 //rust:async
 rust "std_io" function input(prompt: string?) -> string throws root.errors.Io
 

@@ -2372,6 +2372,13 @@ assert.equal(await rNonNullList.json(), 2);
 // Default heap sizing fits comfortably inside Cloudflare Workers' 128 MiB isolate limit
 assert.equal(indexMod.namespace.DEFAULT_MAX_HEAP_BYTES, 64 * 1024 * 1024);
 assert.equal(indexMod.namespace.DEFAULT_INITIAL_HEAP_BYTES, 512 * 1024);
+// `options.env` may be a lookup function; the Worker's own strings stay visible.
+const lookupRt = await indexMod.namespace.instantiate({{ WORKER_SECRET: "from-worker" }}, {{ env: () => undefined }});
+assert.equal(await lookupRt.call("main", {{}}), "edge:from-worker");
+lookupRt.close();
+const overrideRt = await indexMod.namespace.instantiate({{ WORKER_SECRET: "from-worker" }}, {{ env: () => "from-lookup" }});
+assert.equal(await overrideRt.call("main", {{}}), "edge:from-lookup");
+overrideRt.close();
 const sizedRt = await indexMod.namespace.instantiate();
 try {{
   assert.ok(
@@ -4100,5 +4107,259 @@ try {{
     assert_eq!(
         String::from_utf8_lossy(&run.stdout).trim(),
         "SIDECAR_E2E_OK"
+    );
+}
+
+/// What a wasm program gets from its host: the environment, stdin, the clock's
+/// zone and the facts in `baml.sys`. `parity_e2e` compares ordinary calls with
+/// native; this covers what its table cannot express.
+#[test]
+fn host_environment_stdin_and_missing_providers_wasm_e2e() {
+    use std::{
+        io::{Read as _, Write as _},
+        process::{Child, Stdio},
+        time::{Duration, Instant},
+    };
+
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let src = tmp.path().join("app.baml");
+    std::fs::write(
+        &src,
+        r#"
+function env(name: string) -> string { baml.env.get(name) ?? "unset" }
+function zone() -> string { baml.time.system_timezone() }
+function pid() -> int { baml.sys.pid() }
+function home() -> string { baml.sys.home_dir() ?? "unset" }
+function cwd() -> string { baml.sys.current_dir() }
+function absolute(path: string) -> string { baml.path.absolute(path) }
+function exe() -> string { baml.sys.current_exe() }
+function info() -> string {
+    let i = baml.sys.host_info();
+    `${baml.sys.platform()} ${i.platform} ${i.architecture} ${i.cpu_count} ${i.stderr_is_terminal}`
+}
+function ask() -> string { baml.io.input(null) }
+function ask_after_cancel() -> string {
+    let first = spawn { baml.io.input(null) };
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
+    first.cancel();
+    baml.io.println("cancelled");
+    baml.io.input(null)
+}
+function chatter() -> null {
+    for (let i in [1, 2, 3, 4, 5, 6, 7, 8]) {
+        baml.io.println("x".repeat(20000));
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
+    }
+    baml.io.eprintln("finished");
+}
+"#,
+    )
+    .expect("write app.baml");
+    let mut build = baml_cli_cmd();
+    build.args(["build", "--wasm", "--file"]).arg(&src);
+    for function in [
+        "env",
+        "zone",
+        "pid",
+        "home",
+        "cwd",
+        "absolute",
+        "exe",
+        "info",
+        "ask",
+        "ask_after_cancel",
+        "chatter",
+    ] {
+        build.args(["-f", function]);
+    }
+    let built = build
+        .arg("-o")
+        .arg(tmp.path().join("app"))
+        .output()
+        .expect("run baml build --wasm");
+    assert!(
+        built.status.success(),
+        "build failed:\n{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let mjs = tmp.path().join("app.mjs");
+    let app = |args: &[&str]| {
+        let mut command = Command::new("node");
+        command
+            .arg(&mjs)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    };
+    // Unlike `wait_with_output`, leaves stdin open.
+    let finish = |mut child: Child| {
+        let started = Instant::now();
+        while child.try_wait().expect("wait").is_none() {
+            if started.elapsed() > Duration::from_secs(60) {
+                child.kill().expect("kill");
+                panic!("the program did not exit while its stdin stayed open");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut stdout = String::new();
+        let mut pipe = child.stdout.take().expect("stdout");
+        pipe.read_to_string(&mut stdout).expect("read stdout");
+        stdout
+    };
+
+    // An unset `TZ` is unset, and the zone still comes from the system.
+    let out = app(&["env", "--name", "TZ"])
+        .env_remove("TZ")
+        .output()
+        .expect("run env");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "unset");
+    let out = app(&["zone"]).env_remove("TZ").output().expect("run zone");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // The process id is Node's own.
+    let child = app(&["pid"]).spawn().expect("run pid");
+    let id = child.id().to_string();
+    assert_eq!(finish(child).trim_end(), id);
+
+    // A program that has read what it wants exits although stdin is still open.
+    let mut child = app(&["ask"]).spawn().expect("run ask");
+    let mut stdin = child.stdin.take().expect("stdin");
+    stdin.write_all(b"one\ntwo\n").expect("write stdin");
+    assert_eq!(finish(child).trim_end(), "one");
+    drop(stdin);
+
+    // A cancelled read does not swallow the next line.
+    let mut child = app(&["ask_after_cancel"]).spawn().expect("run ask");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut line = [0; 10];
+    let stdout = child.stdout.as_mut().expect("stdout");
+    stdout.read_exact(&mut line).expect("read stdout");
+    assert_eq!(&line, b"cancelled\n");
+    stdin.write_all(b"one\n").expect("write stdin");
+    assert_eq!(finish(child).trim_end(), "one");
+    drop(stdin);
+
+    #[cfg(unix)]
+    {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+
+        // A value that is not UTF-8 is an error, not a changed value; one that
+        // really holds U+FFFD is itself.
+        let out = app(&["env", "--name", "BAD"])
+            .env("BAD", OsStr::from_bytes(b"a\xffb"))
+            .output()
+            .expect("run env");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("ParseError"), "{stderr}");
+        if cfg!(target_os = "linux") {
+            let out = app(&["env", "--name", "GOOD"])
+                .env("GOOD", "a\u{fffd}b")
+                .output()
+                .expect("run env");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim_end(),
+                "a\u{fffd}b"
+            );
+        }
+
+        // A reader that goes away does not crash the program.
+        let mut child = app(&["chatter"]).spawn().expect("run chatter");
+        drop(child.stdout.take());
+        let out = child.wait_with_output().expect("wait");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
+        assert_eq!(stderr, "finished\n");
+    }
+
+    // An embedder supplies the providers. What it leaves out fails loudly.
+    let harness = tmp.path().join("embed.mjs");
+    std::fs::write(
+        &harness,
+        format!(
+            r#"
+import assert from "node:assert/strict";
+import {{ pathToFileURL }} from "node:url";
+const mod = await import(pathToFileURL({mjs}).href);
+const bare = await mod.instantiate();
+const unavailable = (name, args) => assert.rejects(() => bare.call(name, args), /HostUnavailable|not available/i, name);
+await unavailable("ask", {{}});
+await unavailable("cwd", {{}});
+await unavailable("absolute", {{ path: "rel" }});
+assert.equal(await bare.call("absolute", {{ path: "/a/./b" }}), "/a/b");
+await assert.rejects(() => bare.call("exe", {{}}), /Io .*current_exe/);
+assert.equal(await bare.call("env", {{ name: "PATH" }}), "unset");
+assert.equal(await bare.call("env", {{ name: "TZ" }}), "unset");
+assert.equal(await bare.call("home", {{}}), "unset");
+assert.equal(await bare.call("info", {{}}), "wasm wasm wasm32 1 false");
+bare.close();
+
+const lines = ["from the page\r\n", "last"].map((line) => new TextEncoder().encode(line));
+const full = await mod.instantiate({{
+  env: {{ HOME: "/home/x", LONE: "\ud800" }},
+  timeZone: "Asia/Tokyo",
+  stdin: {{ readLine: async () => lines.shift() }},
+  fs: mod.createMemoryFs({{}}),
+}});
+assert.equal(await full.call("home", {{}}), "/home/x");
+assert.equal(await full.call("zone", {{}}), "Asia/Tokyo");
+assert.equal(await full.call("ask", {{}}), "from the page");
+assert.equal(await full.call("ask", {{}}), "last");
+assert.equal(await full.call("ask", {{}}), "");
+await assert.rejects(() => full.call("env", {{ name: "LONE" }}), /ParseError|UTF-8/i);
+assert.match(await full.call("absolute", {{ path: "rel" }}), /^\/(.*\/)?rel$/);
+full.close();
+
+// A provider that fails, or gives the wrong type, fails that call alone.
+const failing = await mod.instantiate({{
+  env: (key) => {{ if (key === "THROWS") throw new Error("boom"); return key === "PORT" ? 8080 : undefined; }},
+  timeZone: () => {{ throw new Error("boom"); }},
+  stdin: {{ readLine: async () => {{ throw new Error("boom"); }} }},
+}});
+await assert.rejects(() => failing.call("env", {{ name: "THROWS" }}), /THROWS.*boom/);
+await assert.rejects(() => failing.call("env", {{ name: "PORT" }}), /PORT.*got number/);
+await assert.rejects(() => failing.call("zone", {{}}), /timezone/);
+await assert.rejects(() => failing.call("ask", {{}}), /boom/);
+assert.equal(await failing.call("env", {{ name: "OTHER" }}), "unset");
+failing.close();
+console.log("EMBED_OK");
+"#,
+            mjs = serde_json::to_string(mjs.to_str().unwrap()).unwrap(),
+        ),
+    )
+    .expect("write embed.mjs");
+    let out = Command::new("node")
+        .arg(&harness)
+        .output()
+        .expect("run embed.mjs");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "EMBED_OK",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // `baml run --wasm` starts Node another way.
+    let out = baml_cli_cmd()
+        .args(["run", "--wasm", "--file"])
+        .arg(&src)
+        .arg("zone")
+        .env("TZ", ":America/New_York")
+        .output()
+        .expect("run baml run --wasm");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "America/New_York",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }

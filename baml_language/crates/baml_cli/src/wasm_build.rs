@@ -4,6 +4,7 @@
 #![allow(clippy::print_stderr)]
 
 use std::{
+    fmt::Write as _,
     fs,
     io::Write as _,
     path::{Path, PathBuf},
@@ -666,6 +667,35 @@ export async function instantiate(options = {}) {
     out
 }
 
+/// `run-node.mjs` as statements for the body of an async function in which
+/// `nodeImport` and the exports of `loader.mjs` are in scope.
+fn node_runner_source() -> String {
+    let mut out = String::with_capacity(RUN_NODE_MJS.len());
+    for line in RUN_NODE_MJS.lines() {
+        if let Some(import) = line.strip_prefix("import ") {
+            let (names, module) = import
+                .strip_suffix("\";")
+                .and_then(|import| import.split_once(" from \""))
+                .expect("run-node.mjs: an import on one line");
+            if module == "./loader.mjs" {
+                continue;
+            }
+            let module = module
+                .strip_prefix("node:")
+                .expect("run-node.mjs: imports only `node:` modules and the loader");
+            let names = names.strip_prefix("* as ").unwrap_or(names);
+            let _ = writeln!(
+                out,
+                "const {names} = await nodeImport(\"node:\" + \"{module}\");"
+            );
+        } else {
+            out.push_str(line.strip_prefix("export ").unwrap_or(line));
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// Appends the guarded Node-only CLI entrypoint (zero top-level `node:*` imports,
 /// so browsers and bundlers tree-shake or ignore it cleanly).
 fn append_node_cli_footer(out: &mut String) {
@@ -685,47 +715,16 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
       isMain = import.meta.url === pathToFileURL(process.argv[1]).href;
     }
     if (!isMain) return;
-    const fs = await nodeImport("node:" + "fs/promises");
-    const fsSync = await nodeImport("node:" + "fs");
-    const os = await nodeImport("node:" + "os");
-    const path = await nodeImport("node:" + "path");
-    const nodeFs = createNodeFs({ fs, constants: fsSync.constants, os, path });
-    const argv = process.argv.slice(2);
-    const compiler =
-      BAML_SUPPORTS_RUNTIME_COMPILE && process.env.BAML_WASM_COMPILER
-        ? await fs.readFile(process.env.BAML_WASM_COMPILER)
-        : undefined;
-    const rt = await instantiate({
-      env: process.env,
-      args: [BAML_PROG_NAME, ...argv],
-      fs: nodeFs,
-      compiler,
-      gcStress: process.env.BAML_GC_STRESS === "1",
+"#,
+    );
+    out.push_str(&node_runner_source());
+    out.push_str(
+        r#"
+    process.exitCode = await runNodeCli(instantiate, {
+      progName: BAML_PROG_NAME,
+      argv: process.argv.slice(2),
+      supportsRuntimeCompile: BAML_SUPPORTS_RUNTIME_COMPILE,
     });
-    try {
-      const outcome = await rt.callRaw(BAML_PROG_NAME, argv, { packed: true });
-      if (outcome.status === "returned") {
-        if (outcome.display !== null && outcome.display !== undefined) {
-          process.stdout.write(outcome.display);
-          if (!outcome.display.endsWith("\n")) process.stdout.write("\n");
-        }
-        process.exitCode = 0;
-      } else {
-        if (outcome.kind !== "exit") {
-          if (outcome.message) {
-            process.stderr.write(outcome.message);
-            if (!outcome.message.endsWith("\n")) process.stderr.write("\n");
-          }
-          if (outcome.context) {
-            process.stderr.write(outcome.context);
-            if (!outcome.context.endsWith("\n")) process.stderr.write("\n");
-          }
-        }
-        process.exitCode = outcome.exit_code ?? 1;
-      }
-    } finally {
-      rt.close();
-    }
   })().catch((err) => {
     process.stderr.write(`${err?.stack ?? err}\n`);
     process.exitCode = 1;
@@ -1117,10 +1116,20 @@ export declare const fsCodec: Readonly<{
   encodeU64(n: number | bigint): Uint8Array;
 }>;
 
+export interface BamlStdinProvider {
+  /** Resolves to the raw bytes of the next line including its terminator, or to no bytes at end of input. Lines go to callers in order; an aborted call takes none. */
+  readLine(options: { signal: AbortSignal }): Promise<Uint8Array | null>;
+}
+
 export interface BamlInstantiateOptions {
   /** Pre-compiled `WebAssembly.Module` (required in Cloudflare Workers `workerd`) or raw bytes/Response. */
   module?: WebAssembly.Module | ArrayBuffer | Uint8Array | Response | Promise<Response>;
-  env?: Record<string, string | undefined>;
+  /** Variables for `baml.env`, or a function that looks one up. Bytes that are not valid UTF-8 are reported as such. */
+  env?: Record<string, string | Uint8Array | undefined> | ((key: string) => string | Uint8Array | undefined);
+  /** System timezone used when `env` has no `TZ`: an IANA name, or a function returning one or `undefined` if unknown (default: the one `Intl` reports). */
+  timeZone?: string | (() => string | undefined);
+  /** Standard input for `baml.io.input`. Without it, `input` panics with `HostUnavailable`. */
+  stdin?: BamlStdinProvider;
   args?: string[];
   stdout?: (bytes: Uint8Array) => void;
   stderr?: (bytes: Uint8Array) => void;
