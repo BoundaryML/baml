@@ -2098,33 +2098,6 @@ pub unsafe fn parse_json_value(
     }
 }
 
-/// Parses a JSON text string structurally into `ty` (non-hooked fast path).
-pub unsafe fn parse_json_value_structural(
-    worker: &mut OSWorker,
-    raw: &str,
-    ty: *const TypeObject,
-) -> Result<Value, String> {
-    let jty = unsafe { ty_from_ptr(ty) };
-    let opts = JsonReadOpts {
-        aliased: false,
-        skip_top_custom_hook: true,
-        structural_only: false,
-    };
-    match unsafe { crate::json_stream::parse_json_str_direct(worker, raw, jty, opts) } {
-        Ok(v) => return Ok(v),
-        Err(crate::json_stream::DirectParseErr::Parse(msg)) => return Err(msg),
-        Err(crate::json_stream::DirectParseErr::Fallback) => {}
-    }
-    let node = crate::json_stream::parse_json_str_to_node(raw)?;
-    match unsafe { parse_json_node_fast(worker, &node, jty, opts) } {
-        Ok(v) => Ok(v),
-        Err(FastDecodeErr::Decode(e)) => Err(e.into_display_string()),
-        Err(FastDecodeErr::NeedsResumable) => {
-            Err("custom FromJson hook requires resumable dispatch".to_string())
-        }
-    }
-}
-
 /// Parses a signed decimal integer string into a `BigInt`, enforcing
 /// `baml_type::MAX_BIGINT_DECIMAL_DIGITS` and `baml_type::MAX_BIGINT_BITS`.
 pub(crate) fn parse_decimal_bigint(text: &str) -> Option<BigInt> {
@@ -3186,29 +3159,6 @@ pub unsafe fn stringify_json_value(
     let opts = JsonWriteOpts {
         reject_non_finite: true,
         ..JsonWriteOpts::default()
-    };
-    match unsafe { value_to_json_node_fast(worker, val, opts) } {
-        Ok(node) => node
-            .write_json_text("")
-            .map_err(SerializeErr::into_display_string),
-        Err(FastSerializeErr::Serialize(e)) => Err(e.into_display_string()),
-        Err(FastSerializeErr::NeedsResumable) => {
-            Err("custom ToJson hook requires resumable dispatch".to_string())
-        }
-    }
-}
-
-/// Serializes a BAML [`Value`] structurally into a compact JSON string (non-hooked fast path).
-pub unsafe fn stringify_json_value_structural(
-    worker: &mut OSWorker,
-    val: Value,
-    _ty: *const TypeObject,
-) -> Result<String, String> {
-    let opts = JsonWriteOpts {
-        aliased: false,
-        omit_nulls: false,
-        skip_top_custom_hook: true,
-        reject_non_finite: true,
     };
     match unsafe { value_to_json_node_fast(worker, val, opts) } {
         Ok(node) => node

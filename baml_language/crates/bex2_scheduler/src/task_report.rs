@@ -91,11 +91,6 @@ pub struct TaskReport {
 }
 
 impl TaskReport {
-    /// Whether any task was found.
-    pub fn is_empty(&self) -> bool {
-        self.tasks.is_empty()
-    }
-
     /// The task settling `future_id` and every task it waits on, directly or
     /// through others, with the deadlocks among them: what is holding that
     /// one task up. Empty when no task settles `future_id`.
@@ -655,13 +650,6 @@ impl BexScheduler {
                 return snap;
             }
         }
-    }
-
-    /// Captures a complete Stop-The-World [`TaskReport`] of every unfinished
-    /// user task and any deadlock cycles among them.
-    pub fn task_report(&self, worker: &mut OSWorker) -> TaskReport {
-        let raw = self.capture_stw_snapshot(worker);
-        TaskReport::from_raw_snapshot(raw)
     }
 
     /// Answers `baml.future._task_report(future_id)`: formats the transitive

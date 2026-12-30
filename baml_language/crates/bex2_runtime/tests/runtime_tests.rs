@@ -29,9 +29,10 @@ use bex2_abi::{
     StaticEnumDesc, StaticEnumVariantDesc, StaticFieldDesc, StaticFuncDesc, StaticImplRuleDesc,
     StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc, StaticPackageKind,
     StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc, StaticWellKnown, TAG_OBJ_GENERIC,
-    TAG_OBJ_STRING, TrampolineFn, WellKnownClass, array_storage_data_ptr, closure_captures_ptr,
-    enum_variant_to_value, instance_slots_ptr, rust_instance_to_value, tuple_data_ptr,
-    value_as_raw_ptr, value_from_parts, value_layout, value_raw_payload, value_to_parts,
+    TAG_OBJ_STRING, TrampolineFn, VirtualFrameArgs, WellKnownClass, array_storage_data_ptr,
+    closure_captures_ptr, enum_variant_to_value, instance_slots_ptr, rust_instance_to_value,
+    tuple_data_ptr, value_as_raw_ptr, value_from_parts, value_layout, value_raw_payload,
+    value_to_parts,
 };
 use bex2_heap::{EXTERNAL_BYTES_GC_THRESHOLD, STACK_MAP_VALUE, StackMaps, object_byte_size};
 use bex2_heap_types::{
@@ -2022,7 +2023,11 @@ fn ops_strings_arrays_eq_type_tests_and_virtual_dispatch() {
     assert!(unsafe { value_eq(&mut w, cur1, cur2) });
 
     let cur1 = w.get_root(rn1);
-    let mut nta = 0usize;
+    let mut frame = VirtualFrameArgs {
+        count: 0,
+        appended: 0,
+        spilled: AbiPtr::default(),
+    };
     let fn_ptr = unsafe {
         resolve_virtual_trampoline(
             &mut w,
@@ -2033,7 +2038,7 @@ fn ops_strings_arrays_eq_type_tests_and_virtual_dispatch() {
             0,
             ptr::null_mut(),
             0,
-            &raw mut nta,
+            &raw mut frame,
         )
     };
     assert!(!fn_ptr.is_null(), "Scorable.score must resolve");

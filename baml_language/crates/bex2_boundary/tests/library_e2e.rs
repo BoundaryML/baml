@@ -4018,6 +4018,12 @@ fn io_two_hundred_concurrent_http_calls() {
         failures,
         srv.stats.summary()
     );
+    // The server counts an answer after sending it, so a call can return
+    // before its answer is counted. Give the last ones time to be counted.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while n(&srv.stats.answered) < 200 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(1));
+    }
     assert!(
         n(&srv.stats.accepted) == 200
             && n(&srv.stats.hello) == 200

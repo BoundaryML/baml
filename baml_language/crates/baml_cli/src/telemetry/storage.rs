@@ -334,13 +334,6 @@ impl InvocationGuard {
             telemetry: Some(telemetry),
         }
     }
-
-    /// A guard that owns no telemetry state. Used when we short-circuit
-    /// on opt-out before ever loading the config.
-    #[allow(dead_code)]
-    pub(crate) const fn noop() -> Self {
-        Self { telemetry: None }
-    }
 }
 
 impl Drop for InvocationGuard {

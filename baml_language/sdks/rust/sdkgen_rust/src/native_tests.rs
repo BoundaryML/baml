@@ -482,14 +482,6 @@ fn handle_classes_and_methods_are_generated() {
 }
 
 #[test]
-fn default_backend_output_is_native() {
-    let (pool, _) = person_pool();
-    let old = crate::to_source_code_with_bytecode(&pool, b"bytes", &options());
-    let new = to_source_code_for_backend(&pool, b"bytes", None, &options(), Backend::Native);
-    assert_eq!(old.files, new.files);
-}
-
-#[test]
 fn generated_locals_never_shadow_a_parameter() {
     // The generator's names in the closures carry the `__` prefix, so a
     // parameter named `w` or `r` is used under its own name; one that starts

@@ -232,9 +232,9 @@ name = "bex"
 # bex2 multi-worker AOT runtime namespace configuration
 [[namespaces]]
 name = "bex2"
-# Approved crates: bex2_heap_types, bex2_heap_types_macros, bex2_heap, bex2_abi, bex2_scheduler, bex2_runtime, bex2_netpoll, bex2_blocking, bex2_async_io, bex2_tokio_compat, bex2_io_core, bex2_telemetry, bex2_wasm
+# Approved crates: bex2_heap_types, bex2_heap_types_macros, bex2_heap, bex2_abi, bex2_scheduler, bex2_runtime, bex2_netpoll, bex2_blocking, bex2_async_io, bex2_tokio_compat, bex2_telemetry, bex2_wasm
 approved_prefixes = ["heap"]
-approved_suffixes = ["heap_types_macros", "io_core", "async_io", "tokio_compat", "wasm"]
+approved_suffixes = ["heap_types_macros", "async_io", "tokio_compat", "wasm"]
 
 [[namespaces.dependency_rules]]
 pattern.select = "baml_*"
@@ -293,12 +293,6 @@ approved_suffixes = [
     "archive",
     "sap",
 ]
-
-[[namespaces.dependency_rules]]
-pattern = "bex2_io_core"
-allowed_crates = []
-regular_deps_only = true
-reason = "First-party std_* crates must not depend on bex2_io_core/Tokio (use bex2_netpoll, bex2_blocking, or bex2_async_io)."
 
 [[namespaces.dependency_rules]]
 pattern = "bex2_tokio_compat"
