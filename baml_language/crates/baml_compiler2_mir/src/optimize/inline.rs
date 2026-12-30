@@ -23,7 +23,14 @@
 use std::borrow::Cow;
 
 use baml_base::SourceRoot;
-use baml_bcu::mir::passes::defines;
+use baml_bcu::mir::passes::{
+    count_local_defs,
+    inline::{
+        Argument, Binding, Callable, KnownClosure, argument_local, bind_arguments, body_cost,
+        callable_of, called_function, calls_a_value, loaded_type, read_through_captured_cell,
+        substitute, substitutes,
+    },
+};
 use baml_compiler2_hir::{
     item_data::{function_data, function_trace_hook},
     loc::{DeclRef, FunctionLoc},
@@ -33,10 +40,10 @@ use rustc_hash::FxHashMap;
 
 use super::{contract, devirtualize};
 use crate::{
-    BasicBlock, BcuLookup, BcuModule, BcuResolver, BlockId, CellId, Constant, DeclRuntimeTy,
+    BcuLookup, BcuModule, BcuResolver, BlockId, CellId, Constant, DeclRuntimeTy, FuncId,
     InlineCallee, InlineScope, InlineScopeId, Local, LocalDecl, MirFunction, MirFunctionBody,
     MirFunctionKind, ModuleInterner, Operand, OptLevel, Place, RuntimeTy, Rvalue, Statement,
-    StatementKind, SyntheticKind, Terminator, TyTemplate, TypeTest, memory,
+    StatementKind, SyntheticKind, Terminator, TyTemplate, memory,
 };
 
 /// Per-package cache of foreign (stdlib) local `BcuModule`s and their
@@ -233,7 +240,12 @@ fn scan<'db>(
             lambdas,
             opt,
         ) && *growth + callee.cost <= MAX_GROWTH
-            && let Some(binding) = bind_arguments(&callee, &body.blocks[index])
+            && let Some(binding) = bind_arguments(
+                callee.receiver.as_ref(),
+                &callee.declared,
+                callee.arity,
+                &body.blocks[index],
+            )
             && splice(
                 interner,
                 facts,
@@ -539,9 +551,7 @@ fn callee_of<'a, 'db>(
     let scope = Scope { package, opt };
     let callee = match callee {
         Operand::Constant(Constant::Function(func_id)) => {
-            let Some(DeclRef::Source(function)) = interner.resolve_function_ref(*func_id) else {
-                return None;
-            };
+            let function = source_function(interner, *func_id)?;
             let type_arguments = args[..*ntypeargs]
                 .iter()
                 .map(|argument| type_argument(interner, body, arity, site, argument, generics))
@@ -568,14 +578,8 @@ fn callee_of<'a, 'db>(
             )?
         }
         Operand::Constant(Constant::GenericFunction { func, type_args }) if *ntypeargs == 0 => {
-            let Some(DeclRef::Source(function)) = interner.resolve_function_ref(*func) else {
-                return None;
-            };
-            let type_arguments = type_args
-                .iter()
-                .cloned()
-                .map(|argument| Some(TypeArgument::concrete(interner, argument)))
-                .collect();
+            let function = source_function(interner, *func)?;
+            let type_arguments = TypeArgument::all_concrete(interner, type_args);
             declared_callee(
                 interner,
                 local_module,
@@ -599,17 +603,17 @@ fn callee_of<'a, 'db>(
         Operand::Copy(Place::Local(value)) | Operand::Move(Place::Local(value))
             if *ntypeargs == 0 =>
         {
-            match callable_of(interner, body, arity, site, *value)? {
+            match callable_in(body, arity, site, *value)? {
                 Callable::Closure(closure) => {
                     closure_callee(interner, current_callee, &lambdas[closure.lambda], closure)?
                 }
-                Callable::Function(function, type_arguments) => declared_callee(
+                Callable::Function(func_id, type_args) => declared_callee(
                     interner,
                     local_module,
                     foreign_resolvers,
                     &scope,
-                    function,
-                    type_arguments,
+                    source_function(interner, func_id)?,
+                    TypeArgument::all_concrete(interner, &type_args),
                     || {
                         passes_a_closure_to_inline(
                             interner,
@@ -622,14 +626,14 @@ fn callee_of<'a, 'db>(
                         )
                     },
                 )?,
-                Callable::BoundMethod(function, receiver) => Callee {
+                Callable::BoundMethod(func_id, receiver) => Callee {
                     receiver: Some(receiver),
                     ..declared_callee(
                         interner,
                         local_module,
                         foreign_resolvers,
                         &scope,
-                        function,
+                        source_function(interner, func_id)?,
                         Vec::new(),
                         || false,
                     )?
@@ -680,23 +684,16 @@ impl TypeArgument {
             ty: decl_ty,
         }
     }
-}
 
-/// Whether `body` calls any function value (making it a higher-order function
-/// that can fuse with an inlineable closure argument).
-fn calls_a_value(body: &MirFunctionBody) -> bool {
-    body.blocks.iter().any(|block| {
-        matches!(
-            &block.terminator,
-            Some(
-                Terminator::CallValue { .. }
-                    | Terminator::Call {
-                        callee: Operand::Copy(Place::Local(_)) | Operand::Move(Place::Local(_)),
-                        ..
-                    }
-            )
-        )
-    })
+    fn all_concrete<'db>(
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+        types: &[crate::RealizedTy],
+    ) -> Vec<Option<Self>> {
+        types
+            .iter()
+            .map(|ty| Some(Self::concrete(lookup, ty.clone())))
+            .collect()
+    }
 }
 
 /// Whether one of the values the call ending `site` passes is a closure
@@ -715,8 +712,7 @@ fn passes_a_closure_to_inline<'db>(
         else {
             return false;
         };
-        let Some(Callable::Closure(closure)) = callable_of(lookup, body, arity, site, *value)
-        else {
+        let Some(Callable::Closure(closure)) = callable_in(body, arity, site, *value) else {
             return false;
         };
         closure_callee(lookup, current_callee, &lambdas[closure.lambda], closure).is_some()
@@ -765,7 +761,7 @@ fn declared_callee<'a, 'db>(
         if !mir.lambdas.is_empty() || body.locals.iter().any(|local| local.is_captured) {
             return None;
         }
-        let (size, reads_frame_types) = body_cost(interner, Some(function), body)?;
+        let (size, reads_frame_types) = callee_cost(interner, Some(function), body)?;
         let fits = size <= MAX_CALLEE_SIZE
             || (size <= MAX_HIGHER_ORDER_CALLEE_SIZE && calls_a_value(body) && passes_a_closure());
         if !fits {
@@ -802,7 +798,7 @@ fn declared_callee<'a, 'db>(
         {
             return None;
         }
-        let (size, reads_frame_types) = body_cost(resolver, Some(function), foreign_body)?;
+        let (size, reads_frame_types) = callee_cost(resolver, Some(function), foreign_body)?;
         let fits = size <= MAX_CALLEE_SIZE
             || (size <= MAX_HIGHER_ORDER_CALLEE_SIZE
                 && calls_a_value(foreign_body)
@@ -861,7 +857,7 @@ fn closure_callee<'a, 'db>(
     if !lambda.lambdas.is_empty() || body.locals.iter().any(|local| local.is_captured) {
         return None;
     }
-    let (cost, reads_frame_types) = body_cost(lookup, None, body)?;
+    let (cost, reads_frame_types) = callee_cost(lookup, None, body)?;
     // Its frame is the type arguments captured where it was made, which the
     // enclosing frame may have rebound since.
     if cost > MAX_CALLEE_SIZE || reads_frame_types {
@@ -891,275 +887,8 @@ fn closure_callee<'a, 'db>(
     })
 }
 
-/// What a local is known to hold at a call through it.
-enum Callable<'db> {
-    Closure(KnownClosure),
-    /// A declared function, with the type arguments the value carries.
-    Function(FunctionLoc<'db>, Vec<Option<TypeArgument>>),
-    /// A method bound to a receiver.
-    BoundMethod(FunctionLoc<'db>, Operand),
-}
-
-/// A closure a local is known to hold at a call.
-struct KnownClosure {
-    /// The lambda it was made from, as `MakeClosure` numbers it.
-    lambda: usize,
-    /// The cell behind each capture.
-    cells: Vec<CellId>,
-}
-
-/// What `value` holds at the call ending `site`, when it can only be one
-/// thing: `value`'s one definition, or the one definition of the local it
-/// was copied from, is a function constant, a method bound to a receiver
-/// that is not written again, or a `MakeClosure` each of whose captured
-/// locals still has, at the call, the cell the closure captured.
-///
-/// A captured local gets a new cell where its binding is created
-/// (`FreshCell`), once per loop iteration for a binding inside a loop. The
-/// closure keeps the cell it was made with. So no `FreshCell` of a captured
-/// local may run between the `MakeClosure` and the call: not after the
-/// `MakeClosure` up to each copy that carries the closure on, and not after
-/// that copy up to the next one or the call.
-fn callable_of<'db>(
-    lookup: &(impl BcuLookup<'db> + ?Sized),
-    body: &MirFunctionBody,
-    arity: usize,
-    site: BlockId,
-    value: Local,
-) -> Option<Callable<'db>> {
-    // A parameter also holds what the caller passed. Checked before the
-    // body is read at all: calls through a parameter are the common case.
-    if value.0 <= arity {
-        return None;
-    }
-    let defs = super::count_local_defs(body);
-    let mut value = value;
-    // Where the closure is at each step, from the call back to where it was
-    // made.
-    let mut steps = vec![(site, body.blocks[site.0].statements.len())];
-    // A copy chain cannot be longer than the body has locals.
-    for _ in 0..body.locals.len() {
-        if value.0 <= arity || defs[value.0] != 1 {
-            return None;
-        }
-        let (at, definition) = body.blocks.iter().find_map(|block| {
-            block
-                .statements
-                .iter()
-                .enumerate()
-                .find_map(|(index, statement)| match &statement.kind {
-                    StatementKind::Assign {
-                        destination: Place::Local(local),
-                        value: definition,
-                    } if *local == value => Some(((block.id, index), definition)),
-                    _ => None,
-                })
-        })?;
-        steps.push(at);
-        // A change of type moves the same closure.
-        if let Some(source) = definition.moved_local() {
-            value = source;
-            continue;
-        }
-        match definition {
-            Rvalue::MakeClosure {
-                lambda_idx,
-                captures,
-                ..
-            } => {
-                let cells = captures
-                    .iter()
-                    .map(|capture| match capture {
-                        Operand::Copy(place) | Operand::Move(place) => {
-                            CellId::try_from(place.clone()).ok()
-                        }
-                        Operand::Constant(_) => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                let captured: Vec<Local> = cells.iter().filter_map(CellId::local).collect();
-                if !captured.is_empty()
-                    && steps
-                        .windows(2)
-                        .any(|step| fresh_cell_between(body, step[1], step[0], &captured))
-                {
-                    return None;
-                }
-                return Some(Callable::Closure(KnownClosure {
-                    lambda: *lambda_idx,
-                    cells,
-                }));
-            }
-            Rvalue::Use(Operand::Constant(Constant::Function(func_id))) => {
-                let DeclRef::Source(function) = lookup.resolve_function_ref(*func_id)? else {
-                    return None;
-                };
-                return Some(Callable::Function(function, Vec::new()));
-            }
-            Rvalue::Use(Operand::Constant(Constant::GenericFunction { func, type_args })) => {
-                let DeclRef::Source(function) = lookup.resolve_function_ref(*func)? else {
-                    return None;
-                };
-                let frame = type_args
-                    .iter()
-                    .cloned()
-                    .map(|argument| Some(TypeArgument::concrete(lookup, argument)))
-                    .collect();
-                return Some(Callable::Function(function, frame));
-            }
-            // The method's frame is the receiver's class arguments, which
-            // are not written here: a body that reads them keeps its call.
-            Rvalue::MakeBoundMethod {
-                func,
-                receiver:
-                    receiver @ (Operand::Copy(Place::Local(bound)) | Operand::Move(Place::Local(bound))),
-                frame: crate::BoundFrame::Receiver,
-            } => {
-                let DeclRef::Source(function) = lookup.resolve_function_ref(*func)? else {
-                    return None;
-                };
-                // The value was bound to what the receiver's local held
-                // then, so the local must hold it still: a parameter never
-                // written, or a local written once.
-                let written = defs[bound.0];
-                let unchanged = if bound.0 <= arity {
-                    written == 0
-                } else {
-                    written == 1
-                };
-                return (unchanged && !body.locals[bound.0].is_captured)
-                    .then(|| Callable::BoundMethod(function, receiver.clone()));
-            }
-            _ => return None,
-        }
-    }
-    None
-}
-
-/// Whether some path from just after statement `from` to just before
-/// statement `to` (a block and a statement index; the block's length for
-/// its terminator) runs a statement matching `matches_stmt`, without running
-/// `from` again: a path that does has a newer `from` to start at.
-///
-/// A path may enter `from`'s block again and still not run `from`: a
-/// statement ahead of it throws, and the path leaves by the block's handler.
-fn statement_between(
-    body: &MirFunctionBody,
-    from: (BlockId, usize),
-    to: (BlockId, usize),
-    matches_stmt: impl Fn(&Statement) -> bool,
-) -> bool {
-    let any_match = |statements: &[Statement]| statements.iter().any(&matches_stmt);
-    let (start, end) = (&body.blocks[from.0.0], &body.blocks[to.0.0]);
-    if from.0 == to.0 && from.1 < to.1 {
-        return any_match(&start.statements[from.1 + 1..to.1]);
-    }
-    if any_match(&start.statements[from.1 + 1..]) || any_match(&end.statements[..to.1]) {
-        return true;
-    }
-    // A throw or panic anywhere in a block continues at its handler.
-    let successors = |block: &BasicBlock| {
-        block
-            .terminator
-            .iter()
-            .flat_map(Terminator::successors)
-            .chain(block.unwind)
-            .collect::<Vec<_>>()
-    };
-    let mut predecessors: Vec<Vec<BlockId>> = vec![Vec::new(); body.blocks.len()];
-    for block in &body.blocks {
-        for successor in successors(block) {
-            predecessors[successor.0].push(block.id);
-        }
-    }
-    let reach = |seeds: Vec<BlockId>, next: &dyn Fn(BlockId) -> Vec<BlockId>| {
-        let mut seen = vec![false; body.blocks.len()];
-        let mut pending = seeds;
-        while let Some(block) = pending.pop() {
-            if block != from.0 && !std::mem::replace(&mut seen[block.0], true) {
-                pending.extend(next(block));
-            }
-        }
-        seen
-    };
-    let after = reach(successors(start), &|block| {
-        successors(&body.blocks[block.0])
-    });
-    let backward = |seeds: Vec<BlockId>| reach(seeds, &|block| predecessors[block.0].clone());
-    let before = backward(predecessors[to.0.0].clone());
-    if body
-        .blocks
-        .iter()
-        .any(|block| after[block.id.0] && before[block.id.0] && any_match(&block.statements))
-    {
-        return true;
-    }
-    // The path that enters `from`'s block again and throws ahead of `from`.
-    let handler_reaches_to = from.1 > 0
-        && start
-            .unwind
-            .is_some_and(|handler| handler == to.0 || before[handler.0]);
-    if !handler_reaches_to {
-        return false;
-    }
-    let entered_again = successors(start).contains(&from.0)
-        || predecessors[from.0.0]
-            .iter()
-            .any(|predecessor| after[predecessor.0]);
-    if !entered_again {
-        return false;
-    }
-    let before_entering_again = backward(predecessors[from.0.0].clone());
-    any_match(&start.statements[..from.1])
-        || body.blocks.iter().any(|block| {
-            after[block.id.0] && before_entering_again[block.id.0] && any_match(&block.statements)
-        })
-}
-
-fn fresh_cell_between(
-    body: &MirFunctionBody,
-    from: (BlockId, usize),
-    to: (BlockId, usize),
-    locals: &[Local],
-) -> bool {
-    statement_between(body, from, to, |statement| {
-        matches!(
-            &statement.kind,
-            StatementKind::FreshCell { local, .. } if locals.contains(local)
-        )
-    })
-}
-
-fn bind_type_between(
-    body: &MirFunctionBody,
-    from: (BlockId, usize),
-    to: (BlockId, usize),
-    slots: &[u32],
-) -> bool {
-    if slots.is_empty() {
-        return false;
-    }
-    let matches_bind = |statement: &Statement| {
-        matches!(
-            &statement.kind,
-            StatementKind::Intrinsic {
-                op: crate::IntrinsicOp::BindType { slot, .. },
-                ..
-            } if slots.contains(slot)
-        )
-    };
-    if !body
-        .blocks
-        .iter()
-        .any(|block| block.statements.iter().any(&matches_bind))
-    {
-        return false;
-    }
-    statement_between(body, from, to, matches_bind)
-}
-
 /// The type a call passes in `argument`, as a template over the caller's
-/// frame, when the call site says: the operand is a local whose one
-/// definition loads a type.
+/// frame, when the call site says ([`loaded_type`]).
 fn type_argument<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     body: &MirFunctionBody,
@@ -1168,154 +897,59 @@ fn type_argument<'db>(
     argument: &Operand,
     generics: &[DeclRuntimeTy],
 ) -> Option<TypeArgument> {
-    let (Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))) = argument else {
-        return None;
+    let loaded = loaded_type(body, &count_local_defs(body), arity, site, argument)?;
+    let template = loaded.template;
+    // A copied load can have its template concretized by a prior inline. In
+    // that case, the template is authoritative.
+    let ty = match loaded.scoped_ty {
+        Some(ty) if !template.is_fully_concrete() => lookup.resolve_runtime_ty(ty),
+        _ => lookup
+            .resolve_template(template)
+            .substitute_symbolic(generics),
     };
-    // A parameter also holds what the caller passed.
-    if local.0 <= arity || super::count_local_defs(body)[local.0] != 1 {
-        return None;
-    }
-    body.blocks.iter().find_map(|block| {
-        block
-            .statements
-            .iter()
-            .enumerate()
-            .find_map(|(stmt_idx, statement)| match &statement.kind {
-                StatementKind::Assign {
-                    destination: Place::Local(defined),
-                    value:
-                        Rvalue::LoadType {
-                            template,
-                            scoped_ty,
-                        },
-                } if defined == local => {
-                    // A copied load can have its template concretized by a prior
-                    // inline. In that case, the template is authoritative.
-                    let ty = match scoped_ty {
-                        Some(ty) if !template.is_fully_concrete() => lookup.resolve_runtime_ty(ty),
-                        _ => lookup
-                            .resolve_template(template)
-                            .substitute_symbolic(generics),
-                    };
-                    let mut slots = Vec::new();
-                    template.for_each_type_arg_ref(&mut |slot| {
-                        if !slots.contains(&slot) {
-                            slots.push(slot);
-                        }
-                    });
-                    let to = (site, body.blocks[site.0].statements.len());
-                    let template = (!bind_type_between(body, (block.id, stmt_idx), to, &slots))
-                        .then(|| template.clone());
-                    Some(TypeArgument { template, ty })
-                }
-                _ => None,
-            })
+    Some(TypeArgument {
+        template: loaded.holds_at_call.then(|| template.clone()),
+        ty,
     })
 }
 
-/// Rewrite the templates of a copied statement or terminator to read `frame`
-/// where they read the callee's frame.
-fn substitute(template: &mut TyTemplate, frame: &[Option<TyTemplate>]) {
-    template.replace_type_arg_refs(&mut |slot| {
-        frame
-            .get(slot as usize)
-            .cloned()
-            .flatten()
-            .unwrap_or(TyTemplate::TypeArgRef(slot))
-    });
+/// [`callable_of`], counting definitions only when `value` is not a parameter:
+/// calls through a parameter are the common case.
+fn callable_in(
+    body: &MirFunctionBody,
+    arity: usize,
+    site: BlockId,
+    value: Local,
+) -> Option<Callable> {
+    if value.0 <= arity {
+        return None;
+    }
+    callable_of(body, &count_local_defs(body), arity, site, value)
 }
 
-/// Whether every template of `body` that reads the callee's frame can be
-/// rewritten into a valid template over the caller's frame once `frame` is put
-/// in its place. Every referenced callee slot must be filled by `frame` (so no
-/// callee slot leaks into the caller), and no unreduced associated-type
-/// projection may appear in a substituted template.
-fn substitutes(body: &MirFunctionBody, frame: &[Option<TyTemplate>]) -> bool {
-    let mut whole = true;
-    let mut check = |template: &mut TyTemplate| {
-        let mut reads = false;
-        let mut all_bound = true;
-        template.for_each_type_arg_ref(&mut |slot| {
-            reads = true;
-            match frame.get(slot as usize).and_then(Option::as_ref) {
-                Some(arg) if !arg.has_projection() => {}
-                _ => all_bound = false,
-            }
-        });
-        if reads {
-            whole &= all_bound && !template.has_projection();
-        }
-    };
-    for block in &body.blocks {
-        for statement in &block.statements {
-            if let StatementKind::Assign {
-                value: Rvalue::IsType { test, .. },
-                ..
-            } = &statement.kind
-                && tests_a_frame_type(test)
-            {
-                return false;
-            }
-            // A type-keyed reference keyed on a frame type is named once the
-            // frame is known (`crate::dispatch`), which needs the method's own
-            // type arguments as templates; held as operands they are not, so
-            // the call is kept.
-            if let StatementKind::Assign {
-                value:
-                    Rvalue::MakeVirtualFunction {
-                        self_ty, type_args, ..
-                    },
-                ..
-            } = &statement.kind
-                && !type_args.is_empty()
-            {
-                let mut reads_frame = false;
-                self_ty.for_each_type_arg_ref(&mut |_| reads_frame = true);
-                if reads_frame {
-                    return false;
-                }
-            }
-            // A callee `LoadType` carrying a scoped symbolic type may only be
-            // copied when substitution makes its template fully concrete (so
-            // `scoped_ty` can be dropped instead of leaking callee type vars).
-            if let StatementKind::Assign {
-                value:
-                    Rvalue::LoadType {
-                        template,
-                        scoped_ty: Some(_),
-                    },
-                ..
-            } = &statement.kind
-            {
-                let mut replaced = template.clone();
-                substitute(&mut replaced, frame);
-                if !replaced.is_fully_concrete() {
-                    return false;
-                }
-            }
-            memory::for_each_statement_template_mut(&mut statement.kind.clone(), &mut check);
-        }
-        if let Some(terminator) = &block.terminator {
-            if let Terminator::NarrowBind { test, .. } = terminator
-                && tests_a_frame_type(test)
-            {
-                return false;
-            }
-            memory::for_each_terminator_template_mut(&mut terminator.clone(), &mut check);
-        }
+/// The function `func_id` names, when it is declared in source.
+fn source_function<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    func_id: FuncId,
+) -> Option<FunctionLoc<'db>> {
+    match lookup.resolve_function_ref(func_id)? {
+        DeclRef::Source(function) => Some(function),
+        DeclRef::External(_) => None,
     }
-    whole
 }
 
-/// Whether `test` is against a type its frame decides. Lowering states a
-/// test against a class or an enum by declaration, which a template with
-/// the frame's type put in place does not do.
-fn tests_a_frame_type(test: &TypeTest) -> bool {
-    let mut reads = false;
-    if let TypeTest::Template(template) = test {
-        template.for_each_type_arg_ref(&mut |_| reads = true);
-    }
-    reads
+/// [`body_cost`] of `function`'s body, or of a lambda's for `None`.
+fn callee_cost<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    function: Option<FunctionLoc<'db>>,
+    body: &MirFunctionBody,
+) -> Option<(usize, bool)> {
+    body_cost(body, |terminator| {
+        super::calls_io_function(lookup, terminator)
+            || function.is_some()
+                && called_function(terminator).and_then(|callee| source_function(lookup, callee))
+                    == function
+    })
 }
 
 /// Whether the call path does something for `function` beyond running it:
@@ -1329,191 +963,6 @@ pub(crate) fn traced<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) ->
 fn keeps_frame_for_trace<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> bool {
     function_data(db, function).metadata.trace_passthrough
         || crate::lower::is_model_invoke(db, function)
-}
-
-/// The size of `body` and whether it reads its frame's type arguments, or
-/// `None` when the body needs a frame of its own. `function` is the declared
-/// function it is the body of, if any.
-fn body_cost<'db>(
-    lookup: &(impl BcuLookup<'db> + ?Sized),
-    function: Option<FunctionLoc<'db>>,
-    body: &MirFunctionBody,
-) -> Option<(usize, bool)> {
-    let mut reads_frame_types = false;
-    let mut cost = 0;
-    for block in &body.blocks {
-        // Handlers, `defer` pads and shielded code are tables keyed by the
-        // callee's own blocks.
-        if block.unwind.is_some()
-            || block.handling.is_some()
-            || block.landing.is_some()
-            || block.shielded
-        {
-            return None;
-        }
-        for statement in &block.statements {
-            match &statement.kind {
-                kind if kind.is_hidden_trace_hook() => {}
-                // `KeepAlive` is an inlining-safe GC liveness barrier.
-                StatementKind::Intrinsic {
-                    op: crate::IntrinsicOp::KeepAlive,
-                    ..
-                } => {}
-                // Logging, trace hooks and `BindType` act on the running frame.
-                StatementKind::Intrinsic { .. } | StatementKind::FreshCell { .. } => return None,
-                StatementKind::Assign { value, .. } => {
-                    if matches!(
-                        value,
-                        Rvalue::TraceHookSettings { .. }
-                            | Rvalue::Site(_)
-                            | Rvalue::MakeClosure { .. }
-                    ) {
-                        return None;
-                    }
-                }
-                StatementKind::Drop(_)
-                | StatementKind::VirtualFieldStore { .. }
-                | StatementKind::StoreGlobal { .. }
-                | StatementKind::Nop => {}
-            }
-            memory::walk_statement_type_slots(&statement.kind, &mut |_| reads_frame_types = true);
-        }
-        let terminator = block.terminator.as_ref()?;
-        match terminator {
-            // A suspension is resumed, cancelled and attributed by frame,
-            // and a call to an I/O function is one.
-            Terminator::Spawn { .. } | Terminator::Await { .. } | Terminator::Rethrow { .. } => {
-                return None;
-            }
-            Terminator::HeapCall { op, .. } if op.may_suspend() => {
-                return None;
-            }
-            terminator if super::calls_io_function(lookup, terminator) => return None,
-            Terminator::Call {
-                has_trace: true, ..
-            }
-            | Terminator::CallValue {
-                has_trace: true, ..
-            }
-            | Terminator::VirtualCall {
-                has_trace: true, ..
-            } => return None,
-            // A function that calls itself gains nothing from one more copy.
-            Terminator::Call {
-                callee:
-                    Operand::Constant(
-                        Constant::Function(func_id)
-                        | Constant::GenericFunction { func: func_id, .. },
-                    ),
-                ..
-            } if lookup.resolve_function_ref(*func_id).is_some_and(
-                |callee| matches!(callee, DeclRef::Source(loc) if Some(loc) == function),
-            ) =>
-            {
-                return None;
-            }
-            _ => {}
-        }
-        memory::walk_terminator_type_slots(terminator, &mut |_| reads_frame_types = true);
-        // A defaulted parameter's passed arm, `take` and a jump, is a copy of
-        // the bound argument in the copy, and its block merges away.
-        let takes_only = !block.statements.is_empty()
-            && block.statements.iter().all(|statement| {
-                matches!(
-                    statement.kind,
-                    StatementKind::Assign {
-                        value: Rvalue::Take(_),
-                        ..
-                    }
-                )
-            });
-        if !takes_only {
-            // A `narrow` or `widen` moves a value and a hidden trace hook is
-            // not copied: they cost nothing.
-            let free = block
-                .statements
-                .iter()
-                .filter(|statement| {
-                    matches!(
-                        statement.kind,
-                        StatementKind::Assign {
-                            value: Rvalue::Narrow(_) | Rvalue::Widen(_),
-                            ..
-                        } | StatementKind::Intrinsic {
-                            op: crate::IntrinsicOp::KeepAlive,
-                            ..
-                        }
-                    ) || statement.kind.is_hidden_trace_hook()
-                })
-                .count();
-            cost += block.statements.len() - free + 1;
-        }
-    }
-    Some((cost, reads_frame_types))
-}
-
-/// Where each of the callee's parameters gets its value from.
-struct Binding {
-    parameters: Vec<Argument>,
-}
-
-struct Argument {
-    /// The operand of the call that fills the parameter, or `None` for an
-    /// optional the call left out (`<omitted>` included).
-    operand: Option<Operand>,
-    /// Whether the parameter has a default, which the callee's entry applies
-    /// after testing the parameter with `is_omitted`.
-    optional: bool,
-}
-
-/// Lay the call's value slots over the callee's parameters, as dispatch does
-/// at run time. `None` when they do not line up.
-fn bind_arguments(callee: &Callee<'_, '_>, block: &BasicBlock) -> Option<Binding> {
-    // A direct call is in its callee's own layout; a call through a value is
-    // in the layout of the type it was checked against.
-    let (args, mut argument_layout) = match &block.terminator {
-        Some(Terminator::Call {
-            args, ntypeargs, ..
-        }) => (args[*ntypeargs..].to_vec(), None),
-        Some(Terminator::CallValue { args, layout, .. }) => (args.clone(), Some(layout.clone())),
-        _ => return None,
-    };
-    // A bound method's receiver is its first argument, ahead of the slots
-    // the call was checked against.
-    let mut args: Vec<Operand> = args;
-    if let Some(receiver) = &callee.receiver {
-        args.insert(0, receiver.clone());
-        if let Some(layout) = &mut argument_layout {
-            layout.0.insert(0, None);
-        }
-    }
-    let (declared, arity) = (&callee.declared, callee.arity);
-    if declared.len() != arity {
-        return None;
-    }
-    let slots: Vec<Option<usize>> = match &argument_layout {
-        // A compiler-synthesized call is already in the callee's layout.
-        None => (0..arity).map(Some).collect(),
-        Some(layout) => layout.map_to(declared).ok()?,
-    };
-    if argument_layout
-        .as_ref()
-        .map_or(arity, baml_type::CallLayout::len)
-        != args.len()
-    {
-        return None;
-    }
-    let parameters = slots
-        .into_iter()
-        .zip(&declared.0)
-        .map(|(slot, declared)| Argument {
-            operand: slot
-                .map(|slot| args[slot].clone())
-                .filter(|operand| !matches!(operand, Operand::Constant(Constant::OmittedArg))),
-            optional: declared.is_some(),
-        })
-        .collect();
-    Some(Binding { parameters })
 }
 
 /// Replace the call ending `site` with a copy of the callee's body, unless
@@ -2072,270 +1521,5 @@ fn type_in_caller(
         _ => ty.map_children(&mut |child| {
             type_in_caller(db, runtime, facts, child, params, args, unbound)
         }),
-    }
-}
-
-/// Rewrite a place of a closure's body that goes through the closure's
-/// capture array to go through the cell the capture holds, as the body the
-/// closure was made in names it.
-fn read_through_captured_cell(place: &mut Place, cells: &[CellId]) {
-    match place {
-        Place::Deref(cell) => {
-            if let CellId::Capture(index) = cell {
-                *cell = cells[*index];
-            }
-        }
-        Place::Field { base, .. } | Place::Index { base, .. } => {
-            read_through_captured_cell(base, cells);
-        }
-        // A closure's body names a capture bare only to hand the cell to a
-        // closure of its own, and such a body is never copied.
-        Place::Local(_) | Place::Capture(_) => {}
-    }
-}
-
-/// The caller local whose value `operand` is at the call ending `site`, and
-/// stays for as long as the callee's copy runs: the operand's own local, or
-/// the local that one was copied from earlier in the block. The copy cannot
-/// write a local of its caller, so a parameter may stand for it.
-fn argument_local(body: &MirFunctionBody, site: BlockId, operand: &Operand) -> Option<Local> {
-    let (Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))) = operand else {
-        return None;
-    };
-    let mut local = *local;
-    let statements = &body.blocks[site.0].statements;
-    // An argument is usually a temporary holding a copy of a binding.
-    if body.locals[local.0].name.is_none()
-        && let Some(definition) = statements
-            .iter()
-            .rposition(|statement| defines(&statement.kind, local))
-        && let StatementKind::Assign {
-            destination: Place::Local(_),
-            value:
-                Rvalue::Use(Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source))),
-        } = &statements[definition].kind
-        && !statements[definition + 1..]
-            .iter()
-            .any(|statement| defines(&statement.kind, *source))
-    {
-        local = *source;
-    }
-    (!body.locals[local.0].is_captured).then_some(local)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::RuntimeTy;
-
-    fn block(id: usize, statements: Vec<StatementKind>, terminator: Terminator) -> BasicBlock {
-        let mut block = BasicBlock::new(BlockId(id));
-        block.statements = statements
-            .into_iter()
-            .map(|kind| Statement { kind, span: None })
-            .collect();
-        block.terminator = Some(terminator);
-        block
-    }
-
-    fn goto(target: usize) -> Terminator {
-        Terminator::Goto {
-            target: BlockId(target),
-        }
-    }
-
-    fn fresh(local: usize) -> StatementKind {
-        StatementKind::FreshCell {
-            local: Local(local),
-            carry_value: false,
-        }
-    }
-
-    /// `_2 = closure capturing the cell of _1`.
-    fn make() -> StatementKind {
-        StatementKind::Assign {
-            destination: Place::Local(Local(2)),
-            value: Rvalue::MakeClosure {
-                lambda_idx: 0,
-                captures: vec![Operand::Copy(Place::Local(Local(1)))],
-                type_arg_templates: Vec::new(),
-            },
-        }
-    }
-
-    /// `_0 = call_value _2() -> next`.
-    fn call(next: usize) -> Terminator {
-        Terminator::CallValue {
-            has_trace: false,
-            layout: baml_type::CallLayout::default(),
-            callee: Operand::copy_local(Local(2)),
-            args: Vec::new(),
-            destination: Place::Local(Local(0)),
-            target: BlockId(next),
-            unwind: None,
-        }
-    }
-
-    fn body(blocks: Vec<BasicBlock>) -> MirFunctionBody {
-        MirFunctionBody {
-            blocks,
-            entry: BlockId(0),
-            captures: Vec::new(),
-            locals: (0..3)
-                .map(|index| LocalDecl {
-                    name: None,
-                    ty: RuntimeTy::int(),
-                    span: None,
-                    scope_span: None,
-                    is_captured: index == 1,
-                    maybe_omitted: false,
-                    checked_unknown: false,
-                })
-                .collect(),
-        }
-    }
-
-    fn known(body: &MirFunctionBody, site: usize) -> bool {
-        let db = super::contract::tests::TestDb::default();
-        let root = super::contract::tests::test_root(&db);
-        let lookup = super::contract::tests::TestLookup::new(&db, root);
-        matches!(
-            callable_of(&lookup, body, 0, BlockId(site), Local(2)),
-            Some(Callable::Closure(_))
-        )
-    }
-
-    #[test]
-    fn a_closure_called_with_its_captured_cell_still_in_place_is_known() {
-        let body = body(vec![
-            block(0, vec![fresh(1), make()], goto(1)),
-            block(1, vec![], call(2)),
-            block(2, vec![], Terminator::Return),
-        ]);
-        assert!(known(&body, 1));
-    }
-
-    #[test]
-    fn a_new_cell_between_making_and_calling_hides_the_closure() {
-        // Straight after the closure is made, in a block on the way, and
-        // right before the call.
-        for at in 0..3 {
-            let mut blocks = vec![
-                block(0, vec![fresh(1), make()], goto(1)),
-                block(1, vec![], goto(2)),
-                block(2, vec![], call(3)),
-                block(3, vec![], Terminator::Return),
-            ];
-            blocks[at].statements.push(Statement {
-                kind: fresh(1),
-                span: None,
-            });
-            assert!(!known(&body(blocks), 2), "new cell in bb{at}");
-        }
-    }
-
-    #[test]
-    fn a_new_cell_each_iteration_before_the_closure_is_made_does_not() {
-        // bb1 is a loop body: new cell, new closure, call, around again. The
-        // only way from the closure to the new cell runs the `MakeClosure`
-        // again before the next call.
-        let body = body(vec![
-            block(0, vec![], goto(1)),
-            block(1, vec![fresh(1), make()], call(2)),
-            block(
-                2,
-                vec![],
-                Terminator::Branch {
-                    condition: Operand::copy_local(Local(0)),
-                    then_block: BlockId(1),
-                    else_block: BlockId(3),
-                },
-            ),
-            block(3, vec![], Terminator::Return),
-        ]);
-        assert!(known(&body, 1));
-    }
-
-    #[test]
-    fn a_new_cell_on_the_way_around_a_loop_hides_a_closure_made_before_it() {
-        // The closure is made once, then bb1 loops: call, new cell, again.
-        let body = body(vec![
-            block(0, vec![fresh(1), make()], goto(1)),
-            block(1, vec![], call(2)),
-            block(
-                2,
-                vec![fresh(1)],
-                Terminator::Branch {
-                    condition: Operand::copy_local(Local(0)),
-                    then_block: BlockId(1),
-                    else_block: BlockId(3),
-                },
-            ),
-            block(3, vec![], Terminator::Return),
-        ]);
-        assert!(!known(&body, 1));
-    }
-
-    /// bb0 enters a loop whose body makes the closure and whose handler,
-    /// bb3, calls it. `make_block` is bb1, the loop body.
-    fn loop_with_a_handler_that_calls(mut make_block: BasicBlock) -> MirFunctionBody {
-        make_block.unwind = Some(BlockId(3));
-        body(vec![
-            block(0, vec![], goto(1)),
-            make_block,
-            block(
-                2,
-                vec![],
-                Terminator::Branch {
-                    condition: Operand::copy_local(Local(0)),
-                    then_block: BlockId(1),
-                    else_block: BlockId(4),
-                },
-            ),
-            block(3, vec![], call(4)),
-            block(4, vec![], Terminator::Return),
-        ])
-    }
-
-    #[test]
-    fn a_new_cell_then_a_throw_ahead_of_the_closure_hides_the_one_made_last_time() {
-        // Around the loop a second time, bb1 gives the cell and throws
-        // before it makes the closure: the handler calls the first one.
-        let body = loop_with_a_handler_that_calls(block(1, vec![fresh(1), make()], goto(2)));
-        assert!(!known(&body, 3));
-    }
-
-    #[test]
-    fn a_new_cell_on_the_way_back_to_a_throw_ahead_of_the_closure_hides_it() {
-        // The same, with the new cell given in bb2 on the way around, and
-        // the throw in a statement of bb1 that is not the new cell.
-        let mut body = loop_with_a_handler_that_calls(block(
-            1,
-            vec![
-                StatementKind::Assign {
-                    destination: Place::Local(Local(0)),
-                    value: Rvalue::Use(Operand::copy_local(Local(0))),
-                },
-                make(),
-            ],
-            goto(2),
-        ));
-        body.blocks[2].statements.push(Statement {
-            kind: fresh(1),
-            span: None,
-        });
-        assert!(!known(&body, 3));
-    }
-
-    #[test]
-    fn a_handler_reached_only_after_the_closure_is_made_still_knows_it() {
-        // Nothing runs ahead of the `MakeClosure` in its block, so the
-        // handler is only entered with this iteration's closure.
-        let mut body = loop_with_a_handler_that_calls(block(1, vec![make()], goto(2)));
-        body.blocks[0].statements.push(Statement {
-            kind: fresh(1),
-            span: None,
-        });
-        assert!(known(&body, 3));
     }
 }

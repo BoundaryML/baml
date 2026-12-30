@@ -29,7 +29,7 @@ use std::cmp::Ordering;
 
 use baml_base::Name;
 pub(crate) use baml_bcu::mir::passes::{
-    call_destination, count_local_defs, count_local_uses, defines, for_each_place_in_statement,
+    count_local_defs, count_local_uses, defines, for_each_place_in_statement,
     for_each_place_in_terminator, for_each_read_local_in_statement, predecessors,
     rewrite_block_ids_in_terminator, rewrite_locals_in_statement, rewrite_locals_in_terminator,
     terminator_defines, values::Liveness,
