@@ -1655,16 +1655,6 @@ impl BexScheduler {
     // Root Task Execution & Teardown
     // ========================================================================
 
-    /// Configures the statically compiled package count (`0..static_pkg_count`).
-    pub fn set_static_pkg_count(&self, count: u32) {
-        self.pkg_init.set_static_pkg_count(count);
-    }
-
-    /// Allocates a new dynamic package ID (`static_pkg_count + idx`) in `Uninit` state.
-    pub fn allocate_dynamic_package_id(&self, has_own_init: bool) -> u32 {
-        self.pkg_init.allocate_dynamic_package_id(has_own_init)
-    }
-
     /// Resolves an immediate [`TrySendOutcome`] into `(CHANNEL_WAIT_*, wake)` while
     /// marking `channel` dirty for Minor GC if a Nursery `Value` was buffered.
     #[inline]
