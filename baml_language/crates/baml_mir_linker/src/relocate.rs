@@ -11,52 +11,13 @@ use baml_bcu::{
         FuncUse, GlobalUse, ImplKey, ImplRule, MirVisitorMut, RuntimeInterfaceBound, TyTemplate,
     },
 };
-use baml_type::wire::Digest;
+use baml_type::wire::{DepSlot, Digest};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use crate::types::{
     LinkedFile, LinkedMirProgram, LinkedPackage, MirLinkError, MirPackageInput, PackageIdx,
 };
-
-/// Global-ID-addressed canonical key for exported callables across all packages.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum CanonicalFuncKey {
-    Free {
-        pkg: PackageIdx,
-        namespace: Vec<Name>,
-        name: Name,
-    },
-    Method {
-        class: TypeDefId,
-        name: Name,
-    },
-    InterfaceDefault {
-        interface: TypeDefId,
-        name: Name,
-    },
-    DefaultImplMethod {
-        interface: TypeDefId,
-        name: Name,
-    },
-    ImplMethod {
-        pkg: PackageIdx,
-        impl_key: Box<ImplKey>,
-        name: Name,
-    },
-    GlobalInit(GlobalId),
-    PackageInit(PackageIdx),
-    TestInit(PackageIdx),
-    TagThunk {
-        owner: TypeDefId,
-        member: Option<u32>,
-        index: u32,
-    },
-    FunctionTagThunk {
-        function: Box<CanonicalFuncKey>,
-        index: u32,
-    },
-}
 
 /// Prefix-sum global ID ranges for one package.
 #[derive(Clone, Debug, Default)]
@@ -90,6 +51,20 @@ struct ResolvedPackage<'a, 'm> {
     layout: PackageLayout,
     type_map: Vec<TypeDefId>,
     global_map: Vec<GlobalId>,
+}
+
+impl ResolvedPackage<'_, '_> {
+    /// Relocates out of this package. A function key holds neither files nor
+    /// function ids, so both maps may be empty to relocate only keys.
+    fn relocator<'b>(&'b self, files: &'b [BcuFileId], funcs: &'b [FuncId]) -> Relocator<'b> {
+        Relocator {
+            bound: self.bound,
+            files,
+            types: &self.type_map,
+            globals: &self.global_map,
+            funcs,
+        }
+    }
 }
 
 /// Run Phase 1 prefix sums + export resolution and Phase 2 parallel relocation.
@@ -369,18 +344,9 @@ fn canonicalize_bound(bound: &mut RuntimeInterfaceBound) {
     sort_by_name(&mut bound.assoc);
 }
 
-/// Canonicalize an [`ImplKey`] into global `TypeDefId` space: recursively sort
-/// `TyTemplate::Union` members, sort `bound.assoc` by `Name`, and sort each
-/// generic parameter's bound conjunction.
-fn canonicalize_impl_key(key: &ImplKey, type_map: &[TypeDefId]) -> ImplKey {
-    let mut relocated = key.clone();
-    TypeMap(type_map).visit_impl_key(&mut relocated);
-    canonicalize_relocated_impl_key(&mut relocated);
-    relocated
-}
-
-/// The canonicalization half of [`canonicalize_impl_key`], applied to a key
-/// whose type ids are already in global space.
+/// Canonicalize an [`ImplKey`] whose type ids are in global space: recursively
+/// sort `TyTemplate::Union` members, sort `bound.assoc` by `Name`, and sort
+/// each generic parameter's bound conjunction.
 fn canonicalize_relocated_impl_key(key: &mut ImplKey) {
     canonicalize_template(&mut key.for_ty_pattern);
     for arg in &mut key.interface_args {
@@ -400,7 +366,7 @@ fn canonicalize_param_bounds(param_bounds: &mut [Vec<RuntimeInterfaceBound>]) {
 }
 
 /// Canonicalize a relocated [`ImplRule`]: the pattern and interface args
-/// like [`canonicalize_impl_key`], plus `interface_assoc` sorted by name.
+/// like [`canonicalize_relocated_impl_key`], plus `interface_assoc` sorted by name.
 fn canonicalize_relocated_impl_rule(rule: &mut ImplRule) {
     canonicalize_template(&mut rule.for_ty_pattern);
     canonicalize_param_bounds(&mut rule.generic_param_bounds);
@@ -413,93 +379,27 @@ fn canonicalize_relocated_impl_rule(rule: &mut ImplRule) {
     sort_by_name(&mut rule.interface_assoc);
 }
 
-fn canonicalize_func_key(
-    key: &FuncKey,
-    owner: PackageIdx,
-    bound: &[PackageIdx],
-    type_map: &[TypeDefId],
-    global_map: &[GlobalId],
-) -> CanonicalFuncKey {
-    match key {
-        FuncKey::Free(wire) => {
-            let pkg = bound[wire.slot().0 as usize];
-            CanonicalFuncKey::Free {
-                pkg,
-                namespace: wire.namespace().clone(),
-                name: wire.name().clone(),
-            }
-        }
-        FuncKey::Method { class, name } => CanonicalFuncKey::Method {
-            class: type_map[class.as_usize()],
-            name: name.clone(),
-        },
-        FuncKey::InterfaceDefault { interface, name } => CanonicalFuncKey::InterfaceDefault {
-            interface: type_map[interface.as_usize()],
-            name: name.clone(),
-        },
-        FuncKey::DefaultImplMethod { interface, name } => CanonicalFuncKey::DefaultImplMethod {
-            interface: type_map[interface.as_usize()],
-            name: name.clone(),
-        },
-        FuncKey::ImplMethod {
-            slot,
-            impl_key,
-            name,
-        } => {
-            let pkg = bound[slot.0 as usize];
-            CanonicalFuncKey::ImplMethod {
-                pkg,
-                impl_key: Box::new(canonicalize_impl_key(impl_key, type_map)),
-                name: name.clone(),
-            }
-        }
-        FuncKey::GlobalInit(global_id) => {
-            CanonicalFuncKey::GlobalInit(global_map[global_id.as_usize()])
-        }
-        FuncKey::PackageInit => CanonicalFuncKey::PackageInit(owner),
-        FuncKey::TestInit => CanonicalFuncKey::TestInit(owner),
-        FuncKey::TagThunk {
-            owner: type_owner,
-            member,
-            index,
-        } => CanonicalFuncKey::TagThunk {
-            owner: type_map[type_owner.as_usize()],
-            member: *member,
-            index: *index,
-        },
-        FuncKey::FunctionTagThunk { function, index } => CanonicalFuncKey::FunctionTagThunk {
-            function: Box::new(canonicalize_func_key(
-                function, owner, bound, type_map, global_map,
-            )),
-            index: *index,
-        },
-    }
-}
-
+/// Every function of the link another package may import, by its
+/// [`Relocator::lookup_key`].
 fn build_func_exports(
     packages: &[ResolvedPackage<'_, '_>],
-) -> Result<FxHashMap<CanonicalFuncKey, FuncId>, MirLinkError> {
+) -> Result<FxHashMap<FuncKey, FuncId>, MirLinkError> {
     let mut func_exports = FxHashMap::default();
 
     for package in packages {
-        let pkg = package.pkg;
-        // Local functions always carry `DepSlot::SELF` in `Free`/`ImplMethod`.
-        let self_bound = [pkg];
-
+        let relocator = package.relocator(&[], &[]);
         for (local_id, local_func) in package.input.module.funcs.iter_locals() {
+            // Every package has its own, and none can be imported.
+            if matches!(local_func.key, FuncKey::PackageInit | FuncKey::TestInit) {
+                continue;
+            }
             let global_id = FuncId::new(package.layout.funcs.start + local_id.raw());
-            let canonical = canonicalize_func_key(
-                &local_func.key,
-                pkg,
-                &self_bound,
-                &package.type_map,
-                &package.global_map,
-            );
-            if func_exports.insert(canonical.clone(), global_id).is_some() {
+            let key = relocator.lookup_key(&local_func.key);
+            if let Some(first) = func_exports.insert(key, global_id) {
                 return Err(MirLinkError::DuplicateExport {
                     package: package.input.display_name.clone(),
                     kind: "func",
-                    detail: format!("{canonical:?}"),
+                    detail: format!("{:?} (also {first:?})", local_func.key),
                 });
             }
         }
@@ -510,16 +410,14 @@ fn build_func_exports(
 
 fn relocate_package(
     package: &ResolvedPackage<'_, '_>,
-    func_exports: &FxHashMap<CanonicalFuncKey, FuncId>,
+    func_exports: &FxHashMap<FuncKey, FuncId>,
 ) -> Result<RelocatedPackage, MirLinkError> {
     let ResolvedPackage {
         pkg,
         input,
         meta_digest,
-        bound,
         ref layout,
-        ref type_map,
-        ref global_map,
+        ..
     } = *package;
     let m = input.module;
 
@@ -535,23 +433,17 @@ fn relocate_package(
         ));
     }
     for import_key in m.funcs.imports() {
-        let canonical = canonicalize_func_key(import_key, pkg, bound, type_map, global_map);
-        let global_id = func_exports.get(&canonical).copied().ok_or_else(|| {
+        let key = package.relocator(&[], &[]).lookup_key(import_key);
+        let global_id = func_exports.get(&key).copied().ok_or_else(|| {
             MirLinkError::UnresolvedFuncImport {
                 package: input.display_name.clone(),
-                detail: format!("{canonical:?}"),
+                detail: format!("{key:?}"),
             }
         })?;
         func_map.push(global_id);
     }
 
-    let ctx = Relocator {
-        bound,
-        files: &file_map,
-        types: type_map,
-        globals: global_map,
-        funcs: &func_map,
-    };
+    let ctx = package.relocator(&file_map, &func_map);
 
     // 2. Relocate all tables and metadata into global ID space.
     let files = m
@@ -632,16 +524,6 @@ fn relocate_package(
     })
 }
 
-/// Maps package-local type ids to global ids; the only ids an [`ImplKey`]
-/// carries.
-struct TypeMap<'a>(&'a [TypeDefId]);
-
-impl MirVisitorMut for TypeMap<'_> {
-    fn visit_type_def(&mut self, id: &mut TypeDefId) {
-        *id = self.0[id.as_usize()];
-    }
-}
-
 /// Rewrites every package-local id (file, type, global, func) to its global
 /// id. Relocation is pure id mapping, except that impl keys and impl rules are
 /// canonicalized after their ids are mapped.
@@ -665,6 +547,27 @@ impl Relocator<'_> {
 
     fn func(&self, id: FuncId) -> FuncId {
         self.funcs[id.as_usize()]
+    }
+
+    fn slot(&self, slot: DepSlot) -> DepSlot {
+        DepSlot(self.bound[slot.0 as usize].raw())
+    }
+
+    /// `key` as every package of the link spells it: its ids are global, and
+    /// its [`DepSlot`] is the [`PackageIdx`] of the package it names. Only for
+    /// matching imports to exports; a relocated function keeps its own slots.
+    fn lookup_key(&self, key: &FuncKey) -> FuncKey {
+        let mut key = self.relocated(key, Self::visit_func_key);
+        let mut named = &mut key;
+        while let FuncKey::FunctionTagThunk { function, .. } = named {
+            named = function;
+        }
+        match named {
+            FuncKey::Free(name) => *name = name.map_key(|slot| self.slot(*slot)),
+            FuncKey::ImplMethod { slot, .. } => *slot = self.slot(*slot),
+            _ => {}
+        }
+        key
     }
 
     /// Clone `item` and relocate the copy with `walk`.
@@ -706,8 +609,7 @@ impl MirVisitorMut for Relocator<'_> {
 
     fn visit_rvalue(&mut self, rvalue: &mut baml_bcu::mir::Rvalue) {
         if let baml_bcu::mir::Rvalue::PackageConst(slot) = rvalue {
-            let target_pkg = self.bound[slot.0 as usize];
-            *slot = baml_type::wire::DepSlot(target_pkg.raw());
+            *slot = self.slot(*slot);
         }
         self.super_rvalue(rvalue);
     }
