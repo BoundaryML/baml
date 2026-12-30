@@ -22,7 +22,7 @@ import (
 
 	baml_sdk "baml.local/sdk/baml_sdk"
 	"baml.local/sdk/baml_sdk/baml"
-	baml_go "github.com/boundaryml/baml-go"
+	baml_go "baml.local/sdk/baml_sdk/baml_go"
 )
 
 func bamlError(t *testing.T, err error) *baml_go.BamlError {

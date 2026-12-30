@@ -406,6 +406,16 @@ pub fn for_each_child(kind: &InferTy, mut visit: impl FnMut(&Ty)) {
 }
 
 impl InferTy {
+    /// [`crate::Ty::is_concrete`] for the interned kind. A live inference
+    /// variable can still become any type, so it is not concrete yet.
+    pub fn is_concrete(&self) -> bool {
+        crate::family_is_concrete!(
+            self,
+            InferTy,
+            InferTy::InferVar { .. } | InferTy::FreshEnumVariant(..)
+        )
+    }
+
     /// Rebuilds this kind with every direct child type replaced by
     /// `f(child)` (satellite-nested children included) - the rebuild dual of
     /// [`for_each_child`]. Leaf kinds clone unchanged. Callers intern the

@@ -204,8 +204,8 @@ fn emit_binding_in(
     let callback_type_var = |name: &str| {
         if effect_params.iter().any(|param| param == name) {
             Some(quote! {
-                ::baml_bridge::baml_value::internal::leaf_ty(
-                    ::baml_bridge::wire::baml_ty::Ty::Unknown(::baml_bridge::wire::BamlTyUnknown {}),
+                crate::baml_bridge::baml_value::internal::leaf_ty(
+                    crate::baml_bridge::wire::baml_ty::Ty::Unknown(crate::baml_bridge::wire::BamlTyUnknown {}),
                 )
             })
         } else {
@@ -276,7 +276,7 @@ fn emit_binding_in(
                 let marker_ident = format_ident!("{marker_name}");
                 let _ = host_params;
                 callable_generic_decls.push(quote! {
-                    #cb_ident: ::baml_bridge::HostCallback<
+                    #cb_ident: crate::baml_bridge::HostCallback<
                         #args_tuple, #ret, #marker_ident, Throws = #cb_throws
                     >
                 });
@@ -320,7 +320,7 @@ fn emit_binding_in(
             // so this ties the two together — the caller's closure determines
             // both.
             callable_generic_decls.push(quote! {
-                #cb_ident: ::baml_bridge::HostCallback<
+                #cb_ident: crate::baml_bridge::HostCallback<
                     #args_tuple, #ret, #marker_ident, Throws = #cb_throws
                 >
             });
@@ -331,7 +331,7 @@ fn emit_binding_in(
                     #arg_name,
                     #param,
                     &[#(#host_params),*],
-                    ::baml_bridge::host_value::CallableTy::new(
+                    crate::baml_bridge::host_value::CallableTy::new(
                         ::std::vec![#(#wire_params),*],
                         #wire_ret,
                         #wire_throws,
@@ -370,10 +370,10 @@ fn emit_binding_in(
             // value, `None` for explicit null, or `Unset` to let the
             // engine evaluate the default.
             params.push(quote! {
-                #param: impl ::std::convert::Into<::baml_bridge::OptionalArg<#ty>>
+                #param: impl ::std::convert::Into<crate::baml_bridge::OptionalArg<#ty>>
             });
             converts.push(quote! {
-                let #param = ::std::convert::Into::<::baml_bridge::OptionalArg<#ty>>::into(#param);
+                let #param = ::std::convert::Into::<crate::baml_bridge::OptionalArg<#ty>>::into(#param);
             });
             argument_stmts.push(quote! { #arguments.optional(#arg_name, &#param, &#slot)?; });
         } else {
@@ -434,16 +434,20 @@ fn emit_binding_in(
         Receiver::RefSelf => quote! { &self, },
     };
     let binding = |binding| idents::ident(names.binding(callable, binding));
-    let sync_name = binding(Binding::Sync);
-    let async_name = binding(Binding::Async);
-    let sync_options_name = binding(Binding::SyncWithOptions);
-    let async_options_name = binding(Binding::AsyncWithOptions);
+    let fn_name = binding(Binding::Direct);
+    let options_name = binding(Binding::DirectWithOptions);
+    let is_async = ctx.analysis.client_mode == crate::ClientMode::Async;
+    let async_kw = if is_async {
+        quote! { async }
+    } else {
+        TokenStream::new()
+    };
     let mut control_name = "baml".to_string();
     while param_names.contains(&control_name.as_str()) {
         control_name.push('_');
     }
     let control = idents::ident(&control_name);
-    let result_ty = quote! { ::std::result::Result<#ret, ::baml_bridge::Error<#throws>> };
+    let result_ty = quote! { ::std::result::Result<#ret, crate::baml_bridge::Error<#throws>> };
     // The receiver counts toward clippy's tally (`self` is one of the
     // `fn_decl` inputs), so it counts here too.
     let arg_count = function.arguments.len() + usize::from(matches!(receiver, Receiver::RefSelf));
@@ -491,14 +495,14 @@ fn emit_binding_in(
                 .flatten()
                 .filter(|interface| ctx.analysis.is_emitted(interface))
                 .map(|interface| crate::translate_ty::type_path(interface, ctx.analysis));
-            quote! { #ident: ::baml_bridge::BamlValue #(+ #traits)* }
+            quote! { #ident: crate::baml_bridge::BamlValue #(+ #traits)* }
         })
         .chain(effect_params.iter().map(|param| {
             let ident = idents::ident(param);
             if native {
-                quote! { #ident: ::baml_bridge::BamlThrows }
+                quote! { #ident: crate::baml_bridge::BamlThrows }
             } else {
-                quote! { #ident: ::baml_bridge::BamlValue }
+                quote! { #ident: crate::baml_bridge::BamlValue }
             }
         }))
         .collect();
@@ -516,11 +520,11 @@ fn emit_binding_in(
             quote! {
                 (
                     #param,
-                    <#ident as ::baml_bridge::baml_value::internal::__BamlValuePrivate>::baml_ty(),
+                    <#ident as crate::baml_bridge::baml_value::internal::__BamlValuePrivate>::baml_ty(),
                 )
             }
         });
-        quote! { ::baml_bridge::encode::type_args(::std::vec![#(#entries),*]) }
+        quote! { crate::baml_bridge::encode::type_args(::std::vec![#(#entries),*]) }
     };
 
     if native_backend {
@@ -555,12 +559,7 @@ fn emit_binding_in(
                 .collect(),
             CallableId::Function(_) => own_params,
         };
-        let crate::native::Bodies {
-            sync,
-            async_,
-            sync_with,
-            async_with,
-        } = crate::native::function_bodies(
+        let crate::native::Bodies { call, call_with } = crate::native::function_bodies(
             &library_fqn,
             receiver_value.as_ref(),
             &native_params,
@@ -576,79 +575,47 @@ fn emit_binding_in(
             #(#doc_attrs)*
             #too_many_arguments_attr
             #schema_method_name_attr
-            pub fn #sync_name #generics_decl (#self_param #(#params),*) -> #result_ty {
-                #sync
-            }
-
-            #(#doc_attrs)*
-            #too_many_arguments_attr
-            #schema_method_name_attr
-            pub async fn #async_name #generics_decl (#self_param #(#params),*) -> #result_ty {
-                #async_
+            pub #async_kw fn #fn_name #generics_decl (#self_param #(#params),*) -> #result_ty {
+                #call
             }
 
             #(#doc_attrs)*
             #[allow(clippy::too_many_arguments)]
             #schema_method_name_attr
-            pub fn #sync_options_name #generics_decl (#self_param #(#params,)* #control: impl ::std::convert::Into<crate::BamlOptions>) -> #result_ty {
-                #sync_with
-            }
-
-            #(#doc_attrs)*
-            #[allow(clippy::too_many_arguments)]
-            #schema_method_name_attr
-            pub async fn #async_options_name #generics_decl (#self_param #(#params,)* #control: impl ::std::convert::Into<crate::BamlOptions>) -> #result_ty {
-                #async_with
+            pub #async_kw fn #options_name #generics_decl (#self_param #(#params,)* #control: impl ::std::convert::Into<crate::BamlOptions>) -> #result_ty {
+                #call_with
             }
         });
     }
 
+    let (invoke_fn, await_suffix) = if is_async {
+        (quote! { invoke_with_options }, quote! { .await })
+    } else {
+        (quote! { invoke_sync_with_options }, TokenStream::new())
+    };
     let controlled_bindings = quote! {
         #(#doc_attrs)*
         #[allow(clippy::too_many_arguments)]
         #schema_method_name_attr
-        pub fn #sync_options_name #generics_decl (#self_param #(#params,)* #control: impl ::std::convert::Into<crate::BamlOptions>) -> #result_ty {
-            crate::_runtime::ensure_init().map_err(::baml_bridge::Error::Sdk)?;
-            let invocation_options: ::baml_bridge::invocation::InvocationOptions = ::std::convert::Into::<crate::BamlOptions>::into(#control).into();
-            ::baml_bridge::runtime::invoke_sync_with_options(#fqn, |#arguments| {
+        pub #async_kw fn #options_name #generics_decl (#self_param #(#params,)* #control: impl ::std::convert::Into<crate::BamlOptions>) -> #result_ty {
+            crate::_runtime::ensure_init().map_err(crate::baml_bridge::Error::Sdk)?;
+            let invocation_options: crate::baml_bridge::invocation::InvocationOptions = ::std::convert::Into::<crate::BamlOptions>::into(#control).into();
+            crate::baml_bridge::runtime::#invoke_fn(#fqn, |#arguments| {
                 #(#converts)*
                 #(#argument_stmts)*
                 ::std::result::Result::Ok(#type_args_expr)
-            }, invocation_options)
-        }
-        #(#doc_attrs)*
-        #[allow(clippy::too_many_arguments)]
-        #schema_method_name_attr
-        pub async fn #async_options_name #generics_decl (#self_param #(#params,)* #control: impl ::std::convert::Into<crate::BamlOptions>) -> #result_ty {
-            crate::_runtime::ensure_init().map_err(::baml_bridge::Error::Sdk)?;
-            let invocation_options: ::baml_bridge::invocation::InvocationOptions = ::std::convert::Into::<crate::BamlOptions>::into(#control).into();
-            ::baml_bridge::runtime::invoke_with_options(#fqn, |#arguments| {
-                #(#converts)*
-                #(#argument_stmts)*
-                ::std::result::Result::Ok(#type_args_expr)
-            }, invocation_options).await
+            }, invocation_options)#await_suffix
         }
     };
-    let sync_body = if fqn == "trace.current_context" {
-        quote! { ::baml_bridge::invocation::current_context() }
+    let call_body = if fqn == "trace.current_context" {
+        quote! { crate::baml_bridge::invocation::current_context() }
     } else {
         quote! {
-            ::baml_bridge::runtime::invoke_sync_with_options(#fqn, |#arguments| {
+            crate::baml_bridge::runtime::#invoke_fn(#fqn, |#arguments| {
                 #(#converts)*
                 #(#argument_stmts)*
                 ::std::result::Result::Ok(#type_args_expr)
-            }, ::baml_bridge::invocation::InvocationOptions::default())
-        }
-    };
-    let async_body = if fqn == "trace.current_context" {
-        quote! { ::baml_bridge::invocation::current_context() }
-    } else {
-        quote! {
-            ::baml_bridge::runtime::invoke_with_options(#fqn, |#arguments| {
-                #(#converts)*
-                #(#argument_stmts)*
-                ::std::result::Result::Ok(#type_args_expr)
-            }, ::baml_bridge::invocation::InvocationOptions::default()).await
+            }, crate::baml_bridge::invocation::InvocationOptions::default())#await_suffix
         }
     };
 
@@ -656,17 +623,9 @@ fn emit_binding_in(
         #(#doc_attrs)*
         #too_many_arguments_attr
         #schema_method_name_attr
-        pub fn #sync_name #generics_decl (#self_param #(#params),*) -> #result_ty {
-            crate::_runtime::ensure_init().map_err(::baml_bridge::Error::Sdk)?;
-            #sync_body
-        }
-
-        #(#doc_attrs)*
-        #too_many_arguments_attr
-        #schema_method_name_attr
-        pub async fn #async_name #generics_decl (#self_param #(#params),*) -> #result_ty {
-            crate::_runtime::ensure_init().map_err(::baml_bridge::Error::Sdk)?;
-            #async_body
+        pub #async_kw fn #fn_name #generics_decl (#self_param #(#params),*) -> #result_ty {
+            crate::_runtime::ensure_init().map_err(crate::baml_bridge::Error::Sdk)?;
+            #call_body
         }
 
         #controlled_bindings
@@ -675,7 +634,7 @@ fn emit_binding_in(
 
 /// The Rust pieces a `(…) -> R` callable parameter contributes: the
 /// closure's argument-tuple and return types for the [`HostCallback`] bound
-/// (`::baml_bridge::HostCallback`), plus one [`HostParam`] descriptor per
+/// (`crate::baml_bridge::HostCallback`), plus one [`HostParam`] descriptor per
 /// callable parameter that the dispatcher slots incoming BAML args against.
 struct CallableParts {
     /// `(A1, A2, …)` — the closure's argument tuple (`(A,)` for one arg,
@@ -775,7 +734,7 @@ fn translate_callable(
         // dispatcher's "missing argument" diagnostic.
         let name = param.name.as_ref().map_or("", baml_base::Name::as_str);
         host_params.push(quote! {
-            ::baml_bridge::HostParam { name: #name, optional: #optional }
+            crate::baml_bridge::HostParam { name: #name, optional: #optional }
         });
     }
     // A one-element tuple needs its trailing comma; the parenthesized form

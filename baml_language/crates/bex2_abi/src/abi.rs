@@ -20,6 +20,26 @@ use bex2_heap_types::{
     ThinPtr, TruncatedTypeTag, TypeObject, Value, ValueHeaderFlags, usize_from_u64,
 };
 
+/// Stores `value` through the C-ABI out-pointer `out`, or does nothing when the
+/// caller passed null because it does not want the result.
+///
+/// `value` is evaluated whether or not `out` is null. `T: Copy` means the store
+/// never drops what the slot held, so the slot may be uninitialized.
+///
+/// # Safety
+///
+/// `out` must be null, or aligned for `T` and valid for writes of
+/// `size_of::<T>()` bytes. No other thread may access the slot during the call.
+#[inline(always)]
+#[allow(clippy::inline_always)]
+pub unsafe fn write_out<T: Copy>(out: *mut T, value: T) {
+    if !out.is_null() {
+        // SAFETY: `out` is not null, so the caller guarantees it is aligned and
+        // valid for writes.
+        unsafe { *out = value };
+    }
+}
+
 // ============================================================================
 // Exported Linker Symbols
 // ============================================================================

@@ -278,7 +278,7 @@ impl<'db> ModuleInterner<'db> {
             let bcu_id = BcuFileId::new(u32::try_from(files.len()).expect("files fit u32"));
             let rel_path = artifact_source_path(db, file);
             files.push(rel_path.clone());
-            file_line_starts.push(build_line_starts(file.text(db)));
+            file_line_starts.push(build_line_starts(file.written_text(db)));
             file_sources.push(Some(file));
             file_by_id.insert(file.file_id(db), bcu_id);
             file_by_root_path.insert((file.source_root(db), rel_path), bcu_id);
@@ -935,7 +935,7 @@ impl<'db> ModuleInterner<'db> {
         let id = BcuFileId::new(u32::try_from(self.files.len()).expect("files fit u32"));
         self.files.push(rel_path.clone());
         self.file_line_starts
-            .push(build_line_starts(file.text(self.db)));
+            .push(build_line_starts(file.written_text(self.db)));
         if file_root != self.root {
             let dep = self.deps.slot(self.db, file_root);
             self.foreign_file_owners.push((id, dep));
@@ -967,10 +967,13 @@ impl<'db> ModuleInterner<'db> {
                 .find(|&f| f.file_id(self.db) == span.file_id)?;
             self.intern_file(found)
         };
+        // Artifacts have the places of the file on disk.
+        let range = self.file_sources[file.as_usize()]
+            .map_or(span.range, |file| file.written_range(self.db, span.range));
         Some(BcuSpan::new(
             file,
-            u32::from(span.range.start()),
-            u32::from(span.range.end()),
+            u32::from(range.start()),
+            u32::from(range.end()),
         ))
     }
 

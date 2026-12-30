@@ -338,7 +338,11 @@ fn resolve_stdlib_dir() -> Option<PathBuf> {
 ///
 /// Returns `Err` when the client sent `exit` before completing `shutdown`
 /// (the LSP lifecycle's abnormal termination), so the process exits nonzero.
-pub fn run_server(workspace_roots: Vec<PathBuf>) -> anyhow::Result<()> {
+/// `macros` runs the macros of the packages it checks.
+pub fn run_server(
+    workspace_roots: Vec<PathBuf>,
+    macros: baml_lsp::MacroExpander,
+) -> anyhow::Result<()> {
     let workspace_roots = absolutize_workspace_roots(workspace_roots)?;
 
     // Tracing → stderr so vscode-languageclient captures it in the "BAML
@@ -377,7 +381,9 @@ pub fn run_server(workspace_roots: Vec<PathBuf>) -> anyhow::Result<()> {
     if let Some(dir) = &stdlib_dir {
         tracing::info!(path = %dir.display(), "stdlib stubs directory");
     }
-    let state = GlobalState::with_fs(Executors::native_default(), stdlib_dir, Arc::new(NativeFs));
+    let mut state =
+        GlobalState::with_fs(Executors::native_default(), stdlib_dir, Arc::new(NativeFs));
+    state.set_macro_expander(macros);
     let runtime = LspRuntime::new(state)?;
 
     // Outbound LSP frames: bounded and charged against one process budget;

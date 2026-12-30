@@ -38,6 +38,12 @@ pub(crate) struct NativeBuildConfig<'a> {
     pub runtime_lib: Option<&'a Path>,
     pub std_lib_dir: Option<&'a Path>,
     pub rust: RustOptions,
+    /// Whether this is a program that runs macros, whose own folder the user does
+    /// not know.
+    pub for_macros: bool,
+    /// Whether the tools and libraries that environment variables name (`BAML_CC`,
+    /// `BAML_RUNTIME_LIB`) are for another target.
+    pub ignore_env: bool,
     pub reporter: &'a Reporter,
 }
 
@@ -117,10 +123,14 @@ pub(crate) fn build_native_artifact(
             .map_err(|error| anyhow!("compilation failed: {error}"))
     };
 
-    let runtime_lib = native_link::resolve_runtime_lib(config.runtime_lib, config.target_triple)?;
+    let runtime_lib = native_link::resolve_runtime_lib(
+        config.runtime_lib,
+        config.target_triple,
+        config.ignore_env,
+    )?;
     let home = rust::home_of(db, root);
     let ReachableRust { packages, all } = reachable_rust(db, root, &home, linked, roots)?;
-    let (object, extras) = if packages.is_empty() {
+    let (object, mut extras) = if packages.is_empty() {
         config
             .reporter
             .spin("Compiling", format!("BAML ({})", config.target_triple));
@@ -144,17 +154,20 @@ pub(crate) fn build_native_artifact(
         });
         (object?, extras?)
     };
+    extras.ignore_env = config.ignore_env;
 
     let mut std_libs = native_link::resolve_std_libs(
         object.needed_rust_crates.iter().map(String::as_str),
         config.std_lib_dir,
         &runtime_lib,
         config.target_triple,
+        config.ignore_env,
     )?;
     if object.reaches_runtime_compile {
         std_libs.push(native_link::resolve_native_compiler_lib(
             &runtime_lib,
             config.target_triple,
+            config.ignore_env,
         )?);
     }
     let artifact = match output_kind {
@@ -263,17 +276,20 @@ pub(crate) fn build_native_boundary_shared_library(
             });
     std::fs::write(&manifest_path, &manifest_obj)?;
     extras.objects.push(manifest_path);
+    extras.ignore_env = config.ignore_env;
 
     let mut std_libs = native_link::resolve_std_libs(
         object.needed_rust_crates.iter().map(String::as_str),
         config.std_lib_dir,
         &boundary_lib,
         config.target_triple,
+        config.ignore_env,
     )?;
     if object.reaches_runtime_compile {
         std_libs.push(native_link::resolve_native_compiler_lib(
             &boundary_lib,
             config.target_triple,
+            config.ignore_env,
         )?);
     }
 

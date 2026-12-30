@@ -86,9 +86,6 @@ pub enum TokenKind {
     #[token("interface")]
     Interface,
     #[group(keyword)]
-    #[token("implements")]
-    Implements,
-    #[group(keyword)]
     #[token("implement")]
     Implement,
     #[group(keyword)]
@@ -146,9 +143,6 @@ pub enum TokenKind {
     #[token("catch_all")]
     CatchAll,
     #[group(keyword)]
-    #[token("throws")]
-    Throws,
-    #[group(keyword)]
     #[token("spawn")]
     Spawn,
     #[group(keyword)]
@@ -179,6 +173,15 @@ pub enum TokenKind {
     // ----- contextual keywords: a name anywhere the grammar does not give
     // ----- them meaning. Logos prefers a `#[token]` over a regex of the same
     // ----- length, so these win over `Word`; a longer word (`typed`) is a `Word`.
+    /// Opens an implementation only before the interface it implements; see
+    /// the parser's `at_implements_head`.
+    #[group(contextual)]
+    #[token("implements")]
+    Implements,
+    /// Opens a clause only after a return type. Never the first name of a type.
+    #[group(contextual)]
+    #[token("throws")]
+    Throws,
     #[group(contextual)]
     #[token("type")]
     Type,
@@ -239,6 +242,14 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("inline")]
     Inline,
+    /// `macro function`: a function that runs while compiling.
+    #[group(contextual)]
+    #[token("macro")]
+    Macro,
+    /// `quote { … }`: code as a value. A name before anything but a `{`.
+    #[group(contextual)]
+    #[token("quote")]
+    Quote,
 
     // ----- punctuation. `>>`, `>>=` and `??` are deliberately absent (see
     // ----- `crate::ops`); `${` is only produced inside template text.
@@ -454,13 +465,13 @@ pub enum TokenKind {
     #[describe = "closing backtick"]
     BacktickEnd,
 
-    // ----- invalid: lexed, but not as anything the grammar has -----------------
-    /// A `#` that does not open a `#!` line: one token, so the blanks after it
-    /// stay trivia and a newline is still seen.
-    #[group(invalid)]
-    #[describe = "`#`"]
+    /// The `#` of a `#[macro]`: one that does not open a `#!` line. It is one
+    /// token, so the blanks after it stay trivia and a newline is still seen.
+    #[group(punct)]
     #[token("#", hash)]
     Hash,
+
+    // ----- invalid: lexed, but not as anything the grammar has -----------------
     /// A `"…` with no closing quote before the end of the text.
     #[group(invalid)]
     #[describe = "unclosed string literal"]
@@ -656,13 +667,11 @@ pub mod sets {
             TokenKind::Enum,
             TokenKind::Function,
             TokenKind::Interface,
-            TokenKind::Implements,
             TokenKind::Implement,
             TokenKind::Extends,
             TokenKind::Requires,
             TokenKind::Spawn,
             TokenKind::Await,
-            TokenKind::Throws,
         ]));
     }
 }

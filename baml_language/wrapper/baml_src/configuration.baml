@@ -52,6 +52,7 @@ class ProjectConfiguration {
                             "language",
                             "recipe",
                             "naming_convention",
+                            "client_mode",
                             "destination",
                             "sdk_import_path",
                             "package_name",

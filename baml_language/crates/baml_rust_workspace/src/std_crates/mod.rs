@@ -308,6 +308,7 @@ mod tests {
             dependencies: Dependencies::default(),
             rows: PackageInterface::default(),
             inline_mir: baml_bcu::InlineMirSection::default(),
+            quote_files: Vec::new(),
         }
     }
 

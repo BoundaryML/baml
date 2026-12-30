@@ -21,8 +21,8 @@ import (
 	baml_sdk "baml.local/sdk/baml_sdk"
 	"baml.local/sdk/baml_sdk/baml"
 	"baml.local/sdk/baml_sdk/native"
-	baml_go "github.com/boundaryml/baml-go"
-	"github.com/boundaryml/baml-go/bamllib"
+	baml_go "baml.local/sdk/baml_sdk/baml_go"
+	"baml.local/sdk/baml_sdk/baml_go/bamllib"
 )
 
 func lib(t *testing.T) *bamllib.Library {

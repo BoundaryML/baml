@@ -53,6 +53,7 @@ baml_native_compiler = { path = "crates/baml_native_compiler" }
 baml_wasm = { path = "crates/baml_wasm" }
 baml_wasm_compiler = { path = "crates/baml_wasm_compiler" }
 bex2_wasm = { path = "crates/bex2_wasm" }
+baml_macros = { path = "crates/baml_macros" }
 baml_mir_linker = { path = "crates/baml_mir_linker" }
 baml_type = { path = "crates/baml_type", default-features = false }
 baml_type_runtime = { path = "crates/baml_type_runtime" }
@@ -210,7 +211,6 @@ fancy-regex = { version = "0.19" }
 ignore = { version = "0.4" }
 base64 = "0.22"
 # LZ4 frames compress the bytecode that generated SDKs embed.
-lz4_flex = { version = "0.13" }
 reqwest = { version = "0.13.1", default-features = false, features = [
   "stream",
 ] }

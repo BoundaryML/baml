@@ -1,6 +1,6 @@
 //! Shared TypeScript SDK emitter. Produces a structurally correct
 //! `baml_sdk/` tree from a `SymbolPool`: one `index.ts` per namespace
-//! directory, plus `_inlinedbaml.ts` and `_typemap.ts` at the SDK root.
+//! directory, plus the native runtime and codec modules at the SDK root.
 //!
 //! Every BAML top renders to real TS: `export class` with a typed
 //! constructor, `export enum`, `export type` aliases, and
@@ -30,11 +30,11 @@ use std::{
     path::PathBuf,
 };
 
-pub use baml_sdkgen_types::{Backend, NamingConvention, OutputType, SkipWarning};
+pub use baml_sdkgen_types::{Backend, ClientMode, NamingConvention, OutputType, SkipWarning};
 use baml_sdkgen_types::{Name, RuntimeImport, SymbolPool, public_interface_tokens};
 
 use crate::{
-    emit::{build_emitted, typemap_file::render_typemap_module},
+    emit::build_emitted,
     leaf::{LeafBody, group_and_sort, render_index_ts_with},
     routing::{LeafPath, route},
 };
@@ -58,6 +58,7 @@ fn render_interface_tokens(tokens: impl Iterator<Item = Name>) -> String {
 pub struct GeneratorConfig {
     runtime_package: &'static str,
     backend: Backend,
+    client_mode: ClientMode,
 }
 
 impl GeneratorConfig {
@@ -65,6 +66,7 @@ impl GeneratorConfig {
         Self {
             runtime_package,
             backend: Backend::Native,
+            client_mode: ClientMode::Async,
         }
     }
 
@@ -73,6 +75,15 @@ impl GeneratorConfig {
     #[must_use]
     pub const fn with_backend(self, backend: Backend) -> Self {
         Self { backend, ..self }
+    }
+
+    /// The same target with another calling mode (`async` or `sync`).
+    #[must_use]
+    pub const fn with_client_mode(self, client_mode: ClientMode) -> Self {
+        Self {
+            client_mode,
+            ..self
+        }
     }
 }
 
@@ -102,34 +113,6 @@ fn banner(runtime_package: &str) -> String {
     )
 }
 
-/// Build a TypeScript SDK output tree for `pool`. Returned
-/// paths are relative to the `baml_sdk/` output root.
-pub fn to_source_code(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    naming_convention: NamingConvention,
-    config: GeneratorConfig,
-) -> HashMap<PathBuf, String> {
-    to_source_code_with_metadata(pool, baml_bytecode, None, naming_convention, config)
-}
-
-pub fn to_source_code_with_metadata(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    embedded_baml_toml: Option<&str>,
-    naming_convention: NamingConvention,
-    config: GeneratorConfig,
-) -> HashMap<PathBuf, String> {
-    generate(
-        pool,
-        baml_bytecode,
-        embedded_baml_toml,
-        naming_convention,
-        config,
-    )
-    .files
-}
-
 /// Generated TypeScript file tree, plus the functions the native back end
 /// left to a throwing binding.
 pub struct GeneratedTypeScriptSdk {
@@ -137,11 +120,10 @@ pub struct GeneratedTypeScriptSdk {
     pub skipped: Vec<SkipWarning>,
 }
 
-/// Build the TypeScript SDK with any back end (`config.with_backend`).
+/// Build the TypeScript SDK with any back end (`config.with_backend`). The
+/// returned paths are relative to the `baml_sdk/` output root.
 pub fn generate(
     pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    embedded_baml_toml: Option<&str>,
     naming_convention: NamingConvention,
     config: GeneratorConfig,
 ) -> GeneratedTypeScriptSdk {
@@ -208,7 +190,7 @@ pub fn generate(
     }
 
     // Build the populated-leaf bodies.
-    let triples = build_emitted(pool, Some(projected), &exported);
+    let triples = build_emitted(pool, Some(projected), &exported, config.client_mode);
     let mut bodies: BTreeMap<LeafPath, LeafBody> = group_and_sort(triples);
     let native =
         (config.backend == Backend::Native).then(|| native::NativeCtx::build(pool, &exported));
@@ -268,10 +250,16 @@ pub fn generate(
         PathBuf::from("_invocation.ts"),
         include_str!("invocation_facade.ts").replace("__RUNTIME__", &root_runtime_spec),
     );
-    out.insert(
-        PathBuf::from("experimental.ts"),
-        include_str!("experimental_facade.ts").replace("__RUNTIME__", &root_runtime_spec),
-    );
+    let exp_ts = match config.client_mode {
+        ClientMode::Async => {
+            include_str!("experimental_facade.ts").replace("__RUNTIME__", &root_runtime_spec)
+        }
+        ClientMode::Sync => include_str!("experimental_facade.ts")
+            .replace("__RUNTIME__", &root_runtime_spec)
+            .replace("_invoke", "_invokeSync")
+            .replace("=> Promise<unknown>;", "=> unknown;"),
+    };
+    out.insert(PathBuf::from("experimental.ts"), exp_ts);
     let root = out
         .get_mut(&PathBuf::from("index.ts"))
         .expect("root module");
@@ -294,20 +282,6 @@ pub fn generate(
         out.insert(
             PathBuf::from("_baml_codecs.ts"),
             native::render_codecs(ctx, &bodies),
-        );
-    } else {
-        out.insert(
-            PathBuf::from("_inlinedbaml.ts"),
-            render_inlinedbaml(baml_bytecode, embedded_baml_toml),
-        );
-        out.insert(
-            PathBuf::from("_typemap.ts"),
-            render_typemap_module(
-                &bodies,
-                "baml_sdk",
-                config.runtime_package,
-                &baml_sdkgen_types::ProgramDescriptor::describe(pool).encode_embedded(),
-            ),
         );
     }
 
@@ -349,28 +323,6 @@ fn init_ts_path(dir: &[String]) -> PathBuf {
     }
     path.push("index.ts");
     path
-}
-
-fn render_inlinedbaml(bytecode: &[u8], embedded_baml_toml: Option<&str>) -> String {
-    // The bytecode ships as one line of encoded bytecode (see
-    // `baml_sdkgen_types::embedded_bytecode_base64`) rather than a decimal
-    // `new Uint8Array([...])` literal, which cost up to 5 source characters
-    // per byte (~3.8 on average, measured). BYTECODE is passed to
-    // `initializeRuntimeFromBlob` as a string, and the bridge decodes it
-    // natively.
-    //
-    // Size matters here beyond disk: bundlers and the Cloudflare Workers test
-    // pool move this module around as a unit, and workerd caps a single
-    // WebSocket message at 1 MiB — a large enough program made the pool drop
-    // the connection with a 1009 "Message is too large".
-    let encoded = baml_sdkgen_types::embedded_bytecode_base64(bytecode);
-    let mut out = String::with_capacity(encoded.len() + 512);
-    let _ = writeln!(out, "export const BYTECODE = \"{encoded}\";");
-    let manifest = embedded_baml_toml
-        .map(ts_string)
-        .unwrap_or_else(|| "undefined".to_string());
-    let _ = writeln!(out, "export const BAML_TOML = {manifest};");
-    out
 }
 
 /// Render `s` as a TypeScript double-quoted string literal. JS escaping

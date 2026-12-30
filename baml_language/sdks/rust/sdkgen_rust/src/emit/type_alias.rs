@@ -36,7 +36,7 @@ pub(crate) fn emit(
         return Ok(quote! {
             /// An untyped JSON value: BAML's `json`, as `serde_json::Value`
             /// (see `baml_bridge::Json` for how numbers cross).
-            pub type #ident = ::baml_bridge::Json;
+            pub type #ident = crate::baml_bridge::Json;
         });
     }
     if ctx.analysis.is_newtype_alias(name) {
@@ -77,26 +77,26 @@ fn newtype(name: &Name, alias: &TypeAlias, ctx: &TyCtx<'_>) -> Result<TokenStrea
         crate::native::newtype_impls(name, &ident, &alias.resolves_to, ctx)
     } else {
         quote! {
-            impl ::baml_bridge::baml_value::internal::__BamlValuePrivate for #ident {
+            impl crate::baml_bridge::baml_value::internal::__BamlValuePrivate for #ident {
                 fn to_baml(
                     &self,
-                    encoder: &mut ::baml_bridge::baml_value::internal::Encoder,
+                    encoder: &mut crate::baml_bridge::baml_value::internal::Encoder,
                 ) -> ::std::result::Result<
-                    ::baml_bridge::wire::InboundValue,
-                    ::baml_bridge::EncodeError,
+                    crate::baml_bridge::wire::InboundValue,
+                    crate::baml_bridge::EncodeError,
                 > {
-                    ::baml_bridge::baml_value::internal::__BamlValuePrivate::to_baml(&self.0, encoder)
+                    crate::baml_bridge::baml_value::internal::__BamlValuePrivate::to_baml(&self.0, encoder)
                 }
 
                 fn from_baml(
-                    v: ::baml_bridge::wire::BamlOutboundValue,
-                ) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
-                    <#body as ::baml_bridge::baml_value::internal::__BamlValuePrivate>::from_baml(v)
+                    v: crate::baml_bridge::wire::BamlOutboundValue,
+                ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
+                    <#body as crate::baml_bridge::baml_value::internal::__BamlValuePrivate>::from_baml(v)
                         .map(Self)
                 }
 
-                fn baml_ty() -> ::baml_bridge::wire::BamlTy {
-                    ::baml_bridge::baml_value::internal::type_alias_ty(#fqn)
+                fn baml_ty() -> crate::baml_bridge::wire::BamlTy {
+                    crate::baml_bridge::baml_value::internal::type_alias_ty(#fqn)
                 }
             }
         }

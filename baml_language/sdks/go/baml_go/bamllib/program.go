@@ -23,7 +23,11 @@ type Manifest struct {
 	// DefaultLibrary is the file name (without lib prefix or extension) the
 	// library is looked for next to the executable.
 	DefaultLibrary string
-	Functions      []FuncSpec
+	// DefaultLibraryDir is an optional fallback directory (typically the
+	// generated SDK's directory) searched when the library is not found next
+	// to the running executable.
+	DefaultLibraryDir string
+	Functions         []FuncSpec
 	Types          []TypeSpec
 	Sites          []SiteSpec
 	// NewError builds the Go error for a thrown or panicking BAML value
@@ -191,11 +195,20 @@ func (p *Program) DefaultPath() string {
 		ext = ".dll"
 	}
 	name := "lib" + p.m.DefaultLibrary + ext
-	exe, err := os.Executable()
-	if err != nil {
-		return name
+	exePath := name
+	if exe, err := os.Executable(); err == nil {
+		exePath = filepath.Join(filepath.Dir(exe), name)
+		if _, err := os.Stat(exePath); err == nil {
+			return exePath
+		}
 	}
-	return filepath.Join(filepath.Dir(exe), name)
+	if p.m.DefaultLibraryDir != "" {
+		pkgPath := filepath.Join(p.m.DefaultLibraryDir, name)
+		if _, err := os.Stat(pkgPath); err == nil {
+			return pkgPath
+		}
+	}
+	return exePath
 }
 
 func (p *Program) ensure() error {

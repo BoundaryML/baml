@@ -7,7 +7,6 @@ import asyncio
 import gc
 import json
 import random
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -35,16 +34,16 @@ def settle(cond, seconds=30.0):
         st.drain(None)
         if cond():
             return True
-        s.cs_churn_sync(50_000)
-        s.cs_collect_sync()
+        asyncio.run(s.cs_churn(50_000))
+        asyncio.run(s.cs_collect())
         time.sleep(0.01)
     return cond()
 
 
-def test_sync_callbacks_from_many_threads():
+def test_callbacks_from_many_threads():
     def work(k):
         hits = []
-        total = s.cs_call_many_sync(lambda i: hits.append(i) or i * k, 500)
+        total = asyncio.run(s.cs_call_many(lambda i: hits.append(i) or i * k, 500))
         assert hits == list(range(500))
         return total
 
@@ -71,12 +70,7 @@ def test_thousands_of_coroutine_callbacks_from_concurrent_async_calls():
     assert results == [50] * 200 and count == 10_000
 
 
-def test_deep_reentry_sync_and_async():
-    def down(n):
-        return s.cs_descend_sync(down, n - 1)
-
-    assert s.cs_descend_sync(down, 40) == 40
-
+def test_deep_reentry():
     async def adown(n):
         return await s.cs_descend(adown, n - 1)
 
@@ -84,7 +78,7 @@ def test_deep_reentry_sync_and_async():
 
 
 def test_callbacks_from_spawned_tasks():
-    assert s.cs_in_tasks_sync(lambda x: x * 10, 3) == 60
+    assert asyncio.run(s.cs_in_tasks(lambda x: x * 10, 3)) == 60
     assert asyncio.run(s.cs_in_tasks(lambda x: x, 4)) == 7
 
 
@@ -117,12 +111,16 @@ def test_random_cancellation_during_callbacks_leaves_nothing_behind():
 def test_function_values_and_handles_churn_back_to_where_they_started():
     gc.collect()
     base = stats()["handles"]
-    for i in range(2000):
-        add = s.cs_adder_sync(i)
-        assert add.call_sync(1) == i + 1
-        box = s.cs_box_sync(lambda x, i=i: x + i)
-        assert s.cs_unbox_sync(box, 1) == i + 1
-        del add, box
+
+    async def main():
+        for i in range(2000):
+            add = await s.cs_adder(i)
+            assert add.call_sync(1) == i + 1
+            box = await s.cs_box(lambda x, i=i: x + i)
+            assert await s.cs_unbox(box, 1) == i + 1
+            del add, box
+
+    asyncio.run(main())
     gc.collect()
     assert stats()["handles"] <= base + 5
 
@@ -130,6 +128,10 @@ def test_function_values_and_handles_churn_back_to_where_they_started():
 def test_host_functions_baml_no_longer_holds_are_let_go():
     st = rt.ensure()
     before = len(st.host_fns)
-    for i in range(3000):
-        s.cs_call_many_sync(lambda x, i=i: i, 1)
+
+    async def main():
+        for i in range(3000):
+            await s.cs_call_many(lambda x, i=i: i, 1)
+
+    asyncio.run(main())
     assert settle(lambda: len(st.host_fns) < before + 100), len(st.host_fns)

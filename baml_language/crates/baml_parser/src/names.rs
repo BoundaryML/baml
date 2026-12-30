@@ -46,8 +46,9 @@ const USER: &str = "user";
 /// package called `native_rt` would collide with.
 const RUST_NAMES: [&str; 5] = ["std", "core", "alloc", "impls", "native_rt"];
 
-/// By hand: `_` is the wildcard pattern, and inside a method `self` is the value.
-const NEVER_FIRST: [&str; 2] = ["_", "self"];
+/// By hand: `_` is the wildcard pattern, inside a method `self` is the value,
+/// and no type starts with `throws`.
+const NEVER_FIRST: [&str; 3] = ["_", "self", "throws"];
 
 /// Where a name is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,9 +203,9 @@ mod tests {
     fn refused_package_names() {
         assert_eq!(
             refused(Position::Package),
-            "2v _ ai anthropic assert await aws baml break catch catch_all catch_all_panics \
+            "2v _ ai anthropic assert ast await aws baml break catch catch_all catch_all_panics \
              class claude_code codex continue defer else enum env extends false for function \
-             google if implement implements in interface is let log match \
+             google if implement in interface is let log match \
              my$auth my-auth null openai reflect requires return root sap self spawn \
              test testing testset throw throws trace true typesafeai user \
              vercel while"
@@ -245,7 +246,7 @@ mod tests {
     fn refused_dependency_names() {
         assert_eq!(
             refused(Position::Dependency),
-            "ai anthropic assert aws baml claude_code codex env google log openai \
+            "ai anthropic assert ast aws baml claude_code codex env google log openai \
              reflect root sap testing trace typesafeai user vercel"
         );
         assert_eq!(refused(Position::StdlibDependency), "env root");
@@ -257,8 +258,8 @@ mod tests {
         assert_eq!(
             nested,
             "2v break catch catch_all continue defer else extends for if \
-             implement implements in is let match my$auth my-auth requires \
-             return root test testset throw throws while"
+             implement in is let match my$auth my-auth requires \
+             return root test testset throw while"
         );
         for name in names() {
             assert_eq!(

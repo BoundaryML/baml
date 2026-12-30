@@ -2,9 +2,7 @@
 //! Attributes "don't exist"
 //! Union / Optional / Null invariance guaranteed
 
-mod descriptor;
 pub use baml_type::json_tags;
-mod embedded_bytecode;
 mod errors;
 mod generator_fields;
 mod interface_methods;
@@ -22,8 +20,6 @@ mod union_names;
 mod union_order;
 pub use baml_base::dependency_root_segments;
 pub use baml_type::ClassCrossing;
-pub use descriptor::*;
-pub use embedded_bytecode::embedded_bytecode_base64;
 pub use errors::*;
 pub use generator_fields::*;
 pub use interface_methods::*;

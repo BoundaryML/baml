@@ -106,6 +106,8 @@ impl NativeBuildFlags {
             runtime_lib: self.runtime_lib.as_deref(),
             std_lib_dir: self.std_lib_dir.as_deref(),
             rust: self.rust,
+            for_macros: false,
+            ignore_env: false,
             reporter,
         }
     }
@@ -451,6 +453,9 @@ impl PackArgs {
 
     fn run_with_reporter(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
         let backend = self.validate_flags()?;
+        let is_cross = backend == BuildBackend::Native
+            && self.resolved_native_target_triple()? != crate::native_link::host_target_triple();
+        crate::macros::configure(self.native_flags.rust, is_cross);
         match backend {
             BuildBackend::Recipe(recipe) => self.run_recipe(recipe, reporter),
             BuildBackend::Native => self.run_native(reporter),

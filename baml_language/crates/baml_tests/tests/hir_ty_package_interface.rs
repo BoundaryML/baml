@@ -278,6 +278,7 @@ fn slotted(own: &str, mut table: Dependencies, rows: PackageInterface<TypeName>)
         dependencies: table,
         rows,
         inline_mir: baml_bcu::InlineMirSection::default(),
+        quote_files: Vec::new(),
     }
     // Only an interface in deterministic form decodes.
     .in_deterministic_form()
