@@ -332,7 +332,10 @@ test "unit_output_is_rejected_under_every_spelling" {
     let expected = "E0164|non-data type `null` cannot be rendered as an LLM output schema";
     assert.equal(unit_output_error<void>(), expected);
     assert.equal(unit_output_error<null>(), expected);
-    assert.equal(unit_output_error<NothingAtAll>(), expected)
+    assert.equal(unit_output_error<NothingAtAll>(), expected);
+    assert.equal(unit_output_error<()>(), expected);
+    let type Empty = reflect.Tuple.new([]);
+    assert.equal(unit_output_error<Empty>(), expected)
 }
 
 test "unit_returning_llm_function_fails_before_network_io" {

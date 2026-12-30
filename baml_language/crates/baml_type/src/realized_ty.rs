@@ -49,6 +49,17 @@ impl<N: Clone> RealizedTy<N> {
         RealizedTy::List(Box::new(inner))
     }
 
+    /// The tuple of `elements`. A tuple of nothing is the unit type, so there
+    /// is no zero-slot tuple type: a type whose arity is only known at run
+    /// time is built here.
+    pub fn tuple(elements: Box<[RealizedTy<N>]>) -> Self {
+        if elements.is_empty() {
+            RealizedTy::null()
+        } else {
+            RealizedTy::Tuple(elements)
+        }
+    }
+
     /// `T | null`, flattened into an existing union and idempotent, as
     /// [`crate::RuntimeTy::optional`].
     pub fn optional(inner: RealizedTy<N>) -> Self {

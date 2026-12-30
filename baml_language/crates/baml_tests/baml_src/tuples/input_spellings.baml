@@ -47,7 +47,10 @@ test "tuple_sap_parenthesized_input" {
 
 test "tuples_of_null_are_data_for_output_schemas" {
     assert.is_true(TrRender_render_prompt<(null,)>().text().includes("[null]"));
+}
+
+test "a_tuple_of_nothing_is_encoded_as_unit" {
     let type Empty = reflect.Tuple.new([]);
-    assert.is_true(TrRender_render_prompt<Empty>().text().includes("[]"));
-    assert.equal(baml.json.stringify(baml.json.decode<Empty>(`()`)), "[]")
+    assert.is_true(baml.json.decode<Empty>("null") == ());
+    assert.equal(baml.json.stringify(reflect.Tuple.instantiate<Empty>([])), "null")
 }

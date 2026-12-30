@@ -23,9 +23,15 @@ test "tuple_new_nests_and_accepts_views" {
 test "tuple_new_accepts_an_empty_list" {
     let empty = reflect.Tuple.new([]);
     assert.equal(empty.element_types().length(), 0);
-    assert.is_true(empty.as_type().as_tuple() != null);
-    assert.is_true(empty.as_type() == reflect.Tuple.new([]).as_type());
-    assert.is_true(empty.as_type() != reflect.Type.of<null>())
+    assert.is_true(empty.as_type() == reflect.Tuple.new([]).as_type())
+}
+
+test "a_tuple_of_nothing_is_the_unit_type" {
+    let empty = reflect.Tuple.new([]).as_type();
+    assert.is_true(empty == reflect.Type.of<()>());
+    assert.is_true(empty == reflect.Type.of<null>());
+    assert.is_true(empty.as_tuple() == null);
+    assert.is_true(empty != reflect.Type.of<(null,)>())
 }
 
 
@@ -39,7 +45,7 @@ function tr_view_string() -> string {
 test "tuple_view_to_string_renders_the_wrapped_type" {
     assert.equal(tr_view_string(), "(int, string)");
     assert.equal(reflect.Tuple.new([int.type()]).to_string(), "(int,)");
-    assert.equal(reflect.Tuple.new([]).to_string(), "()");
+    assert.equal(reflect.Tuple.new([]).to_string(), "null");
     assert.equal(string.from(reflect.Tuple.new([int.type()])), "(int,)")
 }
 
@@ -106,8 +112,13 @@ function tr_unit_reflected() -> bool {
     reflect.Type.of_value(unit) == tr_unit_type() && unit == reflect.Tuple.instantiate<Unit>([])
 }
 
-test "tuple_instantiate_builds_the_zero_length_tuple" {
-    assert.equal(tr_unit_rendered(), "()");
+function tr_unit_instantiated() -> () {
+    reflect.Tuple.instantiate<()>([])
+}
+
+test "tuple_instantiate_of_no_slots_is_the_unit_value" {
+    assert.is_true(tr_unit_instantiated() == ());
+    assert.equal(tr_unit_rendered(), "null");
     assert.is_true(tr_unit_reflected())
 }
 

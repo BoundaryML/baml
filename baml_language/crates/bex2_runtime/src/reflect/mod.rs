@@ -513,7 +513,9 @@ pub(crate) fn view_type_val(
         return None;
     };
     let actual = classify_native_type(&ty);
-    if actual != expected {
+    // `reflect.Tuple.new([])` views the unit type as the tuple of no slots.
+    let views_unit_as_tuple = expected == TypeKind::Tuple && ty.is_null();
+    if actual != expected && !views_unit_as_tuple {
         throw_user_panic(
             w,
             &format!(

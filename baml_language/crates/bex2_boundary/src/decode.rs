@@ -28,9 +28,7 @@
 use std::{borrow::Cow, sync::Arc};
 
 use baml_type::RealizedTy;
-use bex2_abi::{
-    OSWorker, TAG_OBJ_ARRAY, TAG_OBJ_TUPLE, TAG_OBJ_TYPE, value_as_raw_ptr, value_layout,
-};
+use bex2_abi::{OSWorker, TAG_OBJ_ARRAY, TAG_OBJ_TYPE, value_as_raw_ptr, value_layout};
 use bex2_embed::heap::Worker;
 use bex2_heap::instance_to_value;
 use bex2_heap_types::{ClassObject, Object, ObjectLayout, ThinPtr, TypeObject, Value};
@@ -1613,7 +1611,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 alias_tuple_check(program, d, *i, body)?;
                 // Read where `describe` says `unknown`: no level of its own.
                 let (members, nullable) = flat_view(body);
-                if matches!(d, Dyn::Null) && (nullable || members.is_empty()) {
+                if (nullable || members.is_empty()) && is_unit(d, members) {
                     return Ok(Value::NULL);
                 }
                 let member = match members {
@@ -1660,7 +1658,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
             Ty::Erased | Ty::Projection(..) | Ty::TypeParam(_) => Err(refuse_erased()),
             Ty::Optional(_) | Ty::Union(_) => {
                 let (members, nullable) = flat_view(ty);
-                if matches!(d, Dyn::Null) && (nullable || members.is_empty()) {
+                if (nullable || members.is_empty()) && is_unit(d, members) {
                     return Ok(Value::NULL);
                 }
                 let member = match members {
@@ -2259,9 +2257,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 .collect();
             // `alloc_tuple_typed` roots the pairs while it allocates and
             // copies them into the fresh object.
-            let tup = w.alloc_tuple(&elems);
-            // SAFETY: a fresh tuple object.
-            Ok(unsafe { Value::object(TAG_OBJ_TUPLE, tup.cast::<Object>()) })
+            Ok(w.alloc_tuple_val(&elems))
         })();
         self.w().pop_roots_to(mark);
         r
@@ -2372,7 +2368,7 @@ fn rank(program: &Program, d: &Dyn<'_>, m: &Ty, depth: usize) -> Option<Rank> {
         }
         (_, Ty::Optional(_) | Ty::Union(_)) => {
             let (members, nullable) = flat_view(m);
-            if matches!(d, Dyn::Null) && (nullable || members.is_empty()) {
+            if (nullable || members.is_empty()) && is_unit(d, members) {
                 return Some(Rank::Identity);
             }
             members
@@ -2385,8 +2381,8 @@ fn rank(program: &Program, d: &Dyn<'_>, m: &Ty, depth: usize) -> Option<Rank> {
         (Dyn::HostValue(_), Ty::Class(id) | Ty::Opaque(id)) if is_host_value_type(program, *id) => {
             Some(Rank::Identity)
         }
-        (Dyn::Null, Ty::Null)
-        | (Dyn::Bool(_), Ty::Bool | Ty::Literal(Lit::Bool(_)))
+        (_, Ty::Null) => is_unit(d, &[]).then_some(Rank::Identity),
+        (Dyn::Bool(_), Ty::Bool | Ty::Literal(Lit::Bool(_)))
         | (Dyn::Int(_), Ty::Int | Ty::Literal(Lit::Int(_)))
         | (Dyn::Float(_), Ty::Float | Ty::Literal(Lit::Float(_)))
         | (Dyn::Str(_), Ty::String | Ty::Literal(Lit::String(_)))
@@ -2489,7 +2485,7 @@ fn fits(
         }
         (_, Ty::Optional(_) | Ty::Union(_)) => {
             let (members, nullable) = flat_view(ty);
-            if matches!(d, Dyn::Null) && (nullable || members.is_empty()) {
+            if (nullable || members.is_empty()) && is_unit(d, members) {
                 return Ok(Some(0));
             }
             match members {
@@ -2614,7 +2610,7 @@ fn planned(
     match m {
         Ty::Optional(_) | Ty::Union(_) if depth < MAX_DEPTH => {
             let (members, nullable) = flat_view(m);
-            if matches!(d, Dyn::Null) && (nullable || members.is_empty()) {
+            if (nullable || members.is_empty()) && is_unit(d, members) {
                 return Ok("null".to_string());
             }
             match members {
@@ -2925,11 +2921,27 @@ fn accepts_null(ty: &Ty) -> bool {
     }
 }
 
+/// Whether `d` is the unit value where a value of one of `members` or `null`
+/// is wanted. A host writes unit as `null` or as its empty tuple. A tuple
+/// also stands for a list, so where a list is declared an empty one is the
+/// empty list.
+fn is_unit(d: &Dyn<'_>, members: &[Ty]) -> bool {
+    match d {
+        Dyn::Null => true,
+        Dyn::Tuple(items) => items.is_empty() && !members.iter().any(|m| matches!(m, Ty::List(_))),
+        _ => false,
+    }
+}
+
 /// A self-describing tag is taken at its word: a tuple (tag 9) is not a
 /// value of a recursive alias that has no tuple member (`json`'s lists are
 /// lists).
 fn alias_tuple_check(program: &Program, d: &Dyn<'_>, i: u32, body: &Ty) -> Result<(), String> {
-    if matches!(d, Dyn::Tuple(_)) && !flat_view(body).0.iter().any(|m| matches!(m, Ty::Tuple(_))) {
+    let (members, nullable) = flat_view(body);
+    if matches!(d, Dyn::Tuple(_))
+        && !members.iter().any(|m| matches!(m, Ty::Tuple(_)))
+        && !(nullable && is_unit(d, members))
+    {
         return Err(format!(
             "a tuple is not a `{}` value (a list is sent as a list, tag 7)",
             program.alias_name(i)
@@ -2973,8 +2985,8 @@ fn own_type_matches(program: &Program, d: &Dyn<'_>, ty: &Ty) -> bool {
         (Dyn::Bigint(neg, limbs), Ty::Literal(Lit::Bigint(lit))) => {
             bigint_is_literal(lit, *neg, limbs)
         }
-        (Dyn::Null, Ty::Null)
-        | (Dyn::Bool(_), Ty::Bool)
+        (_, Ty::Null) => is_unit(d, &[]),
+        (Dyn::Bool(_), Ty::Bool)
         | (Dyn::Int(_), Ty::Int)
         | (Dyn::Float(_), Ty::Float)
         | (Dyn::Str(_), Ty::String)
@@ -3098,6 +3110,18 @@ mod tests {
         assert!(!bigint_is_literal("5", true, &[5]));
         assert!(bigint_is_literal("-0", false, &[]));
         assert!(parse_decimal("1x").is_none());
+    }
+
+    #[test]
+    fn an_empty_tuple_is_unit_unless_a_list_is_declared() {
+        let list = Ty::List(Box::new(Ty::Int));
+        assert!(is_unit(&Dyn::Null, &[list.clone()]));
+        assert!(is_unit(&Dyn::Tuple(vec![]), &[Ty::Int]));
+        assert!(!is_unit(&Dyn::Tuple(vec![]), &[Ty::Int, list]));
+        assert!(!is_unit(&Dyn::Tuple(vec![Dyn::Null]), &[]));
+        assert!(!is_unit(&Dyn::List(vec![]), &[]));
+        assert_eq!(Ty::tuple(vec![]), Ty::Null);
+        assert_eq!(Ty::tuple(vec![Ty::Null]), Ty::Tuple(vec![Ty::Null]));
     }
 
     #[test]

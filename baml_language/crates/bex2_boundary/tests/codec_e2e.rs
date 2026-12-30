@@ -697,6 +697,19 @@ fn host_tuples_carry_their_types() {
     assert_eq!(v, json!(true));
 }
 
+/// A host's empty tuple is the unit value, `null`.
+#[test]
+fn a_hosts_empty_tuple_is_null() {
+    let (_g, h) = host();
+    let w = W::new().arg().u8(9).u32(0);
+    let v = h.returned("echo_unknown", h.sync("echo_unknown", &w.bytes()));
+    assert_eq!(v, json!(null));
+    // Inside a list too: `[(), 1]`.
+    let w = W::new().arg().u8(7).u32(2).u8(9).u32(0).u8(2).i64(1);
+    let v = h.returned("echo_unknown", h.sync("echo_unknown", &w.bytes()));
+    assert_eq!(v, json!([null, 1]));
+}
+
 #[test]
 fn unions_and_unknown_values() {
     let (_g, h) = host();

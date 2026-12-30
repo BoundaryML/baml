@@ -480,7 +480,7 @@ pub unsafe extern "C" fn baml_native_rt_type_compound(
             key: Box::new(read(0)),
             value: Box::new(read(1)),
         },
-        3 => RealizedTy::Tuple((0..slice.len()).map(read).collect()),
+        3 => RealizedTy::tuple((0..slice.len()).map(read).collect()),
         4 => RealizedTy::Union((0..slice.len()).map(read).collect()),
         _ => RealizedTy::Unknown,
     };

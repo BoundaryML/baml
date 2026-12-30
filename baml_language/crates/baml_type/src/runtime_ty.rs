@@ -115,12 +115,13 @@ impl<N: Clone> RuntimeTy<N> {
     }
 
     /// True if this is the unit type — a type whose only value is `null`,
-    /// spelled `null` or `void`. A unit-returning function carries no
+    /// spelled `()`, `null` or `void`. A unit-returning function carries no
     /// information in its result, which is what a consumer that elides the
     /// result (a CLI's stdout) keys on. A type that merely *admits* the unit
     /// value (`int?`) is not unit; one that admits nothing else is, however it
-    /// is spelled (`null | null`, `never | null`). Tuples are distinct values,
-    /// including the empty tuple and tuples containing only `null`.
+    /// is spelled (`null | null`, `never | null`). A tuple containing only
+    /// `null` is a distinct value; the tuple of nothing is unit itself and is
+    /// never built as a tuple ([`crate::RealizedTy::tuple`]).
     ///
     /// Decided structurally, which is exact for a runtime type: non-recursive
     /// aliases are already expanded, and a recursive alias always reaches a
@@ -740,12 +741,11 @@ mod tests {
         for ty in unit {
             assert!(ty.is_unit(), "{ty:?}");
         }
-        let not_unit: [RuntimeTy; 8] = [
+        let not_unit: [RuntimeTy; 7] = [
             RuntimeTy::Never,
             RuntimeTy::Union(Box::new([RuntimeTy::Int, RuntimeTy::Null])),
             RuntimeTy::Union(Box::new([RuntimeTy::Never, RuntimeTy::Never])),
             RuntimeTy::Unknown,
-            RuntimeTy::Tuple(Box::new([])),
             RuntimeTy::Tuple(Box::new([RuntimeTy::Null])),
             RuntimeTy::Tuple(Box::new([RuntimeTy::Null, RuntimeTy::Null])),
             RuntimeTy::Union(Box::new([

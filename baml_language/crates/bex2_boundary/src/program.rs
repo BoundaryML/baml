@@ -127,6 +127,18 @@ pub enum Ty {
     Projection(Box<Ty>, Box<Projection>),
 }
 
+impl Ty {
+    /// The tuple of `items`; the tuple of nothing is the unit type, as
+    /// [`RealizedTy::tuple`].
+    pub fn tuple(items: Vec<Ty>) -> Self {
+        if items.is_empty() {
+            Ty::Null
+        } else {
+            Ty::Tuple(items)
+        }
+    }
+}
+
 /// The program's `implements` blocks for a projection's interface member.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Projection {
@@ -1020,7 +1032,7 @@ impl Program {
             }
             "list" => Ty::List(Box::new(sub("of")?)),
             "map" => Ty::Map(Box::new(sub("key")?), Box::new(sub("value")?)),
-            "tuple" => Ty::Tuple(list("items")?),
+            "tuple" => Ty::tuple(list("items")?),
             "optional" => flatten(vec![Ty::Null, sub("of")?]),
             "union" => flatten(list("members")?),
             "alias" => {
@@ -1579,7 +1591,7 @@ impl Builder {
             }),
             "list" => Ty::List(Box::new(sub(self, "of"))),
             "map" => Ty::Map(Box::new(sub(self, "key")), Box::new(sub(self, "value"))),
-            "tuple" => Ty::Tuple(all(self, "items")),
+            "tuple" => Ty::tuple(all(self, "items")),
             "union" => flatten(all(self, "members")),
             "fn" => Ty::Function(Box::new(FnTy {
                 params: all(self, "params"),

@@ -1160,8 +1160,12 @@ impl OSWorker {
     }
 
     /// Allocates a `TupleObject` with explicit per-slot [`TypeObject`]s, returned as a [`Value`].
+    /// The tuple of nothing is the unit value, so it allocates nothing.
     #[inline]
     pub fn alloc_tuple_val(&mut self, elems: &[(ThinPtr<TypeObject>, Value)]) -> Value {
+        if elems.is_empty() {
+            return Value::NULL;
+        }
         let tup = self.alloc_tuple(elems);
         unsafe { Value::object(TAG_OBJ_TUPLE, tup.cast::<Object>()) }
     }

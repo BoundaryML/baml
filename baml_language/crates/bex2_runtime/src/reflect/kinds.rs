@@ -41,6 +41,15 @@ unsafe fn arg_at(argv: *const Value, idx: usize) -> Value {
     }
 }
 
+/// The slots of a tuple type, the unit type being the tuple of none.
+fn tuple_slots(ty: &RealizedTy<TypeHead>) -> Option<&[RealizedTy<TypeHead>]> {
+    match ty {
+        RealizedTy::Tuple(slots) => Some(slots),
+        RealizedTy::Null => Some(&[]),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ContainerKind {
     List,
@@ -2317,7 +2326,7 @@ pub unsafe extern "C" fn reflect_tuple_new(
         .map(|v| read_type_ty(v).unwrap_or(RealizedTy::Unknown))
         .collect();
     let mark = w.root_mark();
-    let ty_val = alloc_type_val(w, RealizedTy::Tuple(elems));
+    let ty_val = alloc_type_val(w, RealizedTy::tuple(elems));
     let r_ty = w.push_root(ty_val);
     let view = alloc_kind_view(w, TypeKind::Tuple, w.get_root(r_ty));
     w.pop_roots_to(mark);
@@ -2344,7 +2353,7 @@ pub unsafe extern "C" fn reflect_tuple_instantiate(
         throw_invalid_argument(w, "reflect.Tuple.instantiate: missing type argument");
         return;
     };
-    let RealizedTy::Tuple(elem_tys) = &tuple_ty else {
+    let Some(elem_tys) = tuple_slots(&tuple_ty) else {
         throw_invalid_argument(
             w,
             &format!("reflect.Tuple.instantiate expects a tuple type, got `{tuple_ty}`"),
@@ -2475,16 +2484,14 @@ pub unsafe extern "C" fn reflect_tuple_element_types(
     let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Tuple) else {
         return;
     };
-    let RealizedTy::Tuple(elems) = ty else {
-        unreachable!("Tuple-kind type must be RealizedTy::Tuple");
-    };
+    let elems = tuple_slots(&ty).expect("a tuple view holds a tuple type");
     let mark = w.root_mark();
     let type_elem_ty = w.sentinels().type_type;
     let arr = w.alloc_array_val(elems.len(), type_elem_ty);
     let r_arr = w.push_root(arr);
     for ety in elems {
         let iter_mark = w.root_mark();
-        let ev = alloc_type_val(w, ety);
+        let ev = alloc_type_val(w, ety.clone());
         let r_e = w.push_root(ev);
         unsafe { array_push(w, w.get_root(r_arr), w.get_root(r_e)) };
         w.pop_roots_to(iter_mark);
