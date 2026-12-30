@@ -23,7 +23,7 @@ function http_send(method: string, path: string, body: string) -> string {
 }
 function http_status(path: string) -> int { baml.http.fetch(`http://${peer()}${path}`).status_code }
 function http_with_header(name: string, value: string) -> string {
-    let req = baml.http.Request.from_url(`http://${peer()}/headers`).set_headers({ name: value });
+    let req = baml.http.Request.from_url(`http://${peer()}/headers`).set_method("GET").set_headers({ name: value });
     baml.http.send(req).text()
 }
 function http_response_header() -> string { baml.http.fetch(`http://${peer()}/header`).headers["x-text"] ?? "none" }
