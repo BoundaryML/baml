@@ -233,7 +233,7 @@ pub enum PathHead {
 
 /// The package `first` names when it heads a qualified path written in
 /// `own`: `root` is `own` itself, any other name is `own`'s edge of that
-/// name ([`dependency_named`]). `None` when `first` names no package the
+/// name in [`edge_table`]. `None` when `first` names no package the
 /// writer can see — the path is then read in the surrounding scope.
 ///
 /// A package's own declared name is NOT among its edges: a package spells
@@ -243,18 +243,11 @@ pub enum PathHead {
 /// manifest is display metadata and the default a dependent spells the
 /// package by, never a way to reach it.
 ///
-/// Stdlib roots additionally reach their siblings through the implicit edges
-/// of [`edge_table`]: `trace.Span` uses `baml.errors.Context`, while `baml`
-/// already depends on `trace`.
-///
 /// The ONE place a written first segment becomes a package; whether the
 /// segment is read as one at all is [`path_head`]'s call.
 pub fn path_package(db: &dyn crate::Db, own: SourceRoot, first: &Name) -> Option<SourceRoot> {
     if first == ROOT_SEGMENT {
         return Some(own);
-    }
-    if own.kind(db) != SourceRootKind::Stdlib {
-        return dependency_named(db, own, first);
     }
     edge_table(db, own)
         .iter()
