@@ -2162,7 +2162,8 @@ impl TirTypeError {
                     write!(
                         f,
                         "ambiguous associated type `{member}`: declared by multiple interfaces \
-                     ({names}); qualify the projection with `(... as Interface).{member}`"
+                     ({names}); qualify the ambiguous associated type projection with \
+                     `(... as Interface).{member}`"
                     )
                 }
                 TirTypeError::UnresolvedType { name, suggestions } => {

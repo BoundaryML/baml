@@ -3387,25 +3387,74 @@ fn direct_requires(
     let Some((interface, data)) = assoc_realization_env(db, of) else {
         return Vec::new();
     };
-    let ctx = crate::lower::lower_ctx_for_file(db, interface.file(db))
-        .with_frame(crate::lower::interface_frame(db, interface))
-        .with_bounds(crate::lower::interface_scope_bounds(db, interface));
     let Some(instantiation) =
         crate::method_resolution::interface_instantiation(self_ty, of, data.generic_params.len())
     else {
         return Vec::new();
     };
+    declared_requires(db, interface)
+        .iter()
+        .map(|required| {
+            InferInterface::from_constraint(required)
+                .map_types(|ty| crate::lower::substitute_params(ty, &instantiation))
+        })
+        .collect()
+}
+
+/// How often [`declared_requires`] may be refined before it is taken as it
+/// stands. One pass per level of a member found through a sibling target
+/// settles any well-founded clause; only a pin written in terms of itself
+/// (`requires Base<Item = Self.Item[]>`) keeps growing.
+const DECLARED_REQUIRES_ROUNDS: u32 = 8;
+
+fn declared_requires_cycle_initial<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    _id: salsa::Id,
+    _interface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
+) -> Vec<baml_type::Interface> {
+    Vec::new()
+}
+
+fn declared_requires_cycle_fn<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    cycle: &salsa::Cycle<'_>,
+    last: &[baml_type::Interface],
+    value: Vec<baml_type::Interface>,
+    _interface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
+) -> Vec<baml_type::Interface> {
+    if cycle.iteration() < DECLARED_REQUIRES_ROUNDS {
+        value
+    } else {
+        last.to_vec()
+    }
+}
+
+/// The direct `requires` targets a source interface declares, over its own
+/// frame. One target may name a member a sibling target declares (`requires
+/// Base, Other<Self.Item>`), and finding that member reads this very list, so
+/// it is computed as a fixpoint.
+#[salsa::tracked(
+    returns(ref),
+    cycle_initial = declared_requires_cycle_initial,
+    cycle_fn = declared_requires_cycle_fn
+)]
+fn declared_requires<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
+) -> Vec<baml_type::Interface> {
+    let data = baml_compiler2_hir::item_data::interface_data(db, interface);
+    let ctx = crate::lower::lower_ctx_for_file(db, interface.file(db))
+        .with_frame(crate::lower::interface_frame(db, interface))
+        .with_bounds(crate::lower::interface_scope_bounds(db, interface));
     data.requires
         .iter()
         .filter_map(|&required| {
-            let target = InferInterface::of_ty(&interned_ty(&crate::lower::reject_holes(
-                &ctx.lower_type_ref_at(
-                    &data.type_refs,
-                    required,
-                    crate::lower::TypePosition::ConstraintHead,
-                ),
-            )))?;
-            Some(target.map_types(|ty| crate::lower::substitute_params(ty, &instantiation)))
+            crate::lower::reject_holes(&ctx.lower_type_ref_at(
+                &data.type_refs,
+                required,
+                crate::lower::TypePosition::ConstraintHead,
+            ))
+            .as_interface()
         })
         .collect()
 }

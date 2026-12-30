@@ -8039,28 +8039,18 @@ impl<'db> InferenceContext<'db> {
         member: &baml_type::Name,
     ) -> Option<crate::method_resolution::InterfaceMember<'db>> {
         let (target, self_ty) = self.default_receiver_target()?;
-        // BUG: only a SOURCE interface's default is reachable here. An impl
-        // of a MOUNTED interface cannot delegate to that interface's default
-        // body (`default.m()` reports E0003, unresolved name), although the
-        // exported row carries the method and the runtime loader binds a
-        // mounted default body (`DeclPath::InterfaceBody(BodyKey::Default)`
-        // at the mount's dependency slot) — resolve the member from the row.
-        let Some(baml_compiler2_hir::contributions::Definition::Interface(interface)) =
-            self.facts.definition_of(&target.name)
-        else {
-            return None;
-        };
         // The interface side must give the member MEANING: a declared
         // field (contract state, read through the interface view) or a
         // default-bodied method (delegation). Bodyless required methods
         // have nothing to delegate to.
-        let data = baml_compiler2_hir::item_data::interface_data(self.db, interface);
-        let provided = data.fields.iter().any(|field| field.name == *member)
-            || data.methods.iter().any(|&method| {
-                baml_compiler2_hir::item_data::function_has_body(self.db, method)
-                    && baml_compiler2_hir::item_data::function_data(self.db, method).name == *member
-            });
-        if !provided {
+        let is_field = matches!(
+            crate::layout::interface_ref_of(self.db, &target.name)
+                .and_then(|interface| crate::layout::interface_member(self.db, interface, member)),
+            Some(crate::layout::InterfaceMember::Field { .. })
+        );
+        if !is_field
+            && crate::impls::interface_default_body(self.db, &target.name, member).is_none()
+        {
             return None;
         }
         crate::method_resolution::member_on_interface(

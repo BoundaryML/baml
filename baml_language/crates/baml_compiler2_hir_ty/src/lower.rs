@@ -3410,6 +3410,7 @@ pub fn interface_lowering_diagnostics<'db>(
             TirTypeError::InterfaceRequiresCycle { chain },
         ));
     }
+    let mut poisoned = None;
     for &target in &data.requires {
         let (lowered, diagnostics) = ctx.lower_type_ref_at_with_diagnostics(
             &data.type_refs,
@@ -3426,6 +3427,17 @@ pub fn interface_lowering_diagnostics<'db>(
                 },
             ));
         }
+        poisoned = poisoned.or(lowered.contains_error().then_some(target));
+    }
+    // An error nothing above explains is a target written in terms of itself
+    // (`requires Base<Item = Self.Item[]>`): it has no finite type.
+    if out.is_empty()
+        && let Some(target) = poisoned
+    {
+        out.push((
+            source_map.type_refs.span(target),
+            TirTypeError::CannotInferType,
+        ));
     }
     out
 }
