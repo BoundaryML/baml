@@ -3,15 +3,9 @@
 use super::*;
 
 impl<'db> InferenceContext<'db> {
-    /// Registers one Implements obligation per declared bound of a
-    /// callee's generic frame, with the call-site instantiation
-    /// substituted through bound args (bounds may reference sibling
-    /// params). Discharge stalls until the argument grounds -
-    /// rust-analyzer's where-clause obligations.
-    /// One Implements obligation per declared bound of the callable's
-    /// generic frame at `instantiation` — the same registration for a source
-    /// item and an exported row — and the effect policy for every own
-    /// parameter that occurs only in `throws` positions
+    /// Judges a callable's instantiation at a use site: one Implements
+    /// obligation per declared bound of its generic frame, and the effect
+    /// policy for every own parameter that occurs only in `throws` positions
     /// ([`effect_only_params`]): unconstrained, such a slot is the empty
     /// effect `never`, exactly as an elaborated callback effect is.
     pub(super) fn register_callable_instantiation(
@@ -23,6 +17,9 @@ impl<'db> InferenceContext<'db> {
         self.register_callable_instantiation_with_self_pins(callable, instantiation, at, None);
     }
 
+    /// [`Self::register_callable_instantiation`] for an interface method named
+    /// through an alias that pins associated types (`type Ints = I<Item = int>`,
+    /// `Ints.item`): `Self`'s bound on that interface carries the pins.
     pub(super) fn register_callable_instantiation_with_self_pins(
         &mut self,
         callable: FunctionRef<'db>,
@@ -30,7 +27,11 @@ impl<'db> InferenceContext<'db> {
         at: ExprId,
         self_pins: Option<(&baml_type::DeclName, &[(baml_type::Name, Ty)])>,
     ) {
-        for param in effect_only_params(self.db, callable) {
+        if instantiation.is_empty() {
+            return;
+        }
+        let frame = callable_generic_frame(self.db, callable);
+        for param in effect_only_params(self.db, callable, &frame) {
             if let Some(arg) = instantiation.get(param.index() as usize)
                 && let InferTy::InferVar { var, .. } = arg.kind()
             {
@@ -42,84 +43,86 @@ impl<'db> InferenceContext<'db> {
                 }
             }
         }
-        // The concreteness rule covers the callable's OWN declared params
-        // (turbofish or inferred - the user's type arguments). The frame
-        // PREFIX is the receiver's business: `Self` legitimately binds an
-        // existential for virtual dispatch, and class/interface args were
-        // judged at the receiver's own annotation.
-        let frame = callable_generic_frame(self.db, callable);
-        for (param, param_bounds) in frame.params.iter().zip(frame.bounds.iter()) {
-            let Some(arg) = instantiation.get(param.index() as usize) else {
-                continue;
-            };
-            for bound in param_bounds {
-                // Declared bounds are plain; the obligation machinery's
-                // vocabulary is interned — ingest once per bound.
-                let bound = InferInterface::from_constraint(bound);
-                let mut interface = substitute_interface_params(&bound, instantiation);
-                if param.index() == 0
-                    && let Some((iface_name, pins)) = self_pins
-                    && !pins.is_empty()
-                    && interface.name == *iface_name
-                    && interface.associated_types.is_empty()
-                {
-                    interface = InferInterface::new(
-                        interface.name.clone(),
-                        interface.generics.clone(),
-                        pins.iter().cloned().collect(),
-                    );
-                }
-                self.register_obligation(obligations::Obligation::implements(
-                    arg.clone(),
-                    interface,
-                    at,
-                    call_bound_purpose(param, frame.own_start),
-                ));
+        self.register_frame_bounds(
+            frame.params.iter().zip(frame.bounds.iter()),
+            frame.own_start,
+            instantiation,
+            at,
+            self_pins,
+        );
+    }
+
+    /// The bounds of a class's generic frame at a constructor site - rustc's
+    /// ADT well-formedness obligations.
+    pub(super) fn register_class_bounds(
+        &mut self,
+        class: ClassRef<'db>,
+        instantiation: &[Ty],
+        at: ExprId,
+    ) {
+        match class {
+            DeclRef::Source(class) => {
+                let bounds = crate::lower::class_generic_bounds(self.db, class);
+                self.register_param_bounds(&bounds, instantiation, at);
+            }
+            DeclRef::External(class) => {
+                let row = extern_class_row(self.db, class);
+                let frame = row.generic_params.iter().zip(row.generic_param_bounds);
+                self.register_frame_bounds(frame, 0, instantiation, at, None);
             }
         }
     }
 
-    /// [`Self::register_callable_instantiation`] for a class instantiation: one
-    /// Implements obligation per declared bound of the class's generic
-    /// frame (`class Holder<T extends Named & Sized>` registers BOTH
-    /// conjuncts for `Holder<X> { .. }`) - rustc's ADT well-formedness
-    /// obligations at the constructor site.
-    pub(super) fn register_class_bounds(
-        &mut self,
-        class: baml_compiler2_hir::loc::ClassLoc<'db>,
-        instantiation: &[Ty],
-        at: ExprId,
-    ) {
-        let bounds = crate::lower::class_generic_bounds(self.db, class);
-        self.register_param_bounds(&bounds, instantiation, at);
-    }
-
+    /// The bounds of a frame whose every parameter is the user's own type
+    /// argument (a class's, a type alias's).
     pub(super) fn register_param_bounds(
         &mut self,
         bounds: &FxHashMap<baml_type::ParamTy, Vec<baml_type::Interface>>,
         instantiation: &[Ty],
         at: ExprId,
     ) {
-        for (param, param_bounds) in bounds {
+        self.register_frame_bounds(bounds, 0, instantiation, at, None);
+    }
+
+    /// One Implements obligation per declared bound (`T extends Named & Sized`
+    /// registers both), with the instantiation substituted through the bound's
+    /// types, which may name sibling params. Discharge stalls until the
+    /// argument grounds - rust-analyzer's where-clause obligations.
+    fn register_frame_bounds<'b>(
+        &mut self,
+        frame: impl IntoIterator<Item = (&'b baml_type::ParamTy, &'b Vec<baml_type::Interface>)>,
+        own_start: usize,
+        instantiation: &[Ty],
+        at: ExprId,
+        self_pins: Option<(&baml_type::DeclName, &[(baml_type::Name, Ty)])>,
+    ) {
+        for (param, bounds) in frame {
             let Some(arg) = instantiation.get(param.index() as usize) else {
                 continue;
             };
-            for bound in param_bounds {
-                let bound = InferInterface::from_constraint(bound);
-                let interface = substitute_interface_params(&bound, instantiation);
+            for bound in bounds {
+                let mut interface = substitute_interface_params(
+                    &InferInterface::from_constraint(bound),
+                    instantiation,
+                );
+                if param.index() == 0
+                    && let Some((iface_name, pins)) = self_pins
+                    && interface.name == *iface_name
+                    && interface.associated_types.is_empty()
+                {
+                    interface =
+                        InferInterface::new(interface.name, interface.generics, pins.into());
+                }
                 self.register_obligation(obligations::Obligation::implements(
                     arg.clone(),
                     interface,
                     at,
-                    obligations::GoalPurpose::Bound,
+                    call_bound_purpose(param, own_start),
                 ));
             }
         }
     }
 
-    /// The instantiation vector for a generic item at a use site: explicit
-    /// turbofish args (with `_` holes as fresh vars) where written, fresh
-    /// variables everywhere else.
     /// [`Self::instantiation_args_at`] at the ordinary type position.
     pub(super) fn instantiation_args(
         &mut self,
@@ -135,10 +138,8 @@ impl<'db> InferenceContext<'db> {
         )
     }
 
-    /// The call-site instantiation road, with the one context-sensitive type
-    /// position supplied explicitly. Written slots align only with
-    /// user-writable params; synthetic effect params always receive fresh
-    /// effect variables.
+    /// [`Self::instantiation_args_at_offset`] with every written argument the
+    /// item's own.
     pub(super) fn instantiation_args_at(
         &mut self,
         site: ExprId,
@@ -149,6 +150,12 @@ impl<'db> InferenceContext<'db> {
         self.instantiation_args_at_offset(site, 0, generic_params, callee, position)
     }
 
+    /// The instantiation vector for a generic item at a use site: the type
+    /// arguments written there where there are any, fresh variables everywhere
+    /// else. The first `skip` written arguments belong to the qualifier
+    /// (`Box<int>.new(1)`). Written arguments align only with the params a
+    /// user can write; synthetic effect params always get fresh effect
+    /// variables. A miscounted list is reported when `callee` names the item.
     pub(super) fn instantiation_args_at_offset(
         &mut self,
         site: ExprId,
@@ -157,14 +164,12 @@ impl<'db> InferenceContext<'db> {
         callee: Option<&baml_type::Name>,
         position: crate::lower::TypePosition,
     ) -> Vec<Ty> {
-        let written: Vec<_> = self
-            .type_refs
+        let type_refs = Arc::clone(&self.type_refs);
+        let written = type_refs
             .expr_type_args
             .get(&site)
-            .map(|args| args.get(skip..).unwrap_or(&[]).to_vec())
+            .and_then(|args| args.get(skip..))
             .unwrap_or_default();
-        // Explicit turbofish counts against the WRITABLE params (synthetic
-        // effect params are elaboration's, never spelled).
         let mut arity_reported = false;
         if let Some(callee) = callee
             && !written.is_empty()
@@ -174,12 +179,14 @@ impl<'db> InferenceContext<'db> {
                 .filter(|param| !baml_type::is_synthetic_effect_param(param.name()))
                 .count();
             if written.len() != expected {
-                self.report(PendingDiag::WrongTypeArgArity {
-                    expr: site,
-                    callee: callee.clone(),
-                    expected,
-                    got: written.len(),
-                });
+                self.report_error(
+                    site,
+                    TirTypeError::WrongTypeArgArity {
+                        callee_name: callee.clone(),
+                        expected,
+                        got: written.len(),
+                    },
+                );
                 arity_reported = true;
             }
         }
@@ -187,40 +194,89 @@ impl<'db> InferenceContext<'db> {
         let mut slots = Vec::new();
         let mut instantiation = Vec::with_capacity(generic_params.len());
         for param in generic_params {
-            if baml_type::is_synthetic_effect_param(param.name()) {
-                instantiation.push(self.fresh_generic_arg(param));
-                continue;
-            }
-            let Some(type_ref) = written.next() else {
+            let arg = if baml_type::is_synthetic_effect_param(param.name()) {
+                self.fresh_generic_arg(param)
+            } else if let Some(&type_ref) = written.next() {
+                let ty = self.written_type_arg(type_ref, position, site);
+                slots.push(CallTypeArgPlan {
+                    ty: ty.clone(),
+                    emission_ty: ty.clone(),
+                });
+                ty
+            } else if arity_reported {
                 // A slot the miscounted argument list left unwritten is the
                 // arity report's: the sentinel, never a second "cannot infer".
-                instantiation.push(if arity_reported {
-                    Ty::error()
-                } else {
-                    self.fresh_required_arg(param, site)
-                });
-                continue;
-            };
-            let computed = self.computed_generic_argument_name(*type_ref, site);
-            let (lowered, diagnostics) =
-                self.lower_body_type_ref_at(*type_ref, position, crate::lower::HolePolicy::Allowed);
-            if let Some(name) = computed {
-                self.specialize_computed_generic_diagnostic(diagnostics, *type_ref, site, &name);
+                Ty::error()
             } else {
-                self.queue_body_lowering_diagnostics(diagnostics);
-            }
-            self.check_body_type_ref_wf(*type_ref, &lowered);
-            let ty = self.reject_expr_position_holes(&lowered, site);
-            slots.push(CallTypeArgPlan {
-                ty: ty.clone(),
-                emission_ty: ty.clone(),
-            });
-            instantiation.push(ty);
+                self.fresh_required_arg(param, site)
+            };
+            instantiation.push(arg);
         }
         if !slots.is_empty() {
             self.result.call_plans.entry(site).or_default().slots = slots;
         }
         instantiation
+    }
+
+    /// Lowers one type argument written at `site`.
+    fn written_type_arg(
+        &mut self,
+        type_ref: BodyTypeRefId,
+        position: crate::lower::TypePosition,
+        site: ExprId,
+    ) -> Ty {
+        let (lowered, diagnostics) =
+            self.lower_body_type_ref_at(type_ref, position, crate::lower::HolePolicy::Allowed);
+        if let Some(name) = self.value_written_as_type_arg(type_ref, &diagnostics, site) {
+            self.report_error(
+                site,
+                TirTypeError::ComputedGenericArgumentRequiresLetType { name },
+            );
+        } else {
+            self.queue_body_lowering_diagnostics(diagnostics);
+        }
+        self.check_body_type_ref_wf(type_ref, &lowered);
+        self.reject_expr_position_holes(&lowered, site)
+    }
+
+    /// The name of the value a type argument names where it names no type
+    /// (`f<t>()` for a local `t`): that argument needs a `let type`, which
+    /// says more than "unresolved type". A bare name that resolves to no type
+    /// has that one finding and no other.
+    fn value_written_as_type_arg(
+        &self,
+        type_ref: BodyTypeRefId,
+        diagnostics: &[crate::lower::LoweringDiag],
+        site: ExprId,
+    ) -> Option<baml_type::Name> {
+        use baml_compiler2_hir::type_ref::TypeRefKind;
+
+        use crate::lower::LoweringDiag;
+        let [
+            LoweringDiag {
+                error: TirTypeError::UnresolvedType { .. },
+                ..
+            },
+        ] = diagnostics
+        else {
+            return None;
+        };
+        let TypeRefKind::Path {
+            path,
+            generic_args,
+            associated_type_bindings,
+        } = &self.type_refs.store[self.type_refs.raw_id(type_ref)].kind
+        else {
+            return None;
+        };
+        let [name] = &path[..] else {
+            return None;
+        };
+        let names_value = generic_args.is_empty()
+            && associated_type_bindings.is_empty()
+            && (self.local_binding_names_at(site).contains(name)
+                || self.lower.resolve_value(PathHead::Plain, path).is_some());
+        names_value.then(|| name.clone())
     }
 
     pub(super) fn is_reflect_package_function_lookup(&self, function: FunctionRef<'db>) -> bool {
@@ -236,79 +292,9 @@ impl<'db> InferenceContext<'db> {
             )
     }
 
-    pub(super) fn computed_generic_argument_name(
-        &self,
-        type_ref: BodyTypeRefId,
-        site: ExprId,
-    ) -> Option<baml_type::Name> {
-        use baml_compiler2_hir::type_ref::TypeRefKind;
-        let written = &self.type_refs.store[self.type_refs.raw_id(type_ref)];
-        let TypeRefKind::Path {
-            path,
-            generic_args,
-            associated_type_bindings,
-            ..
-        } = &written.kind
-        else {
-            return None;
-        };
-        if path.len() != 1 || !generic_args.is_empty() || !associated_type_bindings.is_empty() {
-            return None;
-        }
-        let name = &path[0];
-        let is_value = self.local_binding_names_at(site).contains(name)
-            || self.lower.resolve_value(PathHead::Plain, path).is_some();
-        let is_type = self
-            .lower
-            .resolve_type_definition(PathHead::Plain, path)
-            .is_some()
-            || self.scoped_type_param(name).is_some()
-            || self
-                .lower
-                .generic_params()
-                .iter()
-                .any(|param| param.name() == name);
-        (is_value && !is_type).then(|| name.clone())
-    }
-
-    /// Replace a generic unresolved-type finding for a value-shaped slot with
-    /// M-1's targeted whole-slot diagnostic. Any other findings from the same
-    /// lowering operation retain their original anchors.
-    pub(super) fn specialize_computed_generic_diagnostic(
-        &mut self,
-        diagnostics: Vec<crate::lower::LoweringDiag>,
-        type_ref: BodyTypeRefId,
-        site: ExprId,
-        name: &baml_type::Name,
-    ) {
-        let mut replaced = false;
-        for lowering in diagnostics {
-            if lowering.type_ref == self.type_refs.raw_id(type_ref)
-                && matches!(
-                    &lowering.kind,
-                    crate::lower::LoweringDiagKind::Unresolved { name: unresolved, .. }
-                        if unresolved == name
-                )
-            {
-                replaced = true;
-            } else {
-                self.report(PendingDiag::BodyAnnot {
-                    type_ref: self.type_refs.diagnostic_id(lowering.type_ref),
-                    kind: lowering.kind,
-                });
-            }
-        }
-        if replaced {
-            self.report(PendingDiag::ComputedGenericArgumentRequiresLetType {
-                expr: site,
-                name: name.clone(),
-            });
-        }
-    }
-
-    /// A fresh variable for one generic param at a use site: synthetic
-    /// effect params get EFFECT variables (unconstrained defaults to
-    /// `never`, not Error - S12's defaulting rule).
+    /// A fresh variable for one generic param at a use site. A synthetic
+    /// effect param gets an EFFECT variable: unconstrained, it defaults to
+    /// `never`, not `Error`.
     pub(super) fn fresh_generic_arg(&mut self, param: &baml_type::ParamTy) -> Ty {
         if baml_type::is_synthetic_effect_param(param.name()) {
             self.table.new_var_ty_of(unify::VarPolicy::Effect)
@@ -323,14 +309,10 @@ impl<'db> InferenceContext<'db> {
     /// A synthetic effect param is never required - unconstrained, it
     /// defaults to `never` before the judgement runs.
     pub(super) fn fresh_required_arg(&mut self, param: &baml_type::ParamTy, site: ExprId) -> Ty {
-        let ty = self.fresh_generic_arg(param);
         if baml_type::is_synthetic_effect_param(param.name()) {
-            return ty;
+            return self.fresh_generic_arg(param);
         }
-        let InferTy::InferVar { var, .. } = ty.kind() else {
-            unreachable!("a fresh generic argument is an inference variable");
-        };
-        let var = *var;
+        let var = self.table.new_var();
         self.journals.infer_var_origins.insert(
             var,
             InferVarOrigin::TypeParameter {
@@ -339,6 +321,6 @@ impl<'db> InferenceContext<'db> {
                 effect: false,
             },
         );
-        ty
+        Ty::infer_var(var)
     }
 }

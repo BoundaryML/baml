@@ -233,7 +233,7 @@ impl<'db> InferenceContext<'db> {
                 return None;
             };
             let class = self.declared_class(&self.lower.resolve_type(head, class)?)?;
-            crate::callable::class_method(self.db, class, member)
+            crate::method_resolution::class_method(self.db, class, member)
         };
         let failed = (1..segments.len()).rev().find(|&cut| {
             let prefix = &segments[..cut];
@@ -246,25 +246,17 @@ impl<'db> InferenceContext<'db> {
             None => (dotted(segments), self.lower.value_suggestions(segments)),
         };
         if let Some(package) = self.lower.package_shadowed_by_item(head, segments) {
-            self.report(PendingDiag::ItemShadowsPackage {
-                expr,
-                name: package,
-            });
+            self.report_error(expr, TirTypeError::ItemShadowsPackage { name: package });
         }
         if let Some(name) = self.property_shorthand_values.get(&expr).cloned() {
             let locals = self.local_binding_names_at(expr);
             let suggestions = crate::diagnostics::similar_name_suggestions(&name, locals.iter());
-            self.report(PendingDiag::UnresolvedShorthand {
+            self.report_error(
                 expr,
-                name,
-                suggestions,
-            });
+                TirTypeError::UnresolvedPropertyShorthand { name, suggestions },
+            );
         } else {
-            self.report(PendingDiag::UnresolvedName {
-                expr,
-                name,
-                suggestions,
-            });
+            self.report_error(expr, TirTypeError::UnresolvedName { name, suggestions });
         }
     }
 
@@ -363,7 +355,7 @@ impl<'db> InferenceContext<'db> {
         // The interface's own declaration of `member`, required and default
         // alike. Its frame is `[Self] ++ interface generics ++ the method's
         // own generics`.
-        let method = crate::callable::interface_method(self.db, interface, member)?;
+        let method = crate::method_resolution::interface_method(self.db, interface, member)?;
         let interface_name = crate::layout::interface_head(self.db, interface);
         let frame = callable_generic_frame(self.db, method);
         let (owner_params, own_params) = frame.params.split_at(frame.own_start);
@@ -547,9 +539,12 @@ impl<'db> InferenceContext<'db> {
         // pins that reading.
         if qself.has_infer() || interface.has_infer() {
             debug_assert!(
-                self.journals.pending_diags.iter().any(
-                    |diag| matches!(diag, PendingDiag::ExprPositionHole { expr: at } if *at == expr)
-                ),
+                self.journals
+                    .pending_diags
+                    .contains(&PendingDiag::Final(TirDiagnostic::error(
+                        expr,
+                        TirTypeError::CannotInferType
+                    ))),
                 "an inference variable in a written qualifier must come from a reported hole"
             );
             return Ty::error();
@@ -574,10 +569,7 @@ impl<'db> InferenceContext<'db> {
             crate::interfaces::MemberNamespace::Value,
         );
         for error in diagnostics {
-            self.report(PendingDiag::AnnotWf {
-                type_ref: anchors.interface,
-                error,
-            });
+            self.report_error(anchors.interface, error);
         }
         let value = match determination {
             Determination::Determined(realized) => {
@@ -639,7 +631,7 @@ impl<'db> InferenceContext<'db> {
                 Some(DeclRef::Source(*interface))
             }
             ResolvedTypeDefinition::Source(_) => None,
-            ResolvedTypeDefinition::Exported(exported) => match exported.as_ref() {
+            ResolvedTypeDefinition::Exported(exported) => match exported {
                 ExportedType::Interface { qtn, .. } => {
                     crate::extern_loc::mounted_interface_loc(self.db, qtn).map(DeclRef::External)
                 }
@@ -655,7 +647,7 @@ impl<'db> InferenceContext<'db> {
                         return None;
                     };
                     let interface = crate::layout::interface_ref_of(this.db, name)?;
-                    crate::callable::interface_method(this.db, interface, member)?;
+                    crate::method_resolution::interface_method(this.db, interface, member)?;
                     let written = WrittenQualifier {
                         qself: None,
                         generics: generics.to_vec(),
@@ -700,7 +692,7 @@ impl<'db> InferenceContext<'db> {
             [single] if baml_type::compiler_aliases::by_spelling(single.as_str()).is_some()
         ) && self.lower.resolve_type(head, prefix).is_none()
             && self.lower.resolve_value(head, prefix).is_some();
-        let method = crate::callable::class_method(self.db, class, member);
+        let method = crate::method_resolution::class_method(self.db, class, member);
         if static_only && method.is_none_or(|method| callable_takes_self(self.db, method)) {
             return None;
         }
@@ -1007,7 +999,7 @@ impl<'db> InferenceContext<'db> {
                 Some(DeclRef::Source(*class))
             }
             ResolvedTypeDefinition::Source(_) => None,
-            ResolvedTypeDefinition::Exported(exported) => match exported.as_ref() {
+            ResolvedTypeDefinition::Exported(exported) => match exported {
                 ExportedType::Class { qtn, .. } => {
                     mounted_class_loc(self.db, qtn).map(DeclRef::External)
                 }
@@ -1026,8 +1018,7 @@ impl<'db> InferenceContext<'db> {
     /// The class that owns `ty`'s members, looked at through aliases, with
     /// the arguments `ty` gives it.
     fn class_ref_for_ty(&self, ty: &Ty) -> Option<(ClassRef<'db>, Vec<Ty>)> {
-        let (name, args) = crate::method_resolution::external_class_for_type(&self.facts, ty, 8)?;
-        Some((crate::layout::class_ref_of(self.db, &name)?, args))
+        crate::method_resolution::receiver_class(self.db, &self.facts, ty)
     }
 
     /// The parameters, bounds and body of `def` if it is a type alias,
@@ -1046,7 +1037,7 @@ impl<'db> InferenceContext<'db> {
                     body: crate::lower::type_alias_value(self.db, *alias),
                 })
             }
-            ResolvedTypeDefinition::Exported(exported) => match exported.as_ref() {
+            ResolvedTypeDefinition::Exported(exported) => match exported {
                 ExportedType::TypeAlias {
                     generic_params,
                     generic_param_bounds,
@@ -1118,15 +1109,17 @@ impl<'db> InferenceContext<'db> {
 
         let consumed = lowered.len();
         if !written.is_empty() && consumed < arity {
-            self.report(PendingDiag::WrongTypeArgArity {
-                expr: anchor,
-                callee: prefix
-                    .last()
-                    .expect("a resolved type path has a segment")
-                    .clone(),
-                expected: arity,
-                got: consumed,
-            });
+            self.report_error(
+                anchor,
+                TirTypeError::WrongTypeArgArity {
+                    callee_name: prefix
+                        .last()
+                        .expect("a resolved type path has a segment")
+                        .clone(),
+                    expected: arity,
+                    got: consumed,
+                },
+            );
         }
         let mut args = Vec::with_capacity(arity);
         for (&type_ref, lowered) in written.iter().zip(lowered) {

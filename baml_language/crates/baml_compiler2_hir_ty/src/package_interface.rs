@@ -1271,7 +1271,6 @@ pub(crate) fn plain_bounds(
 fn external_target<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
-    frame: &[ParamTy],
 ) -> ExternalCallTarget {
     use baml_compiler2_hir::item_data::MethodOwner;
 
@@ -1300,7 +1299,7 @@ fn external_target<'db>(
             interface: crate::lower::interface_qualified_name(db, interface),
             method: name,
         },
-        Some(MethodOwner::Impl(_)) => crate::lower::owner_impl_target(db, function, frame)
+        Some(MethodOwner::Impl(_)) => crate::lower::owner_impl_target(db, function)
             .map(|target| ExternalCallTarget::Interface {
                 interface: target.name,
                 method: name.clone(),
@@ -1480,7 +1479,7 @@ fn exported_function<'db>(
         generic_param_bounds: plain_bounds(&own_generic_params, &all_bounds),
         generic_params: own_generic_params,
         builtin_kind,
-        target: external_target(db, func_loc, &sig.generic_params),
+        target: external_target(db, func_loc),
         linkability: if builtin_kind.is_some() {
             ExternalLinkability::ReservedBuiltin
         } else {
@@ -1638,7 +1637,7 @@ fn lower_interface_export<'db>(
         .cloned()
         .expect("interface frame starts with Self");
     // The one-`Self` test over an exported signature
-    // (`callable_breaks_one_self`) recognizes `Self` as frame slot 0 by
+    // (`callable_self_dispatch`) recognizes `Self` as frame slot 0 by
     // this exact identity; a rename of the slot must be loud here, and
     // `import_interface` refuses a row that frames it otherwise
     // (`ImportError::InterfaceSelfParam`), so a blob cannot smuggle one in.

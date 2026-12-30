@@ -218,10 +218,10 @@ impl<'db> InferenceContext<'db> {
             if wildcard_traps_panics {
                 if traps_every_panic {
                     if may.is_empty() && had_facts {
-                        self.report(PendingDiag::UnreachableArm {
-                            expr: arm.body,
-                            warning: true,
-                        });
+                        self.report(PendingDiag::Final(TirDiagnostic::warning(
+                            arm.body,
+                            TirTypeError::UnreachableArm,
+                        )));
                     }
                 } else {
                     if let Some(panic_iface) = self.panic_interface_ty() {
@@ -243,10 +243,10 @@ impl<'db> InferenceContext<'db> {
                 // receive (and it claims no panic): unreachable. An
                 // ERRORED claim (unresolved class pattern) judges
                 // nothing - its own report stands alone.
-                self.report(PendingDiag::UnreachableArm {
-                    expr: arm.body,
-                    warning: true,
-                });
+                self.report(PendingDiag::Final(TirDiagnostic::warning(
+                    arm.body,
+                    TirTypeError::UnreachableArm,
+                )));
             }
             // The arm's scrutinee: its may-set; else the WRITTEN
             // claim (ruling 3's fallback - an arm no fact reaches
@@ -360,12 +360,14 @@ impl<'db> InferenceContext<'db> {
         }
         missing.sort();
         missing.dedup();
-        self.report(PendingDiag::NonExhaustiveCatchAll {
-            expr: at,
-            keyword: kind.keyword(),
-            caught,
-            missing,
-        });
+        self.report_error(
+            at,
+            TirTypeError::NonExhaustiveCatchAll {
+                keyword: kind.keyword(),
+                caught_type: caught,
+                missing_cases: missing,
+            },
+        );
     }
 
     /// The `baml.panics.Panic` open marker interface type, if `baml` is installed.
@@ -551,11 +553,13 @@ impl<'db> InferenceContext<'db> {
             Expr::OptionalMemberAccess { .. } | Expr::OptionalCall { .. }
         );
         if !nullable && !base_is_chain {
-            self.report(PendingDiag::UnnecessaryOptionalChain {
+            self.report_error(
                 expr,
-                expr_text: body.display_expr(expr),
-                base_text: body.display_expr(base),
-            });
+                TirTypeError::UnnecessaryOptionalChaining {
+                    expr: body.display_expr(expr),
+                    base: body.display_expr(base),
+                },
+            );
         }
     }
 
@@ -809,11 +813,13 @@ impl<'db> InferenceContext<'db> {
                         .chain(relaxed.iter())
                         .cloned(),
                 );
-                self.report(PendingDiag::ImpreciseUnknownThrows {
-                    at: root,
-                    inferred,
-                    needs_declaration: !relaxed.is_empty(),
-                });
+                self.report_error(
+                    root,
+                    TirTypeError::ImpreciseUnknownThrows {
+                        inferred,
+                        needs_declaration: !relaxed.is_empty(),
+                    },
+                );
                 return;
             }
         }
@@ -868,10 +874,10 @@ impl<'db> InferenceContext<'db> {
             .collect();
         extra_types.sort();
         if !extra_types.is_empty() {
-            self.report(PendingDiag::ExtraneousThrows {
-                at: root,
-                extra_types,
-            });
+            self.report(PendingDiag::Final(TirDiagnostic::warning(
+                root,
+                TirTypeError::ExtraneousThrowsDeclaration { extra_types },
+            )));
         }
     }
 

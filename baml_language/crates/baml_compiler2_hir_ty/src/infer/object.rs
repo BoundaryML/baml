@@ -37,7 +37,7 @@ impl<'db> InferenceContext<'db> {
         let generic_params = class_generic_params(db, class);
         let instantiation =
             pinned.unwrap_or_else(|| self.instantiation_args(object, &generic_params, None));
-        self.register_constructed_class_bounds(class, &instantiation, object);
+        self.register_class_bounds(class, &instantiation, object);
 
         let field_types = class_fields(db, class);
         let declared = |name: &Name| {
@@ -62,11 +62,13 @@ impl<'db> InferenceContext<'db> {
             };
             if let Some(class_field) = &link {
                 field_ty = declared(class_field);
-                self.report(PendingDiag::InterfaceFieldInConstruction {
+                self.report_error(
                     object,
-                    name: field.name.clone(),
-                    class_field: class_field.clone(),
-                });
+                    TirTypeError::InterfaceFieldRequiresQualifiedConstruction {
+                        field_name: field.name.clone(),
+                        qualified_name: class_field.clone(),
+                    },
+                );
             }
             if let Some(field_ty) = field_ty {
                 self.check_object_field(
@@ -80,14 +82,7 @@ impl<'db> InferenceContext<'db> {
             }
             self.infer_expr(body, field.value, &Expectation::None);
             if link.is_none() {
-                self.report(PendingDiag::UnknownObjectField {
-                    object,
-                    value: field.value,
-                    class_name: class_name.clone(),
-                    declared: field_types.iter().map(|(field, _)| field.clone()).collect(),
-                    name: field.name.clone(),
-                    shorthand: field.syntax == PropertySyntax::Shorthand,
-                });
+                self.report_unknown_object_field(object, field, class_name.clone(), &field_types);
             }
         }
         // A valid spread has the exact class type and supplies every slot.
@@ -124,17 +119,19 @@ impl<'db> InferenceContext<'db> {
             Err(miss) => {
                 let segments = type_name.segments();
                 match miss {
-                    ConstructorMiss::Unresolved => self.report(PendingDiag::UnresolvedCtor {
+                    ConstructorMiss::Unresolved => self.report_error(
                         expr,
-                        name: dotted(segments),
-                        suggestions: self.lower.type_suggestions(segments),
-                    }),
-                    ConstructorMiss::TypeParameter => {
-                        self.report(PendingDiag::ConstructedTypeParameter {
-                            expr,
+                        TirTypeError::UnresolvedType {
                             name: dotted(segments),
-                        });
-                    }
+                            suggestions: self.lower.type_suggestions(segments),
+                        },
+                    ),
+                    ConstructorMiss::TypeParameter => self.report_error(
+                        expr,
+                        TirTypeError::ConstructedTypeParameter {
+                            name: dotted(segments),
+                        },
+                    ),
                     ConstructorMiss::Reported => {}
                 }
                 return None;
@@ -151,50 +148,55 @@ impl<'db> InferenceContext<'db> {
             ),
         };
         let refusal = if baml_type::type_kind::is_type_kind_class_decl(self.lang(), &class_name) {
-            PendingDiag::CannotConstructReflectionKind { expr, class_name }
+            TirTypeError::CannotConstructReflectionKind { class_name }
         } else if let Some(companion) =
             baml_type::type_kind::builtin_companion_of_decl(self.lang(), &class_name)
         {
-            PendingDiag::CannotConstructBuiltinCompanion {
-                expr,
+            TirTypeError::CannotConstructBuiltinCompanion {
                 class_name,
                 companion,
             }
         } else if is_rust_class {
             // Only the class's own native functions create its state.
-            PendingDiag::CannotConstructOpaqueClass { expr, class_name }
+            TirTypeError::CannotConstructOpaqueClass { class_name }
         } else {
             return Some((class, class_name, pinned));
         };
-        self.report(refusal);
+        self.report_error(expr, refusal);
         None
     }
 
-    /// One Implements obligation per declared bound of the constructed class's
-    /// generic frame.
-    fn register_constructed_class_bounds(
+    /// Reports an entry naming no field of the constructed class, anchored at
+    /// the written name.
+    fn report_unknown_object_field(
         &mut self,
-        class: ClassRef<'db>,
-        instantiation: &[Ty],
-        at: ExprId,
+        object: ExprId,
+        field: &ObjectExprField,
+        class_name: baml_type::DeclName,
+        declared: &[(baml_type::Name, baml_type::Ty)],
     ) {
-        let row = match class {
-            DeclRef::Source(class) => {
-                return self.register_class_bounds(class, instantiation, at);
+        let name = field.name.clone();
+        let suggestions = crate::diagnostics::similar_name_suggestions(
+            &name,
+            declared.iter().map(|(field, _)| field),
+        );
+        let error = if field.syntax == PropertySyntax::Shorthand {
+            TirTypeError::UnknownClassPropertyShorthand {
+                class_name,
+                name,
+                suggestions,
             }
-            DeclRef::External(class) => extern_class_row(self.db, class),
+        } else {
+            TirTypeError::UnknownClassField {
+                class_name,
+                field_name: name,
+                suggestions,
+            }
         };
-        for (arg, bounds) in instantiation.iter().zip(row.generic_param_bounds) {
-            for bound in bounds {
-                let bound = InferInterface::from_constraint(bound);
-                self.register_obligation(obligations::Obligation::implements(
-                    arg.clone(),
-                    substitute_interface_params(&bound, instantiation),
-                    at,
-                    obligations::GoalPurpose::Bound,
-                ));
-            }
-        }
+        self.report_error(
+            crate::diagnostics::DiagnosticLocation::ObjectFieldName(object, field.value),
+            error,
+        );
     }
 
     /// Reports the fields an object without a spread leaves out: each omitted
@@ -230,11 +232,13 @@ impl<'db> InferenceContext<'db> {
             }
         }
         if !missing.is_empty() {
-            self.report(PendingDiag::MissingRequiredObjectFields {
+            self.report_error(
                 object,
-                class_name: class_name.clone(),
-                field_names: missing,
-            });
+                TirTypeError::MissingRequiredClassFields {
+                    class_name: class_name.clone(),
+                    field_names: missing,
+                },
+            );
         }
     }
 
@@ -279,11 +283,14 @@ impl<'db> InferenceContext<'db> {
                 .get(&object)
                 .map_or(0, |args| args.len());
             if written > 0 {
-                self.report(PendingDiag::AliasTakesNoTypeArgs {
-                    expr: object,
-                    name: short.clone(),
-                    got: written,
-                });
+                self.report_error(
+                    object,
+                    TirTypeError::WrongNumberOfTypeArgs {
+                        type_name: short.clone(),
+                        expected: 0,
+                        got: written,
+                    },
+                );
             }
             Vec::new()
         } else {
@@ -305,11 +312,13 @@ impl<'db> InferenceContext<'db> {
             let denotes = ClosedTy::try_from(&substituted)
                 .map(|closed| closed.to_plain())
                 .unwrap_or(alias_value);
-            self.report(PendingDiag::AliasNotConstructible {
-                expr: object,
-                name: short,
-                denotes,
-            });
+            self.report_error(
+                object,
+                TirTypeError::CannotConstructAlias {
+                    name: short,
+                    denotes,
+                },
+            );
             return Err(ConstructorMiss::Reported);
         };
         // The plan holds the arguments written for the ALIAS; the value is
