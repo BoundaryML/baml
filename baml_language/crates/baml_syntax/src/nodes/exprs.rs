@@ -2,13 +2,13 @@
 //! [`PathExpr`], a number or `true` is a [`LiteralExpr`].
 
 use super::{
-    AnyPattern, AnyStmt, AnyType, BacktickString, DottedName, GenericArgs, ParamList,
+    AnyPattern, AnyStmt, AnyType, BacktickString, DottedName, FileTree, GenericArgs, ParamList,
     QualifiedPath, ThrowsClause, TypeAscription, WithClause,
 };
 use crate::{
     AnyNode, Node, Walk,
     ops::BinaryOpTok,
-    token::punct,
+    token::{TokenIdx, TokenKind, punct},
     tree::{Bogus, Id, List, List1, Missing, Sep},
 };
 
@@ -48,6 +48,7 @@ pub enum AnyExpr {
     IfLet(Id<IfLetExpr>),
     Match(Id<MatchExpr>),
     Lambda(Id<LambdaExpr>),
+    Quote(Id<QuoteExpr>),
     Array(Id<ArrayLiteral>),
     Map(Id<MapLiteral>),
     Object(Id<ObjectLiteral>),
@@ -404,6 +405,37 @@ pub struct LambdaExpr {
     pub ret: Option<AnyType>,
     pub throws: Option<Id<ThrowsClause>>,
     pub body: Result<Id<Block>, Missing>,
+}
+
+/// `quote { … }`: the code in the braces as a value. A name in it that starts
+/// with `$` is a splice: the variable of that name, put into the code.
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct QuoteExpr {
+    pub kw: Token!["quote"],
+    pub body: Id<Block>,
+}
+
+impl QuoteExpr {
+    /// The `$name` of each splice, in order.
+    pub fn splices<'t>(&self, tree: &'t FileTree) -> impl Iterator<Item = TokenIdx> + use<'t> {
+        let tokens = tree.tokens();
+        let body = tree.get(self.body);
+        // Without its `}`, where the code ends is not known.
+        let end = body.r.map_or(body.l.idx, |r| r.idx);
+        (body.l.idx.0..end.0).map(TokenIdx).filter(move |token| {
+            tokens.kind(*token) == TokenKind::Word && tree.token_text(*token).starts_with('$') && {
+                // `f($trace = t)` has the label of an argument that every call takes.
+                let is_label = tree.token_text(*token) == "$trace"
+                    && tokens
+                        .next_significant(*token)
+                        .is_some_and(|next| tokens.kind(next) == TokenKind::Equals)
+                    && tokens.prev_significant(*token).is_some_and(|before| {
+                        matches!(tokens.kind(before), TokenKind::LParen | TokenKind::Comma)
+                    });
+                !is_label
+            }
+        })
+    }
 }
 
 /// `[a, b, ...rest]` — commas between elements are optional.

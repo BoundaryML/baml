@@ -15,8 +15,8 @@ use baml_base::{Name, SourceFile};
 pub use baml_bcu::{
     BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedEnumVariantAttrs,
     ExportedFieldAttrs, ExportedFunction, ExportedImpl, ExportedImplOrigin, ExportedType,
-    ExportedValue, FunctionThrowSets, InlineMirSection, PackageInterface, ReExport, ThrowFact,
-    throw_set_key,
+    ExportedValue, FunctionThrowSets, InlineMirSection, PackageInterface, QuoteFile, ReExport,
+    ThrowFact, throw_set_key,
 };
 use baml_compiler2_ast::BuiltinKind;
 use baml_compiler2_hir::{
@@ -178,6 +178,44 @@ pub fn exported_function_head(
     match interface.lookup_reexport(namespace, item)? {
         ReExport::Function(of) => exported_function_head(db, of.root(), of.namespace(), of.name()),
         ReExport::Type(_) => None,
+    }
+}
+
+/// The row of the free function `root` exports at `namespace.item`: its own, or the
+/// defining package's for a re-export.
+pub fn exported_function_row<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+    namespace: &[Name],
+    item: &Name,
+) -> Option<&'db ExportedFunction> {
+    let of = exported_function_head(db, root, namespace, item)?;
+    package_interface(db, of.root()).lookup_function(of.namespace(), of.name())
+}
+
+/// Whether `root` exports a value at `namespace.item`: a function or a top-level
+/// binding.
+pub fn exports_value(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+    namespace: &[Name],
+    item: &Name,
+) -> bool {
+    exported_function_row(db, root, namespace, item).is_some()
+        || package_interface(db, root)
+            .lookup_value(namespace, item)
+            .is_some()
+}
+
+/// The names of the parameters of the function that `function` takes first: what
+/// the tag of a template gives to the code in it, like `role` and `ctx` of `prompt`.
+pub fn callback_param_names(function: &ExportedFunction) -> Vec<Name> {
+    match function.params.first().map(|param| &param.ty) {
+        Some(Ty::Function { params, .. }) => params
+            .iter()
+            .filter_map(|param| param.name.clone())
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -964,12 +1002,13 @@ pub fn export_interface_ref(
 }
 
 /// `interface`, which is of `root`, for an artifact, with each dependency by
-/// its `digest`.
+/// its `digest`. `include_bodies` adds what a dependent needs of the bodies: the
+/// code of `inline` functions, and the files that quotes are in.
 fn export(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
     interface: &PackageInterface,
-    include_inline_mir: bool,
+    include_bodies: bool,
     digest: impl Fn(baml_base::SourceRoot) -> Digest,
 ) -> BcuMeta {
     let mut table = DependencyTable::new(root);
@@ -986,7 +1025,7 @@ fn export(
         })
         .unwrap_or_else(|never| match never {});
     let mut inline_mir = baml_bcu::InlineMirSection::default();
-    if include_inline_mir
+    if include_bodies
         && interface_has_inline_functions(&rows)
         && let Some((inline_dep_roots, inline_mir_bytes)) = db.export_inline_mir_bytes(root)
     {
@@ -1000,6 +1039,11 @@ fn export(
         assign_exported_inline_body_ids(&mut rows, decoded.bodies.len());
         inline_mir = decoded;
     }
+    let quote_files = if include_bodies {
+        quote_files(db, root)
+    } else {
+        Vec::new()
+    };
     let dependencies = table.locators(db, digest, |root| passed_on(db, root).clone());
     BcuMeta {
         claimed: root.claim(db).identity,
@@ -1007,10 +1051,25 @@ fn export(
         dependencies,
         rows,
         inline_mir,
+        quote_files,
     }
     // Slots were issued as the rows were walked. Their final order is the
     // table's own.
     .in_deterministic_form()
+}
+
+fn quote_files(db: &dyn baml_compiler2_hir::Db, root: baml_base::SourceRoot) -> Vec<QuoteFile> {
+    let mut files: Vec<QuoteFile> = (root.files(db).iter())
+        .filter_map(|&file| {
+            Some(QuoteFile {
+                text_hash: baml_compiler2_hir::quote_text_hash(db, file)?,
+                path: file_package::artifact_source_path(db, file),
+                namespace: file_package::file_package(db, file).namespace_path,
+            })
+        })
+        .collect();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files
 }
 
 fn interface_has_inline_functions(rows: &PackageInterface<WireName>) -> bool {
@@ -1250,6 +1309,41 @@ pub fn mounted_interface(
     is_served_from_interface(db, package).then(|| package_interface(db, package))
 }
 
+/// The files of a mounted package that have a `quote`; none for a package with its
+/// source.
+pub fn mounted_quote_files(
+    db: &dyn baml_compiler2_hir::Db,
+    package: baml_base::SourceRoot,
+) -> &'_ [QuoteFile] {
+    if is_served_from_interface(db, package) {
+        &export_interface_ref(db, package).quote_files
+    } else {
+        &[]
+    }
+}
+
+/// The namespace and the name of each macro of a mounted package, those that it
+/// re-exports too. `None` for a package with its source.
+pub fn mounted_macros(
+    db: &dyn baml_compiler2_hir::Db,
+    package: baml_base::SourceRoot,
+) -> Option<Vec<(Vec<Name>, Name)>> {
+    let interface = mounted_interface(db, package)?;
+    let own = (interface.functions.iter())
+        .flat_map(|(namespace, functions)| functions.keys().map(move |name| (namespace, name)));
+    let reexports = (interface.reexports.iter())
+        .flat_map(|(namespace, names)| names.keys().map(move |name| (namespace, name)));
+    Some(
+        own.chain(reexports)
+            .filter(|(namespace, name)| {
+                exported_function_row(db, package, namespace, name)
+                    .is_some_and(ExportedFunction::is_macro)
+            })
+            .map(|(namespace, name)| (namespace.clone(), name.clone()))
+            .collect(),
+    )
+}
+
 /// A mounted package's structural type row, addressed without source locs.
 pub fn mounted_type_row<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -1412,6 +1506,7 @@ fn map_function_origin(
             baml_bcu::mir::FunctionOrigin::Internal
         }
         baml_compiler2_ast::FunctionOrigin::AutoDerive => baml_bcu::mir::FunctionOrigin::AutoDerive,
+        baml_compiler2_ast::FunctionOrigin::Macro => baml_bcu::mir::FunctionOrigin::Macro,
     }
 }
 
@@ -1487,6 +1582,7 @@ fn exported_function<'db>(
             ExternalLinkability::Linkable
         },
         is_language_internal: func_data.metadata.is_language_internal,
+        is_tagged_template_tag: func_data.is_tagged_template_tag,
         origin: map_function_origin(func_data.metadata.origin),
         inline,
     }

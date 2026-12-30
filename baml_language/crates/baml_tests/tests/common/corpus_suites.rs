@@ -795,6 +795,15 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
+            e2e_baml_suite_mounted_package_patterns:
+                root = "baml_src",
+                suite = "mounted_package_patterns",
+                files = ["mounted_package_patterns/mounted_package_patterns.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
             e2e_baml_suite_runtime_package_compile_phase1:
                 root = "baml_src",
                 suite = "runtime_package_compile_phase1",

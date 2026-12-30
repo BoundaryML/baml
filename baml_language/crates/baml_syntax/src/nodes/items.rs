@@ -52,6 +52,7 @@ pub struct LetItem {
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionDef {
     pub docs: List<AnyDoc>,
+    pub macro_kw: Option<Token!["macro"]>,
     pub inline_kw: Option<Token!["inline"]>,
     pub modifier: Option<Token![FunctionModifier]>,
     pub rust_crate: Option<Id<StringLit>>,
@@ -401,6 +402,18 @@ pub struct Attribute {
     pub args: Option<Id<ArgList>>,
 }
 
+/// `#[name(args)]`: runs the macro `name` on the declaration it precedes. It
+/// is one of the declaration's [`AnyDoc`]s, and no compiled program has one:
+/// macros are expanded before the program is compiled.
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MacroAttribute {
+    pub hash: Token!["#"],
+    pub l: Token!["["],
+    pub path: Result<Id<DottedName>, Missing>,
+    pub args: Option<Id<ArgList>>,
+    pub r: Result<Token!["]"], Missing>,
+}
+
 /// What precedes a declaration, in source order: its
 /// `@name(args)` attributes, its `///` doc lines and its `//baml:` directives. A `///` or
 /// `//baml:` line is syntax the declaration owns, as in Rust, where `///` is
@@ -410,6 +423,7 @@ pub enum AnyDoc {
     Doc(Id<DocLine>),
     Directive(Id<Directive>),
     Attribute(Id<Attribute>),
+    Macro(Id<MacroAttribute>),
     Bogus(Id<Bogus>),
 }
 

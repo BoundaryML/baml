@@ -79,7 +79,7 @@ const TOP_LEVEL_ITEMS = [
   'type',
 ];
 
-const TOP_LEVEL_ITEM_START = String.raw`^\s*${oneOf(TOP_LEVEL_ITEMS)}\b`;
+const TOP_LEVEL_ITEM_START = String.raw`^\s*(?:${oneOf(TOP_LEVEL_ITEMS)}\b|macro\s+function\b|#\[)`;
 const STATEMENT_START = String.raw`(?:^\s*|\G\s*|(?<=[{;}])\s*)`;
 
 // `root` / `baml` are reserved root namespaces; when one leads a path it is a
@@ -808,6 +808,22 @@ const spawnExpression: Rule = {
   ],
 };
 
+// Where a declaration can start: on its line, or after `#[...]`.
+const DECLARATION_START = String.raw`(?:^|(?<=\]))\s*`;
+
+// `quote { ... }`, the code that a macro makes. `quote` is also a name, as in
+// `quote { a: 1 }`.
+const quoteExpression: Rule = {
+  key: 'quote-expression',
+  scope: 'meta.expression.quote.baml',
+  begin: String.raw`\b(quote)\b(?=\s*\{(?!\s*${IDENT}\s*:))`,
+  beginCaptures: {
+    '1': { scope: 'keyword.operator.expression.quote.baml' },
+  },
+  end: EXPRESSION_BODY_END,
+  patterns: [comments, codeBlock],
+};
+
 const awaitExpression: Rule = {
   key: 'await-expression',
   scope: 'keyword.operator.expression.await.baml',
@@ -950,7 +966,7 @@ const typeArrowOperator: Rule = {
 const typeThrowsOperator: Rule = {
   key: 'type-throws-operator',
   scope: 'keyword.operator.expression.throws.baml',
-  match: String.raw`\bthrows\b`,
+  match: String.raw`\bthrows\b(?!\s*:)`,
 };
 
 const typeAsOperator: Rule = {
@@ -1063,6 +1079,33 @@ const bareAttribute: Rule = {
   scope: 'meta.attribute.baml',
   match: String.raw`(@)\s*(${DOTTED_ATTRIBUTE_IDENT}|skip)\b(?=\s*(?:@|,|\}|$|//|/\*))`,
   captures: attributeNameCaptures,
+};
+
+const macroAttributeArguments: Rule = {
+  key: 'macro-attribute-arguments',
+  scope: 'meta.attribute.arguments.baml',
+  begin: String.raw`\(`,
+  beginCaptures: caps0(
+    'punctuation.definition.annotation-arguments.begin.bracket.round.baml',
+  ),
+  end: String.raw`\)`,
+  endCaptures: caps0(
+    'punctuation.definition.annotation-arguments.end.bracket.round.baml',
+  ),
+  patterns: [comments, expression, comma],
+};
+
+// `#[tools.logged(level = 2)]`: a macro changes the declaration after it.
+const macroAttribute: Rule = {
+  key: 'macro-attribute',
+  scope: 'meta.attribute.macro.baml',
+  begin: String.raw`(#\[)\s*(${DOTTED_IDENT})\b`,
+  beginCaptures: attributeNameCaptures,
+  end: String.raw`\]`,
+  endCaptures: caps0(
+    'punctuation.definition.annotation.baml storage.type.annotation.baml',
+  ),
+  patterns: [comments, macroAttributeArguments],
 };
 
 // A field's type. Order matters: primitives and literals are claimed before the
@@ -1832,6 +1875,7 @@ expression.patterns = [
   parenthesizedExpression,
   ifExpression,
   matchExpression,
+  quoteExpression,
   spawnExpression,
   mapExpression,
   constructorExpression,
@@ -1858,7 +1902,8 @@ guardExpression.patterns = expression.patterns.map((rule) =>
 );
 
 conditionExpression.patterns = expression.patterns
-  .filter((rule) => rule !== constructorExpression)
+  // The `{` after a condition is the body.
+  .filter((rule) => rule !== constructorExpression && rule !== quoteExpression)
   .map((rule) =>
     rule === isPatternExpression ? conditionIsPatternExpression : rule,
   );
@@ -2053,14 +2098,14 @@ const enumVariant: Rule = {
 const enumBody: Rule = braceBlock(
   'enum-body',
   'meta.enum.body.baml',
-  [comments, bareAttribute, attribute, enumVariant, comma],
+  [comments, macroAttribute, bareAttribute, attribute, enumVariant, comma],
   String.raw`\}|(?=${TOP_LEVEL_ITEM_START})`,
 );
 
 const enumItem: Rule = {
   key: 'enum',
   scope: 'meta.enum.baml',
-  begin: String.raw`^\s*(enum)\b`,
+  begin: String.raw`${DECLARATION_START}(enum)\b`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.enum.baml' },
   },
@@ -2071,7 +2116,7 @@ const enumItem: Rule = {
 const typeAliasItem: Rule = {
   key: 'type-alias',
   scope: 'meta.type-alias.baml',
-  begin: String.raw`^\s*(type)\s+(${IDENT})\s*(=)`,
+  begin: String.raw`${DECLARATION_START}(type)\s+(${IDENT})\s*(=)`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.type-alias.baml' },
     '2': { scope: 'entity.name.type.alias.baml' },
@@ -2152,10 +2197,11 @@ const functionBlock: Rule = braceBlock(
 const functionItem: Rule = {
   key: 'function',
   scope: 'meta.function.baml',
-  begin: String.raw`^\s*(function)\s+(${IDENT})\b`,
+  begin: String.raw`${DECLARATION_START}(?:(macro)\s+)?(function)\s+(${IDENT})\b`,
   beginCaptures: {
-    '1': { scope: 'keyword.declaration.function.baml' },
-    '2': { scope: 'entity.name.function.baml' },
+    '1': { scope: 'storage.modifier.macro.baml' },
+    '2': { scope: 'keyword.declaration.function.baml' },
+    '3': { scope: 'entity.name.function.baml' },
   },
   end: String.raw`(?<=\})`,
   patterns: [
@@ -2192,7 +2238,7 @@ const associatedTypeItem: Rule = {
 const interfaceMethodSignature: Rule = {
   key: 'interface-method-signature',
   scope: 'meta.function.signature.baml',
-  begin: String.raw`^\s*(function)\s+(${IDENT})\b(?=[^{\r\n]*(?:\r?\n|;|\}))`,
+  begin: String.raw`${DECLARATION_START}(function)\s+(${IDENT})\b(?=[^{\r\n]*(?:\r?\n|;|\}))`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.function.baml' },
     '2': { scope: 'entity.name.function.baml' },
@@ -2247,6 +2293,7 @@ const implementsBody: Rule = braceBlock(
   'meta.implements.body.baml',
   [
     comments,
+    macroAttribute,
     functionItem,
     associatedTypeItem,
     interfaceFieldLink,
@@ -2259,7 +2306,7 @@ const implementsBody: Rule = braceBlock(
 const implementsBlock: Rule = {
   key: 'implements-block',
   scope: 'meta.implements.baml',
-  begin: String.raw`^\s*(implements|implement)\b`,
+  begin: String.raw`${DECLARATION_START}(implements|implement)\b(?!\s*:)`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.implements.baml' },
   },
@@ -2278,7 +2325,7 @@ const implementsBlock: Rule = {
 const implementsForItem: Rule = {
   key: 'implements-for',
   scope: 'meta.implements-for.baml',
-  begin: String.raw`^\s*(implements|implement)\b`,
+  begin: String.raw`${DECLARATION_START}(implements|implement)\b(?!\s*:)`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.implements.baml' },
   },
@@ -2308,7 +2355,7 @@ const implementsForItem: Rule = {
 const interfaceItem: Rule = {
   key: 'interface',
   scope: 'meta.interface.baml',
-  begin: String.raw`^\s*(interface)\s+(${IDENT})\b`,
+  begin: String.raw`${DECLARATION_START}(interface)\s+(${IDENT})\b`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.interface.baml' },
     '2': { scope: 'entity.name.type.interface.baml' },
@@ -2320,6 +2367,7 @@ const interfaceItem: Rule = {
     interfaceRequiresClause,
     braceBlock('interface-body', 'meta.interface.body.baml', [
       comments,
+      macroAttribute,
       interfaceMethodSignature,
       functionItem,
       associatedTypeItem,
@@ -2350,6 +2398,7 @@ const classHeader: Rule = {
 
 const classBody: Rule = braceBlock('class-body', 'meta.class.body.baml', [
   comments,
+  macroAttribute,
   bareAttribute,
   attribute,
   implementsBlock,
@@ -2362,7 +2411,7 @@ const classBody: Rule = braceBlock('class-body', 'meta.class.body.baml', [
 const classItem: Rule = {
   key: 'class',
   scope: 'meta.class.baml',
-  begin: String.raw`^\s*(class)\b`,
+  begin: String.raw`${DECLARATION_START}(class)\b`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.class.baml' },
   },
@@ -2414,6 +2463,7 @@ export const baml: Grammar = {
   fileTypes: ['baml'],
   patterns: [
     comments,
+    macroAttribute,
     bareAttribute,
     attribute,
     enumItem,

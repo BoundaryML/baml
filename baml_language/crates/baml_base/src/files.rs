@@ -5,7 +5,13 @@
 //! (rust-analyzer's `SourceRoot` shape).
 
 #[cfg(feature = "salsa")]
-use crate::{FileId, Name, SourcePath};
+use std::sync::Arc;
+
+#[cfg(feature = "salsa")]
+use text_size::TextRange;
+
+#[cfg(feature = "salsa")]
+use crate::{Expansion, FileId, Name, SourcePath};
 
 /// What kind of package a [`SourceRoot`] holds. Drives editability,
 /// diagnostics publication, dependency resolution policy, and the position
@@ -239,4 +245,31 @@ pub struct SourceFile {
     /// this field re-set — the owning root may have changed.
     #[returns(clone)]
     pub source_root: SourceRoot,
+
+    /// How [`Self::text`] was made from the file on disk, when the file uses
+    /// macros. Compiler phases read `text` alone. Whatever shows a place in the
+    /// file to a person reads [`Self::written_text`] and [`Self::written_range`].
+    #[default]
+    #[returns(ref)]
+    pub expansion: Option<Arc<Expansion>>,
+}
+
+#[cfg(feature = "salsa")]
+impl SourceFile {
+    /// The text the user wrote: [`Self::text`] before its macros were run.
+    pub fn written_text(self, db: &dyn salsa::Database) -> &str {
+        match self.expansion(db) {
+            Some(expansion) => &expansion.written,
+            None => self.text(db),
+        }
+    }
+
+    /// Where the code at `range` of [`Self::text`] is in [`Self::written_text`].
+    /// For code that a macro wrote, that is the `#[...]`.
+    pub fn written_range(self, db: &dyn salsa::Database, range: TextRange) -> TextRange {
+        match self.expansion(db) {
+            Some(expansion) => expansion.written_range(range),
+            None => range,
+        }
+    }
 }

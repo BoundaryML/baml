@@ -929,10 +929,11 @@ function Foo(t: TypeValue) -> string {
         let Expr::Call { callee, .. } = &body.exprs[tail_expr] else {
             panic!("expected call expression");
         };
-        let Expr::MemberAccess { member, .. } = &body.exprs[*callee] else {
-            panic!("expected member access callee");
+        // `implements` is an ordinary name, so this is a path like `t.name`.
+        let Expr::Path(segments) = &body.exprs[*callee] else {
+            panic!("expected path callee");
         };
-        assert_eq!(member.as_str(), "implements");
+        assert_eq!(segments.last().unwrap().as_str(), "implements");
     }
 
     #[test]

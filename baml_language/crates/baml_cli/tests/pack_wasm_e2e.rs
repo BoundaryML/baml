@@ -2941,7 +2941,14 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
             reflect_project.join("baml_src/main.baml"),
             r#"function main() -> string throws unknown {
   let pkg = reflect.Package.compile({
-    "dyn.baml": "function answer() -> int { return 42; }",
+    "dyn.baml": `
+      macro function next(f: ast.Function) -> ast.Item[] {
+        let body = f.body;
+        [f.with_body(quote { $body + 1 })]
+      }
+      #[next]
+      function answer() -> int { 41 }
+    `,
   });
   let f = pkg.get_function<() -> int>("root.answer");
   return `reflect:${f()}`;

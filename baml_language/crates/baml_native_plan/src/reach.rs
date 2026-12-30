@@ -16,10 +16,10 @@ use baml_bcu::{
     FuncId, FuncKey, GlobalId, LocalFunc, LocalInterfaceDecl, LocalTypeDecl, TypeDefId,
     WellKnownType, mangle_rust_free_fn, mangle_rust_method,
     mir::{
-        AggregateKind, AllocHeapOp, BinOp, CellId, Constant, FuncUse, GlobalUse, InlineHeapOp,
-        IntrinsicOp, Local, LocalUse, MirFunction, MirFunctionBody, MirFunctionKind, MirVisitor,
-        Operand, OperandKind, Place, PlaceUse, RealizedTy, RuntimeSignature, RuntimeTy, Rvalue,
-        StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
+        AggregateKind, AllocHeapOp, BinOp, CellId, Constant, FuncUse, FunctionOrigin, GlobalUse,
+        InlineHeapOp, IntrinsicOp, Local, LocalUse, MirFunction, MirFunctionBody, MirFunctionKind,
+        MirVisitor, Operand, OperandKind, Place, PlaceUse, RealizedTy, RuntimeSignature, RuntimeTy,
+        Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
     },
 };
 pub use baml_bcu::{RustCallAbi, ScalarAbi};
@@ -597,6 +597,7 @@ fn classify_builtin(
             if ln.namespace().len() == 1
                 && ln.namespace()[0].as_str() == "internal"
                 && matches!(ln.name().as_str(), "_sanitize_text" | "_sanitize_request_header"));
+    let is_ast = kind == PackageKind::Language(LangPackage::Ast);
     let reflect_free = |names: &[&str]| {
         is_reflect
             && matches!(&lf.key, FuncKey::Free(ln)
@@ -626,7 +627,7 @@ fn classify_builtin(
             Bep092Dispatch::NotBep092
         }
         (_, Some(Some(name))) => Bep092Dispatch::ExternalCrate(name),
-        _ if is_trace || is_ai_internal_sanitize => Bep092Dispatch::RuntimeBuiltin,
+        _ if is_trace || is_ast || is_ai_internal_sanitize => Bep092Dispatch::RuntimeBuiltin,
         _ if reflect_free(&["signature"]) => Bep092Dispatch::RuntimeBuiltin,
         _ if is_reflect
             && matches!(&lf.key, FuncKey::Method { class, name } if {
@@ -642,7 +643,7 @@ fn classify_builtin(
                     && (REFLECT_NATIVE_CLASSES.contains(&td.name.as_str())
                         || (td.name.as_str() == "Package"
                             && (options.runtime_compile_natives
-                                || !matches!(name.as_str(), "_compile" | "_finish")))))
+                                || !matches!(name.as_str(), "_compile" | "_finish" | "_macro_step")))))
                     || (td.namespace.len() == 1
                         && ((td.namespace[0].as_str() == "class" && td.name.as_str() == "Field")
                             || (td.namespace[0].as_str() == "enum" && td.name.as_str() == "Value")))
@@ -1452,6 +1453,9 @@ struct ReachState<'a> {
     seeded_reflect_types: bool,
     seeded_trace_types: bool,
     seeded_packages: FxHashSet<PackageIdx>,
+    /// Code can be compiled at run time, and can use the macros of the packages
+    /// in `seeded_packages`.
+    seeds_macros: bool,
     needed_rust_crates: BTreeSet<String>,
     needed_rust_crate_targets: BTreeSet<crate::NeededRustCrate>,
     seeded_rust_crates: FxHashSet<(PackageIdx, &'a str)>,
@@ -1485,6 +1489,7 @@ impl<'a> ReachState<'a> {
             seeded_reflect_types: false,
             seeded_trace_types: false,
             seeded_packages: FxHashSet::default(),
+            seeds_macros: false,
             needed_rust_crates: BTreeSet::new(),
             needed_rust_crate_targets: BTreeSet::new(),
             seeded_rust_crates: FxHashSet::default(),
@@ -1575,12 +1580,19 @@ impl<'a> ReachState<'a> {
             }
         } else if program.package(*pkg_idx).kind == PackageKind::Language(LangPackage::Reflect) {
             self.seed_reflect_types();
-            if let FuncKey::Method { class, name } = &lf.key
-                && name.as_str() == "root"
-            {
+            if let FuncKey::Method { class, name } = &lf.key {
                 let td = &program.type_def(*class).1;
                 if td.namespace.is_empty() && td.name.as_str() == "Package" {
-                    self.seed_package_exports(program.root_package);
+                    match name.as_str() {
+                        "root" => self.seed_package_exports(program.root_package),
+                        "_compile" => {
+                            self.seeds_macros = true;
+                            for pkg_idx in self.seeded_packages.clone() {
+                                self.seed_macros(pkg_idx);
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
         } else if program.package(*pkg_idx).kind == PackageKind::Language(LangPackage::Trace) {
@@ -1644,9 +1656,24 @@ impl<'a> ReachState<'a> {
         }
     }
 
+    fn seed_macros(&mut self, pkg_idx: PackageIdx) {
+        let program = self.program;
+        for fid in program.package(pkg_idx).func_range.clone().map(FuncId::new) {
+            let body = &program.func(fid).1.body;
+            if body.origin == FunctionOrigin::Macro
+                && matches!(body.kind, MirFunctionKind::Bytecode(_))
+            {
+                self.func_value(fid);
+            }
+        }
+    }
+
     fn seed_package_exports(&mut self, pkg_idx: PackageIdx) {
         if !self.seeded_packages.insert(pkg_idx) {
             return;
+        }
+        if self.seeds_macros {
+            self.seed_macros(pkg_idx);
         }
         self.seed_reflect_types();
         let program = self.program;
@@ -1667,7 +1694,7 @@ impl<'a> ReachState<'a> {
             }
             match &lf.key {
                 FuncKey::Free(_)
-                    if !matches!(lf.body.origin, baml_bcu::mir::FunctionOrigin::Internal) =>
+                    if lf.body.origin.is_exported() && lf.body.origin != FunctionOrigin::Macro =>
                 {
                     self.func_value(fid);
                 }
@@ -3034,10 +3061,7 @@ mod tests {
     use baml_bcu::{
         BcuMeta, LocalClassDecl, LocalEnumDecl, LocalEnumVariant, LocalFunc, LocalTypeDef,
         PackageInterface,
-        mir::{
-            BasicBlock, BlockId, BuiltinKind, FunctionOrigin, LocalDecl, RuntimeSignature,
-            RustFnMeta,
-        },
+        mir::{BasicBlock, BlockId, BuiltinKind, LocalDecl, RuntimeSignature, RustFnMeta},
     };
     use baml_mir_linker::{LinkedPackage, PackageIdx};
     use baml_type::{CallLayout, ClassCrossing, WireName, wire::Digest};
@@ -3193,6 +3217,7 @@ mod tests {
                 dependencies: baml_type::wire::Dependencies::default(),
                 rows: PackageInterface::default(),
                 inline_mir: baml_bcu::InlineMirSection::default(),
+                quote_files: Vec::new(),
             },
             file_range: 0..0,
             type_def_range,
@@ -3359,6 +3384,67 @@ mod tests {
                 "only a `rust function` call_any registers its signature types"
             );
         }
+    }
+
+    #[test]
+    fn macros_are_kept_only_for_code_that_is_compiled_at_run_time() {
+        let user = PackageIdx::new(0);
+        let reflect = PackageIdx::new(1);
+        let package_method = |name: &str| {
+            let rust = Some(RustFnMeta {
+                crate_name: None,
+                directives: RustDirectives::default(),
+            });
+            let signature = Some(test_int_sig(&[]));
+            let mut func =
+                test_builtin_func(name, 0, None, rust, signature, FunctionOrigin::Builtin);
+            func.key = FuncKey::Method {
+                class: TypeDefId::new(0),
+                name: Name::new(name),
+            };
+            (reflect, func)
+        };
+        let calls = |name: &str, callee: u32| {
+            let func = test_caller_func(name, FuncId::new(callee), RuntimeTy::Int);
+            (user, func)
+        };
+        let mut made = calls("made", 3);
+        made.1.body.origin = FunctionOrigin::Macro;
+        let program = test_program(
+            vec![
+                test_pkg(0, "user", PackageKind::Ordinary, 0..0, 0..3),
+                test_pkg(
+                    1,
+                    "reflect",
+                    PackageKind::Language(LangPackage::Reflect),
+                    0..1,
+                    3..5,
+                ),
+            ],
+            vec![(reflect, test_empty_class("Package"))],
+            vec![
+                calls("lists", 3),
+                calls("compiles", 4),
+                made,
+                package_method("root"),
+                package_method("_compile"),
+            ],
+        );
+        let has_macro = |funcs: &[u32], runtime_compile_natives: bool| {
+            let roots = CompileRoots {
+                funcs: funcs.iter().copied().map(FuncId::new).collect(),
+                ..CompileRoots::default()
+            };
+            let options = ReachOptions {
+                open_world: false,
+                runtime_compile_natives,
+            };
+            let reach = analyze_with(&program, &roots, options);
+            reach.raw_func_values.contains(&FuncId::new(2))
+        };
+        assert!(has_macro(&[0, 1], true));
+        assert!(has_macro(&[1, 0], true));
+        assert!(!has_macro(&[0, 1], false));
     }
 
     #[test]

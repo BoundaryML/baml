@@ -17,7 +17,10 @@ use std::{
 };
 
 use baml_base::{FileId, SourceRoot};
-use baml_db::baml_compiler_diagnostics::{Diagnostic, Severity};
+use baml_db::{
+    ProjectDatabase,
+    baml_compiler_diagnostics::{Diagnostic, Severity},
+};
 use lsp_types::Url;
 
 use crate::{
@@ -26,7 +29,9 @@ use crate::{
     position_codec::{PositionCodec, PositionEncoding},
     roots::RootsView,
     snapshot::Snapshot,
-    state::{CandidateFile, DiagnosticCandidate, GlobalState, ReferencedFile, SessionKey},
+    state::{
+        CandidateFile, DiagnosticCandidate, GlobalState, ReferencedFile, SessionKey, SourceRevision,
+    },
 };
 
 /// Check every file of `root` and bundle the results with the texts a
@@ -40,7 +45,16 @@ pub fn collect_root_candidate(
     snap: &Snapshot,
     root: SourceRoot,
 ) -> Result<DiagnosticCandidate, LspError> {
-    let db = snap.db();
+    Ok(collect_candidate(snap.db(), snap.revision(), root))
+}
+
+/// [`collect_root_candidate`] on the database `db`, which has the texts of
+/// `revision`.
+pub(crate) fn collect_candidate(
+    db: &ProjectDatabase,
+    revision: SourceRevision,
+    root: SourceRoot,
+) -> DiagnosticCandidate {
     let files = db.root_files(root);
     let per_file = baml_db::check_files_parallel(db, &files);
 
@@ -99,7 +113,7 @@ pub fn collect_root_candidate(
                 ReferencedFile {
                     file_id: span.file_id,
                     path: path.clone(),
-                    text: Arc::from(file.text(db).as_str()),
+                    text: Arc::from(file.written_text(db)),
                 },
             );
         }
@@ -111,16 +125,16 @@ pub fn collect_root_candidate(
         .map(|(file, diagnostics)| CandidateFile {
             file_id: file.file_id(db),
             path: db.file_location(*file).to_path_buf(),
-            text: Arc::from(file.text(db).as_str()),
+            text: Arc::from(file.written_text(db)),
             diagnostics,
         })
         .collect();
-    Ok(DiagnosticCandidate {
+    DiagnosticCandidate {
         root,
-        revision: snap.revision(),
+        revision,
         files,
         referenced: referenced.into_values().collect(),
-    })
+    }
 }
 
 /// One publish-ready document in one encoding.

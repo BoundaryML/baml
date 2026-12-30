@@ -9,7 +9,8 @@ use bex2_abi::{
     value_layout, write_out,
 };
 use bex2_heap_types::{
-    LocalName, MapEntry, Object, ObjectLayout, PackageObject, ThinPtr, TypeHead, TypeObject, Value,
+    LocalName, MapEntry, Object, ObjectLayout, PackageObject, RawFunctionObject, ThinPtr, TypeHead,
+    TypeObject, Value,
 };
 
 use super::{
@@ -43,6 +44,15 @@ fn parse_local_name(s: &str) -> (&str, &str) {
 
 fn matches_local(local: &LocalName, ns: &str, name: &str) -> bool {
     &*local.namespace == ns && &*local.name == name
+}
+
+/// The functions of `pkg` that a user can see.
+fn listed_functions(
+    pkg: &PackageObject,
+) -> impl Iterator<Item = &MapEntry<LocalName, ThinPtr<RawFunctionObject>>> {
+    unsafe { pkg.free_functions.as_slice_unchecked() }
+        .iter()
+        .filter(|entry| !unsafe { entry.value.as_ref() }.is_macro)
 }
 
 pub(crate) fn alloc_package_val(w: &mut OSWorker, pkg_ptr: ThinPtr<PackageObject>) -> Value {
@@ -358,10 +368,8 @@ pub unsafe extern "C" fn reflect_package_find_function(
     };
     let (ns, bare) = parse_local_name(&name_str);
     let pkg = unsafe { pkg_ptr.as_ref() };
-    let funcs = unsafe { pkg.free_functions.as_slice_unchecked() };
-    let Some(MapEntry { value: fn_ptr, .. }) = funcs
-        .iter()
-        .find(|MapEntry { key: local, .. }| matches_local(local, ns, bare))
+    let Some(MapEntry { value: fn_ptr, .. }) =
+        listed_functions(&pkg).find(|MapEntry { key: local, .. }| matches_local(local, ns, bare))
     else {
         unsafe { write_out(out, Value::NULL) };
         return;
@@ -605,21 +613,18 @@ pub unsafe extern "C" fn reflect_package_functions(
         return;
     };
     let pkg = unsafe { pkg_ptr.as_ref() };
-    let entries: Vec<(String, RealizedTy<TypeHead>)> =
-        unsafe { pkg.free_functions.as_slice_unchecked() }
-            .iter()
-            .filter_map(
-                |MapEntry {
-                     key: local,
-                     value: fn_ptr,
-                 }| {
-                    let fn_val =
-                        unsafe { Value::object(TAG_OBJ_FUNCTION, fn_ptr.cast::<Object>()) };
-                    let fn_ty = callable_realized_ty(w, fn_val)?;
-                    Some((format_local_name(local), fn_ty))
-                },
-            )
-            .collect();
+    let entries: Vec<(String, RealizedTy<TypeHead>)> = listed_functions(&pkg)
+        .filter_map(
+            |MapEntry {
+                 key: local,
+                 value: fn_ptr,
+             }| {
+                let fn_val = unsafe { Value::object(TAG_OBJ_FUNCTION, fn_ptr.cast::<Object>()) };
+                let fn_ty = callable_realized_ty(w, fn_val)?;
+                Some((format_local_name(local), fn_ty))
+            },
+        )
+        .collect();
 
     let mark = w.root_mark();
     let val_ty =

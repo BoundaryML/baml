@@ -3568,6 +3568,7 @@ impl<'db> InferenceContext<'db> {
             Expr::Literal(lit) => Ty::intern(InferTy::Literal(lit.clone(), Freshness::Fresh)),
             Expr::SiteToken(token) => match token {
                 baml_compiler2_ast::SiteToken::File
+                | baml_compiler2_ast::SiteToken::QuoteFile
                 | baml_compiler2_ast::SiteToken::Function
                 | baml_compiler2_ast::SiteToken::PackageName => Ty::intern(InferTy::String),
                 baml_compiler2_ast::SiteToken::Line | baml_compiler2_ast::SiteToken::Column => {
@@ -3812,16 +3813,22 @@ impl<'db> InferenceContext<'db> {
                     // reported UnresolvedName and stays quiet here.
                     let (result, template_params) = match resolved.kind() {
                         InferTy::Function { params, ret, .. } => {
-                            let func = match self.result.member_resolutions.get(tag) {
+                            let (func, is_tagged) = match self.result.member_resolutions.get(tag) {
                                 Some(MemberResolution::Free {
                                     func: DeclRef::Source(func),
-                                }) => Some(*func),
-                                _ => None,
+                                }) => (
+                                    Some(*func),
+                                    baml_compiler2_hir::item_data::function_data(self.db, *func)
+                                        .is_tagged_template_tag,
+                                ),
+                                Some(MemberResolution::Free {
+                                    func: DeclRef::External(func),
+                                }) => (
+                                    None,
+                                    extern_function_row(self.db, *func).is_tagged_template_tag,
+                                ),
+                                _ => (None, false),
                             };
-                            let is_tagged = func.is_some_and(|func| {
-                                baml_compiler2_hir::item_data::function_data(self.db, func)
-                                    .is_tagged_template_tag
-                            });
                             let body_param_ok = params.first().is_some_and(|param| {
                                 param.name.as_ref().is_some_and(|n| n.as_str() == "body")
                                     && matches!(
@@ -10144,7 +10151,8 @@ impl<'db> InferenceContext<'db> {
             .iter()
             .zip(&param_tys)
             .map(|(param, ty)| baml_type::interned::InferFunctionParamTy {
-                name: Some(param.name.clone()),
+                // A label in quoted code has no mark.
+                name: Some(baml_base::without_variable_marks(param.name.as_str()).into()),
                 ty: ty.clone(),
                 mode: if param.default.is_some() {
                     baml_type::FunctionParamMode::Optional
@@ -10420,10 +10428,7 @@ impl<'db> InferenceContext<'db> {
         let name = &path[0];
         let is_value = self.local_binding_names_at(site).contains(name)
             || self.lower.resolve_value(PathHead::Plain, path).is_some();
-        let is_type = self
-            .lower
-            .resolve_type_definition(PathHead::Plain, path)
-            .is_some()
+        let is_type = self.lower.resolve_type(PathHead::Plain, path).is_some()
             || self.scoped_type_param(name).is_some()
             || self
                 .lower

@@ -39,9 +39,10 @@ use std::collections::{HashMap, HashSet};
 
 use baml_base::{FileId, Name, SourceFile, Span};
 use baml_compiler_diagnostics::{
-    Diagnostic, DiagnosticId, DiagnosticIdentifierKind, DiagnosticPhase, DiagnosticText,
+    Diagnostic, DiagnosticId, DiagnosticIdentifierKind, DiagnosticPhase, DiagnosticText, Severity,
     runtime_type, typed_parse_error_diagnostic,
 };
+use baml_compiler2_ast::LoweringDiagnostic;
 use baml_compiler2_hir::{file_semantic_index, scope::ScopeKind};
 use baml_compiler2_hir_ty::diagnostics::{ScopedTypeEscapeKind, TirTypeError};
 use baml_type::Ty;
@@ -350,6 +351,7 @@ pub(crate) fn package_level_diagnostics(
             diagnostics.push(shadow.to_diagnostic(db));
         }
     }
+    to_written_places(db, &mut diagnostics);
     diagnostics
 }
 
@@ -407,7 +409,7 @@ impl ProjectDatabase {
         let mut file_paths: HashMap<FileId, std::path::PathBuf> = HashMap::new();
         for file in baml_compiler2_hir::compiler2_all_files(self) {
             let file_id = file.file_id(self);
-            sources.insert(file_id, file.text(self).clone());
+            sources.insert(file_id, file.written_text(self).to_string());
             file_paths.insert(file_id, self.file_location(file).to_path_buf());
         }
 
@@ -437,7 +439,162 @@ impl ProjectDatabase {
 ///
 /// This is a regular function, not a Salsa query. Caching happens at the
 /// underlying query layers (parsing, HIR indexing, type inference).
+///
+/// The spans are places in the files as the user wrote them
+/// ([`SourceFile::written_text`]).
 pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diagnostic> {
+    let mut diagnostics = check_file_text(db, file);
+    if diagnostics.iter().any(is_unresolved)
+        && *baml_compiler2_hir::unrun_macros::has_unrun_macros_in_reach(db, file.source_root(db))
+    {
+        diagnostics.retain(|diagnostic| !is_unresolved(diagnostic));
+    }
+    to_written_places(db, &mut diagnostics);
+    if let Some(expansion) = file.expansion(db) {
+        // What else is wrong in the code of a macro that failed is often the same.
+        diagnostics.retain(|diagnostic| {
+            !diagnostic.primary_span().is_some_and(|span| {
+                span.file_id == file.file_id(db)
+                    && (expansion.failures.iter()).any(|failure| failure.range == span.range)
+            })
+        });
+        for failure in &expansion.failures {
+            let span = Span::new(file.file_id(db), failure.range);
+            diagnostics.push(
+                Diagnostic::error(DiagnosticId::MacroError, failure.message.clone())
+                    .with_primary_span(span),
+            );
+        }
+    }
+    diagnostics
+}
+
+/// Whether something is missing that a macro could have made.
+fn is_unresolved(diagnostic: &Diagnostic) -> bool {
+    matches!(
+        diagnostic.id,
+        DiagnosticId::UnknownType | DiagnosticId::UnknownVariable | DiagnosticId::NoSuchField
+    )
+}
+
+/// Whether the `#[...]` at `range` of the written text names a macro of another package.
+fn is_macro_of_dependency(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    range: TextRange,
+) -> bool {
+    let path = file.written_text(db)[range].trim_start_matches(['#', '[']);
+    path.split_once('.').is_some_and(|(package, _)| {
+        let package = package.trim();
+        (file.source_root(db).dependencies(db).iter()).any(|edge| edge.name.as_str() == package)
+    })
+}
+
+/// Moves every span to where its code was written, for files whose macros were
+/// run. Code that a macro used twice gives the same diagnostic twice, and one is
+/// kept.
+fn to_written_places(db: &dyn baml_compiler2_hir::Db, diagnostics: &mut Vec<Diagnostic>) {
+    if diagnostics.is_empty() {
+        return;
+    }
+    let expanded: HashMap<FileId, SourceFile> = db
+        .source_roots()
+        .roots(db)
+        .iter()
+        .flat_map(|root| root.files(db))
+        .filter(|file| file.expansion(db).is_some())
+        .map(|file| (file.file_id(db), *file))
+        .collect();
+    if expanded.is_empty() {
+        return;
+    }
+    let to_written = |span: &mut Span| {
+        if let Some(file) = expanded.get(&span.file_id) {
+            span.range = file.written_range(db, span.range);
+        }
+    };
+    // The styled ranges are of the text with the marks.
+    let unmark = |message: &mut String, highlights: &mut Vec<_>| {
+        let shown = baml_base::without_variable_marks(message);
+        if shown != *message {
+            *message = shown;
+            highlights.clear();
+        }
+    };
+    let mut kept: Vec<Diagnostic> = Vec::with_capacity(diagnostics.len());
+    for mut diagnostic in diagnostics.drain(..) {
+        // The `#[...]` that is to blame.
+        let maker = diagnostic.primary_span().and_then(|span| {
+            let file = *expanded.get(&span.file_id)?;
+            let expansion = file.expansion(db).as_ref()?;
+            let start = span.range.start();
+            let maker = if expansion.is_made(start) {
+                expansion.written_range(span.range)
+            } else if diagnostic.id == DiagnosticId::UnreachableCode {
+                // What comes before the user's code can be a `return` of the macro.
+                expansion.made_before(file.text(db), start)?
+            } else {
+                return None;
+            };
+            Some((file, maker))
+        });
+        if let Some((file, maker)) = maker {
+            // `#[retry(debug = false)]` can make an `if (false)`, which is fine. And the
+            // user cannot change the macro of another package.
+            if diagnostic.severity == Severity::Warning
+                && (diagnostic.id == DiagnosticId::ConditionAlwaysConstant
+                    || is_macro_of_dependency(db, file, maker))
+            {
+                continue;
+            }
+            // The place shown is only the `#[...]`.
+            say_that_it_is_made(&mut diagnostic);
+        }
+        unmark(&mut diagnostic.message, &mut diagnostic.message_highlights);
+        for info in &mut diagnostic.related_info {
+            to_written(&mut info.span);
+        }
+        // Copies of one declaration are all in its place.
+        let mut places = Vec::new();
+        for mut annotation in std::mem::take(&mut diagnostic.annotations) {
+            to_written(&mut annotation.span);
+            if let Some((_, maker)) = maker
+                && annotation.is_primary
+            {
+                annotation.span.range = maker;
+            }
+            if let Some(message) = &mut annotation.message {
+                unmark(message, &mut annotation.message_highlights);
+            }
+            if !places.contains(&annotation) {
+                places.push(annotation);
+            }
+        }
+        diagnostic.annotations = places;
+        if !kept.contains(&diagnostic) {
+            kept.push(diagnostic);
+        }
+    }
+    *diagnostics = kept;
+}
+
+/// Adds that a macro made the code to the first line of the message, before its full
+/// stop. The other lines explain the error.
+fn say_that_it_is_made(diagnostic: &mut Diagnostic) {
+    const MADE: &str = " in the code that this macro made";
+    let line = diagnostic.message.lines().next().unwrap_or_default();
+    let end = line.trim_end_matches(['.', ':']).len();
+    diagnostic.message.insert_str(end, MADE);
+    let length = u32::try_from(MADE.len()).unwrap_or_default();
+    for highlight in &mut diagnostic.message_highlights {
+        if highlight.start as usize >= end {
+            highlight.start += length;
+            highlight.end += length;
+        }
+    }
+}
+
+fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diagnostic> {
     let file_id = file.file_id(db);
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     let vp = baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file);
@@ -460,7 +617,12 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
     if let Some(extra) = &index.extra {
         // 2a. Lowering diagnostics (CST → AST structural errors)
         for ld in &extra.lowering_diagnostics {
-            diagnostics.push(ld.to_diagnostic(file_id));
+            // The macros of a file with a syntax error are not run, and that is
+            // the error to fix.
+            let is_unexpanded = matches!(ld, LoweringDiagnostic::UnexpandedMacro { .. });
+            if parse_errors.is_empty() || !is_unexpanded {
+                diagnostics.push(ld.to_diagnostic(file_id));
+            }
         }
         // 2b. HIR2 semantic diagnostics (duplicate definitions, etc.)
         for hir_diag in &extra.diagnostics {
@@ -781,6 +943,7 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
             };
             diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
         }
+        diagnostics.extend(crate::macro_signature::errors(db, file));
         // INTERFACE requires-clause diagnostics.
         for &iface_loc in baml_compiler2_hir::item_data::file_interfaces(db, file) {
             for (range, error) in
@@ -2502,6 +2665,153 @@ mod tests {
         let db = setup_test_db(source);
         let file = db.workspace_files()[0];
         (db, file)
+    }
+
+    /// The `id` and the message of everything that is wrong in `file`, with the code
+    /// it is about.
+    fn found(db: &ProjectDatabase, file: SourceFile) -> Vec<(DiagnosticId, String, String)> {
+        let text = file.written_text(db);
+        check_file(db, file)
+            .into_iter()
+            .map(|one| {
+                let place = one.primary_span().map(|span| text[span.range].to_string());
+                (one.id, one.message, place.unwrap_or_default())
+            })
+            .collect()
+    }
+
+    /// A program whose text was made from `written`: `parts` are its pieces, each with
+    /// whether the `#[m]` at the start of `written` made it.
+    fn made_file(written: &str, parts: &[(bool, &str)]) -> (ProjectDatabase, SourceFile) {
+        use baml_base::{ExpansionPart, PartOrigin};
+        use salsa::Setter as _;
+
+        let mut text = String::new();
+        let mut origins = Vec::new();
+        for (is_made, part) in parts {
+            origins.push(ExpansionPart {
+                start: TextSize::of(text.as_str()),
+                origin: if *is_made {
+                    PartOrigin::Macro(TextRange::up_to(TextSize::of("#[m]")))
+                } else {
+                    let at = written.find(part.trim_start()).unwrap();
+                    let before = part.len() - part.trim_start().len();
+                    PartOrigin::Written(TextSize::try_from(at - before).unwrap())
+                },
+            });
+            text.push_str(part);
+        }
+        let (mut db, file) = single_file(&text);
+        let expansion = baml_base::Expansion {
+            written: written.to_string(),
+            parts: origins,
+            failures: vec![],
+            has_unrun: false,
+        };
+        file.set_expansion(&mut db)
+            .to(Some(std::sync::Arc::new(expansion)));
+        (db, file)
+    }
+
+    #[test]
+    fn a_name_that_an_unrun_macro_could_make_is_not_missing() {
+        let user = "function f(p: OrderPatch) -> int { p.id + g() + Order.meta() }\n";
+        let ids = |source: &str| -> Vec<DiagnosticId> {
+            let (db, file) = single_file(source);
+            let found = found(&db, file);
+            found.into_iter().map(|(id, ..)| id).collect()
+        };
+        let class = "class Order { id: int }\n";
+        assert_eq!(ids(&format!("{class}{user}")).len(), 3);
+        assert_eq!(
+            ids(&format!("#[patch]\n{class}{user}")),
+            [DiagnosticId::MacroError]
+        );
+        // The syntax error is the reason, and it stays.
+        let broken = ids(&format!("#[patch]\nclass Order {{ id: }}\n{user}"));
+        assert_eq!(broken, [DiagnosticId::UnexpectedToken]);
+        // Without a macro, a syntax error is not a reason.
+        let broken = ids(&format!("class Order {{ id: }}\n{user}"));
+        assert!(broken.contains(&DiagnosticId::UnknownType), "{broken:?}");
+
+        // The `#[m]` was taken away, and only the reason says why.
+        let written = format!("#[m]\n{class}{user}");
+        let blank = written.replace("#[m]", "    ");
+        let (db, file) = made_file(&written, &[(false, &blank)]);
+        assert_eq!(found(&db, file).len(), 3, "no other error is there");
+        let (db, file) = made_file(&written, &[(true, "\n"), (false, &written[5..])]);
+        assert_eq!(found(&db, file).len(), 3, "the macro was run");
+    }
+
+    #[test]
+    fn dead_code_is_blamed_on_the_macro_that_made_it() {
+        for (code, made, place) in [
+            ("{\n  let x = 1;\n  x\n}", "{ return 1; ", "#[m]"),
+            // What the user made unreachable is shown there.
+            ("{ return 1; 2 }", "{ ", "2"),
+        ] {
+            let head = "function f() -> int ";
+            let (db, file) = made_file(
+                &format!("#[m]\n{head}{code}\n"),
+                &[(false, head), (true, made), (false, code), (true, " }\n")],
+            );
+            let found = found(&db, file);
+            let [(DiagnosticId::UnreachableCode, message, at)] = found.as_slice() else {
+                panic!("{found:?}");
+            };
+            let is_blamed = message.ends_with(" in the code that this macro made");
+            assert_eq!((at.as_str(), is_blamed), (place, place == "#[m]"));
+        }
+    }
+
+    #[test]
+    fn the_first_line_says_that_a_macro_made_the_code() {
+        for (message, expected) in [
+            ("bad", "bad in the code that this macro made"),
+            ("bad.", "bad in the code that this macro made."),
+            ("bad:\nwhy.", "bad in the code that this macro made:\nwhy."),
+        ] {
+            let mut one = Diagnostic::error(DiagnosticId::TypeMismatch, message);
+            say_that_it_is_made(&mut one);
+            assert_eq!(one.message, expected);
+        }
+    }
+
+    /// A name is looked up by its place, as for the code of a macro.
+    #[test]
+    fn a_text_branch_of_a_tagged_template_hides_no_variable() {
+        use baml_compiler2_hir::resolve::{ResolvedName, resolve_name_at};
+
+        for template in [
+            "${for (let x in xs)}${@x}${endfor}${if true}y${endif}",
+            "${for (let x in xs)}${@x}${endfor}${if true}${endif}",
+            "${for (let x in xs)}${@x}${endfor}${if true}y${else}n${endif}",
+            "${for (let x in xs)}${@x}${endfor}${if true}y${else if false}z${endif}",
+            "${for (let x in xs)}${if @x > 1}y${else}n${endif}${@x}${endfor}",
+            "${if true}${for (let x in xs)}${@x}${endfor}${else}n${endif}",
+            "${if true}y${endif}${for (let x in xs)}${@x}${endfor}",
+            "${for (let x = 0; x < 2; x += 1)}${@x}${endfor}${if true}y${endif}",
+        ] {
+            let source =
+                format!("function f(xs: int[]) -> int {{ let p = prompt`{template}`; 1 }}");
+            let (db, file) = single_file(&source.replace('@', ""));
+            for (count, (at, _)) in source.match_indices('@').enumerate() {
+                let at = TextSize::try_from(at - count).unwrap();
+                let found = resolve_name_at(&db, file, at, &Name::new("x"));
+                assert!(matches!(found, ResolvedName::Local { .. }), "{template}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_type_named_quote_is_warned_about() {
+        let (db, file) = single_file(
+            "class quote { a: int, b: int }
+            function f(a: int, b: int, q: quote) -> quote[] { [quote { a, b }, quote { ...q }] }",
+        );
+        let found = found(&db, file);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].2, "quote");
     }
 
     #[test]

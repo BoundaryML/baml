@@ -16,7 +16,7 @@ use baml_syntax::{
         AnyInterfaceMember, AnyItem, AnyPattern, AnyType, ArgList, AssocTypeDecl, AssocTypeDef,
         Attribute, Block, ClassDef, DirectiveKind, EnumDef, EnumVariant, Field, FileTree,
         FunctionDef, GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef,
-        InterfaceFieldLink, LetItem, MethodSig, TestDef, TypeAliasDef, WithClause,
+        InterfaceFieldLink, LetItem, MacroAttribute, MethodSig, TestDef, TypeAliasDef, WithClause,
     },
     token::{TokenIdx, TokenKind},
     tree::{Id, List, Missing},
@@ -117,6 +117,7 @@ pub fn lower_file_with_stdlib(
             AnyItem::Bogus(_) => {}
         }
     }
+    items.reject_unexpanded_macros();
     if !registrations.is_empty() {
         let init_fn = synthesize_init_test_function(
             &registrations,
@@ -222,6 +223,35 @@ impl<'t> Items<'t> {
         expr.with_span(span)
     }
 
+    /// A function in a class, interface or implementation, where a macro is refused.
+    fn method(&mut self, id: Id<FunctionDef>) -> Option<ast::FunctionDef> {
+        if let Some(macro_kw) = self.v.node(id).macro_kw {
+            self.diags.push(LoweringDiagnostic::MacroMethod {
+                span: self.v.token_range(macro_kw.idx),
+            });
+        }
+        self.function(id)
+    }
+
+    /// `quote { … }` constructs the type `name` only where it cannot be code.
+    fn warn_type_named_quote(&mut self, name: Id<baml_syntax::nodes::Name>) {
+        if self.v.name(name).as_str() == "quote" {
+            self.diags.push(LoweringDiagnostic::TypeNamedQuote {
+                span: self.v.name_range(name),
+            });
+        }
+    }
+
+    /// Every `#[macro]` in the file, reported: the macros of a program are run
+    /// before it is compiled, so one that is still there was not run.
+    fn reject_unexpanded_macros(&mut self) {
+        for id in self.v.tree.arenas().ids::<MacroAttribute>() {
+            self.diags.push(LoweringDiagnostic::UnexpandedMacro {
+                span: self.v.range_of(id),
+            });
+        }
+    }
+
     // ── Docs, directives, attributes ─────────────────────────────────────────
 
     /// A declaration's docstring: its `///` lines joined with `\n`, each
@@ -236,7 +266,10 @@ impl<'t> Items<'t> {
             .iter()
             .filter_map(|doc| match doc {
                 AnyDoc::Doc(id) => Some(self.v.node(*id).token.idx),
-                AnyDoc::Directive(_) | AnyDoc::Attribute(_) | AnyDoc::Bogus(_) => None,
+                AnyDoc::Directive(_)
+                | AnyDoc::Attribute(_)
+                | AnyDoc::Macro(_)
+                | AnyDoc::Bogus(_) => None,
             })
             .map(|token| {
                 let text = self.v.text(token);
@@ -321,7 +354,11 @@ impl<'t> Items<'t> {
     fn trace_hook(&self, docs: List<AnyDoc>) -> Option<TraceHookDirective> {
         let mut hooks = self.v.tree.list(docs).iter().filter_map(|doc| match doc {
             AnyDoc::Directive(id) if self.v.node(*id).kind == DirectiveKind::Trace => Some(*id),
-            AnyDoc::Directive(_) | AnyDoc::Doc(_) | AnyDoc::Attribute(_) | AnyDoc::Bogus(_) => None,
+            AnyDoc::Directive(_)
+            | AnyDoc::Doc(_)
+            | AnyDoc::Attribute(_)
+            | AnyDoc::Macro(_)
+            | AnyDoc::Bogus(_) => None,
         });
         let directive = *self.v.node(hooks.next()?);
         let second = hooks.next();
@@ -342,7 +379,7 @@ impl<'t> Items<'t> {
     fn attribute_ids(&self, docs: List<AnyDoc>) -> impl Iterator<Item = Id<Attribute>> + 't {
         self.v.tree.list(docs).iter().filter_map(|doc| match doc {
             AnyDoc::Attribute(id) => Some(*id),
-            AnyDoc::Doc(_) | AnyDoc::Directive(_) | AnyDoc::Bogus(_) => None,
+            AnyDoc::Doc(_) | AnyDoc::Directive(_) | AnyDoc::Macro(_) | AnyDoc::Bogus(_) => None,
         })
     }
 
@@ -592,7 +629,11 @@ impl<'t> Items<'t> {
                 is_language_internal,
                 trace_passthrough: explicit_trace_passthrough,
                 explicit_trace_passthrough,
-                ..FunctionMetadata::user_facing(FunctionOrigin::UserDefined)
+                ..FunctionMetadata::user_facing(if func.macro_kw.is_some() {
+                    FunctionOrigin::Macro
+                } else {
+                    FunctionOrigin::UserDefined
+                })
             },
             docstring,
             is_inline,
@@ -690,6 +731,7 @@ impl<'t> Items<'t> {
         };
         let generic_params = self.generic_params(class.generics);
         let class_name = v.name(name_id);
+        self.warn_type_named_quote(name_id);
         let self_type = ast::class_self_type(&class_name, &generic_params, v.name_range(name_id));
         let mut fields = Vec::new();
         let mut methods = Vec::new();
@@ -705,7 +747,7 @@ impl<'t> Items<'t> {
                     &mut tag_ctx,
                 )),
                 AnyClassMember::Method(id) => {
-                    methods.extend(self.function(id));
+                    methods.extend(self.method(id));
                 }
                 AnyClassMember::Implements(id) => {
                     implements.extend(self.implements_block(id, &generic_params, &self_type));
@@ -885,7 +927,7 @@ impl<'t> Items<'t> {
                 }
                 AnyInterfaceMember::Method(id) => {
                     self.reject_bodiless_member(id, "an interface");
-                    default_methods.extend(self.function(id));
+                    default_methods.extend(self.method(id));
                 }
                 AnyInterfaceMember::Bogus(_) => {}
             }
@@ -1016,7 +1058,7 @@ impl<'t> Items<'t> {
                 }
                 AnyImplMember::Method(id) => {
                     self.reject_bodiless_member(id, "an `implement` or `implements` block");
-                    methods.extend(self.function(id));
+                    methods.extend(self.method(id));
                 }
                 AnyImplMember::Bogus(_) => {}
             }
@@ -1123,6 +1165,7 @@ impl<'t> Items<'t> {
             return None;
         };
         let name = v.name(name_id);
+        self.warn_type_named_quote(name_id);
         let generic_params = self.generic_params(alias.generics);
         // `type A = ;` has a missing type; `type A` has none to lower.
         let type_expr = match (alias.eq, alias.ty) {
