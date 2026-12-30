@@ -376,7 +376,9 @@ mod tests {
             .iter()
             .map(|text| match text {
                 BexStr::Flat(flat) => Arc::downgrade(flat),
-                other => panic!("expected a heap-backed string, got {other:?}"),
+                other @ BexStr::Inline { .. } => {
+                    panic!("expected a heap-backed string, got {other:?}")
+                }
             })
             .collect();
         let body = body_of(capture(&pool, &texts), None, usize::MAX).unwrap();
