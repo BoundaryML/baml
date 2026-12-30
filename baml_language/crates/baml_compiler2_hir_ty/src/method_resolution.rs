@@ -36,11 +36,10 @@ use crate::{
     },
     facts::Facts,
     impls::{
-        AliasOnlyFacts, REQUIRES_CLOSURE_FUEL, ResolvedImpl, applicable_default_interface_roots,
-        default_root_applies, direct_requires_closure, eq_admitted, expand_alias_head,
-        has_unconditional_default, head_matches, implements_interface, impls_for_type,
-        interface_requires, interned_ty, is_concrete_type_member, realized_assoc_bound,
-        reduce_closed_projections, requires_heads, tuple_compare_verdict,
+        ResolvedImpl, applicable_default_interface_roots, default_root_applies,
+        direct_requires_closure, eq_admitted, expand_alias_head, has_unconditional_default,
+        head_matches, impl_bounds_hold, impls_for_type, interface_requires, interned_ty,
+        is_concrete_type_member, realized_assoc_bound, reduce_closed_projections,
         visible_default_interface_candidates,
     },
     infer::{MemberResolution, MethodCallee, Receiver},
@@ -304,7 +303,7 @@ fn with_required(
         let required = if hides(&root) {
             Vec::new()
         } else {
-            direct_requires_closure(db, &root, receiver, REQUIRES_CLOSURE_FUEL)
+            direct_requires_closure(db, &root, receiver)
         };
         for interface in std::iter::once(root).chain(required) {
             if !wanted(&interface) {
@@ -355,9 +354,18 @@ fn reached_interfaces<'db>(
         for resolved in impls_for_type(db, viewer, &closed.to_plain()) {
             // The declaration test comes before the proof of the bounds.
             if wanted(resolved.facts.interface.as_reference())
-                && env_discharges_rigid_bounds(db, facts, &resolved)
+                && impl_bounds_hold(db, facts, &resolved)
             {
-                let interface = resolved.implemented();
+                let mut interface = resolved.implemented();
+                // `implement<T extends Has> Conv<T.Out> for Box<T>` gives
+                // `Box<int>` the `Conv` of what `int.Out` is.
+                for arg in &mut interface.generics {
+                    *arg = reduce_closed_projections(
+                        facts,
+                        arg,
+                        crate::infer::PROJECTION_FINALIZE_FUEL,
+                    );
+                }
                 if !reached.iter().any(|(seen, _)| *seen == interface) {
                     reached.push((interface, Some(resolved)));
                 }
@@ -381,66 +389,8 @@ pub fn impls_of_type<'db>(
     let facts = Facts::new(db, viewer);
     impls_for_type(db, viewer, self_ty)
         .into_iter()
-        .filter(|resolved| env_discharges_rigid_bounds(db, &facts, resolved))
+        .filter(|resolved| impl_bounds_hold(db, &facts, resolved))
         .collect()
-}
-
-/// Discharges the bounds `bounds_hold` skipped as vacuous - impl params
-/// bound to RIGID vars - against the caller's param env: rustc's
-/// caller-bound (`ParamCandidate`) tier, checked here because the env
-/// exists at this layer and not inside the db-only impl search.
-fn env_discharges_rigid_bounds<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    facts: &Facts<'db>,
-    resolved: &ResolvedImpl<'db>,
-) -> bool {
-    for (param, bounds) in &resolved.facts.generic_params {
-        let Some(actual) = resolved.bindings.get(param) else {
-            continue;
-        };
-        if !actual.has_typevar() {
-            continue;
-        }
-        for bound in bounds {
-            // Pins are outputs, not part of the relation.
-            let goal = without_pins(bound.as_reference()).substitute_bindings(&resolved.bindings);
-            if !env_proves(db, facts, actual, &goal) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-/// Whether the param env proves rigid `actual` implements `goal`: the
-/// declared env clause for the var, or anything in its elaborated
-/// `requires` closure, whose head matches the goal. Structured
-/// rigid-carrying actuals fall back to the impl search (which admits
-/// placeholders).
-fn env_proves<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    facts: &Facts<'db>,
-    actual: &Ty,
-    goal: &InferInterface,
-) -> bool {
-    if has_unconditional_default(db, goal) {
-        return true;
-    }
-    if let Some(eligible) = tuple_compare_verdict(db, facts, actual, goal) {
-        return eligible;
-    }
-    let InferTy::TypeVar(param) = actual.kind() else {
-        return implements_interface(db, actual, goal);
-    };
-    let eq = AliasOnlyFacts::new(db);
-    for bound in facts.type_var_bound(param) {
-        let root = InferInterface::from_constraint(&bound);
-        let heads = requires_heads(db, &root, actual, REQUIRES_CLOSURE_FUEL);
-        if heads.iter().any(|head| head_matches(head, goal, &eq)) {
-            return true;
-        }
-    }
-    false
 }
 
 // ── Lookup ──────────────────────────────────────────────────────────────────
@@ -655,7 +605,6 @@ fn pick<'db>(
                             &other.realized,
                             &without_pins(&target.realized),
                             receiver,
-                            REQUIRES_CLOSURE_FUEL,
                         )
                 })
             })
@@ -864,7 +813,7 @@ fn interface_member<'db>(
             ty: instantiate_callable_signature(db, func, &frame),
             resolution: MemberResolution::Method {
                 callee: MethodCallee::Concrete {
-                    impl_block: resolved.block(),
+                    impl_block: resolved.block,
                     func,
                     frame_type_args: frame.clone(),
                 },

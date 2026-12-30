@@ -490,13 +490,10 @@ impl InferenceContext<'_> {
                 .map(InferInterface::from_constraint)
                 .collect(),
             _ => match InferInterface::of_ty(lhs) {
-                Some(root) => crate::impls::requires_heads(
-                    self.db,
-                    &root,
-                    lhs,
-                    crate::impls::REQUIRES_CLOSURE_FUEL,
-                ),
-                None => return crate::ops::operator_output(self.db, interface, lhs, rhs),
+                Some(root) => crate::impls::requires_heads(self.db, &root, lhs),
+                None => {
+                    return crate::ops::operator_output(self.db, &self.facts, interface, lhs, rhs);
+                }
             },
         };
         let goal = crate::ops::operator_goal(self.db, interface, rhs)?;
@@ -520,7 +517,10 @@ impl InferenceContext<'_> {
         symbolic.then(|| {
             Ty::intern(InferTy::AssociatedTypeProjection {
                 base: lhs.clone(),
-                interface: head,
+                interface: InferInterface {
+                    associated_types: Box::new([]),
+                    ..head
+                },
                 member: Name::new("Output"),
             })
         })

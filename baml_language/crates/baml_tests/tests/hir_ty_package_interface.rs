@@ -15,7 +15,7 @@ use baml_compiler2_hir_ty::{
         extern_function_named, extern_function_row, extern_impl_block, extern_impl_method,
         extern_interface_method, extern_signature_ty, impl_identity,
     },
-    impls::{ResolvedImplFacts, impl_facts, package_impl_locs},
+    impls::{impl_facts, package_impl_locs},
     lower::{lower_ctx_for_file, reject_holes},
     package_interface::{
         BcuMeta, ExportedClassBody, ExportedFunction, ExportedImpl, ExportedImplOrigin,
@@ -862,7 +862,7 @@ implement Marker for Bar<string | int> {
             let facts = impl_facts(&db, block)
                 .resolved()
                 .expect("both headers resolve");
-            impl_identity(&ResolvedImplFacts::Source { block, facts })
+            impl_identity(facts)
         })
         .collect();
     assert_eq!(identities.len(), 2);
@@ -1022,12 +1022,8 @@ fn mounted_lookup_returns_owned_exported_results_without_source_locs() {
         },
         pins.clone(),
     );
-    let inherited = baml_compiler2_hir_ty::impls::direct_requires_closure_plain(
-        &db,
-        &root,
-        &root.to_ty(),
-        baml_compiler2_hir_ty::impls::REQUIRES_CLOSURE_FUEL,
-    );
+    let inherited =
+        baml_compiler2_hir_ty::impls::direct_requires_closure_plain(&db, &root, &root.to_ty());
     assert!(
         inherited
             .iter()
@@ -1173,7 +1169,11 @@ fn error_messages(source: &str) -> Vec<String> {
     db.mount("app", library_blob());
     db.file("app/local.baml", "class Type<T> { value: T }");
     db.file("main.baml", source);
-    collect_diagnostics(&db)
+    rendered_errors(&db)
+}
+
+fn rendered_errors(db: &ProjectDatabase) -> Vec<String> {
+    collect_diagnostics(db)
         .iter()
         .filter(|diagnostic| diagnostic.severity == baml_compiler_diagnostics::Severity::Error)
         .map(|diagnostic| {
@@ -1366,6 +1366,141 @@ fn mounted_witnesses_members_defaults_and_symbolic_calls_type_check_source_less(
             if interface.name().as_str() == "View" && method.as_str() == "twice"
     )));
     assert_mounted_blanket_impl_resolves_self_associated_binding_symbolically();
+}
+
+/// A goal that still carries an inference variable sees the implementations
+/// of a mounted package, as it sees those of a source one.
+#[test]
+fn a_mounted_impl_applies_to_a_type_not_yet_inferred() {
+    let library = r#"
+interface First {
+    type Item
+    function first(self) -> Self.Item? throws never
+}
+class Cell<T> {
+    values: T[]
+    implements First {
+        type Item = T
+        function first(self) -> T? throws never { self.values.at(0) }
+    }
+}
+function read<T extends First>(source: T) -> (T as First).Item? throws never {
+    source.first()
+}
+"#;
+    let consumer = r#"
+function probed() -> int? throws never {
+    let values = [];
+    let found = app.Cell { values: values }.first();
+    values.push(1);
+    found
+}
+function selected() -> int? throws never {
+    let values = [];
+    let found = app.read(app.Cell { values: values });
+    values.push(1);
+    found
+}
+"#;
+    let mut source = dependency_db(library);
+    let blob = baml_artifact::encode(
+        baml_artifact::ArtifactKind::PackageInterface,
+        &export_interface(&source, app_root(&source)),
+    )
+    .expect("package interface serializes");
+    source.file("main.baml", consumer);
+    assert_no_diagnostic_errors(&source);
+
+    let mut mounted = ProjectDatabase::new();
+    mounted.workspace(std::path::Path::new("/hir-ty-package-interface-open-goal"));
+    mounted.mount("app", blob);
+    mounted.file("main.baml", consumer);
+    assert_no_diagnostic_errors(&mounted);
+}
+
+/// An `implements` block is held to the same rules whether its interface comes
+/// from a mounted package or from a source one.
+#[test]
+fn an_impl_of_a_mounted_interface_is_checked_like_one_of_a_source_interface() {
+    let library = r#"
+interface Base { function base(self) -> int throws never }
+interface Shape requires Base {
+    type Unit
+    type Label extends Base
+    name: string
+    function area(self) -> Self.Unit throws never
+    function scale(self, by: int) -> int throws never
+    function each(self, visit: (int) -> void) -> void throws never { }
+}
+interface Marker { function mark(self) -> int throws never }
+"#;
+    let consumer = r#"
+class Good {
+    name: string
+    implements app.Base { function base(self) -> int throws never { 1 } }
+    implements app.Shape {
+        type Unit = int
+        type Label = Good
+        function area(self) -> int throws never { 1 }
+        function scale(self, by: int) -> int throws never { by }
+        function each(self, visit: (int) -> void) -> void { }
+    }
+}
+class Incomplete {
+    implements app.Shape { }
+}
+class Wrong {
+    name: int
+    implements app.Shape {
+        type Unit = int
+        type Unit = string
+        type Other = int
+        type Label = int
+        function area(self) -> string throws never { "" }
+        function area(self) -> int throws never { 1 }
+        function scale<T>(self, by: int) -> int throws never { by }
+        function unknown(self) -> int { 1 }
+    }
+}
+class Linked {
+    title: string
+    implements app.Shape {
+        type Unit = int
+        type Label = Good
+        name as missing
+        name as title
+        extra as title
+        function area(self) -> int throws never { 1 }
+        function scale(self, by: int) -> int throws never { by }
+    }
+}
+implement app.Marker for int { function mark(self) -> int throws never { 1 } }
+default implements<T> app.Marker for T { function mark(self) -> int throws never { 1 } }
+"#;
+    let mut source = dependency_db(library);
+    let blob = baml_artifact::encode(
+        baml_artifact::ArtifactKind::PackageInterface,
+        &export_interface(&source, app_root(&source)),
+    )
+    .expect("package interface serializes");
+    source.file("main.baml", consumer);
+    let mut mounted = ProjectDatabase::new();
+    mounted.workspace(std::path::Path::new("/hir-ty-package-interface-impl-rules"));
+    mounted.mount("app", blob);
+    mounted.file("main.baml", consumer);
+
+    let expected = rendered_errors(&source);
+    for code in [
+        "E0113", "E0115", "E0116", "E0120", "E0124", "E0125", "E0128", "E0129", "E0130", "E0139",
+    ] {
+        assert!(
+            expected
+                .iter()
+                .any(|error| error.starts_with(&format!("[{code}]"))),
+            "{code} is not covered: {expected:#?}"
+        );
+    }
+    assert_eq!(rendered_errors(&mounted), expected);
 }
 
 #[test]
@@ -1602,12 +1737,8 @@ fn source_and_extern_locs<'db>(
                     let facts = impl_facts(db, block)
                         .resolved()
                         .expect("the fixture's impl headers resolve");
-                    extern_impl_block(
-                        db,
-                        app,
-                        impl_identity(&ResolvedImplFacts::Source { block, facts }),
-                    )
-                    .and_then(|block| extern_impl_method(db, block, &name))
+                    extern_impl_block(db, app, impl_identity(facts))
+                        .and_then(|block| extern_impl_method(db, block, &name))
                 }
             };
             (function, loc)
@@ -1744,7 +1875,7 @@ fn impl_identity_agrees_between_a_source_block_and_its_exported_row() {
                 let facts = impl_facts(&db, block)
                     .resolved()
                     .expect("the fixture's impl headers resolve");
-                impl_identity(&ResolvedImplFacts::Source { block, facts })
+                impl_identity(facts)
             })
             .collect();
         let from_rows: Vec<_> = package_interface(&db, app)

@@ -49,12 +49,15 @@ pub fn json_overrides(
         } else {
             continue;
         };
-        let provides = facts.methods.iter().any(|&function| {
-            baml_compiler2_hir::item_data::function_data(db, function)
-                .name
-                .as_str()
-                == method
-        });
+        let provides = baml_compiler2_hir::item_data::impl_block_data(db, block)
+            .methods
+            .iter()
+            .any(|&function| {
+                baml_compiler2_hir::item_data::function_data(db, function)
+                    .name
+                    .as_str()
+                    == method
+            });
         if !provides {
             continue;
         }

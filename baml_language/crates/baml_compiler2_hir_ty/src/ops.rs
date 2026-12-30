@@ -11,7 +11,7 @@ use baml_type::{
     interned::{InferInterface, Ty},
 };
 
-use crate::impls::{resolve_impl, resolved_pin};
+use crate::impls::{ImplResolution, RigidBounds, resolve_impl, resolve_impl_checked, resolved_pin};
 
 /// One operator's dispatch contract: the `baml.ops` interface the operator
 /// desugars to and the interface method the dispatch invokes. The single
@@ -96,19 +96,34 @@ pub const INDEX_DISPATCH: OperatorDispatch = OperatorDispatch {
 };
 
 /// The `Output` of the unique impl matching `baml.ops.<interface><rhs>`
-/// for `lhs`, or `None` when the operands do not support the operator.
-/// Operands must be resolved and literal-widened by the caller.
-pub fn operator_output(
-    db: &dyn baml_compiler2_hir::Db,
+/// for `lhs`, or `None` when the operands do not support the operator for
+/// every type parameter `scope` binds. Operands must be resolved and
+/// literal-widened by the caller.
+pub fn operator_output<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    scope: &crate::facts::Facts<'db>,
     interface: &str,
     lhs: &Ty,
     rhs: Option<&Ty>,
 ) -> Option<Ty> {
-    let resolved = resolve_impl(db, lhs, &operator_goal(db, interface, rhs)?)?;
+    let ImplResolution::Resolved(resolved) = resolve_impl_checked(
+        db,
+        RigidBounds::Judge(scope),
+        lhs,
+        &operator_goal(db, interface, rhs)?,
+    ) else {
+        return None;
+    };
     // Binding-else-default through the shared `leaf_def` read, so an
     // operator interface with a defaulted `Output` resolves like any
     // other associated member.
-    resolved_pin(db, &resolved, lhs, &Name::new("Output"))
+    resolved_pin(
+        db,
+        resolved.facts,
+        &resolved.bindings,
+        lhs,
+        &Name::new("Output"),
+    )
 }
 
 /// Whether `ty` is compared by an `Equals` it declares, not by the language's

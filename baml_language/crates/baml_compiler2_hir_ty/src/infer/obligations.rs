@@ -180,7 +180,7 @@ pub(super) struct InterfaceInstantiation {
 /// The one impl selection confirmed, with the instantiation of its own
 /// parameters that confirms it.
 type ConfirmedImpl<'db> = (
-    &'db crate::impls::ImplFacts<'db>,
+    &'db crate::impls::ImplHeader,
     rustc_hash::FxHashMap<baml_type::ParamTy, Ty>,
 );
 
@@ -451,7 +451,7 @@ impl<'db> InferenceContext<'db> {
             GoalPurpose::Bound => {
                 if self.is_abstract_argument(&written)
                     && !crate::impls::has_unconditional_default(self.db, &interface)
-                    && crate::impls::tuple_compare_verdict(self.db, &self.facts, &ty, &interface)
+                    && crate::impls::derived_tuple_compare(&self.facts, &ty, &interface)
                         != Some(true)
                 {
                     self.report(super::PendingDiag::BoundedArgNotConcrete {
@@ -580,12 +580,7 @@ impl<'db> InferenceContext<'db> {
             // itself.
             let mut heads: Vec<InferInterface> = Vec::new();
             for reference in &references {
-                for head in crate::impls::requires_heads(
-                    self.db,
-                    reference,
-                    goal,
-                    crate::impls::REQUIRES_CLOSURE_FUEL,
-                ) {
+                for head in crate::impls::requires_heads(self.db, reference, goal) {
                     if !heads.contains(&head) {
                         heads.push(head);
                     }
@@ -597,7 +592,11 @@ impl<'db> InferenceContext<'db> {
             .map(|_| None)
         } else {
             // A (closed) union finds none: no impl subject is a union.
-            let candidates = crate::impls::impl_candidates(self.db, goal, &interface.name);
+            let head = crate::impls::ImplForHead::of(goal);
+            let candidates: Vec<_> =
+                crate::impls::impl_candidates(self.db, goal, &interface.name, head.as_ref())
+                    .into_iter()
+                    .collect();
             self.confirm_unique(&candidates, |this, facts| {
                 this.confirm_impl(goal, interface, facts)
             })
@@ -616,9 +615,7 @@ impl<'db> InferenceContext<'db> {
             if goal.has_infer() || carried_types(interface).any(Ty::has_infer) {
                 return Err(Unselected::Stalled(Stall::Unresolved));
             }
-            if crate::impls::derived_tuple_compare(self.db, &self.facts, subject, interface)
-                == Some(true)
-            {
+            if crate::impls::derived_tuple_compare(&self.facts, subject, interface) == Some(true) {
                 return Ok(None);
             }
         }
@@ -712,7 +709,11 @@ impl<'db> InferenceContext<'db> {
                 None if matches!(subject.kind(), InferTy::TypeVar(..)) => {
                     Ty::intern(InferTy::AssociatedTypeProjection {
                         base: subject.clone(),
-                        interface: head.clone(),
+                        interface: InferInterface::new(
+                            head.name.clone(),
+                            head.generics.clone(),
+                            Box::new([]),
+                        ),
                         member: name.clone(),
                     })
                 }
@@ -850,7 +851,7 @@ impl<'db> InferenceContext<'db> {
     /// confirmed for.
     fn register_impl_bound_obligations(
         &mut self,
-        facts: &crate::impls::ImplFacts<'_>,
+        facts: &crate::impls::ImplHeader,
         instantiation: &rustc_hash::FxHashMap<baml_type::ParamTy, Ty>,
         at: ExprId,
         required_for: &[RequiredFor],
@@ -886,7 +887,7 @@ impl<'db> InferenceContext<'db> {
         &mut self,
         goal: &Ty,
         interface: &InferInterface,
-        facts: &crate::impls::ImplFacts<'_>,
+        facts: &crate::impls::ImplHeader,
     ) -> Option<rustc_hash::FxHashMap<baml_type::ParamTy, Ty>> {
         if facts.interface.generics.len() != interface.generics.len() {
             return None;
@@ -934,7 +935,7 @@ impl<'db> InferenceContext<'db> {
     fn confirm_impl_subject(
         &mut self,
         goal: &Ty,
-        facts: &crate::impls::ImplFacts<'_>,
+        facts: &crate::impls::ImplHeader,
     ) -> Option<rustc_hash::FxHashMap<baml_type::ParamTy, Ty>> {
         if let InferTy::TypeVar(param) = facts.for_ty_pattern.kind()
             && facts.generic_params.iter().any(|(p, _)| p == param)
@@ -975,9 +976,9 @@ impl<'db> InferenceContext<'db> {
             return None;
         }
         let lang = baml_compiler2_hir::package::lang_roots(self.db);
-        let mut candidates: Vec<&'db crate::impls::ImplFacts<'db>> =
-            crate::impls::all_impl_facts(self.db, self.viewer())
-                .into_iter()
+        let head = crate::impls::ImplForHead::of(receiver);
+        let mut candidates: Vec<&'db crate::impls::ImplHeader> =
+            crate::impls::visible_impls(self.db, self.viewer(), head.as_ref())
                 .filter(|facts| {
                     crate::impls::provides_concrete_members(lang, &facts.interface.name)
                         && !crate::impls::is_concrete_type_member(lang, &facts.interface.name, name)
@@ -998,7 +999,6 @@ impl<'db> InferenceContext<'db> {
                         facts.interface.as_reference(),
                         interface,
                         receiver,
-                        crate::impls::REQUIRES_CLOSURE_FUEL,
                     )
             })
         };
@@ -1032,7 +1032,6 @@ impl<'db> InferenceContext<'db> {
                                 &facts.interface,
                                 interface,
                                 receiver,
-                                crate::impls::REQUIRES_CLOSURE_FUEL,
                             )
                     })
                 })
@@ -1092,7 +1091,7 @@ impl<'db> InferenceContext<'db> {
         &mut self,
         receiver: &Ty,
         name: &baml_type::Name,
-        facts: &crate::impls::ImplFacts<'_>,
+        facts: &crate::impls::ImplHeader,
     ) -> Option<(
         crate::method_resolution::InterfaceMember<'db>,
         rustc_hash::FxHashMap<baml_type::ParamTy, Ty>,
@@ -1142,22 +1141,14 @@ impl<'db> InferenceContext<'db> {
         if crate::impls::has_unconditional_default(self.db, interface) {
             return true;
         }
-        if let Some(eligible) =
-            crate::impls::tuple_compare_verdict(self.db, &self.facts, ty, interface)
-        {
+        if let Some(eligible) = crate::impls::derived_tuple_compare(&self.facts, ty, interface) {
             return eligible;
         }
         if let Some(references) = self.own_references(ty) {
             let eq = crate::impls::AliasOnlyFacts::new(self.db);
             return references.iter().any(|have| {
                 crate::impls::head_satisfies(self.db, have, interface, &eq)
-                    || crate::impls::interface_requires(
-                        self.db,
-                        have,
-                        interface,
-                        ty,
-                        crate::impls::REQUIRES_CLOSURE_FUEL,
-                    )
+                    || crate::impls::interface_requires(self.db, have, interface, ty)
             });
         }
         // A reducible projection reduces inside the canonical algebra; a
@@ -1166,7 +1157,7 @@ impl<'db> InferenceContext<'db> {
         if matches!(ty.kind(), InferTy::AssociatedTypeProjection { .. }) {
             return self.sub(ty, &interface.existential());
         }
-        crate::impls::implements_interface(self.db, ty, interface)
+        crate::impls::implements_interface(self.db, &self.facts, ty, interface)
     }
 
     fn resolve_interface_ref(&mut self, interface: &InferInterface) -> InferInterface {

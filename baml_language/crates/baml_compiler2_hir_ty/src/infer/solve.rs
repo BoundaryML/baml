@@ -592,19 +592,7 @@ impl InferenceContext<'_> {
         actual: &Ty,
         expected: &Ty,
     ) -> Option<baml_type::Ty> {
-        if actual.has_infer() || expected.has_infer() {
-            return None;
-        }
-        let info = baml_compiler2_hir::file_package::file_package(self.db, self.owner_file);
-        crate::interfaces::first_failing_impl_bound(
-            self.db,
-            info.root,
-            &rendered_plain(actual),
-            &rendered_plain(expected),
-            &crate::interfaces::normalized_alias_map(self.db, info.root).aliases,
-            |a, b| baml_type::normalize::is_subtype(a, b, &self.facts),
-        )
-        .map(|(_param, bound, _actual_arg)| bound)
+        crate::impls::first_failing_bound(&self.facts, actual, &InferInterface::of_ty(expected)?)
     }
 
     /// The pattern-reachability oracle over this scope: can `pat` and

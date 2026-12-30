@@ -823,6 +823,125 @@ pub fn interface_member<'db>(
         })
 }
 
+/// Whether `interface`'s own declaration has an associated type `member`.
+pub fn interface_has_assoc<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+    member: &Name,
+) -> bool {
+    match interface {
+        DeclRef::Source(interface) => baml_compiler2_hir::item_data::interface_data(db, interface)
+            .associated_types
+            .iter()
+            .any(|assoc| assoc.name == *member),
+        DeclRef::External(interface) => extern_interface_row(db, interface)
+            .associated_types
+            .iter()
+            .any(|assoc| assoc.name == *member),
+    }
+}
+
+/// The associated types `interface`'s own declaration has.
+pub(crate) fn interface_assoc_names<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+) -> Vec<Name> {
+    match interface {
+        DeclRef::Source(interface) => baml_compiler2_hir::item_data::interface_data(db, interface)
+            .associated_types
+            .iter()
+            .map(|assoc| assoc.name.clone())
+            .collect(),
+        DeclRef::External(interface) => extern_interface_row(db, interface)
+            .associated_types
+            .iter()
+            .map(|assoc| assoc.name.clone())
+            .collect(),
+    }
+}
+
+/// The default `interface` declares for its associated type `member`, over the
+/// interface's own frame.
+pub(crate) fn interface_assoc_default<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+    member: &Name,
+) -> Option<Ty> {
+    match interface {
+        DeclRef::Source(interface) => {
+            crate::interfaces::interface_associated_type_default(db, interface, member.clone())
+                .map(|(ty, _declaration_site_diagnostics)| ty)
+        }
+        DeclRef::External(interface) => extern_interface_row(db, interface)
+            .associated_types
+            .iter()
+            .find(|assoc| assoc.name == *member)?
+            .default
+            .clone(),
+    }
+}
+
+/// The bound `interface` declares for its associated type `member`, over the
+/// interface's own frame.
+pub(crate) fn interface_assoc_bound<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+    member: &Name,
+) -> Option<Ty> {
+    match interface {
+        DeclRef::Source(interface) => {
+            crate::lower::interface_assoc_bound(db, interface, member.clone()).clone()
+        }
+        DeclRef::External(interface) => extern_interface_row(db, interface)
+            .associated_types
+            .iter()
+            .find(|assoc| assoc.name == *member)?
+            .bound
+            .as_ref()
+            .map(Interface::to_ty),
+    }
+}
+
+/// The methods every implementation of `interface` must provide: the ones it
+/// declares without a body.
+pub fn interface_required_method_names<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+) -> Vec<Name> {
+    match interface {
+        DeclRef::Source(interface) => baml_compiler2_hir::item_data::interface_data(db, interface)
+            .methods
+            .iter()
+            .filter(|&&method| {
+                baml_compiler2_hir::item_data::is_required_interface_method(db, method)
+            })
+            .map(|&method| {
+                baml_compiler2_hir::item_data::function_data(db, method)
+                    .name
+                    .clone()
+            })
+            .collect(),
+        DeclRef::External(interface) => extern_interface_row(db, interface)
+            .required_methods
+            .iter()
+            .map(|method| method.name.clone())
+            .collect(),
+    }
+}
+
+/// Whether only a class body may implement `interface` (`//baml:in_class_only`).
+pub fn interface_in_class_only<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+) -> bool {
+    match interface {
+        DeclRef::Source(interface) => {
+            baml_compiler2_hir::item_data::interface_data(db, interface).in_class_only
+        }
+        DeclRef::External(interface) => extern_interface_row(db, interface).in_class_only,
+    }
+}
+
 /// Every method name `interface`'s own declaration carries, required and
 /// default alike.
 pub fn interface_method_names<'db>(
@@ -832,28 +951,134 @@ pub fn interface_method_names<'db>(
     declared_method_names(db, interface).cloned().collect()
 }
 
-/// The interfaces `interface` DIRECTLY requires, by head. A source
-/// declaration's targets are lowered as constraint heads; an exported row
-/// carries its transitive closure, of which the direct targets are a
-/// subset — the closure walk below is what makes the two agree.
-fn interface_requires_heads<'db>(
+/// How many generic parameters `interface` declares (`Self` is not one).
+pub(crate) fn interface_arity<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
-) -> Vec<DeclName> {
+) -> usize {
     match interface {
-        DeclRef::Source(interface) => {
-            let data = item_data::interface_data(db, interface);
-            data.requires
-                .iter()
-                .filter_map(|&target| {
-                    written_interface_head(db, interface.file(db), &data.type_refs, target)
-                })
-                .collect()
-        }
+        DeclRef::Source(interface) => baml_compiler2_hir::item_data::interface_data(db, interface)
+            .generic_params
+            .len(),
+        DeclRef::External(interface) => extern_interface_row(db, interface).generic_params.len(),
+    }
+}
+
+/// The interface each written `requires` target of `interface` names, by
+/// position. Names alone, so it never asks what a target's arguments mean.
+#[salsa::tracked(returns(ref))]
+fn source_required_heads<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
+) -> Vec<Option<DeclName>> {
+    let data = item_data::interface_data(db, interface);
+    data.requires
+        .iter()
+        .map(|&target| written_interface_head(db, interface.file(db), &data.type_refs, target))
+        .collect()
+}
+
+/// The written `requires` target at `position`, over the interface's frame.
+///
+/// One query per target, because a target's arguments may be found through
+/// another one: `requires P, Q<Self.Item>` reads `Item` off `P`. Reaching the
+/// target itself on the way starts from its name with unknown arguments:
+/// `requires B<Self.X>` is fine when `B` in turn requires the interface that
+/// declares `X`, which its argument has no part in. A target whose arguments do
+/// depend on themselves (`requires Q<Self.Item>` where `Q` declares `Item`)
+/// names no type and is `None`.
+///
+/// Two targets that both declare the name an argument reads leave that
+/// argument an error, which is what the iteration started from: the target
+/// keeps it, so that checking the declaration sees the ambiguity.
+#[salsa::tracked(
+    returns(ref),
+    cycle_initial = source_required_unknown,
+    cycle_fn = source_required_settle
+)]
+fn source_required<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
+    position: usize,
+) -> Option<Interface> {
+    let data = baml_compiler2_hir::item_data::interface_data(db, interface);
+    let ctx = crate::lower::interface_lower_ctx(db, interface);
+    crate::lower::reject_holes(&ctx.lower_type_ref_at(
+        &data.type_refs,
+        data.requires[position],
+        crate::lower::TypePosition::ConstraintHead,
+    ))
+    .as_interface()
+}
+
+fn source_required_unknown<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    _id: salsa::Id,
+    interface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
+    position: usize,
+) -> Option<Interface> {
+    let head = source_required_heads(db, interface)[position].as_ref()?;
+    let arity = interface_arity(db, interface_ref_of(db, head)?);
+    Some(Interface::new(
+        head.clone(),
+        vec![Ty::Error; arity].into(),
+        Box::new([]),
+    ))
+}
+
+// salsa's signature.
+#[allow(clippy::ref_option)]
+fn source_required_settle<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    _cycle: &salsa::Cycle<'_>,
+    last: &Option<Interface>,
+    required: Option<Interface>,
+    _interface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
+    _position: usize,
+) -> Option<Interface> {
+    // Once gone, a target stays gone: without it `Self.Item` may resolve through
+    // another one, and the iteration would not end.
+    let last = last.as_ref()?;
+    required.filter(|required| required == last || !baml_type::contains_error(&required.to_ty()))
+}
+
+/// The interfaces `interface` directly requires whose head `wanted` accepts,
+/// over the interface's own frame. The other targets are not lowered.
+///
+/// An exported row lists its whole closure rather than its direct targets.
+pub(crate) fn interface_required<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+    wanted: &dyn Fn(&DeclName) -> bool,
+) -> Vec<&'db Interface> {
+    match interface {
+        DeclRef::Source(interface) => source_required_heads(db, interface)
+            .iter()
+            .enumerate()
+            .filter(|(_, head)| head.as_ref().is_some_and(wanted))
+            .filter_map(|(position, _)| source_required(db, interface, position).as_ref())
+            .collect(),
         DeclRef::External(interface) => extern_interface_row(db, interface)
             .requires
             .iter()
-            .map(|required| required.name.clone())
+            .filter(|required| wanted(&required.name))
+            .collect(),
+    }
+}
+
+pub(crate) fn interface_requires_heads<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+) -> Vec<&'db DeclName> {
+    match interface {
+        DeclRef::Source(interface) => source_required_heads(db, interface)
+            .iter()
+            .flatten()
+            .collect(),
+        DeclRef::External(interface) => extern_interface_row(db, interface)
+            .requires
+            .iter()
+            .map(|required| &required.name)
             .collect(),
     }
 }
@@ -873,7 +1098,7 @@ pub fn interface_requires_closure<'db>(
     while let Some(&current) = closure.get(expanded) {
         expanded += 1;
         for head in interface_requires_heads(db, current) {
-            if let Some(parent) = interface_ref_of(db, &head)
+            if let Some(parent) = interface_ref_of(db, head)
                 && !closure.contains(&parent)
             {
                 closure.push(parent);
@@ -903,7 +1128,6 @@ pub fn interface_field_ty<'db>(
 ) -> Option<Ty> {
     match interface {
         DeclRef::Source(interface) => crate::interfaces::resolve_interface_fields(db, interface)
-            .fields
             .get(index)
             .map(|(_, ty)| ty.clone()),
         DeclRef::External(interface) => extern_interface_row(db, interface)
@@ -934,40 +1158,30 @@ pub fn interface_assoc_decls<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
 ) -> InterfaceAssocDecls {
-    match interface {
+    let members = interface_assoc_names(db, interface)
+        .into_iter()
+        .map(|member| {
+            let default = interface_assoc_default(db, interface, &member);
+            (member, default)
+        })
+        .collect();
+    let (self_param, params) = match interface {
         DeclRef::Source(interface) => {
-            let self_param = crate::interfaces::interface_self_param(db, interface);
-            let members = item_data::interface_data(db, interface)
-                .associated_types
-                .iter()
-                .map(|assoc| {
-                    let default = crate::interfaces::interface_associated_type_default(
-                        db,
-                        interface,
-                        assoc.name.clone(),
-                    )
-                    .map(|(ty, _declaration_site_diagnostics)| ty);
-                    (assoc.name.clone(), default)
-                })
-                .collect();
-            InterfaceAssocDecls {
-                self_param,
-                params: crate::lower::interface_declared_params(db, interface),
-                members,
-            }
+            let mut frame = crate::lower::interface_frame(db, interface).into_iter();
+            let self_param = frame
+                .next()
+                .unwrap_or_else(|| unreachable!("an interface frame starts with `Self`"));
+            (self_param, frame.collect())
         }
         DeclRef::External(interface) => {
             let row = extern_interface_row(db, interface);
-            InterfaceAssocDecls {
-                self_param: row.self_param.clone(),
-                params: row.generic_params.to_vec(),
-                members: row
-                    .associated_types
-                    .iter()
-                    .map(|assoc| (assoc.name.clone(), assoc.default.clone()))
-                    .collect(),
-            }
+            (row.self_param.clone(), row.generic_params.to_vec())
         }
+    };
+    InterfaceAssocDecls {
+        self_param,
+        params,
+        members,
     }
 }
 

@@ -52,7 +52,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     diagnostics::TirTypeError,
-    impls::{ResolvedImplFacts, resolve_impl, try_interned_ty},
+    impls::{resolve_impl, try_interned_ty},
     infer::{InferenceResult, MemberResolution, MethodCallee, infer_body},
     ops,
 };
@@ -256,9 +256,10 @@ fn syntax_callees<'db>(
         };
         for member in members {
             if let Some(resolved) = resolve_impl(db, &member, &goal)
-                && let ResolvedImplFacts::Source { facts, .. } = resolved.facts
+                && let DeclRef::Source(block) = resolved.block
             {
-                callees.extend(facts.methods.iter().map(|&method| (receiver, method)));
+                let methods = &baml_compiler2_hir::item_data::impl_block_data(db, block).methods;
+                callees.extend(methods.iter().map(|&method| (receiver, method)));
             }
         }
     }

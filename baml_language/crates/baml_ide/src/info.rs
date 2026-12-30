@@ -2133,7 +2133,6 @@ pub(crate) fn type_impls<'db>(
     definition: Definition<'db>,
 ) -> Vec<TypeImpl<'db>> {
     use baml_compiler2_hir::loc::DeclRef;
-    use baml_compiler2_hir_ty::impls::ResolvedImplFacts;
 
     let Some(self_ty) = baml_compiler2_hir_ty::lower::declaration_self_ty(db, definition) else {
         return Vec::new();
@@ -2164,9 +2163,9 @@ pub(crate) fn type_impls<'db>(
                     )
                 })
                 .collect();
-            let (block, field_links, methods) = match &resolved.facts {
-                ResolvedImplFacts::Source { block, facts } => {
-                    let methods = facts
+            let (block, field_links, methods) = match resolved.block {
+                DeclRef::Source(block) => {
+                    let methods = item_data::impl_block_data(db, block)
                         .methods
                         .iter()
                         .copied()
@@ -2177,11 +2176,9 @@ pub(crate) fn type_impls<'db>(
                         })
                         .map(DeclRef::Source)
                         .collect();
-                    (Some(*block), impl_field_links(db, *block), methods)
+                    (Some(block), impl_field_links(db, block), methods)
                 }
-                ResolvedImplFacts::External { block, .. } => {
-                    (None, Vec::new(), exported_bodies(db, *block))
-                }
+                DeclRef::External(block) => (None, Vec::new(), exported_bodies(db, block)),
             };
             TypeImpl {
                 display,

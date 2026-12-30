@@ -898,6 +898,15 @@ impl Lowering<'_, '_> {
                 crate::interfaces::MemberNamespace::Type,
             )
         };
+        // The pins stay behind: they are facts about the base, not part of
+        // which member this is.
+        let unpinned = |target: &baml_type::Interface| {
+            LoweringInterface::new(
+                target.name.clone(),
+                target.generics.iter().map(Into::into).collect(),
+                Box::new([]),
+            )
+        };
         match base {
             LoweringTy::TypeVar(param) => {
                 let mut declaring = self
@@ -907,7 +916,7 @@ impl Lowering<'_, '_> {
                     .iter()
                     .filter(|bound| declares(&bound.name));
                 let only = declaring.next()?;
-                declaring.next().is_none().then(|| only.clone().into())
+                declaring.next().is_none().then(|| unpinned(only))
             }
             LoweringTy::Interface(name, args, pins) => declares(name)
                 .then(|| LoweringInterface::new(name.clone(), args.clone(), pins.clone())),
@@ -925,14 +934,14 @@ impl Lowering<'_, '_> {
                 crate::impls::realized_assoc_bound_plain(db, &interface, &base, previous)?
                     .as_interface()
                     .filter(|bound| declares(&bound.name))
-                    .map(Into::into)
+                    .map(|bound| unpinned(&bound))
             }
             _ if Some(base) == self.env.self_ty.as_ref() => self
                 .env
                 .self_impl_target
                 .as_ref()
                 .filter(|target| declares(&target.name))
-                .map(|target| target.clone().into()),
+                .map(unpinned),
             _ => None,
         }
     }
@@ -2223,21 +2232,15 @@ pub fn let_declared_type<'db>(
     ))
 }
 
-/// The DEFAULT of associated type `member` on `interface` (`type member =
-/// ...`), lowered ONCE in the interface frame with `Self` symbolic (frame
-/// slot 0); a site realizes it by substituting `interface_instantiation`.
-/// `None` when `member` is undeclared or has no default.
-#[salsa::tracked(returns(ref))]
-// A salsa query key must be owned; the by-value `Name` is the contract.
-#[allow(clippy::needless_pass_by_value)]
-pub fn interface_assoc_default<'db>(
+/// What a type written in an interface's own declaration lowers against: the
+/// interface's frame, whose slot 0 is `Self`, and its declared bounds.
+pub(crate) fn interface_lower_ctx<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceLoc<'db>,
-    member: Name,
-) -> Option<baml_type::Ty> {
-    lower_assoc_type_ref(db, interface, &member, TypePosition::Existential, |assoc| {
-        assoc.default
-    })
+) -> LowerCtx<'db> {
+    lower_ctx_for_file(db, interface.file(db))
+        .with_frame(interface_frame(db, interface))
+        .with_bounds(interface_scope_bounds(db, interface))
 }
 
 /// The declared BOUND of associated type `member` on `interface` (`type
@@ -2252,45 +2255,19 @@ pub fn interface_assoc_bound<'db>(
     interface: InterfaceLoc<'db>,
     member: Name,
 ) -> Option<baml_type::Ty> {
-    lower_assoc_type_ref(
-        db,
-        interface,
-        &member,
-        TypePosition::ConstraintHead,
-        |assoc| assoc.bound,
-    )
-}
-
-/// What an interface's member declarations lower against: its frame, whose
-/// slot 0 is `Self`, and its bounds.
-fn interface_lower_ctx<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    interface: InterfaceLoc<'db>,
-) -> LowerCtx<'db> {
-    lower_ctx_for_file(db, interface.file(db))
-        .with_frame(interface_frame(db, interface))
-        .with_bounds(interface_scope_bounds(db, interface))
-}
-
-fn lower_assoc_type_ref<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    interface: InterfaceLoc<'db>,
-    member: &Name,
-    position: TypePosition,
-    select: impl Fn(&AssociatedTypeData) -> Option<TypeRefId>,
-) -> Option<baml_type::Ty> {
     let data = interface_data(db, interface);
-    let assoc = data
+    let bound = data
         .associated_types
         .iter()
-        .find(|assoc| assoc.name == *member)?;
-    let type_ref = select(assoc)?;
-    let ctx = interface_lower_ctx(db, interface);
-    Some(reject_holes(&ctx.lower_type_ref_at(
-        &data.type_refs,
-        type_ref,
-        position,
-    )))
+        .find(|assoc| assoc.name == member)?
+        .bound?;
+    Some(reject_holes(
+        &interface_lower_ctx(db, interface).lower_type_ref_at(
+            &data.type_refs,
+            bound,
+            TypePosition::ConstraintHead,
+        ),
+    ))
 }
 
 // -- Associated-type pins -----------------------------------------------------
@@ -2759,22 +2736,15 @@ pub fn interface_lowering_diagnostics<'db>(
     for field in &data.fields {
         check.annotation(field.type_ref);
     }
-    // Required-method signatures judge through their RESOLVED forms (the
-    // one declaration-site lowering, method-own generics in scope) - a
-    // re-lowering here would miss the method's own frame and false-fire
-    // E0002 on its type parameters.
-    let required = crate::interfaces::resolve_interface_required_methods(db, interface);
-    for (index, method) in required.iter().enumerate() {
-        let mut bounds = ctx.bounds.clone();
-        bounds.extend(method.generic_params.iter().cloned());
-        let span = source_map
-            .required_method_spans
-            .get(index)
-            .map_or(source_map.name_span, |method| method.name_span);
+    for &method in &data.methods {
+        if !baml_compiler2_hir::item_data::is_required_interface_method(db, method) {
+            continue;
+        }
+        let span = function_source_map(db, method).name_span;
         let errors = crate::interfaces::type_generic_bound_errors(
             db,
-            &bounds,
-            method.function_ty.as_lowering_ty(),
+            &function_generic_bounds(db, method),
+            crate::callable::callable_ty(db, DeclRef::Source(method)).as_lowering_ty(),
         );
         check
             .out
@@ -2871,6 +2841,17 @@ fn check_associated_default<'db>(
         return;
     };
     let default = reject_holes(&check.annotation(default_ref));
+    let mut own = Vec::new();
+    let default = crate::interfaces::reject_defined_by_itself(
+        &default,
+        &ParamTy::new(0, Name::new("Self")),
+        &interface_qualified_name(db, interface),
+        &assoc.name,
+        &mut own,
+    );
+    for error in own {
+        check.report(default_ref, error);
+    }
     if assoc.bound.is_none() {
         return;
     }

@@ -1433,7 +1433,7 @@ fn exported_function<'db>(
     let func_data = baml_compiler2_hir::item_data::function_data(db, func_loc);
     let sig = crate::lower::function_signature(db, func_loc);
     let own = crate::callable::function_signature_ty(db, func_loc);
-    let reduce = |ty: &Ty| crate::impls::reduce_ground_projections_plain(db, ty, 8);
+    let reduce = |ty: &Ty| crate::impls::reduce_ground_projections_plain(db, ty);
     let params = own
         .params
         .iter()
@@ -1598,7 +1598,7 @@ fn lower_interface_export<'db>(
 ) -> ExportedType {
     let data = baml_compiler2_hir::item_data::interface_data(db, interface_loc);
     let frame = crate::lower::interface_frame(db, interface_loc);
-    let self_param = crate::interfaces::interface_self_param(db, interface_loc);
+    let self_param = frame[0].clone();
     // The one-`Self` test over an exported signature
     // (`callable_self_dispatch`) recognizes `Self` as frame slot 0 by
     // this exact identity; a rename of the slot must be loud here, and
@@ -1610,7 +1610,6 @@ fn lower_interface_export<'db>(
     let ctx = crate::lower::lower_ctx_for_file(db, interface_loc.file(db))
         .with_frame(frame)
         .with_bounds(bounds.clone());
-    // A `requires` target and an associated type's bound are constraint heads.
     let constraint = |id| {
         crate::lower::reject_holes(&ctx.lower_type_ref_at(
             &data.type_refs,
@@ -1622,13 +1621,13 @@ fn lower_interface_export<'db>(
 
     let self_ty = Ty::TypeVar(self_param.clone());
     let mut requires: Vec<Interface> = Vec::new();
-    for direct in data.requires.iter().filter_map(|&id| constraint(id)) {
-        let inherited = crate::impls::direct_requires_closure_plain(
-            db,
-            &direct,
-            &self_ty,
-            crate::impls::REQUIRES_CLOSURE_FUEL,
-        );
+    let written = crate::layout::interface_required(
+        db,
+        baml_compiler2_hir::loc::DeclRef::Source(interface_loc),
+        &|_| true,
+    );
+    for direct in written.into_iter().cloned() {
+        let inherited = crate::impls::direct_requires_closure_plain(db, &direct, &self_ty);
         for required in std::iter::once(direct).chain(inherited) {
             if !requires.contains(&required) {
                 requires.push(required);
@@ -1652,7 +1651,6 @@ fn lower_interface_export<'db>(
         .collect();
 
     let fields = crate::interfaces::resolve_interface_fields(db, interface_loc)
-        .fields
         .iter()
         .zip(&data.fields)
         .map(|((field, ty), field_data)| {
@@ -1848,7 +1846,7 @@ fn exported_impl_row<'db>(
             (param.clone(), bounds)
         })
         .unzip();
-    let methods = facts
+    let methods = data
         .methods
         .iter()
         .map(|&method| exported_function(db, method))

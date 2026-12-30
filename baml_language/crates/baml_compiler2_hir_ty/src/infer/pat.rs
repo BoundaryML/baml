@@ -1462,7 +1462,7 @@ impl<'db> InferenceContext<'db> {
                 return matches!(ty.kind(), InferTy::Interface(..))
                     || crate::impls::interface_default_impl(self.db, &name).is_some()
                     || crate::impls::is_compare_interface(self.db, &name)
-                    || !crate::impls::impl_candidates(self.db, ty, &name).is_empty();
+                    || !crate::impls::impl_candidates(self.db, ty, &name, None).is_empty();
             }
             Some(PatternHead::Enum(_)) | None => return true,
         };
@@ -1639,7 +1639,7 @@ impl PatCtx for InferenceContext<'_> {
         let resolved = crate::impls::resolve_impl(self.db, class, &goal)?;
         // An interface with fields is implemented in the class body, so in
         // source.
-        let crate::impls::ResolvedImplFacts::Source { block, .. } = resolved.facts else {
+        let DeclRef::Source(block) = resolved.block else {
             return None;
         };
         let links = &baml_compiler2_hir::item_data::impl_block_data(self.db, block).field_links;

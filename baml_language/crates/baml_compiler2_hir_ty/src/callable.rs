@@ -333,6 +333,19 @@ fn concat_frame<'db, T: Clone>(owner: Cow<'db, [T]>, own: &'db [T]) -> Cow<'db, 
     }
 }
 
+/// The callable as a value of function type, over its own frame.
+pub fn callable_ty<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    callable: FunctionRef<'db>,
+) -> baml_type::Ty {
+    let signature = callable_signature(db, callable);
+    baml_type::Ty::Function {
+        params: signature.params.clone().into(),
+        ret: Box::new(signature.return_type.clone()),
+        throws: Box::new(callable_throws_of(db, callable).clone()),
+    }
+}
+
 /// The callable as a value of function type, instantiated at `instantiation`
 /// (one type per frame slot): parameters, return type, and effective throws
 /// with every frame variable substituted.

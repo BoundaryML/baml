@@ -1570,3 +1570,53 @@ test "own_generic_bound_after_associated_type_still_rejects_at_call" {
     }
     assert.equal(found, true)
 }
+
+test "requires_argument_with_two_declarers_is_ambiguous" {
+    root.compiler.AssertHasMessage(
+        {
+            "requires_argument_with_two_declarers_is_ambiguous.baml": `
+                interface Holds<T> {
+                    type Item
+                    function held(self) -> T throws never
+                }
+                interface Both requires Holds<Self.Item>, Holds<int> {}
+            `,
+        },
+        "ambiguous associated type `Item`",
+    )
+}
+
+test "requires_argument_naming_itself_is_error" {
+    root.compiler.AssertHasMessage(
+        {
+            "requires_argument_naming_itself_is_error.baml": `
+                interface Holds<T> {
+                    type Item
+                    function held(self) -> T throws never
+                }
+                interface Loop requires Holds<Self.Item> {}
+            `,
+        },
+        "unknown associated type `Item` for interface `Loop`",
+    )
+}
+
+test "associated_type_naming_its_own_impl_is_error" {
+    root.compiler.AssertHasMessage(
+        {
+            "associated_type_naming_its_own_impl_is_error.baml": `
+                interface Source {
+                    type Item
+                    type Items
+                }
+                class A {
+                    implements Source {
+                        type Item = int
+                        type Items = (A as Source).Item[]
+                    }
+                }
+            `,
+        },
+        "a concrete associated-type projection in an impl header is illegal here",
+    )
+}

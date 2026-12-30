@@ -30,10 +30,7 @@ use baml_compiler2_hir::{
     file_package::file_package,
     item_data::{ClassData, FieldData},
 };
-use baml_compiler2_hir_ty::{
-    extern_loc::ImplIdentity,
-    impls::{ResolvedImplFacts, impl_facts},
-};
+use baml_compiler2_hir_ty::{extern_loc::ImplIdentity, impls::impl_facts};
 use baml_type::DeclName;
 pub use expand_inline::export_inline_mir_for_bmeta;
 pub use intern::ModuleInterner;
@@ -146,9 +143,6 @@ pub(super) fn decl_impl_key_for_source_block<'db>(
 ) -> Option<DeclImplKey> {
     let body_root = file_package(db, block.file(db)).root;
     let facts = impl_facts(db, block).resolved()?;
-    let identity = baml_compiler2_hir_ty::extern_loc::impl_identity(&ResolvedImplFacts::Source {
-        block,
-        facts,
-    });
+    let identity = baml_compiler2_hir_ty::extern_loc::impl_identity(facts);
     Some(decl_impl_key_from_identity(db, body_root, &identity))
 }

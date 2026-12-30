@@ -1196,106 +1196,6 @@ dependency's `{partner}`)"
     // `(TirTypeError, ImplDiagnosticLocation)` pairs anchored via the same source
     // map; a `Method` / field-link / binding location may mark several sites.
     for &impl_loc in baml_compiler2_hir::item_data::file_impls(db, file) {
-        let sm = baml_compiler2_hir_ty::interfaces::impl_data_source_map(db, impl_loc);
-        // The loc-based declaration validator cannot open a source-less
-        // interface declaration. Replay its name-level conformance from the
-        // exported row so mounted and source dependency modes retain the same
-        // required/default/override surface.
-        if let Some(source) = baml_compiler2_hir_ty::impls::impl_facts(db, impl_loc).resolved()
-            && let Some(baml_compiler2_hir_ty::package_interface::ExportedType::Interface {
-                fields,
-                required_methods,
-                default_methods,
-                in_class_only,
-                ..
-            }) = baml_compiler2_hir_ty::package_interface::mounted_type_row(
-                db,
-                &source.interface.name,
-            )
-        {
-            let block = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc);
-            let override_names: Vec<Name> = block
-                .methods
-                .iter()
-                .map(|method| {
-                    baml_compiler2_hir::item_data::function_data(db, *method)
-                        .name
-                        .clone()
-                })
-                .collect();
-            let default_names: Vec<&Name> =
-                default_methods.iter().map(|method| &method.name).collect();
-            let mut mounted_structural = Vec::new();
-            for required in required_methods {
-                if !override_names.contains(&required.name)
-                    && !default_names.iter().any(|name| **name == required.name)
-                {
-                    mounted_structural.push((
-                        TirTypeError::MissingInterfaceMethod {
-                            interface: source.interface.name.clone(),
-                            method: required.name.clone(),
-                        },
-                        baml_compiler2_hir_ty::interfaces::ImplDiagnosticLocation::InterfaceTarget,
-                    ));
-                }
-            }
-            for (index, name) in override_names.iter().enumerate() {
-                if override_names[..index].contains(name) {
-                    continue;
-                }
-                let known = required_methods.iter().any(|method| method.name == *name)
-                    || default_names.iter().any(|default| **default == *name);
-                if !known {
-                    mounted_structural.push((
-                        TirTypeError::UnknownInterfaceMember {
-                            interface: source.interface.name.clone(),
-                            member: name.clone(),
-                        },
-                        baml_compiler2_hir_ty::interfaces::ImplDiagnosticLocation::Method(
-                            name.clone(),
-                        ),
-                    ));
-                }
-            }
-            let out_of_body = block.origin == baml_compiler2_ast::ImplOrigin::OutOfBody;
-            if out_of_body && (*in_class_only || !fields.is_empty()) {
-                mounted_structural.push((
-                    TirTypeError::OutOfBodyImplementsInClassOnlyInterface {
-                        interface: source.interface.name.clone(),
-                        in_class_only: *in_class_only,
-                    },
-                    baml_compiler2_hir_ty::interfaces::ImplDiagnosticLocation::InterfaceTarget,
-                ));
-            }
-            if !out_of_body
-                && baml_compiler2_hir_ty::layout::cleanup_interface_head(db).as_ref()
-                    == Some(&source.interface.name)
-                && let Some(class) =
-                    baml_compiler2_hir::item_data::impl_enclosing_class(db, impl_loc)
-            {
-                let class_data = baml_compiler2_hir::item_data::class_data(db, class);
-                if class_data.rust_type.is_some() {
-                    mounted_structural.push((
-                        TirTypeError::RustClassImplementsCleanup {
-                            class_name: class_data.name.clone(),
-                        },
-                        baml_compiler2_hir_ty::interfaces::ImplDiagnosticLocation::InterfaceTarget,
-                    ));
-                }
-            }
-            for (error, loc) in &mounted_structural {
-                for span in impl_diagnostic_spans(loc, sm) {
-                    diagnostics.push(
-                        Diagnostic::error(
-                            tir_type_error_to_diagnostic_id(error),
-                            error.render(&vp),
-                        )
-                        .with_primary_span(span)
-                        .with_phase(DiagnosticPhase::Type),
-                    );
-                }
-            }
-        }
         // `impl_data` owns an impl's structural diagnostics whether or not it
         // fully resolves: an unresolved interface target still carries the
         // diagnostics it lowered (the bad target, the for-target, the bounds). A
@@ -1304,11 +1204,12 @@ dependency's `{partner}`)"
         let structural = match baml_compiler2_hir_ty::interfaces::impl_data(db, impl_loc).as_ref() {
             Ok(data) => Some(&data.diagnostics),
             Err(ImplDataError::InterfaceUnresolved { diagnostics }) => Some(diagnostics),
-            Err(ImplDataError::CyclicHeader | ImplDataError::Malformed) => None,
+            Err(ImplDataError::CyclicHeader) => None,
         };
         let signatures = baml_compiler2_hir_ty::interfaces::validate_impl_signatures(db, impl_loc);
         for (error, loc) in structural.into_iter().flatten().chain(signatures) {
-            for span in impl_diagnostic_spans(loc, sm) {
+            for span in baml_compiler2_hir_ty::interfaces::impl_diagnostic_spans(db, impl_loc, loc)
+            {
                 diagnostics.push(
                     Diagnostic::error(tir_type_error_to_diagnostic_id(error), error.render(&vp))
                         .with_primary_span(span)
@@ -1328,16 +1229,15 @@ dependency's `{partner}`)"
                 let func_data = baml_compiler2_hir::item_data::function_data(db, method_loc);
                 let method_name = &func_data.name;
                 for iface in &default_roots {
-                    if baml_compiler2_hir_ty::interfaces::interface_declared_kind(
-                        db,
-                        &iface.name,
-                        method_name,
-                        baml_compiler2_hir_ty::interfaces::MemberNamespace::Value,
-                    ) != Some(
-                        baml_compiler2_hir_ty::interfaces::InterfaceMemberKind::Value(
-                            baml_compiler2_hir_ty::interfaces::ValueMemberKind::Method,
-                        ),
-                    ) {
+                    let declared = baml_compiler2_hir_ty::layout::interface_ref_of(db, &iface.name)
+                        .and_then(|interface| {
+                            baml_compiler2_hir_ty::layout::interface_member(
+                                db,
+                                interface,
+                                method_name,
+                            )
+                        });
+                    if declared != Some(baml_compiler2_hir_ty::layout::InterfaceMember::Method) {
                         continue;
                     }
                     let err = baml_compiler2_hir_ty::diagnostics::TirTypeError::InherentMethodCollidesWithDefaultImpl {
@@ -1371,60 +1271,6 @@ dependency's `{partner}`)"
     }
 
     diagnostics
-}
-
-/// Resolve an [`ImplDiagnosticLocation`] to the source span(s) it marks, via an
-/// impl block's [`ImplDataSourceMap`]. The name-keyed locations (`Method`,
-/// field links, associated bindings) can mark several same-named sites; an empty
-/// or missing entry falls back to the whole-block span.
-fn impl_diagnostic_spans(
-    loc: &baml_compiler2_hir_ty::interfaces::ImplDiagnosticLocation,
-    sm: &baml_compiler2_hir_ty::interfaces::ImplDataSourceMap,
-) -> Vec<Span> {
-    use baml_compiler2_hir_ty::interfaces::ImplDiagnosticLocation;
-
-    let named = |spans: Option<&Vec<Span>>| -> Vec<Span> {
-        spans
-            .filter(|v| !v.is_empty())
-            .cloned()
-            .unwrap_or_else(|| vec![sm.impl_span])
-    };
-    match loc {
-        ImplDiagnosticLocation::InterfaceTarget => vec![sm.interface_target_span],
-        ImplDiagnosticLocation::ForTarget => vec![sm.for_target_span.unwrap_or(sm.impl_span)],
-        ImplDiagnosticLocation::Bound => vec![sm.impl_span],
-        ImplDiagnosticLocation::Method(name) => named(sm.method_spans.get(name)),
-        ImplDiagnosticLocation::InterfaceFieldLink(name) => {
-            named(sm.interface_field_link_spans.get(name))
-        }
-        ImplDiagnosticLocation::ClassFieldLink(name) => named(sm.class_field_link_spans.get(name)),
-        ImplDiagnosticLocation::AssociatedBinding(name) => {
-            named(sm.associated_binding_spans.get(name))
-        }
-    }
-}
-
-/// Resolve a `TypeExprKind::Path` to an interface, by name, walking the package.
-///
-/// Returns `None` if the path doesn't name an interface (including: name
-/// doesn't exist, or resolves to a class/enum/etc.).
-/// The interface an `extends` bound names, or `None` when it does not resolve to
-/// one (diagnosed elsewhere). Only the `loc` is needed: rendering a declarer's
-/// name goes through the compiler's `interface_loc_qtn`, so this does not carry
-/// a second copy of the identity.
-fn resolve_interface_path<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    target: &baml_compiler2_ast::TypeExpr,
-    pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
-    namespace_path: &[Name],
-) -> Option<baml_compiler2_hir::loc::InterfaceLoc<'db>> {
-    baml_compiler2_hir_ty::interfaces::resolve_path_to_interface_identity(
-        db,
-        target,
-        pkg_items,
-        namespace_path,
-    )
-    .map(|resolved| resolved.loc)
 }
 
 fn validate_associated_type_bindings_in_items(
@@ -1722,24 +1568,25 @@ fn validate_ambiguous_typevar_associated_projection_in_type_expr(
                     // which two bounds reaching the same declarer through `requires`
                     // would look like an ambiguity); this only renders the result.
                     let roots = bounds.iter().filter_map(|bound| {
-                        resolve_interface_path(db, bound, pkg_items, namespace_path)
+                        baml_compiler2_hir_ty::interfaces::resolve_path_to_interface(
+                            db,
+                            bound,
+                            pkg_items,
+                            namespace_path,
+                        )
                     });
                     let sources: Vec<String> =
                         baml_compiler2_hir_ty::interfaces::interfaces_declaring_associated_type(
                             db, roots, member,
                         )
                         .into_iter()
-                        .filter_map(|loc| {
-                            baml_compiler2_hir_ty::interfaces::interface_loc_qtn(db, loc).map(
-                                |qtn| {
-                                    baml_compiler2_hir_ty::render::Viewpoint::for_namespace(
-                                        db,
-                                        pkg_items.root,
-                                        std::borrow::Cow::Borrowed(namespace_path),
-                                    )
-                                    .path(&qtn)
-                                },
+                        .map(|qtn| {
+                            baml_compiler2_hir_ty::render::Viewpoint::for_namespace(
+                                db,
+                                pkg_items.root,
+                                std::borrow::Cow::Borrowed(namespace_path),
                             )
+                            .path(&qtn)
                         })
                         .collect();
                     if sources.is_empty() {
