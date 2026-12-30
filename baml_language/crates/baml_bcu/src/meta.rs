@@ -828,7 +828,8 @@ map_heads_by_fields!(ExportedImpl {
 map_heads_by_fields!(ExportedValue { ty; name });
 map_heads_by_fields!(ExportedFunction {
     params, return_type, callable_throws, generic_param_bounds, target;
-    name, docstring, generic_params, builtin_kind, linkability, is_language_internal, origin, inline
+    name, docstring, generic_params, builtin_kind, linkability, is_language_internal,
+    is_tagged_template_tag, origin, inline
 });
 map_heads_by_fields!(FunctionThrowSets { direct, transitive; });
 
@@ -1205,6 +1206,9 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub linkability: ExternalLinkability,
     /// True for compiler/runtime-internal plumbing omitted from host SDKs.
     pub is_language_internal: bool,
+    /// True when the function carries `//baml:tagged_string`, so it can be
+    /// used as a tagged-template tag.
+    pub is_tagged_template_tag: bool,
     /// Syntactic / compiler origin of this function.
     pub origin: FunctionOrigin,
     /// `Some(meta)` iff this function is declared `inline function` (BEP-105).

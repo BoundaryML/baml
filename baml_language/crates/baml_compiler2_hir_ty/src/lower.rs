@@ -23,7 +23,7 @@ use baml_base::LangRoots;
 use baml_compiler2_hir::{
     contributions::Definition,
     item_data::MethodOwner,
-    loc::{ClassLoc, FunctionLoc, InterfaceLoc, TypeAliasLoc},
+    loc::{ClassLoc, DeclRef, FunctionLoc, InterfaceLoc, TypeAliasLoc},
     package::{PathHead, is_served_from_interface},
     type_ref::{TypeRefId, TypeRefKind, TypeRefStore},
 };
@@ -1673,6 +1673,41 @@ impl<'db> LowerCtx<'db> {
         match self.resolve_type(head, segments) {
             Some(ResolvedTypeDefinition::Source(def)) => Some(def),
             _ => None,
+        }
+    }
+
+    /// The type declaration a path names, wherever it is declared: a source
+    /// item, or a served package's row by the identity of its defining
+    /// declaration (a re-export names it in another package).
+    pub(crate) fn resolve_type_declaration(
+        &self,
+        head: PathHead,
+        segments: &[Name],
+    ) -> Option<crate::extern_loc::DefinitionRef<'db>> {
+        use crate::{
+            extern_loc::{
+                ExternDefinition, mounted_alias_loc, mounted_class_loc, mounted_enum_loc,
+                mounted_interface_loc,
+            },
+            package_interface::ExportedType,
+        };
+        match self.resolve_type(head, segments)? {
+            ResolvedTypeDefinition::Source(def) => Some(DeclRef::Source(def)),
+            ResolvedTypeDefinition::Exported(exported) => match exported.as_ref() {
+                ExportedType::Class { qtn, .. } => {
+                    mounted_class_loc(self.db, qtn).map(ExternDefinition::Class)
+                }
+                ExportedType::Enum { qtn, .. } => {
+                    mounted_enum_loc(self.db, qtn).map(ExternDefinition::Enum)
+                }
+                ExportedType::Interface { qtn, .. } => {
+                    mounted_interface_loc(self.db, qtn).map(ExternDefinition::Interface)
+                }
+                ExportedType::TypeAlias { qtn, .. } => {
+                    mounted_alias_loc(self.db, qtn).map(ExternDefinition::TypeAlias)
+                }
+            }
+            .map(DeclRef::External),
         }
     }
 

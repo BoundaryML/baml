@@ -1487,6 +1487,7 @@ fn exported_function<'db>(
             ExternalLinkability::Linkable
         },
         is_language_internal: func_data.metadata.is_language_internal,
+        is_tagged_template_tag: func_data.is_tagged_template_tag,
         origin: map_function_origin(func_data.metadata.origin),
         inline,
     }

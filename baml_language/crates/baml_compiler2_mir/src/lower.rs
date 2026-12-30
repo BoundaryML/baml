@@ -6407,9 +6407,13 @@ impl<'db> LoweringContext<'_, 'db> {
         // lives in `resolutions` (`infer_multi_segment_path`); resolving only
         // the bare last segment (`prompt`) in the user's scope would miss it.
         // Fall back to bare-name resolution for unqualified, in-file tags.
-        let tag_func_loc = self
+        // A served package's tag resolves to its exported row.
+        let tag_callee: Option<FunctionRef<'db>> = self
             .tir_resolution(tag)
-            .and_then(|r| resolution_func_loc(r))
+            .and_then(|resolution| match resolution {
+                crate::inference_provider::MemberResolution::Free { func } => Some(*func),
+                _ => None,
+            })
             .or_else(|| {
                 let tag_name = match &self.body.exprs[tag] {
                     AstExpr::Path(segs) => segs.last().cloned(),
@@ -6427,57 +6431,43 @@ impl<'db> LoweringContext<'_, 'db> {
                     Some(
                         ResolvedName::Item(Definition::Function(fl))
                         | ResolvedName::Builtin(Definition::Function(fl)),
-                    ) => Some(fl),
+                    ) => Some(DeclRef::Source(fl)),
                     _ => None,
                 }
             });
-        let Some(tag_func_loc) = tag_func_loc else {
+        let Some(tag_callee) = tag_callee else {
             // Unreachable in well-typed programs (TIR rejects non-function
             // tags); guard so codegen never proceeds on a malformed tag.
             return Err(
                 self.internal_error("tagged-template tag did not resolve to a function", expr_id)
             );
         };
-        let tag_callee = DeclRef::Source(tag_func_loc);
 
         // ── Body-lambda params + closure type from the tag's `body` param. ──
-        let tag_sig = baml_compiler2_hir::signature::function_signature(self.db, tag_func_loc);
-        let tag_pkg_info = file_package(self.db, tag_func_loc.file(self.db));
-        let tag_pkg_items = package_items(self.db, tag_pkg_info.root);
+        // A `body` that writes no `throws` has the tag's own effect
+        // parameter there. The template's closure is not in that frame: its
+        // effect is `never`.
+        let frame = callable_generic_frame(self.db, tag_callee).params;
+        let body_param = baml_compiler2_hir_ty::callable::callable_signature(self.db, tag_callee)
+            .params
+            .first()
+            .map(|param| param.ty.clone());
+        let in_closure = {
+            let effects = vec![Tir2Ty::Never; frame.len()];
+            let bindings = baml_type_runtime::bind_type_vars(&frame, &effects);
+            move |ty: &Tir2Ty| baml_type_runtime::substitute_ty(ty, &bindings)
+        };
         let mut body_params: Vec<(Name, RuntimeTy)> = Vec::new();
-        let closure_ty = match tag_sig.params.first().map(|p| &*p.ty) {
-            Some(
-                body_te @ baml_compiler2_ast::TypeExpr {
-                    kind: baml_compiler2_ast::TypeExprKind::Function { params, .. },
-                    ..
-                },
-            ) => {
-                for (i, p) in params.iter().enumerate() {
-                    let name = p
+        let closure_ty = match &body_param {
+            Some(body_ty @ Tir2Ty::Function { params, .. }) => {
+                for (i, param) in params.iter().enumerate() {
+                    let name = param
                         .name
                         .clone()
                         .unwrap_or_else(|| Name::new(format!("__arg{i}")));
-                    let tir_ty = lower_expr_in_scope(
-                        self.db,
-                        &p.ty,
-                        tag_pkg_items,
-                        &tag_pkg_info.namespace_path,
-                        &[],
-                        &FxHashMap::default(),
-                        None,
-                    );
-                    body_params.push((name, self.runtime().convert(&tir_ty)));
+                    body_params.push((name, self.runtime().convert(&in_closure(&param.ty))));
                 }
-                let tir_ty = lower_expr_in_scope(
-                    self.db,
-                    body_te,
-                    tag_pkg_items,
-                    &tag_pkg_info.namespace_path,
-                    &[],
-                    &FxHashMap::default(),
-                    None,
-                );
-                self.runtime().convert(&tir_ty)
+                self.runtime().convert(&in_closure(body_ty))
             }
             _ => RuntimeTy::Null,
         };
@@ -6497,16 +6487,10 @@ impl<'db> LoweringContext<'_, 'db> {
         // `body` parameter (a tag with type parameters of its own needs
         // explicit arguments, which a template cannot write); that effect is
         // the body closure's.
-        let frame = callable_generic_frame(self.db, tag_callee).params;
-        let body_throws =
-            match baml_compiler2_hir_ty::callable::callable_signature(self.db, tag_callee)
-                .params
-                .first()
-                .map(|param| &param.ty)
-            {
-                Some(Tir2Ty::Function { throws, .. }) => Some((**throws).clone()),
-                _ => None,
-            };
+        let body_throws = match &body_param {
+            Some(Tir2Ty::Function { throws, .. }) => Some((**throws).clone()),
+            _ => None,
+        };
         let closure_throws =
             match crate::dispatch::operand_ty(self.interner, self.builder.declared(), &closure_op)
                 .map(Tir2Ty::from)

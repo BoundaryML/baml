@@ -3812,16 +3812,25 @@ impl<'db> InferenceContext<'db> {
                     // reported UnresolvedName and stays quiet here.
                     let (result, template_params) = match resolved.kind() {
                         InferTy::Function { params, ret, .. } => {
-                            let func = match self.result.member_resolutions.get(tag) {
-                                Some(MemberResolution::Free {
-                                    func: DeclRef::Source(func),
-                                }) => Some(*func),
+                            let callee = match self.result.member_resolutions.get(tag) {
+                                Some(MemberResolution::Free { func }) => Some(*func),
                                 _ => None,
                             };
-                            let is_tagged = func.is_some_and(|func| {
-                                baml_compiler2_hir::item_data::function_data(self.db, func)
-                                    .is_tagged_template_tag
+                            let is_tagged = callee.is_some_and(|callee| match callee {
+                                DeclRef::Source(func) => {
+                                    baml_compiler2_hir::item_data::function_data(self.db, func)
+                                        .is_tagged_template_tag
+                                }
+                                DeclRef::External(func) => {
+                                    extern_function_row(self.db, func).is_tagged_template_tag
+                                }
                             });
+                            // Where the diagnostic's note points: a served
+                            // package has no source to point into.
+                            let func = match callee {
+                                Some(DeclRef::Source(func)) => Some(func),
+                                Some(DeclRef::External(_)) | None => None,
+                            };
                             let body_param_ok = params.first().is_some_and(|param| {
                                 param.name.as_ref().is_some_and(|n| n.as_str() == "body")
                                     && matches!(
