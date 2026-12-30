@@ -14518,10 +14518,14 @@ impl LoweringContext<'_, '_> {
             if guard.is_some() {
                 return Ok(false);
             }
-            // Narrowed bindings require NarrowBind's atomic test-and-bind
-            // semantics, which Switch cannot preserve.
-            if self.pattern_narrow_type(pattern).is_some() {
-                return Ok(false);
+            // A pattern that takes whatever reaches it, with no test of its
+            // own, is the switch's `otherwise` when it comes last.
+            if self.takes_value_untested(pattern) {
+                if i != arms.len() - 1 {
+                    return Ok(false);
+                }
+                otherwise_idx = Some(i);
+                continue;
             }
 
             // Helpers that classify a pattern (the arm pattern itself, or a
@@ -14626,16 +14630,10 @@ impl LoweringContext<'_, '_> {
                         }
                     }
                 }
-                // Plain `let x` without a narrow always acts as the
-                // catch-all arm, enabling jump-table dispatch. (Narrowed
-                // bindings — e.g. `let n: int` — are encoded as `Chain` and
-                // were handled by the `pattern_narrow_type` branch above.)
-                AstPattern::Wildcard | AstPattern::Bind { .. } => {
-                    if i != arms.len() - 1 {
-                        return Ok(false);
-                    }
-                    otherwise_idx = Some(i);
-                }
+                // A binding that tests its value (`let n: int`,
+                // `let f: Foo { code: 404 }`) tests and binds in one step,
+                // which a switch cannot.
+                AstPattern::Bind { .. } => return Ok(false),
                 _ => {
                     if !classify_atom(
                         self,
@@ -16231,23 +16229,18 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// Type ascription on the pattern, if any. For `let x: T` (where the
-    /// sub-pattern is a `Type`), returns `T`. For `[…]: T` (Array with
-    /// ascription), returns `T`. Returns `None` for everything else
-    /// (including `let x: <non-type-pattern>`).
-    fn pattern_narrow_type(&self, pat_id: AstPatId) -> Option<AstTypeExpr> {
+    /// Whether `pat_id` takes every value and has nothing to test: `_`,
+    /// `let x`, or a chain of bindings that ends in one of them. Unlike
+    /// [`Self::is_irrefutable_catch_all`], no or-pattern: in a catch,
+    /// `Panic | _` still tests its named alternative, because the wildcard
+    /// lets panics pass.
+    fn takes_value_untested(&self, pat_id: AstPatId) -> bool {
         match &self.body.patterns[pat_id] {
-            AstPattern::Bind {
-                subpat: Some(sp), ..
-            } => match &self.body.patterns[*sp] {
-                AstPattern::Type(t) => Some(t.clone()),
-                _ => None,
-            },
-            AstPattern::Array {
-                ascription: Some(t),
-                ..
-            } => Some(t.clone()),
-            _ => None,
+            AstPattern::Wildcard => true,
+            AstPattern::Bind { subpat, .. } => {
+                subpat.is_none_or(|subpat| self.takes_value_untested(subpat))
+            }
+            _ => false,
         }
     }
 
