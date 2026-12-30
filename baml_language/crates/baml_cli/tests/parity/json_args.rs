@@ -11,6 +11,10 @@ class JsonField { name: string, extra: json }
 class TreeField { name: string, tree: Tree }
 class RegexField { name: string, re: baml.regex.Regex }
 
+class EitherA { next: EitherA | EitherB | null, a: int }
+class EitherB { next: EitherA | EitherB | null, b: int }
+
+function either_chain(v: EitherA | EitherB) -> string { "ok" }
 function big_lit(v: 5n) -> bool { v == 5n }
 function big_lit_wide(v: -36893488147419103232n) -> bool { v == -36893488147419103232n }
 function big_lit_field(v: LitField) -> bool { v.v == 5n }
@@ -185,11 +189,15 @@ function aliased(v: Aliased) -> int { v.a ?? -1 }
         json!("num", r#"{"v":1e400,"v":1}"#, prints("1")),
         json!("int_key_text", r#"{"v":{"1":1,"01":2,"+1":3}}"#, prints("1 3")),
         // Large numbers. A float too large for its type is refused in any spelling.
-        json!("float_text", r#"{"v":1e309}"#, refuses("number out of range")),
+        json!("float_text", r#"{"v":1e309}"#, refuses("number out of range at line 1 column 10")),
         json!("float_text", r#"{"v":1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000}"#, refuses("invalid value for parameter `v`")),
         json!("float_text", r#"{"v":36893488147419107329}"#, prints("36893488147419110000.0")),
         json!("big_equal", r#"{"v":-18446744073709551616,"w":"-018446744073709551616"}"#, prints("true")),
         json!("renamed", r#"{"v":{"a":1,"b":2}}"#, prints("2 1")),
         json!("aliased", r#"{"v":{"zz":1}}"#, prints("-1")),
+        // Both members lead to the same values, so trying each again at every
+        // level would take 2^28 steps.
+        json!("either_chain", r#"{"v":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":null,"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1}}"#, prints("ok")),
+        json!("either_chain", r#"{"v":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":{"next":null,"a":"x"},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1},"a":1},"b":1}}"#, refuses("invalid value for parameter `v`")),
     ],
 };
