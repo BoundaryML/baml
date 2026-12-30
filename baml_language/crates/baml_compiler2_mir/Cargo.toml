@@ -21,7 +21,6 @@ rayon = { workspace = true }
 rustc-hash = { workspace = true }
 salsa = { workspace = true }
 smol_str = { workspace = true }
-subenum = { workspace = true }
 text-size = { workspace = true }
 
 [dev-dependencies]

@@ -26,6 +26,10 @@ fn user.add(base: int, amount: int) -> int {
 
     bb3: {
         _0 = int_add copy _1, copy _3;
+        goto -> bb4;
+    }
+
+    bb4: {
         return;
     }
 }
@@ -35,11 +39,10 @@ fn user.main() -> int {
     let _0: int // _0 // return
 
     bb0: {
-        goto -> bb1;
+        _0 = call const fn user.add(const 5_i64, amount: <omitted>) -> [bb1];
     }
 
-    bb1 [inlined user.add]: {
-        _0 = const 12_i64;
+    bb1: {
         return;
     }
 }

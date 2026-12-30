@@ -6,11 +6,9 @@
 //! - [`ModuleInterner`]: deterministic, local-first symbol interner producing
 //!   `TypeDefId`, `GlobalId`, `FuncId`, `BcuFileId`, `BcuSpan`, and `DepSlot`
 //!   directly during MIR lowering and optimization.
-//! - [`lower_package`] / [`lower_package_local`]: package-level Salsa queries
-//!   that lower all types, globals, functions, lambdas, `implements` rules,
-//!   global initializers, and `$init` directly into `Arc<BcuModule>`.
-//! - `remap_mir_body`: remaps a foreign `BcuModule`'s `MirFunctionBody` into
-//!   a caller's [`ModuleInterner`] when committing cross-package O2 inlining.
+//! - [`lower_package`]: package-level Salsa query that lowers all types,
+//!   globals, functions, lambdas, `implements` rules, global initializers, and
+//!   `$init` directly into `Arc<BcuModule>`.
 //! - [`BcuResolver`]: reverse mapping from `(&BcuModule, db, root)` back to
 //!   `SourceRoot`, `SourceFile`, `baml_base::Span`, `DeclName`, `ClassRef`,
 //!   `EnumRef`, `InterfaceRef`, `AliasRef`, `GlobalRef`, and `FunctionRef`.
@@ -38,9 +36,7 @@ use baml_type::DeclName;
 pub use expand_inline::export_inline_mir_for_bmeta;
 pub use intern::ModuleInterner;
 pub use lookup::{BcuLookup, ResolvedFunc};
-pub(crate) use lower::bcu_declared_functions;
-pub use lower::{func_id_for_function, lower_package, lower_package_local};
-pub(crate) use remap::{remap_inline_scopes, remap_mir_body};
+pub use lower::{func_id_for_function, lower_package};
 pub use resolve::{BcuResolveError, BcuResolver};
 use rustc_hash::FxHashSet;
 

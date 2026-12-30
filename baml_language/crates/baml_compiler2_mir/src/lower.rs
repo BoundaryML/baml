@@ -1,7 +1,4 @@
-use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet},
-};
+use std::{borrow::Cow, collections::HashMap};
 
 use baml_base::Name;
 use baml_compiler2_hir::loc::DeclRef;
@@ -16820,7 +16817,7 @@ pub(crate) fn io_type_slots<'db>(db: &'db dyn crate::Db, func_loc: FunctionLoc<'
 }
 
 /// Lower one declared function directly into `interner`, producing a
-/// lifetime-free [`MirFunction`] for [`crate::lower_package_local`].
+/// lifetime-free [`MirFunction`] for [`crate::lower_package`].
 pub(crate) fn lower_function_direct<'db>(
     db: &'db dyn crate::Db,
     interner: &mut ModuleInterner<'db>,
