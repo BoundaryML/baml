@@ -1,35 +1,4 @@
-//! End to end for the native back end of the Python and TypeScript
-//! generators: `baml bridge build` with `backend = "native"`, `baml build
-//! --shared` of the same project, then the host tests in
-//! `fixtures/native_sdk/{py,ts}` import the generated package and call the
-//! library (sync and async calls, many at once, cancellation, timeouts, a
-//! thrown class, panics, refused arguments, unknown values, unions, and a
-//! script that exits by itself), and the stress project in
-//! `fixtures/native_sdk_stress` (names that collide with the generated code,
-//! every nesting of alias, optional and union), whose packages must also
-//! type-check.
-//!
-//! The host toolchains are not part of the workspace, so each test runs only
-//! when told where they are, and says so when it skips:
-//! - `BAML_NATIVE_E2E_PYTHON`: a Python with pydantic, pytest and
-//!   pytest-asyncio (cffi optional; `BAML_NATIVE_NO_CFFI=1` forces ctypes);
-//!   `BAML_NATIVE_E2E_PYRIGHT_PYTHON` optionally names the one pyright
-//!   runs with (it needs `baml_bridge` for today's package to resolve);
-//! - `BAML_NATIVE_E2E_NODE_MODULES`: a `node_modules` with koffi, vitest and
-//!   typescript.
-//!
-//! Time limits: each host run (a pytest or vitest suite, tsc, a script) is
-//! killed with its process group after `BAML_NATIVE_E2E_RUN_TIMEOUT_SECS`
-//! (default 900), and each host test ends the run with its name after
-//! `BAML_NATIVE_E2E_TEST_TIMEOUT_SECS` (default 120): vitest through a
-//! watchdog thread in a setup file, pytest through pytest-timeout's thread
-//! method when the Python has pytest-timeout. A native call that never
-//! returns then fails the test with a message instead of holding the job.
-//!
-//! Functions that wait need task switching, which the native runtime has on
-//! aarch64 and x86-64.
 #![cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
-// The tests report host test output and why they skip.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod common;
@@ -50,9 +19,6 @@ const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/nativ
 struct Project {
     dir: PathBuf,
     lib: PathBuf,
-    /// Packed from the program with `Address.zip` a float, `with_default`'s
-    /// parameters swapped and `echo_lit`'s members reordered: functions that
-    /// reach what changed must refuse to run (the reorder alone is harmless).
     lib_v2: PathBuf,
 }
 
@@ -84,12 +50,6 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// The archives `pack --shared` links: `libbex2_boundary.a` (built with
-/// its `library` feature, in its own cargo invocation so it does not get
-/// `bex2_runtime`'s `entry`, then copied aside: a later build without the
-/// feature overwrites it) and the `libstd_*.a` archives of the standard
-/// library. `BAML_BOUNDARY_LIB` and `BAML_NATIVE_STD_LIB_DIR` name prebuilt
-/// ones (as `bex2_boundary/tests/run-skeleton.sh` sets them).
 struct Libs {
     boundary: PathBuf,
     std_dir: PathBuf,
@@ -132,10 +92,6 @@ fn ensure_libs() -> &'static Libs {
             };
         }
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-        // Derive the Cargo target triple and profile directory from `bin_dir`
-        // (`<target_dir>/<profile>` or `<target_dir>/<triple>/<profile>`), so
-        // profiles like `fasttest` (which enable debug assertions) build their
-        // archives into the same directory `bin_dir` points at.
         let target_root = Path::new(env!("CARGO_TARGET_TMPDIR")).parent();
         let (target_triple, profile_dir): (Option<String>, Option<String>) = target_root
             .and_then(|root| bin_dir.strip_prefix(root).ok())
@@ -225,7 +181,6 @@ fn ensure_libs() -> &'static Libs {
     })
 }
 
-/// Generates both SDKs and packs the library, once.
 fn project() -> &'static Project {
     PROJECT.get_or_init(|| {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -274,7 +229,6 @@ fn project() -> &'static Project {
                 "function with_default(a: int, b: int = 10)",
                 "function with_default(b: int, a: int = 10)",
             )
-            // The first site of each shared function type is left out.
             .replace("function site_a_cb(", "function site_gone_cb(")
             .replace("function site_a_fn(", "function site_gone_fn(");
         assert_ne!(changed, main);
@@ -306,8 +260,6 @@ fn pack(dir: &Path, out: &Path) {
     );
 }
 
-/// Seconds one host run (a whole pytest or vitest suite, tsc, a script)
-/// may take: `BAML_NATIVE_E2E_RUN_TIMEOUT_SECS`, default 900.
 fn run_limit() -> Duration {
     Duration::from_secs(
         std::env::var("BAML_NATIVE_E2E_RUN_TIMEOUT_SECS")
@@ -317,11 +269,6 @@ fn run_limit() -> Duration {
     )
 }
 
-/// Seconds one host test may take before the run is ended with its name:
-/// `BAML_NATIVE_E2E_TEST_TIMEOUT_SECS`, default 120. A native call that
-/// never returns blocks the test runner's own timers, so this is enforced
-/// from outside the blocked thread (vitest: [`VITEST_WATCHDOG`]; pytest:
-/// pytest-timeout's thread method, when installed).
 fn test_limit_secs() -> u64 {
     std::env::var("BAML_NATIVE_E2E_TEST_TIMEOUT_SECS")
         .ok()
@@ -329,9 +276,6 @@ fn test_limit_secs() -> u64 {
         .unwrap_or(120)
 }
 
-/// Runs a host command in its own process group, with [`run_limit`]: past
-/// it the whole group is killed and the test fails with what the command
-/// printed, instead of holding the job.
 fn run(cmd: &mut Command, what: &str) {
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -355,7 +299,6 @@ fn run(cmd: &mut Command, what: &str) {
     let mut status = loop {
         if let Some(st) = child.try_wait().unwrap_or_else(|e| panic!("{what}: {e}")) {
             if !st.success() {
-                // Terminate any surviving forked child still holding stdout/stderr.
                 kill_group();
             }
             break Some(st);
@@ -389,8 +332,6 @@ fn run(cmd: &mut Command, what: &str) {
     println!("{stdout}");
 }
 
-/// The vitest config of every host project: today's settings, plus the
-/// per-test watchdog.
 const VITEST_CONFIG: &str = "import { defineConfig } from \"vitest/config\";\nexport default defineConfig({ test: { environment: \"node\", include: [\"*.test.ts\"], testTimeout: 20000, setupFiles: [\"./native_watchdog.setup.ts\"] } });\n";
 
 /// A vitest setup file: a worker thread watches each test, and when one
@@ -506,7 +447,6 @@ fn native_typescript_sdk_calls_the_library() {
     )
     .unwrap();
     write_vitest_config(&ts);
-    // Compiled JS for the tests that start a fresh Node process.
     fs::write(
         ts.join("tsconfig.json"),
         "{\"compilerOptions\":{\"target\":\"es2022\",\"module\":\"nodenext\",\"moduleResolution\":\"nodenext\",\"outDir\":\"ts_js\",\"rootDir\":\".\",\"skipLibCheck\":true,\"types\":[\"node\"]},\"include\":[\"baml_sdk/**/*.ts\",\"twin_sdk/**/*.ts\"]}",
@@ -526,8 +466,6 @@ fn native_typescript_sdk_calls_the_library() {
             .env("BAML_NATIVE_LIBRARY_V2", &p.lib_v2),
         "vitest",
     );
-    // A script that makes calls and returns must exit by itself: the wake
-    // pipe watcher holds the event loop only while a call is in flight.
     run(
         Command::new("perl")
             .args(["-e", "alarm 30; exec @ARGV", "node", "exits.mjs"])
@@ -536,14 +474,6 @@ fn native_typescript_sdk_calls_the_library() {
         "node exits.mjs (must exit by itself)",
     );
 }
-
-// ============================================================================
-// The stress project: names that collide with the generated code and host
-// built-ins, primitive-only functions, standard-library and private-field
-// classes, every nesting of alias, optional and union. The generated
-// packages must type-check (pyright with the SDK tests' settings, tsc
-// strict) and pass their host tests.
-// ============================================================================
 
 const STRESS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -609,12 +539,6 @@ fn native_python_stress_project() {
         "[pytest]\npythonpath = .\nasyncio_mode = auto\nasyncio_default_fixture_loop_scope = function\n",
     )
     .unwrap();
-    // The SDK tests' pyright settings (`sdk_tests/codegen/src/templates/pyproject.toml`),
-    // on the native package and on today's (bridge) package of the same
-    // project: the native one may not have more errors. Imports resolve
-    // against `BAML_NATIVE_E2E_PYRIGHT_PYTHON` when set (a Python with
-    // `baml_bridge` installed, so today's package is checked as its users
-    // see it), else the test Python.
     let pyright_python =
         std::env::var("BAML_NATIVE_E2E_PYRIGHT_PYTHON").unwrap_or_else(|_| python.clone());
     let pyright_errors = |dir: &Path| -> u64 {
@@ -680,7 +604,6 @@ fn native_typescript_stress_project() {
     )
     .unwrap();
     write_vitest_config(&ts);
-    // The SDK tests' tsconfig (strict, nodenext), and a CommonJS build.
     for (module, resolution, pkg) in [
         ("nodenext", "nodenext", "module"),
         ("commonjs", "node10", "commonjs"),
@@ -717,15 +640,6 @@ fn native_typescript_stress_project() {
         "vitest",
     );
 }
-
-// ============================================================================
-// The names of the packages' own files and modules, as function, class,
-// enum, alias and namespace names: one program per kind, holding every name.
-// A user symbol must never replace a module the package imports (Python
-// binds `_baml_codecs` and `_baml_native` as attributes of the root), and the
-// loader export must never clash with a user symbol (TypeScript
-// `initNative`, also next to a function `initNative_`).
-// ============================================================================
 
 const FILE_NAMES: &[&str] = &[
     "_baml_codecs",
@@ -797,8 +711,6 @@ fn file_name_program(kind: &str, dir: &Path) {
     .unwrap();
 }
 
-/// Finds every function by the value it returns, under whatever name the
-/// generator gave it (a reserved name gets `_` appended).
 const FILE_NAMES_PY: &str = r#"
 import asyncio, sys
 import baml_sdk as pkg
@@ -920,7 +832,6 @@ fn native_packages_take_their_own_file_names_as_symbol_names() {
         pack(&dir, &lib);
         let mut args = vec![kind.to_string()];
         args.extend(FILE_NAMES.iter().map(ToString::to_string));
-        // Python: import and call.
         fs::write(dir.join("py/check.py"), FILE_NAMES_PY).unwrap();
         run(
             Command::new(&python)
@@ -930,7 +841,6 @@ fn native_packages_take_their_own_file_names_as_symbol_names() {
                 .env("BAML_NATIVE_LIBRARY", &lib),
             &format!("python, {kind} names"),
         );
-        // TypeScript: strict tsc, then import and call.
         let ts = dir.join("ts");
         std::os::unix::fs::symlink(&modules, ts.join("node_modules")).unwrap();
         fs::write(
@@ -990,7 +900,6 @@ fn bridge_build_builds_shared_library_by_default_and_respects_sdk_only() {
     let py_lib = dir.join("py/baml_sdk").join(lib_name);
     let ts_lib = dir.join("ts/baml_sdk").join(lib_name);
 
-    // 1. `--sdk-only` writes SDK sources without compiling the shared library.
     let out = cli(&[
         "bridge",
         "build",
@@ -1016,8 +925,6 @@ fn bridge_build_builds_shared_library_by_default_and_respects_sdk_only() {
         ts_lib.display()
     );
 
-    // 2. Plain `baml bridge build` builds both SDK sources AND the shared
-    //    library into every native bridge directory in one command.
     let libs = ensure_libs();
     let out = Command::new(common::baml_cli())
         .args(["bridge", "build", "--project-dir", dir.to_str().unwrap()])
@@ -1042,8 +949,6 @@ fn bridge_build_builds_shared_library_by_default_and_respects_sdk_only() {
     assert!(fs::metadata(&py_lib).unwrap().len() > 0);
     assert!(fs::metadata(&ts_lib).unwrap().len() > 0);
 
-    // 3. When Python is configured, importing and calling works with zero
-    //    manual `init_native` or `BAML_NATIVE_LIBRARY` setup.
     if let Ok(python) = std::env::var("BAML_NATIVE_E2E_PYTHON") {
         run(
             Command::new(&python)
@@ -1157,7 +1062,6 @@ asyncio.run(main())
             "python sysop overrides (static env, http, denied fs)",
         );
 
-        // 2. Dynamic Python callable env override.
         run(
             Command::new(&python)
                 .args([

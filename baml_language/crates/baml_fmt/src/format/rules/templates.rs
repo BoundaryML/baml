@@ -56,8 +56,6 @@ impl FormatNode for BacktickString {
     }
 }
 
-/// Whether moving the literal's lines cannot change its value: no block
-/// tag, and no interpolation spanning lines.
 fn reindent_is_safe(f: &Formatter<'_>, id: Id<BacktickString>) -> bool {
     let tree = f.tree;
     !tree
@@ -71,9 +69,6 @@ fn reindent_is_safe(f: &Formatter<'_>, id: Id<BacktickString>) -> bool {
         })
 }
 
-/// The literal's backticks and its content dedented (BEP-049 §12), the
-/// lines keeping their indentation relative to one another, or `None` when
-/// a literal laid out from that content would not have the same value.
 fn reindented(text: &str) -> Option<(&str, String)> {
     let ticks = text.bytes().take_while(|&byte| byte == b'`').count();
     if ticks == 0 || text.len() < ticks * 2 {

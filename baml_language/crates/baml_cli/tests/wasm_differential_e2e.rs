@@ -1,7 +1,3 @@
-//! Differential tests for the WebAssembly backend: runs all 12 `wasm_diff`
-//! programs via `baml-cli run --wasm` and compares exact exit status and
-//! byte-for-byte stdout against their golden `.out` snapshots.
-
 #![allow(clippy::print_stderr)]
 
 use std::{

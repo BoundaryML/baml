@@ -1,6 +1,3 @@
-//! Documents: immutable trees, allocated in a bump arena and shared by
-//! reference.
-
 use std::{
     fmt::{self, Write as _},
     hash::{Hash, Hasher},
@@ -13,12 +10,9 @@ use unicode_width::UnicodeWidthStr;
 use super::printer::{self, Mode};
 use crate::FormatOptions;
 
-/// How a line node prints in each layout of its enclosing group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LineMode {
-    /// Nothing when flat, a newline when broken.
     Soft,
-    /// A space when flat, a newline when broken.
     SoftOrSpace,
     /// A space when the line being written started at the node's own
     /// indent or left of it; else a newline to that indent — in either
@@ -27,13 +21,10 @@ pub(crate) enum LineMode {
     /// continuation line indented deeper (`    | B {`): a brace never goes
     /// on a line that starts more indented than the item it closes.
     Hang,
-    /// Always a newline.
     Hard,
-    /// Always a newline followed by exactly one blank line.
     Empty,
 }
 
-/// How much of a [`Docs::best_fitting`] variant a fits-check measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Measure {
     /// Its first line, with what follows it on that line; the lines after a
@@ -61,8 +52,6 @@ pub enum Measure {
 }
 
 impl Measure {
-    /// The mode a [`Docs::best_fitting`] variant with this measure is
-    /// measured and printed in when it is not the most expanded one.
     pub(crate) fn mode(self) -> Mode {
         match self {
             Self::FirstLine | Self::AllLines | Self::AllLinesFlat => Mode::Flat,
@@ -71,9 +60,6 @@ impl Measure {
     }
 }
 
-/// One layout of a [`Docs::best_fitting`], with how it is measured. A `Doc`
-/// converts into one measured by its first line; [`Doc::all_lines`] makes
-/// the other.
 #[derive(Debug, Clone, Copy)]
 pub struct Variant<'a> {
     pub doc: Doc<'a>,
@@ -99,8 +85,6 @@ impl<'a> From<Doc<'a>> for Variant<'a> {
 #[must_use = "a document prints nothing until it is part of the one that is printed"]
 pub struct Doc<'a>(&'a Node<'a>);
 
-/// A piece of verbatim text: lines that move with the node, or lines kept
-/// exactly as written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerbatimPiece<'a> {
     Moved(&'a str),
@@ -168,8 +152,6 @@ pub(crate) enum Node<'a> {
     Group {
         content: Doc<'a>,
         forced: bool,
-        /// Whether an `if_group_breaks` may refer to it, so the printer has
-        /// to remember its layout.
         named: bool,
     },
     Indent {
@@ -264,14 +246,11 @@ pub enum SuffixWidth {
 pub struct GroupId<'a>(&'a Node<'a>);
 
 impl<'a> GroupId<'a> {
-    /// The id of a named group node, for the printer to key its decisions
-    /// by.
     pub(crate) fn of(group: Doc<'a>) -> Self {
         debug_assert!(matches!(group.node(), Node::Group { named: true, .. }));
         Self(group.0)
     }
 
-    /// Whether the group always prints broken.
     pub(crate) fn is_forced(self) -> bool {
         matches!(self.0, Node::Group { forced: true, .. })
     }
@@ -330,7 +309,6 @@ impl<'a> Doc<'a> {
         }
     }
 
-    /// Whether this subtree contains a forced break.
     pub(crate) fn forced(self) -> bool {
         match self.node() {
             Node::Space
@@ -376,13 +354,10 @@ impl<'a> Doc<'a> {
         }
     }
 
-    /// Lay the document out within `options.line_width` columns.
     pub fn print(self, options: FormatOptions) -> String {
         printer::print(self, options)
     }
 
-    /// This document as a [`Docs::best_fitting`] variant chosen only when
-    /// every line of it fits ([`Measure::AllLines`]).
     pub fn all_lines(self) -> Variant<'a> {
         Variant {
             doc: self,
@@ -390,8 +365,6 @@ impl<'a> Doc<'a> {
         }
     }
 
-    /// This document as a [`Docs::best_fitting`] variant measured and
-    /// printed broken, chosen when its first line fits ([`Measure::Broken`]).
     pub fn broken(self) -> Variant<'a> {
         Variant {
             doc: self,
@@ -399,9 +372,6 @@ impl<'a> Doc<'a> {
         }
     }
 
-    /// This document as a [`Docs::best_fitting`] variant chosen only when
-    /// every line of it fits with nothing inside it broken that is not
-    /// forced to be ([`Measure::AllLinesFlat`]).
     pub fn all_lines_flat(self) -> Variant<'a> {
         Variant {
             doc: self,
@@ -410,8 +380,6 @@ impl<'a> Doc<'a> {
     }
 }
 
-/// An S-expression rendering, for tests and debugging. Groups that an
-/// `if_group_breaks` refers to are numbered in order of appearance.
 impl fmt::Display for Doc<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut referenced = Vec::new();
@@ -430,7 +398,6 @@ impl Doc<'static> {
     // Each `&Node::..` in a constant is promoted to a place in the binary: a
     // leaf with no payload is never allocated.
 
-    /// The empty document.
     pub const NIL: Self = Doc(&Node::Concat {
         children: &[],
         forced: false,
@@ -451,19 +418,10 @@ impl Doc<'static> {
     /// Always a newline and exactly one blank line, however many in a row;
     /// the enclosing group breaks.
     pub const EMPTY_LINE: Self = Doc(&Node::Line(LineMode::Empty));
-    /// Flush any pending line suffix before continuing on this line.
     pub const LINE_SUFFIX_BOUNDARY: Self = Doc(&Node::LineSuffixBoundary);
-    /// Force the enclosing group to break.
     pub const EXPAND_PARENT: Self = Doc(&Node::ExpandParent);
 }
 
-/// Where one document's nodes are allocated.
-///
-/// A `Docs` is a copyable handle; every builder takes it by value and returns
-/// a [`Doc`], so a rule that builds a document is a plain function of its
-/// inputs. Text is borrowed: a token's text is a slice of the file, never a
-/// copy; a string a rule computes is copied into the arena once by
-/// [`Self::copy_text`].
 #[derive(Debug, Clone, Copy)]
 pub struct Docs<'a> {
     bump: &'a Bump,
@@ -498,7 +456,6 @@ impl<'a> Docs<'a> {
         })
     }
 
-    /// [`Self::text`] for a string the rule computed: copied into the arena.
     pub fn copy_text(self, text: &str) -> Doc<'a> {
         self.text(self.bump.alloc_str(text))
     }
@@ -534,9 +491,6 @@ impl<'a> Docs<'a> {
         self.verbatim_pieces([VerbatimPiece::Moved(text)], source_indent)
     }
 
-    /// [`Self::verbatim`] of text in pieces: the moved pieces' lines are
-    /// re-indented, the exact pieces' (a string literal, a template) kept as
-    /// written — all as one node, relative to the one line it starts on.
     pub fn verbatim_pieces(
         self,
         pieces: impl IntoIterator<Item = VerbatimPiece<'a>>,
@@ -570,7 +524,6 @@ impl<'a> Docs<'a> {
         }
     }
 
-    /// The items in sequence.
     pub fn concat(self, items: impl IntoIterator<Item = Doc<'a>>) -> Doc<'a> {
         let children = self.slice(items);
         self.alloc(Node::Concat {
@@ -579,7 +532,6 @@ impl<'a> Docs<'a> {
         })
     }
 
-    /// A layout unit: flat if it fits on the rest of the line, else broken.
     pub fn group(self, content: Doc<'a>) -> Doc<'a> {
         self.alloc(Node::Group {
             content,
@@ -588,7 +540,6 @@ impl<'a> Docs<'a> {
         })
     }
 
-    /// A group that [`Self::if_group_breaks`] elsewhere can refer to.
     pub fn group_with_id(self, content: Doc<'a>) -> (Doc<'a>, GroupId<'a>) {
         let group = self.alloc(Node::Group {
             content,
@@ -598,7 +549,6 @@ impl<'a> Docs<'a> {
         (group, GroupId::of(group))
     }
 
-    /// A group that always breaks.
     pub fn expanded_group(self, content: Doc<'a>) -> Doc<'a> {
         self.alloc(Node::Group {
             content,
@@ -841,7 +791,6 @@ fn collect_referenced_groups<'a>(doc: Doc<'a>, referenced: &mut Vec<GroupId<'a>>
 
 struct Display<'a> {
     referenced: Vec<GroupId<'a>>,
-    /// Referenced groups in order of first appearance; the index is the name.
     numbered: Vec<GroupId<'a>>,
     out: String,
 }
@@ -911,7 +860,6 @@ impl<'a> Display<'a> {
                         self.number(id);
                     }
                 }
-                // Expanded by the rule, not by a forced break inside.
                 if forced && !content.forced() {
                     self.out.push_str(" expanded");
                 }

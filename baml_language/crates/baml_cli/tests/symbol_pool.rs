@@ -1,14 +1,8 @@
-//! The SDK symbol pool `baml generate` builds from a program's BCU files
-//! (`baml_cli::sdk_pool::symbol_pool`): each test compiles a snippet and
-//! reads the pool. These were the unit tests of the source-built pool
-//! (`baml_ide::build_symbol_pool`), which the BCU builder replaced.
-
 use std::path::Path;
 
 use baml_db::{Name, ProjectDatabase, SourceRoot, testing::TestDbExt};
 use baml_sdkgen_types::{self as cg, SymbolPool};
 
-/// The pool of `root`'s program, read from its BCU files.
 fn build_symbol_pool(db: &ProjectDatabase, root: SourceRoot) -> SymbolPool {
     baml_cli::sdk_pool::symbol_pool(db, root).expect("the program lowers to BCU files")
 }
@@ -43,10 +37,6 @@ fn codegen_union(members: Vec<cg::Ty>) -> cg::Ty {
     cg::Ty::Union(members.into())
 }
 
-// ── Integration tests using ProjectDatabase ─────────────────────────────
-
-/// A builtin lowered at its call site has no function a host can call,
-/// so no SDK exports it; a sibling with a body is exported.
 #[test]
 fn builtins_lowered_at_the_call_site_are_not_exported() {
     let root = Path::new("/tmp/call_site_builtins");
@@ -61,12 +51,9 @@ fn builtins_lowered_at_the_call_site_are_not_exported() {
     };
     assert!(!exported("spawn", "__spawn"));
     assert!(exported("future", "race"));
-    // An ordinary function with a trusted body, not a call-site builtin.
     assert!(exported("future", "__await_any"));
 }
 
-/// Nothing in `baml.sync` is callable from a host SDK, and its classes
-/// reach hosts as opaque handles with no methods.
 #[test]
 fn sync_has_no_host_operations() {
     let root = Path::new("/tmp/sync_host_surface");
@@ -96,9 +83,6 @@ fn sync_has_no_host_operations() {
     }
 }
 
-/// The unit type reaches generators as `Null` however it is spelled, so a
-/// generator's "returns nothing" form agrees with the checker's shorthand
-/// rules: through an alias, a redundant union, or an uninhabited member.
 #[test]
 fn unit_equivalent_types_reach_generators_as_null() {
     let root = Path::new("/tmp/unit_equivalent_codegen");
@@ -140,10 +124,6 @@ function callback(cb: (x: int) -> Nothing throws never) -> null { null }
     assert_eq!(**ret, cg::Ty::Null);
 }
 
-/// Smoke test: `///` on classes / fields / enums / variants must reach the
-/// `SymbolPool`. Pre-existing failure mode here was that the symbol pool
-/// was built but every `docstring` was `None` despite the AST carrying
-/// it — hence the codegen produced bodies with no `"""…"""`.
 #[test]
 fn test_doc_comments_reach_symbol_pool() {
     let root = Path::new("/tmp/docstrings_repro");
@@ -203,11 +183,6 @@ fn test_doc_comments_reach_symbol_pool() {
     );
 }
 
-/// 32d: the inferred throws contract (`callable_throws`) must reach the
-/// `SymbolPool` as `Function.throws`. Covers both a declared union clause
-/// and a no-clause-but-throwing body (the inferred-contract case — the
-/// whole reason for sourcing from `callable_throws`, not the syntactic
-/// clause).
 #[test]
 fn test_throws_reaches_symbol_pool() {
     fn walk(ty: &cg::Ty, out: &mut Vec<String>) {
@@ -254,14 +229,11 @@ fn test_throws_reaches_symbol_pool() {
         out
     };
 
-    // Declared union throws → both names, in declaration order.
     assert_eq!(
         throws_names("f"),
         vec!["E1".to_string(), "E2".to_string()],
         "declared union throws must reach pool in order",
     );
-    // No `throws` clause but a throwing body → the inferred contract still
-    // surfaces E1.
     assert_eq!(
         throws_names("g"),
         vec!["E1".to_string()],
@@ -269,10 +241,6 @@ fn test_throws_reaches_symbol_pool() {
     );
 }
 
-/// Verifies that user-package classes with static and instance methods
-/// land on the owning class as `static_methods` / `instance_methods`,
-/// the receiver is dropped from instance-method `arguments`, and free
-/// functions on the same file route through the standard pool entry.
 #[test]
 fn test_user_class_methods_attach_to_class() {
     let root = Path::new("/tmp/12b_user_methods");
@@ -306,16 +274,11 @@ fn test_user_class_methods_attach_to_class() {
     assert_eq!(static_names, vec!["zero"], "static methods mismatch");
     assert_eq!(instance_names, vec!["bump"], "instance methods mismatch");
 
-    // Instance method's `arguments` excludes the `self` receiver — it's
-    // a Python convention prepended at render time.
     let bump = &class.instance_methods[0];
     let bump_args: Vec<&str> = bump.arguments.iter().map(|a| a.name.as_str()).collect();
     assert_eq!(bump_args, vec!["by"], "self should not be in arguments");
 }
 
-/// `Self` must be resolved by the compiler-owned type lowering before any
-/// host generator sees the signature. This pins bare and nested positions
-/// for both instance and static class methods.
 #[test]
 fn test_class_method_self_lowers_to_owning_codegen_class() {
     let root = Path::new("/tmp/12c_method_self");
@@ -443,10 +406,6 @@ class GenericMirror<T> {
     assert!(is_instantiated_self(&identity.return_type));
 }
 
-/// Verifies that a class in a namespaced folder gets `namespace_path` populated.
-/// A type alias resolves within its own package: two packages each
-/// declaring `Id` reach the pool with their own expansion, the caches
-/// keyed by the packages' identity and never by what they are labelled.
 #[test]
 fn type_aliases_resolve_per_package_identity() {
     use baml_db::{SourceRootKind, SourceRootSpec};
@@ -487,8 +446,6 @@ fn type_aliases_resolve_per_package_identity() {
     assert_eq!(id("lib"), cg::Ty::String);
 }
 
-/// A file in the `ns_foo` subdirectory should produce a class with
-/// `namespace_path == ["foo"]` and `pkg == "user"`.
 #[test]
 fn test_namespaced_class_has_path() {
     let root = Path::new("/tmp/bep030_ns_path");
@@ -514,11 +471,6 @@ fn test_namespaced_class_has_path() {
     );
 }
 
-/// Pure-expression functions must reach the
-/// pool as `Symbol::Function` entries so Python codegen emits a factory
-/// binding for them. Regression for 18b §2 / 18c2: a
-/// non-internal function used to be filtered out, leaving the
-/// only emission path through synthetic class-field workarounds.
 #[test]
 fn test_pure_expression_function_reaches_pool() {
     let root = Path::new("/tmp/18c2_pure_expression_function");
@@ -808,9 +760,6 @@ fn same_alias_name_in_different_namespaces_stays_qualified() {
     }
 }
 
-/// Every form of parameter default reaches the pool: `null`, a scalar
-/// literal, `[]`, `{}`, and any other expression as its source text; a
-/// parameter without a default has none.
 #[test]
 fn parameter_defaults_reach_the_pool() {
     let root = Path::new("/tmp/parameter_defaults");
@@ -903,7 +852,6 @@ fn local(name: &str) -> cg::Name {
     cg::Name::new(Name::new("user"), vec![], Name::new(name))
 }
 
-/// Whether `ty` is `T.Item` over the type parameter `param` of `Source`.
 fn is_item_of(ty: &cg::Ty, param: &str) -> bool {
     matches!(
         ty,
@@ -922,10 +870,6 @@ fn function<'p>(pool: &'p SymbolPool, name: &str) -> &'p cg::Function {
     function
 }
 
-/// `T.Item` with `T` a function's type parameter reaches the pool as the
-/// projection, in every position; one a bound pins is the pinned type; the
-/// interface's table lists its associated type and each implementation's
-/// binding.
 #[test]
 fn take_any_returns_the_projection_of_its_type_parameter() {
     let pool = source_pool(
@@ -960,7 +904,6 @@ function take_pair<T extends Source>(source: T, item: T.Item) -> T.Item? {
         cg::Ty::TypeVar(p) if p.name().as_str() == "T"
     ));
 
-    // The bound pins `Item`: the compiler resolved it.
     assert_eq!(function(&pool, "take_pinned").return_type, cg::Ty::String);
 
     let take_list = function(&pool, "take_list");
@@ -1020,8 +963,6 @@ function take_pair<T extends Source>(source: T, item: T.Item) -> T.Item? {
     );
 }
 
-/// A generic implementor's row: its pattern over its own type parameter,
-/// the parameter, and a binding over it.
 #[test]
 fn a_generic_implementor_binds_over_its_own_parameter() {
     let pool = source_pool(
@@ -1075,10 +1016,6 @@ function open_box(source: Boxed<int>) -> int {
     assert_eq!(function(&pool, "open_box").return_type, cg::Ty::Int);
 }
 
-/// How a host reaches each method of an interface implementation, decided
-/// in one place (`cg::resolve_method_access`), checked against the
-/// compiler's own verdict on calls without `upcast` for the library's
-/// cross-check fixture (`bex2_boundary/tests/fixtures/library_ifaces.baml`).
 #[test]
 fn interface_methods_are_plain_or_view_only_as_baml_resolves_them() {
     use cg::MethodAccess::{Plain, ViewAmbiguous, ViewOwnMethod};
@@ -1098,7 +1035,6 @@ fn interface_methods_are_plain_or_view_only_as_baml_resolves_them() {
             other => panic!("{name} should be an interface table: {other:?}"),
         }
     };
-    // (class, interface, interface argument or "", method) → (access, default)
     let access = |class: &str, interface: &str, arg: Option<cg::Ty>, method: &str| {
         let table = iface(interface);
         let implementation = table
@@ -1119,13 +1055,11 @@ fn interface_methods_are_plain_or_view_only_as_baml_resolves_them() {
             .unwrap_or_else(|| panic!("{class} as {interface} has {method}"));
         (m.access, m.default)
     };
-    // Dog: its own `speak` is the plain one; `greet` is Animal's default.
     assert_eq!(
         access("Dog", "Animal", None, "speak"),
         (ViewOwnMethod, false)
     );
     assert_eq!(access("Dog", "Animal", None, "greet"), (Plain, true));
-    // Cyborg: Animal and Robot both give `speak`; it writes its own `greet`.
     assert_eq!(
         access("Cyborg", "Animal", None, "speak"),
         (ViewAmbiguous, false)
@@ -1135,7 +1069,6 @@ fn interface_methods_are_plain_or_view_only_as_baml_resolves_them() {
         (ViewAmbiguous, false)
     );
     assert_eq!(access("Cyborg", "Animal", None, "greet"), (Plain, false));
-    // Num: Into<string> and Into<int> both give `into`.
     assert_eq!(
         access("Num", "Into", Some(cg::Ty::String), "into"),
         (ViewAmbiguous, false)
@@ -1144,16 +1077,12 @@ fn interface_methods_are_plain_or_view_only_as_baml_resolves_them() {
         access("Num", "Into", Some(cg::Ty::Int), "into"),
         (ViewAmbiguous, false)
     );
-    // Crate<T>: `into` and `greet` plain; `speak` view only, since the
-    // narrower `implements Robot for Crate<int>` makes it ambiguous there.
     assert_eq!(access("Crate", "Into", None, "into").0, Plain);
     assert_eq!(access("Crate", "Animal", None, "greet"), (Plain, true));
     assert_eq!(
         access("Crate", "Animal", None, "speak"),
         (ViewAmbiguous, false)
     );
-    // A default method is instantiated for the implementor: `greet(name:
-    // string) -> string`, an instance method.
     let crate_greet = iface("Animal")
         .implementations
         .iter()
@@ -1167,7 +1096,6 @@ fn interface_methods_are_plain_or_view_only_as_baml_resolves_them() {
     assert!(crate_greet.is_instance);
     assert_eq!(crate_greet.function.return_type, cg::Ty::String);
     assert_eq!(crate_greet.function.arguments.len(), 1);
-    // Generic Crate<T>.into returns its own `T`.
     let crate_into = iface("Into")
         .implementations
         .iter()
@@ -1177,7 +1105,6 @@ fn interface_methods_are_plain_or_view_only_as_baml_resolves_them() {
     assert!(
         matches!(&crate_into.function.return_type, cg::Ty::TypeVar(p) if p.name().as_str() == "T")
     );
-    // A standard-library class: TcpStream's `read` and `write` are plain.
     let io = |name: &str| cg::Name::new(Name::new("baml"), vec![Name::new("io")], Name::new(name));
     let tcp = cg::Name::new(
         Name::new("baml"),
