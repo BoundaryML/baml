@@ -356,16 +356,7 @@ fn reached_interfaces<'db>(
             if wanted(resolved.facts.interface.as_reference())
                 && impl_bounds_hold(db, facts, &resolved)
             {
-                let mut interface = resolved.implemented();
-                // `implement<T extends Has> Conv<T.Out> for Box<T>` gives
-                // `Box<int>` the `Conv` of what `int.Out` is.
-                for arg in &mut interface.generics {
-                    *arg = reduce_closed_projections(
-                        facts,
-                        arg,
-                        crate::infer::PROJECTION_FINALIZE_FUEL,
-                    );
-                }
+                let interface = resolved.implemented();
                 if !reached.iter().any(|(seen, _)| *seen == interface) {
                     reached.push((interface, Some(resolved)));
                 }

@@ -286,3 +286,22 @@ implement Has for int { type K = string }
     );
     assert_eq!(another_member, [] as [String; 0]);
 }
+
+/// Selection does not see through `T.Out` in a header, so a union member must
+/// not either: the call would have no implementation to run.
+#[test]
+fn a_union_provides_only_implementations_that_can_be_selected() {
+    let messages = messages(
+        r#"
+interface Has { type Out }
+implement Has for int { type Out = string }
+interface Conv<X> { function conv(self) -> X throws never }
+class A { implements Conv<string> { function conv(self) -> string throws never { "A" } } }
+class B<T> { v: T }
+implement<T extends Has> Conv<T.Out> for B<T> { function conv(self) -> T.Out throws never { self.conv() } }
+function f(x: A | B<int>) -> string throws never { x.conv() }
+"#,
+    );
+    assert_eq!(messages.len(), 1, "{messages:#?}");
+    assert!(messages[0].starts_with("E0007"), "{messages:#?}");
+}
