@@ -28,7 +28,7 @@ pub mod unify;
 use std::{cell::RefCell, sync::Arc};
 
 use baml_compiler2_ast::{
-    ArrayExprElement, Expr, ExprBody, ExprId, MapExprMember, ObjectExprField, PatId, Pattern,
+    ArrayExprElement, Expr, ExprBody, ExprId, MapExprMember, ObjectExprMember, PatId, Pattern,
     PropertySyntax, Stmt, StmtId, traverse::BodyNode,
 };
 use baml_compiler2_hir::{
@@ -551,7 +551,8 @@ pub struct ResolvedPath<'db, T = baml_type::Ty> {
 /// rather than names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PathBase<'db> {
-    /// A local binding, a parameter, or a tagged-template body parameter.
+    /// A local binding, a parameter, or a tagged-template body parameter; or
+    /// the method's `self`, spelled `default` in an `implements` block.
     Local,
     /// A top-level `let` (a global variable or a client): bare `x` in the
     /// binding's own namespace, `root.ns.x` / `dep.ns.x` elsewhere.
@@ -613,16 +614,6 @@ pub enum WrittenSegment<'a, 'db, T> {
 }
 
 impl<'db, T> ResolvedPath<'db, T> {
-    /// The members, when every one of them resolved: a partially resolved
-    /// path still types each segment, but its members cannot be consumed
-    /// positionally.
-    fn resolved_members(&self) -> Option<&[ResolvedPathSegment<'db, T>]> {
-        self.members
-            .iter()
-            .all(|segment| segment.resolution.is_some())
-            .then_some(&self.members[..])
-    }
-
     /// The type of the value after each step: the base, then every member.
     pub fn tys(&self) -> impl DoubleEndedIterator<Item = &T> {
         std::iter::once(&self.base_ty).chain(self.members.iter().map(|member| &member.ty))
@@ -660,18 +651,9 @@ impl<'db, T> ResolvedPath<'db, T> {
     }
 
     /// The resolution of member `member_index` (0 = the first segment after
-    /// the base), or `None` when any member is unresolved.
+    /// the base), or `None` when it has none.
     pub fn member_resolution(&self, member_index: usize) -> Option<&MemberResolution<'db, T>> {
-        self.resolved_members()?
-            .get(member_index)?
-            .resolution
-            .as_ref()
-    }
-
-    /// The final member's resolution, or `None` when any member is
-    /// unresolved.
-    pub fn final_member_resolution(&self) -> Option<&MemberResolution<'db, T>> {
-        self.resolved_members()?.last()?.resolution.as_ref()
+        self.members.get(member_index)?.resolution.as_ref()
     }
 }
 
@@ -1433,9 +1415,6 @@ enum PendingDiag<'db> {
         expr: ExprId,
     },
     FunctionFieldNeedsParens {
-        expr: ExprId,
-    },
-    ExplicitCleanupCall {
         expr: ExprId,
     },
     TupleIndexOutOfRange {
@@ -2957,19 +2936,13 @@ struct InferenceContext<'db> {
     /// that joins any other value.
     unjudged_units: FxHashMap<ExprId, Vec<UnitSite>>,
     /// The file whose body this context infers: the viewer every visibility
-    /// question is asked from, and the home of package-scoped lookups (the
-    /// overlap oracle's alias map enumerates its package plus the
-    /// dependency closure).
+    /// question is asked from, and the home of package-scoped lookups.
     owner_file: baml_base::SourceFile,
     /// The enclosing scope's PLAIN bound env for the written-type
-    /// well-formedness judgment on body annotations, built lazily like
-    /// the overlap aliases.
+    /// well-formedness judgment on body annotations, built on first
+    /// use.
     wf_scope_env:
         std::cell::OnceCell<rustc_hash::FxHashMap<baml_type::ParamTy, Vec<baml_type::Interface>>>,
-    /// The pattern-reachability oracle's pre-folded alias map, built once
-    /// per inference on first use (TIR's `normalized_overlap_aliases`).
-    overlap_aliases:
-        std::cell::OnceCell<std::collections::HashMap<baml_type::DeclName, baml_type::Ty>>,
     /// A binding's runtime operand can be reached by more than one inference
     /// road (for example the claim and body passes over a catch arm). Its
     /// expression effects and diagnostics must still be inferred once.
@@ -3036,7 +3009,6 @@ impl<'db> InferenceContext<'db> {
             spread_sites: FxHashMap::default(),
             unjudged_units: FxHashMap::default(),
             owner_file,
-            overlap_aliases: std::cell::OnceCell::new(),
             wf_scope_env: std::cell::OnceCell::new(),
             validated_runtime_operands: rustc_hash::FxHashSet::default(),
             result: WorkingResult::default(),
@@ -3107,8 +3079,8 @@ impl<'db> InferenceContext<'db> {
 
     fn register_property_shorthands(&mut self, body: &ExprBody) {
         for (_, expr) in body.exprs.iter() {
-            if let Expr::Object { fields, .. } = expr {
-                for field in fields {
+            if let Expr::Object { members, .. } = expr {
+                for field in ObjectExprMember::fields(members) {
                     if field.syntax == PropertySyntax::Shorthand {
                         self.property_shorthand_values
                             .insert(field.value, field.name.clone());
@@ -4183,11 +4155,8 @@ impl<'db> InferenceContext<'db> {
             Expr::Unary { op, expr: operand } => self.infer_unary(body, *op, *operand),
             Expr::Call { callee, args, .. } => self.infer_call(body, expr, *callee, args),
             Expr::Object {
-                type_name,
-                fields,
-                spreads,
-                ..
-            } => self.infer_object(body, expr, expected, type_name, fields, spreads),
+                type_name, members, ..
+            } => self.infer_object(body, expr, expected, type_name, members),
             Expr::MemberAccess { base, member } => {
                 let base_ty = self.infer_expr(body, *base, &Expectation::None);
                 self.field_access(expr, &base_ty, member)
@@ -7095,18 +7064,16 @@ impl<'db> InferenceContext<'db> {
         else {
             return;
         };
-        let row = extern_function_row(self.db, function);
-        // Trust is decided by the package the row's ADDRESS lives in, never
-        // by the heads the row's own `target` spells.
-        let trusted_callsite_lowering = row
+        // A builtin has no symbol a source-less consumer may link, except in
+        // the stdlib this compiler built. The package is the one the row's
+        // ADDRESS lives in.
+        if extern_function_row(self.db, function)
             .builtin_kind
-            .is_some_and(baml_compiler2_ast::BuiltinKind::lowers_at_call_site)
-            && baml_compiler2_hir::package::is_precompiled_stdlib(
+            .is_some()
+            && !baml_compiler2_hir::package::is_precompiled_stdlib(
                 self.db,
                 function.package(self.db),
-            );
-        if row.linkability == crate::callable::ExternalLinkability::ReservedBuiltin
-            && !trusted_callsite_lowering
+            )
         {
             self.report(PendingDiag::MountedPackageCallUnsupported {
                 expr: call,
@@ -7464,9 +7431,11 @@ impl<'db> InferenceContext<'db> {
             && !self.path_resolves_locally(callee)
         {
             let member = member.clone();
-            if let Some(interface_member) = self.default_member(&member) {
+            if let Some((self_ty, interface_member)) = self.default_member(&member) {
+                let resolution = self.default_member_resolution(&interface_member, &member);
                 let (ty, bound) = self.interface_member_callee(interface_member, call, true);
                 self.result.type_of_expr.insert(callee, ty.clone());
+                self.write_default_path(callee, self_ty, ty.clone(), resolution);
                 return (ty, bound);
             }
         }
@@ -7869,26 +7838,20 @@ impl<'db> InferenceContext<'db> {
                 }
                 crate::method_resolution::InterfaceMemberLookup::NotFound => {}
             }
-            // The var-carrying probe resolves through an impl candidate
-            // whose block loc `ImplFacts` does not carry yet, so its
-            // declarer would mislabel concrete dispatch as virtual -
-            // no recorded entry rather than a wrong one (S16 follow-up:
-            // thread the block loc through `ImplFacts`).
+            // The probe names the interface the one applying impl provides, not
+            // the function it runs: which that is can depend on the variables the
+            // receiver still carries. The call is recorded as virtual, and becomes
+            // direct in lowering where the solved receiver type decides it.
             if resolved.has_infer()
                 && let Some(interface_member) = self.probe_impl_member(&resolved, member, call)
             {
-                // This fallback intentionally omits recording a member resolution
-                // (see above), so check the explicit-cleanup ban here before
-                // returning `None`.
-                if !self.suppressed(Suppress::MemberProbe)
-                    && self
-                        .declarer_resolution(&interface_member.declarer, member, Receiver::Bound)
-                        .is_some_and(|res| is_cleanup_method_resolution(self.db, &res))
-                {
-                    self.report(PendingDiag::ExplicitCleanupCall { expr: member_expr });
+                if self.reject_selfless_instance_member(&interface_member, member, member_expr) {
+                    return (Ty::error(), false, None);
                 }
+                let resolution =
+                    self.declarer_resolution(&interface_member.declarer, member, Receiver::Bound);
                 let (ty, bound) = self.interface_member_callee(interface_member, call, true);
-                return (ty, bound, None);
+                return (ty, bound, resolution);
             }
             let (field, field_resolution) = self.with_suppressed(Suppress::MemberProbe, |this| {
                 this.field_access_resolved(call, &resolved, member)
@@ -7972,9 +7935,11 @@ impl<'db> InferenceContext<'db> {
     /// the block's target interface (its written args and associated
     /// bindings lowered in the owner's frame) plus the IMPLEMENTOR as
     /// `Self`, off the uniform [`impl_self_ty`](crate::lower::impl_self_ty)
-    /// surface. `None` anywhere else; the caller falls back to ordinary
-    /// resolution.
-    fn default_receiver_target(&mut self) -> Option<(InferInterface, Ty)> {
+    /// surface, and the block itself. `None` anywhere else; the caller falls
+    /// back to ordinary resolution.
+    fn default_receiver_target(
+        &mut self,
+    ) -> Option<(InferInterface, Ty, baml_compiler2_hir::loc::ImplLoc<'db>)> {
         let function = self.owner_function()?;
         let target =
             baml_compiler2_hir::item_data::method_interface_target(self.db, function).as_ref()?;
@@ -7987,18 +7952,17 @@ impl<'db> InferenceContext<'db> {
         let InferTy::Interface(name, args, pins) = target_interned.kind() else {
             return None;
         };
-        let self_ty = match baml_compiler2_hir::item_data::method_owner(self.db, function) {
-            Some(baml_compiler2_hir::item_data::MethodOwner::Impl(impl_loc)) => {
-                crate::impls::interned_ty(&crate::lower::impl_self_ty(self.db, impl_loc))
-            }
-            // A recorded interface target pairs with an Impl owner —
-            // class-owned methods never carry one, and interface default
-            // bodies have no target.
-            _ => return None,
+        // A recorded interface target pairs with an Impl owner — class-owned
+        // methods never carry one, and interface default bodies have no target.
+        let Some(baml_compiler2_hir::item_data::MethodOwner::Impl(impl_loc)) =
+            baml_compiler2_hir::item_data::method_owner(self.db, function)
+        else {
+            return None;
         };
         Some((
             InferInterface::new(name.clone(), args.clone(), pins.clone()),
-            self_ty,
+            crate::impls::interned_ty(&crate::lower::impl_self_ty(self.db, impl_loc)),
+            impl_loc,
         ))
     }
 
@@ -8006,12 +7970,15 @@ impl<'db> InferenceContext<'db> {
     /// implementation (Java's `I.super.m()`): resolved on the enclosing
     /// implements block's interface with `Self` = the implementor,
     /// restricted to DEFAULT-BODIED members (a required signature has
-    /// no body to delegate to).
+    /// no body to delegate to). A method's declarer is that body, over the
+    /// frame it runs in when an impl adopts it (`[Self, interface args..]`),
+    /// never the virtual slot, which would run the override. The implementor's
+    /// type comes with it: the receiver `default` stands for.
     fn default_member(
         &mut self,
         member: &baml_type::Name,
-    ) -> Option<crate::method_resolution::InterfaceMember<'db>> {
-        let (target, self_ty) = self.default_receiver_target()?;
+    ) -> Option<(Ty, crate::method_resolution::InterfaceMember<'db>)> {
+        let (target, self_ty, impl_loc) = self.default_receiver_target()?;
         // BUG: only a SOURCE interface's default is reachable here. An impl
         // of a MOUNTED interface cannot delegate to that interface's default
         // body (`default.m()` reports E0003, unresolved name), although the
@@ -8036,14 +8003,58 @@ impl<'db> InferenceContext<'db> {
         if !provided {
             return None;
         }
-        crate::method_resolution::member_on_interface(
+        let mut resolved = crate::method_resolution::member_on_interface(
             self.db,
             &self.facts,
             &target,
             &self_ty,
             member,
             false,
-        )
+        )?;
+        if resolved.is_method
+            && let Some(func) = crate::impls::interface_default_body(self.db, &target.name, member)
+        {
+            resolved.declarer = crate::method_resolution::MemberDeclarer::ImplMethod {
+                block: DeclRef::Source(impl_loc),
+                func,
+                frame_type_args: std::iter::once(self_ty.clone())
+                    .chain(target.generics.iter().cloned())
+                    .collect(),
+            };
+        }
+        Some((self_ty, resolved))
+    }
+
+    /// The resolution of `default.member`. A `self`-less default is reached
+    /// through the keyword without binding the receiver.
+    fn default_member_resolution(
+        &self,
+        interface_member: &crate::method_resolution::InterfaceMember<'db>,
+        member: &baml_type::Name,
+    ) -> Option<MemberResolution<'db, Ty>> {
+        let receiver = if self.interface_member_takes_self(interface_member) {
+            Receiver::Bound
+        } else {
+            Receiver::Unbound
+        };
+        self.declarer_resolution(&interface_member.declarer, member, receiver)
+    }
+
+    /// Records the path `default.member` at `expr`: one member read off the
+    /// method's `self`.
+    fn write_default_path(
+        &mut self,
+        expr: ExprId,
+        self_ty: Ty,
+        ty: Ty,
+        resolution: Option<MemberResolution<'db, Ty>>,
+    ) {
+        self.write_resolved_path(
+            expr,
+            PathBase::Local,
+            self_ty,
+            vec![ResolvedPathSegment { ty, resolution }],
+        );
     }
 
     /// An interface member in CALLEE position: a default method's OWN
@@ -8464,9 +8475,13 @@ impl<'db> InferenceContext<'db> {
         // method value (same scoped-receiver rule as the callee road).
         if let [root, member] = segments
             && root.as_str() == "default"
-            && let Some(interface_member) = self.default_member(&member.clone())
+            && let member = member.clone()
+            && let Some((self_ty, interface_member)) = self.default_member(&member)
         {
-            return self.interface_member_value(interface_member, expr);
+            let resolution = self.default_member_resolution(&interface_member, &member);
+            let ty = self.interface_member_value(interface_member, expr);
+            self.write_default_path(expr, self_ty, ty.clone(), resolution);
+            return ty;
         }
         // Every reading of a type variable's members has declined above
         // (a static through its bound, `T.from_json`): the path names a
@@ -10494,16 +10509,18 @@ impl<'db> InferenceContext<'db> {
         class_name: &baml_type::DeclName,
         field_types: &[(baml_type::Name, baml_type::Ty)],
         instantiation: &[Ty],
-        fields: &[ObjectExprField],
-        has_spread: bool,
+        members: &[ObjectExprMember],
     ) {
-        if has_spread {
+        if members
+            .iter()
+            .any(|member| matches!(member, ObjectExprMember::Spread(_)))
+        {
             return;
         }
 
         let mut missing = Vec::new();
         for (name, field_ty) in field_types {
-            if fields.iter().any(|field| field.name == *name) {
+            if ObjectExprMember::fields(members).any(|field| field.name == *name) {
                 continue;
             }
             // Declaration types are plain; the engine ingests them here (the
@@ -10534,6 +10551,14 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
+    /// Walks the members of an object literal whose class is unknown or may
+    /// not be constructed, so their own errors report.
+    fn infer_object_members(&mut self, body: &ExprBody, members: &[ObjectExprMember]) {
+        for member in members {
+            self.infer_expr(body, member.expr(), &Expectation::None);
+        }
+    }
+
     /// Object-constructor typing: resolve the written head to the class it
     /// denotes, instantiate that class's generics (explicit args or fresh
     /// vars - `Box<_> { .. }` holes are vars too - or the arguments an alias
@@ -10546,8 +10571,7 @@ impl<'db> InferenceContext<'db> {
         object: ExprId,
         expected: &Expectation,
         type_name: &baml_base::Path,
-        fields: &[ObjectExprField],
-        spreads: &[baml_compiler2_ast::SpreadField],
+        members: &[ObjectExprMember],
     ) -> Ty {
         let (class, pinned) = match self.constructor_head(object, type_name) {
             Ok(head) => head,
@@ -10580,21 +10604,16 @@ impl<'db> InferenceContext<'db> {
                     // shape, and the parse error is its report.
                     ConstructorMiss::Unresolved | ConstructorMiss::Reported => {}
                 }
-                for field in fields {
-                    self.infer_expr(body, field.value, &Expectation::None);
-                }
-                for spread in spreads {
-                    self.infer_expr(body, spread.expr, &Expectation::None);
-                }
+                self.infer_object_members(body, members);
                 return Ty::error();
             }
         };
         match class {
-            DeclRef::Source(class) => self.infer_source_object(
-                body, object, expected, type_name, class, pinned, fields, spreads,
-            ),
+            DeclRef::Source(class) => {
+                self.infer_source_object(body, object, expected, type_name, class, pinned, members)
+            }
             DeclRef::External(class) => {
-                self.infer_exported_object(body, object, expected, class, pinned, fields, spreads)
+                self.infer_exported_object(body, object, expected, class, pinned, members)
             }
         }
     }
@@ -10721,18 +10740,12 @@ impl<'db> InferenceContext<'db> {
         type_name: &baml_base::Path,
         class: baml_compiler2_hir::loc::ClassLoc<'db>,
         pinned: Option<Vec<Ty>>,
-        fields: &[ObjectExprField],
-        spreads: &[baml_compiler2_ast::SpreadField],
+        members: &[ObjectExprMember],
     ) -> Ty {
         let db = self.db;
         let class_name = crate::lower::class_qualified_name(db, class);
         if baml_type::type_kind::is_type_kind_class_decl(self.lang(), &class_name) {
-            for field in fields {
-                self.infer_expr(body, field.value, &Expectation::None);
-            }
-            for spread in spreads {
-                self.infer_expr(body, spread.expr, &Expectation::None);
-            }
+            self.infer_object_members(body, members);
             self.report(PendingDiag::CannotConstructReflectionKind {
                 expr: object,
                 class_name,
@@ -10742,12 +10755,7 @@ impl<'db> InferenceContext<'db> {
         if let Some(companion) =
             baml_type::type_kind::builtin_companion_of_decl(self.lang(), &class_name)
         {
-            for field in fields {
-                self.infer_expr(body, field.value, &Expectation::None);
-            }
-            for spread in spreads {
-                self.infer_expr(body, spread.expr, &Expectation::None);
-            }
+            self.infer_object_members(body, members);
             self.report(PendingDiag::CannotConstructBuiltinCompanion {
                 expr: object,
                 class_name,
@@ -10757,7 +10765,7 @@ impl<'db> InferenceContext<'db> {
         }
         let class_data = baml_compiler2_hir::item_data::class_data(db, class);
         if class_data.rust_type.is_some() {
-            return self.refuse_opaque_construction(body, object, class_name, fields, spreads);
+            return self.refuse_opaque_construction(body, object, class_name, members);
         }
         let field_types = crate::lower::class_field_types(db, class);
         let generic_count = class_data.generic_params.len();
@@ -10784,7 +10792,19 @@ impl<'db> InferenceContext<'db> {
             )
         };
         let hints = self.constructor_arg_hints(expected, &object_head, &instantiation);
-        for field in fields {
+        // A spread source must BE the constructed class at the same
+        // arguments (fields are invariant slots): checking against the
+        // object's own type both enforces that and lets `Left {
+        // ...source }` solve open instantiation slots from the source.
+        let object_ty = crate::lower::class_ty(self.lang(), object_head, instantiation.clone());
+        for member in members {
+            let field = match member {
+                ObjectExprMember::Field(field) => field,
+                ObjectExprMember::Spread(spread) => {
+                    self.check_expr(body, *spread, &object_ty);
+                    continue;
+                }
+            };
             let name = &field.name;
             let value = field.value;
             match field_types.iter().find(|(field, _)| field == name) {
@@ -10851,17 +10871,8 @@ impl<'db> InferenceContext<'db> {
             &class_name,
             &field_types,
             &instantiation,
-            fields,
-            !spreads.is_empty(),
+            members,
         );
-        let object_ty = crate::lower::class_ty(self.lang(), object_head, instantiation);
-        // A spread source must BE the constructed class at the same
-        // arguments (fields are invariant slots): checking against the
-        // object's own type both enforces that and lets `Left {
-        // ...source }` solve open instantiation slots from the source.
-        for spread in spreads {
-            self.check_expr(body, spread.expr, &object_ty);
-        }
         object_ty
     }
 
@@ -10873,15 +10884,9 @@ impl<'db> InferenceContext<'db> {
         body: &ExprBody,
         object: ExprId,
         class_name: baml_type::DeclName,
-        fields: &[ObjectExprField],
-        spreads: &[baml_compiler2_ast::SpreadField],
+        members: &[ObjectExprMember],
     ) -> Ty {
-        for member in fields {
-            self.infer_expr(body, member.value, &Expectation::None);
-        }
-        for spread in spreads {
-            self.infer_expr(body, spread.expr, &Expectation::None);
-        }
+        self.infer_object_members(body, members);
         self.report(PendingDiag::CannotConstructOpaqueClass {
             expr: object,
             class_name,
@@ -10900,8 +10905,7 @@ impl<'db> InferenceContext<'db> {
         expected: &Expectation,
         class: crate::extern_loc::ExternClassLoc<'db>,
         pinned: Option<Vec<Ty>>,
-        fields: &[ObjectExprField],
-        spreads: &[baml_compiler2_ast::SpreadField],
+        members: &[ObjectExprMember],
     ) -> Ty {
         let db = self.db;
         let row = crate::extern_loc::extern_class_row(db, class);
@@ -10909,12 +10913,7 @@ impl<'db> InferenceContext<'db> {
         let generic_params = row.generic_params;
         let generic_param_bounds = row.generic_param_bounds;
         if baml_type::type_kind::is_type_kind_class_decl(self.lang(), &class_name) {
-            for field in fields {
-                self.infer_expr(body, field.value, &Expectation::None);
-            }
-            for spread in spreads {
-                self.infer_expr(body, spread.expr, &Expectation::None);
-            }
+            self.infer_object_members(body, members);
             self.report(PendingDiag::CannotConstructReflectionKind {
                 expr: object,
                 class_name,
@@ -10924,12 +10923,7 @@ impl<'db> InferenceContext<'db> {
         if let Some(companion) =
             baml_type::type_kind::builtin_companion_of_decl(self.lang(), &class_name)
         {
-            for field in fields {
-                self.infer_expr(body, field.value, &Expectation::None);
-            }
-            for spread in spreads {
-                self.infer_expr(body, spread.expr, &Expectation::None);
-            }
+            self.infer_object_members(body, members);
             self.report(PendingDiag::CannotConstructBuiltinCompanion {
                 expr: object,
                 class_name,
@@ -10939,7 +10933,7 @@ impl<'db> InferenceContext<'db> {
         }
         let exported_fields = match row.body {
             crate::extern_loc::ClassRowBody::RustType(_) => {
-                return self.refuse_opaque_construction(body, object, class_name, fields, spreads);
+                return self.refuse_opaque_construction(body, object, class_name, members);
             }
             crate::extern_loc::ClassRowBody::Fields(fields) => fields,
         };
@@ -10984,7 +10978,16 @@ impl<'db> InferenceContext<'db> {
             .map(|(name, ty, _)| (name.clone(), Ty::from_plain(ty)))
             .collect();
         let hints = self.constructor_arg_hints(expected, &class_name, &instantiation);
-        for field in fields {
+        let object_ty =
+            crate::lower::class_ty(self.lang(), class_name.clone(), instantiation.clone());
+        for member in members {
+            let field = match member {
+                ObjectExprMember::Field(field) => field,
+                ObjectExprMember::Spread(spread) => {
+                    self.check_expr(body, *spread, &object_ty);
+                    continue;
+                }
+            };
             let name = &field.name;
             let value = field.value;
             if let Some((_, field_ty)) = field_types.iter().find(|(field, _)| field == name) {
@@ -11011,13 +11014,8 @@ impl<'db> InferenceContext<'db> {
             &class_name,
             &plain_field_types,
             &instantiation,
-            fields,
-            !spreads.is_empty(),
+            members,
         );
-        let object_ty = crate::lower::class_ty(self.lang(), class_name, instantiation);
-        for spread in spreads {
-            self.check_expr(body, spread.expr, &object_ty);
-        }
         object_ty
     }
 
@@ -14846,9 +14844,6 @@ impl<'db> InferenceContext<'db> {
                     PendingDiag::FunctionFieldNeedsParens { expr } => {
                         (TirTypeError::FunctionFieldNeedsParens, expr)
                     }
-                    PendingDiag::ExplicitCleanupCall { expr } => {
-                        (TirTypeError::ExplicitCleanupCall, expr)
-                    }
                     PendingDiag::TupleElementAssign { expr } => {
                         (TirTypeError::TupleElementNotAssignable, expr)
                     }
@@ -16992,21 +16987,19 @@ impl<'db> InferenceContext<'db> {
     /// mismatch then has some other cause). Diagnostic refinement only;
     /// never consulted on a passing check.
     fn first_failing_blanket_bound(&self, actual: &Ty, expected: &Ty) -> Option<baml_type::Ty> {
-        if actual.has_infer() || expected.has_infer() {
+        let InferTy::Interface(name, args, pins) = expected.kind() else {
+            return None;
+        };
+        if expected.has_infer() {
             return None;
         }
-        let info = baml_compiler2_hir::file_package::file_package(self.db, self.owner_file);
-        let pkg = info.root;
-        let aliases = self.overlap_alias_map();
-        crate::interfaces::first_failing_impl_bound(
+        crate::impls::first_failing_impl_bound(
             self.db,
-            pkg,
-            &rendered_plain(actual),
-            &rendered_plain(expected),
-            aliases,
-            |a, b| baml_type::normalize::is_subtype(a, b, &self.facts),
+            self.viewer(),
+            &ClosedTy::try_from(actual).ok()?,
+            &InferInterface::new(name.clone(), args.clone(), pins.clone()),
+            &self.facts,
         )
-        .map(|(_param, bound, _actual_arg)| bound)
     }
 
     fn pattern_overlap_verdict(
@@ -17033,51 +17026,6 @@ impl<'db> InferenceContext<'db> {
                 implements: &implements,
             },
         )
-    }
-
-    /// The oracle's alias input: every alias visible to the body's package
-    /// (own plus dependency closure), bodies pre-folded to `nf`'s canonical
-    /// union form - see `baml_type::unify` for why raw bodies mis-decide
-    /// alias-obscured unions at invariant positions.
-    fn overlap_alias_map(&self) -> &std::collections::HashMap<baml_type::DeclName, baml_type::Ty> {
-        self.overlap_aliases.get_or_init(|| {
-            use baml_compiler2_hir::contributions::Definition;
-            use baml_type::normalize::TypeContext as _;
-            let mut aliases = std::collections::HashMap::new();
-            let info = baml_compiler2_hir::file_package::file_package(self.db, self.owner_file);
-            let pkg = info.root;
-            let mut packages = vec![pkg];
-            packages.extend(baml_compiler2_hir::package::package_dependency_closure(
-                self.db, pkg,
-            ));
-            for pkg_id in packages {
-                let items = baml_compiler2_hir::package::package_items(self.db, pkg_id);
-                for ns in items.namespaces.values() {
-                    for (name, def) in &ns.types {
-                        let Definition::TypeAlias(loc) = def else {
-                            continue;
-                        };
-                        let def_info = baml_compiler2_hir::file_package::file_package(
-                            self.db,
-                            loc.file(self.db),
-                        );
-                        let qtn = baml_type::DeclName::in_root(
-                            def_info.root,
-                            def_info.namespace_path,
-                            name.clone(),
-                        );
-                        aliases
-                            .entry(qtn)
-                            .or_insert_with(|| crate::lower::type_alias_value(self.db, *loc));
-                    }
-                }
-            }
-            let enum_variants = |qtn: &baml_type::DeclName| self.facts.enum_variants(qtn);
-            for body in aliases.values_mut() {
-                *body = baml_type::unify::nf(body, &enum_variants);
-            }
-            aliases
-        })
     }
 
     /// Re-drives bounds accumulated on classes DIRECT unification has since

@@ -1,14 +1,14 @@
 //! A program from its packages: every package lowered to `.bmeta` + `.bcu`
 //! and linked into a [`baml_mir_linker::LinkedMirProgram`].
 
-use std::collections::HashMap;
+use std::{collections::HashMap, convert::Infallible};
 
 use baml_base::{FileId, Name, SourceRoot};
 use baml_bcu::{BcuMeta, BcuModule};
 use baml_compiler_diagnostics::{Diagnostic, Severity};
 use baml_compiler2_hir::package::{edge_table, world_files, world_roots};
 use baml_compiler2_hir_ty::{
-    package_interface::{export_interface_ref, rust_interface_digest},
+    package_interface::{export_interface_ref, interface_digest, rust_interface_digest},
     render::Viewpoint,
 };
 use baml_compiler2_mir::OptLevel;
@@ -314,12 +314,12 @@ pub struct SerializedArtifacts {
 pub type SerializedProgram = ProgramPackages<SerializedArtifacts>;
 
 impl<A> ProgramPackages<A> {
-    /// Links the packages, `artifacts` giving each one's `.bmeta` and `.bcu`
-    /// in order, and optimizes the program in place at `opt`
+    /// Links the packages, `artifacts` giving each one's `.bmeta`, the digest
+    /// of it if that is known already, and `.bcu`, in order, and optimizes the program in place at `opt`
     /// ([`baml_mir_linker::optimize_with_options`] with `hotswap`).
     fn link<'a>(
         &'a self,
-        artifacts: impl IntoIterator<Item = (&'a BcuMeta, &'a BcuModule)>,
+        artifacts: impl IntoIterator<Item = (&'a BcuMeta, Option<Digest>, &'a BcuModule)>,
         opt: OptLevel,
         hotswap: bool,
     ) -> Result<baml_mir_linker::LinkedMirProgram, CompileProgramError> {
@@ -327,13 +327,14 @@ impl<A> ProgramPackages<A> {
             .packages
             .iter()
             .zip(artifacts)
-            .map(|(package, (meta, module))| MirPackageInput {
+            .map(|(package, (meta, meta_digest, module))| MirPackageInput {
                 display_name: package.display_name.clone(),
                 kind: package.kind,
                 edges: package.edges.clone(),
                 symbol_suffix: package.symbol_suffix.clone(),
                 rust_digest: package.rust_digest,
                 meta,
+                meta_digest,
                 module,
             })
             .collect();
@@ -367,7 +368,7 @@ impl SerializedProgram {
             })
             .collect::<Result<Vec<_>, baml_artifact::Error>>()?;
         self.link(
-            decoded.iter().map(|(meta, module)| (meta, module)),
+            decoded.iter().map(|(meta, module)| (meta, None, module)),
             opt,
             hotswap,
         )
@@ -388,7 +389,7 @@ fn compile_program_linked_mir(
                 || package.kind(db) != baml_base::SourceRootKind::Stdlib,
             "a stdlib root is installed as a language package"
         );
-        Ok((meta, module))
+        Ok((meta, Some(interface_digest(db, package)), module))
     })?;
     program.link(
         program.packages.iter().map(|package| package.artifacts),
@@ -429,8 +430,50 @@ fn program_packages<'db, A>(
         &'db BcuModule,
     ) -> Result<A, CompileProgramError>,
 ) -> Result<ProgramPackages<A>, CompileProgramError> {
+    let roots = program_roots(db, root)?;
+    packages_in_order(db, root, &roots, |package, meta| {
+        let module = baml_compiler2_mir::lower_package(db, package, OptLevel::Zero)
+            .as_deref()
+            .map_err(|err| CompileProgramError::Emit(package_lowering_error(db, package, err)))?;
+        artifacts(package, meta, module)
+    })
+}
+
+/// Each package of `root`'s world in program order, carrying only its `.bmeta`
+/// ([`BcuMeta`]). Packages served solely from an interface are included
+/// directly. No package is lowered to a `.bcu`; only one that exports `inline`
+/// functions is lowered at all, because its interface carries their code.
+pub fn program_meta_packages(db: &ProjectDatabase, root: SourceRoot) -> ProgramPackages<&BcuMeta> {
+    let packages = packages_in_order(db, root, &described_roots(db, root), |_, meta| {
+        Ok::<_, Infallible>(meta)
+    });
+    match packages {
+        Ok(packages) => packages,
+    }
+}
+
+/// The packages of `root`'s world that have a `.bmeta`: `root`, and each other
+/// one with files or an interface.
+fn described_roots(db: &ProjectDatabase, root: SourceRoot) -> Vec<SourceRoot> {
+    world_roots(db, root)
+        .iter()
+        .copied()
+        .filter(|&package| {
+            package == root || !package.files(db).is_empty() || package.interface(db).is_some()
+        })
+        .collect()
+}
+
+/// `roots`, which are of `root`'s world, in program order, `artifacts` turning
+/// each package's root and interface into its artifacts.
+fn packages_in_order<'db, A, E>(
+    db: &'db ProjectDatabase,
+    root: SourceRoot,
+    roots: &[SourceRoot],
+    mut artifacts: impl FnMut(SourceRoot, &'db BcuMeta) -> Result<A, E>,
+) -> Result<ProgramPackages<A>, E> {
     let viewpoint = Viewpoint::user_facing(db, root);
-    let ordered_roots = program_roots(db, root)?;
+    let ordered_roots = baml_compiler2_hir::package::program_order(db, root, roots);
     let lang = baml_compiler2_hir::package::lang_roots(db);
     let positions: HashMap<SourceRoot, PackageIdx> = ordered_roots
         .iter()
@@ -447,14 +490,8 @@ fn program_packages<'db, A>(
     let packages = ordered_roots
         .iter()
         .map(|&package| {
-            let meta = export_interface_ref(db, package);
-            let module = baml_compiler2_mir::lower_package(db, package, OptLevel::Zero)
-                .as_deref()
-                .map_err(|err| {
-                    CompileProgramError::Emit(package_lowering_error(db, package, err))
-                })?;
             Ok(ProgramPackage {
-                artifacts: artifacts(package, meta, module)?,
+                artifacts: artifacts(package, export_interface_ref(db, package))?,
                 display_name: viewpoint.display_label(package),
                 kind: lang.package_of(package).map_or(
                     baml_mir_linker::PackageKind::Ordinary,
@@ -477,7 +514,7 @@ fn program_packages<'db, A>(
                 },
             })
         })
-        .collect::<Result<_, CompileProgramError>>()?;
+        .collect::<Result<_, E>>()?;
 
     Ok(ProgramPackages {
         packages,
@@ -486,71 +523,6 @@ fn program_packages<'db, A>(
             .copied()
             .unwrap_or_else(|| unreachable!("the root is always in the program")),
     })
-}
-
-/// Each package of `root`'s world in program order, carrying only its `.bmeta`
-/// ([`BcuMeta`]). No MIR/BCU lowering is performed, and packages served solely
-/// from an interface are included directly.
-pub fn program_meta_packages(db: &ProjectDatabase, root: SourceRoot) -> ProgramPackages<&BcuMeta> {
-    let viewpoint = Viewpoint::user_facing(db, root);
-    let mut raw_roots = Vec::new();
-    for &package in world_roots(db, root) {
-        if package != root && package.files(db).is_empty() && package.interface(db).is_none() {
-            continue;
-        }
-        raw_roots.push(package);
-    }
-
-    let ordered_roots = baml_compiler2_hir::package::program_order(db, root, &raw_roots);
-    let lang = baml_compiler2_hir::package::lang_roots(db);
-    let positions: HashMap<SourceRoot, PackageIdx> = ordered_roots
-        .iter()
-        .enumerate()
-        .map(|(idx, &package)| {
-            (
-                package,
-                PackageIdx::new(u32::try_from(idx).expect("package count fits u32")),
-            )
-        })
-        .collect();
-
-    let home = home_of(db, root);
-    let packages = ordered_roots
-        .iter()
-        .map(|&package| {
-            let meta = export_interface_ref(db, package);
-            ProgramPackage {
-                artifacts: meta,
-                display_name: viewpoint.display_label(package),
-                kind: lang.package_of(package).map_or(
-                    baml_mir_linker::PackageKind::Ordinary,
-                    baml_mir_linker::PackageKind::Language,
-                ),
-                edges: edge_table(db, package)
-                    .iter()
-                    .filter_map(|(name, target)| {
-                        Some(PackageEdge {
-                            name: name.clone(),
-                            target: positions.get(target).copied()?,
-                        })
-                    })
-                    .collect(),
-                symbol_suffix: outside_suffix(db, &home, package),
-                rust_digest: match lang.package_of(package) {
-                    Some(_) => Digest::default(),
-                    None => rust_interface_digest(db, package),
-                },
-            }
-        })
-        .collect();
-
-    ProgramPackages {
-        packages,
-        root: positions
-            .get(&root)
-            .copied()
-            .unwrap_or_else(|| unreachable!("the root is always in the program")),
-    }
 }
 
 #[cfg(test)]

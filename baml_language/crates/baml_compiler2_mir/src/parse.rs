@@ -356,8 +356,6 @@ impl<'a> MirParser<'a> {
             self.locals.push(LocalDecl {
                 name: None,
                 ty: RuntimeTy::Unknown,
-                span: None,
-                scope_span: None,
                 is_captured: false,
                 maybe_omitted: false,
                 checked_unknown: false,
@@ -618,15 +616,6 @@ impl<'a> MirParser<'a> {
                 self.expect_char(';')?;
                 bb.statements.push(Statement {
                     kind: StatementKind::Nop,
-                    span: None,
-                });
-            } else if self.eat_keyword("drop") {
-                self.expect_char('(')?;
-                let place = self.parse_place()?;
-                self.expect_char(')')?;
-                self.expect_char(';')?;
-                bb.statements.push(Statement {
-                    kind: StatementKind::Drop(place),
                     span: None,
                 });
             } else if self.eat_keyword("fresh_cell") {
@@ -1726,8 +1715,6 @@ mod tests {
         LocalDecl {
             name: name.map(Name::new),
             ty,
-            span: None,
-            scope_span: None,
             is_captured: false,
             maybe_omitted: false,
             checked_unknown: false,

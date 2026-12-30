@@ -106,11 +106,8 @@ impl ExprBody {
                 out.push(BodyNode::Expr(*callee));
                 out.extend(args.iter().map(|arg| BodyNode::Expr(arg.expr)));
             }
-            Expr::Object {
-                fields, spreads, ..
-            } => {
-                out.extend(fields.iter().map(|field| BodyNode::Expr(field.value)));
-                out.extend(spreads.iter().map(|s| BodyNode::Expr(s.expr)));
+            Expr::Object { members, .. } => {
+                out.extend(members.iter().map(|member| BodyNode::Expr(member.expr())));
             }
             Expr::Array { elements } => {
                 out.extend(

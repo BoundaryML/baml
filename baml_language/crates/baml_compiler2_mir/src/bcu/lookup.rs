@@ -21,7 +21,6 @@ pub enum ResolvedFunc<'db> {
     Function(FunctionRef<'db>),
     GlobalInit(HirGlobalRef<'db>),
     PackageInit(SourceRoot),
-    TestInit(SourceRoot),
     TagThunk {
         root: SourceRoot,
         owner: TypeDefId,
@@ -105,10 +104,6 @@ pub trait BcuLookup<'db> {
                 "{}.$init",
                 baml_compiler2_hir_ty::render::Viewpoint::canonical(db).display_package(root)
             ),
-            Some(ResolvedFunc::TestInit(root)) => format!(
-                "{}.$test_init",
-                baml_compiler2_hir_ty::render::Viewpoint::canonical(db).display_package(root)
-            ),
             Some(ResolvedFunc::TagThunk {
                 owner,
                 member,
@@ -156,7 +151,6 @@ pub trait BcuLookup<'db> {
                     format!("$init_let.{}", crate::global_display_name(db, global_ref))
                 }
                 Some(ResolvedFunc::PackageInit(_)) => "$init".to_string(),
-                Some(ResolvedFunc::TestInit(_)) => "$test_init".to_string(),
                 Some(ResolvedFunc::TagThunk { member, index, .. }) => match member {
                     Some(m) => format!("$member_{m}.$tag_{index}"),
                     None => format!("$tag_{index}"),
@@ -203,7 +197,6 @@ pub trait BcuLookup<'db> {
                     ext.head(db).name().to_string()
                 }
                 Some(ResolvedFunc::PackageInit(_)) => "$init".to_string(),
-                Some(ResolvedFunc::TestInit(_)) => "$test_init".to_string(),
                 Some(ResolvedFunc::TagThunk { member, index, .. }) => match member {
                     Some(m) => format!("$member_{m}.$tag_{index}"),
                     None => format!("$tag_{index}"),

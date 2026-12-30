@@ -34,6 +34,9 @@ pub mod ast_dump;
 pub mod incremental;
 
 #[cfg(test)]
+mod served_stdlib;
+
+#[cfg(test)]
 pub mod type_spec;
 
 #[cfg(test)]

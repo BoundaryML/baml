@@ -414,7 +414,7 @@ pub(crate) fn pack_wasm_artifacts(
 
     let config =
         native_flags.build_config(WASM_TARGET_TRIPLE, NativeBuildProfile::Release, reporter);
-    crate::native_build::build_wasm_linked_module(
+    let supports_runtime_compile = crate::native_build::build_wasm_linked_module(
         db,
         root,
         linked,
@@ -425,7 +425,6 @@ pub(crate) fn pack_wasm_artifacts(
         run_wasm_opt,
     )?;
 
-    let supports_runtime_compile = baml_wasm::reaches_runtime_compile(linked, roots);
     let compiler_sidecar = if supports_runtime_compile && !embed {
         let compiler_src = crate::native_link::resolve_wasm_compiler()?;
         let compiler_bytes = fs::read(&compiler_src).with_context(|| {
@@ -1518,7 +1517,7 @@ pub(crate) fn compile_temp_wasm_runner(
         config.opt_level = opt_level;
     }
 
-    crate::native_build::build_wasm_linked_module(
+    let supports_runtime_compile = crate::native_build::build_wasm_linked_module(
         db,
         package,
         linked,
@@ -1541,7 +1540,6 @@ pub(crate) fn compile_temp_wasm_runner(
     } else {
         "\"text\""
     };
-    let supports_runtime_compile = baml_wasm::reaches_runtime_compile(linked, roots);
     let default_compiler_json =
         if supports_runtime_compile {
             let compiler_path = crate::native_link::resolve_wasm_compiler()?;

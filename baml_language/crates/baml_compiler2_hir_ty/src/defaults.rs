@@ -223,21 +223,10 @@ fn collect_default_expr_forward_references(
                 );
             }
         }
-        Expr::Object {
-            fields, spreads, ..
-        } => {
-            for field in fields {
+        Expr::Object { members, .. } => {
+            for member in members {
                 collect_default_expr_forward_references(
-                    field.value,
-                    body,
-                    later_params,
-                    shadowed,
-                    refs,
-                );
-            }
-            for spread in spreads {
-                collect_default_expr_forward_references(
-                    spread.expr,
+                    member.expr(),
                     body,
                     later_params,
                     shadowed,

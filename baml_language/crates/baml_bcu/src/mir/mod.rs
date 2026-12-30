@@ -116,11 +116,30 @@ impl OptLevel {
 // Identifiers
 // ============================================================================
 
+/// Borsh for a `usize` index that is stored as a `u32`.
+macro_rules! borsh_index_as_u32 {
+    ($index:ident) => {
+        impl BorshSerialize for $index {
+            fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+                let index = u32::try_from(self.0)
+                    .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+                index.serialize(writer)
+            }
+        }
+
+        impl BorshDeserialize for $index {
+            fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+                Ok(Self(u32::deserialize_reader(reader)? as usize))
+            }
+        }
+    };
+}
+
 /// Unique identifier for a basic block within a function.
-#[derive(
-    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, BorshSerialize, BorshDeserialize,
-)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockId(pub usize);
+
+borsh_index_as_u32!(BlockId);
 
 impl fmt::Display for BlockId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -129,10 +148,10 @@ impl fmt::Display for BlockId {
 }
 
 /// Unique identifier for a local variable or temporary.
-#[derive(
-    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, BorshSerialize, BorshDeserialize,
-)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Local(pub usize);
+
+borsh_index_as_u32!(Local);
 
 impl fmt::Display for Local {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -226,6 +245,7 @@ pub struct Landing {
 #[derive(Debug, Clone, PartialEq, BorshSerialize, BorshDeserialize)]
 pub struct MirFunctionBody {
     /// All basic blocks in the function.
+    #[borsh(deserialize_with = "numbered_blocks")]
     pub blocks: Vec<BasicBlock>,
     /// Entry block index (always `BlockId(0)` by convention).
     pub entry: BlockId,
@@ -234,6 +254,15 @@ pub struct MirFunctionBody {
     /// The declared type of the value behind each capture (`*capture[i]`) a
     /// lambda's body reads or writes, by capture index.
     pub captures: Vec<Option<RuntimeTy>>,
+}
+
+/// Decodes a body's blocks, giving each the id of its position.
+fn numbered_blocks<R: std::io::Read>(reader: &mut R) -> std::io::Result<Vec<BasicBlock>> {
+    let mut blocks = Vec::<BasicBlock>::deserialize_reader(reader)?;
+    for (index, block) in blocks.iter_mut().enumerate() {
+        block.id = BlockId(index);
+    }
+    Ok(blocks)
 }
 
 /// The declarations a body's places are typed by: its locals and the values
@@ -344,7 +373,7 @@ pub struct RuntimeSignature {
 }
 
 /// Loc-free, templated form of one declared generic interface bound.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, BorshSerialize, BorshDeserialize)]
 pub struct RuntimeInterfaceBound {
     pub interface: TypeDefId,
     pub args: Vec<TyTemplate>,
@@ -489,10 +518,6 @@ pub struct LocalDecl {
     pub name: Option<Name>,
     /// Type of this local.
     pub ty: RuntimeTy,
-    /// Source span where this local is declared.
-    pub span: Option<BcuSpan>,
-    /// Source span where this local is in scope (debugger metadata).
-    pub scope_span: Option<BcuSpan>,
     /// Whether a nested closure captures this local.
     pub is_captured: bool,
     /// Whether the caller may have passed nothing here (defaulted parameter).
@@ -509,14 +534,14 @@ pub struct LocalDecl {
 /// A basic block: a sequence of statements ending with a terminator.
 #[derive(Debug, Clone, PartialEq, BorshSerialize, BorshDeserialize)]
 pub struct BasicBlock {
-    /// Unique identifier.
+    /// The block's index in [`MirFunctionBody::blocks`]. It is not stored:
+    /// decoding a body numbers its blocks.
+    #[borsh(skip)]
     pub id: BlockId,
     /// Statements executed in order.
     pub statements: Vec<Statement>,
     /// How this block exits (required after construction).
     pub terminator: Option<Terminator>,
-    /// Source span covering this block.
-    pub span: Option<BcuSpan>,
     /// Source span for the terminator.
     pub terminator_span: Option<BcuSpan>,
     /// Handler a throw or panic raised anywhere in this block unwinds to.
@@ -539,7 +564,6 @@ impl BasicBlock {
             id,
             statements: Vec::new(),
             terminator: None,
-            span: None,
             terminator_span: None,
             unwind: None,
             handling: None,
@@ -633,9 +657,6 @@ impl IntrinsicOp {
 pub enum StatementKind {
     /// Assign a value to a place: `_1 = <rvalue>`.
     Assign { destination: Place, value: Rvalue },
-
-    /// Drop a value (run destructor if any).
-    Drop(Place),
 
     /// Give a captured local a new cell.
     FreshCell { local: Local, carry_value: bool },
@@ -1191,61 +1212,33 @@ impl Rvalue {
     }
 
     /// Whether an unused evaluation can be erased, including its operand reads.
-    /// `in_bounds` decides whether an indexed place is known to be in bounds.
-    pub fn can_discard_with(&self, in_bounds: impl Fn(&Place) -> bool) -> bool {
-        fn read(place: &Place, in_bounds: &impl Fn(&Place) -> bool) -> bool {
+    pub fn can_discard(&self) -> bool {
+        // An index can be out of bounds.
+        fn read(place: &Place) -> bool {
             match place {
                 Place::Local(_) | Place::Capture(_) | Place::Deref(_) => true,
-                Place::Field { base, .. } => read(base, in_bounds),
-                Place::Index { base, .. } => read(base, in_bounds) && in_bounds(place),
+                Place::Field { base, .. } => read(base),
+                Place::Index { .. } => false,
             }
         }
         let operand = |op: &Operand| match op {
             Operand::Constant(_) => true,
-            Operand::Copy(place) | Operand::Move(place) => read(place, &in_bounds),
+            Operand::Copy(place) | Operand::Move(place) => read(place),
         };
         match self {
             Self::Use(op) | Self::Narrow(op) | Self::Widen(op) => operand(op),
             Self::BinaryOp {
-                op, left, right, ..
-            } => {
-                matches!(
-                    op,
-                    BinOp::Eq
-                        | BinOp::Ne
-                        | BinOp::Lt
-                        | BinOp::Le
-                        | BinOp::Gt
-                        | BinOp::Ge
-                        | BinOp::BitAnd
-                        | BinOp::BitOr
-                        | BinOp::BitXor
-                ) && operand(left)
-                    && operand(right)
-            }
-            Self::UnaryOp { op, operand: arg } => {
-                matches!(
-                    op,
-                    UnaryOp::Not
-                        | UnaryOp::Truthy
-                        | UnaryOp::FloatAbs
-                        | UnaryOp::FloatSqrt
-                        | UnaryOp::FloatFloor
-                        | UnaryOp::FloatCeil
-                        | UnaryOp::FloatTrunc
-                        | UnaryOp::FloatTruncToInt
-                        | UnaryOp::IntClz
-                        | UnaryOp::IntCtz
-                        | UnaryOp::IntPopcnt
-                ) && operand(arg)
-            }
-            Self::Convert { operand: arg, .. }
+                op,
+                kind,
+                left,
+                right,
+            } => !op.can_trap(*kind) && operand(left) && operand(right),
+            Self::UnaryOp { operand: arg, .. }
+            | Self::Convert { operand: arg, .. }
             | Self::IsType { operand: arg, .. }
             | Self::IsTypeTag { operand: arg, .. } => operand(arg),
             Self::SatisfiesBound { ty, .. } => operand(ty),
-            Self::TypeTag(place) | Self::Discriminant(place) | Self::Len(place) => {
-                read(place, &in_bounds)
-            }
+            Self::TypeTag(place) | Self::Discriminant(place) | Self::Len(place) => read(place),
             Self::TraceHookSettings { .. } => false,
             Self::LoadType { .. }
             | Self::Site(_)
@@ -1456,6 +1449,37 @@ impl BinOp {
         )
     }
 
+    /// Whether evaluating this operator on operands of `kind` can raise a
+    /// catchable panic (`baml.panics.*`). The optimizer keeps an evaluation
+    /// that can, and every backend checks for the panic after one.
+    ///
+    /// On `int` and `bigint`, `/` and `%` raise `DivisionByZero` for a zero
+    /// divisor, and `<<` and `>>` raise `NegativeBitShift` for a negative
+    /// count. A `bigint` `+`, `-`, `*` or `<<` whose result is past
+    /// `MAX_BIGINT_BITS` raises `AllocFailure`; the operands decide that, so
+    /// it is a panic like the others. `bigint` `/`, `%` and `>>` never give a
+    /// result wider than their operands, and the runtime does not cap bitwise
+    /// and/or/xor, whose result is at most one bit wider.
+    /// `int` arithmetic wraps, `float` arithmetic gives `±Infinity` or `NaN`,
+    /// `string + string` concatenates, and a comparison gives a `bool`.
+    pub const fn can_trap(self, kind: OperandKind) -> bool {
+        match self {
+            BinOp::Div | BinOp::Mod | BinOp::Shl | BinOp::Shr => {
+                matches!(kind, OperandKind::Int | OperandKind::Bigint)
+            }
+            BinOp::Add | BinOp::Sub | BinOp::Mul => matches!(kind, OperandKind::Bigint),
+            BinOp::Eq
+            | BinOp::Ne
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor => false,
+        }
+    }
+
     /// The name of the typed instruction this operator is on operands of `kind`,
     /// or `None` when no such instruction exists.
     pub const fn typed_name(self, kind: OperandKind) -> Option<&'static str> {
@@ -1515,28 +1539,6 @@ impl BinOp {
             (Bool, BinOp::Ne) => "bool_ne",
             _ => return None,
         })
-    }
-
-    /// Lowercase mnemonic for the operator alone (used when no typed instruction exists).
-    pub const fn mnemonic(self) -> &'static str {
-        match self {
-            BinOp::Add => "add",
-            BinOp::Sub => "sub",
-            BinOp::Mul => "mul",
-            BinOp::Div => "div",
-            BinOp::Mod => "rem",
-            BinOp::Eq => "eq",
-            BinOp::Ne => "ne",
-            BinOp::Lt => "lt",
-            BinOp::Le => "le",
-            BinOp::Gt => "gt",
-            BinOp::Ge => "ge",
-            BinOp::BitAnd => "and",
-            BinOp::BitOr => "or",
-            BinOp::BitXor => "xor",
-            BinOp::Shl => "shl",
-            BinOp::Shr => "shr",
-        }
     }
 
     /// The type of the instruction's result on operands of `kind`.

@@ -229,3 +229,39 @@ function nh_run_multi_union_optional_access() -> string? {
 test "multi_union_optional_access" {
     assert.equal(nh_run_multi_union_optional_access(), "meow")
 }
+
+class NullIndexSide { hits: int
+  function v(self) -> int throws never { self.hits += 1; 9 } }
+interface NullIndexNamed { n: int }
+class NullIndexItem { n: int
+  implements NullIndexNamed { n as n } }
+type MaybeIndex = int?;
+
+function null_index_store(xs: int[]?, i: int?, s: NullIndexSide) -> int[]? { xs?.[i] = s.v(); xs }
+function null_index_add(xs: int[]?, i: int?, s: NullIndexSide) -> int[]? { xs?.[i] += s.v(); xs }
+function null_index_alias(xs: int[]?, i: MaybeIndex) -> int[]? { xs?.[i] = 9; xs }
+function null_index_map(m: map<string, int>?, k: string?) -> map<string, int>? { m?.[k] = 9; m }
+function null_index_field(xs: NullIndexItem[]?, i: int?) -> int? { xs?.[i].n = 9; xs?.[0].n }
+function null_index_interface_field(xs: NullIndexNamed[]?, i: int?) -> int? { xs?.[i].n += 9; xs?.[0].n }
+
+// A null index skips a store the way it makes a read null, right side included.
+test "a store through an optional index skips a null index" {
+  let s = NullIndexSide { hits: 0 };
+  assert.equal(null_index_store([1, 2], null, s), [1, 2]);
+  assert.equal(null_index_add([1, 2], null, s), [1, 2]);
+  assert.equal(s.hits, 0);
+  assert.equal(null_index_store([1, 2], 1, s), [1, 9]);
+  assert.equal(null_index_add([1, 2], 0, s), [10, 2]);
+  assert.equal(null_index_store(null, 0, s), null);
+  assert.equal(s.hits, 2)
+}
+test "a null index skips the store for an alias a map and a field" {
+  assert.equal(null_index_alias([1, 2], null), [1, 2]);
+  assert.equal(null_index_alias([1, 2], 0), [9, 2]);
+  assert.equal(null_index_map({ "a": 1 }, null), { "a": 1 });
+  assert.equal(null_index_map({ "a": 1 }, "a"), { "a": 9 });
+  assert.equal(null_index_field([NullIndexItem { n: 1 }], null), 1);
+  assert.equal(null_index_field([NullIndexItem { n: 1 }], 0), 9);
+  assert.equal(null_index_interface_field([NullIndexItem { n: 1 }], null), 1);
+  assert.equal(null_index_interface_field([NullIndexItem { n: 1 }], 0), 10)
+}

@@ -246,6 +246,33 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
+            e2e_baml_suite_catch_clauses:
+                root = "baml_src",
+                suite = "catch_clauses",
+                files = ["catch_clauses/catch_clauses.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_class_spread_runtime:
+                root = "baml_src",
+                suite = "class_spread_runtime",
+                files = ["class_spread_runtime/class_spread_runtime.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_patterns_new_runtime:
+                root = "baml_src",
+                suite = "patterns_new_runtime",
+                files = ["patterns_new_runtime/patterns_new_runtime.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
             e2e_baml_typesys_literal_pattern_membership:
                 root = "baml_src",
                 suite = "literal_pattern_membership",
@@ -577,7 +604,10 @@ macro_rules! for_each_corpus_suite {
                     "*override_rendering_terminates_on_cycles_through_tuples*",
                 ],
                 cranelift_excludes = [],
-                wasm_excludes = [],
+                wasm_excludes = [
+                    // Holds two 32 MiB bigints; the default wasm heap limit is 64 MiB.
+                    "*test_bigint_add_and_sub_at_the_cap*",
+                ],
                 cranelift_envs = [];
 
             e2e_baml_suite_virtual_call_layout:

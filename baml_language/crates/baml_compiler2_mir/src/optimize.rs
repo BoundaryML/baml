@@ -2,8 +2,7 @@
 //!
 //! Runs after `MirBuilder::build()` and performs:
 //! 1. CFG cleanup, copy propagation, and dead store/local elimination to convergence
-//! 2. Infallible operand-prefix materialization at O1 and above
-//! 3. RPO block reordering
+//! 2. RPO block reordering
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -14,13 +13,12 @@ use std::{
 
 pub(crate) use baml_bcu::mir::passes::{rewrite_locals_in_statement, rewrite_locals_in_terminator};
 use baml_bcu::mir::{
-    memory::ClobberModel,
     passes::{
         cleanup::{
             eliminate_dead_blocks, eliminate_dead_locals, merge_passthrough_blocks,
             propagate_copies, reorder_blocks_rpo,
         },
-        count_local_defs, count_local_uses, effects,
+        count_local_defs, count_local_uses,
         keep_alive::simplify_keep_alives,
         values,
     },
@@ -458,8 +456,6 @@ pub(crate) fn call_known_functions<'db>(
                 body.locals.push(crate::LocalDecl {
                     name: None,
                     ty: crate::RuntimeTy::type_type(),
-                    span: None,
-                    scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown: false,
@@ -519,18 +515,14 @@ fn optimize_body(body: &mut MirFunctionBody, arity: usize, opt: crate::OptLevel)
         let before = size(body);
         eliminate_dead_blocks(body);
         merge_passthrough_blocks(body);
-        effects::remove_trivial_drops(body, ClobberModel::for_body(body));
-        values::eliminate_dead_stores(body, arity, opt, ClobberModel::for_body(body));
+        values::eliminate_dead_stores(body, arity, opt);
         propagate_copies(body, arity);
         simplify_keep_alives(body, arity);
-        eliminate_dead_locals(body, arity, ClobberModel::for_body(body));
+        eliminate_dead_locals(body, arity);
         merge_passthrough_blocks(body);
         if before == size(body) {
             break;
         }
-    }
-    if opt >= crate::OptLevel::One {
-        values::materialize_operand_prefixes(body);
     }
     reorder_blocks_rpo(body);
 }
@@ -1416,7 +1408,6 @@ fn verify_definite_assignment<'db>(
             }
         }
         crate::StatementKind::Assign { .. }
-        | crate::StatementKind::Drop(_)
         | crate::StatementKind::Intrinsic { .. }
         | crate::StatementKind::VirtualFieldStore { .. }
         | crate::StatementKind::StoreGlobal { .. }
@@ -1594,8 +1585,7 @@ fn verify_definite_assignment<'db>(
                         read_local(&state, *local, "carrying re-cell of");
                     }
                 }
-                kind @ (crate::StatementKind::Drop(_)
-                | crate::StatementKind::Intrinsic { .. }
+                kind @ (crate::StatementKind::Intrinsic { .. }
                 | crate::StatementKind::VirtualFieldStore { .. }
                 | crate::StatementKind::StoreGlobal { .. }
                 | crate::StatementKind::Nop) => {
@@ -1616,7 +1606,7 @@ fn verify_definite_assignment<'db>(
                 let ControlFlow::Continue(()) = Uses {
                     place: |place: &Place, use_| match use_ {
                         PlaceUse::Write => write_place(&state, place),
-                        PlaceUse::Copy | PlaceUse::Move | PlaceUse::Read | PlaceUse::Drop => {
+                        PlaceUse::Copy | PlaceUse::Move | PlaceUse::Read => {
                             read_place(&state, place);
                         }
                     },
@@ -1648,8 +1638,6 @@ mod tests {
             locals: vec![LocalDecl {
                 name: None,
                 ty,
-                span: None,
-                scope_span: None,
                 is_captured: false,
                 maybe_omitted: false,
                 checked_unknown: false,
@@ -1831,8 +1819,6 @@ function scalar_replaced_alias() -> int {
                 .map(|name| LocalDecl {
                     name: name.map(baml_base::Name::new),
                     ty: RuntimeTy::int(),
-                    span: None,
-                    scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown: false,
@@ -1841,7 +1827,7 @@ function scalar_replaced_alias() -> int {
         };
         for opt in [OptLevel::Zero, OptLevel::One] {
             let mut body = original.clone();
-            values::eliminate_dead_stores(&mut body, 0, opt, ClobberModel::for_body(&original));
+            values::eliminate_dead_stores(&mut body, 0, opt);
             let defs = count_local_defs(&body);
             assert_eq!(
                 defs[1],

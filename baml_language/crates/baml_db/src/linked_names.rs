@@ -179,7 +179,6 @@ impl<'db> BcuLookup<'db> for LinkedLookup<'_, '_, 'db> {
             ResolvedFunc::Function(_)
             | ResolvedFunc::GlobalInit(_)
             | ResolvedFunc::PackageInit(_)
-            | ResolvedFunc::TestInit(_)
             | ResolvedFunc::FunctionTagThunk { .. }
             | ResolvedFunc::OpaqueImport => resolved,
         })

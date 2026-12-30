@@ -1285,7 +1285,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                 }
             }
             StatementKind::VirtualFieldStore { .. }
-            | StatementKind::Drop(_)
             | StatementKind::FreshCell { .. }
             | StatementKind::Nop => {}
         }
@@ -1320,9 +1319,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                     }
                     _ => {}
                 }
-            }
-            StatementKind::Drop(place) if flagged(place) => {
-                uses.push(format!("{place} is dropped"));
             }
             StatementKind::FreshCell { local, .. } if body.local(*local).maybe_omitted => {
                 uses.push(format!("{local} is celled"));
@@ -2450,8 +2446,6 @@ pub(crate) mod tests {
         LocalDecl {
             name: None,
             ty,
-            span: None,
-            scope_span: None,
             is_captured: false,
             maybe_omitted: false,
             checked_unknown: false,
@@ -3520,8 +3514,6 @@ mod intrinsic_tests {
             locals: vec![LocalDecl {
                 name: None,
                 ty: RuntimeTy::Null,
-                span: None,
-                scope_span: None,
                 is_captured: false,
                 maybe_omitted: false,
                 checked_unknown: false,
@@ -3678,8 +3670,6 @@ mod intrinsic_tests {
         let decl = |ty| LocalDecl {
             name: None,
             ty,
-            span: None,
-            scope_span: None,
             is_captured: false,
             maybe_omitted: false,
             checked_unknown: false,
@@ -3688,7 +3678,6 @@ mod intrinsic_tests {
             id: BlockId(id),
             statements,
             terminator: Some(terminator),
-            span: None,
             terminator_span: None,
             unwind: None,
             handling: None,

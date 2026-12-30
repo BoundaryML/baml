@@ -21,12 +21,9 @@ use bex2_abi::{
 use bex2_heap_types::{SmallStringObject, TypeTag};
 use rustc_hash::FxHashMap;
 
-use crate::{
-    reach::{
-        CompiledFuncId, HASHER_FNS, HookKind, Hooks, ReachableSet, TypeKey,
-        format_func_display_name, interface_req_ty_to_type_key, template_to_type_key,
-    },
-    reloc::IdRelocation,
+use crate::reach::{
+    CompiledFuncId, HASHER_FNS, HookKind, Hooks, ReachableSet, TypeKey, format_func_display_name,
+    interface_req_ty_to_type_key, template_to_type_key,
 };
 
 /// A writable `.bss` pointer table populated at startup by
@@ -182,7 +179,7 @@ fn type_idx_or(reach: &ReachableSet, key: &TypeKey, unknown: u32) -> u32 {
 }
 
 /// Builds and Borsh-serializes [`StaticProgramMetadata`] for a static program
-/// (identity relocation, without embedded `PackageInterface` surfaces).
+/// (without embedded `PackageInterface` surfaces).
 pub fn prepare_static_metadata<F: Copy + Eq + Hash>(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
@@ -196,7 +193,6 @@ pub fn prepare_static_metadata<F: Copy + Eq + Hash>(
         trampolines,
         class_hook_funcs,
         bep092_rust_fn_handles,
-        &IdRelocation::identity(),
         false,
     )
 }
@@ -217,29 +213,7 @@ pub fn prepare_static_metadata_with_surfaces<F: Copy + Eq + Hash>(
         trampolines,
         class_hook_funcs,
         bep092_rust_fn_handles,
-        &IdRelocation::identity(),
         true,
-    )
-}
-
-/// Builds and Borsh-serializes [`StaticProgramMetadata`], relocating nominal
-/// type tags and global slots according to `reloc`.
-pub fn prepare_static_metadata_relocated<F: Copy + Eq + Hash>(
-    program: &LinkedMirProgram,
-    reach: &ReachableSet,
-    trampolines: &FxHashMap<CompiledFuncId, F>,
-    class_hook_funcs: &FxHashMap<TypeDefId, ClassHookFuncs<F>>,
-    bep092_rust_fn_handles: &FxHashMap<FuncId, F>,
-    reloc: &IdRelocation,
-) -> StaticMetadataPlan<F> {
-    prepare_static_metadata_with_options(
-        program,
-        reach,
-        trampolines,
-        class_hook_funcs,
-        bep092_rust_fn_handles,
-        reloc,
-        false,
     )
 }
 
@@ -249,7 +223,6 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
     trampolines: &FxHashMap<CompiledFuncId, F>,
     class_hook_funcs: &FxHashMap<TypeDefId, ClassHookFuncs<F>>,
     bep092_rust_fn_handles: &FxHashMap<FuncId, F>,
-    reloc: &IdRelocation,
     include_surfaces: bool,
 ) -> StaticMetadataPlan<F> {
     let mut fn_ptrs: Vec<F> = Vec::new();
@@ -312,7 +285,6 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
         let pkg_sym_id = package_symbol_id(program.package(*pkg_idx));
         let ns_strs: Vec<&str> = td.namespace.iter().map(baml_base::Name::as_str).collect();
         let namespace_path = format_namespace_path(&td.namespace);
-        let mapped_tid = reloc.type_def(tid);
         match &td.decl {
             LocalTypeDecl::Class(cls) => {
                 let ci = u32::try_from(classes.len()).expect("class count fits u32");
@@ -387,7 +359,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                     name: td.name.as_str().to_owned(),
                     namespace_path,
                     docstring: cls.docstring.clone(),
-                    type_tag: nominal_type_tag(mapped_tid),
+                    type_tag: nominal_type_tag(tid),
                     type_args: u16::try_from(cls.generic_param_count)
                         .expect("generic_param_count fits u16"),
                     is_rust: cls.rust.is_some()
@@ -428,7 +400,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                     name: td.name.as_str().to_owned(),
                     namespace_path,
                     docstring: en.docstring.clone(),
-                    type_tag: nominal_type_tag(mapped_tid),
+                    type_tag: nominal_type_tag(tid),
                     variants,
                     tags: Vec::new(),
                 });
@@ -457,7 +429,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
             pkg_idx: pkg_idx.raw(),
             name: td.name.as_str().to_owned(),
             namespace_path: format_namespace_path(&td.namespace),
-            type_tag: nominal_type_tag(reloc.type_def(tid)),
+            type_tag: nominal_type_tag(tid),
             def_ty_idx,
         });
     }
@@ -814,7 +786,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
             pkg_idx: pkg_idx.raw(),
             name: td.name.as_str().to_owned(),
             namespace_path: format_namespace_path(&td.namespace),
-            type_tag: nominal_type_tag(reloc.type_def(tid)),
+            type_tag: nominal_type_tag(tid),
             type_args: u16::try_from(iface.args.len()).expect("interface type_args fits u16"),
             field_count: u16::try_from(iface.fields.len()).expect("interface field_count fits u16"),
             assoc_count: u16::try_from(assoc_names.len()).expect("interface assoc_count fits u16"),
@@ -980,7 +952,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
         })
         .collect();
 
-    // 5b. Package globals (relocated).
+    // 5b. Package globals.
     let globals: Vec<StaticGlobalDesc> = program
         .globals
         .iter()
@@ -989,10 +961,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
             pkg_idx: pkg_idx.raw(),
             namespace_path: format_namespace_path(&lg.namespace),
             name: lg.name.as_str().to_owned(),
-            slot: u32::try_from(reloc.global_slot(baml_bcu::GlobalId::new(
-                u32::try_from(slot).expect("global slot fits u32"),
-            )))
-            .expect("global slot fits u32"),
+            slot: u32::try_from(slot).expect("global slot fits u32"),
         })
         .collect();
 

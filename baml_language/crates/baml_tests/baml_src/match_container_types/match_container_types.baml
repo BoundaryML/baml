@@ -255,3 +255,30 @@ function unknown_arm_captures_unknown_list_fn() -> string {
 test "match_unknown_list_arm_captures_unknown_list" {
     assert.equal(unknown_arm_captures_unknown_list_fn(), "unknowns")
 }
+
+// ─── a lambda in a match arm tests its own values ─────────────────────────────
+//
+// The match proves its scrutinee needs only the coarse `LIST` tag to be an
+// `int[]`. That proof is about the match's value, never about a value the
+// lambda's own body tests.
+
+function lambda_in_list_arm(x: int[] | int) -> bool[] {
+    match (x) {
+        let n: int => [],
+        let xs: int[] => {
+            let are_ints = (
+                a: int[] | string[],
+                b: int[] | string[],
+                c: int[] | string[],
+                d: int[] | string[],
+            ) -> bool[] {
+                [a is int[], b is int[], c is int[], d is int[]]
+            };
+            are_ints(["x"], ["x"], ["x"], [1])
+        },
+    }
+}
+
+test "match_container_lambda_in_arm_tests_elements" {
+    assert.equal(lambda_in_list_arm([1]), [false, false, false, true])
+}

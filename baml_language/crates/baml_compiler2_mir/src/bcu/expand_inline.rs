@@ -569,7 +569,7 @@ fn splice_inline_call<'db>(
         };
 
     let call_block = &caller_body.blocks[block_idx];
-    let call_span = call_block.terminator_span.or(call_block.span);
+    let call_span = call_block.terminator_span;
     let call_site_unwind = call_unwind.or(call_block.unwind);
     let call_site_handling = call_block.handling;
     let call_site_shielded = call_block.shielded;
@@ -745,8 +745,6 @@ fn splice_inline_call<'db>(
         caller_body.locals.push(LocalDecl {
             name: if idx == 0 { None } else { decl.name.clone() },
             ty,
-            span: decl.span,
-            scope_span: None,
             is_captured: decl.is_captured,
             maybe_omitted: false,
             checked_unknown,
@@ -2076,9 +2074,6 @@ fn compact_slotless_inline_funcs<'db>(
     }
     for rule in impl_rules {
         remap.visit_impl_rule(rule);
-    }
-    for (fid, _) in &mut interner.global_init_order {
-        remap.visit_func(fid, FuncUse::GlobalInitializer);
     }
     if let Some(init) = &mut interner.init_func {
         remap.visit_func(init, FuncUse::Constant);

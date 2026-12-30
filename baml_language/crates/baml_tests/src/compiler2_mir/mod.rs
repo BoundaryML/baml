@@ -7,11 +7,13 @@ mod escape;
 
 use std::fmt::Write;
 
+use baml_compiler2_ast::BuiltinKind;
 use baml_compiler2_hir::item_data::{file_functions, function_data, function_source_map};
-use baml_compiler2_hir_ty::{callable::ExternalLinkability, package_interface::export_interface};
+use baml_compiler2_hir_ty::package_interface::export_interface;
 use baml_compiler2_mir::{
-    BcuResolver, InlineCallee, MirFunctionKind, OptLevel, StatementKind, Subject, Terminator,
-    func_id_for_function, lower_package, pretty::display_function, verify,
+    BcuResolver, InlineCallee, MirFunction, MirFunctionBody, MirFunctionKind, OptLevel,
+    StatementKind, Subject, Terminator, func_id_for_function, lower_package,
+    pretty::display_function, verify,
 };
 use baml_db::{CheckedWorld, LinkedNames, ProjectDatabase, testing::assert_no_diagnostic_errors};
 
@@ -177,6 +179,33 @@ function generic<T>(value: T) -> map<string, T> {
             }
         }
     }
+}
+
+/// However many alternatives an or-pattern has, what follows it is emitted
+/// once: the arm of a `match`, its guard, and the arm of a `catch`.
+#[test]
+fn an_or_pattern_arm_is_emitted_once() {
+    let mir = checked_mir_of(
+        r#"
+function fail() -> int throws int | string { throw 1 }
+function matched(p: (int, int)) -> string {
+    match (p) {
+        (1, let n) | (let n, 1) | (let n, 2) if n > 4321 => "match arm",
+        _ => "",
+    }
+}
+function caught() -> string throws never {
+    fail().to_string() catch (e) {
+        1 | 2 | "a" => "catch arm",
+        _ => "",
+    }
+}
+"#,
+    );
+    let count = |function: &str, what: &str| function_mir(&mir, function).matches(what).count();
+    assert_eq!(count("matched", "4321"), 1, "{mir}");
+    assert_eq!(count("matched", "match arm"), 1, "{mir}");
+    assert_eq!(count("caught", "catch arm"), 1, "{mir}");
 }
 
 /// A spread copies its operand from ONE state of it: the operand is read by
@@ -618,120 +647,140 @@ function map_key(value: map<Record, int>) -> string { value.to_string() }
     assert_eq!(output.matches("_to_string_default").count(), 6, "{output}");
 }
 
-#[test]
-fn mounted_spawn_kind_is_trusted_only_for_precompiled_packages() {
+/// A consumer of a mounted package `dependency` with `native` as its source,
+/// whose functions the mounted interface marks as builtins of `kind`.
+fn consumer_of_builtins(
+    native: &str,
+    kind: BuiltinKind,
+    consumer: &str,
+) -> (ProjectDatabase, baml_base::SourceFile) {
     let mut dependency = make_db();
     dependency.dependency("dependency");
-    dependency.file(
-        "<builtin>/dependency/native.baml",
-        r#"
-function untrusted_spawn<T, E>(plan: baml.spawn.Plan<T, E>) -> baml.future.Future<T, E> throws never {
-  $spawn
-}
-"#,
-    );
+    dependency.file("<builtin>/dependency/native.baml", native);
     assert_no_diagnostic_errors(&dependency);
     let mut interface = export_interface(&dependency, dependency.dependency_named("dependency"));
-    let exported = interface
-        .rows
-        .functions
-        .values_mut()
-        .flat_map(|namespace| namespace.values_mut())
-        .find(|function| function.name.as_str() == "untrusted_spawn")
-        .expect("exported spawn builtin");
-    // Model a hostile/corrupt mounted blob that widens its own linkability.
-    // The builtin marker must still not grant compiler-owned lowering trust.
-    exported.linkability = ExternalLinkability::Linkable;
-
-    let mut db = make_db();
-    db.mount(
-        "dependency",
-        baml_artifact::encode(baml_artifact::ArtifactKind::PackageInterface, &interface).unwrap(),
-    );
-    let file = db.file(
-        "test.baml",
-        r#"
-function main<T, E>(plan: baml.spawn.Plan<T, E>) -> baml.future.Future<T, E> throws never {
-  dependency.untrusted_spawn(plan)
-}
-"#,
-    );
-    assert_no_diagnostic_errors(&db);
-    let main_loc = *file_functions(&db, file)
-        .iter()
-        .find(|&&loc| function_data(&db, loc).name.as_str() == "main")
-        .expect("main function");
-    let root = file.source_root(&db);
-    let module = lower_package(&db, root, OptLevel::One)
-        .as_ref()
-        .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
-    let resolver = BcuResolver::new(&db, root, module).expect("resolver binds");
-    let main_id = func_id_for_function(&db, root, main_loc).expect("main has FuncId");
-    let main_callee = InlineCallee::Func(main_id);
-    let mir = &module.funcs.get_local(main_id).unwrap().body;
-    let MirFunctionKind::Bytecode(body) = &mir.kind else {
-        panic!("main must lower to bytecode")
-    };
-    assert!(
-        body.blocks
-            .iter()
-            .any(|block| matches!(block.terminator, Some(Terminator::Call { .. }))),
-        "untrusted mounted builtin did not lower as an ordinary call: {}",
-        display_function(&resolver, &main_callee, mir)
-    );
-    assert!(
-        !body
-            .blocks
-            .iter()
-            .any(|block| matches!(block.terminator, Some(Terminator::Spawn { .. }))),
-        "untrusted mounted spawn marker selected compiler-owned lowering: {}",
-        display_function(&resolver, &main_callee, mir)
-    );
-}
-
-#[test]
-fn mounted_intrinsic_kinds_are_trusted_only_for_precompiled_packages() {
-    let mut dependency = make_db();
-    dependency.dependency("dependency");
-    dependency.file(
-        "<builtin>/dependency/native.baml",
-        r#"
-builtin function forged_log(data: unknown) -> void
-
-builtin function forged_type_of<T>() -> reflect.Type
-"#,
-    );
-    assert_no_diagnostic_errors(&dependency);
-    let mut interface = export_interface(&dependency, dependency.dependency_named("dependency"));
-    // Model a hostile/corrupt mounted blob that widens its own linkability.
-    // (A row that also claimed a lang address — `log.info`, `reflect.Type.of`
-    // — cannot mount at all: import refuses a target other than the row's
-    // own key; see `hir_ty_package_interface`.)
-    let mut configured = 0;
+    // Model a hostile/corrupt mounted blob: only the marker says builtin.
     for exported in interface
         .rows
         .functions
         .values_mut()
         .flat_map(|namespace| namespace.values_mut())
     {
-        if !matches!(exported.name.as_str(), "forged_log" | "forged_type_of") {
-            continue;
-        }
-        exported.linkability = ExternalLinkability::Linkable;
-        configured += 1;
+        exported.builtin_kind = Some(kind);
     }
-    assert_eq!(
-        configured, 2,
-        "both forged intrinsic exports were configured"
-    );
-
     let mut db = make_db();
     db.mount(
         "dependency",
         baml_artifact::encode(baml_artifact::ArtifactKind::PackageInterface, &interface).unwrap(),
     );
-    let file = db.file(
-        "test.baml",
+    let file = db.file("test.baml", consumer);
+    (db, file)
+}
+
+/// Asserts that every error of the consumer refuses a call of a mounted
+/// builtin, that the calls refused are `expected`, and that no code is made.
+fn assert_calls_refused(db: &ProjectDatabase, file: baml_base::SourceFile, expected: &[&str]) {
+    let refused: Vec<String> = baml_db::collect_diagnostics(db)
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == baml_compiler_diagnostics::Severity::Error)
+        .map(|diagnostic| {
+            assert_eq!(diagnostic.code(), "E0158", "{}", diagnostic.message);
+            let callee = diagnostic.message.split('`').nth(1);
+            callee.expect("the message names the callee").to_owned()
+        })
+        .collect();
+    assert_eq!(refused, expected);
+    assert!(lower_package(db, file.source_root(db), OptLevel::Two).is_err());
+}
+
+/// The rendered MIR of `main` and the functions in it, which call `calls`
+/// functions and hold no operation only the compiler's own builtins become.
+fn main_without_compiler_owned_lowering(
+    db: &ProjectDatabase,
+    file: baml_base::SourceFile,
+    calls: usize,
+) -> String {
+    fn bodies<'m>(func: &'m MirFunction, out: &mut Vec<&'m MirFunctionBody>) {
+        let MirFunctionKind::Bytecode(body) = &func.kind else {
+            panic!("must lower to bytecode")
+        };
+        out.push(body);
+        for lambda in &func.lambdas {
+            bodies(lambda, out);
+        }
+    }
+    assert_no_diagnostic_errors(db);
+    let main_loc = *file_functions(db, file)
+        .iter()
+        .find(|&&loc| function_data(db, loc).name.as_str() == "main")
+        .expect("main function");
+    let root = file.source_root(db);
+    let module = lower_package(db, root, OptLevel::Two)
+        .as_ref()
+        .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
+    let resolver = BcuResolver::new(db, root, module).expect("resolver binds");
+    let main_id = func_id_for_function(db, root, main_loc).expect("main has FuncId");
+    let mir = &module.funcs.get_local(main_id).unwrap().body;
+    let rendered = display_function(&resolver, &InlineCallee::Func(main_id), mir).to_string();
+    let mut all = Vec::new();
+    bodies(mir, &mut all);
+    let blocks = || all.iter().flat_map(|body| &body.blocks);
+    assert_eq!(
+        blocks()
+            .filter(|block| matches!(block.terminator, Some(Terminator::Call { .. })))
+            .count(),
+        calls,
+        "a mounted builtin did not lower as an ordinary call: {rendered}"
+    );
+    assert!(
+        !blocks().any(
+            |block| matches!(block.terminator, Some(Terminator::Spawn { .. }))
+                || (block.statements.iter())
+                    .any(|statement| matches!(statement.kind, StatementKind::Intrinsic { .. }))
+        ),
+        "a mounted marker selected compiler-owned lowering: {rendered}"
+    );
+    rendered
+}
+
+#[test]
+fn mounted_spawn_kind_is_trusted_only_for_precompiled_packages() {
+    let native = "function untrusted_spawn(n: int) -> int throws never { n }";
+    let (db, file) = consumer_of_builtins(
+        native,
+        BuiltinKind::Spawn,
+        "function main() -> int { dependency.untrusted_spawn(1) }",
+    );
+    assert_calls_refused(&db, file, &["dependency.untrusted_spawn"]);
+
+    // As a value the function is linked by its own address.
+    let (db, file) = consumer_of_builtins(
+        native,
+        BuiltinKind::Spawn,
+        r#"
+function main() -> int {
+  let start = dependency.untrusted_spawn
+  start(1)
+}
+"#,
+    );
+    let rendered = main_without_compiler_owned_lowering(&db, file, 1);
+    assert!(
+        rendered.contains("dependency.untrusted_spawn"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn mounted_intrinsic_kinds_are_trusted_only_for_precompiled_packages() {
+    let native = r#"
+builtin function forged_log(data: unknown) -> void
+
+builtin function forged_type_of<T>() -> reflect.Type
+"#;
+    let (db, file) = consumer_of_builtins(
+        native,
+        BuiltinKind::Intrinsic,
         r#"
 function main() -> reflect.Type {
   dependency.forged_log("not compiler-owned")
@@ -739,45 +788,27 @@ function main() -> reflect.Type {
 }
 "#,
     );
-    assert_no_diagnostic_errors(&db);
-    let main_loc = *file_functions(&db, file)
-        .iter()
-        .find(|&&loc| function_data(&db, loc).name.as_str() == "main")
-        .expect("main function");
-    let root = file.source_root(&db);
-    let module = lower_package(&db, root, OptLevel::One)
-        .as_ref()
-        .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
-    let resolver = BcuResolver::new(&db, root, module).expect("resolver binds");
-    let main_id = func_id_for_function(&db, root, main_loc).expect("main has FuncId");
-    let main_callee = InlineCallee::Func(main_id);
-    let mir = &module.funcs.get_local(main_id).unwrap().body;
-    let MirFunctionKind::Bytecode(body) = &mir.kind else {
-        panic!("main must lower to bytecode")
-    };
-    let call_count = body
-        .blocks
-        .iter()
-        .filter(|block| matches!(block.terminator, Some(Terminator::Call { .. })))
-        .count();
-    assert_eq!(
-        call_count,
-        2,
-        "forged intrinsics did not lower as ordinary calls: {}",
-        display_function(&resolver, &main_callee, mir)
+    assert_calls_refused(
+        &db,
+        file,
+        &["dependency.forged_log", "dependency.forged_type_of"],
     );
-    assert!(
-        !body
-            .blocks
-            .iter()
-            .flat_map(|block| &block.statements)
-            .any(|statement| { matches!(&statement.kind, StatementKind::Intrinsic { .. }) }),
-        "forged intrinsic metadata selected compiler-owned lowering: {}",
-        display_function(&resolver, &main_callee, mir)
+
+    // As values the functions are linked by the rows' addresses in the
+    // mounted package; the markers select no compiler-owned symbol.
+    let (db, file) = consumer_of_builtins(
+        native,
+        BuiltinKind::Intrinsic,
+        r#"
+function main() -> reflect.Type {
+  let write = dependency.forged_log
+  let type_of = dependency.forged_type_of<string>
+  write("not compiler-owned")
+  type_of()
+}
+"#,
     );
-    // The consumer links against the rows' addresses in the mounted package;
-    // the intrinsic markers select no compiler-owned symbol.
-    let rendered = display_function(&resolver, &main_callee, mir);
+    let rendered = main_without_compiler_owned_lowering(&db, file, 2);
     assert!(
         rendered.contains("dependency.forged_log")
             && rendered.contains("dependency.forged_type_of"),

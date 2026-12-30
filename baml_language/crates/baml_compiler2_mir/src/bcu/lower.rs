@@ -441,9 +441,7 @@ fn build_package_local_inner(
         globals: SymbolTable::from_parts(local_globals, interner.global_imports),
         funcs: SymbolTable::from_parts(local_funcs, interner.func_imports),
         impl_rules,
-        global_init_order: interner.global_init_order,
         init_func: interner.init_func,
-        test_init: None,
         well_known_types,
     }
     .finish()
