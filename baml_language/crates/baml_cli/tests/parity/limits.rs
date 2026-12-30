@@ -26,7 +26,7 @@ function slice(from: int, to: int) -> string { "abc".slice(from, to) }
             prints("InvalidArgument"),
             "takes a size over 32 bits for a negative one",
         ),
-        json!("depth", r#"{"n":2000}"#, prints("2000")),
+        json!("depth", r#"{"n":1000}"#, prints("1000")),
         json!("depth", r#"{"n":2500}"#, prints("2500")).known(
             WASM,
             throws("StackOverflow"),

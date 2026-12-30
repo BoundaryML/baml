@@ -5,6 +5,7 @@ use crate::{Program, WASM, json, prints, throws};
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
 function env(name: string) -> string { baml.env.get(name) ?? "unset" }
+function has_env(name: string) -> bool { baml.env.get(name) != null }
 function ask() -> string { baml.io.input(null) }
 
 function file_url(path: string) -> string { baml.url.from_file_path(path).as_str() }
@@ -23,10 +24,10 @@ function to_zone(s: string, zone: string) -> int {
             throws("HostUnavailable"),
             "does not read stdin under Node",
         ),
-        json!("env", r#"{"name":"TZ"}"#, prints("unset")).known(
+        json!("has_env", r#"{"name":"TZ"}"#, prints("false")).known(
             WASM,
-            prints("UTC"),
-            "makes up a time zone",
+            prints("true"),
+            "sets `TZ` to the host's time zone",
         ),
         json!(
             "file_url",
