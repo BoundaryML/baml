@@ -665,15 +665,17 @@ impl<'db> SemanticIndexBuilder<'db> {
                     self.walk_expr(*elaborated, body, source_map, true);
                 }
             },
-            ast::Expr::Object {
-                fields, spreads, ..
-            } => {
+            ast::Expr::Object { members, .. } => {
                 // A field named twice explicitly is an error. A field that also
                 // comes from a `...spread` is not: explicit fields override
                 // whatever the spread supplies.
                 let mut seen_fields: FxHashMap<&Name, usize> = FxHashMap::default();
                 let mut sites_by_field: Vec<(&Name, Vec<TextRange>)> = Vec::new();
-                for field in fields {
+                for member in members {
+                    self.walk_expr(member.expr(), body, source_map, true);
+                    let Some(field) = member.as_field() else {
+                        continue;
+                    };
                     let site = source_map.object_field_name_span(expr_id, field.value);
                     match seen_fields.entry(&field.name) {
                         std::collections::hash_map::Entry::Occupied(slot) => {
@@ -684,7 +686,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                             sites_by_field.push((&field.name, vec![site]));
                         }
                     }
-                    self.walk_expr(field.value, body, source_map, true);
                 }
                 for (name, sites) in sites_by_field {
                     if sites.len() > 1 {
@@ -693,9 +694,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                             sites,
                         });
                     }
-                }
-                for spread in spreads {
-                    self.walk_expr(spread.expr, body, source_map, true);
                 }
             }
             ast::Expr::Path(path) => {

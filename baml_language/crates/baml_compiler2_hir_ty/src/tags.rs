@@ -13,8 +13,8 @@
 
 use baml_base::{LangPackage, Name, SourceFile};
 use baml_compiler2_ast::ast::{
-    self, ArrayExprElement, Expr, ExprBody, ExprId, MapExprMember, TagAttr, TagExprs,
-    TemplateSegment, TemplateTag, UnaryOp,
+    self, ArrayExprElement, Expr, ExprBody, ExprId, MapExprMember, ObjectExprMember, TagAttr,
+    TagExprs, TemplateSegment, TemplateTag, UnaryOp,
 };
 use baml_compiler2_hir::{
     body::{BodyOwnerId, LetBody},
@@ -192,46 +192,23 @@ fn resolve_object_field<'db>(
     field_name: &Name,
     visited_lets: &mut FxHashSet<LetLoc<'db>>,
 ) -> Option<(BodyOwnerId<'db>, ExprId)> {
-    enum Entry<'a> {
-        Field(&'a Name, ExprId),
-        Spread(ExprId),
-    }
-
     let owner_body = baml_compiler2_hir::body::body(db, owner);
     let expr_body = owner_body.expr_body()?;
-    let Expr::Object {
-        fields, spreads, ..
-    } = &expr_body.exprs[expr_id]
-    else {
+    let Expr::Object { members, .. } = &expr_body.exprs[expr_id] else {
         return None;
     };
 
-    let spread_positions: FxHashSet<usize> = spreads.iter().map(|s| s.position).collect();
-    let mut entries: Vec<(usize, Entry<'_>)> = Vec::with_capacity(fields.len() + spreads.len());
-    for spread in spreads {
-        entries.push((spread.position, Entry::Spread(spread.expr)));
-    }
-    let mut pos = 0usize;
-    for field in fields {
-        while spread_positions.contains(&pos) {
-            pos += 1;
-        }
-        entries.push((pos, Entry::Field(&field.name, field.value)));
-        pos += 1;
-    }
-    entries.sort_by_key(|(pos, _)| *pos);
-
-    for (_, entry) in entries.into_iter().rev() {
-        match entry {
-            Entry::Field(name, value) if *name == *field_name => {
-                return resolve_static_const_expr(db, owner, value, visited_lets);
+    for member in members.iter().rev() {
+        match member {
+            ObjectExprMember::Field(field) if field.name == *field_name => {
+                return resolve_static_const_expr(db, owner, field.value, visited_lets);
             }
-            Entry::Field(_, _) => {}
-            Entry::Spread(spread_expr_id) => {
+            ObjectExprMember::Field(_) => {}
+            ObjectExprMember::Spread(spread) => {
                 // A spread overrides every field of the class, so stop here
                 // rather than falling back to an earlier shadowed entry.
                 let (spread_owner, spread_expr) =
-                    resolve_static_const_expr(db, owner, spread_expr_id, visited_lets)?;
+                    resolve_static_const_expr(db, owner, *spread, visited_lets)?;
                 return resolve_object_field(
                     db,
                     spread_owner,
@@ -1069,31 +1046,17 @@ fn is_const_tag_expr_inner<'db, T>(
                 validated_lets,
             ),
         }),
-        Expr::Object {
-            fields, spreads, ..
-        } => {
-            fields.iter().all(|field| {
-                is_const_tag_expr_inner(
-                    db,
-                    body,
-                    field.value,
-                    inference,
-                    is_error_ty,
-                    active_lets,
-                    validated_lets,
-                )
-            }) && spreads.iter().all(|spread| {
-                is_const_tag_expr_inner(
-                    db,
-                    body,
-                    spread.expr,
-                    inference,
-                    is_error_ty,
-                    active_lets,
-                    validated_lets,
-                )
-            })
-        }
+        Expr::Object { members, .. } => members.iter().all(|member| {
+            is_const_tag_expr_inner(
+                db,
+                body,
+                member.expr(),
+                inference,
+                is_error_ty,
+                active_lets,
+                validated_lets,
+            )
+        }),
         Expr::Block {
             stmts,
             tail_expr: Some(inner),

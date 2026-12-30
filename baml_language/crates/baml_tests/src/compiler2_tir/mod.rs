@@ -268,11 +268,10 @@ pub(crate) mod support {
                 format!("{callee_str}{ty_args_str}({})", arg_strs.join(", "))
             }
             Expr::Object {
-                type_name, fields, ..
+                type_name, members, ..
             } => {
                 let tn = type_name.to_string();
-                let field_strs: Vec<String> = fields
-                    .iter()
+                let field_strs: Vec<String> = baml_compiler2_ast::ObjectExprMember::fields(members)
                     .map(|field| format!("{}: {}", field.name, expr_desc(field.value, body)))
                     .collect();
                 format!("{tn} {{ {} }}", field_strs.join(", "))
@@ -1868,19 +1867,19 @@ pub(crate) mod support {
                     format!("{callee_str}({})", arg_strs.join(", "))
                 }
                 Expr::Object {
-                    type_name, fields, ..
+                    type_name, members, ..
                 } => {
                     let tn = qualify_type_name(type_name, prefix, local_type_names);
-                    let field_strs: Vec<String> = fields
-                        .iter()
-                        .map(|field| {
-                            format!(
-                                "{}: {}",
-                                field.name,
-                                expr_desc_hir(field.value, body, prefix, local_type_names)
-                            )
-                        })
-                        .collect();
+                    let field_strs: Vec<String> =
+                        baml_compiler2_ast::ObjectExprMember::fields(members)
+                            .map(|field| {
+                                format!(
+                                    "{}: {}",
+                                    field.name,
+                                    expr_desc_hir(field.value, body, prefix, local_type_names)
+                                )
+                            })
+                            .collect();
                     format!("{tn} {{ {} }}", field_strs.join(", "))
                 }
                 Expr::Array { elements } => {

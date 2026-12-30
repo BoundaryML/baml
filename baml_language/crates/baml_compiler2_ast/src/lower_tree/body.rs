@@ -25,8 +25,8 @@ use crate::{
         ArrayExprElement, ArrayRestPat, AssignOp, AstSourceMap, BinaryOp, CallArg, CatchArm,
         CatchClause, CatchClauseKind, DefaultExprId, Expr, ExprBody, ExprId, FieldPat,
         FunctionDefaults, LambdaDef, LambdaKind, LetOrigin, LoopOrigin, MapExprMember, MatchArm,
-        ObjectExprField, Param, PatId, Pattern, SpreadField, Stmt, StmtId, TypeExpr, TypeExprKind,
-        UnaryOp,
+        ObjectExprField, ObjectExprMember, Param, PatId, Pattern, Stmt, StmtId, TypeExpr,
+        TypeExprKind, UnaryOp,
     },
     lower_cst::check_missing_type,
     lower_expr_body::{LoweringContext, strip_raw_string_delimiters, strip_string_delimiters},
@@ -1469,11 +1469,10 @@ fn object_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<ObjectLiteral>)
     }
     let type_name = baml_base::Path::new(segments);
 
-    let mut fields = Vec::new();
+    let mut members = Vec::new();
     let mut field_name_spans = Vec::new();
-    let mut spreads = Vec::new();
-    let members: Vec<_> = v.tree.list(node.members).to_vec();
-    for (position, member) in members.into_iter().enumerate() {
+    let written: Vec<_> = v.tree.list(node.members).to_vec();
+    for member in written {
         match member {
             AnyObjectMember::Field(field) => {
                 let field = *v.node(field);
@@ -1504,16 +1503,15 @@ fn object_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<ObjectLiteral>)
                 };
                 let key = Name::new(key_text);
                 field_name_spans.push((value, key_span));
-                fields.push(if explicit {
+                members.push(ObjectExprMember::Field(if explicit {
                     ObjectExprField::explicit(key, value)
                 } else {
                     ObjectExprField::shorthand(key, value)
-                });
+                }));
             }
             AnyObjectMember::Spread(spread) => {
                 if let Ok(expr) = v.node(spread).value {
-                    let expr = expression(ctx, v, expr);
-                    spreads.push(SpreadField { expr, position });
+                    members.push(ObjectExprMember::Spread(expression(ctx, v, expr)));
                 }
             }
             AnyObjectMember::Bogus(_) => {}
@@ -1523,8 +1521,7 @@ fn object_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<ObjectLiteral>)
         Expr::Object {
             type_name,
             type_args,
-            fields,
-            spreads,
+            members,
         },
         span,
     );
