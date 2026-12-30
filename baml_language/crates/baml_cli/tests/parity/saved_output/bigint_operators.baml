@@ -22,7 +22,7 @@ function mixed(a: bigint, i: int) -> string {
   `${x},${y}`
 }
 
-function main() -> string {
+function bigint_operators() -> string {
   let vs = bvals();
   let out = "";
   for (let a in vs) {
