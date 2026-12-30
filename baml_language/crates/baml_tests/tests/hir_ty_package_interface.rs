@@ -19,7 +19,7 @@ use baml_compiler2_hir_ty::{
     lower::{lower_ctx_for_file, reject_holes},
     package_interface::{
         BcuMeta, ExportedClassBody, ExportedFunction, ExportedImpl, ExportedImplOrigin,
-        ExportedType, PackageInterface, ReExport, ResolvedValue, export_interface,
+        ExportedType, ExportedValue, PackageInterface, ReExport, ResolvedValue, export_interface,
         exported_takes_self, import_interface, interface_digest, package_interface,
         reduce_ground_projections,
     },
@@ -569,6 +569,38 @@ fn a_row_under_an_unlisted_namespace_is_refused() {
     assert_eq!(
         mount_refusal(hidden),
         "the function row `app.hidden.choose` is exported under a namespace the interface does not list"
+    );
+}
+
+/// A value row is what its key says, and shares its name with no function.
+#[test]
+fn a_value_row_its_key_does_not_name_is_refused() {
+    let refusal = |namespace: &[&str], key: &str, name: &str| {
+        mount_refusal(forged_library_blob(|interface| {
+            interface
+                .values
+                .entry(namespace.iter().copied().map(Name::new).collect())
+                .or_default()
+                .insert(
+                    Name::new(key),
+                    ExportedValue {
+                        name: Name::new(name),
+                        ty: baml_type::Ty::Int,
+                    },
+                );
+        }))
+    };
+    assert_eq!(
+        refusal(&["hidden"], "X", "X"),
+        "the value row `app.hidden.X` is exported under a namespace the interface does not list"
+    );
+    assert_eq!(
+        refusal(&[], "X", "Y"),
+        "the value row exported as `app.X` claims to be `app.Y`"
+    );
+    assert_eq!(
+        refusal(&[], "choose", "choose"),
+        "the interface exports two value rows as `app.choose`"
     );
 }
 

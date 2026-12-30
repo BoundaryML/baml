@@ -483,6 +483,11 @@ fn validate_row_identities(
             rows.check_function(namespace, name, row)?;
         }
     }
+    for (namespace, values) in &interface.values {
+        for (name, row) in values {
+            rows.check_value(namespace, name, row)?;
+        }
+    }
     let mut impl_identities = FxHashSet::default();
     for row in &interface.impls {
         // The bound-list pairing and the pin-free header checked here are
@@ -794,6 +799,31 @@ impl RowChecker<'_> {
             });
         }
         self.check_callable("function", row, &ExternalCallTarget::Free { function: key })
+    }
+
+    fn check_value(
+        &self,
+        namespace: &[Name],
+        name: &Name,
+        row: &ExportedValue,
+    ) -> Result<(), ImportError> {
+        let key = self.key(namespace, name);
+        self.check_listed("value", namespace, &key)?;
+        if row.name != *name {
+            return Err(ImportError::RowIdentity {
+                kind: "value",
+                key: self.spell(&key),
+                claimed: self.spell(&self.key(namespace, &row.name)),
+            });
+        }
+        // Functions and values share one namespace of names.
+        if self.interface.lookup_function(namespace, name).is_some() {
+            return Err(ImportError::DuplicateRow {
+                kind: "value",
+                key: self.spell(&key),
+            });
+        }
+        Ok(())
     }
 
     fn check_impl(&self, row: &ExportedImpl) -> Result<(), ImportError> {
