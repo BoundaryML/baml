@@ -41,6 +41,7 @@ use baml_base::{LangItem, Name};
 use baml_base::{LangPackage, LangRoots, SourceRoot};
 use borsh::{BorshDeserialize, BorshSerialize};
 
+#[cfg(feature = "salsa")]
 use crate::{BuiltinTypeName, PrimitiveType};
 
 /// The wire's package key: which package a type is defined in, relative to the
@@ -218,6 +219,7 @@ impl<P> QualifiedTypeName<P> {
 
     /// The `[...namespace, name]` path inside the package, as borrowed
     /// strings — the builtin registries are keyed this way.
+    #[cfg(feature = "salsa")]
     fn path_in_package(&self) -> Vec<&str> {
         self.namespace
             .iter()
@@ -396,30 +398,6 @@ impl QualifiedTypeName<Package> {
             (false, false) => format!("{}.{namespace}.{}", pkg, self.name),
         }
     }
-
-    /// Return the primitive represented by a builtin companion class.
-    pub fn builtin_primitive(&self) -> Option<PrimitiveType> {
-        if self.package().as_str() != "baml" {
-            return None;
-        }
-        PrimitiveType::from_builtin_class_path(&self.path_in_package())
-    }
-
-    /// If this names a builtin `baml` companion class that has a lowercase
-    /// primitive/keyword alias, return that alias: `baml.String` → `string`,
-    /// `baml.media.Image` → `image`, `baml.json.json` → `json`. Returns `None`
-    /// for any other type (including user types and non-aliased `baml` types
-    /// such as `baml.json.JsonObject`).
-    ///
-    /// This is the single collapse rule used by the describe/hover canonical
-    /// type printer and delegates to [`BuiltinTypeName`]'s registry.
-    pub fn builtin_alias(&self) -> Option<&'static str> {
-        if self.package().as_str() != "baml" {
-            return None;
-        }
-        BuiltinTypeName::from_builtin_definition_path(&self.path_in_package())
-            .map(BuiltinTypeName::alias)
-    }
 }
 
 /// How the workspace package is spelled in addressable paths (`root.ns.Foo`):
@@ -459,7 +437,7 @@ impl fmt::Display for QualifiedTypeName<Package> {
 mod alias_tests {
     use baml_base::Name;
 
-    use crate::{PrimitiveType, QualifiedTypeName};
+    use crate::PrimitiveType;
 
     #[test]
     fn primitive_alias_class_path_roundtrips() {
@@ -482,48 +460,5 @@ mod alias_tests {
             PrimitiveType::from_builtin_class_path(&["media", "Nope"]),
             None
         );
-    }
-
-    fn baml_qtn(namespace: &[&str], name: &str) -> QualifiedTypeName {
-        QualifiedTypeName::new(
-            Name::new("baml"),
-            namespace.iter().copied().map(Name::new).collect(),
-            Name::new(name),
-        )
-    }
-
-    #[test]
-    fn builtin_alias_collapses_primitive_classes() {
-        assert_eq!(baml_qtn(&[], "String").builtin_alias(), Some("string"));
-        assert_eq!(baml_qtn(&[], "Int").builtin_alias(), Some("int"));
-        assert_eq!(baml_qtn(&["media"], "Image").builtin_alias(), Some("image"));
-        assert_eq!(baml_qtn(&["media"], "Pdf").builtin_alias(), Some("pdf"));
-    }
-
-    #[test]
-    fn builtin_primitive_recognizes_companion_classes() {
-        assert_eq!(
-            baml_qtn(&[], "String").builtin_primitive(),
-            Some(PrimitiveType::String)
-        );
-        assert_eq!(baml_qtn(&["media"], "Image").builtin_primitive(), None);
-        assert_eq!(baml_qtn(&["json"], "json").builtin_primitive(), None);
-    }
-
-    #[test]
-    fn builtin_alias_handles_json_special_case() {
-        // `json` is the `baml.json.json` type alias, not a `PrimitiveType`.
-        assert_eq!(baml_qtn(&["json"], "json").builtin_alias(), Some("json"));
-        // A non-aliased `baml.json` type collapses to nothing.
-        assert_eq!(baml_qtn(&["json"], "JsonObject").builtin_alias(), None);
-    }
-
-    #[test]
-    fn builtin_alias_ignores_user_and_unaliased_types() {
-        // User-package `String` is never collapsed.
-        let user = QualifiedTypeName::new(Name::new("user"), vec![], Name::new("String"));
-        assert_eq!(user.builtin_alias(), None);
-        // A `baml` class without a primitive alias is not collapsed.
-        assert_eq!(baml_qtn(&[], "SomethingElse").builtin_alias(), None);
     }
 }

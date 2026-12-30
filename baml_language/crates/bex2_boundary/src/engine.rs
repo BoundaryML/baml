@@ -257,10 +257,6 @@ impl CallCtl {
         true
     }
 
-    pub fn is_finished(&self) -> bool {
-        self.state().finished
-    }
-
     /// Records `handle` for a spawned root call; attaches any tokens that
     /// `link_tokens` already recorded and cancels immediately if a cancel or
     /// token fired before the handle was stored.

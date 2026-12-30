@@ -683,13 +683,6 @@ impl BexScheduler {
         self.workers[slot].preempt_requested.load(Ordering::Acquire)
     }
 
-    /// Requests preemption on a specific worker slot (exposed for tests).
-    pub fn force_preempt_slot(&self, slot: usize) {
-        if slot < self.max_workers {
-            self.request_preempt_slot(slot);
-        }
-    }
-
     /// Executes a BAML [`TrampolineFn`] inside a root [`BexTask`] on an 8 MiB
     /// guard-paged [`BexTaskStack`] with optional explicit `type_args`.
     ///

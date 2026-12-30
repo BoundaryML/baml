@@ -428,14 +428,6 @@ pub struct ProcExitHandle {
 
 #[cfg(not(baml_loom))]
 impl ProcExitHandle {
-    /// Returns the underlying [`PollDescriptor`] pointer (null if process had already exited).
-    #[inline]
-    pub fn poll_desc(&self) -> *mut PollDescriptor {
-        self.handle
-            .as_ref()
-            .map_or(std::ptr::null_mut(), OwnedPollHandle::poll_desc)
-    }
-
     /// Polls whether the tracked process has exited, registering `cx.waker()` if still running.
     pub fn poll_exit(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         if self.already_exited {
@@ -498,18 +490,6 @@ impl BexNetPoller {
             unsafe { baml_rt_io_poller_get_or_init(init_global, &raw const GLOBAL_IO_POLLER_OPS) };
         // SAFETY: `baml_rt_io_poller_get_or_init` always returns the valid singleton pointer.
         unsafe { &*raw.cast::<Self>() }
-    }
-
-    /// Returns the static [`IoPollerOps`] vtable for wiring a [`BexNetPoller`] into `BexScheduler`.
-    #[inline]
-    pub const fn io_poller_ops() -> &'static IoPollerOps {
-        &GLOBAL_IO_POLLER_OPS
-    }
-
-    /// Returns the static [`NetWaitOps`] vtable for wiring a [`BexNetPoller`] into `BexScheduler`.
-    #[inline]
-    pub const fn net_wait_ops() -> &'static NetWaitOps {
-        &GLOBAL_NET_WAIT_OPS
     }
 
     /// Registers an OS file descriptor (`fd`) for persistent edge-triggered `ReadWrite`
@@ -692,16 +672,6 @@ impl BexNetPoller {
         self.deregister_and_close_seq(pd_ptr, seq);
     }
 
-    /// Generation-checked `in_flight` increment on `(pd_ptr, expected_seq)`.
-    #[inline]
-    pub fn try_acquire_ref(pd_ptr: *mut PollDescriptor, expected_seq: u64) -> bool {
-        if pd_ptr.is_null() {
-            return false;
-        }
-        // SAFETY: `pd_ptr` is a non-moving slab pointer.
-        unsafe { &*pd_ptr }.try_acquire_ref(expected_seq)
-    }
-
     /// Decrements the `in_flight` reference count on `pd_ptr`, executing final kernel
     /// deregistration, `libc::close(fd)`, `fd_generation` bump, and slab recycle if refcount hit `0` while closed.
     #[inline]
@@ -769,16 +739,6 @@ impl BexNetPoller {
         unsafe { &*pd_ptr }.prepare(PollMode::Read)
     }
 
-    /// Lock-free hot-path helper clearing `READY_BIT` on `Write` and returning `readiness_gen`.
-    #[inline]
-    pub fn prepare_write(pd_ptr: *mut PollDescriptor) -> u64 {
-        if pd_ptr.is_null() {
-            return 0;
-        }
-        // SAFETY: Non-moving slab pointer.
-        unsafe { &*pd_ptr }.prepare(PollMode::Write)
-    }
-
     /// Polls read readiness on a raw `pd_ptr`, registering `cx.waker()` if not yet ready.
     #[inline]
     pub fn poll_read_ready(
@@ -796,32 +756,6 @@ impl BexNetPoller {
         unsafe { &*pd_ptr }
             .poll_waker_ready(
                 PollMode::Read,
-                None,
-                None,
-                0,
-                cx.waker(),
-                &self.active_waiters,
-            )
-            .0
-    }
-
-    /// Polls write readiness on a raw `pd_ptr`, registering `cx.waker()` if not yet ready.
-    #[inline]
-    pub fn poll_write_ready(
-        &self,
-        pd_ptr: *mut PollDescriptor,
-        cx: &mut Context<'_>,
-    ) -> Poll<io::Result<()>> {
-        if pd_ptr.is_null() {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "null PollDescriptor",
-            )));
-        }
-        // SAFETY: Non-moving slab pointer.
-        unsafe { &*pd_ptr }
-            .poll_waker_ready(
-                PollMode::Write,
                 None,
                 None,
                 0,

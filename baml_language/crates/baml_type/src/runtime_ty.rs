@@ -34,19 +34,9 @@ impl<N: Clone> RuntimeTy<N> {
         RuntimeTy::Int
     }
 
-    /// `float` with default attributes.
-    pub fn float() -> Self {
-        RuntimeTy::Float
-    }
-
     /// `string` with default attributes.
     pub fn string() -> Self {
         RuntimeTy::String
-    }
-
-    /// `bool` with default attributes.
-    pub fn bool() -> Self {
-        RuntimeTy::Bool
     }
 
     /// `null` with default attributes.
@@ -191,11 +181,6 @@ impl<N: Clone> RuntimeTy<N> {
             | RuntimeTy::AssociatedTypeProjection { .. }
             | RuntimeTy::Unknown => false,
         }
-    }
-
-    /// True if this is a union that includes `null` — i.e. an optional type.
-    pub fn is_nullable_union(&self) -> bool {
-        matches!(self, RuntimeTy::Union(members) if members.iter().any(RuntimeTy::is_null))
     }
 
     /// The members of this type: a union's, with nested unions spliced in
@@ -646,7 +631,6 @@ mod tests {
         let interned: RuntimeTy<u32> =
             RuntimeTy::optional(RuntimeTy::list(RuntimeTy::<u32>::int()));
         assert_eq!(interned.strip_null(), RuntimeTy::list(RuntimeTy::int()));
-        assert!(interned.is_nullable_union());
 
         // Nominal construction stays name-only: a head built from a `&str` is a
         // name, so it has no meaning at an interned head.

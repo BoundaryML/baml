@@ -15,7 +15,7 @@ use baml_mir_linker::{LinkedMirProgram, PackageKind};
 
 use crate::reach::{CompiledFuncSpec, NamedType, ReachableSet};
 
-/// A plain `spawn { body }` found by [`match_plain_spawn`].
+/// A plain `spawn { body }` found by [`match_plain_spawn_with_counts`].
 #[derive(Debug, Clone)]
 pub struct PlainSpawnMatch {
     /// The body closure operand stored into the `Plan`.
@@ -66,28 +66,8 @@ pub fn pack_plan_slots(generics: usize, fields: [usize; 6]) -> u64 {
     })
 }
 
-/// Detects a modifier-free `spawn { body }` where `Plan.new` was inlined in
-/// `bb_idx` as `AggregateKind::Class(Plan, [body, _, [], [], false])` and
-/// immediately consumed by `Terminator::Spawn { plan, .. }` with no other
-/// non-drop references to the `Plan` local (or its empty `[]` array locals).
-pub fn match_plain_spawn(
-    program: &LinkedMirProgram,
-    reach: &ReachableSet,
-    body: &MirFunctionBody,
-    bb_idx: usize,
-) -> Option<PlainSpawnMatch> {
-    if !matches!(
-        body.blocks[bb_idx].terminator,
-        Some(Terminator::Spawn { .. })
-    ) {
-        return None;
-    }
-    let counts = count_all_local_non_drop_mentions(body);
-    match_plain_spawn_with_counts(program, reach, body, bb_idx, &counts)
-}
-
-/// Like [`match_plain_spawn`], reusing precomputed per-local mention counts
-/// from [`count_all_local_non_drop_mentions`] so functions with many spawns
+/// Matches a plain `spawn { body }` terminator, reusing precomputed per-local
+/// mention counts from [`count_all_local_non_drop_mentions`] so functions with many spawns
 /// stay O(N) instead of O(N^2).
 pub fn match_plain_spawn_with_counts(
     program: &LinkedMirProgram,
@@ -254,32 +234,6 @@ pub fn count_all_local_non_drop_mentions(body: &MirFunctionBody) -> Vec<usize> {
         let ControlFlow::Continue(()) = v.visit_block(bb);
     }
     v.counts
-}
-
-/// Counts non-drop, non-landing mentions of `target` in `body`.
-pub fn count_local_non_drop_mentions(body: &MirFunctionBody, target: Local) -> usize {
-    struct Mentions {
-        target: Local,
-        count: usize,
-    }
-    impl MirVisitor<'_> for Mentions {
-        fn visit_place(&mut self, place: &Place, use_: PlaceUse) -> ControlFlow<Infallible> {
-            if use_ == PlaceUse::Drop {
-                return ControlFlow::Continue(());
-            }
-            self.super_place(place, use_)
-        }
-
-        fn visit_local(&mut self, local: &Local, use_: LocalUse) -> ControlFlow<Infallible> {
-            self.count += usize::from(*local == self.target && use_ != LocalUse::Landing);
-            ControlFlow::Continue(())
-        }
-    }
-    let mut v = Mentions { target, count: 0 };
-    for bb in &body.blocks {
-        let ControlFlow::Continue(()) = v.visit_block(bb);
-    }
-    v.count
 }
 
 /// Resolves the method index of `method_name` on interface `iface_tid`.

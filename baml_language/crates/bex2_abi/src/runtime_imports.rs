@@ -129,16 +129,6 @@ pub struct RuntimeImport {
     pub availability: Availability,
 }
 
-impl RuntimeImport {
-    pub const fn is_safepoint(&self) -> bool {
-        self.effects.may_collect() || self.effects.may_suspend()
-    }
-
-    pub const fn collects_in_place(&self) -> bool {
-        self.effects.may_collect() && !self.effects.may_suspend()
-    }
-}
-
 impl RtImport {
     pub const fn entry(self) -> &'static RuntimeImport {
         &RUNTIME_IMPORTS[self as usize]
@@ -150,10 +140,6 @@ impl RtImport {
 
     pub const fn effects(self) -> Effects {
         self.entry().effects
-    }
-
-    pub const fn kind(self) -> RtKind {
-        self.entry().kind
     }
 
     pub const fn ret(self) -> RtRet {

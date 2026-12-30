@@ -4,9 +4,8 @@
 #![allow(unsafe_code, clippy::cast_possible_truncation)]
 
 use bex2_heap::{
-    FrameSlot, GrowOnlyRegions, MIN_MAX_HEAP_BYTES, REGION_ALIGN, RootVisitor, SiteDesc,
-    SiteRegistry, SiteTable, SiteTableError, SlotKind, WASM_PAGE_SIZE, encode_site_table,
-    split_heap_budget, walk_frame_stack_in,
+    FrameSlot, GrowOnlyRegions, RootVisitor, SiteDesc, SiteRegistry, SiteTable, SiteTableError,
+    SlotKind, WASM_PAGE_SIZE, encode_site_table, walk_frame_stack_in,
 };
 use bex2_heap_types::Value;
 
@@ -175,27 +174,7 @@ fn walk_of_a_full_stack_visits_every_frame() {
     assert_eq!(c.0, 256);
 }
 
-// ── Heap budget and grow-only regions ───────────────────────────────────────
-
-#[test]
-fn budget_split_at_the_edges() {
-    const MIB: usize = 1024 * 1024;
-    for max in [
-        MIN_MAX_HEAP_BYTES - 1,
-        MIN_MAX_HEAP_BYTES,
-        MIN_MAX_HEAP_BYTES + 1,
-        MIN_MAX_HEAP_BYTES + REGION_ALIGN - 1,
-        (u32::MAX as usize) & !(REGION_ALIGN - 1),
-        u32::MAX as usize,
-        usize::MAX,
-    ] {
-        let (n, o, l) = split_heap_budget(max);
-        assert!((2 * REGION_ALIGN..=64 * MIB).contains(&n), "{max}");
-        assert!(o >= REGION_ALIGN && l >= REGION_ALIGN, "{max}");
-        assert_eq!((n + o + l) % REGION_ALIGN, 0);
-        assert!(n + o + l <= max.max(MIN_MAX_HEAP_BYTES));
-    }
-}
+// ── Grow-only regions ───────────────────────────────────────
 
 #[test]
 fn reused_region_is_reported_for_zero_fill_and_best_fit_is_not_required() {

@@ -30,12 +30,6 @@ impl BuiltinFile {
     pub fn virtual_path(&self) -> String {
         format!("<builtin>/{}/{}", self.package, self.relative_path)
     }
-
-    /// The namespace of this file within its package.
-    /// e.g. `"env/env.baml"` → `["env"]`, `"containers.baml"` → `[]`.
-    pub fn namespace_path(&self) -> Vec<baml_base::Name> {
-        baml_base::namespace::namespace_path(std::path::Path::new(self.relative_path))
-    }
 }
 
 /// Absolute path to the `baml_std/` source tree, captured at compile time via

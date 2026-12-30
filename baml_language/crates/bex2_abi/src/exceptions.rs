@@ -506,12 +506,6 @@ pub fn lookup_compiled_fn_symbol(pc: usize) -> Option<(&'static [u8], usize)> {
     Some((name, offset))
 }
 
-/// Installs a process-wide PC symbol fallback resolver, unconditionally
-/// overriding any previously registered resolver.
-pub fn register_symbol_resolver(resolver: SymbolResolverFn) {
-    SYMBOL_RESOLVER.store(resolver as *mut (), Ordering::Release);
-}
-
 /// Installs a default process-wide PC symbol fallback resolver only when the
 /// host has not already registered one (never overrides host-configured naming
 /// or redaction policies).
@@ -979,12 +973,6 @@ impl OSWorker {
         let live_exc = self.get_root(r_exc);
         self.pop_roots_to(mark);
         (live_exc, ctx)
-    }
-
-    /// Allocates `(panic_instance, Context)` chained onto the current `handling_ctx`.
-    pub fn build_panic_with_context(&mut self, panic: RtPanic<'_>) -> (Value, Value) {
-        let cause = self.ext.handling_ctx;
-        self.build_panic_with_cause(panic, cause)
     }
 
     /// Raises an arbitrary BAML value as a new exception, eagerly attaching a

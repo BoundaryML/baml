@@ -82,32 +82,6 @@ const _: () = assert!(std::mem::size_of::<ImmediateValue>() == std::mem::size_of
 
 impl ImmediateValue {
     pub const NULL: Self = Self(Value::NULL);
-    pub const OMITTED: Self = Self(Value::OMITTED);
-
-    #[inline]
-    pub const fn boolean(v: bool) -> Self {
-        Self(Value::boolean(v))
-    }
-
-    #[inline]
-    pub const fn int(v: i64) -> Self {
-        Self(Value::int(v))
-    }
-
-    #[inline]
-    pub const fn float(v: f64) -> Self {
-        Self(Value::float(v))
-    }
-
-    /// Converts `val` into an [`ImmediateValue`] if `!val.is_object()`.
-    #[inline]
-    pub const fn try_from_value(val: Value) -> Option<Self> {
-        if val.is_object() {
-            None
-        } else {
-            Some(Self(val))
-        }
-    }
 
     #[inline]
     pub const fn into_value(self) -> Value {

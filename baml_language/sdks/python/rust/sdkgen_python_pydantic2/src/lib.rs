@@ -27,7 +27,7 @@ use std::{
 };
 
 pub use baml_sdkgen_types::{ClientMode, NamingConvention, OutputType};
-use baml_sdkgen_types::{Name, RuntimeImport, Symbol, SymbolPool, public_interface_tokens};
+use baml_sdkgen_types::{Name, RuntimeImport, SymbolPool, public_interface_tokens};
 pub use names::{IdentifierRename, IdentifierRenameReason};
 
 use crate::{
@@ -782,27 +782,12 @@ fn render_baml_source_files(files: &[UserBamlFile]) -> String {
 /// round-trips through `ast.literal_eval` and is byte-identical.
 pub(crate) use baml_sdkgen_types::quoted_string as py_string;
 
-/// Return the `cg::Name` that keys a given symbol in the pool. Not
-/// load-bearing today (we iterate `pool.keys()` directly), but kept
-/// near the emitter for symmetry with `SymbolPool`.
-#[allow(dead_code)]
-fn symbol_name(sym: &Symbol) -> Option<&Name> {
-    match sym {
-        Symbol::Class(c) => Some(&c.name),
-        Symbol::Enum(e) => Some(&e.name),
-        Symbol::TypeAlias(t) => Some(&t.name),
-        // `Function.name` is a bare `baml_base::Name`; the pool key is
-        // authoritative. Return None so callers keep using keys.
-        Symbol::Function(_) | Symbol::Interface(_) => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use baml_base::Name as BaseName;
     use baml_sdkgen_types::{
         Class, ClassProperty, DefaultLiteral, Enum, EnumVariant, Function, FunctionArgument,
-        FunctionArgumentDefault, Origin, Ty, TypeAlias,
+        FunctionArgumentDefault, Origin, Symbol, Ty, TypeAlias,
     };
     use pretty_assertions::{assert_eq, assert_ne};
 

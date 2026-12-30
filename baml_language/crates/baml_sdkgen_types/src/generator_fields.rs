@@ -68,12 +68,6 @@ impl OutputType {
             }
         }
     }
-
-    /// Whether this target supports `backend = "native"` (`baml build --shared`).
-    pub const fn supports_native_backend(self) -> bool {
-        let _ = self;
-        true
-    }
 }
 
 /// Which runtime a generated SDK calls. Surfaces as `backend = "native"` in a
@@ -116,14 +110,6 @@ impl NamingSupport {
             | Self::Either {
                 default: convention,
             } => convention,
-        }
-    }
-
-    /// Whether a manifest may name `convention`.
-    pub fn supports(self, convention: NamingConvention) -> bool {
-        match self {
-            Self::Only(only) => only == convention,
-            Self::Either { .. } => true,
         }
     }
 }
@@ -212,7 +198,6 @@ mod tests {
             let mode_support = output_type.client_mode_support();
             assert_eq!(generator.output_type, output_type);
             assert_eq!(generator.naming_convention, support.default_convention());
-            assert!(support.supports(generator.naming_convention));
             assert_eq!(generator.client_mode, mode_support.default_mode());
             if let Some(mode) = generator.client_mode {
                 assert!(mode_support.supports(mode));
