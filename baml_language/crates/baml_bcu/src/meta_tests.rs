@@ -42,7 +42,7 @@ fn sample_meta() -> BcuMeta {
     root_types.insert(
         Name::new("Show"),
         ExportedType::Interface {
-            qtn: own_show.clone(),
+            qtn: own_show,
             docstring: None,
             self_param,
             generic_params: Vec::new(),
@@ -105,7 +105,7 @@ fn sample_meta() -> BcuMeta {
                 docstring: None,
                 params: vec![FunctionParamTy {
                     name: Some(Name::new("self")),
-                    ty: Ty::Class(own_user.clone(), Box::new([Ty::TypeVar(t_param.clone())])),
+                    ty: Ty::Class(own_user, Box::new([Ty::TypeVar(t_param.clone())])),
                     mode: FunctionParamMode::Required,
                 }],
                 return_type: Ty::TypeVar(t_param.clone()),
