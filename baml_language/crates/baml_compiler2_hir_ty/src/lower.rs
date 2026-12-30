@@ -2978,41 +2978,58 @@ fn judge_constraint_head(
     bound: TypeRefId,
     out: &mut Vec<(text_size::TextRange, crate::diagnostics::TirTypeError)>,
 ) {
-    use crate::diagnostics::TirTypeError;
     let (lowered, diagnostics) =
         ctx.lower_type_ref_at_with_diagnostics(store, bound, TypePosition::ConstraintHead);
     extend_lowering_diagnostics(out, source_map, diagnostics);
-    match &lowered {
-        LoweringTy::Interface(qtn, ..)
-            if qtn.is_lang_root_type(
+    let (_, errors) = judge_lowered_constraint_head(db, &lowered);
+    out.extend(
+        errors
+            .into_iter()
+            .map(|error| (source_map.span(bound), error)),
+    );
+}
+
+/// The rules a LOWERED constraint head must satisfy: it is an interface, not
+/// the reflection-only `reflect.AnyFunction`, and every associated type it
+/// pins meets the bound the interface declares on that member.
+///
+/// Returns the interface the head constrains by (`None` when it is not usable
+/// as a bound) and the violations. A head with a violating pin still
+/// constrains, so the mistake is reported once, at the bound.
+///
+/// Declared bounds ([`judge_constraint_head`]) and the bounds of a body's
+/// `let type T extends I = …` both judge here. They differ only in how the
+/// head is lowered and where its errors are reported.
+pub(crate) fn judge_lowered_constraint_head(
+    db: &dyn baml_compiler2_hir::Db,
+    lowered: &LoweringTy,
+) -> (
+    Option<baml_type::Interface>,
+    Vec<crate::diagnostics::TirTypeError>,
+) {
+    use crate::diagnostics::TirTypeError;
+    let plain = reject_holes(lowered);
+    match plain.as_interface() {
+        Some(bound)
+            if bound.name.is_lang_root_type(
                 baml_compiler2_hir::package::lang_roots(db),
                 baml_base::LangPackage::Reflect,
                 "AnyFunction",
             ) =>
         {
-            out.push((
-                source_map.span(bound),
-                TirTypeError::BuiltinInterfaceNotABound {
-                    interface: qtn.clone(),
-                },
-            ));
+            let error = TirTypeError::BuiltinInterfaceNotABound {
+                interface: bound.name,
+            };
+            (None, vec![error])
         }
-        LoweringTy::Interface(..) => {
-            for error in bound_binding_violations(db, &reject_holes(&lowered)) {
-                out.push((source_map.span(bound), error));
-            }
-        }
-        // The lowering above already reported why the head is an error;
-        // a shape complaint on top would name the same mistake twice.
-        _ if lowered.contains_error() => {}
-        _ => {
-            out.push((
-                source_map.span(bound),
-                TirTypeError::GenericBoundNotInterface {
-                    bound: reject_holes(&lowered),
-                },
-            ));
-        }
+        Some(bound) => (Some(bound), bound_binding_violations(db, &plain)),
+        // The lowering already reported why the head is an error; a shape
+        // complaint on top would name the same mistake twice.
+        None if lowered.contains_error() => (None, Vec::new()),
+        None => (
+            None,
+            vec![TirTypeError::GenericBoundNotInterface { bound: plain }],
+        ),
     }
 }
 
