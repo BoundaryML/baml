@@ -1,0 +1,415 @@
+//! `default.member` delegation, and associated types reached through a
+//! `requires` chain that crosses into the library.
+
+use super::{accepts, assert_same, rejects};
+
+#[test]
+fn default_reaches_the_interface_body() {
+    let library = r#"
+interface Fielded {
+    label: string
+    function up(self) -> string throws never { self.label }
+    function same<T>(self, t: T) -> T throws never { t }
+    function required(self) -> int throws never
+}
+interface Conv<K> {
+    type Out = K
+    function id(self, k: K) -> K throws never { k }
+    function none(self) -> Self.Out[] throws never { [] }
+}
+interface Fails { function run(self) -> int throws string { throw "no" } }
+interface Static { function make() -> int throws never { 1 } }
+"#;
+    accepts(
+        library,
+        r#"
+class A {
+    label: string
+    implements app.Fielded {
+        function up(self) -> string throws never {
+            let f = default.up
+            f() + default.label + default.up()
+        }
+        function same<T>(self, t: T) -> T throws never { default.same<T>(default.same(t)) }
+        function required(self) -> int throws never { 1 }
+    }
+}
+class B<X> { x: X }
+implements<X> app.Conv<X[]> for B<X> {
+    type Out = int
+    function id(self, k: X[]) -> X[] throws never { default.id(k) }
+    function none(self) -> int[] throws never { default.none() }
+}
+class C { implements app.Fails { function run(self) -> int throws string { default.run() + 1 } } }
+class D {
+    implements app.Static {
+        function make() -> int throws never {
+            let f = default.make
+            f() + default.make()
+        }
+    }
+}
+function main(a: A) -> string throws never { a.up() }
+"#,
+    );
+    // The standard library's interfaces are served too in a runtime compile.
+    accepts(
+        library,
+        r#"
+class S { implements baml.ToString { function to_string(self) -> string throws never { default.to_string() } } }
+class R {
+    implements baml.random.Rng {
+        function random(self, bytes: int) -> uint8array throws never { baml.random.SystemRandom.get().random(bytes) }
+        function random_int(self) -> int throws never { default.random_int() }
+    }
+}
+"#,
+    );
+    // A required method has no body to delegate to, and a mistyped call of
+    // one that does is still checked.
+    rejects(
+        library,
+        r#"
+class A {
+    label: string
+    implements app.Fielded {
+        function up(self) -> string throws never { default.nope() }
+        function same<T>(self, t: T) -> T throws never { default.same(1) }
+        function required(self) -> int throws never { default.required() }
+    }
+}
+class C { implements app.Fails { function run(self) -> int throws never { default.run() } } }
+"#,
+        &["E0003", "E0001", "E0003", "E0096"],
+    );
+}
+
+const RECEIVER: &str = r#"
+interface F {
+    n: int
+    function use(self) -> int throws never { 1 }
+    function gen<T>(self, t: T) -> T throws never { t }
+    function pick(self, d: int = 1) -> int throws never { d }
+    function make() -> int throws never { 1 }
+    function text(self) -> string throws never { "" }
+}
+"#;
+
+#[test]
+fn default_in_a_lambda_captures_the_methods_self() {
+    accepts(
+        RECEIVER,
+        r#"
+class C {
+    n: int
+    implements app.F {
+        function use(self) -> int throws never {
+            let call = () -> { default.use() }
+            let value = () -> { let v = default.use
+                v() }
+            let field = () -> { default.n }
+            let nested = () -> { let inner = () -> { default.gen(default.n) }
+                inner() }
+            let both = () -> { default.n + self.n }
+            call() + value() + field() + nested() + both()
+        }
+        function pick(self, d: int = default.use() + default.n) -> int throws never { d }
+        function make() -> int throws never { (() -> { default.make() })() }
+        function text(self) -> string throws never { (() -> { `${default.n} ${default.use()}` })() }
+    }
+}
+"#,
+    );
+    // Neither name has to mean the receiver where the lambda is written.
+    accepts(
+        RECEIVER,
+        r#"
+class C {
+    n: int
+    implements app.F {
+        function use(self) -> int throws never {
+            let self = "x"
+            let receiver = () -> int { default.n + default.use() + self.length() }
+            let default = "abc"
+            let local = () -> { default.length() }
+            receiver() + local()
+        }
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn default_field_reads_the_interfaces_field_not_the_classs() {
+    accepts(
+        RECEIVER,
+        r#"
+class C {
+    n: string
+    m: int
+    implements app.F {
+        n as m
+        function use(self) -> int throws never { default.n + (() -> { default.n })() }
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn default_needs_a_receiver_for_what_reads_self() {
+    rejects(
+        RECEIVER,
+        r#"
+class A { n: int implements app.F { function make() -> int throws never { default.use() } } }
+class B { n: int implements app.F { function make() -> int throws never { default.n } } }
+class C { n: int implements app.F { function make() -> int throws never { (() -> { default.n })() } } }
+class D {
+    n: int
+    implements app.F { function make() -> int throws never { let f = default.use
+        f() } }
+}
+"#,
+        &["E0003", "E0003", "E0003", "E0003"],
+    );
+}
+
+const CHAIN: &str = r#"
+interface It { type Item function one(self) -> Self.Item throws never }
+interface It2 requires It { }
+interface Shadow requires It { type Item function two(self) -> Self.Item throws never }
+interface ItB { type Item function b(self) -> Self.Item throws never }
+"#;
+
+#[test]
+fn an_associated_type_resolves_through_a_local_interface() {
+    accepts(
+        CHAIN,
+        r#"
+interface L requires app.It2 { function l(self) -> Self.Item throws never { self.one() } }
+interface Q requires app.It2 { function q(self) -> (Self as app.It).Item throws never { self.one() } }
+function f<T extends L>(t: T) -> T.Item throws never { t.one() }
+function g<T extends Q>(t: T) -> (T as app.It).Item throws never { t.one() }
+
+interface Pinned requires app.It<Item = int> { function p(self) -> Self.Item throws never { 1 } }
+function h<T extends Pinned>(t: T) -> T.Item throws never { t.one() + 1 }
+function i(t: (Pinned as app.It).Item) -> int throws never { t }
+"#,
+    );
+    // The nearest declaration shadows the one it builds on.
+    accepts(
+        CHAIN,
+        r#"
+interface L requires app.Shadow { function l(self) -> Self.Item throws never { self.two() } }
+function f<T extends L>(t: T) -> T.Item throws never { t.two() }
+function g<T extends app.Shadow>(t: T) -> T.Item throws never { t.two() }
+"#,
+    );
+    // One declarer reached twice is one declarer; two are an ambiguity, and
+    // each mistake is reported once.
+    accepts(
+        CHAIN,
+        "function f<T extends app.It & app.It2>(t: T) -> T.Item throws never { t.one() }",
+    );
+    rejects(
+        CHAIN,
+        r#"
+interface Both requires app.It2, app.ItB { function l(self) -> Self.Item throws never }
+function f<T extends Both>(t: T, x: T.Item) -> int throws never { 1 }
+function g<T extends app.It & app.ItB>(t: T) -> T.Item { t.one() }
+function h<T extends Both>(t: T) -> int throws T.Nope { 1 }
+function i<T extends Both>(t: T) -> (T as app.ItB).Item throws never { t.one() }
+"#,
+        &["E0001", "E0001", "E0001", "E0002", "E0001"],
+    );
+}
+
+#[test]
+fn a_required_default_stays_open_under_a_bound() {
+    let library = r#"
+interface Er { type Err = never function go(self) -> int throws Self.Err }
+interface Er2 requires Er { }
+interface Es { type Err = string function z(self) -> Self.Err throws never }
+interface Es2 requires Es { }
+interface Eg<T> { type Err = T }
+interface Eg2<T> requires Eg<T> { function z(self) -> Self.Err throws never }
+"#;
+    accepts(
+        library,
+        r#"
+interface L requires app.Es2 { }
+function a<T extends app.Er2>(t: T) -> int throws T.Err { t.go() }
+function b<T extends app.Es2>(t: T) -> T.Err throws never { t.z() }
+function c<T extends app.Eg2<string>>(t: T) -> T.Err throws never { t.z() }
+function d<T extends L>(t: T) -> T.Err throws never { t.z() }
+"#,
+    );
+    // An implementor may pick another type, so the default is not a fact.
+    rejects(
+        library,
+        r#"
+function a<T extends app.Er2>(t: T) -> int throws never { t.go() }
+function b<T extends app.Es2>(t: T) -> string throws never { t.z() }
+"#,
+        &["E0096", "E0001"],
+    );
+    // The bound's subject, not the bound itself, is what the required
+    // interface's pins project from.
+    accepts(
+        library,
+        r#"
+function a<T extends baml.iter.Iterator>(t: T) -> T.Item[] throws never { [] }
+function q<T extends baml.iter.Iterator>(t: T) -> unknown throws (T as baml.iter.Iterable).Error { t.next() }
+interface Itr requires baml.iter.Iterator { function k(self) -> Self.Item[] throws never }
+function b<T extends Itr>(t: T) -> T.Item[] throws never { t.k() }
+interface Ints requires baml.iter.Iterable<Item = int> { }
+function k<T extends Ints>(t: T) -> (T as baml.iter.Iterable).Item throws never { 1 }
+"#,
+    );
+}
+
+#[test]
+fn a_requires_clause_may_name_a_sibling_targets_member() {
+    let library = r#"
+interface It { type Item function one(self) -> Self.Item throws never }
+interface P<X> { function p(self) -> X throws never }
+interface Q { type R function q(self) -> Self.R throws never }
+"#;
+    accepts(
+        library,
+        r#"
+interface A requires app.It, app.P<Self.Item> { function a(self) -> Self.Item throws never { self.p() } }
+interface B requires app.Q<R = Self.Item>, app.It { function b(self) -> Self.Item throws never { self.q() } }
+interface C<T extends app.P<Self.Item>> requires app.It { function c(self, t: T) -> Self.Item throws never { t.p() } }
+function f<T extends B>(t: T) -> T.Item throws never { t.q() }
+"#,
+    );
+    rejects(
+        library,
+        "interface Loop requires app.It<Item = Self.Item[]> { function l(self) -> int throws never }",
+        &["E0147"],
+    );
+    rejects(
+        library,
+        "interface Loop requires app.It<Item = Self.Item> { function l(self) -> int throws never }",
+        &["E0147"],
+    );
+    // A clause already reported for what it spells is reported once.
+    rejects(library, "interface Hole requires _ { }", &["E0147"]);
+}
+
+#[test]
+fn an_existentials_default_reads_through_what_it_requires() {
+    let declarations = r#"
+interface G { type Out = int }
+interface G1 requires G { type Mid = Self.Out? }
+interface G2 requires G1 { type Q = Self.Mid[] }
+interface S requires G<Out = string> { type Q = Self.Out[] }
+"#;
+    // Declared in the consumer, then in the library.
+    accepts(
+        "",
+        &format!(
+            r#"{declarations}
+interface P requires G {{ type Q = Self.Out }}
+function f(x: (G2 as G2).Q) -> (int?)[] throws never {{ x }}
+function g(x: (G2 as G1).Mid) -> int? throws never {{ x }}
+function h(x: (P as P).Q) -> int throws never {{ x + 1 }}
+function main() -> int throws never {{ h(1) }}
+"#
+        ),
+    );
+    accepts(
+        declarations,
+        r#"
+interface L requires app.G2 { type Z = float }
+interface M requires app.S<Q = Self.Z[]> { type Z = float }
+function f(x: (L as app.G2).Q) -> (int?)[] throws never { x }
+function g(x: (app.G2 as app.G2).Q) -> (int?)[] throws never { x }
+function h(x: (app.S as app.S).Q) -> string[] throws never { x }
+function i(x: (app.G2<Q = bool> as app.G).Out) -> int throws never { x }
+function j(x: (M as app.S).Q) -> float[] throws never { x }
+"#,
+    );
+    // The spelling without a qualifier is available under a bound, whose
+    // implementor may override every one of them.
+    accepts(
+        declarations,
+        r#"
+interface L requires app.G2 { }
+function f<T extends L>(t: T, x: T.Q) -> (T as app.G2).Q throws never { x }
+"#,
+    );
+    rejects(
+        declarations,
+        r#"
+interface L requires app.G2 { }
+function f<T extends L>(t: T, x: T.Q) -> (int?)[] throws never { x }
+"#,
+        &["E0001"],
+    );
+}
+
+/// `I0` declares `Item`, and each of `I1..=depth` requires the one before it.
+fn chain(depth: usize, last_body: &str) -> String {
+    let link = |i: usize| {
+        let body = if i == depth { last_body } else { "" };
+        format!("interface I{i} requires I{} {{ {body} }}\n", i - 1)
+    };
+    std::iter::once("interface I0 { type Item }\n".to_owned())
+        .chain((1..=depth).map(link))
+        .collect()
+}
+
+#[test]
+fn a_long_requires_chain_is_followed_to_its_end() {
+    let consumer = |depth: usize| {
+        format!(
+            r#"
+interface L requires app.I{depth} {{ }}
+function f<T extends L>(t: T, x: T.Item) -> T.Item throws never {{ x }}
+"#
+        )
+    };
+    // The redeclared member shadows the first one, however far apart.
+    accepts(&chain(9, "type Item"), &consumer(9));
+    accepts(&chain(70, ""), &consumer(70));
+    accepts(&chain(70, "type Item"), &consumer(70));
+    // Two members neither of which shadows the other: the whole chain is
+    // searched to say so.
+    rejects(
+        &format!("{}interface Other {{ type Item }}", chain(30, "type Item")),
+        "function f<T extends app.I30 & app.Other>(t: T, x: T.Item) -> int throws never { 1 }",
+        &["E0001"],
+    );
+    // A cycle whose arguments grow still ends.
+    rejects(
+        "",
+        r#"
+interface A requires B<int> { type X }
+interface B<T> requires C<T[]> { type Y }
+interface C<T> requires B<T[]> { }
+function f<T extends A>(t: T, y: T.Y) -> T.Y throws never { y }
+"#,
+        &["E0118", "E0118"],
+    );
+}
+
+#[test]
+fn an_ambiguous_projection_says_so_and_how_to_resolve_it() {
+    let shapes = assert_same(
+        "interface Iter { type Item } interface Reader { type Item }",
+        "function bad<S extends app.Iter & app.Reader>(s: S, x: S.Item) -> int throws never { 1 }",
+    );
+    let [message] = shapes.source.diagnostics.as_slice() else {
+        panic!("{:#?}", shapes.source.diagnostics);
+    };
+    for phrase in [
+        "ambiguous associated type `Item`",
+        "ambiguous associated type projection",
+        "qualify the projection",
+    ] {
+        assert!(message.contains(phrase), "{message}");
+    }
+}

@@ -8028,44 +8028,40 @@ impl<'db> InferenceContext<'db> {
     /// implementation (Java's `I.super.m()`): resolved on the enclosing
     /// implements block's interface with `Self` = the implementor,
     /// restricted to DEFAULT-BODIED members (a required signature has
-    /// no body to delegate to).
+    /// no body to delegate to). In a method without `self` there is no
+    /// receiver, so only `self`-less defaults resolve.
     fn default_member(
         &mut self,
         member: &baml_type::Name,
     ) -> Option<crate::method_resolution::InterfaceMember<'db>> {
         let (target, self_ty) = self.default_receiver_target()?;
-        // BUG: only a SOURCE interface's default is reachable here. An impl
-        // of a MOUNTED interface cannot delegate to that interface's default
-        // body (`default.m()` reports E0003, unresolved name), although the
-        // exported row carries the method and the runtime loader binds a
-        // mounted default body (`DeclPath::InterfaceBody(BodyKey::Default)`
-        // at the mount's dependency slot) — resolve the member from the row.
-        let Some(baml_compiler2_hir::contributions::Definition::Interface(interface)) =
-            self.facts.definition_of(&target.name)
-        else {
-            return None;
-        };
         // The interface side must give the member MEANING: a declared
         // field (contract state, read through the interface view) or a
         // default-bodied method (delegation). Bodyless required methods
         // have nothing to delegate to.
-        let data = baml_compiler2_hir::item_data::interface_data(self.db, interface);
-        let provided = data.fields.iter().any(|field| field.name == *member)
-            || data.methods.iter().any(|&method| {
-                baml_compiler2_hir::item_data::function_has_body(self.db, method)
-                    && baml_compiler2_hir::item_data::function_data(self.db, method).name == *member
-            });
-        if !provided {
+        let is_field = matches!(
+            crate::layout::interface_ref_of(self.db, &target.name)
+                .and_then(|interface| crate::layout::interface_member(self.db, interface, member)),
+            Some(crate::layout::InterfaceMember::Field { .. })
+        );
+        if !is_field
+            && crate::impls::interface_default_body(self.db, &target.name, member).is_none()
+        {
             return None;
         }
-        crate::method_resolution::member_on_interface(
+        let resolved = crate::method_resolution::member_on_interface(
             self.db,
             &self.facts,
             &target,
             &self_ty,
             member,
             false,
-        )
+        )?;
+        let has_receiver = self
+            .owner_function()
+            .is_some_and(|function| callable_takes_self(self.db, DeclRef::Source(function)));
+        (has_receiver || (!is_field && !self.interface_member_takes_self(&resolved)))
+            .then_some(resolved)
     }
 
     /// An interface member in CALLEE position: a default method's OWN
@@ -8488,6 +8484,23 @@ impl<'db> InferenceContext<'db> {
             && root.as_str() == "default"
             && let Some(interface_member) = self.default_member(&member.clone())
         {
+            // A field is read off `self` viewed as the interface, through its
+            // own link, whatever class field shares its name.
+            if !interface_member.is_method
+                && let Some((view, _)) = self.default_receiver_target()
+            {
+                let resolution =
+                    self.declarer_resolution(&interface_member.declarer, member, Receiver::Bound);
+                self.write_resolved_path(
+                    expr,
+                    PathBase::Local,
+                    view.existential(),
+                    vec![ResolvedPathSegment {
+                        ty: interface_member.ty.clone(),
+                        resolution,
+                    }],
+                );
+            }
             return self.interface_member_value(interface_member, expr);
         }
         // Every reading of a type variable's members has declined above

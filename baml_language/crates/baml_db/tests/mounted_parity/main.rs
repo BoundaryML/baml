@@ -9,6 +9,7 @@
 //! across the three, and an accepted consumer must also compile.
 
 mod impls;
+mod interfaces;
 
 use std::{collections::BTreeMap, path::Path, sync::LazyLock};
 

@@ -3299,14 +3299,15 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// The local holding the method's `self` parameter, while lowering the
-    /// method's own frame.
-    // BUG: inside a nested lambda `self` is a capture rather than a local, and
-    // capture analysis does not count a `default.<member>` root as a use of
-    // `self`, so `default.<method>` there - called or as a value - is an
-    // internal error.
-    fn self_local(&self) -> Option<Local> {
-        self.binding_locals.get(&self.self_binding?).copied()
+    /// The place holding the method's `self` parameter: its local, or in a
+    /// lambda the capture HIR records for a `default.<member>` root.
+    fn self_place(&self) -> Option<Place> {
+        let binding = self.self_binding?;
+        if let Some(&local) = self.binding_locals.get(&binding) {
+            return Some(self.value_place(local));
+        }
+        let capture = *self.capture_indices.as_ref()?.get(&binding)?;
+        Some(Place::Deref(CellId::Capture(capture)))
     }
 
     /// [`Self::binding_is_captured`] for the binding `name` introduces in
@@ -5645,7 +5646,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         if !baml_compiler2_hir_ty::layout::is_cleanup_finalizer(self.db, function) {
             return;
         }
-        let Some(self_local) = self.self_local() else {
+        let Some(self_place) = self.self_place() else {
             return;
         };
         let Some(begin_fn) =
@@ -5660,7 +5661,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let bail_block = self.builder.create_block();
         self.builder.call(
             Operand::Constant(Constant::Function(begin_id)),
-            vec![Operand::Copy(self.value_place(self_local))],
+            vec![Operand::Copy(self_place)],
             Place::local(first_call),
             check_block,
         );
@@ -7570,8 +7571,8 @@ impl<'db> LoweringContext<'_, 'db> {
     /// reduce through the impl's rule bindings at realization, so a short or
     /// shifted frame would only misresolve `Self` and the interface params.
     ///
-    /// `None` when `member` names no DEFAULT-BODIED method of a source
-    /// interface target, mirroring TIR's `default_member`: a declared FIELD
+    /// `None` when `member` names no DEFAULT-BODIED method of the
+    /// interface, mirroring TIR's `default_member`: a declared FIELD
     /// (possibly function-typed) and a bodyless required method have no
     /// default body to reference, so the caller falls through to the view
     /// road, which reads `default.<member>` as `self` viewed at the declaring
@@ -7581,7 +7582,7 @@ impl<'db> LoweringContext<'_, 'db> {
         &mut self,
         expr_id: AstExprId,
         member: &Name,
-    ) -> Lowered<Option<(FunctionLoc<'db>, Vec<Tir2Ty>)>> {
+    ) -> Lowered<Option<(FunctionRef<'db>, Vec<Tir2Ty>)>> {
         let Some(target) = self.implements_block_iface_target() else {
             return Ok(None);
         };
@@ -7593,40 +7594,11 @@ impl<'db> LoweringContext<'_, 'db> {
         }
         let current_pkg = baml_compiler2_hir::file_package::file_package(self.db, self.file);
         let pkg_items = package_items(self.db, current_pkg.root);
-        let Some(iface_loc) = resolve_ref_to_interface_loc(
-            self.db,
-            &target.type_refs,
-            target.target,
-            pkg_items,
-            &current_pkg.namespace_path,
-        ) else {
-            return Ok(None);
-        };
-        let Some(default_loc) = baml_compiler2_hir::item_data::interface_data(self.db, iface_loc)
-            .methods
-            .iter()
-            .copied()
-            .find(|&loc| {
-                baml_compiler2_hir::item_data::function_data(self.db, loc).name == *member
-                    && baml_compiler2_hir::item_data::function_has_body(self.db, loc)
-            })
-        else {
-            return Ok(None);
-        };
         let generic_params = self.enclosing_generic_params();
         let generic_param_bounds = self.enclosing_generic_param_bounds();
-        // `implements_block_iface_target` gated entry, and a recorded target
-        // pairs with a Class / Impl owner by construction (both are written
-        // by the same HIR builder call).
-        let self_subject = self.implements_subject_tir_ty().ok_or_else(|| {
-            self.internal_error(
-                "`default.<member>` outside an implements-block method",
-                expr_id,
-            )
-        })?;
         // The target lowered whole (as the constraint head it is - written
-        // pins only): its generic args.
-        let iface_args = match lower_ref_in_scope_at(
+        // pins only): its head and generic args.
+        let (interface, iface_args) = match lower_ref_in_scope_at(
             self.db,
             &target.type_refs,
             target.target,
@@ -7637,7 +7609,7 @@ impl<'db> LoweringContext<'_, 'db> {
             None,
             baml_compiler2_hir_ty::lower::TypePosition::ConstraintHead,
         ) {
-            Tir2Ty::Interface(_, args, _) => args.into_vec(),
+            Tir2Ty::Interface(head, args, _) => (head, args.into_vec()),
             // A target that names no interface is refused by the check, so a
             // checked world never lowers one.
             _ => {
@@ -7647,10 +7619,24 @@ impl<'db> LoweringContext<'_, 'db> {
                 ));
             }
         };
+        let Some(default_body) =
+            baml_compiler2_hir_ty::impls::interface_default_body(self.db, &interface, member)
+        else {
+            return Ok(None);
+        };
+        // `implements_block_iface_target` gated entry, and a recorded target
+        // pairs with a Class / Impl owner by construction (both are written
+        // by the same HIR builder call).
+        let self_subject = self.implements_subject_tir_ty().ok_or_else(|| {
+            self.internal_error(
+                "`default.<member>` outside an implements-block method",
+                expr_id,
+            )
+        })?;
         let mut frame = Vec::with_capacity(1 + iface_args.len());
         frame.push(self_subject);
         frame.extend(iface_args);
-        Ok(Some((default_loc, frame)))
+        Ok(Some((default_body, frame)))
     }
 
     /// Whether `segments` is rooted at the BEP-044 `default` receiver keyword:
@@ -7853,15 +7839,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             // (what `default.<method>(..)` calls with), never the override.
             if segments.len() == 2
                 && self.is_default_receiver_root(expr_id, segments)
-                && let Some((default_loc, frame_tys)) =
+                && let Some((default_body, frame_tys)) =
                     self.default_delegation(expr_id, &segments[1])?
             {
-                let Some(self_local) = self.self_local() else {
-                    return Err(self.internal_error(
-                        "`default.<method>` as a value outside a method with `self`",
-                        expr_id,
-                    ));
-                };
                 let generic_params = self.enclosing_generic_params();
                 let mut type_arg_templates: Vec<TyTemplate> = frame_tys
                     .iter()
@@ -7870,19 +7850,31 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 // A generic default method's own arguments follow the frame,
                 // as a bound inherent method's follow the receiver's.
                 type_arg_templates.extend(
-                    self.inferred_value_type_arg_templates(expr_id, DeclRef::Source(default_loc))?
+                    self.inferred_value_type_arg_templates(expr_id, default_body)?
                         .unwrap_or_default(),
                 );
                 let bcu_templates = type_arg_templates
                     .iter()
                     .map(|t| self.intern_template(t))
                     .collect();
-                let default_func_id = self.interner.intern_func(DeclRef::Source(default_loc));
+                // A `self`-less default has no receiver to bind.
+                if !callable_takes_self(self.db, default_body) {
+                    let value = resolved_function_value(self.interner, default_body, bcu_templates);
+                    self.builder.assign(dest, value);
+                    return Ok(());
+                }
+                let Some(self_place) = self.self_place() else {
+                    return Err(self.internal_error(
+                        "`default.<method>` as a value outside a method with `self`",
+                        expr_id,
+                    ));
+                };
+                let default_func_id = self.interner.intern_func(default_body);
                 self.builder.assign(
                     dest,
                     Rvalue::MakeBoundMethod {
                         func: default_func_id,
-                        receiver: Operand::Copy(self.value_place(self_local)),
+                        receiver: Operand::Copy(self_place),
                         frame: crate::BoundFrame::Explicit(bcu_templates),
                     },
                 );
@@ -8008,19 +8000,19 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             // every reader sees.
             let ty = self.local_decl_ty(root_local);
             Ok(Some((Place::Local(root_local), ty)))
-        } else if self.is_default_receiver_root(expr_id, segments)
-            && let Some(self_local) = self.self_local()
-        {
+        } else if self.is_default_receiver_root(expr_id, segments) {
             // BEP-044 wf3 #4: `default.<field>` denotes the enclosing `self`
             // viewed at the declaring interface. TIR typed the root as
             // `RuntimeTy::Interface`, so reuse that and let the
             // interface-prefix routing resolve the field view (same path as
             // `self.upcast<I>().field`). Without this the `default` root is
             // not a local -> null -> `string + null` VM crash.
-            let place = self.value_place(self_local);
-            let ty = self
-                .path_base_ty(expr_id)
-                .unwrap_or_else(|| self.local_decl_ty(self_local));
+            let (Some(place), Some(ty)) = (self.self_place(), self.path_base_ty(expr_id)) else {
+                return Err(self.internal_error(
+                    "a `default.<field>` root with no `self` or no recorded type",
+                    expr_id,
+                ));
+            };
             Ok(Some((place, ty)))
         } else {
             Ok(None)
@@ -8040,9 +8032,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     ) -> Lowered<()> {
         let Some((mut current_place, mut current_ty)) = self.path_chain_root(expr_id, segments)?
         else {
-            // Root not found as a local or capture; emit null.
-            self.assign_constant(dest, Constant::Null);
-            return Ok(());
+            return Err(self.internal_error(
+                &format!("unresolved root `{}` of a field chain", segments[0]),
+                expr_id,
+            ));
         };
 
         let mut skip_next_segment = false;
@@ -9788,16 +9781,22 @@ impl<'db> LoweringContext<'_, 'db> {
         if let AstExpr::Path(segments) = callee_expr
             && segments.len() == 2
             && self.is_default_receiver_root(callee, segments)
-            && let Some((default_loc, frame_tys)) =
+            && let Some((default_body, frame_tys)) =
                 self.default_delegation(expr_id, &segments[1])?
         {
-            let default_id = self.interner.intern_func(DeclRef::Source(default_loc));
+            let default_id = self.interner.intern_func(default_body);
             let callee_op = Operand::Constant(Constant::Function(default_id));
-            let Some(self_local) = self.self_local() else {
-                return Err(self.internal_error(
-                    "`default.<method>(..)` outside a method with `self`",
-                    expr_id,
-                ));
+            // A `self`-less default has no receiver to forward.
+            let receiver = if callable_takes_self(self.db, default_body) {
+                let Some(self_place) = self.self_place() else {
+                    return Err(self.internal_error(
+                        "`default.<method>(..)` outside a method with `self`",
+                        expr_id,
+                    ));
+                };
+                Some(Operand::Copy(self_place))
+            } else {
+                None
             };
             // The frame is the adopted default's `[Self ++ interface args]`
             // followed by a generic default method's own arguments, written
@@ -9805,7 +9804,7 @@ impl<'db> LoweringContext<'_, 'db> {
             let mut all_args = self.emit_frame_type_arg_ops(&frame_tys);
             all_args.extend(self.lower_call_type_args(expr_id, None));
             let ntypeargs = all_args.len();
-            all_args.push(Operand::Copy(self.value_place(self_local)));
+            all_args.extend(receiver);
             all_args.extend(self.lower_call_arg_operands(expr_id, args)?);
             let argument_layout = self.call_argument_layout(expr_id, all_args.len() - ntypeargs)?;
             let target = self.builder.create_block();
