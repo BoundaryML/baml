@@ -564,9 +564,6 @@ impl TypeContext for Facts<'_> {
             };
         }
         if let Ty::Interface(name, args, pins) = base {
-            if let Some((_, pin)) = pins.iter().find(|(pin_name, _)| pin_name == member) {
-                return ProjectionStep::Reduced(pin.clone());
-            }
             // An existential fixes an omitted defaulted member to the
             // default, with `Self` = the base itself (so a
             // Self-referencing default resolves against the base's pins).
@@ -621,8 +618,16 @@ impl TypeContext for Facts<'_> {
                 [] => {}
                 _ => return ProjectionStep::Opaque,
             }
-            if let Some(default) =
-                crate::impls::realized_assoc_default(self.db, &base_target, &base_interned, member)
+            // Only the interface the existential names fixes its defaults: a
+            // required one may be implemented with another binding, and a
+            // member of the same name is not it.
+            if crate::impls::head_matches(&base_target, &target, &eq)
+                && let Some(default) = crate::impls::realized_assoc_default(
+                    self.db,
+                    &base_target,
+                    &base_interned,
+                    member,
+                )
             {
                 return match baml_type::interned::ClosedTy::try_from(&default) {
                     Ok(default) => ProjectionStep::Reduced(default.to_plain()),
