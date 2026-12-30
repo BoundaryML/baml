@@ -297,3 +297,72 @@ function type_of_depth4_path_picks_prefix_class_args_fn() -> string {
 test "type_of_depth4_path_picks_prefix_class_args" {
     assert.equal(type_of_depth4_path_picks_prefix_class_args_fn(), "int")
 }
+
+// ─── Many type arguments ──────────────────────────────────────────────────────
+
+// The runtime caches a type built from up to 8 type arguments. These build one
+// from 8 (the most it caches), 9 and 10.
+
+class Eight<A, B, C, D, E, F, G, H> {}
+class Nine<A, B, C, D, E, F, G, H, I> {}
+class Ten<A, B, C, D, E, F, G, H, I, J> {}
+
+function eight_type_args<A, B, C, D, E, F, G, H>() -> reflect.Type {
+    reflect.Type.of<Eight<A, B, C, D, E, F, G, H>>()
+}
+
+function eight_type_args_fn() -> string {
+    eight_type_args<int, string, bool, float, int, string, bool, float>().to_string()
+}
+
+// Differs from `eight_type_args_fn` in the last type argument alone.
+function eight_type_args_last_differs_fn() -> string {
+    eight_type_args<int, string, bool, float, int, string, bool, User>().to_string()
+}
+
+test "eight_type_args" {
+    let first = "reflect_type_of_generic.Eight<int, string, bool, float, int, string, bool, float>";
+    assert.equal(eight_type_args_fn(), first);
+    assert.equal(eight_type_args_last_differs_fn(), "reflect_type_of_generic.Eight<int, string, bool, float, int, string, bool, reflect_type_of_generic.User>");
+    assert.equal(eight_type_args_fn(), first)
+}
+
+function nine_type_args<A, B, C, D, E, F, G, H, I>() -> reflect.Type {
+    reflect.Type.of<Nine<A, B, C, D, E, F, G, H, I>>()
+}
+
+function nine_type_args_fn() -> string {
+    nine_type_args<int, string, bool, float, int, string, bool, float, int>().to_string()
+}
+
+// Differs from `nine_type_args_fn` in the last type argument alone.
+function nine_type_args_last_differs_fn() -> string {
+    nine_type_args<int, string, bool, float, int, string, bool, float, User>().to_string()
+}
+
+test "nine_type_args" {
+    let first = "reflect_type_of_generic.Nine<int, string, bool, float, int, string, bool, float, int>";
+    assert.equal(nine_type_args_fn(), first);
+    assert.equal(nine_type_args_last_differs_fn(), "reflect_type_of_generic.Nine<int, string, bool, float, int, string, bool, float, reflect_type_of_generic.User>");
+    assert.equal(nine_type_args_fn(), first)
+}
+
+function ten_type_args<A, B, C, D, E, F, G, H, I, J>() -> reflect.Type {
+    reflect.Type.of<Ten<A, B, C, D, E, F, G, H, I, J>>()
+}
+
+function ten_type_args_fn() -> string {
+    ten_type_args<int, string, bool, float, int, string, bool, float, int, string>().to_string()
+}
+
+// Differs from `ten_type_args_fn` in the last type argument alone.
+function ten_type_args_last_differs_fn() -> string {
+    ten_type_args<int, string, bool, float, int, string, bool, float, int, User>().to_string()
+}
+
+test "ten_type_args" {
+    let first = "reflect_type_of_generic.Ten<int, string, bool, float, int, string, bool, float, int, string>";
+    assert.equal(ten_type_args_fn(), first);
+    assert.equal(ten_type_args_last_differs_fn(), "reflect_type_of_generic.Ten<int, string, bool, float, int, string, bool, float, int, reflect_type_of_generic.User>");
+    assert.equal(ten_type_args_fn(), first)
+}
