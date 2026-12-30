@@ -5082,6 +5082,7 @@ dependencies = [
  "bex2_netpoll",
  "bex2_runtime",
  "bex2_scheduler",
+ "futures",
  "std_common_bindings",
 ]
 
