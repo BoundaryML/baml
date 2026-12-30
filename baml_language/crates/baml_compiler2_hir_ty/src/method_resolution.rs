@@ -70,7 +70,8 @@ pub(crate) fn receiver_class<'db>(
 
 // ── Declarations, wherever they live ────────────────────────────────────────
 
-fn method_named<'db>(
+/// The method named `name` among `methods`, those of one source declaration.
+pub(crate) fn method_named<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     methods: &[FunctionLoc<'db>],
     name: &Name,

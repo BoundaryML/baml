@@ -1142,7 +1142,8 @@ impl<'db> InferenceContext<'db> {
         if matches!(ty.kind(), InferTy::AssociatedTypeProjection { .. }) {
             return self.sub(ty, &interface.existential());
         }
-        crate::impls::implements_interface(self.db, &self.facts, ty, interface)
+        let rigid = crate::impls::RigidBounds::Judge(&self.facts);
+        crate::impls::resolve_implementation(self.db, rigid, ty, interface).is_some()
     }
 
     fn resolve_interface_ref(&mut self, interface: &InferInterface) -> InferInterface {

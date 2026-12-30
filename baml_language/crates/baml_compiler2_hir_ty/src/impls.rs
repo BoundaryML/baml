@@ -29,6 +29,7 @@
 //! stand-in type.
 
 use baml_compiler2_hir::{
+    item_data::impl_block_data,
     loc::{DeclRef, ImplLoc},
     package::lang_roots,
 };
@@ -47,6 +48,7 @@ use crate::{
         FunctionRef, ImplRef, InterfaceRef, exported_impl_identity, extern_impl_associated_types,
         extern_impl_block, extern_impl_facts, extern_impl_method,
     },
+    method_resolution::method_named,
 };
 
 /// Recursion budget for verifying blanket bounds: a bounded blanket can
@@ -205,7 +207,7 @@ pub(crate) fn lower_impl_head<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     block: ImplLoc<'db>,
 ) -> ImplHead {
-    let data = baml_compiler2_hir::item_data::impl_block_data(db, block);
+    let data = impl_block_data(db, block);
     let file = block.file(db);
     let ctx = crate::lower::lower_ctx_for_file(db, file)
         .with_frame(crate::lower::impl_frame(db, block))
@@ -438,20 +440,6 @@ struct CachedResolvedImpl<'db> {
 
 owned_salsa_value!(CachedResolvedImpl);
 
-/// The function named `name` among a source block's own.
-fn source_block_method<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    block: ImplLoc<'db>,
-    name: &Name,
-) -> Option<FunctionRef<'db>> {
-    baml_compiler2_hir::item_data::impl_block_data(db, block)
-        .methods
-        .iter()
-        .copied()
-        .find(|&method| baml_compiler2_hir::item_data::function_data(db, method).name == *name)
-        .map(DeclRef::Source)
-}
-
 impl<'db> ResolvedImpl<'db> {
     /// The interface this impl provides, realized through the match's
     /// bindings. Associated members are not part of it: `resolved_pin`
@@ -488,7 +476,7 @@ impl<'db> ResolvedImpl<'db> {
         name: &Name,
     ) -> Option<FunctionRef<'db>> {
         match self.block {
-            DeclRef::Source(block) => source_block_method(db, block, name),
+            DeclRef::Source(block) => method_named(db, &impl_block_data(db, block).methods, name),
             DeclRef::External(block) => extern_impl_method(db, block, name).map(DeclRef::External),
         }
     }
@@ -1080,7 +1068,7 @@ fn index_source_impl<'db>(
 
     use crate::{lower::ResolvedTypeDefinition, package_interface::ExportedType};
 
-    let data = baml_compiler2_hir::item_data::impl_block_data(db, block);
+    let data = impl_block_data(db, block);
     let ctx = crate::lower::lower_ctx_for_file(db, block.file(db));
     // The definition a path names, unless the path starts at a type parameter
     // or at `Self`.
@@ -1159,7 +1147,7 @@ fn package_impl_index<'db>(
 ) -> PackageImplIndex<'db> {
     let mut blocks: Vec<IndexedImpl<'db>> = package_impl_locs(db, package)
         .iter()
-        .filter(|&&block| !baml_compiler2_hir::item_data::impl_block_data(db, block).is_default)
+        .filter(|&&block| !impl_block_data(db, block).is_default)
         .map(|&block| index_source_impl(db, block))
         .collect();
     // ONE external lane: a runtime mount and the precompiled stdlib differ
@@ -1334,7 +1322,7 @@ impl<'db> DefaultImplRef<'db> {
         method: &Name,
     ) -> Option<FunctionRef<'db>> {
         match self {
-            Self::Source(block) => source_block_method(db, *block, method),
+            Self::Source(block) => method_named(db, &impl_block_data(db, *block).methods, method),
             Self::External(interface) => {
                 crate::extern_loc::extern_default_impl_method(db, interface, method)
                     .map(DeclRef::External)
@@ -1363,7 +1351,7 @@ pub(crate) fn valid_default_impl_interface(
     db: &dyn baml_compiler2_hir::Db,
     block: ImplLoc<'_>,
 ) -> Option<DeclName> {
-    let data = baml_compiler2_hir::item_data::impl_block_data(db, block);
+    let data = impl_block_data(db, block);
     if !data.is_default || data.origin != baml_compiler2_ast::ImplOrigin::OutOfBody {
         return None;
     }
@@ -1481,7 +1469,7 @@ pub(crate) fn visible_default_interface_candidates(
     viewer: baml_base::SourceRoot,
 ) -> Vec<InferInterface> {
     let mut roots = direct_default_impl_roots(db, viewer);
-    if let Some(compare) = compare_interface_root(db)
+    if let Some(compare) = crate::ops::operator_goal(db, "Compare", None)
         && !roots.contains(&compare)
     {
         roots.push(compare);
@@ -1526,15 +1514,6 @@ pub fn has_unconditional_default(
     interface.generics.is_empty()
         && interface.associated_types.is_empty()
         && interface_default_impl(db, &interface.name).is_some()
-}
-
-pub(crate) fn compare_interface_root(db: &dyn baml_compiler2_hir::Db) -> Option<InferInterface> {
-    let root = lang_roots(db).get(baml_base::LangPackage::Baml)?;
-    Some(InferInterface::new(
-        DeclName::in_root(root, vec![Name::new("ops")], Name::new("Compare")),
-        Box::new([]),
-        Box::new([]),
-    ))
 }
 
 /// Whether the tuple `ty` implements `compare`, which holds when every element
@@ -1595,19 +1574,6 @@ pub enum RigidBounds<'a, 'db> {
     Assume,
 }
 
-/// Whether `concrete` implements `interface` for every value the type
-/// parameters in scope can take, whose bounds are `scope`'s. Searches the
-/// root packages derivable from qualified names on both sides, including
-/// orphan-legal placements like `implement dep.I for LocalEnum`.
-pub fn implements_interface<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    scope: &crate::facts::Facts<'db>,
-    concrete: &Ty,
-    interface: &InferInterface,
-) -> bool {
-    resolve_implementation(db, RigidBounds::Judge(scope), concrete, interface).is_some()
-}
-
 /// An implementation witness: an explicit `implements` block, an interface's
 /// `default implements<T> I for T` (BEP-104), or conditional tuple `Compare`.
 pub enum ResolvedImplementation<'db> {
@@ -1618,7 +1584,9 @@ pub enum ResolvedImplementation<'db> {
 
 /// Select explicit implementations before `default implements` or conditional
 /// tuple `Compare`. A symbolic witness proves membership, not that runtime
-/// overrides can be bypassed.
+/// overrides can be bypassed. Under [`RigidBounds::Judge`] there is one exactly
+/// when `concrete` implements `interface` for every value the type parameters
+/// in scope can take.
 pub fn resolve_implementation<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     rigid: RigidBounds<'_, 'db>,
