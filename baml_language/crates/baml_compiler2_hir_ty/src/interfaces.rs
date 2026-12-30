@@ -279,7 +279,8 @@ pub(crate) fn lower_impl_associated_bindings<'db>(
     let mut frame = crate::lower::impl_frame(db, impl_loc);
     frame.push(self_param.clone());
     let self_binding = TypeBindings::from_iter([(self_param.clone(), for_ty.clone())]);
-    resolve_associated_members(
+    let self_var = Ty::TypeVar(self_param.clone());
+    let mut members = resolve_associated_members(
         decls,
         interface_name,
         interface_args,
@@ -302,7 +303,7 @@ pub(crate) fn lower_impl_associated_bindings<'db>(
             let ctx = crate::lower::lower_ctx_for_file(db, impl_loc.file(db))
                 .with_frame(frame.clone())
                 .with_bounds(bounds)
-                .with_self_ty(Some(Ty::TypeVar(self_param.clone())));
+                .with_self_ty(Some(self_var.clone()));
             let lowered = lower_reporting(
                 &ctx,
                 &block.type_refs,
@@ -311,10 +312,17 @@ pub(crate) fn lower_impl_associated_bindings<'db>(
                 diagnostics,
             );
             let lowered =
-                reject_defined_by_itself(&lowered, self_param, interface_name, name, diagnostics);
+                reject_defined_by_itself(&lowered, &self_var, interface_name, name, diagnostics);
             Some(baml_type::unify::substitute_ty(&lowered, &self_binding))
         },
-    )
+    );
+    // A member was read into the ones after it, so two that need each other
+    // show as a later one that needs itself. Only a completed implementation
+    // says so: it may override either default.
+    for (name, ty) in &mut members {
+        *ty = reject_defined_by_itself(ty, for_ty, interface_name, name, diagnostics);
+    }
+    members
 }
 
 /// `interface` with its omitted associated types filled from their defaults:
@@ -417,20 +425,21 @@ pub fn interface_associated_type_default<'db>(
     let lowered = interface_decl_ctx(db, iface_loc).lower_type_ref(&iface.type_refs, default);
     Some(reject_defined_by_itself(
         &crate::lower::reject_holes(&lowered),
-        &ParamTy::new(0, Name::new("Self")),
+        &Ty::TypeVar(ParamTy::new(0, Name::new("Self"))),
         &crate::lower::interface_qualified_name(db, iface_loc),
         &name,
         &mut Vec::new(),
     ))
 }
 
-/// `ty`, written for the associated type `member` of `interface`, unless it has
+/// `ty`, given for the associated type `member` of `interface` as `self_ty`
+/// implements it, unless it has
 /// to be known to say what it is: `type Out = (Self as Conv<Self.Out>).R` picks
 /// the implementation to read `R` from by `Out`. Nothing implements an interface
 /// at an argument without a value.
 pub(crate) fn reject_defined_by_itself(
     ty: &Ty,
-    self_param: &ParamTy,
+    self_ty: &Ty,
     interface: &DeclName,
     member: &Name,
     diagnostics: &mut Vec<TirTypeError>,
@@ -440,7 +449,7 @@ pub(crate) fn reject_defined_by_itself(
             matches!(node, Ty::AssociatedTypeProjection { base, interface: of, member: name }
                 if name == member
                     && of.name == *interface
-                    && matches!(&**base, Ty::TypeVar(param) if param == self_param))
+                    && **base == *self_ty)
         })
     };
     baml_type::unify::rewrite_ty(ty, &mut |node| {
