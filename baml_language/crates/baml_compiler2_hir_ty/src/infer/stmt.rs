@@ -832,6 +832,8 @@ impl InferenceContext<'_> {
         } else {
             self.result.type_of_expr[&place].clone()
         };
+        // Where the chain skips the place, it skips the value too.
+        let skip = (place != target).then(|| self.skip_point());
         let assigned = match op {
             None => {
                 // An erroneous element leaves the value without a context,
@@ -869,6 +871,10 @@ impl InferenceContext<'_> {
                 result
             }
         };
+        if let Some(skip) = skip {
+            let reassigned = self.assigned_bindings(body, value);
+            self.rejoin_skipped(skip, &reassigned);
+        }
         self.check_assignment_target(body, target);
         if let Some(binding) = binding {
             // The overlay narrows to the assigned value's OWN type: an
