@@ -1286,6 +1286,11 @@ struct InferenceContext<'db> {
     /// Per-body memoization of ground canonical forms. Inference-bearing types
     /// bypass it because their meaning changes as the table solves variables.
     canonical_cache: baml_type::normalize::InternedCanonicalCache,
+    /// The union nodes [`Self::canonicalize_unions`] has rebuilt in this
+    /// body, whose facts never change.
+    canonical_unions: std::cell::RefCell<FxHashMap<ClosedTy, ClosedTy>>,
+    /// The verdicts [`Self::cached_subtype`] has reached in this body.
+    subtype_verdicts: std::cell::RefCell<FxHashMap<(ClosedTy, ClosedTy), bool>>,
     /// The reports held quiet at the current point; see [`Suppress`].
     suppressions: Suppressions,
     table: InferenceTable,
@@ -1393,6 +1398,8 @@ impl<'db> InferenceContext<'db> {
             silent_probe_depth: 0,
             deferred_annotation_wf: Vec::new(),
             canonical_cache: baml_type::normalize::InternedCanonicalCache::default(),
+            canonical_unions: std::cell::RefCell::default(),
+            subtype_verdicts: std::cell::RefCell::default(),
             suppressions: Suppressions::default(),
             table: InferenceTable::new(),
             journals: Journals::default(),

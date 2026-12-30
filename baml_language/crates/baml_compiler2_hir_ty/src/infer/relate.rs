@@ -651,7 +651,20 @@ impl<'db> InferenceContext<'db> {
 
     pub(super) fn cached_subtype(&self, sub: &Ty, sup: &Ty) -> bool {
         match (ClosedTy::try_from(sub), ClosedTy::try_from(sup)) {
-            (Ok(sub), Ok(sup)) => self.canonical_cache.is_subtype(&sub, &sup, &self.facts),
+            (Ok(sub), Ok(sup)) => {
+                if sub == sup {
+                    return true;
+                }
+                let pair = (sub, sup);
+                if let Some(&verdict) = self.subtype_verdicts.borrow().get(&pair) {
+                    return verdict;
+                }
+                let verdict = self
+                    .canonical_cache
+                    .is_subtype(&pair.0, &pair.1, &self.facts);
+                self.subtype_verdicts.borrow_mut().insert(pair, verdict);
+                verdict
+            }
             _ => sub == sup,
         }
     }

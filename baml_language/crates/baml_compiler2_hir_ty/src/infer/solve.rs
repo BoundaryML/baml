@@ -86,6 +86,18 @@ impl<'db> InferenceContext<'db> {
         if !matches!(ty.kind(), InferTy::Union(..)) {
             return ty.map_children(|child| self.canonicalize_unions(child));
         }
+        if let Some(canonical) = self.canonical_unions.borrow().get(ty) {
+            return canonical.clone();
+        }
+        let canonical = self.canonicalize_union(ty);
+        self.canonical_unions
+            .borrow_mut()
+            .insert(ty.clone(), canonical.clone());
+        canonical
+    }
+
+    /// [`Self::canonicalize_unions`] for a union node.
+    fn canonicalize_union(&self, ty: &ClosedTy) -> ClosedTy {
         let mut members: Vec<ClosedTy> = Vec::new();
         ty.for_each_child(|member| members.push(self.canonicalize_unions(member)));
         let canonical = if members.iter().any(|member| member.has_error()) {
