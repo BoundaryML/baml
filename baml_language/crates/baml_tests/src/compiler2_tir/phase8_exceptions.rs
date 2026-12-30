@@ -1353,6 +1353,6 @@ fn a_parameter_default_throws_from_its_function() {
         [] as [String; 0]
     );
     // A default that calls its own function settles.
-    let recursive = "function f(a: int = f(1)) -> int { if (a > 1) { throw \"big\" } a }";
+    let recursive = "function f(a: int = f(a = 1)) -> int { if (a > 1) { throw \"big\" } a }";
     assert_eq!(throws(recursive, "f()"), may_throw("string"));
 }
