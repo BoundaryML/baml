@@ -48,8 +48,8 @@ pub fn llm_output_findings<'db>(
     if baml_compiler2_hir::item_data::function_llm_meta(db, function).is_none() {
         return LlmOutputFindings::default();
     }
-    let ret = &crate::lower::function_signature(db, function).ret;
-    let Ok(root) = RuntimeTy::<DeclName>::try_from(ret) else {
+    let ret = crate::lower::function_return_type(db, function);
+    let Ok(root) = RuntimeTy::<DeclName>::try_from(&ret) else {
         return LlmOutputFindings::default();
     };
     let defs = CompilerDefs { db };
@@ -68,7 +68,7 @@ pub fn llm_output_findings<'db>(
     } else {
         findings
             .dropped
-            .push((ret.clone(), json.status(&root) == JsonStatus::Empty));
+            .push((ret, json.status(&root) == JsonStatus::Empty));
     }
     findings
 }

@@ -3592,6 +3592,17 @@ pub fn function_signature<'db>(
     &function_signature_with_diagnostics(db, function).signature
 }
 
+/// The return type of [`function_signature`], without inferring the body as
+/// an omitted `throws` clause there would.
+pub fn function_return_type<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: FunctionLoc<'db>,
+) -> baml_type::Ty {
+    lower_function_signature(db, function, ThrowsSource::Seed)
+        .signature
+        .ret
+}
+
 #[salsa::tracked(returns(ref), cycle_initial = function_signature_cycle_initial)]
 pub fn function_signature_with_diagnostics<'db>(
     db: &'db dyn baml_compiler2_hir::Db,

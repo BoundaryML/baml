@@ -36,20 +36,21 @@
 //! pattern-resolution record in `baml_compiler2_hir_ty`, not more searching
 //! here.
 
-use baml_base::{Name, PathOrigin, SourceFile};
+use baml_base::{Name, SourceFile};
 use baml_compiler2_ast::{Expr, ExprBody};
 use baml_compiler2_hir::{
+    body::BodyOwnerId,
     contributions::Definition,
     item_data,
     loc::DeclRef,
-    scope::{FileScopeId, ScopeKind},
+    scope::{FileScopeId, ItemScopeOwner, ScopeKind},
     semantic_index::{
         BindingId, ExprMetadataKey, ExprMetadataScope, FileSemanticIndex, PathResolution,
     },
 };
 use baml_compiler2_hir_ty::extern_loc::DefinitionRef;
 use baml_syntax::token::{Ident, TokenSet as _};
-use text_size::{TextRange, TextSize};
+use text_size::TextSize;
 
 use crate::resolve::{Location, SymbolTarget, member_resolution_target, symbol_at};
 
@@ -177,65 +178,56 @@ fn definition_name(db: &dyn baml_compiler2_hir::Db, def: Definition<'_>) -> Opti
 
 // ── locals ───────────────────────────────────────────────────────────────────
 
-/// References to a local binding within its owning function (including
-/// nested lambda bodies and parameter-default arenas).
+/// References to a local binding within its owning function.
+///
+/// An LLM function is lowered to several functions over the same source, each
+/// with its own copy of the parameters, and only one of them reads the prompt.
+/// So a parameter is searched for in every function with the owner's span.
 fn find_local_usages(
     db: &dyn baml_compiler2_hir::Db,
-    owner: baml_compiler2_hir::body::BodyOwnerId<'_>,
+    owner: BodyOwnerId<'_>,
     func_scope: FileScopeId,
     target_binding: BindingId,
 ) -> Vec<Location> {
-    let index = baml_compiler2_hir::file_semantic_index(db, owner.file(db));
-    let Some(name) = binding_name(index, target_binding, db, owner) else {
-        return Vec::new();
+    let mut usages = local_usages_in_body(db, owner, func_scope, target_binding);
+    let BodyOwnerId::Function(func) = owner else {
+        return usages;
     };
-    names_in_body(db, owner, func_scope, &name)
-        .into_iter()
-        .filter(|used| used.resolution == PathResolution::Local(target_binding))
-        .map(|used| used.location)
-        .collect()
-}
-
-/// A name written in value position inside a body: a whole `x`, or the first
-/// segment of `x.y`.
-pub(crate) struct NameInBody {
-    pub(crate) location: Location,
-    /// The scope the name is looked up from.
-    pub(crate) scope: FileScopeId,
-    pub(crate) resolution: PathResolution,
-    /// Whether the name is the whole path, with no `.member` after it.
-    pub(crate) is_whole_path: bool,
-}
-
-/// [`names_in_body`] over every body in `file`.
-pub(crate) fn names_in_file(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    name: &Name,
-) -> Vec<NameInBody> {
-    let index = baml_compiler2_hir::file_semantic_index(db, file);
-    let mut names = Vec::new();
-    for (scope, scope_id) in index.scopes.iter().zip(0u32..) {
-        if !matches!(scope.kind, ScopeKind::Function | ScopeKind::Let) {
-            continue;
-        }
-        let scope_id = FileScopeId::new(scope_id);
-        if let Some(owner) = crate::resolve::scope_body_owner(db, index, scope_id) {
-            names.extend(names_in_body(db, owner, scope_id, name));
+    if target_binding.scope != func_scope || target_binding.local_index().is_some() {
+        return usages;
+    }
+    let index = baml_compiler2_hir::file_semantic_index(db, func.file(db));
+    let span = |func| item_data::function_source_map(db, func).span;
+    for &copy in item_data::file_functions(db, func.file(db)) {
+        if copy != func
+            && span(copy) == span(func)
+            && let Some(scope) = index.item_scope(ItemScopeOwner::Function(copy.id(db)))
+        {
+            // The compiler adds its own parameters last, so an index means the
+            // same parameter in every copy that has it.
+            let binding = BindingId {
+                scope,
+                ..target_binding
+            };
+            for usage in local_usages_in_body(db, BodyOwnerId::Function(copy), scope, binding) {
+                // The copies share their parameter defaults.
+                if !usages.contains(&usage) {
+                    usages.push(usage);
+                }
+            }
         }
     }
-    names
+    usages
 }
 
-/// Every [`NameInBody`] spelled `name` in `owner`'s body, nested lambdas and
-/// parameter defaults included. Type positions are not values, and a path the
-/// compiler wrote is looked up in no scope, so neither is here.
-pub(crate) fn names_in_body(
+/// References to a local binding in one body (including nested lambda bodies
+/// and parameter-default arenas).
+fn local_usages_in_body(
     db: &dyn baml_compiler2_hir::Db,
-    owner: baml_compiler2_hir::body::BodyOwnerId<'_>,
+    owner: BodyOwnerId<'_>,
     func_scope: FileScopeId,
-    name: &Name,
-) -> Vec<NameInBody> {
+    target_binding: BindingId,
+) -> Vec<Location> {
     let file = owner.file(db);
     let index = baml_compiler2_hir::file_semantic_index(db, file);
 
@@ -247,10 +239,17 @@ pub(crate) fn names_in_body(
         return Vec::new();
     };
 
-    let mut collector = BodyNameCollector {
+    let name = binding_name(index, target_binding, db, owner);
+    let Some(name) = name else {
+        return Vec::new();
+    };
+
+    let mut collector = LocalUsageCollector {
         file,
+        text: file.text(db),
         index,
         name,
+        target_binding,
         results: Vec::new(),
     };
     collector.collect(
@@ -314,14 +313,16 @@ fn binding_name(
     }
 }
 
-struct BodyNameCollector<'index, 'db> {
+struct LocalUsageCollector<'index, 'db> {
     file: SourceFile,
+    text: &'index str,
     index: &'index FileSemanticIndex<'db>,
-    name: &'index Name,
-    results: Vec<NameInBody>,
+    name: Name,
+    target_binding: BindingId,
+    results: Vec<Location>,
 }
 
-impl BodyNameCollector<'_, '_> {
+impl LocalUsageCollector<'_, '_> {
     /// Walk the expressions belonging to `owner_scope`, recursing into
     /// lambda bodies under *their* scope.
     ///
@@ -346,29 +347,21 @@ impl BodyNameCollector<'_, '_> {
             };
             let expr = &expr_body.exprs[expr_id];
             match expr {
-                Expr::Path(segments)
-                    if segments.first() == Some(self.name)
-                        && matches!(segments.origin(), PathOrigin::Written) =>
-                {
-                    let segment_range = source_map.path_segment_span(expr_id, 0);
-                    let range =
-                        TextRange::at(segment_range.start(), TextSize::of(segments[0].as_str()));
-                    if range.is_empty() {
+                Expr::Path(segments) if segments.first() == Some(&self.name) => {
+                    let range = source_map.path_segment_span(expr_id, 0);
+                    // A path the compiler wrote has a span that spells
+                    // something else.
+                    if self.text[range] != *self.name {
                         continue;
                     }
 
                     let key = ExprMetadataKey::new(metadata_scope, expr_id);
-                    if let Some(resolution) = self.index.path_resolution(key)
-                        && let Some(scope) = self.index.expr_scope(key)
+                    if self.index.path_resolution(key)
+                        == Some(PathResolution::Local(self.target_binding))
                     {
-                        self.results.push(NameInBody {
-                            location: Location {
-                                file: self.file,
-                                range,
-                            },
-                            scope,
-                            resolution,
-                            is_whole_path: segments.len() == 1,
+                        self.results.push(Location {
+                            file: self.file,
+                            range,
                         });
                     }
                 }

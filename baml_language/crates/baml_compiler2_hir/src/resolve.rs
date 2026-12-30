@@ -247,6 +247,11 @@ pub fn type_names_in_scope_at<'db>(
     file: SourceFile,
     at_offset: TextSize,
 ) -> Vec<TypeScopeName<'db>> {
+    use crate::item_data::{
+        ScopeOwner, class_data, function_data, impl_block_data, impl_enclosing_class,
+        interface_data, scope_owner, type_alias_data,
+    };
+
     let index = crate::file_semantic_index(db, file);
     let scope_id = index.scope_at_offset(at_offset, None);
     let mut out: Vec<TypeScopeName<'db>> = Vec::new();
@@ -261,44 +266,27 @@ pub fn type_names_in_scope_at<'db>(
         let scope = &index.scopes[ancestor_id.index() as usize];
         // Generic parameters come from the DECLARING items, exactly the
         // frames the resolver's lexical overlay reads.
-        if matches!(
-            scope.kind,
-            ScopeKind::Function | ScopeKind::Class | ScopeKind::TypeAlias
-        ) {
-            let owner_scope_id = index.scope_ids[ancestor_id.index() as usize];
-            match crate::item_data::scope_owner(db, owner_scope_id) {
-                Some(crate::item_data::ScopeOwner::Function(function)) => {
-                    let data = crate::item_data::function_data(db, function);
-                    for param in &data.generic_params {
-                        push(
-                            param.name.clone(),
-                            TypeScopeNameKind::GenericParam,
-                            &mut out,
-                        );
-                    }
-                }
-                Some(crate::item_data::ScopeOwner::Class(class)) => {
-                    let data = crate::item_data::class_data(db, class);
-                    for param in &data.generic_params {
-                        push(
-                            param.name.clone(),
-                            TypeScopeNameKind::GenericParam,
-                            &mut out,
-                        );
-                    }
-                }
-                Some(crate::item_data::ScopeOwner::TypeAlias(alias)) => {
-                    let data = crate::item_data::type_alias_data(db, alias);
-                    for param in &data.generic_params {
-                        push(
-                            param.name.clone(),
-                            TypeScopeNameKind::GenericParam,
-                            &mut out,
-                        );
-                    }
-                }
-                _ => {}
-            }
+        let owner = scope_owner(db, index.scope_ids[ancestor_id.index() as usize]);
+        let own = match owner {
+            Some(ScopeOwner::Function(function)) => &function_data(db, function).generic_params[..],
+            Some(ScopeOwner::Interface(interface)) => &interface_data(db, interface).generic_params,
+            Some(ScopeOwner::TypeAlias(alias)) => &type_alias_data(db, alias).generic_params,
+            Some(ScopeOwner::Impl(block)) => &impl_block_data(db, block).generics,
+            _ => &[],
+        };
+        // A block in a class body also sees the class's.
+        let class = match owner {
+            Some(ScopeOwner::Class(class)) => Some(class),
+            Some(ScopeOwner::Impl(block)) => impl_enclosing_class(db, block),
+            _ => None,
+        };
+        let class = class.map_or(&[][..], |class| &class_data(db, class).generic_params);
+        for param in own.iter().chain(class) {
+            push(
+                param.name.clone(),
+                TypeScopeNameKind::GenericParam,
+                &mut out,
+            );
         }
         if matches!(scope.kind, ScopeKind::File | ScopeKind::Package) {
             let pkg_info = crate::file_package::file_package(db, file);

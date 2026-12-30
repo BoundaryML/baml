@@ -417,6 +417,16 @@ fn rename_on_a_mounted_member_is_refused_as_outside_the_workspace() {
     }
 }
 
+/// Renaming a workspace item checks the result in a copy of the project, which
+/// has to hold the mounted package too.
+#[test]
+fn a_workspace_item_that_uses_a_mounted_package_can_be_renamed() {
+    let (db, file) = mounted(CONSUMER);
+    let rename_to = |name| rename(&db, file, inside(CONSUMER, "use_widget"), name);
+    assert!(rename_to("renamed").is_ok());
+    assert!(rename_to("app").is_err(), "it would hide the package");
+}
+
 /// Rows the earlier tests never touched: an enum variant, an interface
 /// field, and a REQUIRED (bodyless) method.
 #[test]

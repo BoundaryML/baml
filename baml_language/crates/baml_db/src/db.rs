@@ -1001,6 +1001,60 @@ impl ProjectDatabase {
         self.table().roots(self).clone()
     }
 
+    /// A separate database holding the same packages, with the text of each
+    /// file `edit` answers for replaced: for asking what an edit would do.
+    /// (A clone shares its storage with `self`, so it cannot be edited.) Also
+    /// each file's copy. The packages are at made-up directories, so nothing
+    /// here depends on what is on disk by now.
+    pub fn with_edits(
+        &self,
+        edit: impl Fn(SourceFile) -> Option<String>,
+    ) -> (Self, HashMap<SourceFile, SourceFile>) {
+        let mut db = Self::new();
+        let (stdlib, mut roots): (Vec<_>, Vec<_>) = (self.source_roots().into_iter())
+            .partition(|root| root.kind(self) == SourceRootKind::Stdlib);
+        let interfaces: BTreeMap<String, Vec<u8>> = (stdlib.iter())
+            .filter_map(|root| root.self_name(self).zip(root.interface(self).clone()))
+            .map(|(name, interface)| (name.to_string(), interface))
+            .collect();
+        if interfaces.is_empty() {
+            db.ensure_stdlib_sources();
+        } else {
+            db.ensure_precompiled_stdlib(&interfaces);
+        }
+
+        // Dependencies first: a package reaches more than any it depends on.
+        roots.sort_by_key(|root| package_dependency_closure(self, *root).len());
+        let mut copies: HashMap<SourceRoot, SourceRoot> = HashMap::new();
+        let mut files = HashMap::new();
+        for root in roots {
+            let directory = PathBuf::from(format!("<copy>/{}", copies.len()));
+            // The stdlib's edges have no copy here: every new root gets them.
+            let edges = root.dependencies(self).iter().filter_map(|edge| {
+                let (name, root) = (edge.name.clone(), *copies.get(&edge.root)?);
+                Some(Dependency { name, root })
+            });
+            let mut spec = SourceRootSpec::new(&directory, root.kind(self))
+                .depending_on(edges.collect())
+                .claiming(root.claim(self));
+            spec.self_name = root.self_name(self);
+            spec.interface.clone_from(root.interface(self));
+            let copy = db
+                .add_source_root(spec)
+                .unwrap_or_else(|error| unreachable!("a live root can be copied: {error}"));
+            db.set_root_exclude_tests(copy, root.exclude_tests(self));
+            for &file in root.files(self) {
+                let text = edit(file).unwrap_or_else(|| file.text(self).clone());
+                let edited = db
+                    .add_or_update_file_in(copy, &directory.join(file.path(self).as_path()), &text)
+                    .unwrap_or_else(|error| unreachable!("a live file can be copied: {error}"));
+                files.insert(file, edited);
+            }
+            copies.insert(root, copy);
+        }
+        (db, files)
+    }
+
     /// The first `Workspace` root, if one has been added.
     ///
     /// Test scaffolding: a fixture that adds one workspace root reads it back

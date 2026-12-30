@@ -3800,6 +3800,12 @@ pub fn callback_arguments<'db>(
             .into_iter()
             .collect();
     }
+    let params = &crate::lower::function_signature(db, func).params;
+    // `analyze` finds no callbacks here either, but needs the effect graph,
+    // which infers every body in the package.
+    if !params.iter().any(|param| may_hold_callable(&param.ty)) {
+        return Vec::new();
+    }
     let analysis = function_analysis(db, func);
     if analysis.called_params.is_empty()
         && analysis.virtual_callbacks.is_empty()
@@ -3810,7 +3816,6 @@ pub fn callback_arguments<'db>(
     let Some(plan) = plan else {
         return args.iter().map(|arg| Callback::Arg(arg.expr)).collect();
     };
-    let params = &crate::lower::function_signature(db, func).params;
     // The plan's indices skip a bound receiver.
     let offset = usize::from(
         receiver == Receiver::Bound

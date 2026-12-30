@@ -984,8 +984,7 @@ pub(crate) fn enclosing_function_scope(
 // ── member resolution ────────────────────────────────────────────────────────
 
 /// Fallback resolution for member positions where `resolve_name_at` returns
-/// `Unknown` — field/variant declarations, member accesses, constructor
-/// keys, methods.
+/// `Unknown` — member accesses, constructor keys, methods.
 fn member_at<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -994,62 +993,17 @@ fn member_at<'db>(
 ) -> Option<SymbolTarget<'db>> {
     let index = baml_compiler2_hir::file_semantic_index(db, file);
     let scope_id = index.scope_at_offset(offset, None);
-    let scope = &index.scopes[scope_id.index() as usize];
-    let owner_scope = index.scope_ids[scope_id.index() as usize];
+    let owner_scope = enclosing_body_scope(index, scope_id)?;
+    let func_owner = index.scope_ids[owner_scope.index() as usize];
+    let owner = scope_body_owner(db, index, owner_scope)?;
 
-    match scope.kind {
-        // Cursor on a field declaration inside a class body.
-        ScopeKind::Class => {
-            let item_data::ScopeOwner::Class(class) = item_data::scope_owner(db, owner_scope)?
-            else {
-                return None;
-            };
-            let field_index = item_data::class_data(db, class)
-                .fields
-                .iter()
-                .position(|field| field.name.as_str() == token_text)?;
-            Some(SymbolTarget::Field {
-                class: DeclRef::Source(class),
-                field_index,
-            })
-        }
-        // Cursor on a variant declaration inside an enum body.
-        ScopeKind::Enum => {
-            let item_data::ScopeOwner::Enum(enum_loc) = item_data::scope_owner(db, owner_scope)?
-            else {
-                return None;
-            };
-            let variant_index = item_data::enum_data(db, enum_loc)
-                .variants
-                .iter()
-                .position(|variant| variant.name.as_str() == token_text)?;
-            Some(SymbolTarget::Variant {
-                enum_loc: DeclRef::Source(enum_loc),
-                variant_index,
-            })
-        }
-        // Cursor in a function body: member access or constructor key.
-        //
-        // Known gap: a cursor on a declaration inside an *interface* body is
-        // not addressable — the semantic index opens no scope for interface
-        // bodies (no `ScopeKind` for them), so there is no recorded
-        // item↔scope link to resolve through. Closing it needs the compiler
-        // to open interface scopes the way class bodies do; interface
-        // *usages* (virtual member accesses) resolve fine through inference.
-        _ => {
-            let owner_scope = enclosing_body_scope(index, scope_id)?;
-            let func_owner = index.scope_ids[owner_scope.index() as usize];
-            let owner = scope_body_owner(db, index, owner_scope)?;
+    let inference = baml_compiler2_hir_ty::ide::infer_for_scope(db, func_owner)?;
+    let body = baml_compiler2_hir::body::body(db, owner);
+    let expr_body = body.expr_body()?;
+    let source_map = baml_compiler2_hir::body::body_source_map(db, owner)?;
 
-            let inference = baml_compiler2_hir_ty::ide::infer_for_scope(db, func_owner)?;
-            let body = baml_compiler2_hir::body::body(db, owner);
-            let expr_body = body.expr_body()?;
-            let source_map = baml_compiler2_hir::body::body_source_map(db, owner)?;
-
-            member_access_at(db, offset, token_text, expr_body, &source_map, inference)
-                .or_else(|| constructor_field_at(db, offset, expr_body, &source_map, inference))
-        }
-    }
+    member_access_at(db, offset, token_text, expr_body, &source_map, inference)
+        .or_else(|| constructor_field_at(db, offset, expr_body, &source_map, inference))
 }
 
 /// Where a cursor inside a backtick template's LITERAL TEXT points
@@ -1266,25 +1220,6 @@ pub(crate) fn template_driver_at(
     None
 }
 
-/// The type of `name` when the template around `offset` supplies it: a
-/// parameter of its driver's `body` callback, like `role` in a prompt.
-pub(crate) fn template_name_ty(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    offset: TextSize,
-    name: &Name,
-) -> Option<baml_type::Ty> {
-    let driver = template_driver_at(db, file, offset)?;
-    let signature = baml_compiler2_hir_ty::lower::function_signature(db, driver);
-    let baml_type::Ty::Function { params, .. } = &signature.params.first()?.ty else {
-        return None;
-    };
-    params
-        .iter()
-        .find(|param| param.name.as_ref() == Some(name))
-        .map(|param| param.ty.clone())
-}
-
 /// The spec-lowered llm-prompt arm of [`template_position_at`]: an llm
 /// function's `prompt:` never becomes a template expression (the backtick
 /// flattens straight into the `@spec` companion, whose spans alias the
@@ -1482,7 +1417,8 @@ fn operator_target_at(
 }
 
 /// Cursor on a declaration-position name the scope tree cannot see: a
-/// method's own name token (class, impl, and interface bodies alike), an
+/// method's own name token (class, impl, and interface bodies alike), a class
+/// field or enum variant (which a same-named item must not claim), an
 /// interface's associated-type or field declarations, or an impl block's
 /// associated-type binding (which addresses the interface's declaration —
 /// the contract the binding fulfils).
@@ -1501,6 +1437,25 @@ fn declaration_name_at(
         {
             return Some(SymbolTarget::Method {
                 func: DeclRef::Source(*func),
+            });
+        }
+    }
+
+    for class in item_data::file_classes(db, file) {
+        let spans = &item_data::class_source_map(db, *class).field_name_spans;
+        if let Some(field_index) = spans.iter().position(|span| hit(*span)) {
+            return Some(SymbolTarget::Field {
+                class: DeclRef::Source(*class),
+                field_index,
+            });
+        }
+    }
+    for enum_loc in item_data::file_enums(db, file) {
+        let spans = &item_data::enum_source_map(db, *enum_loc).variant_name_spans;
+        if let Some(variant_index) = spans.iter().position(|span| hit(*span)) {
+            return Some(SymbolTarget::Variant {
+                enum_loc: DeclRef::Source(*enum_loc),
+                variant_index,
             });
         }
     }
@@ -1812,6 +1767,8 @@ pub fn target_definition<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     target: SymbolTarget<'db>,
 ) -> Option<Location> {
+    use baml_compiler2_hir::body::BodyOwnerId;
+
     match target {
         SymbolTarget::Item(DeclRef::Source(def)) => {
             let (file, range) = syntax::definition_span(db, def)?;
@@ -1838,8 +1795,19 @@ pub fn target_definition<'db>(
                     Some(Location { file, range })
                 }
                 BindingKind::Parameter(idx) => {
+                    // A lambda's parameter belongs to the lambda, not to `owner`.
+                    let index = baml_compiler2_hir::file_semantic_index(db, file);
+                    let mut lambdas = index.lambda_scopes.iter();
+                    if let Some((key, _)) = lambdas.find(|(_, scope)| *scope == binding.scope) {
+                        let source_map = baml_compiler2_hir::body::body_source_map(db, owner)?;
+                        let spans = source_map.lambda_parameter_spans.get(&key.expr)?;
+                        let range = *spans.get(idx)?;
+                        return Some(Location { file, range });
+                    }
                     // A global initializer declares no parameters of its own.
-                    let baml_compiler2_hir::body::BodyOwnerId::Function(func) = owner else {
+                    let (BodyOwnerId::Function(func) | BodyOwnerId::ParameterDefaults(func)) =
+                        owner
+                    else {
                         return None;
                     };
                     let sig_map =
