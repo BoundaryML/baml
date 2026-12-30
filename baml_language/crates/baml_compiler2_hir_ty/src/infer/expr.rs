@@ -884,14 +884,9 @@ impl InferenceContext<'_> {
             _ => return false,
         }
         let resolved = self.table.resolve_completely(&head);
-        let expanded = self.expand_alias_ty(&resolved);
-        match expanded.kind() {
-            InferTy::Never => true,
-            InferTy::Union(..) if !expanded.has_error() => {
-                self.cached_equivalent(&expanded, &Ty::never())
-            }
-            _ => false,
-        }
+        self.union_members(&resolved)
+            .iter()
+            .all(|member| matches!(member.kind(), InferTy::Never))
     }
 
     pub(super) fn infer_expr(

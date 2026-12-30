@@ -2099,6 +2099,9 @@ struct LoweringContext<'a, 'db> {
     // full `extends A & B` conjunction: a member may be provided by any
     // conjunct, so dispatch searches them in declaration order.
     facts: baml_compiler2_hir_ty::facts::Facts<'db>,
+    /// What [`Self::convert_tir_ty_for_runtime`] has answered in this body,
+    /// whose facts never change.
+    runtime_types: std::cell::RefCell<FxHashMap<Tir2Ty, RuntimeTy>>,
 
     // Package-shared memo for interface-dispatch candidate resolution. Shared
     // across every function the emit driver lowers in one package (fresh and
@@ -3023,6 +3026,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             catch_rethrow_locals: Vec::new(),
             exit_block: BlockId(0), // placeholder; overwritten in lower_function_body
             tables,
+            runtime_types: std::cell::RefCell::default(),
             facts: baml_compiler2_hir_ty::facts::Facts::with_bounds(
                 db,
                 pkg_id,
@@ -3108,6 +3112,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             catch_rethrow_locals: Vec::new(),
             exit_block: BlockId(0), // placeholder; overwritten in lower_let_body_inner
             tables,
+            runtime_types: std::cell::RefCell::default(),
             facts: baml_compiler2_hir_ty::facts::Facts::new(db, pkg_id),
             lambda_param_tir_types: FxHashMap::default(),
             match_scrutinee: None,
@@ -3193,6 +3198,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             catch_rethrow_locals: Vec::new(),
             exit_block: BlockId(0),
             tables,
+            runtime_types: std::cell::RefCell::default(),
             facts: baml_compiler2_hir_ty::facts::Facts::new(db, pkg_id),
             lambda_param_tir_types: FxHashMap::default(),
             match_scrutinee: None,
@@ -4141,9 +4147,17 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // An effect parameter with no frame slot is erased first, so the
         // normal form is of the type MIR declares: a union the erasure gave
         // an `unknown` member is `unknown`.
+        if let Some(converted) = self.runtime_types.borrow().get(ty) {
+            return converted.clone();
+        }
         let erased = Self::runtime_ready_ty(ty.clone());
-        self.runtime()
-            .convert(&self.resolve_ty_projections(&erased))
+        let converted = self
+            .runtime()
+            .convert(&self.resolve_ty_projections(&erased));
+        self.runtime_types
+            .borrow_mut()
+            .insert(ty.clone(), converted.clone());
+        converted
     }
 
     /// A checked type's runtime representation: literal freshness is a
