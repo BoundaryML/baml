@@ -285,16 +285,16 @@ impl<'db> InferenceContext<'db> {
         for lowering in diagnostics {
             if lowering.type_ref == self.type_refs.raw_id(type_ref)
                 && matches!(
-                    &lowering.kind,
-                    crate::lower::LoweringDiagKind::Unresolved { name: unresolved, .. }
+                    &lowering.error,
+                    crate::diagnostics::TirTypeError::UnresolvedType { name: unresolved, .. }
                         if unresolved == name
                 )
             {
                 replaced = true;
             } else {
-                self.report(PendingDiag::BodyAnnot {
+                self.report(PendingDiag::AnnotWf {
                     type_ref: self.type_refs.diagnostic_id(lowering.type_ref),
-                    kind: lowering.kind,
+                    error: lowering.error,
                 });
             }
         }

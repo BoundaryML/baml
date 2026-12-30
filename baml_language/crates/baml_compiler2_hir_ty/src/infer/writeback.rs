@@ -2109,15 +2109,6 @@ impl<'db> InferenceContext<'db> {
                         });
                         continue;
                     }
-                    PendingDiag::BodyAnnot { type_ref, kind } => {
-                        diags.push(TirDiagnostic {
-                            error: crate::lower::lowering_diag_error(&kind),
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::BodyTypeRef(type_ref),
-                            related: Vec::new(),
-                        });
-                        continue;
-                    }
                     PendingDiag::RefutableLet { pat, context } => {
                         diags.push(TirDiagnostic {
                             error: TirTypeError::RefutablePatternInLet { context },

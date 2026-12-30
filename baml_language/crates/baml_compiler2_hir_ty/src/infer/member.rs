@@ -57,7 +57,7 @@ impl<'db> InferenceContext<'db> {
         };
         if let Some(baml_compiler2_hir::contributions::Definition::Class(class)) =
             self.facts.definition_of(qtn)
-            && let Some((_, field_ty)) = crate::lower::class_field_types(self.db, class)
+            && let Some((_, field_ty)) = crate::lower::resolve_class_fields(self.db, class)
                 .iter()
                 .find(|(field, _)| field == member)
         {

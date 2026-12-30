@@ -146,9 +146,7 @@ impl<'db> InferenceContext<'db> {
         if let ResolvedTypeDefinition::Source(Definition::Class(class)) = resolved {
             return Ok((DeclRef::Source(class), None));
         }
-        if let ResolvedTypeDefinition::Exported(ref exported) = resolved
-            && let ExportedType::Class { qtn, .. } = exported.as_ref()
-        {
+        if let ResolvedTypeDefinition::Exported(ExportedType::Class { qtn, .. }) = resolved {
             return mounted_class_loc(db, qtn)
                 .map(|class| (DeclRef::External(class), None))
                 .ok_or(ConstructorMiss::Unresolved);
@@ -277,7 +275,7 @@ impl<'db> InferenceContext<'db> {
         if class_data.rust_type.is_some() {
             return self.refuse_opaque_construction(body, object, class_name, fields, spreads);
         }
-        let field_types = crate::lower::class_field_types(db, class);
+        let field_types = crate::lower::resolve_class_fields(db, class);
         let generic_count = class_data.generic_params.len();
         let generic_names: Vec<baml_type::ParamTy> = crate::lower::class_generic_frame(db, class);
         let through_alias = pinned.is_some();

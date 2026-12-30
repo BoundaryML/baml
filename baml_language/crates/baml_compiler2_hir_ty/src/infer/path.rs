@@ -313,11 +313,7 @@ impl<'db> InferenceContext<'db> {
             // rule). A path with no valid prefix reports in full.
             let failed = (1..segments.len()).rev().find_map(|cut| {
                 let prefix = &segments[..cut];
-                (self.lower.resolve_type_definition(head, prefix).is_some()
-                    || self
-                        .lower
-                        .resolve_exported_type_definition(head, prefix)
-                        .is_some()
+                (self.lower.resolve_type(head, prefix).is_some()
                     || self.lower.resolve_value(head, prefix).is_some())
                 .then(|| segments[cut].clone())
             });
@@ -1336,12 +1332,7 @@ impl<'db> InferenceContext<'db> {
             Some(ResolvedTypeDefinition::Source(Definition::Class(class))) => {
                 return Some((DeclRef::Source(class), None, 0));
             }
-            Some(ResolvedTypeDefinition::Exported(ref exported))
-                if matches!(exported.as_ref(), ExportedType::Class { .. }) =>
-            {
-                let ExportedType::Class { qtn, .. } = exported.as_ref() else {
-                    unreachable!()
-                };
+            Some(ResolvedTypeDefinition::Exported(ExportedType::Class { qtn, .. })) => {
                 if let Some(class) = mounted_class_loc(self.db, qtn) {
                     return Some((DeclRef::External(class), None, 0));
                 }
@@ -1471,7 +1462,7 @@ impl<'db> InferenceContext<'db> {
                     body: crate::lower::type_alias_value(self.db, *alias),
                 })
             }
-            ResolvedTypeDefinition::Exported(exported) => match exported.as_ref() {
+            ResolvedTypeDefinition::Exported(exported) => match exported {
                 ExportedType::TypeAlias {
                     generic_params,
                     generic_param_bounds,
@@ -1613,12 +1604,7 @@ impl<'db> InferenceContext<'db> {
                 self.interface_has_method(interface, member)
                     .then_some((interface, None, 0))
             }
-            ResolvedTypeDefinition::Exported(ref exported)
-                if matches!(exported.as_ref(), ExportedType::Interface { .. }) =>
-            {
-                let ExportedType::Interface { qtn, .. } = exported.as_ref() else {
-                    unreachable!()
-                };
+            ResolvedTypeDefinition::Exported(ExportedType::Interface { qtn, .. }) => {
                 let interface =
                     DeclRef::External(crate::extern_loc::mounted_interface_loc(self.db, qtn)?);
                 self.interface_has_method(interface, member)

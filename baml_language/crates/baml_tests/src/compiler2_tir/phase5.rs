@@ -27,7 +27,11 @@ fn lower_type_expr_hir_in(
     let id = builder.lower(expr);
     let (store, _spans) = builder.finish();
     let ctx = baml_compiler2_hir_ty::lower::lower_ctx_for_file(db, file);
-    let (ty, diagnostics) = ctx.lower_type_ref_with_diagnostics(&store, id);
+    let (ty, diagnostics) = ctx.lower_type_ref_at_with_diagnostics(
+        &store,
+        id,
+        baml_compiler2_hir_ty::lower::TypePosition::Existential,
+    );
     (baml_compiler2_hir_ty::lower::reject_holes(&ty), diagnostics)
 }
 
@@ -630,8 +634,7 @@ fn bare_name_cross_namespace_rejected() {
         "should emit exactly one diagnostic, got: {:?}",
         diags
     );
-    let msg = baml_compiler2_hir_ty::lower::lowering_diag_error(&diags[0].kind)
-        .render(&Viewpoint::canonical(&db));
+    let msg = diags[0].error.render(&Viewpoint::canonical(&db));
     assert!(
         msg.contains("root.Config"),
         "diagnostic should suggest `root.Config`, got: {msg}"
@@ -663,8 +666,7 @@ fn multi_segment_bare_path_rejected() {
          is the diagnosed `!error` sentinel, never `unknown`)"
     );
     assert!(!diags.is_empty(), "should emit UnresolvedType diagnostic");
-    let msg = baml_compiler2_hir_ty::lower::lowering_diag_error(&diags[0].kind)
-        .render(&Viewpoint::canonical(&db));
+    let msg = diags[0].error.render(&Viewpoint::canonical(&db));
     assert!(
         msg.contains("unresolved type: ns2.MyClass"),
         "diagnostic should mention ns2.MyClass, got: {msg}"

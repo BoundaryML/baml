@@ -54,8 +54,8 @@ pub(super) enum PendingDiag<'db> {
         expr: ExprId,
         member: baml_type::Name,
     },
-    /// A body annotation failing the written-type well-formedness
-    /// judgment (generic-argument bounds).
+    /// A body annotation that does not lower, or fails the written-type
+    /// well-formedness judgment (generic-argument bounds).
     AnnotWf {
         type_ref: BodyTypeRefId,
         error: crate::diagnostics::TirTypeError,
@@ -501,10 +501,6 @@ pub(super) enum PendingDiag<'db> {
         interface: &'static str,
         lhs: Ty,
         rhs: Option<Ty>,
-    },
-    BodyAnnot {
-        type_ref: BodyTypeRefId,
-        kind: crate::lower::LoweringDiagKind,
     },
     InterpolatedMaybeNull {
         expr: ExprId,
