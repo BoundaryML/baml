@@ -28,3 +28,12 @@ source: crates/baml_tests/src/generated_tests.rs
     ·     ────────────────────┬───────────────────
     ·                         ╰── builtin-only syntax
     ╰────
+
+  [hir] E0016
+
+  × builtin-only syntax `//baml:trace_passthrough` is only allowed in builtin stdlib files
+    ╭─[trace_hook_passthrough_builtin_only.baml:26:5]
+ 26 │     function run(self) -> int throws never { 1 }
+    ·     ──────────────────────┬─────────────────────
+    ·                           ╰── builtin-only syntax
+    ╰────

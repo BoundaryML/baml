@@ -1,0 +1,27 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [hir] E0012
+
+  × duplicate method `Square.sides`
+   ╭─[main.baml:8:18]
+ 7 │         function sides(self) -> int { 4 }
+   ·                  ──┬──
+   ·                    ╰── first defined as method here
+ 8 │         function sides(self) -> int { 5 }
+   ·                  ──┬──
+   ·                    ╰── duplicate method definition
+   ╰────
+
+  [hir] E0012
+
+  × duplicate method `Line.sides`
+    ╭─[main.baml:16:14]
+ 15 │     function sides(self) -> int { 1 }
+    ·              ──┬──
+    ·                ╰── first defined as method here
+ 16 │     function sides(self) -> int { 2 }
+    ·              ──┬──
+    ·                ╰── duplicate method definition
+    ╰────

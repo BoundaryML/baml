@@ -603,7 +603,7 @@ fn parameter_definition(
         .params
         .iter()
         .position(|param| param.name.as_str() == parameter)?;
-    let span = baml_compiler2_hir::signature::function_signature_source_map(db, function)
+    let span = baml_compiler2_hir::item_data::function_source_map(db, function)
         .param_name_spans
         .get(index)
         .copied()?;

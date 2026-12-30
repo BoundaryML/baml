@@ -851,7 +851,7 @@ fn infer_body_impl<'db>(
                 .enumerate()
                 .filter_map(|(index, default)| {
                     let default = default.as_ref()?;
-                    Some((default.expr.expr(), ctx.param_tys.get(index).cloned()))
+                    Some((default.expr(), ctx.param_tys.get(index).cloned()))
                 })
                 .collect()
         }

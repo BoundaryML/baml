@@ -675,7 +675,7 @@ function pd_take(a: int, tag: string = "t", n: int = 1 + 2, bad: int = "x") -> i
         .enumerate()
         .filter_map(|(index, default)| {
             let default = default.as_ref()?;
-            let expr = default.expr.expr();
+            let expr = default.expr();
             let ty = result
                 .type_of_expr
                 .get(&expr)

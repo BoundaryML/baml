@@ -821,8 +821,8 @@ fn body_at<'db>(
     scope_id: FileScopeId,
     seen: &mut Vec<baml_compiler2_hir::body::BodyOwnerId<'db>>,
 ) -> Option<(
-    baml_compiler2_hir::body::OwnerBody,
-    baml_compiler2_ast::AstSourceMap,
+    baml_compiler2_hir::body::OwnerBody<'db>,
+    &'db baml_compiler2_ast::AstSourceMap,
     &'db baml_compiler2_hir_ty::infer::InferenceResult<'db>,
 )> {
     let owner_scope = enclosing_body_scope(index, scope_id)?;
@@ -914,9 +914,8 @@ fn scope_candidates_at(
         if !(span.contains(offset) || span.end() == offset) {
             continue;
         }
-        if let Some(scope) = index.item_scope(baml_compiler2_hir::scope::ItemScopeOwner::Function(
-            func.id(db),
-        )) && !out.contains(&scope)
+        if let Some(scope) = item_data::function_scope(db, *func).map(|id| id.file_scope_id(db))
+            && !out.contains(&scope)
         {
             out.push(scope);
         }
@@ -1801,8 +1800,7 @@ pub fn target_definition<'db>(
                     else {
                         return None;
                     };
-                    let sig_map =
-                        baml_compiler2_hir::signature::function_signature_source_map(db, func);
+                    let sig_map = baml_compiler2_hir::item_data::function_source_map(db, func);
                     let range = sig_map.param_name_spans.get(idx).copied()?;
                     Some(Location { file, range })
                 }

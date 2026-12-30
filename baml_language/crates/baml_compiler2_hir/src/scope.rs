@@ -2,17 +2,13 @@
 //!
 //! Scopes are allocated in DFS pre-order during `SemanticIndexBuilder::build`.
 //! Each `Scope` carries a `TextRange` for `scope_at_offset()`.
-//! `ScopeId<'db>` is a Salsa tracked struct enabling per-scope queries.
 
 use std::ops::Range;
 
 use baml_base::{Name, SourceFile};
 use text_size::TextRange;
 
-use crate::ids::{
-    ClassMarker, EnumMarker, FunctionMarker, ImplMarker, InterfaceMarker, LetMarker, LocalItemId,
-    TypeAliasMarker,
-};
+use crate::item_data::ScopeOwner;
 
 /// Dense sequential index into the per-file scope arena.
 /// `FileScopeId(0)` is always the Project scope (outermost).
@@ -36,11 +32,7 @@ impl FileScopeId {
     }
 }
 
-/// Cross-file scope identity — used as a Salsa query key for per-scope
-/// queries like `infer_scope_types(db, scope_id)`.
-///
-/// Modeled after Ty's `ScopeId<'db>` which is also `#[salsa::tracked]`
-/// pairing File + FileScopeId.
+/// Cross-file scope identity.
 #[salsa::tracked]
 pub struct ScopeId<'db> {
     #[returns(clone)]
@@ -70,7 +62,7 @@ pub enum ScopeKind {
     TypeAlias,
     /// Block expression with let bindings.
     Block,
-    /// Lambda expression body — own scope for per-scope incremental inference.
+    /// Lambda expression body.
     Lambda,
     /// Match arm body — holds pattern bindings visible to the arm body and guard.
     MatchArm,
@@ -82,29 +74,9 @@ pub enum ScopeKind {
     Let,
 }
 
-/// The item a scope was opened for.
-///
-/// The builder creates an item's scope in the same step that allocates the item,
-/// so this link is recorded directly rather than reconstructed. Before it
-/// existed, ~20 sites across TIR/MIR/LSP recovered it by comparing
-/// `item.span == scope.range` — which made item spans load-bearing *semantic
-/// identity* and blocked moving them into the source map.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ItemScopeOwner {
-    Function(LocalItemId<FunctionMarker>),
-    Class(LocalItemId<ClassMarker>),
-    Enum(LocalItemId<EnumMarker>),
-    Interface(LocalItemId<InterfaceMarker>),
-    TypeAlias(LocalItemId<TypeAliasMarker>),
-    Let(LocalItemId<LetMarker>),
-    /// An out-of-body `implement I for T { … }` block, which opens a scope for
-    /// its own generic parameters.
-    Impl(LocalItemId<ImplMarker>),
-}
-
 /// A single scope node in the per-file scope tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Scope {
+pub struct Scope<'db> {
     /// Parent scope. `None` only for the Project root scope.
     pub parent: Option<FileScopeId>,
     /// What kind of scope this is.
@@ -114,10 +86,7 @@ pub struct Scope {
     /// The item this scope was opened for, if any. `None` for structural scopes
     /// (Project/Package/Namespace/File) and for expression scopes (`Block`,
     /// `Lambda`, `MatchArm`, …).
-    ///
-    /// Lives on `Scope` rather than in a parallel vec so it cannot drift out of
-    /// step with the scope arena.
-    pub owner: Option<ItemScopeOwner>,
+    pub owner: Option<ScopeOwner<'db>>,
     /// Source range of this scope. Used by `scope_at_offset()` to find the
     /// innermost scope containing a cursor position. Structural scopes
     /// (Project, Package, Namespace) use the file's full range.

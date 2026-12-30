@@ -2868,7 +2868,7 @@ fn resolve_related_location<'db>(
         }
         RelatedLocation::Param(func_loc, idx) => {
             let signature_source_map =
-                baml_compiler2_hir::signature::function_signature_source_map(db, *func_loc);
+                baml_compiler2_hir::item_data::function_source_map(db, *func_loc);
             signature_source_map
                 .param_spans
                 .get(*idx)

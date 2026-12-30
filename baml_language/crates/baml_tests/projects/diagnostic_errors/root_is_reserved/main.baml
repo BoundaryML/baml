@@ -25,6 +25,8 @@ interface Bound<root> {
     function pick(self) -> root throws never
 }
 
+type Many<root> = root[]
+
 interface Sig {
     function required<root>(self, value: root) -> int throws never
     function required_param(self, root: int) -> int throws never

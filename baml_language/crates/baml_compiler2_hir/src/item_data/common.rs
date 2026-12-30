@@ -1,22 +1,14 @@
 //! Item-data pieces shared by more than one item kind.
-//!
-//! Mirrors `item_tree::common`. Interfaces reuse the function parameter
-//! shape, exactly as they do in the `ItemTree`, so it lives here rather than
-//! in `functions`; the field shapes live here beside it.
 
 use baml_base::Name;
+use baml_compiler2_ast::{AssociatedTypeBindingDef, GenericParam, Param};
 use text_size::TextRange;
 
-use crate::{
-    item_tree::GenericParam,
-    type_ref::{TypeRefBuilder, TypeRefId},
-};
+use crate::type_ref::{TypeRefBuilder, TypeRefId};
 
 /// A generic parameter on a function, class, interface, interface method
 /// signature, or out-of-body `implements` block, paired with its set of
-/// `&`-separated bounds. Mirrors
-/// [`item_tree::GenericParam`](crate::item_tree::GenericParam)
-/// with the bounds lowered into the owning item's type-ref arena.
+/// `&`-separated bounds.
 ///
 /// The bound set is a **conjunction**: an argument for this parameter must
 /// satisfy every entry. Pairing the name with its bounds makes a length
@@ -56,7 +48,22 @@ pub struct FunctionParamData {
     pub has_default: bool,
 }
 
-/// A class field.
+/// Lower a signature's parameters, in declaration order.
+pub(crate) fn lower_params(
+    params: &[Param],
+    type_refs: &mut TypeRefBuilder,
+) -> Vec<FunctionParamData> {
+    params
+        .iter()
+        .map(|param| FunctionParamData {
+            name: param.name.clone(),
+            type_ref: param.type_expr.as_ref().map(|te| type_refs.lower(te)),
+            has_default: param.default.is_some(),
+        })
+        .collect()
+}
+
+/// A field of a class or an interface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldData {
     pub name: Name,
@@ -69,20 +76,23 @@ pub struct FieldData {
     pub docstring: Option<String>,
 }
 
-/// An interface field: a signature only — an interface is a contract, not a
-/// data type, so its fields carry no attributes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InterfaceFieldData {
-    pub name: Name,
-    /// Always present, as for [`FieldData::type_ref`].
-    pub type_ref: TypeRefId,
-    pub docstring: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssociatedTypeBindingData {
     pub name: Name,
     pub type_ref: Option<TypeRefId>,
+}
+
+pub(crate) fn lower_type_bindings(
+    bindings: &[AssociatedTypeBindingDef],
+    type_refs: &mut TypeRefBuilder,
+) -> Vec<AssociatedTypeBindingData> {
+    bindings
+        .iter()
+        .map(|binding| AssociatedTypeBindingData {
+            name: binding.name.clone(),
+            type_ref: binding.type_expr.as_ref().map(|te| type_refs.lower(te)),
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

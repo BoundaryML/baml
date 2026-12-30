@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use baml_base::Name;
 use baml_compiler2_ast::ast;
 use text_size::TextRange;
@@ -17,16 +15,14 @@ pub struct EnumTags {
 }
 
 /// Raw `@` tags and argument expressions for one enum.
-#[salsa::tracked(returns(clone))]
-pub fn enum_tags<'db>(db: &'db dyn crate::Db, item: EnumLoc<'db>) -> Arc<EnumTags> {
-    let file = item.file(db);
-    let item_tree = crate::file_item_tree(db, file);
-    let data = &item_tree[item.id(db)];
-    Arc::new(EnumTags {
-        enum_tags: data.tags.clone(),
-        variant_tags: data.variants.iter().map(|v| v.tags.clone()).collect(),
+#[salsa::tracked(returns(ref))]
+pub fn enum_tags<'db>(db: &'db dyn crate::Db, item: EnumLoc<'db>) -> EnumTags {
+    let data = item.def(db);
+    EnumTags {
+        enum_tags: data.attributes.clone(),
+        variant_tags: data.variants.iter().map(|v| v.attributes.clone()).collect(),
         exprs: data.tag_exprs.clone(),
-    })
+    }
 }
 
 /// Span-free semantic data for an `enum` declaration.
@@ -59,10 +55,7 @@ pub struct EnumSourceMap {
 firewall_queries!("one enum": EnumLoc => enum_data -> EnumData, enum_source_map -> EnumSourceMap);
 
 fn lower<'db>(db: &'db dyn crate::Db, item: EnumLoc<'db>) -> (EnumData, EnumSourceMap) {
-    let file = item.file(db);
-    let item_tree = crate::file_item_tree(db, file);
-    let item_source_map = crate::file_item_tree_source_map(db, file);
-    let data = &item_tree[item.id(db)];
+    let data = item.def(db);
 
     (
         EnumData {
@@ -79,16 +72,8 @@ fn lower<'db>(db: &'db dyn crate::Db, item: EnumLoc<'db>) -> (EnumData, EnumSour
         },
         EnumSourceMap {
             span: data.span,
-            name_span: item_source_map
-                .enum_name_spans
-                .get(&item.id(db))
-                .copied()
-                .unwrap_or_else(|| unreachable!("name span recorded at allocation")),
-            variant_name_spans: item_source_map
-                .enum_variant_spans
-                .get(&item.id(db))
-                .cloned()
-                .unwrap_or_default(),
+            name_span: data.name_span,
+            variant_name_spans: data.variants.iter().map(|v| v.name_span).collect(),
         },
     )
 }

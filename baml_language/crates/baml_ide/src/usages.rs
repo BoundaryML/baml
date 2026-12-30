@@ -226,7 +226,7 @@ fn find_local_usages(
     for default in defaults.params.iter().flatten() {
         collector.collect(
             func_scope,
-            Some(default.expr.expr()),
+            Some(default.expr()),
             &defaults.defaults.exprs,
             ExprMetadataScope::ParameterDefault(func_scope),
             &defaults.defaults.source_map,

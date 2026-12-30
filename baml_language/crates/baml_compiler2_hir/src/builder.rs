@@ -6,219 +6,106 @@
 //!
 //! Scope chain: Project → Package → Namespace* → File → Items.
 
-use std::sync::Arc;
+mod bodies;
+mod rust_decls;
+
+use std::hash::Hash;
 
 use baml_base::{AttributePosition, Name, SourceFile};
 use baml_compiler_diagnostics::diagnostic::DiagnosticId;
-use baml_compiler2_ast::{self as ast, LoweringDiagnostic};
-use rustc_hash::FxHashMap;
+use baml_compiler2_ast as ast;
+use indexmap::IndexMap;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use text_size::{TextRange, TextSize};
 
 use crate::{
-    contributions::{Contribution, Definition, DefinitionKind, FileSymbolContributions},
+    contributions::{Contribution, Definition, DefinitionKind},
     diagnostic::{Hir2Diagnostic, MemberSite},
     file_package::file_package,
-    ids::{ClassMarker, FunctionMarker, LocalItemId},
-    item_tree::{ImplBlock, InterfaceFieldLink},
-    loc::{ClassLoc, EnumLoc, FunctionLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
-    scope::{FileScopeId, ItemScopeOwner, Scope, ScopeId, ScopeKind},
+    ids::LocalItemId,
+    item_data::ScopeOwner,
+    item_tree::{ItemEntry, ItemSource, impl_head_name, required_method},
+    loc::{ClassLoc, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
+    scope::{FileScopeId, Scope, ScopeId, ScopeKind},
     semantic_index::{
         BindingId, DefinitionSite, ExprMetadataKey, ExprMetadataScope, FileSemanticIndex,
-        LocalBinding, PathResolution, ScopeBindings, SemanticIndexExtra,
-        visible_binding_at_in_scopes,
+        LocalBinding, PathResolution, ScopeBindings,
     },
 };
 
-#[derive(Debug, Clone)]
-struct PathRootReference {
-    name: Name,
-    use_scope: FileScopeId,
-    use_offset: TextSize,
-    owner_lambda: Option<FileScopeId>,
-}
-
-/// Per introduced name: its source range and the `Pattern::Bind` node that
-/// introduces it.
-type PatternNames = FxHashMap<Name, (TextRange, ast::PatId)>;
-
-/// The head name used to seed an impl's stable `ImplId` from a target
-/// `TypeExpr`: the last path segment (interface/class name), or a coarse shape
-/// tag for non-path for-targets (primitives, list/map/union). This only needs
-/// to be position-independent and reasonably collision-distributed — the
-/// `LocalItemId` collision index disambiguates anything that shares a head.
-fn impl_head_name(te: &ast::TypeExpr) -> Name {
-    match &te.kind {
-        ast::TypeExprKind::Path { path, .. } => {
-            path.last().cloned().unwrap_or_else(|| Name::new("#path"))
-        }
-        _ => Name::new("#nonpath"),
-    }
-}
-
-pub struct SemanticIndexBuilder<'db> {
+pub(crate) struct SemanticIndexBuilder<'db> {
     db: &'db dyn crate::Db,
     file: SourceFile,
     /// The namespace the file's items belong to, whose own items claim a
     /// written path's first segment before any package does.
     namespace_path: Vec<Name>,
-
-    scopes: Vec<Scope>,
-    scope_bindings: Vec<ScopeBindings>,
-    /// Owning item -> its scope. Inverse of `Scope::owner`.
-    item_scopes: FxHashMap<ItemScopeOwner, FileScopeId>,
     /// Stack of currently-open scope IDs.
     scope_stack: Vec<FileScopeId>,
-    /// Depth of class scopes we're inside (> 0 means methods shouldn't
-    /// contribute to top-level symbols — they belong to the class scope).
-    class_depth: u32,
-    /// The class most recently allocated: the owner of the in-body
+    /// The class most recently lowered: the owner of the in-body
     /// `implements` blocks that follow it in the item list.
-    last_class: Option<LocalItemId<ClassMarker>>,
-
-    /// Expression to lexical scope mappings, sorted by arena-safe key at the end.
-    expr_scopes: Vec<(ExprMetadataKey, FileScopeId)>,
-    /// Lambda expression -> the `Lambda` scope it opened (span-free join).
-    lambda_scopes: Vec<(ExprMetadataKey, FileScopeId)>,
-
-    /// Path root resolutions, sorted by arena-safe expression key at the end.
-    path_resolutions: Vec<(ExprMetadataKey, PathResolution)>,
-    /// Arena namespace active while walking an expression body or defaults.
-    expr_metadata_scope_stack: Vec<ExprMetadataScope>,
-    /// Path-root references collected while walking source order. Unlike
-    /// `expr_scopes`, this carries the scope and innermost lambda context at
-    /// collection time so capture analysis does not rely on arena-local `ExprId`s.
-    path_root_references: Vec<PathRootReference>,
-    lambda_stack: Vec<FileScopeId>,
-
-    item_tree: crate::item_tree::builder::ItemTreeBuilder,
-    type_contributions: Vec<(Name, Contribution<'db>)>,
-    value_contributions: Vec<(Name, Contribution<'db>)>,
-    diagnostics: Vec<Hir2Diagnostic>,
-    lowering_diagnostics: Vec<LoweringDiagnostic>,
+    last_class: Option<ClassLoc<'db>>,
+    /// How many items have taken each hash, under the first one's `Loc`: the
+    /// collision number of the next (see [`LocalItemId::new`]).
+    same_hash: FxHashMap<ScopeOwner<'db>, u16>,
+    index: FileSemanticIndex<'db>,
 }
 
 impl<'db> SemanticIndexBuilder<'db> {
-    pub fn new(db: &'db dyn crate::Db, file: SourceFile) -> Self {
+    pub(crate) fn new(db: &'db dyn crate::Db, file: SourceFile) -> Self {
         Self {
             db,
             file,
-            namespace_path: Vec::new(),
-            scopes: Vec::new(),
-            scope_bindings: Vec::new(),
-            item_scopes: FxHashMap::default(),
+            namespace_path: file_package(db, file).namespace_path,
             scope_stack: Vec::new(),
-            class_depth: 0,
             last_class: None,
-            expr_scopes: Vec::new(),
-            lambda_scopes: Vec::new(),
-            path_resolutions: Vec::new(),
-            expr_metadata_scope_stack: Vec::new(),
-            path_root_references: Vec::new(),
-            lambda_stack: Vec::new(),
-            item_tree: crate::item_tree::builder::ItemTreeBuilder::new(),
-            type_contributions: Vec::new(),
-            value_contributions: Vec::new(),
-            diagnostics: Vec::new(),
-            lowering_diagnostics: Vec::new(),
+            same_hash: FxHashMap::default(),
+            index: FileSemanticIndex::default(),
         }
-    }
-
-    /// Set lowering diagnostics produced during CST → AST lowering.
-    #[must_use]
-    pub fn with_lowering_diagnostics(mut self, diags: Vec<LoweringDiagnostic>) -> Self {
-        self.lowering_diagnostics = diags;
-        self
     }
 
     /// Build the `FileSemanticIndex` from a list of AST items.
     ///
     /// `file_range` is the full text range of the file (used for
     /// Project/Package/Namespace/File scopes).
-    pub fn build(mut self, items: &[ast::Item], file_range: TextRange) -> FileSemanticIndex<'db> {
-        let pkg_info = file_package(self.db, self.file);
-        self.namespace_path.clone_from(&pkg_info.namespace_path);
-
-        // Build scope chain: Project → Package → Namespace* → File
+    pub(crate) fn build(
+        mut self,
+        items: &[ast::Item],
+        file_range: TextRange,
+    ) -> FileSemanticIndex<'db> {
+        // The structural scopes: Project → Package → Namespace* → File. The
+        // package's name, if it declares one, is only there for dumps.
         self.push_scope(ScopeKind::Project, None, file_range);
-        // A structural scope: its name is never consulted for resolution; it
-        // carries the package's own name, when it declares one, for dumps.
-        self.push_scope(
-            ScopeKind::Package,
-            pkg_info.root.self_name(self.db),
-            file_range,
-        );
-        for ns in &pkg_info.namespace_path {
-            self.push_scope(ScopeKind::Namespace, Some(ns.clone()), file_range);
+        let package_name = self.file.source_root(self.db).self_name(self.db);
+        self.push_scope(ScopeKind::Package, package_name, file_range);
+        for name in self.namespace_path.clone() {
+            self.push_scope(ScopeKind::Namespace, Some(name), file_range);
         }
         let file_name = Name::new(self.file.path(self.db).file_name());
         self.push_scope(ScopeKind::File, Some(file_name), file_range);
 
-        // Walk AST items
-        for item in items {
-            self.lower_item(item);
+        for (index, item) in items.iter().enumerate() {
+            self.lower_item(item, index);
         }
         self.validate_phase1_builtin_contracts(items);
 
-        // Pop: File, Namespace*, Package, Project
-        self.pop_scope(); // File
-        for _ in &pkg_info.namespace_path {
-            self.pop_scope(); // Namespace*
+        while !self.scope_stack.is_empty() {
+            self.pop_scope();
         }
-        self.pop_scope(); // Package
-        self.pop_scope(); // Project
 
-        // Sort expr_scopes for binary search
-        self.expr_scopes.sort_by_key(|(key, _)| *key);
-        self.lambda_scopes.sort_by_key(|(key, _)| *key);
-
-        // Sort path_resolutions for binary search
-        self.path_resolutions.sort_by_key(|(key, _)| *key);
-
-        // Pre-intern ScopeIds for each FileScopeId
-        let scope_ids: Vec<ScopeId<'db>> = (0..self.scopes.len())
-            .map(|i| {
-                #[allow(clippy::cast_possible_truncation)]
-                ScopeId::new(self.db, self.file, FileScopeId::new(i as u32))
-            })
-            .collect();
-
-        let extra = if self.diagnostics.is_empty() && self.lowering_diagnostics.is_empty() {
-            None
-        } else {
-            Some(Box::new(SemanticIndexExtra {
-                diagnostics: self.diagnostics,
-                lowering_diagnostics: self.lowering_diagnostics,
-            }))
-        };
-
-        // Drops the collision counter — it has no meaning once the tree is built.
-        let (item_tree, item_tree_source_map) = self.item_tree.finish();
-
-        FileSemanticIndex {
-            scopes: self.scopes,
-            expr_scopes: self.expr_scopes,
-            lambda_scopes: self.lambda_scopes,
-            scope_bindings: self.scope_bindings,
-            scope_ids,
-            item_scopes: self.item_scopes,
-            item_tree: Arc::new(item_tree),
-            item_tree_source_map: Arc::new(item_tree_source_map),
-            symbol_contributions: Arc::new(FileSymbolContributions {
-                types: self.type_contributions,
-                values: self.value_contributions,
-            }),
-            extra,
-            path_resolutions: self.path_resolutions,
-        }
+        // The tables are searched by key.
+        self.index.expr_scopes.sort_by_key(|(key, _)| *key);
+        self.index.lambda_scopes.sort_by_key(|(key, _)| *key);
+        self.index.path_resolutions.sort_by_key(|(key, _)| *key);
+        self.index
     }
 
     // ── Scope management ────────────────────────────────────────────────────
 
     fn push_scope(&mut self, kind: ScopeKind, name: Option<Name>, range: TextRange) {
         #[allow(clippy::cast_possible_truncation)]
-        let id = FileScopeId::new(self.scopes.len() as u32);
+        let id = FileScopeId::new(self.index.scopes.len() as u32);
         let parent = self.scope_stack.last().copied();
-        self.scopes.push(Scope {
+        self.index.scopes.push(Scope {
             parent,
             kind,
             name,
@@ -227,68 +114,66 @@ impl<'db> SemanticIndexBuilder<'db> {
             descendants: id.next()..id.next(), // empty initially; filled on pop
             is_template_body: false,
         });
-        self.scope_bindings.push(ScopeBindings::new());
+        self.index.scope_bindings.push(ScopeBindings::default());
+        self.index
+            .scope_ids
+            .push(ScopeId::new(self.db, self.file, id));
         self.scope_stack.push(id);
     }
 
-    /// Link a scope to the item it was opened for.
-    ///
-    /// Recorded here, at the one place that knows both, rather than recovered
-    /// later by comparing `item.span == scope.range`.
-    fn record_scope_owner(&mut self, scope: FileScopeId, owner: ItemScopeOwner) {
-        self.scopes[scope.index() as usize].owner = Some(owner);
-        self.item_scopes.insert(owner, scope);
+    /// Open the scope of `item`, linking the two.
+    fn push_item_scope(
+        &mut self,
+        item: impl Into<ScopeOwner<'db>>,
+        kind: ScopeKind,
+        name: Option<Name>,
+        range: TextRange,
+    ) {
+        let item = item.into();
+        self.push_scope(kind, name, range);
+        let scope = self.current_scope_id();
+        self.index.scopes[scope.index() as usize].owner = Some(item);
+        self.index.item_tree[&item].scope = Some(scope);
     }
 
     fn pop_scope(&mut self) {
         let popped = self.scope_stack.pop().expect("scope stack underflow");
         #[allow(clippy::cast_possible_truncation)]
-        let children_end = FileScopeId::new(self.scopes.len() as u32);
-        self.scopes[popped.index() as usize].descendants.end = children_end;
+        let children_end = FileScopeId::new(self.index.scopes.len() as u32);
+        self.index.scopes[popped.index() as usize].descendants.end = children_end;
     }
 
     fn current_scope_id(&self) -> FileScopeId {
         *self.scope_stack.last().expect("no current scope")
     }
 
-    // ── Expression recording ─────────────────────────────────────────────────
-
-    /// Record that an expression belongs to the current scope.
-    fn current_expr_metadata_key(&self, expr_id: ast::ExprId) -> ExprMetadataKey {
-        let scope = *self
-            .expr_metadata_scope_stack
-            .last()
-            .expect("expression walked without an arena namespace");
-        ExprMetadataKey::new(scope, expr_id)
-    }
-
-    fn record_expr_scope(&mut self, expr_id: ast::ExprId) {
-        let key = self.current_expr_metadata_key(expr_id);
-        self.expr_scopes.push((key, self.current_scope_id()));
-    }
-
-    /// Build a dotted scope path from the current scope stack, e.g. `Foo.Bar`.
-    /// Skips structural scopes (Project, Package, Namespace, File).
+    /// The dotted path of the open items, e.g. `Foo.bar`.
     fn current_scope_path(&self) -> Option<Name> {
-        let parts: Vec<&str> = self
-            .scope_stack
-            .iter()
-            .filter_map(|id| {
-                let scope = &self.scopes[id.index() as usize];
-                match scope.kind {
-                    ScopeKind::Project
-                    | ScopeKind::Package
-                    | ScopeKind::Namespace
-                    | ScopeKind::File => None,
-                    _ => scope.name.as_ref().map(Name::as_str),
-                }
-            })
+        let open = self.scope_stack.iter();
+        let items = open
+            .map(|id| &self.index.scopes[id.index() as usize])
+            .filter(|scope| scope.owner.is_some());
+        let parts: Vec<&str> = items
+            .filter_map(|scope| scope.name.as_ref().map(Name::as_str))
             .collect();
-        if parts.is_empty() {
-            None
-        } else {
-            Some(Name::new(parts.join(".")))
-        }
+        (!parts.is_empty()).then(|| Name::new(parts.join(".")))
+    }
+
+    fn report(
+        &mut self,
+        id: DiagnosticId,
+        message: impl Into<String>,
+        span: TextRange,
+        label: impl Into<String>,
+    ) {
+        self.index
+            .diagnostics
+            .push(Hir2Diagnostic::DiagnosticMessage {
+                diagnostic_id: id,
+                message: message.into(),
+                span,
+                label: label.into(),
+            });
     }
 
     /// Emit a `DuplicateDefinition` diagnostic for any parameter name that
@@ -310,8 +195,13 @@ impl<'db> SemanticIndexBuilder<'db> {
     /// package's `X`.
     fn reject_root_name(&mut self, name: &Name, span: TextRange) {
         if name.as_str() == crate::package::ROOT_SEGMENT {
-            self.diagnostics
-                .push(Hir2Diagnostic::RootIsReserved { span });
+            self.report(
+                DiagnosticId::RootIsReserved,
+                "`root` is the path to this package and cannot name a binding, an item, or a \
+                 type parameter",
+                span,
+                "`root` is this package",
+            );
         }
     }
 
@@ -328,979 +218,102 @@ impl<'db> SemanticIndexBuilder<'db> {
         &mut self,
         sites: impl IntoIterator<Item = (&'a Name, TextRange, DefinitionKind)>,
     ) {
-        let mut seen: FxHashMap<Name, Vec<MemberSite>> = FxHashMap::default();
-        for (name, range, kind) in sites {
-            seen.entry(name.clone())
-                .or_default()
-                .push(MemberSite { range, kind });
-        }
         let scope = self.current_scope_path();
-        for (name, sites) in seen {
-            if sites.len() > 1 {
-                self.diagnostics.push(Hir2Diagnostic::DuplicateDefinition {
+        let sites = sites
+            .into_iter()
+            .map(|(name, range, kind)| (name, MemberSite { range, kind }));
+        for (name, sites) in repeated_names(sites) {
+            self.index
+                .diagnostics
+                .push(Hir2Diagnostic::DuplicateDefinition {
                     name,
                     scope: scope.clone(),
                     sites,
                 });
-            }
         }
-    }
-
-    /// Walk an `ExprBody` arena in source order, recording expression ownership
-    /// and local bindings in the lexical scope that owns each expression.
-    fn walk_expr_body(&mut self, body: &ast::ExprBody, source_map: &ast::AstSourceMap) {
-        let metadata_scope = ExprMetadataScope::Body(self.current_scope_id());
-        self.expr_metadata_scope_stack.push(metadata_scope);
-        if let Some(root_expr) = body.root_expr {
-            self.walk_expr(root_expr, body, source_map, false);
-        }
-        let popped = self.expr_metadata_scope_stack.pop();
-        debug_assert_eq!(popped, Some(metadata_scope));
-    }
-
-    /// Takes the parameter list and default arena separately so it serves both
-    /// declared functions and lambdas, which no longer share a type.
-    fn walk_parameter_defaults(&mut self, params: &[ast::Param], defaults: &ast::FunctionDefaults) {
-        let metadata_scope = ExprMetadataScope::ParameterDefault(self.current_scope_id());
-        self.expr_metadata_scope_stack.push(metadata_scope);
-        for param in params {
-            if let Some(default) = param.default {
-                self.walk_expr(default.expr(), &defaults.exprs, &defaults.source_map, true);
-            }
-        }
-        let popped = self.expr_metadata_scope_stack.pop();
-        debug_assert_eq!(popped, Some(metadata_scope));
-    }
-
-    /// Walk all tag argument expressions attached to a class/enum and its
-    /// fields/variants, recording expression ownership and path resolutions
-    /// under `ExprMetadataScope::TagArg` at the item's scope.
-    fn walk_tag_exprs<'a>(
-        &mut self,
-        item_tags: &'a [ast::TagAttr],
-        member_tags: impl IntoIterator<Item = &'a [ast::TagAttr]>,
-        tag_exprs: &ast::TagExprs,
-    ) {
-        let metadata_scope = ExprMetadataScope::TagArg(self.current_scope_id());
-        self.expr_metadata_scope_stack.push(metadata_scope);
-        for tag in item_tags.iter().chain(member_tags.into_iter().flatten()) {
-            for arg in &tag.args {
-                self.walk_expr(arg.expr, &tag_exprs.exprs, &tag_exprs.source_map, true);
-            }
-        }
-        let popped = self.expr_metadata_scope_stack.pop();
-        debug_assert_eq!(popped, Some(metadata_scope));
-    }
-
-    /// Walk an expression, recording its `FileScopeId` and (for `Block`s)
-    /// optionally pushing a `ScopeKind::Block` scope around the contents.
-    ///
-    /// `push_block_scope`: pass `true` for nested expressions; pass `false`
-    /// when walking the root body of a function/lambda (the function/lambda
-    /// scope is already on the stack — pushing another `Block` scope would
-    /// double-wrap the body).
-    fn walk_expr(
-        &mut self,
-        expr_id: ast::ExprId,
-        body: &ast::ExprBody,
-        source_map: &ast::AstSourceMap,
-        push_block_scope: bool,
-    ) {
-        match &body.exprs[expr_id] {
-            ast::Expr::Block { stmts, tail_expr } => {
-                if push_block_scope {
-                    self.push_scope(ScopeKind::Block, None, source_map.expr_span(expr_id));
-                }
-                self.record_expr_scope(expr_id);
-                self.walk_block_contents(stmts, *tail_expr, body, source_map);
-                if push_block_scope {
-                    self.pop_scope();
-                }
-            }
-            ast::Expr::Lambda(func_def) => {
-                self.record_expr_scope(expr_id);
-                self.walk_lambda_expr(expr_id, func_def, body, source_map);
-            }
-            _ => {
-                self.record_expr_scope(expr_id);
-                self.walk_expr_children(expr_id, body, source_map);
-            }
-        }
-    }
-
-    fn walk_block_contents(
-        &mut self,
-        stmts: &[ast::StmtId],
-        tail_expr: Option<ast::ExprId>,
-        body: &ast::ExprBody,
-        source_map: &ast::AstSourceMap,
-    ) {
-        for &stmt_id in stmts {
-            self.walk_stmt(stmt_id, body, source_map);
-        }
-        if let Some(tail_expr) = tail_expr {
-            self.walk_expr(tail_expr, body, source_map, true);
-        }
-    }
-
-    fn walk_stmt(
-        &mut self,
-        stmt_id: ast::StmtId,
-        body: &ast::ExprBody,
-        source_map: &ast::AstSourceMap,
-    ) {
-        match &body.stmts[stmt_id] {
-            ast::Stmt::Expr(expr) => self.walk_expr(*expr, body, source_map, true),
-            ast::Stmt::TypeBinding {
-                name,
-                operand,
-                else_branch,
-                ..
-            } => {
-                if let Some(span) = source_map.type_binding_name_span(stmt_id) {
-                    self.reject_root_name(name, span);
-                }
-                // The operand and the `else` block are ordinary expressions
-                // in the enclosing scope (`T` is not yet in scope in either).
-                self.walk_expr(*operand, body, source_map, true);
-                if let Some(else_branch) = else_branch {
-                    self.walk_expr(*else_branch, body, source_map, true);
-                }
-            }
-            ast::Stmt::Let {
-                pattern,
-                initializer,
-                else_branch,
-                ..
-            } => {
-                if let Some(initializer) = initializer {
-                    self.walk_expr(*initializer, body, source_map, true);
-                }
-                if let Some(else_expr) = else_branch {
-                    // `let … else { … }` — the else block runs in the
-                    // enclosing scope BEFORE the pattern's names are
-                    // registered, so walk it before `register_local_pattern`.
-                    // The block-expr's own push_scope/pop_scope keeps any
-                    // inner bindings from leaking out.
-                    self.walk_expr(*else_expr, body, source_map, true);
-                }
-                self.register_local_pattern(
-                    *pattern,
-                    DefinitionSite::Statement(stmt_id),
-                    body,
-                    source_map,
-                    source_map.stmt_span(stmt_id).end(),
-                );
-            }
-            ast::Stmt::For {
-                binding,
-                collection,
-                body: loop_body,
-            } => {
-                self.walk_expr(*collection, body, source_map, true);
-                self.push_scope(ScopeKind::Block, None, source_map.stmt_span(stmt_id));
-                self.register_local_pattern(
-                    *binding,
-                    DefinitionSite::Statement(stmt_id),
-                    body,
-                    source_map,
-                    source_map.pattern_span(*binding).start(),
-                );
-                self.walk_expr(*loop_body, body, source_map, true);
-                self.pop_scope();
-            }
-            ast::Stmt::While {
-                condition,
-                body: loop_body,
-                after,
-                ..
-            } => {
-                self.walk_expr(*condition, body, source_map, true);
-                // Push a Block scope around the body and the C-style for
-                // `after` step, mirroring `Stmt::For`. While the body is
-                // itself an `Expr::Block` (which pushes its own scope), the
-                // wrapping scope here gives the while-statement its own
-                // identity in the scope tree, so downstream consumers (LSP
-                // find-references, capture analysis, MIR `binding_locals`
-                // lookup) can anchor on the while-statement boundary
-                // symmetrically with for-statements.
-                //
-                // The `after` step (set by C-style `for (init; cond; after)`
-                // desugaring) runs at the same level as the body, not inside
-                // it — it must be able to see the surrounding-scope locals
-                // declared by the for-init, so it stays within this wrapping
-                // scope but outside the body's own block scope.
-                self.push_scope(ScopeKind::Block, None, source_map.stmt_span(stmt_id));
-                self.walk_expr(*loop_body, body, source_map, true);
-                if let Some(after) = after {
-                    self.walk_stmt(*after, body, source_map);
-                }
-                self.pop_scope();
-            }
-            ast::Stmt::WhileLet {
-                pattern,
-                scrutinee,
-                body: loop_body,
-            } => {
-                // Scrutinee is evaluated in the enclosing scope (re-evaluated
-                // each iteration, but lexically outside the loop body) —
-                // mirrors `Stmt::While`'s condition and `Stmt::For`'s
-                // collection. Walk it BEFORE pushing the body scope so its
-                // paths don't falsely resolve to the loop's own bindings.
-                self.walk_expr(*scrutinee, body, source_map, true);
-
-                // Push ONE Block scope spanning the whole while-let statement,
-                // mirroring `Stmt::While` / `Stmt::For`. The pattern bindings
-                // live in THIS scope and are visible to the body (which adds
-                // its own nested block scope); they vanish after the loop.
-                self.push_scope(ScopeKind::Block, None, source_map.stmt_span(stmt_id));
-                self.register_local_pattern(
-                    *pattern,
-                    DefinitionSite::Statement(stmt_id),
-                    body,
-                    source_map,
-                    source_map.pattern_span(*pattern).start(),
-                );
-                self.walk_expr(*loop_body, body, source_map, true);
-                self.pop_scope();
-            }
-            ast::Stmt::Return(expr) => {
-                if let Some(expr) = expr {
-                    self.walk_expr(*expr, body, source_map, true);
-                }
-            }
-            ast::Stmt::Throw { value } => {
-                self.walk_expr(*value, body, source_map, true);
-            }
-            ast::Stmt::Assign { target, value } => {
-                self.walk_expr(*target, body, source_map, true);
-                self.walk_expr(*value, body, source_map, true);
-            }
-            ast::Stmt::AssignOp { target, value, .. } => {
-                self.walk_expr(*target, body, source_map, true);
-                self.walk_expr(*value, body, source_map, true);
-            }
-            ast::Stmt::Defer { body: defer_body } => {
-                // The defer body is an inline `Expr::Block` in this same
-                // `ExprBody`; walk it so its references/bindings are recorded.
-                // The block's own push_scope/pop_scope contains inner bindings.
-                self.walk_expr(*defer_body, body, source_map, true);
-            }
-            ast::Stmt::Break | ast::Stmt::Continue | ast::Stmt::Missing => {}
-        }
-    }
-
-    fn walk_expr_children(
-        &mut self,
-        expr_id: ast::ExprId,
-        body: &ast::ExprBody,
-        source_map: &ast::AstSourceMap,
-    ) {
-        match &body.exprs[expr_id] {
-            ast::Expr::IfLet {
-                pattern,
-                scrutinee,
-                then_branch,
-                else_branch,
-            } => {
-                // Scrutinee is evaluated in the enclosing scope.
-                self.walk_expr(*scrutinee, body, source_map, true);
-
-                // Then-branch sees pattern bindings; push a fresh scope and
-                // register them before walking. Mirrors `walk_match_arm`.
-                let then_span = source_map.expr_span(*then_branch);
-                self.push_scope(ScopeKind::MatchArm, None, then_span);
-                let visible_from = source_map.pattern_span(*pattern).start();
-                self.register_local_pattern(
-                    *pattern,
-                    DefinitionSite::PatternBinding(*pattern),
-                    body,
-                    source_map,
-                    visible_from,
-                );
-                self.walk_expr(*then_branch, body, source_map, true);
-                self.pop_scope();
-
-                if let Some(else_branch) = else_branch {
-                    // Else-branch never sees pattern bindings.
-                    self.walk_expr(*else_branch, body, source_map, true);
-                }
-            }
-            ast::Expr::Match {
-                scrutinee, arms, ..
-            } => {
-                self.walk_expr(*scrutinee, body, source_map, true);
-                for &arm_id in arms {
-                    self.walk_match_arm(arm_id, body, source_map);
-                }
-            }
-            ast::Expr::Catch { base, clause } => {
-                self.walk_expr(*base, body, source_map, true);
-                self.walk_catch_clause(
-                    clause,
-                    body,
-                    source_map,
-                    Self::catch_clause_scope_span(clause, source_map),
-                );
-            }
-            ast::Expr::Template { tag, .. } => match tag {
-                // Tagged (`Custom`): the tag is an ordinary value reference in
-                // the ENCLOSING scope, and the template body is its own lambda
-                // scope so references to enclosing locals inside `${...}` are
-                // computed as captures (BEP-049 §10 — MIR hand-rolls the body
-                // closure off these captures).
-                ast::TemplateTag::Custom {
-                    tag,
-                    body: flatten_body,
-                } => {
-                    self.walk_expr(*tag, body, source_map, true);
-                    self.walk_template_lambda_body(expr_id, *flatten_body, body, source_map);
-                }
-                // Untagged (`Default`): no closure. The template is realized by
-                // the desugared `elaborated` concat in the ENCLOSING scope, so
-                // we walk that directly — it contains the same `${…}` exprs and
-                // any `${for}` bindings (in normal loop scopes), with no capture
-                // boundary. The structured `segments` are diagnostics-only.
-                ast::TemplateTag::Default { elaborated } => {
-                    self.walk_expr(*elaborated, body, source_map, true);
-                }
-            },
-            ast::Expr::Object {
-                fields, spreads, ..
-            } => {
-                // A field named twice explicitly is an error. A field that also
-                // comes from a `...spread` is not: explicit fields override
-                // whatever the spread supplies.
-                let mut seen_fields: FxHashMap<&Name, usize> = FxHashMap::default();
-                let mut sites_by_field: Vec<(&Name, Vec<TextRange>)> = Vec::new();
-                for field in fields {
-                    let site = source_map.object_field_name_span(expr_id, field.value);
-                    match seen_fields.entry(&field.name) {
-                        std::collections::hash_map::Entry::Occupied(slot) => {
-                            sites_by_field[*slot.get()].1.push(site);
-                        }
-                        std::collections::hash_map::Entry::Vacant(slot) => {
-                            slot.insert(sites_by_field.len());
-                            sites_by_field.push((&field.name, vec![site]));
-                        }
-                    }
-                    self.walk_expr(field.value, body, source_map, true);
-                }
-                for (name, sites) in sites_by_field {
-                    if sites.len() > 1 {
-                        self.diagnostics.push(Hir2Diagnostic::DuplicateObjectField {
-                            name: name.clone(),
-                            sites,
-                        });
-                    }
-                }
-                for spread in spreads {
-                    self.walk_expr(spread.expr, body, source_map, true);
-                }
-            }
-            ast::Expr::Path(path) => {
-                if let Some(root) = path.first() {
-                    let use_scope = self.current_scope_id();
-                    let use_offset = source_map.expr_span(expr_id).start();
-                    // A compiler-written path names its package by identity
-                    // or an item of this namespace: its first segment refers
-                    // to nothing in scope, so a lambda it sits in captures no
-                    // binding spelled like it.
-                    if matches!(path.origin(), baml_base::PathOrigin::Written) {
-                        self.record_path_root_reference(root, use_scope, use_offset);
-                    }
-                    self.resolve_path_expr(expr_id, path, use_scope, use_offset);
-                }
-            }
-            // Every other node opens no scope and checks nothing: walk its
-            // children (`Block` and `Lambda` never reach here, see `walk_expr`).
-            _ => {
-                let mut children = Vec::new();
-                body.expr_children(expr_id, &mut children);
-                for child in children {
-                    match child {
-                        ast::BodyNode::Expr(child) => {
-                            self.walk_expr(child, body, source_map, true);
-                        }
-                        ast::BodyNode::Stmt(child) => self.walk_stmt(child, body, source_map),
-                    }
-                }
-            }
-        }
-    }
-
-    /// Walk a *tagged* template's segments inside a fresh `ScopeKind::Lambda`
-    /// scope spanning the whole template expression (BEP-049 §10). This makes
-    /// the body a capture boundary: interpolation references to enclosing
-    /// locals are recorded as captures (consumed by MIR when it hand-rolls the
-    /// body closure). Untagged templates do NOT use this — they walk segments
-    /// inline (no closure, no captures).
-    ///
-    /// The lambda's parameters (the tag's `body: (...) -> baml.TaggedString`
-    /// params) are NOT registered here: the tag is a cross-file item whose
-    /// signature cannot be resolved during the semantic-index walk (it would
-    /// cycle `file_semantic_index` -> `package_items`), so MIR (and TIR) inject
-    /// the params instead. `${for}` bindings still nest in their own block
-    /// scopes via `walk_template_segment`.
-    fn walk_template_lambda_body(
-        &mut self,
-        expr_id: ast::ExprId,
-        flatten_body: ast::ExprId,
-        body: &ast::ExprBody,
-        source_map: &ast::AstSourceMap,
-    ) {
-        // The enclosing real lambda (if any) — captured BEFORE we push the
-        // template's synthetic lambda. See the transitive-capture propagation
-        // at the end of this function.
-        let enclosing_lambda = self.lambda_stack.last().copied();
-
-        // Span-free scope join, keyed by the template expression — the same
-        // registration `walk_lambda_expr` does for real lambdas, so type
-        // inference can enter this scope without spans.
-        let key = self.current_expr_metadata_key(expr_id);
-        self.push_scope(ScopeKind::Lambda, None, source_map.expr_span(expr_id));
-        let scope_id = self.current_scope_id();
-        self.lambda_scopes.push((key, scope_id));
-        // Mark this as a synthetic template body: it is a Lambda scope for
-        // capture-analysis purposes, but TIR types its body inline in the
-        // enclosing scope, so `inference_owner_scope` must climb past it.
-        self.scopes[scope_id.index() as usize].is_template_body = true;
-        self.lambda_stack.push(scope_id);
-        // Walk the desugared flatten block's CONTENTS inline in THIS synthetic
-        // Lambda scope: its `${…}` exprs referencing enclosing locals become
-        // captures, its synthetic accumulator `let`s register as lambda-locals,
-        // and any `${for}` binding nests in a child block scope. The Lambda scope
-        // range stays == the template-expr span, which MIR matches to find these
-        // captures.
-        //
-        // `push_block_scope = false` keeps a block body's contents in this scope
-        // (no child block scope) while still recording the block's own `ExprId`
-        // in `expr_scopes`, so MIR/TIR scope lookups for the synthetic body
-        // resolve. For a non-block body this matches the old `walk_expr(.., true)`
-        // — `push_block_scope` is consulted only for `Expr::Block`.
-        self.walk_expr(flatten_body, body, source_map, false);
-        self.analyze_lambda_captures(scope_id);
-
-        // BEP-049 §10 — transitive capture through a *synthetic* lambda. When a
-        // tagged template sits inside a user lambda `f`, every var the template
-        // body captures from *beyond* `f` must also be captured BY `f`: TIR types
-        // the template body inline in `f`'s scope, and MIR forwards the template
-        // closure's captures up through `f`. A real nested lambda gets this for
-        // free (its references attribute to it AND its captures thread up); the
-        // template's references attribute only to *this* synthetic lambda, so we
-        // re-record each capture as a reference owned by `f`. Without this, `f`
-        // never learns it must capture the var → TIR reports it unresolved
-        // (`[E0003]`) and MIR cannot forward it.
-        if let Some(enclosing) = enclosing_lambda {
-            let at = source_map.expr_span(expr_id).start();
-            let captures = self.scope_bindings[scope_id.index() as usize]
-                .captures
-                .clone();
-            for (name, _binding) in captures {
-                self.path_root_references.push(PathRootReference {
-                    name,
-                    use_scope: enclosing,
-                    use_offset: at,
-                    owner_lambda: Some(enclosing),
-                });
-            }
-        }
-
-        self.lambda_stack.pop();
-        self.pop_scope();
-    }
-
-    fn register_local_pattern(
-        &mut self,
-        pat_id: ast::PatId,
-        site: DefinitionSite,
-        body: &ast::ExprBody,
-        source_map: &ast::AstSourceMap,
-        visible_from: TextSize,
-    ) {
-        // Walk the pattern structurally. `collect_pattern_names` returns the
-        // set of names introduced and emits diagnostics for duplicate names
-        // and Or-alternative mismatches as it goes.
-        let names =
-            Self::collect_pattern_names(&body.patterns, pat_id, source_map, &mut self.diagnostics);
-
-        let scope_id = self.current_scope_id();
-        for (name, (name_range, bind_pattern)) in names {
-            self.reject_root_name(&name, name_range);
-            self.scope_bindings[scope_id.index() as usize]
-                .bindings
-                .push(LocalBinding {
-                    name,
-                    site,
-                    pattern: pat_id,
-                    bind_pattern,
-                    name_range,
-                    visible_from,
-                });
-        }
-    }
-
-    /// Recursively walk a pattern and return the set of names it introduces
-    /// into scope, paired with the source range of each binding's first
-    /// occurrence. Emits diagnostics in two situations:
-    ///
-    /// 1. **Duplicate names within a single pattern.** Within `Class { a, a }`
-    ///    or a chain like `let Foo { x }: let x = ...`, the same name binding
-    ///    appears twice — illegal.
-    ///
-    /// 2. **`Or` alternatives that don't bind the same names.** Each `Or`
-    ///    alternative is its own scope, so duplicates *across* alternatives
-    ///    are fine. But if alternatives bind *different* names, the arm body
-    ///    would only sometimes see a given name — illegal.
-    fn collect_pattern_names(
-        patterns: &la_arena::Arena<ast::Pattern>,
-        pat_id: ast::PatId,
-        source_map: &ast::AstSourceMap,
-        diagnostics: &mut Vec<Hir2Diagnostic>,
-    ) -> PatternNames {
-        match &patterns[pat_id] {
-            ast::Pattern::Wildcard | ast::Pattern::Type(_) => PatternNames::default(),
-            ast::Pattern::Bind { name, subpat } => {
-                let mut result = PatternNames::default();
-                result.insert(name.clone(), (source_map.pattern_span(pat_id), pat_id));
-                if let Some(sp) = subpat {
-                    let inner = Self::collect_pattern_names(patterns, *sp, source_map, diagnostics);
-                    Self::merge_with_dup_check(&mut result, inner, diagnostics);
-                }
-                result
-            }
-            ast::Pattern::Class { fields, .. } => {
-                let mut result = PatternNames::default();
-                let mut seen_fields: FxHashMap<Name, Vec<TextRange>> = FxHashMap::default();
-                for f in fields {
-                    seen_fields
-                        .entry(f.field.clone())
-                        .or_default()
-                        .push(f.field_span);
-                    let inner =
-                        Self::collect_pattern_names(patterns, f.pat, source_map, diagnostics);
-                    Self::merge_with_dup_check(&mut result, inner, diagnostics);
-                }
-                for (name, sites) in seen_fields {
-                    if sites.len() > 1 {
-                        diagnostics.push(Hir2Diagnostic::DuplicatePatternField { name, sites });
-                    }
-                }
-                result
-            }
-            ast::Pattern::Array {
-                prefix,
-                rest,
-                suffix,
-                ascription: _,
-            } => {
-                let mut result = PatternNames::default();
-                for id in prefix {
-                    let inner = Self::collect_pattern_names(patterns, *id, source_map, diagnostics);
-                    Self::merge_with_dup_check(&mut result, inner, diagnostics);
-                }
-                if let Some(rest) = rest
-                    && let Some(id) = rest.pat
-                {
-                    let inner = Self::collect_pattern_names(patterns, id, source_map, diagnostics);
-                    Self::merge_with_dup_check(&mut result, inner, diagnostics);
-                }
-                for id in suffix {
-                    let inner = Self::collect_pattern_names(patterns, *id, source_map, diagnostics);
-                    Self::merge_with_dup_check(&mut result, inner, diagnostics);
-                }
-                result
-            }
-            ast::Pattern::Tuple(elements) => {
-                let mut result = PatternNames::default();
-                for id in elements {
-                    let inner = Self::collect_pattern_names(patterns, *id, source_map, diagnostics);
-                    Self::merge_with_dup_check(&mut result, inner, diagnostics);
-                }
-                result
-            }
-            ast::Pattern::Or(parts) => {
-                // Each alternative is its own branch. Collect them
-                // independently; duplicates are checked per-branch (already
-                // done by the recursive call), and across-branch parity is
-                // checked here.
-                let branch_sets: Vec<PatternNames> = parts
-                    .iter()
-                    .map(|id| Self::collect_pattern_names(patterns, *id, source_map, diagnostics))
-                    .collect();
-
-                let mut has_mismatch = false;
-                if let Some(first) = branch_sets.first() {
-                    let first_names: std::collections::BTreeSet<&Name> = first.keys().collect();
-                    let mut mismatched: std::collections::BTreeSet<Name> =
-                        std::collections::BTreeSet::new();
-                    for branch in &branch_sets[1..] {
-                        let branch_names: std::collections::BTreeSet<&Name> =
-                            branch.keys().collect();
-                        for n in first_names.symmetric_difference(&branch_names) {
-                            mismatched.insert((*n).clone());
-                        }
-                    }
-                    if !mismatched.is_empty() {
-                        has_mismatch = true;
-                        // Tighten the span to cover just the Or's branches
-                        // rather than the whole containing pattern (which can
-                        // pull in surrounding trivia and span multiple lines).
-                        let or_span = match (parts.first(), parts.last()) {
-                            (Some(first), Some(last)) => {
-                                let first_range = source_map.pattern_span(*first);
-                                let last_range = source_map.pattern_span(*last);
-                                TextRange::new(first_range.start(), last_range.end())
-                            }
-                            _ => source_map.pattern_span(pat_id),
-                        };
-                        diagnostics.push(Hir2Diagnostic::OrPatternBindingMismatch {
-                            or_span,
-                            mismatched_names: mismatched.into_iter().collect(),
-                        });
-                    }
-                }
-
-                if has_mismatch {
-                    // On mismatch, suppress the Or's bindings entirely so
-                    // downstream scopes don't depend on branch order
-                    // (`let x | _` vs `_ | let x` would otherwise behave
-                    // differently). The primary diagnostic above captures
-                    // the error.
-                    PatternNames::default()
-                } else {
-                    // Every branch introduces the same set, so the first
-                    // branch's contribution is representative.
-                    branch_sets.into_iter().next().unwrap_or_default()
-                }
-            }
-        }
-    }
-
-    /// Merge `source` into `target`. Any name already present in `target`
-    /// produces a `DuplicatePatternBinding` diagnostic.
-    fn merge_with_dup_check(
-        target: &mut PatternNames,
-        source: PatternNames,
-        diagnostics: &mut Vec<Hir2Diagnostic>,
-    ) {
-        for (name, (range, bind_pattern)) in source {
-            if let Some((prev, _)) = target.get(&name) {
-                diagnostics.push(Hir2Diagnostic::DuplicatePatternBinding {
-                    name: name.clone(),
-                    sites: vec![*prev, range],
-                });
-            } else {
-                target.insert(name, (range, bind_pattern));
-            }
-        }
-    }
-
-    fn walk_match_arm(
-        &mut self,
-        arm_id: ast::MatchArmId,
-        body: &ast::ExprBody,
-        source_map: &ast::AstSourceMap,
-    ) {
-        let arm = &body.match_arms[arm_id];
-        self.push_scope(ScopeKind::MatchArm, None, source_map.match_arm_span(arm_id));
-        let visible_from = source_map.pattern_span(arm.pattern).start();
-        self.register_local_pattern(
-            arm.pattern,
-            DefinitionSite::PatternBinding(arm.pattern),
-            body,
-            source_map,
-            visible_from,
-        );
-        if let Some(guard) = arm.guard {
-            self.walk_expr(guard, body, source_map, true);
-        }
-        self.walk_expr(arm.body, body, source_map, true);
-        self.pop_scope();
-    }
-
-    fn walk_catch_clause(
-        &mut self,
-        clause: &ast::CatchClause,
-        body: &ast::ExprBody,
-        source_map: &ast::AstSourceMap,
-        catch_span: TextRange,
-    ) {
-        self.push_scope(ScopeKind::CatchClause, None, catch_span);
-        let binding_visible_from = source_map.pattern_span(clause.binding).start();
-        self.register_local_pattern(
-            clause.binding,
-            DefinitionSite::CatchBinding(clause.binding),
-            body,
-            source_map,
-            binding_visible_from,
-        );
-        if let Some(st_pat) = clause.stack_trace_binding {
-            let st_visible_from = source_map.pattern_span(st_pat).start();
-            self.register_local_pattern(
-                st_pat,
-                DefinitionSite::CatchBinding(st_pat),
-                body,
-                source_map,
-                st_visible_from,
-            );
-        }
-        for &arm_id in &clause.arms {
-            self.walk_catch_arm(arm_id, body, source_map);
-        }
-        self.pop_scope();
-    }
-
-    fn walk_catch_arm(
-        &mut self,
-        arm_id: ast::CatchArmId,
-        body: &ast::ExprBody,
-        source_map: &ast::AstSourceMap,
-    ) {
-        let arm = &body.catch_arms[arm_id];
-        self.push_scope(ScopeKind::CatchArm, None, source_map.catch_arm_span(arm_id));
-        let visible_from = source_map.pattern_span(arm.pattern).start();
-        self.register_local_pattern(
-            arm.pattern,
-            DefinitionSite::PatternBinding(arm.pattern),
-            body,
-            source_map,
-            visible_from,
-        );
-        self.walk_expr(arm.body, body, source_map, true);
-        self.pop_scope();
-    }
-
-    fn catch_clause_scope_span(
-        clause: &ast::CatchClause,
-        source_map: &ast::AstSourceMap,
-    ) -> TextRange {
-        let binding_span = source_map.pattern_span(clause.binding);
-        let mut start = binding_span.start();
-        let mut end = binding_span.end();
-
-        if let Some(stack_trace_binding) = clause.stack_trace_binding {
-            let span = source_map.pattern_span(stack_trace_binding);
-            start = start.min(span.start());
-            end = end.max(span.end());
-        }
-
-        for &arm_id in &clause.arms {
-            let span = source_map.catch_arm_span(arm_id);
-            start = start.min(span.start());
-            end = end.max(span.end());
-        }
-
-        TextRange::new(start, end)
-    }
-
-    fn walk_lambda_expr(
-        &mut self,
-        expr_id: ast::ExprId,
-        lambda: &ast::LambdaDef,
-        body: &ast::ExprBody,
-        source_map: &ast::AstSourceMap,
-    ) {
-        let key = self.current_expr_metadata_key(expr_id);
-        self.push_scope(ScopeKind::Lambda, None, source_map.expr_span(expr_id));
-        let scope_id = self.current_scope_id();
-        self.lambda_scopes.push((key, scope_id));
-        for (idx, param) in lambda.params.iter().enumerate() {
-            self.reject_root_name(&param.name, param.name_span);
-            self.scope_bindings[scope_id.index() as usize]
-                .params
-                .push((param.name.clone(), idx));
-        }
-        self.emit_duplicate_param_diagnostics(&lambda.params);
-        self.lambda_stack.push(scope_id);
-        self.walk_parameter_defaults(&lambda.params, &lambda.defaults);
-
-        let metadata_scope = ExprMetadataScope::Body(scope_id);
-        self.expr_metadata_scope_stack.push(metadata_scope);
-        if let Some(lambda_body) = lambda.body {
-            // The body shares this arena, but it still gets its own metadata
-            // namespace keyed by the lambda's scope. That keeps HIR agreeing
-            // with TIR's `infer_lambda_body` and MIR's `lower_lambda`, both of
-            // which look expression metadata up under the lambda scope. A
-            // mismatch here does not fail loudly: `path_resolution` simply
-            // misses, flow narrowing silently stops inside every lambda, and
-            // reconstructed closure signatures silently degrade to `unknown`.
-            self.walk_expr(lambda_body, body, source_map, false);
-            self.analyze_lambda_captures(scope_id);
-        }
-        let popped = self.expr_metadata_scope_stack.pop();
-        debug_assert_eq!(popped, Some(metadata_scope));
-        self.lambda_stack.pop();
-        self.pop_scope();
-    }
-
-    fn analyze_lambda_captures(&mut self, lambda_scope: FileScopeId) {
-        let lambda_idx = lambda_scope.index() as usize;
-        let mut captures: Vec<(Name, BindingId)> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-
-        for reference in self
-            .path_root_references
-            .iter()
-            .filter(|reference| reference.owner_lambda == Some(lambda_scope))
-        {
-            if let Some(binding_id) =
-                self.visible_binding_at(reference.use_scope, reference.use_offset, &reference.name)
-            {
-                if !self.scope_is_descendant_or_self(binding_id.scope, lambda_scope)
-                    && seen.insert(binding_id)
-                {
-                    captures.push((reference.name.clone(), binding_id));
-                    self.scope_bindings[binding_id.scope.index() as usize]
-                        .captured_bindings
-                        .insert(binding_id);
-                }
-            }
-        }
-
-        self.scope_bindings[lambda_idx].captures = captures;
-    }
-
-    fn visible_binding_at(
-        &self,
-        scope_id: FileScopeId,
-        at_offset: TextSize,
-        name: &Name,
-    ) -> Option<BindingId> {
-        visible_binding_at_in_scopes(
-            &self.scopes,
-            &self.scope_bindings,
-            scope_id,
-            at_offset,
-            name,
-        )
-    }
-
-    fn scope_is_descendant_or_self(&self, scope_id: FileScopeId, ancestor_id: FileScopeId) -> bool {
-        let mut current = Some(scope_id);
-        while let Some(id) = current {
-            if id == ancestor_id {
-                return true;
-            }
-            current = self.scopes[id.index() as usize].parent;
-        }
-        false
-    }
-
-    /// Record how the path's first segment reads here. A path source wrote
-    /// starts at a binding in scope, else at the package it names or a plain
-    /// name ([`crate::package::path_head`]). A path the compiler wrote names
-    /// a language package by identity or an item of this namespace, whatever
-    /// the scope binds ([`crate::package::compiler_path_head`]).
-    fn resolve_path_expr(
-        &mut self,
-        expr_id: ast::ExprId,
-        path: &baml_base::Path,
-        use_scope: FileScopeId,
-        use_offset: TextSize,
-    ) {
-        let root = path.first().expect("paths are never empty");
-        let resolution = match path.origin() {
-            baml_base::PathOrigin::Compiler => {
-                PathResolution::Item(crate::package::compiler_path_head(self.db, path))
-            }
-            baml_base::PathOrigin::Written => {
-                match self.visible_binding_at(use_scope, use_offset, root) {
-                    Some(binding) => PathResolution::Local(binding),
-                    None => PathResolution::Item(crate::package::path_head(
-                        self.db,
-                        self.file.source_root(self.db),
-                        &self.namespace_path,
-                        path,
-                    )),
-                }
-            }
-        };
-        let key = self.current_expr_metadata_key(expr_id);
-        self.path_resolutions.push((key, resolution));
-    }
-
-    fn record_path_root_reference(
-        &mut self,
-        root: &Name,
-        use_scope: FileScopeId,
-        use_offset: TextSize,
-    ) {
-        self.path_root_references.push(PathRootReference {
-            name: root.clone(),
-            use_scope,
-            use_offset,
-            owner_lambda: self.lambda_stack.last().copied(),
-        });
     }
 
     // ── Item lowering ────────────────────────────────────────────────────────
 
-    fn lower_item(&mut self, item: &ast::Item) {
+    /// Record an item under the `Loc` that `new` makes of its id.
+    fn alloc<L: Copy + Into<ScopeOwner<'db>>>(
+        &mut self,
+        key: impl Hash,
+        new: impl Fn(&'db dyn crate::Db, SourceFile, LocalItemId) -> L,
+        source: ItemSource,
+        owner: Option<ScopeOwner<'db>>,
+    ) -> L {
+        let loc = |collision| new(self.db, self.file, LocalItemId::new(&key, collision));
+        let first = loc(0);
+        let taken = self.same_hash.entry(first.into()).or_default();
+        let loc = if *taken == 0 { first } else { loc(*taken) };
+        *taken = taken
+            .checked_add(1)
+            .expect("fewer than 65536 items share a hash");
+        let entry = ItemEntry {
+            source,
+            owner,
+            methods: Vec::new(),
+            scope: None,
+        };
+        self.index.item_tree.insert(loc.into(), entry);
+        loc
+    }
+
+    /// Contribute a top-level item's name to the package namespace.
+    fn contribute(&mut self, name: &Name, name_span: TextRange, definition: Definition<'db>) {
+        self.reject_root_name(name, name_span);
+        let contributions = &mut self.index.symbol_contributions;
+        let namespace = match definition {
+            Definition::Function(_) | Definition::Let(_) => &mut contributions.values,
+            _ => &mut contributions.types,
+        };
+        namespace.push((
+            name.clone(),
+            Contribution {
+                name_span,
+                definition,
+            },
+        ));
+    }
+
+    /// `index` is the item's place in the file's AST.
+    fn lower_item(&mut self, item: &ast::Item, index: usize) {
         match item {
             ast::Item::Function(f) => {
-                self.lower_function(f);
+                self.lower_function(f, ItemSource::Item(index), None);
             }
-            ast::Item::Class(c) => self.lower_class(c),
-            ast::Item::Enum(e) => self.lower_enum(e),
-            ast::Item::TypeAlias(ta) => self.lower_type_alias(ta),
-            ast::Item::Let(l) => self.lower_let(l),
-            ast::Item::Interface(i) => self.lower_interface(i),
-            ast::Item::ImplementsFor(imp) => self.lower_implements_for(imp),
+            ast::Item::Class(c) => self.lower_class(c, index),
+            ast::Item::Enum(e) => self.lower_enum(e, index),
+            ast::Item::TypeAlias(ta) => self.lower_type_alias(ta, index),
+            ast::Item::Let(l) => self.lower_let(l, index),
+            ast::Item::Interface(i) => self.lower_interface(i, index),
+            ast::Item::ImplementsFor(imp) => self.lower_implements_for(imp, index),
         }
     }
 
-    fn validate_rust_crate_name(&mut self, crate_name: &Name, span: TextRange) {
-        let is_stdlib =
-            self.file.source_root(self.db).kind(self.db) == baml_base::SourceRootKind::Stdlib;
-        if !Self::is_valid_rust_crate_name(crate_name.as_str())
-            || (!is_stdlib && crate_name.as_str() == "baml_runtime")
-        {
-            self.diagnostics.push(Hir2Diagnostic::InvalidRustCrateName {
-                crate_name: crate_name.clone(),
-                span,
-            });
-        }
-    }
-
-    /// Valid Rust/Cargo crate identifier: non-empty ASCII `[a-z][a-z0-9_]*`.
-    fn is_valid_rust_crate_name(name: &str) -> bool {
-        let mut bytes = name.bytes();
-        let Some(first) = bytes.next() else {
-            return false;
-        };
-        first.is_ascii_lowercase()
-            && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    }
-
-    fn lower_function(&mut self, f: &ast::FunctionDef) -> LocalItemId<FunctionMarker> {
+    /// Lower a function item, or a method of `owner`, which belongs to its
+    /// owner's scope and not to the package namespace.
+    fn lower_function(
+        &mut self,
+        f: &ast::FunctionDef,
+        source: ItemSource,
+        owner: Option<ScopeOwner<'db>>,
+    ) -> FunctionLoc<'db> {
         if let Some(ref crate_name) = f.rust_crate {
             self.validate_rust_crate_name(crate_name, f.rust_crate_span.unwrap_or(f.span));
         }
-        let local_id = self.item_tree.alloc_function(f);
-        let loc = FunctionLoc::new(self.db, self.file, local_id);
+        let loc = self.alloc(&f.name, FunctionLoc::new, source, owner);
         self.reject_root_generics(&f.generic_params);
-
-        // Only contribute as a top-level symbol if not inside a class.
-        // Methods belong to the class scope, not the package namespace.
-        if self.class_depth == 0 {
-            self.reject_root_name(&f.name, f.name_span);
-            self.value_contributions.push((
-                f.name.clone(),
-                Contribution {
-                    name_span: f.name_span,
-                    definition: Definition::Function(loc),
-                },
-            ));
+        if owner.is_none() {
+            self.contribute(&f.name, f.name_span, Definition::Function(loc));
         }
 
-        self.push_scope(ScopeKind::Function, Some(f.name.clone()), f.span);
+        self.push_item_scope(loc, ScopeKind::Function, Some(f.name.clone()), f.span);
         let scope_id = self.current_scope_id();
-        self.record_scope_owner(scope_id, ItemScopeOwner::Function(local_id));
-
         for (idx, param) in f.params.iter().enumerate() {
             self.reject_root_name(&param.name, param.name_span);
-            self.scope_bindings[scope_id.index() as usize]
+            self.index.scope_bindings[scope_id.index() as usize]
                 .params
                 .push((param.name.clone(), idx));
         }
@@ -1312,221 +325,106 @@ impl<'db> SemanticIndexBuilder<'db> {
         }
 
         self.pop_scope();
-        local_id
+        loc
     }
 
-    fn lower_class(&mut self, c: &ast::ClassDef) {
-        if c.is_rust {
-            if let Some(ref crate_name) = c.rust_crate {
-                self.validate_rust_crate_name(crate_name, c.rust_crate_span.unwrap_or(c.span));
-            }
-            if let Some(first) = c.fields.first() {
-                self.diagnostics.push(Hir2Diagnostic::RustClassHasFields {
-                    class_name: c.name.clone(),
-                    span: first.name_span,
-                });
-            }
-            let root = file_package(self.db, self.file).root;
-            let default_crate = (root.kind(self.db) == baml_base::SourceRootKind::Stdlib)
-                .then(|| root.self_name(self.db))
-                .flatten()
-                .and_then(|name| baml_base::LangPackage::from_manifest_name(name.as_str()))
-                .and_then(baml_base::LangPackage::default_rust_crate)
-                .unwrap_or("default");
-            let class_crate = c.rust_crate.as_deref().unwrap_or(default_crate);
-            for method in &c.methods {
-                let is_self_method = method
-                    .params
-                    .first()
-                    .is_some_and(|p| p.name.as_str() == "self");
-                if is_self_method
-                    && let Some(ref method_crate) = method.rust_crate
-                    && method_crate.as_str() != class_crate
-                {
-                    self.diagnostics
-                        .push(Hir2Diagnostic::RustMethodCrateMismatch {
-                            class_name: c.name.clone(),
-                            method_name: method.name.clone(),
-                            class_crate: Name::new(class_crate),
-                            method_crate: method_crate.clone(),
-                            span: method.rust_crate_span.unwrap_or(method.name_span),
-                        });
-                }
-            }
+    /// Lower the methods with a body that `owner`, the AST item at `index`,
+    /// declares.
+    fn lower_methods(
+        &mut self,
+        owner: impl Into<ScopeOwner<'db>>,
+        index: usize,
+        methods: &[ast::FunctionDef],
+    ) {
+        let owner = owner.into();
+        for (method, f) in methods.iter().enumerate() {
+            let loc = self.lower_function(f, ItemSource::Method(index, method), Some(owner));
+            self.index.item_tree[&owner].methods.push(loc);
         }
-        let local_id = self.item_tree.alloc_class(c);
-        self.last_class = Some(local_id);
-        let loc = ClassLoc::new(self.db, self.file, local_id);
-        self.reject_root_name(&c.name, c.name_span);
-        self.reject_root_generics(&c.generic_params);
-        self.type_contributions.push((
-            c.name.clone(),
-            Contribution {
-                name_span: c.name_span,
-                definition: Definition::Class(loc),
-            },
-        ));
+    }
 
-        self.push_scope(ScopeKind::Class, Some(c.name.clone()), c.span);
-        let class_scope = self.current_scope_id();
-        self.record_scope_owner(class_scope, ItemScopeOwner::Class(local_id));
+    fn lower_class(&mut self, c: &ast::ClassDef, index: usize) {
+        self.validate_rust_class(c);
+        let loc = self.alloc(&c.name, ClassLoc::new, ItemSource::Item(index), None);
+        self.last_class = Some(loc);
+        self.contribute(&c.name, c.name_span, Definition::Class(loc));
+        self.reject_root_generics(&c.generic_params);
+
+        self.push_item_scope(loc, ScopeKind::Class, Some(c.name.clone()), c.span);
         self.walk_tag_exprs(
             &c.attributes,
             c.fields.iter().map(|f| f.attributes.as_slice()),
             &c.tag_exprs,
         );
 
-        // Unified per-scope duplicate detection: all members (fields, methods)
-        // share one namespace so cross-kind collisions are also caught.
-        self.emit_duplicate_diagnostics(
-            c.fields
-                .iter()
-                .map(|f| (&f.name, f.name_span, DefinitionKind::Field))
-                .chain(
-                    c.methods
-                        .iter()
-                        .map(|m| (&m.name, m.name_span, DefinitionKind::Method)),
-                ),
-        );
+        // Fields and methods share one namespace, so cross-kind collisions are
+        // also caught.
+        let fields = c
+            .fields
+            .iter()
+            .map(|f| (&f.name, f.name_span, DefinitionKind::Field));
+        self.emit_duplicate_diagnostics(fields.chain(method_names(&c.methods)));
 
-        // Walk class methods — inside class scope, so methods won't be
-        // contributed as top-level symbols. `Class::methods` carries ONLY the
-        // class-level methods: an in-body `implements I { … }` block is its
-        // own item (the AST gives it the class as its for-target), so its
-        // methods live on the `ImplBlock` and resolve through the impl tier.
-        self.class_depth += 1;
-        let method_ids: Vec<_> = c.methods.iter().map(|m| self.lower_function(m)).collect();
-        self.class_depth -= 1;
-
-        self.item_tree.set_class_methods(local_id, method_ids);
+        self.lower_methods(loc, index, &c.methods);
         self.pop_scope();
     }
 
     /// Lower an `implements` block, in either spelling: the AST has already
     /// given an in-body block the class's generics and the class as its
     /// for-target, so one path serves both.
-    fn lower_implements_for(&mut self, imp: &ast::ImplementsForDef) {
-        self.class_depth += 1;
+    fn lower_implements_for(&mut self, imp: &ast::ImplementsForDef, index: usize) {
         self.reject_root_generics(&imp.generic_params);
-        // A class-like scope named after the for-target's root, so TIR can
-        // resolve `self` and the block's type variables in method bodies.
+        let owner = match imp.origin {
+            ast::ImplOrigin::InBody => self.last_class.map(Into::into),
+            ast::ImplOrigin::OutOfBody => None,
+        };
+        let heads = (
+            impl_head_name(&imp.interface_target),
+            impl_head_name(&imp.for_target),
+        );
+        let loc = self.alloc(heads, ImplLoc::new, ItemSource::Item(index), owner);
+        // A class-like scope named after the for-target's root, so that `self`
+        // and the block's type variables resolve in method bodies.
         let scope_name = match &imp.for_target.kind {
-            baml_compiler2_ast::TypeExprKind::Path { path, .. } => path.first().cloned(),
+            ast::TypeExprKind::Path { path, .. } => path.first().cloned(),
             _ => None,
         };
-        self.push_scope(ScopeKind::Class, scope_name, imp.span);
-        let impl_scope = self.current_scope_id();
-        let mut method_ids = Vec::new();
-        for method in &imp.methods {
-            let fid = self.lower_function(method);
-            // BEP-044: remember which interface this method came from so
-            // `default.<name>()` calls inside the body can resolve back to
-            // the interface's default function.
-            self.item_tree.record_method_interface_target(
-                fid,
-                imp.interface_target.clone(),
-                imp.associated_type_bindings.clone(),
-            );
-            method_ids.push(fid);
-        }
+        self.push_item_scope(loc, ScopeKind::Class, scope_name, imp.span);
+        self.emit_duplicate_diagnostics(method_names(&imp.methods));
+        self.lower_methods(loc, index, &imp.methods);
         self.pop_scope();
-        self.class_depth -= 1;
-        let iface_head = impl_head_name(&imp.interface_target);
-        let for_head = impl_head_name(&imp.for_target);
-        let owner = match imp.origin {
-            baml_compiler2_ast::ImplOrigin::InBody => self.last_class,
-            baml_compiler2_ast::ImplOrigin::OutOfBody => None,
-        };
-        let block = ImplBlock {
-            for_target: imp.for_target.clone(),
-            generics: imp.generic_params.clone(),
-            origin: imp.origin,
-            is_default: imp.is_default,
-            owner,
-            interface_target: imp.interface_target.clone(),
-            field_links: imp
-                .field_links
-                .iter()
-                .map(InterfaceFieldLink::from_ast)
-                .collect(),
-            associated_type_bindings: imp.associated_type_bindings.clone(),
-            methods: method_ids,
-            span: imp.span,
-            docstring: imp.docstring.clone(),
-        };
-        let impl_id = self.item_tree.alloc_impl(&iface_head, &for_head, block);
-        self.record_scope_owner(impl_scope, ItemScopeOwner::Impl(impl_id));
     }
 
-    /// Lower an `interface I { ... }` declaration (BEP-044).
-    ///
-    /// Mirrors `lower_class`: contributes the interface name to the type
-    /// namespace, pushes a member scope, walks default-method bodies so their
-    /// expressions get HIR scope coverage, and stores everything in the item
-    /// tree via `alloc_interface`.
-    fn lower_interface(&mut self, i: &ast::InterfaceDef) {
-        // Contribute the interface's name to the type namespace first so
-        // that within its own scope (and inside the bodies of its default
-        // methods) `Self`-style references resolve back to this interface.
-        // The interface's `local_id` is allocated only after the default
-        // methods so we can record their `FunctionMarker` ids on the
-        // interface.
-        self.push_scope(ScopeKind::Class, Some(i.name.clone()), i.span);
-        let interface_scope = self.current_scope_id();
-
-        // BEP-044: default methods are lowered inside the interface's
-        // `Class`-kind scope so the semantic index reports the interface
-        // as their enclosing type. Without that, MIR can't resolve `self`
-        // back to the interface and field/method dispatch inside a default
-        // body falls through to dynamic map lookup.
-        self.class_depth += 1;
-        let mut method_ids: Vec<_> = i
-            .default_methods
-            .iter()
-            .map(|m| self.lower_function(m))
-            .collect();
-        self.class_depth -= 1;
-        // Required signatures are the SAME item kind, just bodyless
-        // (r-a's shape); no body walk, so no scope coverage needed — but
-        // the names a signature declares are checked like a body's.
-        method_ids.extend(i.required_methods.iter().map(|m| {
+    fn lower_interface(&mut self, i: &ast::InterfaceDef, index: usize) {
+        let loc = self.alloc(&i.name, InterfaceLoc::new, ItemSource::Item(index), None);
+        self.push_item_scope(loc, ScopeKind::Class, Some(i.name.clone()), i.span);
+        self.lower_methods(loc, index, &i.default_methods);
+        // A required signature is the same kind of item, just bodyless. With no
+        // body to walk it opens no scope, but the names it declares are checked
+        // like a body's.
+        for m in &i.required_methods {
             self.reject_root_generics(&m.generic_params);
             for param in &m.params {
                 self.reject_root_name(&param.name, param.name_span);
             }
-            self.item_tree.alloc_function_signature(m)
-        }));
+            let source = ItemSource::Required(Box::new(required_method(m)));
+            let method = self.alloc(&m.name, FunctionLoc::new, source, Some(loc.into()));
+            self.index.item_tree[&ScopeOwner::Interface(loc)]
+                .methods
+                .push(method);
+        }
 
         // An interface is a contract, not a data type: neither it nor its
         // fields take attributes.
-        crate::attrs::reject_attributes(
-            &i.attributes,
-            AttributePosition::Interface,
-            &mut self.diagnostics,
-        );
+        self.reject_tags(&i.attributes, AttributePosition::Interface);
         for field in &i.fields {
-            crate::attrs::reject_attributes(
-                &field.attributes,
-                AttributePosition::InterfaceField,
-                &mut self.diagnostics,
-            );
+            self.reject_tags(&field.attributes, AttributePosition::InterfaceField);
         }
 
-        let local_id = self.item_tree.alloc_interface(i, method_ids);
-        self.record_scope_owner(interface_scope, ItemScopeOwner::Interface(local_id));
-        let loc = InterfaceLoc::new(self.db, self.file, local_id);
-        self.reject_root_name(&i.name, i.name_span);
+        self.contribute(&i.name, i.name_span, Definition::Interface(loc));
         self.reject_root_generics(&i.generic_params);
-        self.type_contributions.push((
-            i.name.clone(),
-            Contribution {
-                name_span: i.name_span,
-                definition: Definition::Interface(loc),
-            },
-        ));
 
-        // Member duplicate detection — interface fields and method names share
-        // a single namespace (just like classes).
+        // All members share one namespace, as in a class.
         let fields = i
             .fields
             .iter()
@@ -1539,386 +437,81 @@ impl<'db> SemanticIndexBuilder<'db> {
             .required_methods
             .iter()
             .map(|m| (&m.name, m.name_span, DefinitionKind::Method));
-        let defaults = i
-            .default_methods
-            .iter()
-            .map(|m| (&m.name, m.name_span, DefinitionKind::Method));
         self.emit_duplicate_diagnostics(
             fields
                 .chain(associated_types)
                 .chain(required)
-                .chain(defaults),
+                .chain(method_names(&i.default_methods)),
         );
 
         self.pop_scope();
     }
 
-    fn lower_enum(&mut self, e: &ast::EnumDef) {
-        let local_id = self.item_tree.alloc_enum(e);
-        let loc = EnumLoc::new(self.db, self.file, local_id);
-        self.reject_root_name(&e.name, e.name_span);
-        self.type_contributions.push((
-            e.name.clone(),
-            Contribution {
-                name_span: e.name_span,
-                definition: Definition::Enum(loc),
-            },
-        ));
+    /// Report every tag on a declaration that takes none.
+    fn reject_tags(&mut self, tags: &[ast::TagAttr], position: AttributePosition) {
+        let rejected = tags.iter().map(|tag| Hir2Diagnostic::UnknownAttribute {
+            attr_name: Name::new(tag.dotted_name()),
+            position,
+            span: tag.span,
+        });
+        self.index.diagnostics.extend(rejected);
+    }
 
-        self.push_scope(ScopeKind::Enum, Some(e.name.clone()), e.span);
-        let scope = self.current_scope_id();
-        self.record_scope_owner(scope, ItemScopeOwner::Enum(local_id));
+    fn lower_enum(&mut self, e: &ast::EnumDef, index: usize) {
+        let loc = self.alloc(&e.name, EnumLoc::new, ItemSource::Item(index), None);
+        self.contribute(&e.name, e.name_span, Definition::Enum(loc));
+
+        self.push_item_scope(loc, ScopeKind::Enum, Some(e.name.clone()), e.span);
         self.walk_tag_exprs(
             &e.attributes,
             e.variants.iter().map(|v| v.attributes.as_slice()),
             &e.tag_exprs,
         );
-
         self.emit_duplicate_diagnostics(
             e.variants
                 .iter()
                 .map(|v| (&v.name, v.name_span, DefinitionKind::Variant)),
         );
-
         self.pop_scope();
     }
 
-    fn lower_type_alias(&mut self, ta: &ast::TypeAliasDef) {
-        let local_id = self.item_tree.alloc_type_alias(ta);
-        let loc = TypeAliasLoc::new(self.db, self.file, local_id);
-        self.reject_root_name(&ta.name, ta.name_span);
-        self.type_contributions.push((
-            ta.name.clone(),
-            Contribution {
-                name_span: ta.name_span,
-                definition: Definition::TypeAlias(loc),
-            },
-        ));
-
-        self.push_scope(ScopeKind::TypeAlias, Some(ta.name.clone()), ta.span);
-        let scope = self.current_scope_id();
-        self.record_scope_owner(scope, ItemScopeOwner::TypeAlias(local_id));
+    fn lower_type_alias(&mut self, ta: &ast::TypeAliasDef, index: usize) {
+        let loc = self.alloc(&ta.name, TypeAliasLoc::new, ItemSource::Item(index), None);
+        self.contribute(&ta.name, ta.name_span, Definition::TypeAlias(loc));
+        self.reject_root_generics(&ta.generic_params);
+        self.push_item_scope(loc, ScopeKind::TypeAlias, Some(ta.name.clone()), ta.span);
         self.pop_scope();
     }
 
-    fn lower_let(&mut self, l: &ast::LetDef) {
-        let local_id = self.item_tree.alloc_let(l);
-        let loc = LetLoc::new(self.db, self.file, local_id);
-        self.reject_root_name(&l.name, l.name_span);
-        self.value_contributions.push((
-            l.name.clone(),
-            Contribution {
-                name_span: l.name_span,
-                definition: Definition::Let(loc),
-            },
-        ));
-
-        self.push_scope(ScopeKind::Let, Some(l.name.clone()), l.span);
-        let scope = self.current_scope_id();
-        self.record_scope_owner(scope, ItemScopeOwner::Let(local_id));
+    fn lower_let(&mut self, l: &ast::LetDef, index: usize) {
+        let loc = self.alloc(&l.name, LetLoc::new, ItemSource::Item(index), None);
+        self.contribute(&l.name, l.name_span, Definition::Let(loc));
+        self.push_item_scope(loc, ScopeKind::Let, Some(l.name.clone()), l.span);
         if let Some((ref body, ref source_map)) = l.initializer {
             self.walk_expr_body(body, source_map);
         }
         self.pop_scope();
     }
+}
 
-    fn validate_phase1_builtin_contracts(&mut self, items: &[ast::Item]) {
-        let is_builtin_file =
-            self.file.source_root(self.db).kind(self.db) == baml_base::SourceRootKind::Stdlib;
-        for item in items {
-            self.validate_item_phase1(item, is_builtin_file);
-        }
+fn method_names(
+    methods: &[ast::FunctionDef],
+) -> impl Iterator<Item = (&Name, TextRange, DefinitionKind)> {
+    methods
+        .iter()
+        .map(|m| (&m.name, m.name_span, DefinitionKind::Method))
+}
+
+/// The names that occur more than once, each with all its sites.
+fn repeated_names<'a, S>(
+    sites: impl Iterator<Item = (&'a Name, S)>,
+) -> impl Iterator<Item = (Name, Vec<S>)> {
+    let mut by_name: IndexMap<&Name, Vec<S>, FxBuildHasher> = IndexMap::default();
+    for (name, site) in sites {
+        by_name.entry(name).or_default().push(site);
     }
-
-    fn validate_item_phase1(&mut self, item: &ast::Item, is_builtin_file: bool) {
-        match item {
-            ast::Item::Function(function) => {
-                self.validate_function_phase1(function, is_builtin_file);
-                if Self::is_rust_function(function) {
-                    let namespace = file_package(self.db, self.file).namespace_path;
-                    if let Some(reserved) = namespace
-                        .iter()
-                        .find(|segment| Self::is_reserved_rust_name(segment))
-                    {
-                        self.diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
-                            diagnostic_id: DiagnosticId::RustNameReserved,
-                            message: format!(
-                                "a namespace that declares a rust function cannot be named \
-                                 `{reserved}`: the name is reserved for generated Rust code"
-                            ),
-                            span: function.name_span,
-                        });
-                    }
-                }
-            }
-            ast::Item::Class(class) => {
-                for method in &class.methods {
-                    self.validate_function_phase1(method, is_builtin_file);
-                }
-                if Self::is_reserved_rust_name(&class.name)
-                    && let Some(method) = class.methods.iter().find(|m| Self::is_rust_function(m))
-                {
-                    self.diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
-                        diagnostic_id: DiagnosticId::RustNameReserved,
-                        message: format!(
-                            "a class that declares a rust function cannot be named `{}`: the \
-                             name is reserved for generated Rust code",
-                            class.name
-                        ),
-                        span: method.name_span,
-                    });
-                }
-            }
-            ast::Item::ImplementsFor(implements) => {
-                for method in &implements.methods {
-                    self.validate_function_phase1(method, is_builtin_file);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Whether `function` is a `rust function`: implemented in Rust, as
-    /// opposed to a `builtin function` the compiler implements.
-    fn is_rust_function(function: &ast::FunctionDef) -> bool {
-        matches!(
-            function.body,
-            Some(ast::FunctionBodyDef::Builtin(
-                ast::BuiltinKind::Vm | ast::BuiltinKind::Io
-            ))
-        )
-    }
-
-    /// `Rust` and `Natives`, the names generated Rust bindings take for
-    /// themselves (BEP-092).
-    fn is_reserved_rust_name(name: &Name) -> bool {
-        matches!(name.as_str(), "Rust" | "Natives")
-    }
-
-    fn validate_function_phase1(&mut self, function: &ast::FunctionDef, is_builtin_file: bool) {
-        let is_stdlib =
-            self.file.source_root(self.db).kind(self.db) == baml_base::SourceRootKind::Stdlib;
-        if function.metadata.explicit_trace_passthrough && !is_stdlib {
-            self.diagnostics.push(Hir2Diagnostic::BuiltinOnlySyntax {
-                feature: "//baml:trace_passthrough".to_owned(),
-                span: function.span,
-            });
-        }
-        if let Some(ast::FunctionBodyDef::Builtin(kind)) = function.body {
-            if !is_builtin_file
-                && matches!(kind, ast::BuiltinKind::Intrinsic | ast::BuiltinKind::Spawn)
-            {
-                self.diagnostics.push(Hir2Diagnostic::BuiltinOnlySyntax {
-                    feature: "builtin function".to_string(),
-                    span: function.span,
-                });
-                return;
-            }
-
-            // Only a body can compute a default the caller left out, and a
-            // call through a value does not know which function it reaches,
-            // so it cannot compute it either.
-            if matches!(kind, ast::BuiltinKind::Vm | ast::BuiltinKind::Io) {
-                for param in function
-                    .params
-                    .iter()
-                    .filter(|param| param.default.is_some())
-                {
-                    self.diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
-                        diagnostic_id: DiagnosticId::RustFunctionDefault,
-                        message: format!(
-                            "`{}` is written in Rust and cannot give `{}` a default: declare \
-                             the default on a BAML function that calls it",
-                            function.name, param.name
-                        ),
-                        span: param.span,
-                    });
-                }
-            }
-
-            if is_stdlib && let Some(throws) = &function.throws {
-                let mut invalid = Vec::new();
-                let generic_param_names: Vec<Name> = function
-                    .generic_params
-                    .iter()
-                    .map(|param| param.name.clone())
-                    .collect();
-                Self::collect_invalid_builtin_throw_types(
-                    throws,
-                    &generic_param_names,
-                    &mut invalid,
-                );
-                if !invalid.is_empty() {
-                    self.diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
-                        diagnostic_id: DiagnosticId::ThrowsContractViolation,
-                        message: format!(
-                            "Host-bound builtin `{}` may only declare `throws` using builtin error types and function generic vars; invalid entries: {}",
-                            function.name,
-                            invalid.join(", ")
-                        ),
-                        span: throws.span,
-                    });
-                }
-            }
-        }
-    }
-
-    fn collect_invalid_builtin_throw_types(
-        type_expr: &ast::TypeExpr,
-        allowed_generic_params: &[Name],
-        invalid: &mut Vec<String>,
-    ) {
-        match &type_expr.kind {
-            ast::TypeExprKind::Path {
-                path, generic_args, ..
-            } => {
-                // Allow `baml.errors.*`, `root.errors.*`, `baml.json.*`, and
-                // BEP-066's `reflect.errors.*` (fully qualified).
-                // `baml.json.ParseError` / `baml.json.DecodeError` /
-                // `baml.json.SerializationError` are stdlib error types just like
-                // `baml.errors.*` ones; they need the same exemption.
-                let is_core_builtin_error = path.len() >= 3
-                    && (path[0].as_str() == "baml" || path[0].as_str() == "root")
-                    && (path[1].as_str() == "errors" || path[1].as_str() == "json");
-                let is_reflection_error = path.len() >= 3
-                    && path[0].as_str() == "reflect"
-                    && path[1].as_str() == "errors";
-                let is_builtin_error = is_core_builtin_error || is_reflection_error;
-                // Allow single-segment class names (e.g. `ParseError`) in
-                // builtin files — the class is resolvable in the current namespace
-                // and TIR will type-check it.  This allows builtin functions to
-                // declare `throws` for classes defined in the same stdlib namespace
-                // without requiring the full `baml.json.ParseError` path.
-                let is_builtin_class_ref = path.len() == 1
-                    && generic_args.is_empty()
-                    && path[0]
-                        .as_str()
-                        .chars()
-                        .next()
-                        .is_some_and(char::is_uppercase);
-                let is_allowed_generic = path.len() == 1
-                    && generic_args.is_empty()
-                    && !is_builtin_class_ref
-                    && allowed_generic_params.iter().any(|name| name == &path[0]);
-                // A projection off one of the function's own generic params —
-                // e.g. `T.Error` for `<T extends Iface>`, which parses as a
-                // dotted path at this phase. The concrete error is the
-                // implementor's associated type, resolved at the call site; the
-                // host fn just propagates whatever the dispatched method throws
-                // (the declared `throws` is erased for builtins). Lets a builtin
-                // declare `throws T.Error` instead of an unconstrained error
-                // param that call sites cannot pin.
-                let is_generic_param_projection = path.len() >= 2
-                    && generic_args.is_empty()
-                    && allowed_generic_params.iter().any(|name| name == &path[0]);
-                if !is_builtin_error
-                    && !is_builtin_class_ref
-                    && !is_allowed_generic
-                    && !is_generic_param_projection
-                {
-                    invalid.push(Self::render_type_expr(type_expr));
-                }
-            }
-            ast::TypeExprKind::Union { variants, .. } => {
-                for ty in variants {
-                    Self::collect_invalid_builtin_throw_types(ty, allowed_generic_params, invalid);
-                }
-            }
-            // A projection off one of the function's own generic params — e.g.
-            // `T.Error` for `<T extends Iface>`. The concrete error is the
-            // implementor's associated type, resolved at the call site; the host
-            // fn just propagates whatever the dispatched method throws (the
-            // declared `throws` is erased for builtins), so this is sound. Lets a
-            // builtin declare `throws T.Error` rather than an unconstrained error
-            // param that call sites cannot pin.
-            ast::TypeExprKind::AssociatedTypeProjection { base, .. }
-                if matches!(
-                    &base.kind,
-                    ast::TypeExprKind::Path { path, generic_args, .. }
-                        if generic_args.is_empty()
-                            && path.len() == 1
-                            && allowed_generic_params.iter().any(|name| name == &path[0])
-                ) => {}
-            // `throws never` and `throws unknown` are the two explicit effect
-            // bounds and are both valid for host-bound functions. The latter
-            // is needed by continuations that execute user bytecode.
-            ast::TypeExprKind::Never | ast::TypeExprKind::Unknown => {}
-            _ => invalid.push(Self::render_type_expr(type_expr)),
-        }
-    }
-
-    fn render_type_expr(type_expr: &ast::TypeExpr) -> String {
-        match &type_expr.kind {
-            ast::TypeExprKind::Path { path, .. } => {
-                path.iter().map(Name::as_str).collect::<Vec<_>>().join(".")
-            }
-            ast::TypeExprKind::AssociatedTypeProjection { .. } => type_expr.to_string(),
-            ast::TypeExprKind::Int => "int".to_string(),
-            ast::TypeExprKind::Bigint => "bigint".to_string(),
-            ast::TypeExprKind::Float => "float".to_string(),
-            ast::TypeExprKind::String => "string".to_string(),
-            ast::TypeExprKind::Bool => "bool".to_string(),
-            ast::TypeExprKind::Null => "null".to_string(),
-            ast::TypeExprKind::Never => "never".to_string(),
-            ast::TypeExprKind::Uint8Array => "uint8array".to_string(),
-            ast::TypeExprKind::Optional { inner, .. } => {
-                format!("{}?", Self::render_type_expr(inner))
-            }
-            ast::TypeExprKind::List { inner, .. } => format!("{}[]", Self::render_type_expr(inner)),
-            ast::TypeExprKind::Map { key, value, .. } => format!(
-                "map<{}, {}>",
-                Self::render_type_expr(key),
-                Self::render_type_expr(value)
-            ),
-            ast::TypeExprKind::Union { variants, .. } => variants
-                .iter()
-                .map(Self::render_type_expr)
-                .collect::<Vec<_>>()
-                .join(" | "),
-            ast::TypeExprKind::Tuple { elements } => {
-                let trailing = if elements.len() == 1 { "," } else { "" };
-                format!(
-                    "({}{trailing})",
-                    elements
-                        .iter()
-                        .map(Self::render_type_expr)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            }
-            ast::TypeExprKind::Literal { value, .. } => value.to_string(),
-            ast::TypeExprKind::Function {
-                params,
-                ret,
-                throws,
-                ..
-            } => {
-                let throws = throws
-                    .as_deref()
-                    .map(Self::render_type_expr)
-                    .map(|throws| format!(" throws {throws}"))
-                    .unwrap_or_default();
-                format!(
-                    "({}) -> {}{}",
-                    params
-                        .iter()
-                        .map(|param| match &param.name {
-                            Some(name) => {
-                                format!("{}: {}", name, Self::render_type_expr(&param.ty))
-                            }
-                            None => Self::render_type_expr(&param.ty),
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    Self::render_type_expr(ret),
-                    throws
-                )
-            }
-            ast::TypeExprKind::Unknown => "unknown".to_string(),
-            ast::TypeExprKind::Type => "reflect.Type".to_string(),
-            ast::TypeExprKind::Error => "<error>".to_string(),
-            ast::TypeExprKind::Missing => "<unknown>".to_string(),
-            ast::TypeExprKind::Infer => "_".to_string(),
-        }
-    }
+    by_name
+        .into_iter()
+        .filter(|(_, sites)| sites.len() > 1)
+        .map(|(name, sites)| (name.clone(), sites))
 }

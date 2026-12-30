@@ -23,7 +23,7 @@ pub struct ScopeBody<'db> {
     /// The expression this scope is rooted at.
     pub root: Option<ExprId>,
     pub expr_body: ExprBody,
-    pub source_map: AstSourceMap,
+    pub source_map: &'db AstSourceMap,
 }
 
 /// The body owner whose inference covers `scope_id`'s expressions: the
