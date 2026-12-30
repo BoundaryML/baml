@@ -1,4 +1,4 @@
-//! Which types an `implement` header may name.
+//! What an `implement` header and its methods may say.
 
 use super::support::make_db;
 use crate::engine::TestDbExt;
@@ -124,4 +124,52 @@ function less<T{bound}>(a: Box<T>, b: Box<T>) -> bool {{ (a, 1) < (b, 2) }}
     );
     let unbounded = messages(&source(""));
     assert_eq!(unbounded.len(), 1, "{unbounded:#?}");
+}
+
+#[test]
+fn an_override_accepts_every_error_a_callback_may_throw() {
+    let with = |declared: &str, provided: &str| {
+        messages(&format!(
+            r#"
+interface Runs {{ function run(self, cb: {declared}, other: (() -> int)?) -> int throws never }}
+class A {{ implements Runs {{ function run(self, cb: {provided}, other: (() -> int)?, extra: (() -> int)? = null) -> int {{ BODY }} }} }}
+"#
+        )
+        .replace("BODY", if provided.ends_with(')') { "1" } else { "cb()" }))
+    };
+    // A callback that writes no `throws` may throw anything.
+    for (declared, provided) in [
+        ("() -> int", "() -> int throws never"),
+        ("() -> int", "() -> int throws string"),
+        // The error reaches a caller the interface promises none.
+        ("() -> int", "() -> int"),
+        ("() -> int throws string", "() -> int"),
+    ] {
+        let messages = with(declared, provided);
+        assert!(
+            messages.iter().any(|message| message.starts_with("E0120")),
+            "`{provided}` for `{declared}`: {messages:#?}"
+        );
+    }
+    for (declared, provided) in [
+        ("() -> int throws never", "() -> int"),
+        ("() -> int throws never", "() -> int throws never"),
+        ("(() -> int)", "(() -> int)"),
+        ("(() -> int)", "(() -> int throws unknown)"),
+    ] {
+        assert_eq!(
+            with(declared, provided),
+            [] as [String; 0],
+            "`{provided}` for `{declared}`"
+        );
+    }
+}
+
+#[test]
+fn a_bound_in_an_implement_header_is_an_interface() {
+    let messages = messages(
+        "interface Marker {}\nclass Box<T> { v: T }\nimplement<T extends unknown> Marker for Box<T> {}\n",
+    );
+    assert_eq!(messages.len(), 1, "{messages:#?}");
+    assert!(messages[0].starts_with("E0145"), "{messages:#?}");
 }

@@ -164,7 +164,7 @@ pub fn impl_data<'db>(
                     });
                 }
                 // Already diagnosed by lowering the bound itself.
-                Ty::Error | Ty::Unknown => {}
+                Ty::Error => {}
                 // BEP-044 requires bounds to be interfaces (E0142).
                 bound => bound_diags.push(TirTypeError::GenericBoundNotInterface { bound }),
             }
@@ -847,16 +847,9 @@ fn override_violations<'db>(
         ));
     }
     let mut errors = Vec::new();
-    // The effect of a callback parameter that writes no `throws` is left open:
-    // it conforms to whatever the other side writes.
-    let signature = |effect: Ty| {
-        let got = callable_ty_with_effects(db, provided, &effect);
-        let expected = callable_ty_with_effects(db, declared, &effect);
-        (got, substitute_ty(&expected, &realization))
-    };
-    let (got, expected) = signature(Ty::error());
+    let expected = substitute_ty(&callable_ty(db, declared), &realization);
+    let got = with_callback_effects_of(&callable_ty(db, provided), &expected);
     if !same_arity || !baml_type::normalize::is_subtype(&got, &expected, ctx) {
-        let (got, expected) = signature(Ty::Never);
         errors.push(TirTypeError::InterfaceMethodSignatureMismatch {
             interface: interface.clone(),
             method: name.clone(),
@@ -889,20 +882,48 @@ fn override_violations<'db>(
     errors
 }
 
-/// `callable`'s function type, with `effect` for what a callback parameter
-/// that writes no `throws` may throw.
-fn callable_ty_with_effects<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    callable: FunctionRef<'db>,
-    effect: &Ty,
-) -> Ty {
-    let effects: TypeBindings = crate::callable::callable_signature(db, callable)
-        .generic_params
-        .iter()
-        .filter(|param| baml_type::is_synthetic_effect_param(param.name()))
-        .map(|param| (param.clone(), effect.clone()))
-        .collect();
-    substitute_ty(&callable_ty(db, callable), &effects)
+/// The type `provided` has when each callback parameter that writes no `throws`
+/// throws what the same parameter of `declared` does. Such a callback makes a
+/// method generic over what it throws: a provided method is used at the
+/// declared one's error type, while the declared one must hold for every error,
+/// so its own effect parameters stay rigid.
+fn with_callback_effects_of(provided: &Ty, declared: &Ty) -> Ty {
+    fn callback_throws(ty: &Ty) -> Option<&Ty> {
+        match ty {
+            Ty::Function { throws, .. } => Some(throws),
+            // `(() -> T)?`
+            Ty::Union(arms) => arms.iter().find_map(callback_throws),
+            _ => None,
+        }
+    }
+    let (
+        Ty::Function {
+            params: provided_params,
+            ..
+        },
+        Ty::Function {
+            params: declared_params,
+            ..
+        },
+    ) = (provided, declared)
+    else {
+        return provided.clone();
+    };
+    let mut effects = TypeBindings::default();
+    for (index, param) in provided_params.iter().enumerate() {
+        if let Some(Ty::TypeVar(effect)) = callback_throws(&param.ty)
+            && baml_type::is_synthetic_effect_param(effect.name())
+        {
+            // An optional callback that the interface does not declare is not
+            // passed, so nothing it throws gets out.
+            let throws = declared_params
+                .get(index)
+                .and_then(|declared| callback_throws(&declared.ty))
+                .unwrap_or(&Ty::Never);
+            effects.insert(effect.clone(), throws.clone());
+        }
+    }
+    substitute_ty(provided, &effects)
 }
 
 /// E0125: the interfaces among `required` that `for_ty` does not implement
