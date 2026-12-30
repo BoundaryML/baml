@@ -7896,26 +7896,34 @@ impl<'db> InferenceContext<'db> {
                 }
                 crate::method_resolution::InterfaceMemberLookup::NotFound => {}
             }
-            // The var-carrying probe resolves through an impl candidate
-            // whose block loc `ImplFacts` does not carry yet, so its
-            // declarer would mislabel concrete dispatch as virtual -
-            // no recorded entry rather than a wrong one (S16 follow-up:
-            // thread the block loc through `ImplFacts`).
             if resolved.has_infer()
                 && let Some(interface_member) = self.probe_impl_member(&resolved, member, call)
             {
-                // This fallback intentionally omits recording a member resolution
-                // (see above), so check the explicit-cleanup ban here before
-                // returning `None`.
-                if !self.suppressed(Suppress::MemberProbe)
-                    && self
-                        .declarer_resolution(&interface_member.declarer, member, Receiver::Bound)
-                        .is_some_and(|res| is_cleanup_method_resolution(self.db, &res))
+                // A `self`-less method takes no receiver, however it is spelled.
+                let receiver = if self.interface_member_takes_self(&interface_member) {
+                    Receiver::Bound
+                } else {
+                    Receiver::Unbound
+                };
+                let resolution =
+                    self.declarer_resolution(&interface_member.declarer, member, receiver);
+                // Only a matched impl says which function runs. For the rest
+                // lowering reads the solved receiver type, and the
+                // explicit-cleanup ban, which reads the entries, applies here.
+                let recorded = matches!(
+                    interface_member.declarer,
+                    crate::method_resolution::MemberDeclarer::ImplMethod { .. }
+                );
+                if !recorded
+                    && !self.suppressed(Suppress::MemberProbe)
+                    && resolution
+                        .as_ref()
+                        .is_some_and(|res| is_cleanup_method_resolution(self.db, res))
                 {
                     self.report(PendingDiag::ExplicitCleanupCall { expr: member_expr });
                 }
                 let (ty, bound) = self.interface_member_callee(interface_member, call, true);
-                return (ty, bound, None);
+                return (ty, bound, resolution.filter(|_| recorded));
             }
             let (field, field_resolution) = self.with_suppressed(Suppress::MemberProbe, |this| {
                 this.field_access_resolved(call, &resolved, member)

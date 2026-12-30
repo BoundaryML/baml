@@ -107,6 +107,59 @@ function first() -> string? throws never { let b = app.empty(); let n = b.first(
 }
 
 #[test]
+fn a_bounded_or_pinned_impl_types_a_partly_inferred_receiver_too() {
+    let library = &format!(
+        "{BAG}
+function maybe<T>() -> Bag<T>? throws never {{ Bag<T> {{ items: [] }} }}
+interface Label {{ function label(self) -> string throws never }}
+implement Label for int {{ function label(self) -> string throws never {{ \"i\" }} }}
+interface Wide {{ function narrow(self) -> int | string throws string }}
+implement<T extends Label> Wide for Bag<T> {{ function narrow(self) -> int throws never {{ 1 }} }}
+interface Pinned {{ function pinned(self) -> int | string throws never }}
+implement Pinned for Bag<int> {{ function pinned(self) -> int throws never {{ 1 }} }}
+interface First<T> {{ function first(self) -> T? throws never }}
+implement<T extends Label> First<T> for Bag<T> {{ function first(self) -> T? throws never {{ self.items.at(0) }} }}
+interface Pair {{ function pair<U>(self, other: U) -> U? throws never }}
+implement<T extends Label> Pair for Bag<T> {{ function pair<V>(self, other: V) -> V throws never {{ other }} }}
+interface Defaulted {{ function fixed(self) -> int throws never {{ 3 }} }}
+implement<T extends Label> Defaulted for Bag<T> {{ }}
+interface Contents {{ type Out
+    function contents(self) -> Self.Out[] throws never
+    function same(self) -> Self throws never }}
+implement<T extends Label> Contents for Bag<T> {{ type Out = T
+    function contents(self) -> Self.Out[] throws never {{ self.items }}
+    function same(self) -> Self throws never {{ self }} }}
+interface Each {{ function each<E>(self, f: (int) -> int throws E) -> int throws E }}
+implement<T extends Label> Each for Bag<T> {{ function each<E>(self, f: (int) -> int throws E) -> int throws E {{ f(1) }} }}"
+    );
+    accepts(
+        library,
+        "
+function narrow() -> int throws never { let b = app.empty(); let n = b.narrow(); b.items.push(1); n }
+function optional() -> int? throws never { let b = app.maybe(); let n = b?.narrow(); b?.items?.push(1); n }
+function pinned() -> int throws never { let b = app.empty(); let n = b.pinned(); b.items.push(1); n }
+function first() -> int? throws never { let b = app.empty(); let n = b.first(); b.items.push(1); n }
+function pair() -> string throws never { let b = app.empty(); let n = b.pair(\"x\"); b.items.push(1); n }
+function written() -> string throws never { let b = app.empty(); let n = b.pair<string>(\"x\"); b.items.push(1); n }
+function fixed() -> int throws never { let b = app.empty(); let n = b.fixed(); b.items.push(1); n }
+function contents() -> int[] throws never { let b = app.empty(); let n = b.contents(); b.items.push(1); n }
+function same() -> app.Bag<int> throws never { let b = app.empty(); let n = b.same(); b.items.push(1); n }
+function each() -> int throws never { let b = app.empty(); let n = b.each((x: int) -> int { x + 1 }); b.items.push(1); n }",
+    );
+    // The impl's bound still holds for the element type found later.
+    rejects_saying(
+        library,
+        "
+function unlabeled() -> int throws never { let b = app.empty(); let n = b.narrow(); b.items.push(\"s\"); n }
+function narrow() -> string throws never { let b = app.empty(); let n = b.narrow(); b.items.push(1); n }",
+        &[
+            ("E0001", "type `string` does not implement interface"),
+            ("E0001", "mismatched types"),
+        ],
+    );
+}
+
+#[test]
 fn several_interfaces_with_one_method_are_ambiguous() {
     // Declared in an order that is not the one reports list them in.
     let library = &format!(
@@ -322,5 +375,24 @@ function concrete(b: app.Box) -> string throws never { b.item().label() }",
         library,
         "function f<H extends app.Holder<int>>(h: H) -> string throws never { h.free().label() }",
         &["E0007"],
+    );
+}
+
+#[test]
+fn an_accepted_call_of_a_method_without_self_compiles() {
+    let library = &format!(
+        "{BAG}
+interface Label {{ function label(self) -> string throws never }}
+implement Label for int {{ function label(self) -> string throws never {{ \"i\" }} }}
+interface Make {{ function make() -> int throws never }}
+implement<T extends Label> Make for Bag<T> {{ function make() -> int throws never {{ 1 }} }}
+interface Give {{ function give(n: int) -> int throws never }}
+implement Give for Bag<int> {{ function give(n: int) -> int throws never {{ n }} }}"
+    );
+    accepts(
+        library,
+        "
+function path() -> int throws never { let b = app.empty(); let n = b.make() + b.give(4); b.items.push(1); n }
+function member() -> int throws never { let b = app.empty(); let n = [b][0].make() + [b][0].give(4); b.items.push(1); n }",
     );
 }

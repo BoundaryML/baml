@@ -1153,15 +1153,15 @@ impl<'db> InferenceContext<'db> {
             return None;
         }
         let lang = baml_compiler2_hir::package::lang_roots(self.db);
-        let mut explicit_matches: Vec<&crate::impls::ImplHeader> = Vec::new();
-        for facts in crate::impls::all_impl_headers(self.db, self.viewer()) {
+        let mut explicit_matches: Vec<crate::impls::ResolvedImplFacts<'db>> = Vec::new();
+        for facts in crate::impls::all_impls(self.db, self.viewer()) {
             if !crate::impls::provides_concrete_members(lang, &facts.interface.name)
                 || crate::impls::is_concrete_type_member(lang, &facts.interface.name, name)
             {
                 continue;
             }
             let probe = self.probe();
-            let applies = self.probe_candidate(receiver, name, facts).is_some();
+            let applies = self.probe_candidate(receiver, name, &facts).is_some();
             self.rollback_probe(probe);
             if applies {
                 explicit_matches.push(facts);
@@ -1214,7 +1214,7 @@ impl<'db> InferenceContext<'db> {
             .collect();
         match (explicit_matches.len(), default_matches.len()) {
             (1, 0) => {
-                let facts = explicit_matches[0];
+                let facts = &explicit_matches[0];
                 let (member, instantiation) = self
                     .probe_candidate(receiver, name, facts)
                     .expect("the unique applicable candidate re-confirms");
@@ -1243,17 +1243,16 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// One probe candidate: subject confirmation, then the member
-    /// resolved on the interface this impl provides, realized through
-    /// the confirmation's bindings (args and pins in terms of the
-    /// now-linked variables - `filter`'s signature comes back MENTIONING
-    /// the receiver's `?T`, and later argument checks bound it like any
-    /// other evidence).
+    /// One probe candidate: subject confirmation, then the member this
+    /// impl gives the receiver, realized through the confirmation's
+    /// bindings (args and pins in terms of the now-linked variables -
+    /// `filter`'s signature comes back MENTIONING the receiver's `?T`, and
+    /// later argument checks bound it like any other evidence).
     fn probe_candidate(
         &mut self,
         receiver: &Ty,
         name: &baml_type::Name,
-        facts: &crate::impls::ImplHeader,
+        facts: &crate::impls::ResolvedImplFacts<'db>,
     ) -> Option<(
         crate::method_resolution::InterfaceMember<'db>,
         rustc_hash::FxHashMap<baml_type::ParamTy, Ty>,
@@ -1283,14 +1282,18 @@ impl<'db> InferenceContext<'db> {
                 .collect(),
             pins.into_boxed_slice(),
         );
-        let member = crate::method_resolution::member_on_interface(
+        let resolved = crate::impls::ResolvedImpl {
+            facts: facts.clone(),
+            bindings: instantiation,
+        };
+        let member = crate::method_resolution::member_of_impl(
             self.db,
+            &resolved,
             &implemented,
             receiver,
             name,
-            false,
         )?;
-        Some((member, instantiation))
+        Some((member, resolved.bindings))
     }
 
     /// Whether ground `ty` implements `interface`: carried bounds for a

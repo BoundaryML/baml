@@ -524,6 +524,107 @@ pub fn concrete_member_ambiguity<'db>(
     }
 }
 
+/// Member `name` of the matched impl `resolved` on `receiver`; `implemented`
+/// is the interface the impl provides, realized through the match.
+pub(crate) fn member_of_impl<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    resolved: &crate::impls::ResolvedImpl<'db>,
+    implemented: &InferInterface,
+    receiver: &Ty,
+    name: &Name,
+) -> Option<InterfaceMember<'db>> {
+    let mut member = member_on_interface(db, implemented, receiver, name, false)?;
+    // Concrete dispatch. The interface answered the DECLARATION
+    // question (the member exists, its kind, the one-`Self` gate);
+    // the IMPL answers which function runs. Rust-trait semantics:
+    // an impl PROVIDES a method — whose signature may legally
+    // refine the interface's (narrower `throws`, effect-parametric
+    // callback params; E0120's subtype check ratifies it) and is
+    // what the call must type against — or leaves it to the
+    // interface's default body, whose signature IS the
+    // interface's.
+    if member.is_method {
+        match resolved.provided_method(db, name) {
+            Some(callable) => {
+                // The provided method's frame: the impl's generic
+                // params realized through the match, in declaration
+                // order. A matched impl binds every declared param
+                // (E0207: each appears in the for-type or the
+                // interface ref), so an absent binding is a resolver
+                // bug, never a state to paper over with a stand-in
+                // type. The own suffix (declared generics and
+                // synthetic effect params alike) stays rigid for the
+                // CALL SITE to finish, as on the class-method road.
+                // The same discipline whichever lane the method comes
+                // from: an exported row supplies its OWN refined
+                // signature, `linkability` and `builtin_kind` (a
+                // mounted `rust function` impl method stays reserved
+                // through this row, not the interface's).
+                let frame_type_args = resolved.realized_frame();
+                member.ty = instantiate_callable_signature(db, callable, &frame_type_args);
+                member.pending_own = (!callable_signature(db, callable).generic_params.is_empty())
+                    .then(|| PendingOwnGenerics {
+                        callable,
+                        prefix: frame_type_args.clone(),
+                        arms: None,
+                    });
+                member.declarer = MemberDeclarer::ImplMethod {
+                    block: resolved.block(),
+                    func: callable,
+                    frame_type_args,
+                };
+            }
+            None => {
+                // The interface's default body runs; the typing from
+                // `member_on_interface` already IS its signature.
+                // Only the declarer narrows to the matched impl.
+                member.declarer = match member.declarer {
+                    MemberDeclarer::VirtualMethod {
+                        interface,
+                        realized,
+                        method,
+                    } => {
+                        // Adoption names the interface's default
+                        // body, source or served alike, so a
+                        // consumer resolves one call the same way
+                        // however its dependency was installed. An
+                        // INCOMPLETE impl (required method not
+                        // provided, already diagnosed) has no body
+                        // to name and keeps the virtual declarer.
+                        match crate::impls::interface_default_body(db, &implemented.name, name) {
+                            Some(default) => {
+                                // The default's frame: `[Self =
+                                // receiver, iface args..]` —
+                                // associated types are not slots.
+                                let mut frame_type_args =
+                                    Vec::with_capacity(1 + implemented.generics.len());
+                                frame_type_args.push(receiver.clone());
+                                frame_type_args.extend(implemented.generics.iter().cloned());
+                                MemberDeclarer::ImplMethod {
+                                    block: resolved.block(),
+                                    func: default,
+                                    frame_type_args,
+                                }
+                            }
+                            None => MemberDeclarer::VirtualMethod {
+                                interface,
+                                realized,
+                                method,
+                            },
+                        }
+                    }
+                    other => other,
+                };
+            }
+        }
+    } else {
+        member.declarer = MemberDeclarer::ImplField {
+            block: resolved.block(),
+        };
+    }
+    Some(member)
+}
+
 /// Concrete receivers: the rust-analyzer trait-impl candidate tier of
 /// method resolution. Class-inherent methods were tried first (the
 /// caller's ladder); here every impl the receiver matches contributes
@@ -604,104 +705,9 @@ fn lookup_impl_member<'db>(
         if crate::impls::is_concrete_type_member(facts.lang(), &implemented.name, name) {
             continue;
         }
-        if let Some(mut member) = member_on_interface(db, &implemented, receiver, name, false)
+        if let Some(member) = member_of_impl(db, &resolved, &implemented, receiver, name)
             && !providers.iter().any(|(seen, _)| *seen == implemented)
         {
-            // Concrete dispatch. The interface answered the DECLARATION
-            // question (the member exists, its kind, the one-`Self` gate);
-            // the IMPL answers which function runs. Rust-trait semantics:
-            // an impl PROVIDES a method — whose signature may legally
-            // refine the interface's (narrower `throws`, effect-parametric
-            // callback params; E0120's subtype check ratifies it) and is
-            // what the call must type against — or leaves it to the
-            // interface's default body, whose signature IS the
-            // interface's.
-            if member.is_method {
-                match resolved.provided_method(db, name) {
-                    Some(callable) => {
-                        // The provided method's frame: the impl's generic
-                        // params realized through the match, in declaration
-                        // order. A matched impl binds every declared param
-                        // (E0207: each appears in the for-type or the
-                        // interface ref), so an absent binding is a resolver
-                        // bug, never a state to paper over with a stand-in
-                        // type. The own suffix (declared generics and
-                        // synthetic effect params alike) stays rigid for the
-                        // CALL SITE to finish, as on the class-method road.
-                        // The same discipline whichever lane the method comes
-                        // from: an exported row supplies its OWN refined
-                        // signature, `linkability` and `builtin_kind` (a
-                        // mounted `rust function` impl method stays reserved
-                        // through this row, not the interface's).
-                        let frame_type_args = resolved.realized_frame();
-                        member.ty = instantiate_callable_signature(db, callable, &frame_type_args);
-                        member.pending_own = (!callable_signature(db, callable)
-                            .generic_params
-                            .is_empty())
-                        .then(|| PendingOwnGenerics {
-                            callable,
-                            prefix: frame_type_args.clone(),
-                            arms: None,
-                        });
-                        member.declarer = MemberDeclarer::ImplMethod {
-                            block: resolved.block(),
-                            func: callable,
-                            frame_type_args,
-                        };
-                    }
-                    None => {
-                        // The interface's default body runs; the typing from
-                        // `member_on_interface` already IS its signature.
-                        // Only the declarer narrows to the matched impl.
-                        member.declarer = match member.declarer {
-                            MemberDeclarer::VirtualMethod {
-                                interface,
-                                realized,
-                                method,
-                            } => {
-                                // Adoption names the interface's default
-                                // body, source or served alike, so a
-                                // consumer resolves one call the same way
-                                // however its dependency was installed. An
-                                // INCOMPLETE impl (required method not
-                                // provided, already diagnosed) has no body
-                                // to name and keeps the virtual declarer.
-                                match crate::impls::interface_default_body(
-                                    db,
-                                    &implemented.name,
-                                    name,
-                                ) {
-                                    Some(default) => {
-                                        // The default's frame: `[Self =
-                                        // receiver, iface args..]` —
-                                        // associated types are not slots.
-                                        let mut frame_type_args =
-                                            Vec::with_capacity(1 + implemented.generics.len());
-                                        frame_type_args.push(receiver.clone());
-                                        frame_type_args
-                                            .extend(implemented.generics.iter().cloned());
-                                        MemberDeclarer::ImplMethod {
-                                            block: resolved.block(),
-                                            func: default,
-                                            frame_type_args,
-                                        }
-                                    }
-                                    None => MemberDeclarer::VirtualMethod {
-                                        interface,
-                                        realized,
-                                        method,
-                                    },
-                                }
-                            }
-                            other => other,
-                        };
-                    }
-                }
-            } else {
-                member.declarer = MemberDeclarer::ImplField {
-                    block: resolved.block(),
-                };
-            }
             providers.push((implemented, member));
         }
     }
