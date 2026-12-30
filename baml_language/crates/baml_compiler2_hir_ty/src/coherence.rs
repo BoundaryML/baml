@@ -19,8 +19,8 @@ use baml_type::{
     interned::InferInterface,
     normalize::TypeContext as _,
     unify::{
-        AliasEquivCtx, EnumVariants, TupleElements, TypeBindings, chase_var,
-        contains_bound_typevar, nf, substitute_ty, unify_into, var_under_union_with_aliases,
+        AliasEquivCtx, EnumVariants, TupleElements, TypeBindings, chase_var, nf, substitute_ty,
+        unify_into, var_under_union_with_aliases,
     },
 };
 
@@ -314,7 +314,7 @@ fn bounds_hold_at_common_instance(
         let witness = &param_witnesses[param];
         // An unpinned witness (still a coherence var, or otherwise not fully realized)
         // is undecidable in an open world.
-        if contains_bound_typevar(witness, vars) || RealizedTy::try_from(witness).is_err() {
+        if RealizedTy::try_from(witness).is_err() {
             continue;
         }
         for bound in bounds {
