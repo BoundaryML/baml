@@ -21,7 +21,7 @@ class Wrapper {
   tags: map<string, float>,
 }
 
-function main() -> string {
+function runtime_hooks() -> string {
   let out = "";
   let m: map<P, string> = {};
   let i = 0;
