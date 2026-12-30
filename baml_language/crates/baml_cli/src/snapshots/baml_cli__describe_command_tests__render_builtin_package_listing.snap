@@ -289,8 +289,8 @@ type             baml.time.Disambiguation         <builtin>/baml/time/timezone.b
 class            baml.time.UnknownTimezoneError   <builtin>/baml/time/timezone.baml:24
 class            baml.time.AmbiguousTimeError     <builtin>/baml/time/timezone.baml:33
 class            baml.time.TimeZoneOffset         <builtin>/baml/time/timezone.baml:49
-function         baml.time.system_timezone        <builtin>/baml/time/timezone.baml:222
-class            baml.time.ZonedDateTime          <builtin>/baml/time/zoneddatetime.baml:22
+function         baml.time.system_timezone        <builtin>/baml/time/timezone.baml:212
+class            baml.time.ZonedDateTime          <builtin>/baml/time/zoneddatetime.baml:21
 type             baml.toml.Item                   <builtin>/baml/toml/toml.baml:12
 class            baml.toml.Table                  <builtin>/baml/toml/toml.baml:35
 function         baml.toml.table_from_json        <builtin>/baml/toml/toml.baml:189
