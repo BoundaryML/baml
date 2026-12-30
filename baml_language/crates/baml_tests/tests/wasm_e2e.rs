@@ -24,16 +24,18 @@ use std::{
     time::Duration,
 };
 
-use baml_bcu::{FuncId, FuncKey, mir::OptLevel};
+use baml_bcu::mir::OptLevel;
 use baml_cli::native_link;
-use baml_compiler_diagnostics::Severity;
 use baml_cranelift::CompileRoots;
-use baml_db::{CheckedWorld, ProjectDatabase, ProjectDiagnostics, SerializedProgram};
+use baml_db::ProjectDatabase;
 use baml_mir_linker::LinkedMirProgram;
 use baml_tests::engine::TestDbExt;
 
 #[path = "common/corpus_suites.rs"]
 mod corpus_suites;
+#[path = "common/e2e.rs"]
+mod e2e;
+use e2e::{corpus_suite, decode_and_link, find_root_func, serialize_world_and_drop_db};
 
 const LOADER_MJS: &str = include_str!("../../bex2_wasm/js/loader.mjs");
 const RUN_NODE_MJS: &str = include_str!("../../bex2_wasm/js/run-node.mjs");
@@ -74,50 +76,13 @@ fn wasm_e2e_ready(name: &str) -> bool {
     false
 }
 
-fn serialize_world_and_drop_db(
-    db: ProjectDatabase,
-    app: baml_base::SourceRoot,
-) -> SerializedProgram {
-    let serialized = {
-        let diagnostics = ProjectDiagnostics::collect(&db);
-        let errors: Vec<_> = diagnostics
-            .iter()
-            .filter(|d| d.severity == Severity::Error)
-            .collect();
-        assert!(
-            errors.is_empty(),
-            "BAML fixture should have zero diagnostics:\n{errors:#?}"
-        );
-        CheckedWorld::check(&diagnostics, app)
-            .expect("world checks clean")
-            .serialize()
-            .expect("serialize the world")
-    };
-    drop(db);
-    serialized
-}
-
-fn find_root_func(program: &LinkedMirProgram, name: &str) -> FuncId {
-    let pkg = program.package(program.root_package);
-    for raw in pkg.func_range.clone() {
-        let fid = FuncId::new(raw);
-        let (_, lf) = program.func(fid);
-        if let FuncKey::Free(wire) = &lf.key
-            && wire.namespace().is_empty()
-            && wire.name().as_str() == name
-        {
-            return fid;
-        }
-    }
-    panic!("root function `{name}` not found");
-}
-
-fn compile_link_and_run_wasm(
-    suite_name: &str,
+/// The roots, pack mode and options that compile `program`'s root package into
+/// a module that runs `entry_fn`.
+fn wasm_entry(
     program: &LinkedMirProgram,
     entry_fn: &str,
-    envs: &[(&str, &str)],
-) -> String {
+    opt_level: OptLevel,
+) -> (CompileRoots, baml_wasm::PackMode, baml_wasm::CompileOptions) {
     let roots = CompileRoots::root_package(program);
     let entry_fid = find_root_func(program, entry_fn);
     let func_index = u32::try_from(
@@ -134,13 +99,22 @@ fn compile_link_and_run_wasm(
         display_name: entry_fn.to_string(),
     };
     let wasm_opts = baml_wasm::CompileOptions {
-        opt_level: OptLevel::Two,
+        opt_level,
         profile: baml_wasm::RuntimeProfile::Release,
         emit_names: true,
         preemption_polls: true,
         export_functions: false,
     };
+    (roots, pack_mode, wasm_opts)
+}
 
+fn compile_link_and_run_wasm(
+    suite_name: &str,
+    program: &LinkedMirProgram,
+    entry_fn: &str,
+    envs: &[(&str, &str)],
+) -> String {
+    let (roots, pack_mode, wasm_opts) = wasm_entry(program, entry_fn, OptLevel::Two);
     let can_compile = baml_wasm::reaches_runtime_compile(program, &roots);
     let wasm_obj = if can_compile {
         baml_wasm::compile_object_with_image(
@@ -246,59 +220,11 @@ fn run_wasm_baml_test_suite_from_root(
     if !wasm_e2e_ready(suite_name) {
         return None;
     }
-    let baml_src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join(root_dir);
-    let excludes_literal: String = excludes
-        .iter()
-        .map(|pat| format!("{pat:?}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let driver = format!(
-        r#"
-function __wasm_run_tests() -> string {{
-    let excludes: string[] = [{excludes_literal}];
-    let report = testing.registry().run_filtered([], [], [], excludes, 1, 30000, "off");
-    let summary = "passed=" + report.passed.to_string()
-        + " failed=" + report.failed.to_string()
-        + " total=" + report.total.to_string();
-    if (report.total == 0) {{
-        throw ("NO TESTS DISCOVERED: " + summary);
-    }}
-    if (report.failed > 0) {{
-        let details = "";
-        for (let name in report.failed_names) {{
-            details = details + "\nFAILED: " + name;
-        }}
-        for (let msg in report.messages) {{
-            details = details + "\n" + msg;
-        }}
-        throw (summary + details);
-    }}
-    summary
-}}
-"#
-    );
-
-    let serialized = {
-        let mut db = ProjectDatabase::new();
-        let app = db.workspace(Path::new("/wasm-baml-suite"));
-        for &rel in rel_files {
-            let full = baml_src_root.join(rel);
-            let content = std::fs::read_to_string(&full)
-                .unwrap_or_else(|e| panic!("failed to read {}: {e}", full.display()));
-            db.file(rel, &content);
-        }
-        db.file("__wasm_test_driver.baml", &driver);
-        serialize_world_and_drop_db(db, app)
-    };
-
-    let program = serialized
-        .decode_and_link(OptLevel::Two, false)
-        .expect("MIR link succeeds");
+    let entry_fn = "__wasm_run_tests";
+    let serialized = corpus_suite(root_dir, rel_files, excludes, entry_fn);
+    let program = decode_and_link(&serialized, OptLevel::Two);
     Some(compile_link_and_run_wasm(
-        suite_name,
-        &program,
-        "__wasm_run_tests",
-        envs,
+        suite_name, &program, entry_fn, envs,
     ))
 }
 
@@ -626,9 +552,7 @@ function main_test() -> string {
         db.file("main.baml", src);
         serialize_world_and_drop_db(db, app)
     };
-    let program = serialized
-        .decode_and_link(OptLevel::Two, false)
-        .expect("MIR link succeeds");
+    let program = decode_and_link(&serialized, OptLevel::Two);
     let out = compile_link_and_run_wasm("http_server_host_unavailable", &program, "main_test", &[]);
     let parts: Vec<&str> = out.split('|').collect();
     assert_eq!(parts.len(), 3, "unexpected output: {out}");
@@ -658,30 +582,8 @@ fn wasm_object_activates_full_embed_codec_for_interface_rule_json_hooks() {
             db.file("main.baml", src);
             serialize_world_and_drop_db(db, app)
         };
-        let program = serialized
-            .decode_and_link(OptLevel::Two, false)
-            .expect("MIR link succeeds");
-        let roots = CompileRoots::root_package(&program);
-        let entry_fid = find_root_func(&program, entry);
-        let func_index = u32::try_from(
-            roots
-                .funcs
-                .iter()
-                .position(|&f| f == entry_fid)
-                .expect("entry function present in root package roots"),
-        )
-        .expect("func index fits u32");
-        let pack_mode = baml_wasm::PackMode::Single {
-            func_index,
-            display_name: entry.to_string(),
-        };
-        let wasm_opts = baml_wasm::CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: baml_wasm::RuntimeProfile::Release,
-            emit_names: true,
-            preemption_polls: true,
-            export_functions: false,
-        };
+        let program = decode_and_link(&serialized, OptLevel::Two);
+        let (roots, pack_mode, wasm_opts) = wasm_entry(&program, entry, OptLevel::Two);
         let obj = baml_wasm::compile_object(&program, &roots, Some(&pack_mode), &wasm_opts)
             .unwrap_or_else(|e| panic!("compile_object failed for `{name}`: {e}"));
         let needle = b"baml_wasm_enable_full_embed_codec";
@@ -777,30 +679,8 @@ function run_unreachable() -> string throws never {
         db.file("main.baml", src);
         serialize_world_and_drop_db(db, app)
     };
-    let program = serialized
-        .decode_and_link(OptLevel::Zero, false)
-        .expect("MIR link succeeds");
-    let roots = CompileRoots::root_package(&program);
-    let entry_fid = find_root_func(&program, "run_unreachable");
-    let func_index = u32::try_from(
-        roots
-            .funcs
-            .iter()
-            .position(|&f| f == entry_fid)
-            .expect("entry function present in root package roots"),
-    )
-    .expect("func index fits u32");
-    let pack_mode = baml_wasm::PackMode::Single {
-        func_index,
-        display_name: "run_unreachable".to_string(),
-    };
-    let wasm_opts = baml_wasm::CompileOptions {
-        opt_level: OptLevel::Zero,
-        profile: baml_wasm::RuntimeProfile::Release,
-        emit_names: true,
-        preemption_polls: true,
-        export_functions: false,
-    };
+    let program = decode_and_link(&serialized, OptLevel::Zero);
+    let (roots, pack_mode, wasm_opts) = wasm_entry(&program, "run_unreachable", OptLevel::Zero);
     let obj = baml_wasm::compile_object(&program, &roots, Some(&pack_mode), &wasm_opts)
         .expect("compile_object failed for wasm_terminator_unreachable_imports_baml_rt_trap");
     assert!(
@@ -818,168 +698,8 @@ fn e2e_default_impls_multipackage() {
     if !wasm_e2e_ready("e2e_default_impls_multipackage") {
         return;
     }
-    let mut db = ProjectDatabase::new();
-    db.ensure_stdlib_sources();
-
-    let add_pkg = |db: &mut ProjectDatabase,
-                   name: &str,
-                   kind: baml_base::SourceRootKind,
-                   deps: Vec<(&str, baml_base::SourceRoot)>,
-                   src: &str|
-     -> baml_base::SourceRoot {
-        let dir = std::path::PathBuf::from(format!("/bep104-wasm-e2e/{name}"));
-        let root = db
-            .add_source_root(
-                baml_db::SourceRootSpec::new(&dir, kind)
-                    .named(baml_base::Name::new(name))
-                    .depending_on(
-                        deps.into_iter()
-                            .map(|(n, r)| baml_base::Dependency {
-                                name: baml_base::Name::new(n),
-                                root: r,
-                            })
-                            .collect(),
-                    ),
-            )
-            .expect("add_source_root");
-        db.add_or_update_file_in(root, &dir.join("main.baml"), src)
-            .expect("add_or_update_file_in");
-        root
-    };
-
-    let validate = add_pkg(
-        &mut db,
-        "validate",
-        baml_base::SourceRootKind::Dependency,
-        vec![],
-        r#"
-class ValidationError { message: string }
-interface Check {
-    function check(self) -> ValidationError[] throws never;
-}
-default implements<T> Check for T {
-    function check(self) -> ValidationError[] throws never {
-        [ValidationError { message: "validate-default" }]
-    }
-}
-function check_all<T>(v: T) -> ValidationError[] throws never {
-    v.upcast<Check>().check()
-}
-"#,
-    );
-
-    let lint = add_pkg(
-        &mut db,
-        "lint",
-        baml_base::SourceRootKind::Dependency,
-        vec![],
-        r#"
-class Warning { text: string }
-interface Check {
-    function check(self) -> Warning[] throws never;
-}
-default implements<T> Check for T {
-    function check(self) -> Warning[] throws never {
-        [Warning { text: "lint-default" }]
-    }
-}
-"#,
-    );
-
-    let audit = add_pkg(
-        &mut db,
-        "audit",
-        baml_base::SourceRootKind::Dependency,
-        vec![],
-        r#"
-interface MyCheck {
-    function check(self) -> bool throws never;
-}
-"#,
-    );
-
-    let orders = add_pkg(
-        &mut db,
-        "orders",
-        baml_base::SourceRootKind::Dependency,
-        vec![("audit", audit)],
-        r#"
-class Order { id: string }
-class CustomOrder {
-    id: string,
-    function check(self) -> bool throws never { self.id == "ok" }
-}
-class Invoice {
-    id: string,
-    implements audit.MyCheck {
-        function check(self) -> bool throws never { self.id == "inv" }
-    }
-}
-"#,
-    );
-
-    let billing = add_pkg(
-        &mut db,
-        "billing",
-        baml_base::SourceRootKind::Dependency,
-        vec![("validate", validate)],
-        r#"
-class Money {
-    cents: int,
-    implements validate.Check {
-        function check(self) -> validate.ValidationError[] throws never {
-            [validate.ValidationError { message: `money-explicit:${self.cents}` }]
-        }
-    }
-}
-"#,
-    );
-
-    let app = add_pkg(
-        &mut db,
-        "app",
-        baml_base::SourceRootKind::Workspace,
-        vec![
-            ("orders", orders),
-            ("billing", billing),
-            ("validate", validate),
-            ("lint", lint),
-            ("audit", audit),
-        ],
-        r#"
-function erased_validate(u: unknown) -> string throws never {
-    u.upcast<validate.Check>().check()[0].message
-}
-function erased_lint(u: unknown) -> string throws never {
-    u.upcast<lint.Check>().check()[0].text
-}
-function main_test() -> string throws never {
-    let order = orders.Order { id: "o1" };
-    let money = billing.Money { cents: 42 };
-    let custom = orders.CustomOrder { id: "ok" };
-    let inv = orders.Invoice { id: "inv" };
-
-    let r1 = order.upcast<validate.Check>().check()[0].message;
-    let r2 = order.upcast<lint.Check>().check()[0].text;
-    let r3 = money.upcast<validate.Check>().check()[0].message;
-    let r4 = validate.check_all(order)[0].message;
-    let r5 = validate.check_all(money)[0].message;
-    let r6 = orders.CustomOrder.check(custom);
-    let r7 = custom.upcast<validate.Check>().check()[0].message;
-    let r8 = inv.upcast<audit.MyCheck>().check();
-    let r9 = inv.upcast<validate.Check>().check()[0].message;
-    let r10 = erased_validate(order);
-    let r11 = erased_validate(money);
-    let r12 = erased_lint(money);
-    `${r1}|${r2}|${r3}|${r4}|${r5}|${r6}|${r7}|${r8}|${r9}|${r10}|${r11}|${r12}`
-}
-"#,
-    );
-
-    let serialized = serialize_world_and_drop_db(db, app);
-    let program = serialized
-        .decode_and_link(OptLevel::Two, false)
-        .expect("MIR link succeeds");
+    let serialized = e2e::default_impls_multipackage();
+    let program = decode_and_link(&serialized, OptLevel::Two);
     let stdout =
         compile_link_and_run_wasm("default_impls_multipackage", &program, "main_test", &[]);
     assert_eq!(
@@ -997,102 +717,10 @@ fn e2e_inline_functions_multipackage_o0_vs_o2() {
     if !wasm_e2e_ready("e2e_inline_functions_multipackage_o0_vs_o2") {
         return;
     }
-    use std::path::Path;
-
-    let mut db = baml_db::ProjectDatabase::new();
-    db.ensure_stdlib_sources();
-    let add_pkg = |db: &mut baml_db::ProjectDatabase,
-                   name: &str,
-                   kind: baml_base::SourceRootKind,
-                   deps: Vec<(&str, baml_base::SourceRoot)>,
-                   src: &str|
-     -> baml_base::SourceRoot {
-        let dir = Path::new("/bep105-wasm-pkgs").join(name);
-        let root = db
-            .add_source_root(
-                baml_db::SourceRootSpec::new(&dir, kind)
-                    .named(baml_base::Name::new(name))
-                    .depending_on(
-                        deps.into_iter()
-                            .map(|(n, r)| baml_base::Dependency {
-                                name: baml_base::Name::new(n),
-                                root: r,
-                            })
-                            .collect(),
-                    ),
-            )
-            .expect("add_source_root");
-        db.add_or_update_file_in(root, &dir.join(format!("{name}.baml")), src)
-            .expect("add_or_update_file_in");
-        root
-    };
-
-    let lib_a = add_pkg(
-        &mut db,
-        "lib_a",
-        baml_base::SourceRootKind::Dependency,
-        vec![],
-        r#"
-function regular_origin() -> (string, string, reflect.Package) throws never {
-    (`${__FILE__}:${__LINE__}:${__FUNCTION__}`, __PACKAGE_NAME__, reflect.Package.current())
-}
-
-function lib_a_pkg() -> reflect.Package throws never {
-    reflect.Package.current()
-}
-
-function _format_site(tag: string, file: string, line: int, func: string, pkg_name: string, pkg: reflect.Package) -> (string, string, reflect.Package) throws never {
-    (`${tag}|${file}:${line}|${func}`, pkg_name, pkg)
-}
-
-inline function leaf_site(tag: string) -> (string, string, reflect.Package) throws never {
-    _format_site(tag, __FILE__, __LINE__, __FUNCTION__, __PACKAGE_NAME__, reflect.Package.current())
-}
-"#,
-    );
-
-    let lib_b = add_pkg(
-        &mut db,
-        "lib_b",
-        baml_base::SourceRootKind::Dependency,
-        vec![("lib_a", lib_a)],
-        r#"
-inline function mid_site(tag: string) -> (string, string, reflect.Package) throws never {
-    lib_a.leaf_site(tag)
-}
-"#,
-    );
-
-    let app = add_pkg(
-        &mut db,
-        "app",
-        baml_base::SourceRootKind::Workspace,
-        vec![("lib_a", lib_a), ("lib_b", lib_b)],
-        r#"
-function main_test() -> string throws never {
-    let reg = lib_a.regular_origin();
-    let expected_inline_line = __LINE__ + 1;
-    let inl = lib_b.mid_site("HOP");
-    let expected_inl = `HOP|app.baml:${expected_inline_line}|main_test`;
-    assert.equal(inl.0, expected_inl);
-    assert.equal(inl.1, "app");
-    assert.equal(inl.1, __PACKAGE_NAME__);
-    assert.equal(inl.2, reflect.Package.current());
-    assert.equal(reg.0, "lib_a.baml:3:regular_origin");
-    assert.equal(reg.1, "lib_a");
-    assert.equal(reg.2, lib_a.lib_a_pkg());
-    assert.is_true(reg.2 != reflect.Package.current());
-    `${reg.0}@${reg.1}::${inl.0}@${inl.1}`
-}
-"#,
-    );
-
-    let serialized = serialize_world_and_drop_db(db, app);
+    let serialized = e2e::inline_functions_multipackage(false);
     let mut outputs = Vec::new();
     for (opt, suffix) in [(OptLevel::Zero, "o0"), (OptLevel::Two, "o2")] {
-        let program = serialized
-            .decode_and_link(opt, false)
-            .expect("MIR link succeeds");
+        let program = decode_and_link(&serialized, opt);
         let name = format!("inline_multipackage_{suffix}");
         let stdout = compile_link_and_run_wasm(&name, &program, "main_test", &[]);
         outputs.push(stdout.trim().to_owned());
@@ -1114,87 +742,10 @@ fn e2e_inline_functions_three_hop_transitive_no_direct_dep() {
     if !wasm_e2e_ready("e2e_inline_functions_three_hop_transitive_no_direct_dep") {
         return;
     }
-    use std::path::Path;
-
-    let mut db = baml_db::ProjectDatabase::new();
-    db.ensure_stdlib_sources();
-    let add_pkg = |db: &mut baml_db::ProjectDatabase,
-                   name: &str,
-                   kind: baml_base::SourceRootKind,
-                   deps: Vec<(&str, baml_base::SourceRoot)>,
-                   src: &str|
-     -> baml_base::SourceRoot {
-        let dir = Path::new("/bep105-wasm-3hop").join(name);
-        let root = db
-            .add_source_root(
-                baml_db::SourceRootSpec::new(&dir, kind)
-                    .named(baml_base::Name::new(name))
-                    .depending_on(
-                        deps.into_iter()
-                            .map(|(n, r)| baml_base::Dependency {
-                                name: baml_base::Name::new(n),
-                                root: r,
-                            })
-                            .collect(),
-                    ),
-            )
-            .expect("add_source_root");
-        db.add_or_update_file_in(root, &dir.join(format!("{name}.baml")), src)
-            .expect("add_or_update_file_in");
-        root
-    };
-
-    let lib_a = add_pkg(
-        &mut db,
-        "lib_a",
-        baml_base::SourceRootKind::Dependency,
-        vec![],
-        r#"
-function _priv_tag(tag: string, file: string, line: int, func: string) -> string throws never {
-    `${tag}@${file}:${line}#${func}`
-}
-
-inline function leaf_tag(tag: string) -> (string, string, reflect.Package) throws never {
-    (_priv_tag(tag, __FILE__, __LINE__, __FUNCTION__), __PACKAGE_NAME__, reflect.Package.current())
-}
-"#,
-    );
-
-    let lib_b = add_pkg(
-        &mut db,
-        "lib_b",
-        baml_base::SourceRootKind::Dependency,
-        vec![("lib_a", lib_a)],
-        r#"
-inline function mid_tag(tag: string) -> (string, string, reflect.Package) throws never {
-    lib_a.leaf_tag(tag)
-}
-"#,
-    );
-
-    let app = add_pkg(
-        &mut db,
-        "app",
-        baml_base::SourceRootKind::Workspace,
-        vec![("lib_b", lib_b)],
-        r#"
-function main_test() -> string throws never {
-    let expected_line = __LINE__ + 1;
-    let res = lib_b.mid_tag("TRANSITIVE");
-    assert.equal(res.0, `TRANSITIVE@app.baml:${expected_line}#main_test`);
-    assert.equal(res.1, "app");
-    assert.equal(res.2, reflect.Package.current());
-    res.0
-}
-"#,
-    );
-
-    let serialized = serialize_world_and_drop_db(db, app);
+    let serialized = e2e::inline_functions_three_hop();
     let mut outputs = Vec::new();
     for (opt, suffix) in [(OptLevel::Zero, "o0"), (OptLevel::Two, "o2")] {
-        let program = serialized
-            .decode_and_link(opt, false)
-            .expect("MIR link succeeds");
+        let program = decode_and_link(&serialized, opt);
         let name = format!("inline_wasm_3hop_{suffix}");
         let stdout = compile_link_and_run_wasm(&name, &program, "main_test", &[]);
         outputs.push(stdout.trim().to_owned());
