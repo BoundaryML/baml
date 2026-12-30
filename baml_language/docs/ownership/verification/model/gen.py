@@ -6,6 +6,11 @@ PRE = open(os.path.dirname(os.path.abspath(__file__)) + '/prelude_fuzz.baml').re
 EXTRA = PRE + '''
 class Pair { mut c: Cursor z: Zip<int, int> }
 class Hold { mut z: Zip<int, int> }
+class Tape { mut items: int[] mut at: int
+  implements baml.Drop { function drop(last self) -> void throws never { self.items.push(self.at); self.items = []; } } }
+class Rack { mut tape: Tape z: int[] }
+function tape() -> Tape { Tape { items: [1], at: 0 } }
+function tlend(a: int[]) -> Tape lends mut { a } { own t = tape(); defer { t.items.push(a.length()); } lend t }
 function ident(mut c: Cursor) -> Cursor lends mut { mut c } { lend c }
 function inner(mut c: Cursor) -> int[] lends mut { mut c.items } { lend c.items }
 function peek(z: Zip<int, int>) -> int[] lends { z.first } { lend z.first }
@@ -26,7 +31,7 @@ START = {'xs': A, 'ys': A, 'foo': 'Foo', 'cars': 'Car[]', 'n': 'int'}
 VALS = lambda: {'xs': [1, 2, 3], 'ys': [4], 'n': 2, 'cars': [{'_': 'Car', 'name': 'b'}],
                 'foo': {'_': 'Foo', 'items': [{'_': 'Car', 'name': 'd'}, {'_': 'Car', 'name': 'e'}], 'name': 'g'}}
 FIELDS = {'Foo': [('items', 'Car[]')], 'Zip': [('first', A), ('second', A), ('curr', 'int')], 'Cursor': [('items', A), ('at', 'int')],
-          'Pair': [('c', 'Cursor'), ('z', 'Zip')], 'Hold': [('z', 'Zip')], 'Car': [('name', 'string')]}
+          'Pair': [('c', 'Cursor'), ('z', 'Zip')], 'Hold': [('z', 'Zip')], 'Tape': [('items', A), ('at', 'int')], 'Rack': [('tape', 'Tape'), ('z', A)], 'Car': [('name', 'string')]}
 START_CODE = 'own m = Mutex.new([1]);\nown mz = Mutex.new(Cursor { items: [1], at: 0 });\nown mf = Mutex.new(Foo { items: [Car { name: "m" }], name: "m" });\n'
 
 LISTS = {'int[][]': A, 'Cursor[]': 'Cursor'}            # mostly built from borrows
@@ -79,6 +84,7 @@ class Gen:
              lambda: (f'grow(mut {a()})', A), lambda: (f'either(mut {a()}, mut {a()})', A), lambda: (f'{g.pl(A)}.clone()', A),
              lambda: (f'{g.pl("Car[]")}.remove(0)', 'Car'), lambda: ('m.lock()', A), lambda: ('mz.lock()', 'Cursor'), lambda: r.choice([('mz.lock().items', A),  ('mf.lock().get(0)', 'Car'), ('mf.lock().items', 'Car[]'), ('ident(mut mz.lock())', 'Cursor'), ('grow(mut m.lock())', A), ('Cursor { items: m.lock(), at: 0 }', 'Cursor')]), lambda: (f'Foo {{ items: {g.pl("Car[]")}, name: "w" }}', 'Foo')]
         w = lambda: r.choice(['', '', '', 'mut ', 'own '])
+        c += [lambda: ('tape()', 'Tape'), lambda: (f'Tape {{ items: {w()}{a()}, at: 0 }}', 'Tape'), lambda: (g.pl('Tape'), 'Tape'), lambda: (f'tlend({a()})', 'Tape'), lambda: (f'Rack {{ tape: {w()}{g.pl("Tape")}, z: {a()} }}', 'Rack'), lambda: (f'Rack {{ tape: tape(), z: {a()} }}', 'Rack'), lambda: (g.pl('Rack'), 'Rack')]
         c += 2 * [lambda: (f'[{w()}{a()}, {w()}{a()}]', 'int[][]'), lambda: (f'[{w()}{a()}]', 'int[][]'), lambda: (f'[{w()}{g.pl("Cursor")}, Cursor {{ items: {w()}{a()}, at: 0 }}]', 'Cursor[]'),
               lambda: (g.pl('int[][]'), 'int[][]'), lambda: (g.pl('Cursor[]'), 'Cursor[]'), lambda: (f'{g.pl("int[][]")}.{r.choice(["remove(0)", "pop()", "copy()[0]"])}', A)]
         t, ty = r.choice(c)()
@@ -95,6 +101,7 @@ class Gen:
              f'drop {r.choice(names)};', f'drop {r.choice(names)};', f'{c} = Cursor {{ items: {a()}, at: 1 }};', f'{z} = Zip {{ first: {a()}, second: [1], curr: 0 }};',
              f'{f}.items.swap(0, 1);', f'print({z}.first);', f'{z}.first.push(1);',
              f'{a()}.for_each((q) -> {{ print(q, {a()}); }});', f'{a()}.for_each((q) -> |mut {a().split('[')[0] or 'xs'}| {{ {a()}.push(1); }});']
+        t = g.pl('Tape'); c += [f'print({t});', f'{t} = tape();', f'{t}.items = [2];', f'{t}.items.push(1);', f'drop {t};', f'print({g.pl("Rack")});']
         l, k = g.pl('int[][]'), g.pl('Cursor[]')
         c += [f'print({l});', f'{l}.push({r.choice(["", "own "])}{a()});', f'{l}.swap(0, 1);', f'{l} = [{a()}];', f'{l}[0] = [1];', f'print([{a()}, {a()}]);', f'{k}[0].step();', f'{k}.remove(0);',
               f'for ({r.choice(["borrow", "borrow", "borrow mut", "own"])} p in [{a()}, {a()}]) {{ {a()}.push(1); print(p); }}', f'for (borrow p in [{a()}, {a()}]) {{ print(p); }}', f'for ({r.choice(["borrow", "borrow mut", "own"])} p in {l}) {{ print(p); }}']

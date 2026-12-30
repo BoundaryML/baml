@@ -1,7 +1,8 @@
 """`Clone`, `match`, optionals, maps, leaving early, taking apart and walking a linked list. (program, accepted?)
 tflow.py            : programs with a known answer; accepted ones are also run on every branch
-tflow.py small K N/M: every program of up to K statements over the alphabet below, on every branch"""
-import sys, time, itertools
+tflow.py small K    : every program of up to K statements over the alphabet below, on every branch
+tflow.py drops K    : the same over objects whose class has a `drop`; more words switch rules off"""
+import re, sys, time, itertools
 from concurrent.futures import ProcessPoolExecutor
 from syntax import parse, ParseError
 from checker import Checker
@@ -18,6 +19,14 @@ class Log { mut l: int[]
 class Text { mut l: int[]
   function add(own self, k: int) -> Text { self.l.push(k); self } }
 class Writer { mut list: int[] mut at: int }
+class Tape { mut l: int[] mut n: int
+  implements baml.Drop { function drop(last self) -> void throws never { self.l.push(self.n); self.n += 1; self.l = []; } } }
+class Pack { mut t: Tape v: int[] }
+function made() -> Tape { Tape { l: [1], n: 0 } }
+function fresh() -> int[] lends { } { own t = [1]; lend t }
+function held(a: int[]) -> Tape lends { a } { print(a); lend Tape { l: [1], n: 0 } }
+function keep(own t: Tape) -> void { print(t); }
+function smallest(a: int[], b: int[]) -> int[] lends { a, b } { if (a.length() < b.length()) { lend a } else { lend b } }
 function archive(own xs: int[]) -> void { drop xs; }
 function eat(own s: Circle | Square) -> void { drop s; }
 function view(mut b: Box) -> Circle | Square lends mut { mut b.s } { lend b.s }
@@ -183,7 +192,42 @@ T = {
 'spread something with a drop, nothing left': ('own a = Log { ...log, l: [] };\nprint(log);', 1),
 'take everything out of a map': ('own m2 = { "a": [1] };\nown a = m2.take_all();\na["a"].push(1);\nm2["b"] = [2];\nprint(a, m2);', 1),
 'assign writes into the list': ('borrow mut p = list;\np = Node { next: null, l: [7] };\ndrop p;\nprint(list);', 1),
+# a class with a `drop` owns all its parts
+'drop: borrow a named value': ('borrow t = Tape { l: xs, n: 0 };', 0),
+'drop: the same for change': ('borrow mut t = Tape { l: mut xs, n: 0 };', 0),
+'drop: borrow an int for change': ('borrow mut t = Tape { l: [1], n: mut n };', 0),
+'drop: an int that copies': ('borrow t = Tape { l: [1], n: n };\nn += 1;\nprint(t);', 1),
+'drop: something lent by a function': ('borrow t = Tape { l: smallest(xs, ys), n: 0 };', 0),
+'drop: something a function made and lent': ('borrow t = Tape { l: fresh(), n: 0 };', 0),
+'drop: borrow inside a list inside': ('class T { mut l: int[][] implements baml.Drop { function drop(last self) -> void throws never { self.l = []; } } }\nborrow t = T { l: [[1], xs] };', 0),
+'drop: a closure that borrows': ('class T { f: () -> void implements baml.Drop { function drop(last self) -> void throws never { print(1); } } }\nborrow t = T { f: () -> { print(xs); } };', 0),
+'drop: a named closure': ('class T { f: () -> void implements baml.Drop { function drop(last self) -> void throws never { print(1); } } }\nborrow f = () -> { print(xs); };\nborrow t = T { f: f };', 0),
+'drop: spread of a borrow': ('own t = made();\nborrow u = Tape { ...t };', 0),
+'drop: spread, only numbers left': ('own t = made();\nborrow u = Tape { ...t, l: [1] };\nprint(t);', 1),
+'drop: one that only looks': ('class T { l: int[] implements baml.Drop { function drop(last self) -> void throws never { print(self.l); } } }\nborrow t = T { l: xs };', 0),
+'drop: in a generic function': ('class T<K> { mut l: K implements baml.Drop { function drop(last self) -> void throws never { print(self.l); } } }\nfunction f<K>(x: K) -> void { borrow t = T { l: x }; }', 0),
+'drop: lend one made of borrows': ('function f(a: int[]) -> Tape lends { a } { lend Tape { l: a, n: 0 } }', 0),
+'drop: all parts new': ('borrow t = Tape { l: [1], n: 0 };\nprint(t);', 1),
+'drop: a part given to it': ('borrow t = Tape { l: own xs, n: 0 };\nprint(t);', 1),
+'drop: a view that owns one': ('borrow p = Pack { t: made(), v: xs };\nprint(p, xs);', 1),
+'drop: a view that borrows one': ('own t = made();\nborrow p = Pack { t: t, v: xs };\nprint(p, t);', 1),
+'drop: cleanup through defer and lend': ('function f(mut a: int[]) -> Cursor2 lends mut { mut a } { borrow mut c = Cursor2 { l: mut a }; defer { c.l.push(0); } lend c }\nclass Cursor2 { mut l: int[] }\nborrow mut c = f(mut xs);\nc.l.push(5);\ndrop c;\nprint(xs);', 1),
+'drop: writes to a shared Mutex': ('class T { id: int log: Mutex<int[]> implements baml.Drop { function drop(last self) -> void throws never { borrow mut l = self.log.lock(); l.push(self.id); } } }\nown log = Mutex.new([0]);\n{ own a = T { id: 1, log: log.clone() };\nborrow b = T { id: 2, log: log.clone() }; }\nprint(log.lock());', 1),
+'drop: built by name, from owned values': ('function instantiate(own fields: map<string, int[]>) -> Tape { Tape { l: fields.remove(0), n: 0 } }\nown f = { "l": own xs };\nown t = instantiate(own f);\nprint(t);', 1),
+'drop: built by name, from a map of borrows': ('function instantiate(own fields: map<string, int[]>) -> Tape { Tape { l: fields.remove(0), n: 0 } }\nborrow f = { "l": xs };\nown t = instantiate(own f);', 0),
+'drop: built by name, map only looked at': ('function instantiate(fields: map<string, int[]>) -> Tape { Tape { l: fields["l"], n: 0 } }', 0),
+# a value only a borrow keeps alive ends with that name
+'part of a new value leaves the block': ('borrow k = { borrow y = made(); y.l };', 0),
+'part of a new value leaves by another name': ('borrow k = { borrow y = made(); borrow f = y.l; f };', 0),
+'view of a new value leaves the block': ('borrow k = { borrow y = [1]; [y] };', 0),
+'the new value itself leaves the block': ('borrow k = { borrow y = made(); y };\nprint(k);', 1),
+'the borrowed part of a view leaves the block': ('borrow k = { borrow y = Cursor3 { l: xs }; y.l };\nclass Cursor3 { l: int[] }\nprint(k, xs);', 1),
 }
+DROPS = '''borrow A = Tape { l: xs, n: 0 };|borrow A = Tape { l: [1], n: 0 };|borrow mut A = Tape { l: mut zs, n: 0 };|borrow mut A = Tape { l: [1], n: mut k };|own A = Tape { l: [1], n: k };|borrow A = Tape { l: smallest(xs, zs), n: 0 };|borrow A = Tape { l: fresh(), n: 0 };
+borrow A = Pack { t: Tape { l: [1], n: 0 }, v: xs };|borrow A = Pack { t: Tape { l: xs, n: 0 }, v: [2] };|borrow A = Pack { t: tape, v: xs };|borrow A = tape;|borrow mut A = tape;|borrow A = B.l;|borrow A = B.t;|borrow A = B.t.l;|borrow A = B;|borrow A = Tape { ...tape };|borrow A = Tape { ...tape, l: [2] };|borrow A = made();|own A = made();|borrow A = made().l;
+borrow A = held(xs);|borrow A = { BODY own t = [1]; borrow y = Tape { l: [1], n: 0 }; y };|borrow A = { borrow y = Tape { l: [1], n: 0 }; BODY y.l };|borrow A = { borrow y = Tape { l: [1], n: 0 }; borrow f = y.l; BODY f };|borrow A = { borrow y = Pack { t: made(), v: xs }; y.v };|borrow A = [made()];|borrow A = B[0];
+tape = made();|tape.l = [3];|drop tape;|drop A;|print(A);|print(tape);|print(xs);|zs.push(1);|k += 1;|A.l.push(1);|A = made();|keep(own tape);|keep(own A);|if (coin()) { BODY }|{ BODY }|while (coin()) { BODY }|match (B) { own c: Tape => { BODY print(c); }, _ => {} }
+own A = () -> |own tape| { print(tape); };|A();|scope { spawn { print(tape); }; BODY }|scope { spawn |own tape| { print(tape); }; BODY }|defer { print(tape); }|own A = [tape];|own A = B.remove(0);|own Pack { v } = Pack { t: made(), v: [1] };|return;'''
 A = '''borrow A = shape;|borrow mut A = shape;|own A = shape;|borrow A = box.o;|print(A);|A.r.push(1);|A.r = [];|shape = Circle { r: [1] };|shape = Square { side: [] };|print(shape);|eat(own shape);
 box.o = null;|print(box);|drop A;|borrow mut A = view(mut box);|borrow mut A = shut(mut box);|defer { print(shape); }|defer { box.o = null; }|own Circle { r } = A;|print(r);
 break;|continue;|if (coin()) { break; }|if (coin()) { eat(own shape); break; }|if (coin()) { eat(own shape); continue; }|if (coin()) { eat(own shape); return; }|return;
@@ -191,18 +235,19 @@ match (shape) { own c: Circle => { print(c); }, _ => { BODY } }|match (shape) { 
 while (coin()) { BODY }|for (borrow mut x in xss) { BODY print(x); }|for (own x in xss) { BODY print(x); }|scope { spawn { print(shape); }; BODY }|scope { spawn |mut box| { box.o = null; }; BODY }
 for (borrow p = list; p != null; borrow p = p.next) { BODY print(p); }|for (borrow mut p = list; p != null; borrow mut p = p.next) { BODY p.l.push(1); }|for (borrow mut p = list; p.next != null; borrow mut p = p.child()) { BODY p.l.push(1); }
 borrow A = p.l;|borrow mut A = p.next;|p.next = null;|list.next = null;|print(list);|own A = list;|A.next = null;|own A = p.l.clone();|own A = p.l.take_all();|A.l.push(1);|xss.push([1]);
-match (xss) { borrow [mut x, mut y] => { BODY x.push(1); y.push(1); }, _ => {} }|match (xss) { borrow [mut x, ..rest] => { BODY print(rest); x.push(1); }, _ => {} }|match (xss) { own [x, ..rest] => { BODY print(rest); }, _ => { BODY } }|own A = [...xss];|borrow A = [...xss];|own A = [xs, ...xss];|own A = xss.take_all();|own A = Node { ...list, l: [1] };|own A = Box { ...box, o: null };|print(xss);|x.push(2);|borrow mut A = x;|own A = x;'''.replace('\n', '|')
-def alphabet():
+match (xss) { borrow [mut x, mut y] => { BODY x.push(1); y.push(1); }, _ => {} }|match (xss) { borrow [mut x, ..rest] => { BODY print(rest); x.push(1); }, _ => {} }|match (xss) { own [x, ..rest] => { BODY print(rest); }, _ => { BODY } }|own A = [...xss];|borrow A = [...xss];|own A = [xs, ...xss];|own A = xss.take_all();|own A = Node { ...list, l: [1] };|own A = Box { ...box, o: null };|print(xss);|x.push(2);|borrow mut A = x;|own A = x;'''
+def alphabet(A):
     out, cur, d = [], '', 0
-    for ch in A:                                            # split on `|` outside braces
+    for ch in A.replace('\n', '|').replace('||', '|'):                                            # split on `|` outside braces
         d += (ch == '{') - (ch == '}')
         if ch == '|' and not d: out.append(cur); cur = ''
         else: cur += ch
     out.append(cur); r = []
     for a in out:
-        for n in (('a', 'b') if ' A = ' in a or a.startswith('A') or '(A)' in a or 'A;' in a else ('',)): r.append(a.replace(' A ', f' {n} ').replace('(A)', f'({n})').replace('A;', n + ';') if not a.startswith('A') else n + a[1:])
+        for n in (('a', 'b') if re.search(r'\bA\b', a) else ('',)):
+            b = re.sub(r'\bA\b', n, a); r += [re.sub(r'\bB\b', m, b) for m in ('a', 'b')] if re.search(r'\bB\b', b) else [b]
     return list(dict.fromkeys(r))
-AL = alphabet()
+AL = alphabet(A)
 HEAD = 'function go(own shape: Circle | Square, own box: Box, own list: Node, own xss: int[][], xs: int[]) -> void {\n'
 CALL = '\n}\ngo(own shape, own box, own list, own xss, [8]);'
 def tree(k, inner=False):
@@ -216,22 +261,26 @@ def tree(k, inner=False):
             for i in range(k):
                 for b in tree(i):
                     for rest in tree(k - 1 - i): yield a.replace('BODY', b) + '\n' + rest
+def drops():
+    global AL, HEAD, CALL
+    AL = alphabet(DROPS); HEAD = 'function go(own tape: Tape, xs: int[], mut zs: int[], own k: int) -> void {\n'; CALL = '\n}\ngo(Tape { l: [4], n: 1 }, xs, mut ys, 1);\nprint(xs, ys);'
 def part(a):
-    K, i, m = a; t0 = time.time(); n = acc = 0; bad = []
+    K, i, m, off = a[:4]; a[4] and drops(); t0 = time.time(); n = acc = 0; bad = []
     for k in range(1, K + 1):
         for j, body in enumerate(tree(k)):
             if j % m != i: continue
             n += 1; s = HEAD + body + CALL
             try:
-                if Checker(s, PP).check(GT): continue
+                if Checker(s, PP, off).check(GT): continue
             except ParseError: continue
             acc += 1; b = goes_wrong(s, 4 if K < 3 else 3)
             if b: bad.append((str(b), body))
     return n, acc, bad
 if __name__ == '__main__':
-    if sys.argv[1:2] == ['small']:
+    if sys.argv[1:2] and sys.argv[1] in ('small', 'drops'):
+        kind = sys.argv[1] == 'drops'; kind and drops()
         t = time.time(); K = int(sys.argv[2])
-        with ProcessPoolExecutor(4) as ex: rs = list(ex.map(part, [(K, i, 16) for i in range(16)]))
+        with ProcessPoolExecutor(4) as ex: rs = list(ex.map(part, [(K, i, 16, tuple(sys.argv[3:]), kind) for i in range(16)]))
         bad = sorted((x for r in rs for x in r[2]), key=lambda x: len(x[1]))
         print(f'{len(AL)} kinds of statement, up to {K}: {sum(r[0] for r in rs)} tried, {sum(r[1] for r in rs)} accepted, {len(bad)} went wrong, {time.time() - t:.0f}s')
         for b, s in bad[:6]: print('---', b); print(s)

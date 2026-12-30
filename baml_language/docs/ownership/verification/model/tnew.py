@@ -96,7 +96,7 @@ P={
 'drop takes own self':('class L { mut l: int[]\n implements baml.Drop { function drop(own self) -> void throws never { print(self.l); } } }\nown t = L { l: [1] };\ndrop t;',0),
 'last outside a drop':('class L { l: int[]\n function done(last self) -> void { print(self.l); } }\nprint(1);',0),
 'after a drop, other functions may give self away':('class L { l: int[]\n implements baml.Drop { function drop(last self) -> void throws never { print(self.l); } }\n function done(own self) -> void { own k = self; } }\nprint(1);',1),
-'drop of an object made of borrows':('class V { mut l: int[]\n implements baml.Drop { function drop(last self) -> void throws never { self.l.push(1); } } }\nborrow mut v = V { l: mut xs };\nprint(v.l);',1),
+'drop of an object made of borrows':('class V { mut l: int[]\n implements baml.Drop { function drop(last self) -> void throws never { self.l.push(1); } } }\nborrow mut v = V { l: mut xs };\nprint(v.l);',0),
 'borrow a loan out of a scope':('borrow a = { borrow z = zip(xs, ys); z };',0),
 }
 bad_=0

@@ -86,7 +86,7 @@ def main():
         except RecursionError: continue
         src = head + '\n'.join(lines)
         n += 1; st += len(lines)
-        for k in ('borrow mut', 'spawn', 'scope', ') ->', 'f0(', 'for (', 'while', 'if (', 'Pair {', 'Hold {', 'lock()', 'await', 'defer', 'lend w'):
+        for k in ('borrow mut', 'spawn', 'scope', ') ->', 'f0(', 'for (', 'while', 'if (', 'Pair {', 'Hold {', 'lock()', 'await', 'defer', 'lend w', 'tape()', 'Tape {', 'Rack {'):
             feats[k] = feats.get(k, 0) + (k in src)
         b = bad(src)
         if b:

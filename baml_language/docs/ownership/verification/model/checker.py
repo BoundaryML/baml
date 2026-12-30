@@ -26,6 +26,7 @@ RULES = {
     'result-mut': 'a changeable result says `lends mut`, and comes from something changeable',
     'escape-block': 'a borrow cannot leave the block its source lives in',
     'store-borrow': 'a borrow cannot be stored',
+    'drop-owns': 'an object whose class has a `drop` owns all its parts',
     'array-owns': 'a list that can change owns its elements',
     'scope-holds': 'a task keeps its borrows until the scope ends',
     'task-local': 'a task cannot borrow what was made inside its scope',
@@ -60,7 +61,7 @@ def overlap(a, b):
 class Var:
     def __init__(s, uid, name, mode, ty, depth, param=False):
         s.uid, s.name, s.mode, s.ty, s.depth, s.param = uid, name, mode, ty, depth, param
-        s.status, s.why, s.allowed, s.frozen_own, s.guard, s.waits = 'live', '', None, False, False, False; s.imm = False
+        s.status, s.why, s.allowed, s.frozen_own, s.guard, s.waits = 'live', '', None, False, False, False; s.imm = False; s.new = False
 
 
 class Loan:
@@ -71,7 +72,7 @@ class Loan:
 
 class Val:
     """Result of an expression that isn't a plain place."""
-    def __init__(s, ty, srcs=(), mut=True, fn=None): s.ty, s.srcs, s.mut, s.fn, s.lent = ty, list(srcs), mut, fn, False; s.guard = ''
+    def __init__(s, ty, srcs=(), mut=True, fn=None): s.ty, s.srcs, s.mut, s.fn, s.lent = ty, list(srcs), mut, fn, False; s.guard = ''; s.whole = None; s.new = False       # new: nobody named it, and it owns something
 
 
 class Checker:
@@ -118,7 +119,7 @@ class Checker:
 
     def start(self):
         self.vars, self.loans, self.depth, self.scopes, self.frames = {}, [], 0, [], [[]]
-        self.dead, self.loops = False, []; self.names = [{}]; self.track = None; self.catches = []; self.immv = {}
+        self.leaving = None; self.dead, self.loops = False, []; self.names = [{}]; self.track = None; self.catches = []; self.immv = {}
 
     def check_fn(self, f):
         self.start(); self.fn = f
@@ -408,9 +409,10 @@ class Checker:
         else: self.give(p, x.line, to); c and self.taken(t, x.line)
         return t if c else left[0]
 
+    def has_drop(self, c): return c in self.cls and any(m.drops for m in self.cls[c].methods.values())
+
     def taken(self, t, line):
-        c = self.cls.get(t[0])
-        if c and any(m.drops for m in c.methods.values()): self.errs.append((line, 'type', f'`{t[0]}` has a `drop`, it cannot be taken apart'))
+        if self.has_drop(t[0]): self.errs.append((line, 'type', f'`{t[0]}` has a `drop`, it cannot be taken apart'))
         return t
 
     def lit_owned(self, e):
@@ -470,8 +472,9 @@ class Checker:
         """rewrite sources rooted in this block's names to what they came from"""
         out = []
         for path, m, in v.srcs:
-            out += self.resolve(path, m, line, 'escape-block', lambda u: u.depth < self.depth)
+            self.leaving = v.whole; out += self.resolve(path, m, line, 'escape-block', lambda u: u.depth < self.depth)
         r = Val(v.ty, out, v.mut, v.fn); r.lent, r.guard = v.lent, v.guard
+        r.new = v.new or v.whole is not None
         return r
 
     def resolve(self, path, m, line, rule, stop):
@@ -481,6 +484,7 @@ class Checker:
         if u.mode == 'own':                         # a function's own values wait for the loan, a block's don't
             if rule == 'escape-block': self.err(line, rule, f'`{u.name}` ends here')
             return []
+        if u.new and rule == 'escape-block' and u.uid != self.leaving: self.err(line, rule, f'`{u.name}` ends here, and nothing else owns what it holds')
         if (u.guard or u.waits) and rule == 'escape-block': self.err(line, 'guard', f'the loan held by `{u.name}` ends here')
         out = []
         for l in self.loans:
@@ -733,7 +737,8 @@ class Checker:
     # ---- views
     def view(self, e, mut):
         """a literal built under borrow: named non-copy places are borrowed"""
-        ls = e.k == 'array'; c = None if ls else self.cls[e.c]; srcs, m, lent = [], {}, False; tmp = 'view%d' % self.uid; self.uid += 1; el = UNK
+        ls = e.k == 'array'; c = None if ls else self.cls[e.c]; srcs, m, lent = [], {}, False; tmp = 'view%d' % self.uid; self.uid += 1; el = UNK; own = False
+        whole = lambda x, n: self.err(x.line, 'drop-owns', f'`{e.c}` has a `drop`, so it must own `{n}`') if not ls and self.has_drop(e.c) else None
         for n, mk, x in [('an element', a, b) for a, b in e.es] if ls else e.fs:
             if mk == '...':                         # borrows the pieces, or copies them
                 p = self.place(x)
@@ -744,6 +749,7 @@ class Checker:
                     self.access(p, False, x.line)
                     if is_copy(t): continue
                     if mut and (ls or c.fields[f][0]): self.err(x.line, 'array-owns' if ls else 'view-mut-from-look', 'what can change owns its pieces')
+                    if not ls: whole(x, f)
                     path = p[0] if p[0][1][-1:] == ('*',) else (p[0][0], p[0][1] + (f,))
                     self.loans.append(Loan(path, False, tmp, 'this object')); srcs.append((path, False))
                 continue
@@ -756,16 +762,17 @@ class Checker:
                 if fm and mut: self.err(x.line, 'view-mut-from-look', f'`{n}` can change, `{self.pname(p)}` is only a look')
                 s = [(p[0], False)]; self.unify(ft, p[1], m)
             elif x.k in ('lit', 'array'):
-                v = self.view(x, mut and (ls or fm)); s = v.srcs; el = v.ty; lent |= v.lent; self.unify(ft, v.ty, m)
+                v = self.view(x, mut and (ls or fm)); s = v.srcs; el = v.ty; lent |= v.lent; own |= v.new; self.unify(ft, v.ty, m)
             elif x.k in ('call', 'method'):
-                v = self.value(x); self.err(x.line, 'guard', 'name this first') if (v.lent or v.srcs) and not is_copy(v.ty) else None; s = [] if is_copy(v.ty) else v.srcs; el = v.ty; lent |= v.lent and not is_copy(v.ty); self.unify(ft, v.ty, m)
+                v = self.value(x); self.err(x.line, 'guard', 'name this first') if (v.lent or v.srcs) and not is_copy(v.ty) else None; s = [] if is_copy(v.ty) else v.srcs; el = v.ty; lent |= v.lent and not is_copy(v.ty); own |= not v.srcs and not v.lent and not is_copy(v.ty); self.unify(ft, v.ty, m)
                 if s and fm and mut and not v.mut: self.err(x.line, 'view-mut-from-look', f'`{n}` can change, this is only a look')
-            else: s = []; el = self.owned(x, 'the list' if ls else f'`{e.c}`'); self.unify(ft, el, m)
+            else: s = []; el = self.owned(x, 'the list' if ls else f'`{e.c}`'); own |= not is_copy(el); self.unify(ft, el, m)
             if ls and mut and s: self.err(x.line, 'array-owns', f'a list that can change owns its elements' + (f', copy `{self.pname(p)}`' if p else ''))
+            if s or x.k in ('lit', 'array', 'call', 'method') and v.lent and not is_copy(v.ty): whole(x, n)
             for path, k in s:
                 self.loans.append(Loan(path, k, tmp, 'this object')); srcs.append((path, k))
         self.loans = [l for l in self.loans if l.holder != tmp]
-        r = Val(('arr', el) if ls else (e.c,) + tuple(m.get(t, UNK) for t in c.tparams), srcs, True); r.lent = lent
+        r = Val(('arr', el) if ls else (e.c,) + tuple(m.get(t, UNK) for t in c.tparams), srcs, True); r.lent = lent; r.new = own or not ls and self.has_drop(e.c)
         return r
 
     def add_loan(self, path, mut, holder, what, line):
@@ -941,7 +948,9 @@ class Checker:
         p = self.place(e)
         if p and is_copy(p[1]): self.access(p, False, e.line); return Val(p[1])
         if p and p[3].mode != 'own':
-            self.access(p, False, e.line); r = Val(p[1], [(p[0], p[3].mode == 'mut')], self.writable(p)); r.lent = p[3].waits; return r
+            self.access(p, False, e.line); r = Val(p[1], [(p[0], p[3].mode == 'mut')], self.writable(p)); r.lent = p[3].waits
+            if p[3].new and not p[4]: r.whole = p[3].uid     # the new value itself moves on to the outer name
+            return r
         if p: return Val(self.owned(e, 'the caller'))
         return self.value(e)
 
@@ -952,7 +961,7 @@ class Checker:
 
     def bind(self, pat, mut, v, line, what=None):
         if pat[0] == 'var':
-            w = self.declare(pat[1], 'mut' if mut else 'look', v.ty); w.guard = v.guard == 'whole'; w.waits = v.lent
+            w = self.declare(pat[1], 'mut' if mut else 'look', v.ty); w.guard = v.guard == 'whole'; w.waits = v.lent; w.new = v.new or not v.srcs and not v.lent and not is_copy(v.ty)
             for path, m in v.srcs: self.add_loan(path, m, w.uid, f'`{pat[1]}`', line)
         elif pat[0] == 'cls':                   # borrow C { a, mut b } = place   (handled per field)
             holders = []

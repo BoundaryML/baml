@@ -677,7 +677,9 @@ own log = Log { lines: [1, 2] };
 drop log;                         // its `drop` runs here
 ```
 
-`last` is `own` with one limit: you can't give it away. You're the last owner, so `self` always ends here. Its fields go away, and its `drop` doesn't run again. Only `drop` can use `last`, and only on `self`. An object made of borrows can have a `drop` too. It owns itself, but not what it borrowed.
+`last` is `own` with one limit: you can't give it away. You're the last owner, so `self` always ends here. Its fields go away, and its `drop` doesn't run again. Only `drop` can use `last`, and only on `self`.
+
+`drop` is checked as the owner of the whole object, so the object has to own all its parts. An object made of borrows can't have a `drop` (1.8).
 
 **You want `drop` to keep the object alive.** **Not possible.** The object would outlive its own cleanup.
 
@@ -694,7 +696,7 @@ class Report {
 }
 ```
 
-`drop x` always means "`x` is finished". If `x` owned the value, the value goes away. If `x` was a borrow, only the borrow ends. If a view's `drop` touches something it borrowed, a function that lends the view lists that in `lends`, just like a `defer`.
+`drop x` always means "`x` is finished". If `x` owned the value, the value goes away. If `x` was a borrow, only the borrow ends.
 
 **You want to know what happens when cleanup throws.** The rest of the cleanup still runs. If an error was already on its way, that one keeps going, with the new one attached. After a `lend`, the error surfaces in the caller, where the borrow ends. To catch it, put the borrow in a block and catch there: `{ borrow x = f(); ... } catch (e) { ... }`. A `catch` on the call alone is too early, because the cleanup hasn't run yet.
 
@@ -727,6 +729,15 @@ borrow x = {
   own t = [1, 2];
   borrow y = t;
   y                               // error: `t` ends here
+};
+```
+
+**You want to take a part out of something new.** **Not possible** past the end of its name. When only a borrow keeps a value alive, the value ends with that name, and its `drop` runs then. The whole value may leave, since the outer name then keeps it.
+
+```baml
+borrow items = {
+  borrow basket = Cart.new(own item);
+  basket.items                    // error: `basket` ends here, and nothing else owns its items
 };
 ```
 
@@ -819,6 +830,70 @@ function zip<T>(a: T[], b: T[]) -> Zip<T, T> {
   own z = Zip { first: a, second: b, curr: 0 };  // error: `a` is borrowed, not owned
   z
 }
+```
+
+**You want a view with a `drop`.** **Not possible.** A `drop` works as the owner. In a view, it could empty or close things that belong to somebody else.
+
+```baml
+class Wrapper {
+  mut first: Item[]
+  mut second: Item[]
+
+  implements baml.Drop {
+    function drop(last self) -> void throws never {
+      self.first = [];
+    }
+  }
+}
+
+function look(a: Item[], b: Item[]) -> void {
+  borrow x = Wrapper { first: a, second: b };  // error: `Wrapper` has a `drop`, so it must own `first`
+}
+
+borrow y = Wrapper { first: [], second: [] };  // ok: it owns everything in it
+```
+
+`look` promised only to look at `a`, and the `drop` would have emptied it. So every field of a class with a `drop` must be owned when you build it, under `borrow` and `borrow mut` alike. All of these count as borrowing: naming a value that doesn't copy silently, a `mut` field (even of an `int`), something a function lent you, a closure that borrows, and a spread that borrows.
+
+It's an error even if this `drop` only looks. Otherwise, changing the inside of a `drop` could break the code that uses the class. A view without a `drop` may still own something that has one.
+
+**You want a `drop` to report to something shared.** Give the object its own handle to a `Mutex`.
+
+```baml
+class Tracked {
+  id: int
+  log: Mutex<int[]>
+
+  implements baml.Drop {
+    function drop(last self) -> void throws never {
+      borrow mut log = self.log.lock();
+      log.push(self.id);
+    }
+  }
+}
+
+own log = Mutex.new([0]);
+own tracked = Tracked { id: 1, log: log.clone() };
+drop tracked;
+print(log.lock());                // [0, 1]
+```
+
+**You want to clean up after a view.** Lend it from a function with a `defer`. The signature then says what the cleanup may touch.
+
+```baml
+class Editor {
+  mut items: Item[]
+}
+
+function edit(mut cart: Cart) -> Editor lends mut { mut cart.items } {
+  borrow mut editor = Editor { items: mut cart.items };
+  defer { print("saved", editor.items); }
+  lend editor
+}
+
+borrow mut editor = edit(mut cart);
+editor.items[0].name = "Lamp";
+drop editor;                      // the `defer` runs here
 ```
 
 **You want a function to build a view for its caller.** Lend it. Write `lends mut`, because the caller will step it.
@@ -1650,7 +1725,7 @@ own copy = table.clone();         // ok
 
 **You want `unknown` or a type parameter to hold anything.** It can. Ownership is on the binding, so a `T` is never secretly a borrow.
 
-**You want to use reflection.** It follows the same rules as the code it stands in for. Reading a field by name lends it, so `value.get<T>("name")` is a borrow of `value`. Building an object takes its values. `reflect.call_any` can't show marks at the call, so it refuses a function with a `mut` parameter or a `lends` clause.
+**You want to use reflection.** It follows the same rules as the code it stands in for. Reading a field by name lends it, so `value.get<T>("name")` is a borrow of `value`. Building an object takes its values, so `reflect.Class.instantiate` takes `own fields`. An owned map can't hold borrows, so this can't build a view, with or without a `drop`. `reflect.call_any` can't show marks at the call, so it refuses a function with a `mut` parameter or a `lends` clause.
 
 **You want to pass a lending function as a value.** Its type keeps the clause, as in `(mut r: Cart, int) -> Item lends mut { mut r.items }`. A type without the clause doesn't accept it.
 
@@ -1678,6 +1753,8 @@ own copy = table.clone();         // ok
 | lend one value twice in a call, once for change | clone one, or split the call |
 | take a field or element out by naming it | `remove`, `take_all`, `own` with a pattern, or clone |
 | take apart, or spread, a class with a `drop` | borrow its parts |
+| build an object from borrows when its class has a `drop` | give it the parts, clone them, or use a function with a `defer` that lends a view |
+| keep a part of a new value past its name | name the value outside the block, or `own` it |
 | own an object made of borrows | build it under `borrow` |
 | put a borrow in a list under `borrow mut` | write `own`, or clone it |
 | fill a `mut` field from a look, under `borrow mut` | pass it as `mut` |
@@ -1726,14 +1803,15 @@ The rules hold up in a model of the language. There is no compiler support yet, 
 
 | Check | Result |
 | --- | --- |
-| Every snippet here, through a checker written from the rules | 136 snippets. All 86 error lines are rejected, and nothing else is. |
+| Every snippet here, through a checker written from the rules | 140 snippets. All 88 error lines are rejected, and nothing else is. |
 | Every program of up to 4 statements, built from 77 kinds of statement | 2,341,108 tried and 535,092 accepted. None went wrong when run. |
 | Every program of up to 3 statements, from 90 kinds built around `match`, `if` patterns, list patterns, spreads, optionals, `break`, `continue`, `return` and linked lists, on several choices of path | 1,150,470 tried and 222,675 accepted. None went wrong when run. |
 | Random larger programs | 25,091 accepted, about 268,000 statements. None went wrong when run. |
 | Small and random programs with tasks, in **every order** the tasks could run, with and without a cancel | 33,187 accepted. None went wrong. The 3,635 without locks, channels, errors or background tasks each gave one result, whatever the order. |
-| Each rule switched off in turn | For 25 of 27 rules, some accepted program then goes wrong. Writing `mut` and `own` at a call is there for the reader. Not copying a future rests on the proof below. |
-| 358 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
-| Every snippet rewritten in Rust | All 136 compile once the error lines are taken out or fixed. Rust rejects 74 of the 86 error lines for the same reason. In 9 this design is stricter, and 3 have no Rust equivalent. |
+| Each rule switched off in turn | For 26 of 28 rules, some accepted program then goes wrong. Writing `mut` and `own` at a call is there for the reader. Not copying a future rests on the proof below. |
+| Every program of up to 3 statements, from 106 kinds built around classes with a `drop` | 1,659,854 tried and 132,918 accepted. None went wrong when run. |
+| 386 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
+| Every snippet rewritten in Rust | All 140 compile once the error lines are taken out or fixed. Rust rejects 75 of the 88 error lines for the same reason. In 10 this design is stricter, and 3 have no Rust equivalent. |
 | Five machine-checked proofs, in Lean | See below. |
 
 "Went wrong" means a separate interpreter saw a dead value used, a value with two owners, something changed while another name held it, or a data race.
@@ -1755,7 +1833,7 @@ Each proof covers its own small language:
 - Maps were only tried on small examples, and interfaces not at all. `unknown` was checked for `clone` only. The rules for reflection are written down but not tried.
 - Leaving early was never combined with every order of tasks, or with errors.
 - Finding stuck tasks, the exit messages and Ctrl-C are designs. They were only tried in a small experiment that isn't kept here.
-- The interpreter never runs a class's own `drop`, so its rule was checked only on small examples.
+- The interpreter runs each class's own `drop`, but the separate one that tries every order of tasks doesn't.
 - Wider types, and the section on types and the host were mostly checked by hand.
 
 Everything is in `verification/`, next to this file in the repo.
@@ -1766,6 +1844,7 @@ Everything is in `verification/`, next to this file in the repo.
 - **No `replace`.** It would give one list two owners.
 - **A receiver is never marked at the call,** not for `mut self` and not for `own self`.
 - **Taking apart needs the whole thing.** `own` with a pattern uses the value up, and a class with a `drop` can't be taken apart.
+- **A class with a `drop` owns all its parts.** It can't be built from borrows, not even when its `drop` only looks.
 - **A spread is its pieces, written out.**
 - **Words.** `own`, `borrow`, `lend`, `drop`. `baml.Cleanup` becomes `baml.Drop`, and its function takes `last self`.
 - **`mut` on the clause,** not on the return type.

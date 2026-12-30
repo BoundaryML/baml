@@ -27,8 +27,8 @@ class Slot:
 
 
 class Obj:
-    __slots__ = ('c', 'f', 'home', 'own', 'mb')       # own: slots it owns, mb: slots it borrows for change
-    def __init__(s, c, f, own=(), mb=()): s.c, s.f, s.home, s.own, s.mb = c, f, None, own, mb
+    __slots__ = ('c', 'f', 'home', 'own', 'mb', 'ended')       # own: slots it owns, mb: slots it borrows for change
+    def __init__(s, c, f, own=(), mb=()): s.c, s.f, s.home, s.own, s.mb, s.ended = c, f, None, own, mb, False
 
 
 class Arr:
@@ -53,13 +53,13 @@ class Fut:
 class Ref:
     """what evaluating a borrow gives: slots pointed at, may-change, and the borrow it came through"""
     def __init__(s, slot, mut, via, targets=None, park=()):
-        s.park = list(park); s.slot, s.mut, s.via, s.targets = slot, mut, via, targets if targets is not None else [(slot, mut)]
+        s.new = None; s.park = list(park); s.slot, s.mut, s.via, s.targets = slot, mut, via, targets if targets is not None else [(slot, mut)]
 
 
 class Hold:
     """a live borrow"""
-    __slots__ = ('targets', 'parents', 'name', 'live', 'fz', 'park')
-    def __init__(s, targets, parents, name, park=()): s.fz, s.park = False, list(park); s.targets, s.parents, s.name, s.live = targets, parents, name, True
+    __slots__ = ('targets', 'parents', 'name', 'live', 'fz', 'park', 'new')      # new: the unnamed value this borrow keeps alive
+    def __init__(s, targets, parents, name, park=()): s.new = None; s.fz, s.park = False, list(park); s.targets, s.parents, s.name, s.live = targets, parents, name, True
 
 
 def kids(v):
@@ -117,7 +117,7 @@ class Interp:
         c, f, self.main = parse(src)
         self.cls.update(c); self.fns.update(f)
         self.holds, self.env, self.fuel, self.scopes, self.late = [], [Env()], fuel, [], tasks_late
-        self.stack, self.parked, self.log, self.running = [], [], [], []; self.flips = [1, 0]
+        self.temps = []; self.stack, self.parked, self.log, self.running = [], [], [], []; self.flips = [1, 0]
 
     def run(self, globals_=None):
         for n, v in (globals_ or {}).items(): self.env[-1][n] = B(self.newslot(self.build(v), n), True)
@@ -175,12 +175,28 @@ class Interp:
                 if id(t) in mine or id(slot) in region(t, m):
                     raise Bad('race', line, f'{"change" if write else "read"} of `{slot.name}` while `{h.name}` holds it')
 
-    def kill(self, slot, why):
+    def cleanup(self, slot, via=None):
+        """run the `drop` of what is in this slot, then of everything it owns"""
+        v = slot.v
         if slot.dead: return
+        if isinstance(v, Obj):
+            f = self.cls[v.c].methods.get('drop')
+            if f and f.drops:
+                if v.ended: raise Bad('2-drops', f.line, f'`{v.c}` was cleaned up twice')
+                v.ended = True; saved, scopes, temps = self.env, self.scopes, self.temps
+                self.stack.append(saved); self.scopes, self.temps = [], []; self.env = [{'self': B(slot, True, via)}]
+                try: self.block(f.body)
+                except Jump: pass
+                self.env, self.scopes, self.temps = saved, scopes, temps; self.stack.pop()
+        for s in v.own if isinstance(v, (Obj, Arr)) else [b.slot for b in v.owned] if isinstance(v, Clo) else (): self.cleanup(s, via)
+
+    def kill(self, slot, why, clean=True):
+        if slot.dead: return
+        if clean: self.cleanup(slot)
         slot.dead = why
         v = slot.v
         own = v.own if isinstance(v, (Obj, Arr)) else [b.slot for b in v.owned] if isinstance(v, Clo) else ()
-        for s in own: self.kill(s, why)
+        for s in own: self.kill(s, why, False)
 
     # ---- names
     def look(self, n):
@@ -199,6 +215,7 @@ class Interp:
         self.endtmp()
 
     def release(self, h):
+        if h.new: s, h.new = h.new, None; self.cleanup(s, h); self.kill(s, 'ended with its name', False)
         h.live = False; ps, h.park = h.park, []
         self.close(ps)
 
@@ -397,13 +414,13 @@ class Interp:
             h = self.hold([(p[0], mut)], [p[1]], name); h.fz = p[2]; return p[0], h
         if e.k in ('lit', 'array'):
             o, tg, par, pk = self.lit(e, True, mut)
-            return self.newslot(o, name), self.hold(tg, par, name, pk)
+            s = self.newslot(o, name); h = self.hold(tg, par, name, pk); h.new = s; return s, h
         if e.k == 'lambda':
-            c, tg, par = self.clo(e); return self.newslot(c, name), self.hold(tg, par, name)
+            c, tg, par = self.clo(e); s = self.newslot(c, name); h = self.hold(tg, par, name); h.new = s; return s, h
         r = self.ev(e)
         if isinstance(r, Ref):
-            return r.slot, self.hold(r.targets, r.via if isinstance(r.via, list) else [r.via], name, r.park)
-        return self.newslot(r, name), self.hold([], [], name)
+            h = self.hold(r.targets, r.via if isinstance(r.via, list) else [r.via], name, r.park); h.new = r.new; return r.slot, h
+        s = self.newslot(r, name); h = self.hold([], [], name); h.new = s; return s, h
 
     def ev(self, e):
         """calls and blocks; may give a Ref"""
@@ -421,7 +438,10 @@ class Interp:
                 pk = r.park; an = self.anc(r.via)
                 for b in self.env[-1].values():
                     if b.hold and b.hold.park and id(b.hold) in an: pk, b.hold.park = b.hold.park + pk, []
-                r = self.escape(r); r.park = pk; h = self.hold(r.targets, [r.via], 'the block value')
+                kept = None
+                for b in self.env[-1].values():             # the value itself leaves, so the outer name keeps it
+                    if b.hold and b.hold.new is r.slot: kept, b.hold.new = b.hold.new, None
+                r = self.escape(r); r.new = kept; r.park = pk; h = self.hold(r.targets, [r.via], 'the block value')
                 self.end_env(e.end); h.live = False; return r
             self.end_env(e.end); return r
         if k == 'call':
@@ -448,6 +468,10 @@ class Interp:
         p = self.place(e)
         if p and e.k == 'var' and not self.look(e.x).own:
             b = self.look(e.x); return Ref(p[0], b.mut, [b.hold], b.hold.targets if b.hold else [])
+        r = e
+        while p and r.k in ('field', 'index'): r = r.e
+        if p and not self.look(r.x).own and not isinstance(p[0].v, (int, str)):       # a part of something borrowed is passed on as a borrow
+            self.touch(p[0], False, p[1], e.line); b = self.look(r.x); return Ref(p[0], b.mut, [p[1]] if p[1] else [], [(p[0], b.mut)])
         if p or e.k not in ('call', 'method'): return self.val(e, True)
         return self.ev(e)
 
@@ -526,7 +550,8 @@ class Interp:
             return Ref(p[0], b.mut or need, [b.hold], b.hold.targets if b.hold else [])
         if p: self.touch(p[0], need, p[1], e.line); return Ref(p[0], need, [p[1]] if p[1] else [])
         if e.k in ('lit', 'array'):
-            o, tg, par, pk = self.lit(e, True, need); return Ref(self.newslot(o, 'view'), need, par, tg, pk)
+            o, tg, par, pk = self.lit(e, True, need); s = self.newslot(o, 'view'); h = self.hold(tg, par, 'the view', pk); h.new = s; self.env[-1]['#view'] = B(s, False, h)
+            return Ref(s, need, [h], tg, pk)
         r = self.ev(e)
         return r if isinstance(r, Ref) else Ref(self.newslot(r, 'tmp'), need, [], [])
 
@@ -550,6 +575,7 @@ class Interp:
         p = self.place(e.r); recv = e.r
         if not p:
             r = self.ev(e.r); recv = r if isinstance(r, Ref) else Ref(self.newslot(r, 'tmp'), True, [])
+            if recv is not r: self.temps.append(recv.slot)
             pk += recv.park; recv.park = []
             p = (recv.slot, recv.via[0] if isinstance(recv.via, list) and recv.via else None, False, True)
         self.alive(p[0], e.line)
@@ -646,7 +672,9 @@ class Interp:
     def arg(self, m, x):
         """an argument nobody declared as `own`: an object or list written here borrows what it names"""
         if m != 'own' and x.k in ('lit', 'array'): return self.borrow(x, False, 'an argument')
-        s = Slot(self.val(x, m == 'own'), 'an argument'); return s, None
+        p = self.place(x); s = Slot(self.val(x, m == 'own'), 'an argument')
+        if not p or m == 'own': self.temps.append(s)
+        return s, None
 
     def call_clo(self, b, e):
         self.alive(b.slot, e.line); c = b.slot.v
@@ -665,7 +693,9 @@ class Interp:
         h = self.hold(tg, par, 'a task')
         done = []
         def go():
-            if not done: done.append(self.run_clo(c, dict(c.env), h))
+            if not done:
+                done.append(self.run_clo(c, dict(c.env), h))
+                for b in c.owned: self.kill(b.slot, 'ended with its task')
             return done[0]
         if e.detached:                        # may run after everything here is gone
             self.detached = getattr(self, 'detached', []) + [go]
@@ -679,6 +709,12 @@ class Interp:
     def bind(self, name, slot, hold, mut): self.env[-1][name] = B(slot, False, hold, mut)
 
     def stmt(self, s, f=None):
+        t, self.temps = self.temps, []
+        try: self.stmt_(s, f)
+        finally: new, self.temps = self.temps, t
+        for x in reversed(new): self.kill(x, 'ended with its statement')
+
+    def stmt_(self, s, f=None):
         self.fuel -= 1
         if self.fuel < 0: raise Stop
         k, line = s.k, s.line
@@ -730,6 +766,7 @@ class Interp:
                 self.look(s.l.x).slot = self.newslot(v, s.l.x); return
             self.touch(sl, True, p[1], line)
             if p[2]: raise Bad('frozen', line, 'a frozen field changed')
+            self.cleanup(sl, p[1])
             for x in self.owned_slots(sl)[1:]: x.dead = 'was replaced'
             self.unhome(sl.v, sl); sl.v = v; self.place_in(v, sl, line); self.close(pk); self.endtmp()
         elif k == 'if': b = s.a if self.val(s.c) else s.b; self.block(b, f) if b else None
@@ -772,6 +809,7 @@ class Interp:
 
     def done(self, r):
         if isinstance(r, Ref): self.close(r.park)
+        else: self.temps.append(Slot(r, 'a result nobody kept'))
 
     def endtmp(self):
         """a lock is open while a name holds the whole boxed value; then it is released"""
@@ -805,6 +843,7 @@ class Interp:
         if not isinstance(v, Obj) or v.c != pat[1]: raise Stop
         for _, n in pat[2]:
             x = v.f[n].v; self.unhome(x, v.f[n]); v.f[n].dead = 'was taken out'; self.env[-1][n] = B(self.newslot(x, n), True)
+        for s in v.own: self.kill(s, 'ended when its object was taken apart')
 
     def match_(self, s, f, go):
         self.env.append(Env()); e = s.e; r = None
