@@ -201,8 +201,9 @@ struct LanguageBridgeDef {
     package_name: Option<String>,
     /// Required `naming_convention` from the bridge section.
     naming_convention: NamingConvention,
-    /// Required `client_mode` from the bridge section.
-    client_mode: ClientMode,
+    /// Required `client_mode` from the bridge section, when applicable to the
+    /// target language (`None` for Go).
+    client_mode: Option<ClientMode>,
     /// Required for Go so generated packages can import the SDK root and one
     /// another. Other bridges leave this unset.
     sdk_import_path: Option<String>,
@@ -251,12 +252,11 @@ impl AddBridgeArgs {
         let mut generator = Generator::from(output_type);
         if let Some(mode) = self.client_mode {
             if !output_type.client_mode_support().supports(mode) {
-                let required = output_type.client_mode_support().default_mode();
                 crate::usage_bail!(
-                    "language `{output_type}` requires `client_mode = \"{required}\"`"
+                    "`--client-mode` is not supported for `{output_type}` (no async/sync split)"
                 );
             }
-            generator.client_mode = mode;
+            generator.client_mode = Some(mode);
         }
         if let Some(dest) = &self.destination {
             generator.output_dir = Some(path_to_toml_string(dest));
@@ -421,7 +421,9 @@ fn add_language_bridge_to_manifest(
         "naming_convention",
         value(generator.naming_convention.to_string()),
     );
-    table.insert("client_mode", value(generator.client_mode.to_string()));
+    if let Some(client_mode) = generator.client_mode {
+        table.insert("client_mode", value(client_mode.to_string()));
+    }
     if let Some(sdk_import_path) = &generator.sdk_import_path {
         table.insert("sdk_import_path", value(sdk_import_path));
     }
@@ -583,10 +585,11 @@ impl BridgeBuildArgs {
         };
         let generator = Generator::from(output_type);
         let client_mode = match self.client_mode {
-            Some(mode) if output_type.client_mode_support().supports(mode) => mode,
+            Some(mode) if output_type.client_mode_support().supports(mode) => Some(mode),
             Some(_) => {
-                let required = output_type.client_mode_support().default_mode();
-                crate::usage_bail!("language `{output_type}` requires `--client-mode {required}`");
+                crate::usage_bail!(
+                    "`--client-mode` is not supported for `{output_type}` (no async/sync split)"
+                );
             }
             None => generator.client_mode,
         };
@@ -704,7 +707,9 @@ impl BridgeBuildArgs {
                         &pool,
                         &user_baml_files,
                         generator.naming_convention,
-                        generator.client_mode,
+                        generator
+                            .client_mode
+                            .expect("validated Python bridge must have client_mode"),
                     );
                     report_skipped(
                         reporter,
@@ -723,7 +728,9 @@ impl BridgeBuildArgs {
                     let generated = sdkgen_typescript_shared::sdkgen_typescript::generate_native(
                         &pool,
                         generator.naming_convention,
-                        generator.client_mode,
+                        generator
+                            .client_mode
+                            .expect("validated TypeScript bridge must have client_mode"),
                     );
                     report_skipped(
                         reporter,
@@ -748,7 +755,9 @@ impl BridgeBuildArgs {
                         Some(&embedded_baml_toml),
                         &sdkgen_rust::RustGenOptions {
                             naming_convention: generator.naming_convention,
-                            client_mode: generator.client_mode,
+                            client_mode: generator
+                                .client_mode
+                                .expect("validated Rust bridge must have client_mode"),
                             package_name: crate_name.to_string(),
                             lib_name: crate_name.to_string(),
                             runtime_dep: format!("\"={}\"", baml_version::CANONICAL_VERSION),
@@ -1130,14 +1139,43 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
             table_range,
             &mut diags,
         );
-        let client_mode = parse_required_property::<ClientMode>(
-            name,
-            "client_mode",
-            entry.client_mode.as_ref(),
-            r#""async" or "sync""#,
-            table_range,
-            &mut diags,
-        );
+        let client_mode = match output_type.map(OutputType::client_mode_support) {
+            Some(ClientModeSupport::NotApplicable) => {
+                if let Some(value) = entry.client_mode.as_ref() {
+                    let output_type = output_type.expect("Some branch");
+                    diags.push(
+                        Diagnostic::error(
+                            DiagnosticId::InvalidGeneratorPropertyValue,
+                            format!(
+                                "bridge `{name}` sets `client_mode` on `{output_type}`, which has no async/sync split"
+                            ),
+                        )
+                        .with_primary(
+                            Span {
+                                file_id: manifest_file_id(),
+                                range: to_text_range(value.span()),
+                            },
+                            format!("remove `client_mode` for `{output_type}`"),
+                        )
+                        .with_phase(DiagnosticPhase::Validation),
+                    );
+                    Err(())
+                } else {
+                    Ok(None)
+                }
+            }
+            Some(ClientModeSupport::Either { .. }) => parse_required_property::<ClientMode>(
+                name,
+                "client_mode",
+                entry.client_mode.as_ref(),
+                r#""async" or "sync""#,
+                table_range,
+                &mut diags,
+            )
+            .map(Some)
+            .ok_or(()),
+            None => Err(()),
+        };
         let sdk_import_path = if matches!(output_type, Some(OutputType::Go)) {
             parse_required_go_import_path(
                 name,
@@ -1201,7 +1239,7 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
             (None, Some(_)) => Err(()),
         };
 
-        let (Some(output_type), Some(naming_convention), Some(client_mode), Ok(package_name)) =
+        let (Some(output_type), Some(naming_convention), Ok(client_mode), Ok(package_name)) =
             (output_type, naming_convention, client_mode, package_name)
         else {
             continue;
@@ -1232,32 +1270,6 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
                         range,
                     },
                     format!("use `{required_naming_convention}` for `{output_type}`"),
-                )
-                .with_phase(DiagnosticPhase::Validation),
-            );
-            continue;
-        }
-        if let ClientModeSupport::Only(required_client_mode) = output_type.client_mode_support()
-            && client_mode != required_client_mode
-        {
-            let range = entry
-                .client_mode
-                .as_ref()
-                .map(|value| to_text_range(value.span()))
-                .unwrap_or(table_range);
-            diags.push(
-                Diagnostic::error(
-                    DiagnosticId::InvalidGeneratorPropertyValue,
-                    format!(
-                        "bridge `{name}` with `language = \"{output_type}\"` requires `client_mode = \"{required_client_mode}\"`"
-                    ),
-                )
-                .with_primary(
-                    Span {
-                        file_id: manifest_file_id(),
-                        range,
-                    },
-                    format!("use `{required_client_mode}` for `{output_type}`"),
                 )
                 .with_phase(DiagnosticPhase::Validation),
             );
@@ -1583,7 +1595,7 @@ mod tests {
             .map(|value| format!("max_typed_union_arity = {value}\n"))
             .unwrap_or_default();
         format!(
-            "[package]\nname = \"test\"\n\n[bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nclient_mode = \"sync\"\nsdk_import_path = \"example.com/test/baml_sdk\"\n{threshold}"
+            "[package]\nname = \"test\"\n\n[bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nsdk_import_path = \"example.com/test/baml_sdk\"\n{threshold}"
         )
     }
 
@@ -1599,7 +1611,7 @@ mod tests {
             "[package]\nname = \"test\"\n\n\
              [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\nbackend = \"native\"\n\n\
              [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\nbackend = \"native\"\n\n\
-             [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nclient_mode = \"sync\"\nsdk_import_path = \"example.com/app/baml_sdk\"\nbackend = \"native\"\n\n\
+             [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nsdk_import_path = \"example.com/app/baml_sdk\"\nbackend = \"native\"\n\n\
              [bridge.rs]\nlanguage = \"rust\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\nbackend = \"native\"\n\n\
              [bridge.py_default]\nlanguage = \"python\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\n",
         );
@@ -1712,9 +1724,13 @@ mod tests {
 
     fn manifest_with_package_name(output_type: OutputType, extra: &str) -> String {
         let naming_convention = output_type.naming_support().default_convention();
-        let client_mode = output_type.client_mode_support().default_mode();
+        let client_mode = output_type
+            .client_mode_support()
+            .default_mode()
+            .map(|mode| format!("client_mode = \"{mode}\"\n"))
+            .unwrap_or_default();
         format!(
-            "[package]\nname = \"test\"\n\n[bridge.client]\nlanguage = \"{output_type}\"\nnaming_convention = \"{naming_convention}\"\nclient_mode = \"{client_mode}\"\ndestination = \"out\"\npackage_name = \"alien_api\"\n{extra}"
+            "[package]\nname = \"test\"\n\n[bridge.client]\nlanguage = \"{output_type}\"\nnaming_convention = \"{naming_convention}\"\n{client_mode}destination = \"out\"\npackage_name = \"alien_api\"\n{extra}"
         )
     }
 
@@ -1952,7 +1968,7 @@ mod tests {
             project.path().join("baml.toml"),
             "[package]\nname = \"test_app\"\n\n\
              [bridge.rs]\nlanguage = \"rust\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\ndestination = \"rust\"\npackage_name = \"alien_api\"\n\n\
-             [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nclient_mode = \"sync\"\ndestination = \"go\"\npackage_name = \"alien_api\"\nsdk_import_path = \"example.com/test/alien_api\"\n\n\
+             [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\ndestination = \"go\"\npackage_name = \"alien_api\"\nsdk_import_path = \"example.com/test/alien_api\"\n\n\
              [bridge.ts]\nlanguage = \"typescript/node\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\npackage_name = \"alien-api\"\n",
         )
         .unwrap();
@@ -2246,7 +2262,7 @@ client_mode = "async"
             added.naming_convention.as_ref().unwrap().get_ref(),
             "language"
         );
-        assert_eq!(added.client_mode.as_ref().unwrap().get_ref(), "sync");
+        assert_eq!(added.client_mode, None);
         assert_eq!(
             added.sdk_import_path.as_ref().unwrap().get_ref(),
             "example.com/test/baml_sdk"
@@ -2361,14 +2377,18 @@ client_mode = "async"
     #[test]
     fn naming_convention_is_validated_for_every_output_type() {
         let manifest = |output_type: OutputType, convention: NamingConvention| {
-            let client_mode = output_type.client_mode_support().default_mode();
+            let client_mode = output_type
+                .client_mode_support()
+                .default_mode()
+                .map(|mode| format!("client_mode = \"{mode}\"\n"))
+                .unwrap_or_default();
             let sdk_import_path = if output_type == OutputType::Go {
                 "sdk_import_path = \"example.com/test/baml_sdk\"\n"
             } else {
                 ""
             };
             format!(
-                "[package]\nname = \"test\"\n\n[bridge.client]\nlanguage = \"{output_type}\"\nnaming_convention = \"{convention}\"\nclient_mode = \"{client_mode}\"\n{sdk_import_path}"
+                "[package]\nname = \"test\"\n\n[bridge.client]\nlanguage = \"{output_type}\"\nnaming_convention = \"{convention}\"\n{client_mode}{sdk_import_path}"
             )
         };
         for &output_type in OutputType::all() {
@@ -2402,23 +2422,31 @@ client_mode = "async"
 
     #[test]
     fn client_mode_is_validated_for_every_output_type() {
-        let manifest = |output_type: OutputType, mode: ClientMode| {
+        let manifest = |output_type: OutputType, mode: Option<ClientMode>| {
             let naming_convention = output_type.naming_support().default_convention();
+            let client_mode = mode
+                .map(|mode| format!("client_mode = \"{mode}\"\n"))
+                .unwrap_or_default();
             let sdk_import_path = if output_type == OutputType::Go {
                 "sdk_import_path = \"example.com/test/baml_sdk\"\n"
             } else {
                 ""
             };
             format!(
-                "[package]\nname = \"test\"\n\n[bridge.client]\nlanguage = \"{output_type}\"\nnaming_convention = \"{naming_convention}\"\nclient_mode = \"{mode}\"\n{sdk_import_path}"
+                "[package]\nname = \"test\"\n\n[bridge.client]\nlanguage = \"{output_type}\"\nnaming_convention = \"{naming_convention}\"\n{client_mode}{sdk_import_path}"
             )
         };
         for &output_type in OutputType::all() {
-            for mode in [ClientMode::Async, ClientMode::Sync] {
+            for mode in [None, Some(ClientMode::Async), Some(ClientMode::Sync)] {
                 let (generators, diagnostics) =
                     discover_with_manifest(&manifest(output_type, mode));
-                match output_type.client_mode_support() {
-                    ClientModeSupport::Only(required) if required != mode => {
+                match (output_type.client_mode_support(), mode) {
+                    (ClientModeSupport::NotApplicable, None) => {
+                        assert_eq!(generators.len(), 1, "{output_type}: {diagnostics:?}");
+                        assert_eq!(generators[0].client_mode, None);
+                        assert!(diagnostics.is_empty(), "{output_type}: {diagnostics:?}");
+                    }
+                    (ClientModeSupport::NotApplicable, Some(_)) => {
                         assert!(generators.is_empty(), "{output_type}");
                         assert_eq!(diagnostics.len(), 1, "{output_type}: {diagnostics:?}");
                         assert_eq!(
@@ -2428,13 +2456,21 @@ client_mode = "async"
                         assert_eq!(
                             diagnostics[0].message,
                             format!(
-                                "bridge `client` with `language = \"{output_type}\"` requires `client_mode = \"{required}\"`"
+                                "bridge `client` sets `client_mode` on `{output_type}`, which has no async/sync split"
                             )
                         );
                     }
-                    ClientModeSupport::Only(_) | ClientModeSupport::Either { .. } => {
+                    (ClientModeSupport::Either { .. }, None) => {
+                        assert!(generators.is_empty(), "{output_type}");
+                        assert_eq!(diagnostics.len(), 1, "{output_type}: {diagnostics:?}");
+                        assert_eq!(
+                            diagnostics[0].id,
+                            baml_db::baml_compiler_diagnostics::DiagnosticId::MissingGeneratorProperty
+                        );
+                    }
+                    (ClientModeSupport::Either { .. }, Some(mode)) => {
                         assert_eq!(generators.len(), 1, "{output_type}: {diagnostics:?}");
-                        assert_eq!(generators[0].client_mode, mode);
+                        assert_eq!(generators[0].client_mode, Some(mode));
                         assert!(diagnostics.is_empty(), "{output_type}: {diagnostics:?}");
                     }
                 }

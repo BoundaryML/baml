@@ -196,7 +196,7 @@ fn project() -> &'static Project {
         fs::write(
             dir.join("baml.toml"),
             "[package]\nname = \"native_go\"\n\n\
-             [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nclient_mode = \"sync\"\n\
+             [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\n\
              sdk_import_path = \"baml.local/sdk/baml_sdk\"\nbackend = \"native\"\ndestination = \"gen\"\n",
         )
         .unwrap();
@@ -321,7 +321,7 @@ fn go_native_sysop_overrides() {
     fs::write(
         dir.join("baml.toml"),
         "[package]\nname = \"go_sysops\"\n\n\
-         [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nclient_mode = \"sync\"\nsdk_import_path = \"baml.local/sysops/baml_sdk\"\ndestination = \"gen\"\nbackend = \"native\"\n",
+         [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nsdk_import_path = \"baml.local/sysops/baml_sdk\"\ndestination = \"gen\"\nbackend = \"native\"\n",
     )
     .unwrap();
     fs::write(
