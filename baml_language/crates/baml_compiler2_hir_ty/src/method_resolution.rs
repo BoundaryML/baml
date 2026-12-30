@@ -989,14 +989,7 @@ fn lookup_union_member<'db>(
     arms: &[Ty],
     name: &Name,
 ) -> MemberLookup<'db> {
-    let declarers_of = |arm: &Ty| {
-        let mut found = declarers(db, viewer, facts, arm, name, Declaring::Every);
-        if matches!(arm.kind(), InferTy::AssociatedTypeProjection { .. }) {
-            let defaults = visible_default_interface_candidates(db, viewer);
-            found.retain(|found| defaults.contains(&found.realized));
-        }
-        found
-    };
+    let declarers_of = |arm: &Ty| declarers(db, viewer, facts, arm, name, Declaring::Every);
     let mut arms_left = arms.iter();
     let mut shared = arms_left.next().map_or_else(Vec::new, declarers_of);
     for arm in arms_left {
