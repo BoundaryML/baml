@@ -2575,7 +2575,7 @@ fn an_edit_while_macros_run_is_checked_after_them() {
     };
     let mut h = Harness::with_executors(executors, None);
     h.state
-        .set_macro_expander(Arc::new(|_: &mut baml_db::ProjectDatabase| panic!("boom")));
+        .set_macro_expander(Arc::new(|_: &mut baml_db::ProjectDatabase, _| panic!("boom")));
     h.fs.add_project(&h.ws);
     // The declaration of a macro is checked too, not only its uses.
     let text = "macro function m(n: int) -> baml.ast.Item[] { [] }\n";
