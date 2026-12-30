@@ -606,6 +606,10 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
             };
             ctx.alloc_expr(Expr::SiteToken(site), span)
         }
+        // `()` is the unit value, another spelling of `null`.
+        AnyExpr::Tuple(id) if v.tree.list(v.node(id).elements).is_empty() => {
+            ctx.alloc_expr(Expr::Null, span)
+        }
         AnyExpr::Tuple(id) => {
             let elements = v
                 .tree
@@ -1752,6 +1756,10 @@ pub(super) fn pattern(ctx: &mut LoweringContext, v: View<'_>, pattern: AnyPatter
             }
         }
         AnyPattern::Destructure(id) => destructure_pattern(ctx, v, id),
+        // `()` is the unit value's pattern, another spelling of `null`.
+        AnyPattern::Tuple(id) if v.tree.list(v.node(id).elements).is_empty() => {
+            ctx.alloc_pattern(Pattern::Type(TypeExprKind::Null.at(span)), span)
+        }
         AnyPattern::Tuple(id) => {
             let elements: Vec<_> = v
                 .tree

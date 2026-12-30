@@ -403,7 +403,8 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
         return Ok(AnyType::Paren(p.alloc(mark, ParenType { l, inner, r })));
     }
 
-    if !had_named && !elements.is_empty() {
+    // `()` is the unit type: a tuple type with no elements.
+    if !had_named {
         let elements = elements
             .into_iter()
             .filter_map(|element| {
@@ -417,16 +418,12 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
         return Ok(AnyType::Tuple(p.alloc(mark, TupleType { l, elements, r })));
     }
 
-    // Named parameters are only legal in a function type; a group of several
-    // types is neither a type nor a tuple. The element types were parsed for
-    // their diagnostics; the group itself is recovered as one `Bogus`.
-    let message = if had_named {
-        "Named parameters in type expression require `->` to form a function type"
-    } else {
-        "a parenthesized type holds one type; a parameter list needs `->` to form a function type"
-    };
+    // Named parameters are only legal in a function type. The element types
+    // were parsed for their diagnostics; the group itself is recovered as one
+    // `Bogus`.
     let error = ParseError::InvalidSyntax {
-        message: message.to_string(),
+        message: "Named parameters in type expression require `->` to form a function type"
+            .to_string(),
         range: p.cur.error_range(),
     };
     Err(error)

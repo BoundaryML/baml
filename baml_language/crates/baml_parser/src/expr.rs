@@ -1091,6 +1091,12 @@ fn else_branch(p: &mut Parser<'_, '_>, r: Restrictions) -> Option<ElseBranch> {
 /// After `match`: `(x: T) { arms }` or `x { arms }`.
 fn match_expr(p: &mut Parser<'_, '_>, kw: Token!["match"], r: Restrictions) -> Id<MatchExpr> {
     let scrutinee = if let Some(l) = p.cur.eat::<punct::LParen>() {
+        // `match () { … }`: the parentheses are the unit value's own.
+        if p.cur.at(TokenKind::RParen) {
+            let unit = paren_or_tuple(p, l);
+            let lbrace = p.expect_as::<punct::LBrace>("'{' after match scrutinee");
+            return match_with_bare_tuple(p, kw, unit, lbrace);
+        }
         let first = operand(p, Restrictions::empty());
         let expr = if let Some(sep) = p.cur.eat::<punct::Comma>() {
             let mut elements = Vec::new();
@@ -1382,6 +1388,18 @@ pub(crate) fn with_clause(
 }
 
 fn paren_or_tuple(p: &mut Parser<'_, '_>, l: Token!["("]) -> AnyExpr {
+    // `()` is the unit value: a tuple with no elements.
+    if let Some(r) = p.cur.eat::<punct::RParen>() {
+        let elements = p.out.alloc_list(Vec::new());
+        return AnyExpr::Tuple(p.alloc(
+            Mark::of(l),
+            TupleExpr {
+                l,
+                elements,
+                r: Ok(r),
+            },
+        ));
+    }
     let first = operand(p, Restrictions::empty());
     let comma = p.cur.eat::<punct::Comma>();
     if let Some(sep) = comma {

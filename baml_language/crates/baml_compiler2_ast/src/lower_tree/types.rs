@@ -36,6 +36,10 @@ pub fn lower_type(cx: View<'_>, diags: &mut Vec<LoweringDiagnostic>, ty: AnyType
         AnyType::Literal(id) => lower_literal(cx, diags, id),
         // Grouping only: the parens leave no trace.
         AnyType::Paren(id) => lower_type_or_missing(cx, diags, cx.node(id).inner),
+        // `()` is the unit type, another spelling of `null`.
+        AnyType::Tuple(id) if cx.tree.list(cx.node(id).elements).is_empty() => {
+            TypeExprKind::Null.at(cx.range_of(id))
+        }
         AnyType::Tuple(id) => {
             let elements = cx
                 .tree

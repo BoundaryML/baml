@@ -104,6 +104,18 @@ fn atom(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyPattern, Missing> 
         }
     }
     if let Some(l) = p.cur.eat::<punct::LParen>() {
+        // `()` matches the unit value: a tuple pattern with no elements.
+        if let Some(r) = p.cur.eat::<punct::RParen>() {
+            let elements = p.out.alloc_list(Vec::new());
+            return Ok(AnyPattern::Tuple(p.alloc(
+                mark,
+                TuplePattern {
+                    l,
+                    elements,
+                    r: Ok(r),
+                },
+            )));
+        }
         let inner = pattern(p, Restrictions::empty());
         if let Some(sep) = p.cur.eat::<punct::Comma>() {
             let mut elements = Vec::new();
