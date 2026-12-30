@@ -3171,10 +3171,15 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     .name
                     .clone()
             }
-            _ => unreachable!("new_for_tag_owner only accepts ClassTags or EnumTags"),
+            baml_compiler2_hir::body::BodyOwnerId::FunctionTags(function) => {
+                baml_compiler2_hir::item_data::function_data(db, function)
+                    .name
+                    .clone()
+            }
+            _ => unreachable!("new_for_tag_owner only accepts a declaration's tags"),
         };
         let scope_id = baml_compiler2_hir::body::body_scope(db, owner)
-            .expect("every item-tree class/enum has a recorded scope")
+            .expect("every tagged declaration has a recorded tag scope")
             .file_scope_id(db);
 
         let inference = tables.body();

@@ -55,32 +55,40 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0010
 
   × invalid syntax
-    ╭─[unknown_attributes.baml:23:1]
- 23 │ @internal.uses(vm)
-    · ─────────┬────────
-    ·          ╰── attributes can only be attached to classes, enums, class fields and enum variants
+    ╭─[unknown_attributes.baml:24:1]
+ 24 │ @custom
+    · ───┬───
+    ·    ╰── attributes can only be attached to functions, classes, enums, class fields and enum variants
+    ╰────
+
+  [type] E0015
+
+  × unknown tag `internal.uses`
+    ╭─[unknown_attributes.baml:27:2]
+ 27 │ @internal.uses(vm)
+    ·  ─────────────
     ╰────
 
   [type] E0015
 
   × unknown tag `description`
-    ╭─[unknown_attributes.baml:30:4]
- 30 │   @description
+    ╭─[unknown_attributes.baml:34:4]
+ 34 │   @description
     ·    ───────────
     ╰────
 
   [type] E0015
 
   × unknown tag `description`
-    ╭─[unknown_attributes.baml:32:4]
- 32 │   @description(unquoted)
+    ╭─[unknown_attributes.baml:36:4]
+ 36 │   @description(unquoted)
     ·    ───────────
     ╰────
 
   [type] E0015
 
   × unknown tag `skip`
-    ╭─[unknown_attributes.baml:34:4]
- 34 │   @skip("why")
+    ╭─[unknown_attributes.baml:38:4]
+ 38 │   @skip("why")
     ·    ────
     ╰────

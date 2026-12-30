@@ -16,6 +16,7 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, salsa::SalsaValue)]
 pub enum ScopeOwner<'db> {
     Function(FunctionLoc<'db>),
+    FunctionTags(FunctionLoc<'db>),
     Class(ClassLoc<'db>),
     Enum(EnumLoc<'db>),
     Interface(InterfaceLoc<'db>),
@@ -34,6 +35,9 @@ pub fn scope_owner<'db>(db: &'db dyn crate::Db, scope: ScopeId<'db>) -> Option<S
 
     Some(match owner {
         ItemScopeOwner::Function(id) => ScopeOwner::Function(FunctionLoc::new(db, file, id)),
+        ItemScopeOwner::FunctionTags(id) => {
+            ScopeOwner::FunctionTags(FunctionLoc::new(db, file, id))
+        }
         ItemScopeOwner::Class(id) => ScopeOwner::Class(ClassLoc::new(db, file, id)),
         ItemScopeOwner::Enum(id) => ScopeOwner::Enum(EnumLoc::new(db, file, id)),
         ItemScopeOwner::Interface(id) => ScopeOwner::Interface(InterfaceLoc::new(db, file, id)),
@@ -62,6 +66,13 @@ item_scope!(
     function_scope,
     FunctionLoc,
     Function
+);
+item_scope!(
+    /// The scope opened for the arguments of `function`'s `@` tags. `None` for
+    /// an untagged function, which opens none.
+    function_tags_scope,
+    FunctionLoc,
+    FunctionTags
 );
 item_scope!(
     /// The scope opened for `class`'s members.

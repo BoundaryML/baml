@@ -14,8 +14,8 @@ use baml_compiler2_ast::{BuiltinKind, Expr, ExprBody, ExprId, SiteToken};
 use baml_compiler2_hir::{
     body::{BodyOwnerId, FunctionBody, body, body_source_map, function_body},
     item_data::{
-        MethodOwner, file_classes, file_enums, file_functions, file_lets, function_data,
-        function_source_map, function_trace_hook, method_owner,
+        MethodOwner, file_classes, file_enums, file_functions, file_lets, file_tagged_functions,
+        function_data, function_source_map, function_trace_hook, method_owner,
     },
     loc::{DeclRef, FunctionLoc},
 };
@@ -411,6 +411,9 @@ pub fn file_inline_diagnostics<'db>(
     }
     for &enum_loc in file_enums(db, file) {
         owners.push(BodyOwnerId::EnumTags(enum_loc));
+    }
+    for &func in file_tagged_functions(db, file) {
+        owners.push(BodyOwnerId::FunctionTags(func));
     }
 
     for owner in owners {

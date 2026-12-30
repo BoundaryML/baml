@@ -301,6 +301,7 @@ pub(super) fn expand_package_inline_calls<'db>(
                 super::intern::TagOwnerDecl::Class(c) => c.file(db),
                 super::intern::TagOwnerDecl::Enum(e) => e.file(db),
             }),
+            Some(LocalFuncSpec::FunctionTagThunk { function, .. }) => Some(function.file(db)),
             Some(LocalFuncSpec::PackageInit) | None => continue,
         };
         let callee = InlineCallee::Func(fid);
@@ -1831,6 +1832,10 @@ fn pack_inline_mir_section(
             } => FuncKey::TagThunk {
                 owner,
                 member,
+                index,
+            },
+            LocalFuncSpec::FunctionTagThunk { function, index } => FuncKey::FunctionTagThunk {
+                function: Box::new(interner.source_func_key(function)),
                 index,
             },
         };

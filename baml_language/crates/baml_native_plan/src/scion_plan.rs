@@ -1044,6 +1044,18 @@ pub fn bake_dynamic_package_arena<C>(
             }
         };
 
+        let tags = lf
+            .tags
+            .iter()
+            .filter_map(|entry| {
+                let tag_class = local_classes.get(&entry.tag_class).copied().map_or_else(
+                    || BakedPtr::Outside(plan.foreign_type_symbol(arena, entry.tag_class)),
+                    BakedPtr::Local,
+                );
+                let build = BakedPtr::Local(*local_functions.get(&entry.thunk)?);
+                Some(TagEntryRecipe { tag_class, build })
+            })
+            .collect();
         place.fill(
             RawFunctionObjectRecipe {
                 layout: CalleeLayout::EMPTY,
@@ -1055,6 +1067,7 @@ pub fn bake_dynamic_package_arena<C>(
                 type_args,
                 value_args,
                 signature,
+                tags,
                 capture_count: 0,
                 body_required_type_args: spec.body_required_type_args,
                 is_macro: lf.body.origin == FunctionOrigin::Macro,
@@ -1113,6 +1126,7 @@ pub fn bake_dynamic_package_arena<C>(
                 type_args,
                 value_args,
                 signature: None,
+                tags: Vec::new(),
                 capture_count,
                 body_required_type_args: spec.body_required_type_args,
                 is_macro: false,
@@ -1679,6 +1693,7 @@ fn bake_class<C>(
                 type_args: Vec::new(),
                 value_args: Vec::new(),
                 signature: None,
+                tags: Vec::new(),
                 capture_count: 0,
                 body_required_type_args: 0,
                 is_macro: false,

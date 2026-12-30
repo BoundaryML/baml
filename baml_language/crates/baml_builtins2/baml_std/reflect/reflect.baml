@@ -392,6 +392,41 @@ class Signature {
     errors: root.Type,
     /// The function's doc comment (joined `///` lines); null when absent.
     docstring: string?,
+    /// (internal) The declaration this signature was read from, for tag
+    /// lookup; null when it has no tags.
+    _func: AnyFunction?,
+
+    /// True iff the function carries a tag of class `T`. Allocates nothing.
+    //rust:allow_object_writes
+    rust function has_tag<T extends FunctionTag>(self) -> bool throws never
+
+    /// (internal) Zero-arg pure builder thunk for tag `T`, or `null`.
+    //rust:allow_object_writes
+    rust function _tag_builder<T extends FunctionTag>(self) -> (() -> T throws never)? throws never
+
+    /// (internal) All zero-arg pure tag builder thunks, in declaration order.
+    //rust:allow_object_writes
+    rust function _tag_builders(self) -> (() -> FunctionTag throws never)[] throws never
+
+    /// Returns a fresh instance of tag `T` attached to the function, or `null`.
+    function tag<T extends FunctionTag>(self) -> T? throws never {
+        let build = self._tag_builder<T>();
+        if (build == null) {
+            return null;
+        }
+        build()
+    }
+
+    /// Returns fresh instances of all tags attached to the function, in
+    /// declaration order. Empty for a lambda or a host callable.
+    function tags(self) -> FunctionTag[] throws never {
+        let builders = self._tag_builders();
+        let out: FunctionTag[] = [];
+        for (let i = 0; i < builders.length(); i += 1) {
+            out.push(builders[i]());
+        }
+        out
+    }
 }
 
 /// Thrown by `reflect.call_any` when the supplied arguments or returned value

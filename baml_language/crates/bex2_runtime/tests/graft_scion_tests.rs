@@ -519,6 +519,7 @@ fn build_cross_package_scion(code: ScionCode, host_app_edge: &str) -> Scion {
             type_args: vec![],
             value_args: vec![],
             signature: None,
+            tags: Vec::new(),
             capture_count: 0,
             body_required_type_args: 0,
             is_macro: false,
@@ -961,6 +962,7 @@ fn function_recipe(
         type_args: vec![],
         value_args: vec![],
         signature: None,
+        tags: Vec::new(),
         capture_count: 0,
         body_required_type_args: 0,
     }

@@ -243,7 +243,9 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// the discriminants after the two variants move down.
 /// Version 60: BEP-10010 `macro function` — `FunctionOrigin::Macro`, and
 /// `BcuMeta` gained `quote_files: Vec<QuoteFile>`.
-pub const FORMAT_VERSION: u32 = 60;
+/// Version 61: functions take typed `@` tags — `LocalFunc` gained `tags`,
+/// `FuncKey` gained `FunctionTagThunk`, and `StaticFuncDesc` gained `tags`.
+pub const FORMAT_VERSION: u32 = 61;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

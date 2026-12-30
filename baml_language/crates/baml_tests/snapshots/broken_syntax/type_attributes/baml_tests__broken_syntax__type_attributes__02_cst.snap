@@ -504,18 +504,18 @@ error @421..436: attributes are written before the declaration they annotate: mo
 error @476..477: expected ')', found '@'
 error @476..477: expected return type (->), found '@'
 error @476..477: expected function body, found '@'
-error @476..491: attributes must directly precede the class, enum, field or variant they annotate
+error @476..491: attributes must directly precede the function, class, enum, field or variant they annotate
 error @491..492: expected top-level declaration, found ')'
 error @563..564: expected ')', found '@'
 error @563..564: expected return type (->), found '@'
 error @563..564: expected function body, found '@'
-error @563..575: attributes must directly precede the class, enum, field or variant they annotate
+error @563..575: attributes must directly precede the function, class, enum, field or variant they annotate
 error @575..576: expected top-level declaration, found ')'
 error @643..644: expected function body, found '@'
-error @643..659: attributes must directly precede the class, enum, field or variant they annotate
+error @643..659: attributes must directly precede the function, class, enum, field or variant they annotate
 error @660..661: expected top-level declaration, found '{'
 error @729..730: expected function body, found '@'
-error @729..741: attributes must directly precede the class, enum, field or variant they annotate
+error @729..741: attributes must directly precede the function, class, enum, field or variant they annotate
 error @742..743: expected top-level declaration, found '{'
 === unions.baml ===
 SourceFile@157..624

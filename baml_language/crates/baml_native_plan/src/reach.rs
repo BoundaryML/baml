@@ -641,6 +641,7 @@ fn classify_builtin(
                             | ("Package", "_with_types")
                     )
                     && (REFLECT_NATIVE_CLASSES.contains(&td.name.as_str())
+                        || td.name.as_str() == "Signature"
                         || (td.name.as_str() == "Package"
                             && (options.runtime_compile_natives
                                 || !matches!(name.as_str(), "_compile" | "_finish" | "_macro_step")))))
@@ -1611,10 +1612,21 @@ impl<'a> ReachState<'a> {
             let key = CompiledFuncKey::RustValue(fid);
             self.funcs.push(key.clone());
             self.needs_trampoline(key);
+            self.function_tags(fid);
         } else {
             self.mark_needs_trampoline_top(fid);
         }
         self.raw_func_values.insert(fid);
+    }
+
+    /// Reaches the tags of `fid`, whose function object is part of the static
+    /// metadata: their classes, and their builder thunks as function values.
+    fn function_tags(&mut self, fid: FuncId) {
+        // A thunk has no tags of its own, so this recurses once at most.
+        for tag in &self.program.func(fid).1.tags {
+            self.types.push(tag.tag_class);
+            self.func_value(tag.thunk);
+        }
     }
 
     fn seed_panics_for_native(&mut self) {
@@ -1851,6 +1863,8 @@ impl<'a> ReachState<'a> {
             MirFunctionKind::Bytecode(_)
         ) {
             self.needs_trampoline(CompiledFuncKey::TopLevel(fid));
+            // Dynamic dispatch can make a function value of it too.
+            self.function_tags(fid);
         }
     }
 
@@ -2916,6 +2930,10 @@ pub fn format_func_display_name(
                 None => format!("{owner_name}.$tag_{index}"),
             }
         }
+        FuncKey::FunctionTagThunk { function, index } => format!(
+            "{}.$tag_{index}",
+            format_func_display_name(program, pkg_idx, function)
+        ),
     }
 }
 
@@ -3127,6 +3145,7 @@ mod tests {
                 None,
                 FunctionOrigin::UserDefined,
             ),
+            tags: Vec::new(),
         }
     }
 
@@ -3151,6 +3170,7 @@ mod tests {
                 signature,
                 origin,
             ),
+            tags: Vec::new(),
         }
     }
 
