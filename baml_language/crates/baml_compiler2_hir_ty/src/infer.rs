@@ -4603,9 +4603,10 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// The written `extends` bounds of a `let type` statement as interface
-    /// constraints. Each is judged like a generic parameter's bound: an
-    /// unresolved name or a `_` reports at the bound, and a type that is not
-    /// an interface (or is `reflect.AnyFunction`) reports and is left out.
+    /// constraints. Each is judged by the rules of a generic parameter's bound:
+    /// an unresolved name, a `_`, or a pin that misses its associated type's
+    /// own bound reports at the bound, and a type that is not an interface (or
+    /// is `reflect.AnyFunction`) reports and is left out.
     fn scoped_type_bounds(&mut self, stmt: StmtId) -> Vec<baml_type::Interface> {
         let Some(type_refs) = self.type_refs.stmt_type_binding_bounds.get(&stmt).cloned() else {
             return Vec::new();
@@ -4618,34 +4619,11 @@ impl<'db> InferenceContext<'db> {
                 crate::lower::HolePolicy::Forbidden(crate::lower::NoInferReason::TypeBinding),
             );
             self.queue_body_lowering_diagnostics(diagnostics);
-            let diagnosed = lowered.contains_error();
-            let lowered = crate::lower::reject_holes(&lowered);
-            match lowered.as_interface() {
-                // As for a generic parameter, the reflection-only function
-                // interface is not a bound.
-                Some(bound)
-                    if bound.name.is_lang_root_type(
-                        self.lang(),
-                        baml_base::LangPackage::Reflect,
-                        "AnyFunction",
-                    ) =>
-                {
-                    self.report(PendingDiag::AnnotWf {
-                        type_ref,
-                        error: crate::diagnostics::TirTypeError::BuiltinInterfaceNotABound {
-                            interface: bound.name,
-                        },
-                    });
-                }
-                Some(bound) => bounds.push(bound),
-                None if diagnosed => {}
-                None => self.report(PendingDiag::AnnotWf {
-                    type_ref,
-                    error: crate::diagnostics::TirTypeError::GenericBoundNotInterface {
-                        bound: lowered,
-                    },
-                }),
+            let (bound, errors) = crate::lower::judge_lowered_constraint_head(self.db, &lowered);
+            for error in errors {
+                self.report(PendingDiag::AnnotWf { type_ref, error });
             }
+            bounds.extend(bound);
         }
         bounds
     }
