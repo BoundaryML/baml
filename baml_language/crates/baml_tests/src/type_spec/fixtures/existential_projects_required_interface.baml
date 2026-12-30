@@ -22,10 +22,6 @@ function open(x: Child) -> null throws never {
     null
 }
 
-function written(x: Child) -> (Child as Parent).Item throws never {
-    x.parent()
-}
-
 function pinned(x: Pinned) -> bool throws never {
     let own = x.pinned();
      // ^^^ string

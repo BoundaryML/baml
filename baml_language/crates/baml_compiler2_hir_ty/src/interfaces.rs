@@ -347,9 +347,9 @@ fn complete_associated_types(
 /// `root` writes.
 ///
 /// An existential root denotes one complete instantiation, so
-/// `fill_defaults` completes it. Everything else leaves the omitted members
-/// out: a `requires` target and a bound are constraints, and the implementor
-/// may override a default.
+/// `fill_defaults` completes each interface. A rigid subject (a bound's type
+/// parameter) leaves the omitted members out: the implementor may override a
+/// default.
 fn realized_requires_closure(
     db: &dyn baml_compiler2_hir::Db,
     root: &baml_type::Interface,
@@ -373,7 +373,7 @@ fn realized_requires_closure(
                 )
             })
         });
-        let interface = if fill_defaults && interface.name == root.name {
+        let interface = if fill_defaults {
             complete_associated_types(db, interface)
         } else {
             interface
