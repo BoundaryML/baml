@@ -1,23 +1,16 @@
-//! The body type-diagnostic vocabulary: error kinds, arena-ID-anchored
-//! diagnostics, and their span resolution - rust-analyzer's
-//! `InferenceDiagnostic` discipline (the vocabulary lives with the
-//! inference crate; renderers downstream consume it).
+//! The body type-diagnostic vocabulary: error kinds, their messages, and
+//! arena-ID-anchored diagnostics with their span resolution.
 //!
-//! Relocated verbatim from `baml_compiler2_tir::infer_context` during
-//! S17: every payload is engine-neutral (shared plain `Ty`, `Name`,
-//! AST ids), so both engines emit the same shapes and the whole message
-//! stack downstream is shared. TIR re-exports these under its old paths
-//! until its deletion.
-//!
-//! Diagnostics are Salsa-stable (no `TextRange`) - locations are stored
-//! as arena IDs. The LSP layer maps them to source ranges at display
-//! time.
+//! Diagnostics are Salsa-stable (no `TextRange`): locations are stored as
+//! arena IDs and map to source ranges when a diagnostic is rendered.
 
-use std::fmt::{self, Write as _};
+use std::fmt;
 
 use baml_base::{FileId, Name, SourceFile};
-use baml_compiler2_ast::{AstSourceMap, ExprId, StmtId, TypeAnnotId};
+use baml_compiler_diagnostics::runtime_type;
+use baml_compiler2_ast::{AstSourceMap, ExprId, PatId, StmtId};
 use baml_compiler2_hir::{
+    body_type_refs::{BodyTypeRefId, BodyTypeRefSourceMap},
     contributions::Definition,
     loc::{ClassLoc, FunctionLoc},
 };
@@ -375,60 +368,54 @@ pub fn unknown_throws_violation_help(
     help: &UnknownThrowsHelp,
     spell: &dyn Fn(&Ty) -> String,
 ) -> String {
-    let mut text = String::new();
     // Lead with a specific error type at the source of `unknown`; the
     // `UnknownError` conversion is the fallback for code the user does not
     // control.
-    match &help.param {
-        Some(UnknownThrowsParam {
-            param,
-            callee: Some(callee),
-        }) => {
-            let _ = write!(
-                text,
-                "\nhelp: parameter `{param}` of `{callee}` is declared `throws unknown`, which hides what the function passed to it throws. Declare the specific error type it must throw instead, or remove `throws unknown` so a call to `{callee}` throws what its argument throws"
-            );
+    let fix_at_source = match &help.param {
+        Some(UnknownThrowsParam { param, callee }) => {
+            let (of_callee, effect) = match callee {
+                Some(callee) => (
+                    format!(" of `{callee}`"),
+                    format!("a call to `{callee}` throws what its argument throws"),
+                ),
+                None => (
+                    String::new(),
+                    format!("BAML infers what `{param}` throws at each call"),
+                ),
+            };
+            format!(
+                "parameter `{param}`{of_callee} is declared `throws unknown`, which hides what \
+                 the function passed to it throws. Declare the specific error type it must throw \
+                 instead, or remove `throws unknown` so {effect}"
+            )
         }
-        Some(UnknownThrowsParam {
-            param,
-            callee: None,
-        }) => {
-            let _ = write!(
-                text,
-                "\nhelp: parameter `{param}` is declared `throws unknown`, which hides what the function passed to it throws. Declare the specific error type it must throw instead, or remove `throws unknown` so BAML infers what `{param}` throws at each call"
-            );
-        }
-        None => text.push_str(
-            "\nhelp: declare a specific error type where `unknown` comes from: a function type or interface method written `throws unknown` should name the error type its implementations must throw",
-        ),
-    }
+        None => "declare a specific error type where `unknown` comes from: a function type or \
+                 interface method written `throws unknown` should name the error type its \
+                 implementations must throw"
+            .to_string(),
+    };
     let known = spell(&help.known);
-    let _ = write!(
-        text,
-        "\nhelp: if the `unknown` comes from code you don't control, convert it where it enters: `catch_all (e) {{ _ => throw baml.errors.UnknownError.from<{known}>(e) }}`"
-    );
-    if help.declares_unknown_error {
-        text.push_str("; the clause already lists `baml.errors.UnknownError`");
+    let clause_fix = if help.declares_unknown_error {
+        "; the clause already lists `baml.errors.UnknownError`".to_string()
     } else if matches!(help.known, Ty::Never) {
-        text.push_str(", then declare `throws baml.errors.UnknownError`");
+        ", then declare `throws baml.errors.UnknownError`".to_string()
     } else {
-        let _ = write!(
-            text,
-            ", then declare `throws {known} | baml.errors.UnknownError`"
-        );
-    }
-    if matches!(declared, Ty::Never) {
-        text.push_str(
-            ". Removing the `throws` clause also compiles, but passes `unknown` on to callers",
-        );
+        format!(", then declare `throws {known} | baml.errors.UnknownError`")
+    };
+    let removal = if matches!(declared, Ty::Never) {
+        "Removing the `throws` clause".to_string()
     } else {
-        let _ = write!(
-            text,
-            ". Removing the clause, or writing `throws {} | _`, also compiles, but passes `unknown` on to callers",
+        format!(
+            "Removing the clause, or writing `throws {} | _`,",
             spell(declared)
-        );
-    }
-    text
+        )
+    };
+    format!(
+        "\nhelp: {fix_at_source}\
+         \nhelp: if the `unknown` comes from code you don't control, convert it where it enters: \
+         `catch_all (e) {{ _ => throw baml.errors.UnknownError.from<{known}>(e) }}`{clause_fix}. \
+         {removal} also compiles, but passes `unknown` on to callers"
+    )
 }
 
 /// What went wrong — no location info, just the semantic error.
@@ -795,15 +782,6 @@ pub enum TirTypeError {
     AliasCycle {
         name: Name,
     },
-    /// Class participates in an unconstructable required-field cycle.
-    ///
-    /// Examples: `class A { b: B }; class B { a: A }`.
-    /// Cycles through optional, list, or map fields are valid since those can
-    /// be null/empty, breaking the construction dependency.
-    ClassCycle {
-        name: Name,
-        cycle_path: String,
-    },
     /// `match` is missing arms for one or more values.
     NonExhaustiveMatch {
         scrutinee_type: Ty,
@@ -843,22 +821,12 @@ pub enum TirTypeError {
     RefutablePatternInLet {
         context: IrrefutableContextKind,
     },
-    /// An `if let` pattern that covers every value of the scrutinee — the
-    /// `else` branch is unreachable. Suggests using a plain `let` instead.
-    IrrefutablePatternInIfLet,
     /// `let … else { … }` whose else block does not have type `Ty::Never`.
     /// The else branch must diverge — return, throw, break, continue, or
     /// loop forever — so that fall-through past the binding cannot occur.
     LetElseMustDiverge {
         got: Ty,
     },
-    /// A `let … else` pattern that covers every value of the initializer
-    /// type — the else branch is unreachable. Suggest using a plain `let`.
-    IrrefutablePatternInLetElse,
-    /// A `while let` pattern that covers every value of the scrutinee — the
-    /// loop never exits via pattern failure (an unconditional infinite loop).
-    /// Suggest a plain `while`/`loop` instead.
-    IrrefutablePatternInWhileLet,
     /// `return`/`break`/`continue` inside a `defer` body that would escape the
     /// defer (BEP-042). Only `throw` may leave a defer. `keyword` is the
     /// offending control-flow keyword.
@@ -875,10 +843,6 @@ pub enum TirTypeError {
     LoopControlInLoopHeader {
         keyword: &'static str,
         slot: LoopHeaderSlot,
-    },
-    /// Catch binding cannot be typed as `any` or `unknown`.
-    InvalidCatchBindingType {
-        type_name: String,
     },
     /// Inferred escaping throws are not covered by the declared throws contract.
     ThrowsContractViolation {
@@ -950,15 +914,6 @@ pub enum TirTypeError {
         alias: Name,
         param: Name,
     },
-    /// An associated type declared more than once on the same interface.
-    DuplicateAssociatedType {
-        name: Name,
-    },
-    /// An associated type sharing its name with one of the interface's own
-    /// generic parameters.
-    AssociatedTypeConflictsWithGenericParam {
-        name: Name,
-    },
     /// Wrong number of type arguments for a generic class or interface.
     WrongNumberOfTypeArgs {
         type_name: Name,
@@ -982,12 +937,6 @@ pub enum TirTypeError {
         name: Name,
         value: Ty,
         kind: ScopedTypeEscapeKind,
-    },
-    /// Type arguments were supplied for a type that is not generic
-    /// (enums and type aliases cannot take type parameters).
-    TypeIsNotGeneric {
-        type_name: Name,
-        kind: &'static str,
     },
     /// A generic function was referenced as a value without specialization
     /// (`let f = identity` where `identity<T>`). A generic function is a type
@@ -1015,35 +964,6 @@ pub enum TirTypeError {
         expr: String,
         /// The base expression text (e.g. `a`)
         base: String,
-    },
-    /// `??` used where the left operand is non-nullable.
-    UnnecessaryNullCoalesce {
-        /// LHS expression text
-        lhs: String,
-        /// Full expression text (e.g. `a ?? b`)
-        expr: String,
-    },
-    /// `||` used where `??` was likely intended (nullable LHS).
-    SuggestNullCoalesce {
-        /// LHS expression text
-        lhs: String,
-        /// RHS expression text
-        rhs: String,
-    },
-    /// `?? null` is a no-op.
-    NullCoalesceWithNull {
-        /// LHS expression text
-        lhs: String,
-    },
-    /// Member access (`.field` or `[index]`) on a nullable type without `?.`.
-    /// Occurs when parentheses break an optional chain: `(a?.b).c`.
-    NullableMemberAccess {
-        /// The base expression text (e.g. `a`)
-        base: String,
-        /// The member being accessed (e.g. `.name`)
-        member: String,
-        /// The full expression text (e.g. `a.name`)
-        expr: String,
     },
     /// BEP-049 §10: a backtick template was attached to a tag that resolves to
     /// something that isn't a function (so it can't be a tagged-string tag).
@@ -1133,13 +1053,6 @@ pub enum TirTypeError {
         target: Ty,
     },
 
-    /// Interface members are instance/view members, not static members on the
-    /// interface type. Call through an interface-typed value or `.upcast<I>()`.
-    InterfaceMemberRequiresReceiver {
-        interface_name: Name,
-        member_name: Name,
-    },
-
     /// An erased `Self` (an interface-existential or union) cannot call a
     /// method that breaks the one-`Self` rule: `Self` in more than one
     /// parameter or nested in a parameter (the concrete implementor is
@@ -1185,15 +1098,6 @@ pub enum TirTypeError {
         self_ty: baml_type::Ty,
     },
 
-    /// BEP-044 §"default keyword scoping rules": `default.method()` on a
-    /// required method (no default body) is a compile error.
-    DefaultOnRequiredMethod {
-        interface_name: Name,
-        method_name: Name,
-    },
-    /// BEP-044: bare `default` (not `default.method(...)`) used as a value.
-    /// `default` is only meaningful in call position.
-    BareDefaultKeyword,
     /// BEP-044: `value.upcast<I>()` where the concrete `value`'s type does not
     /// implement interface `I`. A clearer form of the generic type-mismatch.
     TypeDoesNotImplementInterface {
@@ -1270,17 +1174,6 @@ pub enum TirTypeError {
     InterfaceProjectionBase {
         interface: DeclName,
         member: Name,
-    },
-    /// A *bare* interface destructure pattern (`Source { value }`, no written generic
-    /// args or associated bindings) adopts its associated-type bindings from the
-    /// scrutinee — so the scrutinee must determine them uniquely. A scrutinee admitting
-    /// two distinct realizations of the pattern's interface
-    /// (`Source<Item = int> | Source<Item = string>`) is ambiguous: the pattern must
-    /// write the bindings explicitly. (A *type* pattern never infers — it is an
-    /// ordinary type and pins everything, per [`Self::MissingAssociatedTypeBindings`].)
-    AmbiguousInterfacePatternBindings {
-        interface: DeclName,
-        candidates: Vec<Ty>,
     },
     /// An `implements` block does not provide a body for a method the interface
     /// declares as required (no default). Impl conformance (E0113).
@@ -1463,23 +1356,6 @@ pub enum TirTypeError {
         binding: Ty,
         bound: baml_type::Interface,
     },
-    /// `Self` appears in an interface *field* type. `Self` is only meaningful in method
-    /// signatures; a recursive field must name the interface itself. Interface-declaration well-formedness (E0136).
-    SelfInInterfaceField {
-        interface: DeclName,
-        field: Name,
-    },
-    /// Bare `Self` appears in an associated type's *default*. `Self` is universal — it
-    /// denotes each implementor, not the existential — so at an interface-existential
-    /// type (`I<…>`, where the implementor is hidden) such a default has nothing to
-    /// resolve against. Defaulting it to the existential itself would pin the member to
-    /// a type no impl ever binds, making the existential uninhabited. A `Self.Assoc`
-    /// projection is fine: the existential's own pins already fix it.
-    /// Interface-declaration well-formedness (E0157).
-    SelfInAssociatedTypeDefault {
-        interface: DeclName,
-        associated_type: Name,
-    },
     /// An interface's `requires` clause names a type that is not an interface (a class, enum,
     /// alias, or any structural type — the clause parses a full type expression). Only
     /// interfaces can be required, exactly as only interfaces can be generic bounds (see
@@ -1620,1840 +1496,1257 @@ pub enum TirTypeError {
     },
 }
 
-#[allow(clippy::too_many_arguments)]
-fn write_generic_function_value_diagnostic(
-    f: &mut String,
-    name: &Name,
-    reference: &str,
-    had_expected_type: bool,
-    generic_params: &[Name],
-    binding_name: Option<&Name>,
-    function_shape: Option<&str>,
-    annotation_example: Option<&str>,
-    specialization_example: Option<&str>,
-    specialization_syntax_available: bool,
-) -> fmt::Result {
-    if had_expected_type {
-        write!(
-            f,
-            "cannot determine every type argument for generic function `{name}` from the expected function type. "
-        )?;
-    } else if let Some(binding) = binding_name {
-        write!(
-            f,
-            "generic function `{name}` needs concrete type arguments before it can be stored in `{binding}`. "
-        )?;
-    } else {
-        write!(
-            f,
-            "generic function `{name}` needs concrete type arguments before it can be used as a value. "
-        )?;
-    }
-
-    let param_names = generic_params
-        .iter()
-        .map(Name::as_str)
-        .collect::<Vec<_>>()
-        .join(", ");
-    if let Some(example_args) = specialization_example {
-        write!(
-            f,
-            "Specialize it explicitly, for example `{reference}<{example_args}>`. "
-        )?;
-    } else if !specialization_syntax_available {
-        write!(
-            f,
-            "This reference form cannot take type arguments as a stored value; choose concrete types for {param_names} with a function type annotation instead. "
-        )?;
-    } else {
-        write!(
-            f,
-            "Specialize it explicitly by choosing concrete types for {param_names}; each type must satisfy its declared bounds. "
-        )?;
-    }
-
-    match (binding_name, annotation_example, function_shape) {
-        (Some(binding), Some(example), _) => write!(
-            f,
-            "Or write the concrete function type after the binding name: `let {binding}: {example} = {reference}`. "
-        )?,
-        (Some(binding), None, Some(shape)) => write!(
-            f,
-            "Or write the concrete function type after the binding name, using `{shape}` as the shape and replacing {param_names} with the types you want: `let {binding}: ... = {reference}`. "
-        )?,
-        (None, Some(example), _) => write!(
-            f,
-            "Bind it first with a concrete function type: `let function_value: {example} = {reference}`. "
-        )?,
-        (_, _, Some(shape)) => write!(
-            f,
-            "A concrete annotation can use `{shape}` as its shape; replace {param_names} with the types you want. "
-        )?,
-        _ => {}
-    }
-
-    write!(
-        f,
-        "Calling `{reference}(...)` directly works only when that call's arguments or expected result determine every type argument"
-    )
-}
-
 impl TirTypeError {
     /// The message, with every type spelled from `vp`.
     pub fn render(&self, vp: &Viewpoint<'_>) -> String {
-        use std::fmt::Write as _;
-
-        let mut out = String::new();
-        let f = &mut out;
-        let written: fmt::Result = (|| -> fmt::Result {
-            match self {
-                TirTypeError::InvalidTraceHook { message }
-                | TirTypeError::InvalidTrustMeBroBody { message } => f.write_str(message),
-                TirTypeError::TypeMismatch { expected, got } => {
-                    write!(
-                        f,
-                        "type mismatch: expected {}, got {}",
-                        expected.spell(vp),
-                        got.spell(vp)
-                    )
-                }
-                TirTypeError::ListPatternNeverMatches { scrutinee } => {
-                    write!(
-                        f,
-                        "a list pattern never matches a value of type `{}`",
-                        scrutinee.spell(vp)
-                    )
-                }
-                TirTypeError::UnresolvedMember { base_type, member } => {
-                    if matches!(base_type, Ty::Unknown) {
-                        write!(f, "cannot access field `{member}` on `unknown`")
-                    } else if matches!(base_type, Ty::Tuple(_)) {
-                        write!(
-                            f,
-                            "tuple `{}` has no named member `{member}`; tuple slots are numbered, such as `.0`",
-                            base_type.spell(vp)
+        // Types, declared names and interfaces all spell the same way.
+        let t = |item: &dyn Spell| item.spell(vp);
+        match self {
+            Self::InvalidTraceHook { message } | Self::InvalidTrustMeBroBody { message } => {
+                message.clone()
+            }
+            Self::TypeMismatch { expected, got } => {
+                format!("type mismatch: expected {}, got {}", t(expected), t(got))
+            }
+            Self::ListPatternNeverMatches { scrutinee } => {
+                format!(
+                    "a list pattern never matches a value of type `{}`",
+                    t(scrutinee)
+                )
+            }
+            Self::UnresolvedMember { base_type, member } => match base_type {
+                Ty::Unknown => format!("cannot access field `{member}` on `unknown`"),
+                Ty::Tuple(_) => format!(
+                    "tuple `{}` has no named member `{member}`; tuple slots are numbered, such as \
+                     `.0`",
+                    t(base_type)
+                ),
+                _ => format!("type `{}` has no member `{member}`", t(base_type)),
+            },
+            Self::UnionMemberNoCommonInterface { union, member } => {
+                if member.as_str().parse::<usize>().is_ok()
+                    && let Ty::Union(members) = union
+                    && members.iter().any(|member| matches!(member, Ty::Tuple(_)))
+                {
+                    if members.len() == 2 && members.iter().any(Ty::is_null) {
+                        format!(
+                            "cannot read slot `{member}` on optional tuple `{}`; use `?.{member}` \
+                             or narrow away `null` first",
+                            t(union)
                         )
                     } else {
-                        write!(f, "type `{}` has no member `{member}`", base_type.spell(vp))
+                        format!(
+                            "cannot read slot `{member}` through tuple union `{}`; narrow to one \
+                             tuple type first",
+                            t(union)
+                        )
                     }
-                }
-                TirTypeError::UnionMemberNoCommonInterface { union, member } => {
-                    if member.as_str().parse::<usize>().is_ok()
-                        && let Ty::Union(members) = union
-                        && members.iter().any(|member| matches!(member, Ty::Tuple(_)))
-                    {
-                        if members.len() == 2 && members.iter().any(Ty::is_null) {
-                            return write!(
-                                f,
-                                "cannot read slot `{member}` on optional tuple `{}`; use `?.{member}` or narrow away `null` first",
-                                union.spell(vp)
-                            );
-                        }
-                        return write!(
-                            f,
-                            "cannot read slot `{member}` through tuple union `{}`; narrow to one tuple type first",
-                            union.spell(vp)
-                        );
-                    }
-                    write!(
-                        f,
+                } else {
+                    format!(
                         "type `{}` has no member `{member}`: its members implement no common \
-                     interface that declares `{member}`",
-                        union.spell(vp)
-                    )
-                }
-                TirTypeError::UnionMemberAssociatedTypeConflict {
-                    union,
-                    member,
-                    is_method,
-                    types,
-                } => {
-                    let position = if *is_method {
-                        "a parameter's type"
-                    } else {
-                        "its type"
-                    };
-                    let types = types
-                        .iter()
-                        .map(|ty| format!("`{}`", ty.spell(vp)))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    write!(
-                        f,
-                        "member `{member}` cannot be used on `{}`: {position} depends on an \
-                     associated type its members bind differently ({types}); narrow the \
-                     union first",
-                        union.spell(vp)
-                    )
-                }
-                TirTypeError::ItemShadowsPackage { name } => write!(
-                    f,
-                    "`{name}` is an item of this namespace, which shadows the package `{name}`: \
-                     the package cannot be reached by that name from here"
-                ),
-                TirTypeError::UnresolvedName { name, suggestions } => {
-                    write!(f, "unresolved name: {name}")?;
-                    match &**suggestions {
-                        [] => Ok(()),
-                        [only] => write!(f, ". Did you mean `{only}`?"),
-                        many => {
-                            let joined = many
-                                .iter()
-                                .map(Name::as_str)
-                                .collect::<Vec<_>>()
-                                .join("`, `");
-                            write!(f, ". Did you mean one of these: `{joined}`?")
-                        }
-                    }
-                }
-                TirTypeError::ComputedGenericArgumentRequiresLetType { name } => {
-                    let diagnostic =
-                    baml_compiler_diagnostics::runtime_type::computed_generic_argument_requires_let_type(
-                        name.as_str(),
-                    );
-                    f.write_str(diagnostic.message.as_str())
-                }
-                TirTypeError::BoundedLetTypeRequiresElse { name } => {
-                    let diagnostic =
-                        baml_compiler_diagnostics::runtime_type::bounded_let_type_requires_else(
-                            name.as_str(),
-                        );
-                    f.write_str(diagnostic.message.as_str())
-                }
-                TirTypeError::LetTypePendingOperand => {
-                    let diagnostic =
-                        baml_compiler_diagnostics::runtime_type::let_type_pending_operand();
-                    f.write_str(diagnostic.message.as_str())
-                }
-                TirTypeError::UnresolvedPropertyShorthand { name, suggestions } => {
-                    if suggestions.is_empty() {
-                        write!(
-                            f,
-                            "property shorthand `{name}` requires an in-scope value named `{name}`"
-                        )
-                    } else if suggestions.len() == 1 {
-                        write!(
-                            f,
-                            "property shorthand `{name}` requires an in-scope value named `{name}`. \
-                         Did you mean `{name}: {}`?",
-                            suggestions[0]
-                        )
-                    } else {
-                        let joined = suggestions
-                            .iter()
-                            .map(|suggestion| format!("{name}: {suggestion}"))
-                            .collect::<Vec<_>>()
-                            .join("`, `");
-                        write!(
-                            f,
-                            "property shorthand `{name}` requires an in-scope value named `{name}`. \
-                         Did you mean one of these: `{joined}`?"
-                        )
-                    }
-                }
-                TirTypeError::UnknownClassPropertyShorthand {
-                    class_name,
-                    name,
-                    suggestions,
-                } => {
-                    if suggestions.is_empty() {
-                        write!(
-                            f,
-                            "property shorthand `{name}` requires class `{}` to have a field named \
-                         `{name}`",
-                            class_name.spell(vp)
-                        )
-                    } else if suggestions.len() == 1 {
-                        write!(
-                            f,
-                            "class `{}` has no field `{name}` for property shorthand. Did you mean \
-                         `{}: {name}`?",
-                            class_name.spell(vp),
-                            suggestions[0]
-                        )
-                    } else {
-                        let joined = suggestions
-                            .iter()
-                            .map(|field| format!("{field}: {name}"))
-                            .collect::<Vec<_>>()
-                            .join("`, `");
-                        write!(
-                            f,
-                            "class `{}` has no field `{name}` for property shorthand. Did you mean \
-                         one of these: `{joined}`?",
-                            class_name.spell(vp)
-                        )
-                    }
-                }
-                TirTypeError::CannotConstructReflectionKind { class_name } => {
-                    let diagnostic =
-                        baml_compiler_diagnostics::runtime_type::cannot_construct_reflection_kind(
-                            &class_name.spell(vp),
-                        );
-                    f.write_str(diagnostic.message.as_str())
-                }
-                TirTypeError::CannotConstructBuiltinCompanion {
-                    class_name,
-                    companion,
-                } => {
-                    let diagnostic =
-                        baml_compiler_diagnostics::runtime_type::cannot_construct_builtin_companion(
-                            &class_name.spell(vp),
-                            companion.builtin,
-                            companion.origin,
-                            companion.carries_methods,
-                        );
-                    f.write_str(diagnostic.message.as_str())
-                }
-                TirTypeError::CannotConstructOpaqueClass { class_name } => write!(
-                    f,
-                    "class `{}` cannot be built with a class literal: it is a `rust class`, \
-                     whose state only its own functions create",
-                    class_name.spell(vp)
-                ),
-                TirTypeError::CannotConstructAlias { name, denotes } => write!(
-                    f,
-                    "cannot construct `{name}`: it is an alias of `{}`, not a class",
-                    denotes.spell(vp)
-                ),
-                TirTypeError::ConstructedTypeParameter { name } => write!(
-                    f,
-                    "cannot construct `{name}`: it is a type parameter here, not a class"
-                ),
-                TirTypeError::InvalidAssignmentTarget { path } => write!(
-                    f,
-                    "invalid assignment target; `{path}` is not a variable, so it cannot be \
-                     assigned to"
-                ),
-                TirTypeError::MountedPackageCallUnsupported { path } => {
-                    let diagnostic =
-                        baml_compiler_diagnostics::runtime_type::mounted_package_call_unsupported(
-                            path.as_str(),
-                        );
-                    f.write_str(diagnostic.message.as_str())
-                }
-                TirTypeError::InvalidRegexPattern {
-                    kind,
-                    message,
-                    offset,
-                } => {
-                    let headline = match kind {
-                        sys_regex::ErrorKind::Syntax => "invalid regex pattern",
-                        sys_regex::ErrorKind::Unsupported => "unsupported regex construct",
-                        sys_regex::ErrorKind::TooLarge => "regex pattern is too large",
-                    };
-                    match offset {
-                        Some(offset) => {
-                            write!(f, "{headline} at character {offset}: {message}")
-                        }
-                        None => write!(f, "{headline}: {message}"),
-                    }
-                }
-                TirTypeError::DeadCode {
-                    unreachable_count, ..
-                } => {
-                    write!(
-                        f,
-                        "unreachable code: {unreachable_count} statement(s) after diverging statement"
-                    )
-                }
-                TirTypeError::UnitExpected { context, found } => {
-                    let (before, after) = context.around_found();
-                    write!(f, "{before}`{}`{after}", found.spell(vp))
-                }
-                TirTypeError::NotCallable { ty } => {
-                    write!(
-                        f,
-                        "`{}` is not a function — it cannot be called",
-                        ty.spell(vp)
-                    )
-                }
-                TirTypeError::NotIterable { ty } => {
-                    write!(f, "cannot iterate over type `{}`", ty.spell(vp))
-                }
-                TirTypeError::ExplicitCleanupCall => {
-                    write!(
-                        f,
-                        "cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector"
-                    )
-                }
-                TirTypeError::InvalidSpreadOperand { ty, container } => {
-                    let noun = container.noun();
-                    write!(
-                        f,
-                        "cannot spread a value of type `{}` into a {noun}: the operand of `...` must be a {noun}{}",
-                        ty.spell(vp),
-                        container.advice(ty)
-                    )
-                }
-                TirTypeError::SpreadTypeMismatch {
-                    container,
-                    expected,
-                    got,
-                } => {
-                    let noun = container.noun();
-                    write!(
-                        f,
-                        "expected `{}`, found `{}`: every {} of the spread {noun} must fit the {noun} being built",
-                        expected.spell(vp),
-                        got.spell(vp),
-                        container.contribution(),
-                    )
-                }
-                TirTypeError::NotIndexable { ty } => {
-                    write!(f, "type `{}` is not indexable", ty.spell(vp))?;
-                    if matches!(ty, Ty::Tuple(_)) {
-                        write!(
-                            f,
-                            "; tuples use fixed dot slots such as `.0`; use `reflect.Tuple.get_element` for a runtime-selected slot"
-                        )?;
-                    }
-                    Ok(())
-                }
-                TirTypeError::UnknownClassField {
-                    class_name,
-                    field_name,
-                    suggestions,
-                }
-                | TirTypeError::UnknownClassPatternField {
-                    class_name,
-                    field_name,
-                    suggestions,
-                } => {
-                    if suggestions.is_empty() {
-                        write!(
-                            f,
-                            "class `{}` has no field `{field_name}`",
-                            class_name.spell(vp)
-                        )
-                    } else if suggestions.len() == 1 {
-                        write!(
-                            f,
-                            "class `{}` has no field `{field_name}`. Did you mean `{}`?",
-                            class_name.spell(vp),
-                            suggestions[0]
-                        )
-                    } else {
-                        let joined = suggestions
-                            .iter()
-                            .map(std::string::ToString::to_string)
-                            .collect::<Vec<_>>()
-                            .join("`, `");
-                        write!(
-                            f,
-                            "class `{}` has no field `{field_name}`. Did you mean one of these: \
-                         `{joined}`?",
-                            class_name.spell(vp)
-                        )
-                    }
-                }
-                TirTypeError::MissingRequiredClassFields {
-                    class_name,
-                    field_names,
-                } => {
-                    let fields = field_names
-                        .iter()
-                        .map(|field| format!("`{field}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    write!(
-                        f,
-                        "class `{}` is missing required {}: {fields}",
-                        class_name.spell(vp),
-                        if field_names.len() == 1 {
-                            "field"
-                        } else {
-                            "fields"
-                        }
-                    )
-                }
-                TirTypeError::InvalidMapKeyType { key } => {
-                    write!(
-                        f,
-                        "map keys must implement `baml.Hash`; got `{}`",
-                        key.spell(vp)
-                    )
-                }
-                TirTypeError::InvalidBinaryOp { op, lhs, rhs } => {
-                    write!(
-                        f,
-                        "operator `{op}` cannot be applied to `{}` and `{}`",
-                        lhs.spell(vp),
-                        rhs.spell(vp)
-                    )
-                }
-                TirTypeError::OrderingDifferentTypes { op, lhs, rhs } => {
-                    write!(
-                        f,
-                        "cannot order `{}` and `{}` with `{op}`: ordering requires both operands \
-                     to have the same type",
-                        lhs.spell(vp),
-                        rhs.spell(vp)
-                    )
-                }
-                TirTypeError::OrderingRequiresCompare { op, ty } => {
-                    write!(
-                        f,
-                        "`{}` does not implement `Compare`, so it cannot be ordered with `{op}`",
-                        ty.spell(vp)
-                    )
-                }
-                TirTypeError::ComparisonAlwaysDisjoint { op, lhs, rhs } => {
-                    let always = if matches!(op, baml_compiler2_ast::BinaryOp::Ne) {
-                        "true"
-                    } else {
-                        "false"
-                    };
-                    write!(
-                        f,
-                        "`{}` and `{}` share no value, so this comparison is always {always}",
-                        lhs.spell(vp),
-                        rhs.spell(vp)
-                    )
-                }
-                TirTypeError::InvalidUnaryOp { op, operand } => {
-                    write!(
-                        f,
-                        "operator `{op}` cannot be applied to `{}`",
-                        operand.spell(vp)
-                    )
-                }
-                TirTypeError::NonInterfaceProjectionQualifier => {
-                    write!(
-                        f,
-                        "qualified associated type projection must use an interface"
-                    )
-                }
-                TirTypeError::WildcardInProjectionSubject => write!(
-                    f,
-                    "`_` is not allowed in the subject of an associated-type projection: \
-                     the subject decides which interface declares the member, so write it out"
-                ),
-                TirTypeError::CannotInferType => {
-                    write!(f, "type inference failed; write the type explicitly")
-                }
-                TirTypeError::ReceiverTypeMustBeKnown { member } => {
-                    write!(
-                        f,
-                        "type annotations needed: the type of this value must be known \
-                         before accessing `{member}`"
-                    )
-                }
-                TirTypeError::TypeMustBeKnown { full_type } => {
-                    write!(
-                        f,
-                        "type annotations needed\nfull type: `{}`",
-                        full_type.spell(vp)
-                    )
-                }
-                TirTypeError::UnknownAssociatedType { member, container } => {
-                    write!(
-                        f,
-                        "unknown associated type `{member}` for {}",
-                        container.spell(vp)
-                    )
-                }
-                TirTypeError::AmbiguousAssociatedTypeProjection { member, candidates } => {
-                    let names = candidates
-                        .iter()
-                        .map(|c| format!("`{}`", c.spell(vp)))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    write!(
-                        f,
-                        "ambiguous associated type `{member}`: declared by multiple interfaces \
-                     ({names}); qualify the projection with `(... as Interface).{member}`"
-                    )
-                }
-                TirTypeError::UnresolvedType { name, suggestions } => {
-                    if suggestions.is_empty() {
-                        write!(f, "unresolved type: {name}")
-                    } else if suggestions.len() == 1 {
-                        write!(
-                            f,
-                            "unresolved type: {name}. Did you mean `{}`?",
-                            suggestions[0]
-                        )
-                    } else {
-                        let joined = suggestions
-                            .iter()
-                            .map(Name::as_str)
-                            .collect::<Vec<_>>()
-                            .join("`, `");
-                        write!(
-                            f,
-                            "unresolved type: {name}. Did you mean one of these: `{joined}`?"
-                        )
-                    }
-                }
-                TirTypeError::ArgumentCountMismatch { expected, got } => {
-                    write!(f, "expected {expected} argument(s), got {got}")
-                }
-                TirTypeError::FunctionFieldNeedsParens => write!(
-                    f,
-                    "calling a function-valued member requires parentheses: use `(obj.f)(...)` or `(t.0)(...)`"
-                ),
-                TirTypeError::TupleElementNotAssignable => {
-                    write!(
-                        f,
-                        "cannot assign to a tuple field: tuples are immutable; build a new tuple instead"
-                    )
-                }
-                TirTypeError::TupleIndexOutOfRange {
-                    index,
-                    tuple,
-                    variant,
-                } => {
-                    write!(f, "tuple slot {index} is out of range for ")?;
-                    match variant {
-                        Some(variant) => write!(
-                            f,
-                            "`{}`, a variant of `{}`: every tuple variant must have the slot",
-                            variant.spell(vp),
-                            tuple.spell(vp)
-                        ),
-                        None => write!(f, "`{}`", tuple.spell(vp)),
-                    }?;
-                    if let Ty::Tuple(slots) = tuple {
-                        write!(f, " (arity {})", slots.len())?;
-                    }
-                    if *index < 0 {
-                        write!(f, "; tuple indices start at 0")?;
-                    }
-                    Ok(())
-                }
-                TirTypeError::TupleTypeTestNeverMatches { scrutinee, tested } => {
-                    write!(
-                        f,
-                        "this pattern tests whether the tuple's type is `{}`, which can never \
-                         match a `{}`; to compare values use `==`, or add a binding or `_` to \
-                         destructure the tuple",
-                        tested.spell(vp),
-                        scrutinee.spell(vp)
-                    )
-                }
-                TirTypeError::PositionalArgumentAfterNamed => {
-                    write!(
-                        f,
-                        "positional arguments cannot appear after named arguments"
-                    )
-                }
-                TirTypeError::DuplicateNamedArgument { name } => {
-                    write!(f, "duplicate named argument `{name}`")
-                }
-                TirTypeError::UnknownNamedArgument { name } => {
-                    write!(f, "unknown named argument `{name}`")
-                }
-                TirTypeError::TraceUnsupportedCall => {
-                    write!(
-                        f,
-                        "`$trace` is not supported on native, host, or compiler-intrinsic calls"
-                    )
-                }
-                TirTypeError::DefaultedParamPassedPositionally { name } => {
-                    write!(f, "defaulted parameter `{name}` must be passed by name")
-                }
-                TirTypeError::MissingRequiredArgument { name } => {
-                    write!(f, "missing required argument `{name}`")
-                }
-                TirTypeError::RequiredParamAfterDefault { name } => {
-                    write!(
-                        f,
-                        "required parameter `{name}` cannot appear after a defaulted parameter"
-                    )
-                }
-                TirTypeError::SelfParamDefault => {
-                    write!(f, "`self` cannot have a default value")
-                }
-                TirTypeError::SelfParamOutsideMethod => {
-                    write!(
-                        f,
-                        "`self` is the receiver of a method; this function is not declared in a \
-                         class, interface or `implements` block"
-                    )
-                }
-                TirTypeError::DefaultParamForwardReference { param, referenced } => {
-                    write!(
-                        f,
-                        "default for parameter `{param}` cannot reference later parameter `{referenced}`"
-                    )
-                }
-                TirTypeError::ImplicitUnit {
-                    form,
-                    expected,
-                    admits_unit,
-                } => {
-                    let (before, after) = form.around_expected(*admits_unit);
-                    write!(f, "{before}`{}`{after}", expected.spell(vp))
-                }
-                TirTypeError::AliasCycle { name } => {
-                    write!(f, "recursive type alias cycle: {name}")
-                }
-                TirTypeError::ClassCycle { cycle_path, .. } => {
-                    write!(f, "class cycle: {cycle_path}")
-                }
-                TirTypeError::NonExhaustiveMatch {
-                    scrutinee_type,
-                    missing_cases,
-                } => {
-                    write!(
-                        f,
-                        "non-exhaustive match on `{}`; missing: {}",
-                        scrutinee_type.spell(vp),
-                        missing_cases.join(", ")
-                    )
-                }
-                TirTypeError::NonExhaustiveCatchAll {
-                    keyword,
-                    caught_type,
-                    missing_cases,
-                } => {
-                    write!(
-                        f,
-                        "non-exhaustive {keyword} on `{}`; missing: {}",
-                        caught_type.spell(vp),
-                        missing_cases.join(", ")
-                    )
-                }
-                TirTypeError::UnreachableArm => write!(f, "unreachable arm"),
-                TirTypeError::OrPatternBindingTypeMismatch {
-                    name,
-                    first_type,
-                    other_type,
-                } => write!(
-                    f,
-                    "Or-pattern alternatives bind `{}` with conflicting types: `{}` vs `{}`",
-                    name,
-                    first_type.spell(vp),
-                    other_type.spell(vp)
-                ),
-                TirTypeError::GenericClassDestructureRequiresTypeArgs { class_name } => write!(
-                    f,
-                    "generic class destructure `{class_name} {{ ... }}` must specify type arguments"
-                ),
-                TirTypeError::RestSubPatternNotBinding => write!(
-                    f,
-                    "rest pattern `..` can only carry a binding; write `..let name` or `..let name: T[]`"
-                ),
-                TirTypeError::RefutablePatternInLet { context } => write!(
-                    f,
-                    "refutable pattern in {} binding; refutable patterns belong in `match`",
-                    context.as_str()
-                ),
-                TirTypeError::IrrefutablePatternInIfLet => write!(
-                    f,
-                    "irrefutable `if let` pattern; the `else` branch is unreachable — use a plain `let` binding instead"
-                ),
-                TirTypeError::LetElseMustDiverge { got } => write!(
-                    f,
-                    "`let … else` requires a diverging else block (`return`, `throw`, `break`, or `continue`); got `{}`",
-                    got.spell(vp)
-                ),
-                TirTypeError::IrrefutablePatternInLetElse => write!(
-                    f,
-                    "irrefutable `let … else` pattern; the `else` branch is unreachable — use a plain `let` binding instead"
-                ),
-                TirTypeError::IrrefutablePatternInWhileLet => write!(
-                    f,
-                    "irrefutable `while let` pattern; the loop never exits by pattern failure — use a plain `while`/`loop` instead"
-                ),
-                TirTypeError::DeferControlFlowEscape { keyword } => write!(
-                    f,
-                    "`{keyword}` cannot leave a `defer` body; only `throw` may propagate out of a defer"
-                ),
-                TirTypeError::LoopControlOutsideLoop { keyword, barrier } => match barrier {
-                    LoopControlBarrier::NoLoop => write!(f, "`{keyword}` outside of a loop"),
-                    LoopControlBarrier::Lambda => write!(
-                        f,
-                        "`{keyword}` cannot leave a loop from inside a lambda body"
-                    ),
-                    LoopControlBarrier::Template => write!(
-                        f,
-                        "`{keyword}` cannot leave a loop from inside a template interpolation"
-                    ),
-                },
-                TirTypeError::LoopControlInLoopHeader { keyword, slot } => {
-                    let slot = match slot {
-                        LoopHeaderSlot::WhileCondition => "a `while` condition",
-                        LoopHeaderSlot::WhileLetScrutinee => "a `while let` scrutinee",
-                        LoopHeaderSlot::ForUpdate => "a `for` loop's update expression",
-                    };
-                    write!(
-                        f,
-                        "`{keyword}` cannot appear in {slot}; a loop is left from its body - move the `{keyword}` there"
-                    )
-                }
-                TirTypeError::InvalidCatchBindingType { type_name } => write!(
-                    f,
-                    "invalid catch binding type `{type_name}`; use a concrete type instead"
-                ),
-                TirTypeError::ThrowsContractViolation {
-                    declared,
-                    extra,
-                    unknown_help,
-                } => {
-                    write!(
-                        f,
-                        "declared throws is `{}`, but this function may also throw `{}`",
-                        declared.spell(vp),
-                        extra.spell(vp)
-                    )?;
-                    match unknown_help {
-                        Some(help) => f.write_str(&unknown_throws_violation_help(
-                            declared,
-                            help,
-                            &|ty: &Ty| ty.spell(vp),
-                        )),
-                        None => Ok(()),
-                    }
-                }
-                TirTypeError::CallbackThrowsContractViolation {
-                    callback_name,
-                    declared,
-                    concrete_throws,
-                } => {
-                    write!(
-                        f,
-                        "this body may throw through callback `{callback_name}`, but declared throws is `{}`. ",
-                        declared.spell(vp)
-                    )?;
-                    if let Some(concrete_throws) = concrete_throws {
-                        write!(
-                            f,
-                            "Add `throws {}` to the callback, catch the call, or make the callback non-throwing.",
-                            concrete_throws.spell(vp)
-                        )
-                    } else {
-                        write!(
-                            f,
-                            "The callback type does not say what it can throw. If `{callback_name}` is an infallible host callback, annotate it with `throws never`; otherwise catch the call or let the enclosing function declare/propagate the callback's throws."
-                        )
-                    }
-                }
-                TirTypeError::ExtraneousThrowsDeclaration { extra_types } => {
-                    write!(
-                        f,
-                        "extraneous throws declaration: {}",
-                        extra_types.join(", ")
-                    )
-                }
-                TirTypeError::ImpreciseUnknownThrows {
-                    inferred,
-                    needs_declaration,
-                } => match inferred {
-                    None => write!(
-                        f,
-                        "`throws unknown` is unnecessary: BAML infers thrown types automatically, and this function does not throw. Remove the declaration; write an explicit `throws` type only to bound what may escape"
-                    ),
-                    Some(inferred) => {
-                        let inferred = inferred.spell(vp);
-                        if *needs_declaration {
-                            write!(
-                                f,
-                                "`throws unknown` is imprecise: this function throws `{inferred}`; write `throws {inferred}`"
-                            )
-                        } else {
-                            write!(
-                                f,
-                                "`throws unknown` is imprecise: this function only throws `{inferred}`. BAML infers thrown types automatically, so remove the declaration; write `throws {inferred}` only to explicitly bound what may escape"
-                            )
-                        }
-                    }
-                },
-                TirTypeError::CannotInferTypeParameter { name } => {
-                    write!(f, "cannot infer type parameter `{name}`")
-                }
-                TirTypeError::CannotInferAssociatedType { name } => {
-                    write!(
-                        f,
-                        "cannot infer associated type `{name}`; write it on the pattern's interface"
-                    )
-                }
-                TirTypeError::ConflictingTypeArguments {
-                    name,
-                    first,
-                    second,
-                } => {
-                    write!(
-                        f,
-                        "cannot infer type parameter `{name}`: its arguments give it the conflicting types `{}` and `{}`; write the type argument or annotate the expected type",
-                        first.spell(vp),
-                        second.spell(vp)
-                    )
-                }
-                TirTypeError::WrongNumberOfTypeArgs {
-                    type_name,
-                    expected,
-                    got,
-                } => {
-                    write!(
-                        f,
-                        "type `{type_name}` expects {expected} type argument(s), got {got}"
-                    )
-                }
-                TirTypeError::WrongTypeArgArity {
-                    callee_name,
-                    expected,
-                    got,
-                } => {
-                    write!(
-                        f,
-                        "function `{callee_name}` expects {expected} type argument(s), got {got}"
-                    )
-                }
-                TirTypeError::ScopedTypeEscapesBlock { name, .. } => {
-                    let diagnostic =
-                        baml_compiler_diagnostics::runtime_type::scoped_type_escapes_block(
-                            name.as_str(),
-                        );
-                    f.write_str(diagnostic.message.as_str())
-                }
-                TirTypeError::TypeIsNotGeneric { type_name, kind } => {
-                    write!(
-                        f,
-                        "{kind} `{type_name}` is not generic and cannot take type arguments"
-                    )
-                }
-                TirTypeError::GenericFunctionValueNotSpecialized {
-                    name,
-                    reference,
-                    had_expected_type: true,
-                    generic_params,
-                    binding_name,
-                    function_shape,
-                    annotation_example,
-                    specialization_example,
-                    specialization_syntax_available,
-                } => write_generic_function_value_diagnostic(
-                    f,
-                    name,
-                    reference,
-                    true,
-                    generic_params,
-                    binding_name.as_ref(),
-                    function_shape.as_deref(),
-                    annotation_example.as_deref(),
-                    specialization_example.as_deref(),
-                    *specialization_syntax_available,
-                ),
-                TirTypeError::GenericFunctionValueNotSpecialized {
-                    name,
-                    reference,
-                    had_expected_type: false,
-                    generic_params,
-                    binding_name,
-                    function_shape,
-                    annotation_example,
-                    specialization_example,
-                    specialization_syntax_available,
-                } => write_generic_function_value_diagnostic(
-                    f,
-                    name,
-                    reference,
-                    false,
-                    generic_params,
-                    binding_name.as_ref(),
-                    function_shape.as_deref(),
-                    annotation_example.as_deref(),
-                    specialization_example.as_deref(),
-                    *specialization_syntax_available,
-                ),
-                TirTypeError::TypeParamShadowed {
-                    param_name,
-                    type_name,
-                    owner,
-                } => {
-                    write!(
-                        f,
-                        "type parameter `{param_name}` on method shadows the same parameter on {owner} `{type_name}`. \
-                    Please use a different name for the type parameter."
-                    )
-                }
-                TirTypeError::TypeParamShadowedImplParam { param_name } => {
-                    write!(
-                        f,
-                        "type parameter `{param_name}` on method shadows the same parameter on the enclosing `implements` block. \
-                    Please use a different name for the type parameter."
-                    )
-                }
-                TirTypeError::DuplicateGenericParam { name } => {
-                    write!(
-                        f,
-                        "generic type parameter `{name}` is declared more than once"
-                    )
-                }
-                TirTypeError::UnusedTypeAliasGenericParam { alias, param } => {
-                    write!(
-                        f,
-                        "unused generic type parameter `{param}` on type alias `{alias}`"
-                    )
-                }
-                TirTypeError::DuplicateAssociatedType { name } => {
-                    write!(
-                        f,
-                        "associated type `{name}` is declared more than once on this interface"
-                    )
-                }
-                TirTypeError::AssociatedTypeConflictsWithGenericParam { name } => {
-                    write!(
-                        f,
-                        "associated type `{name}` conflicts with the interface's generic parameter of the same name. \
-                    Please use a different name for one of them."
-                    )
-                }
-                TirTypeError::CannotInferLambdaParamType { param_name } => {
-                    write!(
-                        f,
-                        "cannot infer type of lambda parameter `{param_name}` — add a type annotation or provide context"
-                    )
-                }
-                TirTypeError::UnnecessaryOptionalChaining { expr, base } => {
-                    // e.g. "did you mean `a.b`? `a?.b` is unnecessary, because `a` cannot be null"
-                    // Build the rewrite from the base/suffix boundary so we strip the
-                    // diagnosed `?.`, not the first one in the string (which may be
-                    // inside a nested sub-expression like `foo(bar?.baz)?.qux`).
-                    let suffix = &expr[base.len()..];
-                    let dotted = if let Some(rest) = suffix.strip_prefix("?.(") {
-                        format!("{base}({rest}")
-                    } else if let Some(rest) = suffix.strip_prefix("?.[") {
-                        format!("{base}[{rest}")
-                    } else if let Some(rest) = suffix.strip_prefix("?.") {
-                        format!("{base}.{rest}")
-                    } else {
-                        // Fallback: should not happen, but be safe
-                        expr.replacen("?.", ".", 1)
-                    };
-                    write!(
-                        f,
-                        "did you mean `{dotted}`? `{expr}` is unnecessary, because `{base}` cannot be null"
-                    )
-                }
-                TirTypeError::UnnecessaryNullCoalesce { lhs, expr } => {
-                    // e.g. "did you mean `a`? `a ?? b` is unnecessary, because `a` cannot be null"
-                    write!(
-                        f,
-                        "did you mean `{lhs}`? `{expr}` is unnecessary, because `{lhs}` cannot be null"
-                    )
-                }
-                TirTypeError::SuggestNullCoalesce { lhs, rhs } => {
-                    // e.g. "did you mean `a ?? b`? BAML uses `??` instead of `||` for null coalescing"
-                    write!(
-                        f,
-                        "did you mean `{lhs} ?? {rhs}`? BAML uses `??` instead of `||` for null coalescing"
-                    )
-                }
-                TirTypeError::NullCoalesceWithNull { lhs } => {
-                    // e.g. "did you mean `a`? `... ?? null` is unnecessary because `a` is already nullable"
-                    write!(
-                        f,
-                        "did you mean `{lhs}`? `... ?? null` is unnecessary because `{lhs}` is already nullable"
-                    )
-                }
-                TirTypeError::NullableMemberAccess { base, member, expr } => {
-                    // member is ".name" or "[...]" — construct suggestion by inserting ?
-                    // e.g. base="a", member=".name" → "a?.name"
-                    // e.g. base="a", member="[...]" → "a?.[...]"
-                    let suggested = if member.starts_with('.') {
-                        format!("{base}?{member}")
-                    } else {
-                        format!("{base}?.{member}")
-                    };
-                    write!(
-                        f,
-                        "did you mean `{suggested}`? `{expr}` does not handle the case when `{base}` is null"
-                    )
-                }
-                TirTypeError::TaggedTagNotAFunction { name } => write!(
-                    f,
-                    "`{name}` is not a function — a tagged-template tag must be a function marked `//baml:tagged_string`"
-                ),
-                TirTypeError::TaggedTagNotMarked { name } => write!(
-                    f,
-                    "`{name}` is not a tagged-string function — only functions marked `//baml:tagged_string` can be used as a tagged-template tag"
-                ),
-                TirTypeError::TaggedTagBadBodyParam { name } => write!(
-                    f,
-                    "the first parameter of tagged-string function `{name}` must be `body: (...) -> baml.TaggedString`"
-                ),
-                // A value that is only ever `null` has nothing to coalesce:
-                // it is a unit expression, written for its effect.
-                TirTypeError::InterpolatedValueMaybeNull { ty: Ty::Null } => write!(
-                    f,
-                    "cannot interpolate a value of type `null`; to run the expression without rendering it, end it with `;`"
-                ),
-                TirTypeError::InterpolatedValueMaybeNull { ty } => write!(
-                    f,
-                    "cannot interpolate a value of type `{}` — it may be null; coalesce with `?? \"…\"` or unwrap it first",
-                    ty.spell(vp)
-                ),
-                TirTypeError::OutputFormatNotCalled => {
-                    write!(f, "`output_format` must be called; use `output_format()`")
-                }
-                TirTypeError::UncalledFunctionInCondition { name, .. } => {
-                    write!(f, "function `{name}` is always truthy")
-                }
-                TirTypeError::ConditionAlwaysConstant { ty, always_true } => {
-                    let (always, never) = if *always_true {
-                        ("truthy", "falsy")
-                    } else {
-                        ("falsy", "truthy")
-                    };
-                    write!(f, "this condition is always {always}")?;
-                    if let Some(ty) = ty {
-                        write!(
-                            f,
-                            ": a value of type `{}` can never be {never}",
-                            ty.spell(vp)
-                        )?;
-                    }
-                    Ok(())
-                }
-                TirTypeError::RoleMarkerInUntaggedTemplate { ty } => write!(
-                    f,
-                    "cannot interpolate `{}` into an untagged string; a role marker only starts a message when interpolated directly into a `prompt` template\nhelp: interpolate it in the `prompt` template itself (use `${{for}}` there to repeat turns), or use `.name` for the role's text",
-                    ty.spell(vp)
-                ),
-                TirTypeError::AmbiguousInterfaceMethod {
-                    class_name,
-                    method_name,
-                    sources,
-                    includes_inherent,
-                } => {
-                    let iface_list = sources
-                        .iter()
-                        .map(|n| format!("`{n}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    if *includes_inherent {
-                        let mut hints = vec![format!("{class_name}.{method_name}(obj)")];
-                        hints.extend(
-                            sources
-                                .iter()
-                                .map(|n| format!("obj.upcast<{n}>().{method_name}()")),
-                        );
-                        let hint = hints.join(" or ");
-                        write!(
-                            f,
-                            "method `{method_name}` on `{class_name}` is ambiguous between inherent \
-                             method `{class_name}.{method_name}` and interface(s) {iface_list} — use {hint}"
-                        )
-                    } else {
-                        let hint = sources
-                            .iter()
-                            .map(|n| format!("obj.upcast<{n}>().{method_name}()"))
-                            .collect::<Vec<_>>()
-                            .join(" or ");
-                        write!(
-                            f,
-                            "method `{method_name}` on class `{class_name}` is declared by \
-                         multiple interfaces: {iface_list}; unqualified calls will be \
-                        ambiguous — use {hint}"
-                        )
-                    }
-                }
-                TirTypeError::AmbiguousInterfaceField {
-                    class_name,
-                    field_name,
-                    sources,
-                } => {
-                    let iface_list = sources
-                        .iter()
-                        .map(|n| format!("`{n}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let hint = sources
-                        .iter()
-                        .map(|n| format!("obj.upcast<{n}>().{field_name}"))
-                        .collect::<Vec<_>>()
-                        .join(" or ");
-                    write!(
-                        f,
-                        "field `{field_name}` on class `{class_name}` is ambiguous because it is declared by multiple interfaces: {iface_list}; use {hint}"
-                    )
-                }
-                TirTypeError::InterfaceFieldRequiresProjection {
-                    class_name,
-                    field_name,
-                    interface_name,
-                } => write!(
-                    f,
-                    "field `{field_name}` is an interface field on `{interface_name}`, not a concrete field on class `{class_name}`; use obj.upcast<{interface_name}>().{field_name}"
-                ),
-                TirTypeError::InterfaceFieldRequiresQualifiedConstruction {
-                    field_name,
-                    qualified_name,
-                } => write!(
-                    f,
-                    "interface-qualified field `{field_name}` cannot be used in a class constructor; use class field `{qualified_name}`"
-                ),
-                TirTypeError::InvalidInterfaceUpcastTarget { target } => {
-                    write!(
-                        f,
-                        "`.upcast<T>()` target must be an interface, got `{}`",
-                        target.spell(vp)
-                    )
-                }
-                TirTypeError::InterfaceMemberRequiresReceiver {
-                    interface_name,
-                    member_name,
-                } => write!(
-                    f,
-                    "interface member `{member_name}` on `{interface_name}` must be accessed through a value; use value.upcast<{interface_name}>().{member_name}"
-                ),
-                TirTypeError::SelflessInstanceMember {
-                    interface_name,
-                    method_name,
-                } => match interface_name {
-                    Some(interface_name) => write!(
-                        f,
-                        "method `{method_name}` on interface `{interface_name}` has no `self` \
-                     receiver, so it cannot be called on a value — qualify the type instead: \
-                     `(SomeImplementor as {interface_name}).{method_name}(...)`"
-                    ),
-                    // No interface: a class-INHERENT static, whose spelling is the
-                    // owning type, not a qualifier.
-                    None => write!(
-                        f,
-                        "method `{method_name}` has no `self` receiver, so it cannot be called on \
-                     a value — qualify the type instead: `TypeName.{method_name}(...)`"
-                    ),
-                },
-                TirTypeError::ErasedSelfMethodValue {
-                    interface_name,
-                    method_name,
-                    self_ty,
-                } => write!(
-                    f,
-                    "cannot take `{interface_name}.{method_name}` as a function value with `Self` = \
-                 `{}`: the implementation is only known from a receiver at each call — \
-                 call the method directly, or name a concrete implementor \
-                 (`(SomeImplementor as {interface_name}).{method_name}`)",
-                    self_ty.spell(vp)
-                ),
-                TirTypeError::SelflessMethodNeedsConcreteSelf {
-                    interface_name,
-                    method_name,
-                    self_ty,
-                } => write!(
-                    f,
-                    "method `{method_name}` on interface `{interface_name}` has no `Self`-typed \
-                 parameter to dispatch on, so `Self` must be a concrete implementor type — \
-                 `{}` does not name one; write `(SomeImplementor as \
-                 {interface_name}).{method_name}`",
-                    self_ty.spell(vp)
-                ),
-                TirTypeError::InvalidSelfCallThroughInterface {
-                    interface_name,
-                    method_name,
-                    position,
-                } => {
-                    let position = match position {
-                        SelfCallPosition::Parameter => {
-                            "more than one parameter, or nested in a parameter"
-                        }
-                        SelfCallPosition::OptionalParameter => {
-                            "a parameter with a default, which a call may omit"
-                        }
-                        SelfCallPosition::NestedInReturn => {
-                            "its return/throws type, nested in a container (e.g. `Self[]`)"
-                        }
-                    };
-                    write!(
-                        f,
-                        "method `{method_name}` on interface `{interface_name}` uses `Self` in \
-                     {position}, so it requires a concrete `Self`, not an erased one (an \
-                     interface-existential or union)"
-                    )
-                }
-                TirTypeError::DefaultOnRequiredMethod {
-                    interface_name,
-                    method_name,
-                } => write!(
-                    f,
-                    "`default.{method_name}()` is invalid: method `{method_name}` on interface \
-                 `{interface_name}` has no default body"
-                ),
-                TirTypeError::BareDefaultKeyword => write!(
-                    f,
-                    "`default` may only be used to call an interface default method, as \
-                 `default.method(...)`"
-                ),
-                TirTypeError::TypeDoesNotImplementInterface {
-                    value_type,
-                    interface,
-                } => write!(
-                    f,
-                    "type `{}` does not implement interface `{}`",
-                    value_type.spell(vp),
-                    interface.spell(vp)
-                ),
-                TirTypeError::BlanketBoundNotSatisfied { value_type, bound } => write!(
-                    f,
-                    "type `{}` does not satisfy the bound `{}` required by the blanket \
-                 `implements` rule",
-                    value_type.spell(vp),
-                    bound.spell(vp)
-                ),
-                TirTypeError::AmbiguousImplementation {
-                    value_type,
-                    interface,
-                } => write!(
-                    f,
-                    "type annotations needed: more than one implementation could make type \
-                 `{}` implement `{}`",
-                    value_type.spell(vp),
-                    interface.spell(vp)
-                ),
-                TirTypeError::GenericBoundNotInterface { bound } => write!(
-                    f,
-                    "generic bound `{}` is not an interface; bounds must be interfaces",
-                    bound.spell(vp)
-                ),
-                TirTypeError::BuiltinInterfaceNotImplementable { interface } => write!(
-                    f,
-                    "`{}` is a compiler builtin and cannot be implemented by hand; \
-                 every function type implements it automatically",
-                    interface.spell(vp)
-                ),
-                TirTypeError::BuiltinInterfaceNotABound { interface } => write!(
-                    f,
-                    "`{}` cannot be used as a generic bound; use it as a value type \
-                 instead (e.g. `f: {}`)",
-                    interface.spell(vp),
-                    interface.spell(vp)
-                ),
-                TirTypeError::BoundedTypeArgNotConcrete { arg, bound } => {
-                    let bound = bound
-                        .iter()
-                        .map(|iface| iface.to_ty().spell(vp))
-                        .collect::<Vec<_>>()
-                        .join(" & ");
-                    write!(
-                        f,
-                        "type argument `{}` is not concrete; a type parameter bounded by `{bound}` \
-                     requires a concrete type that implements it (a union, an interface, \
-                     `unknown` or `never` has no single runtime type to dispatch on, and a \
-                     literal type is a subset of its concrete type, not one)",
-                        arg.spell(vp)
-                    )
-                }
-                TirTypeError::MissingAssociatedTypeBindings { interface, missing } => {
-                    let missing = missing
-                        .iter()
-                        .map(|name| format!("`{name}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    write!(
-                        f,
-                        "interface-existential type `{}` must specify its associated type(s) {missing} \
-                     (only associated types with a default may be omitted; an interface *bound* \
-                     `<T extends {}>` does not require them)",
-                        interface.spell(vp),
-                        interface.spell(vp),
-                    )
-                }
-                TirTypeError::InterfaceProjectionBase { interface, member } => {
-                    write!(
-                        f,
-                        "cannot project `{member}` directly off interface `{0}`: a projection's \
-                     base is an implementor type, a bounded type variable, or `Self` — to name \
-                     the interface explicitly, write a qualified projection \
-                     (`(Base as {0}).{member}`)",
-                        interface.spell(vp),
-                    )
-                }
-                TirTypeError::AmbiguousInterfacePatternBindings {
-                    interface,
-                    candidates,
-                } => {
-                    let candidates = candidates
-                        .iter()
-                        .map(|ty| format!("`{}`", ty.spell(vp)))
-                        .collect::<Vec<_>>()
-                        .join(" and ");
-                    write!(
-                        f,
-                        "cannot infer the associated type bindings for the bare interface pattern \
-                     `{interface} {{ … }}`: the scrutinee admits {candidates}; write the bindings \
-                     explicitly (`{interface}<…> {{ … }}`)",
-                        interface = interface.spell(vp),
-                    )
-                }
-                TirTypeError::MissingInterfaceMethod { interface, method } => {
-                    write!(
-                        f,
-                        "missing implementation of method `{method}` required by interface `{}`",
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::OutOfBodyImplementsInClassOnlyInterface {
-                    interface,
-                    in_class_only,
-                } => {
-                    if *in_class_only {
-                        write!(
-                            f,
-                            "interface `{}` is marked `//baml:in_class_only` and can only be \
-                             implemented in a class body, not out-of-body",
-                            interface.spell(vp)
-                        )
-                    } else {
-                        write!(
-                            f,
-                            "interface `{}` declares fields and can only be implemented in the \
-                             class body, not out-of-body",
-                            interface.spell(vp)
-                        )
-                    }
-                }
-                TirTypeError::RustClassImplementsCleanup { class_name } => write!(
-                    f,
-                    "rust class `{class_name}` cannot implement `baml.Cleanup`; use Rust `Drop` \
-                     for GC teardown and a regular `close(self)` method for `defer`, or wrap it \
-                     in an ordinary `class` for an async finalizer",
-                ),
-                TirTypeError::UnknownInterfaceMember { interface, member } => {
-                    write!(
-                        f,
-                        "`{member}` is not a method of interface `{}`",
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::MissingInterfaceField { interface, field } => {
-                    write!(
-                        f,
-                        "missing field `{field}` required by interface `{}` (add a class field named \
-                     `{field}` or link one with `{field} as <class_field>`)",
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::InterfaceFieldTypeMismatch {
-                    interface,
-                    field,
-                    expected,
-                    got,
-                } => {
-                    write!(
-                        f,
-                        "field `{field}` has type {}, but interface `{}` declares it as {}",
-                        got.spell(vp),
-                        interface.spell(vp),
-                        expected.spell(vp)
-                    )
-                }
-                TirTypeError::InterfaceMethodSignatureMismatch {
-                    interface,
-                    method,
-                    expected,
-                    got,
-                } => {
-                    write!(
-                        f,
-                        "method `{method}` has signature {}, which does not conform to interface `{}`'s \
-                     declared {}",
-                        got.spell(vp),
-                        interface.spell(vp),
-                        expected.spell(vp)
-                    )
-                }
-                TirTypeError::InterfaceMethodAddsGenericBound {
-                    interface,
-                    method,
-                    param,
-                    bound,
-                } => {
-                    write!(
-                        f,
-                        "method `{method}` requires `{param}: {}`, but interface `{}`'s `{method}` \
-                     declares no such bound — an implementation may not add requirements the \
-                     interface does not",
-                        bound.to_ty().spell(vp),
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::MissingRequiredInterface {
-                    interface,
-                    required,
-                } => {
-                    write!(
-                        f,
-                        "implementing `{}` also requires implementing `{}`",
-                        interface.spell(vp),
-                        required.to_ty().spell(vp)
-                    )
-                }
-                TirTypeError::ImplTargetNotInterface { name } => {
-                    write!(f, "`{name}` is not an interface and cannot be implemented")
-                }
-                TirTypeError::ImplTargetNotConcrete { target } => {
-                    write!(
-                        f,
-                        "cannot implement an interface for {} — the target must be a single concrete \
-                     type",
-                        target.spell(vp)
-                    )
-                }
-                TirTypeError::UnconstrainedImplTypeParam { name } => {
-                    write!(
-                        f,
-                        "generic parameter `{name}` is not constrained by the `for` type or interface \
-                     arguments, so it can never be inferred"
-                    )
-                }
-                TirTypeError::ImplViolatesOrphanRule {
-                    interface,
-                    uncovered_param,
-                } => match uncovered_param {
-                    Some(param) => write!(
-                        f,
-                        "orphan rule: implementing the foreign interface `{}` requires a local type \
-                     before the uncovered parameter `{param}`",
-                        interface.spell(vp)
-                    ),
-                    None => write!(
-                        f,
-                        "orphan rule: a foreign interface `{}` can only be implemented for a local type",
-                        interface.spell(vp)
-                    ),
-                },
-                TirTypeError::DefaultImplOrphan { interface } => write!(
-                    f,
-                    "orphan rule: `default implements` for `{}` may only be declared in the package that defines `{}`",
-                    interface.spell(vp),
-                    interface.spell(vp),
-                ),
-                TirTypeError::InvalidDefaultImplTarget { interface, reason } => write!(
-                    f,
-                    "invalid `default implements` for `{}`: {reason}",
-                    interface.spell(vp),
-                ),
-                TirTypeError::DefaultImplAbstractAssociatedType { interface, name } => write!(
-                    f,
-                    "`default implements` is not supported for `{}` because it declares associated type `{name}`",
-                    interface.spell(vp),
-                ),
-                TirTypeError::InherentMethodCollidesWithDefaultImpl {
-                    class_name,
-                    method_name,
-                    interface,
-                } => {
-                    let iface = interface.spell(vp);
-                    write!(
-                        f,
-                        "`{method_name}` cannot be declared as a direct method on `{class_name}` because `{iface}` provides a `default implements`; write `implements {iface} {{ ... }}` instead"
-                    )
-                }
-                TirTypeError::InvalidInlineTarget { name, reason } => {
-                    write!(f, "`inline function` `{name}` is not allowed: {reason}")
-                }
-                TirTypeError::RecursiveInlineFunction { cycle } => {
-                    let chain: Vec<&str> = cycle.iter().map(Name::as_str).collect();
-                    write!(
-                        f,
-                        "`inline function` cannot be recursive: {}",
-                        chain.join(" -> ")
-                    )
-                }
-                TirTypeError::CallSiteInlineFunctionValue { name, closure_hint } => write!(
-                    f,
-                    "`inline function` `{name}` depends on its call site (`__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE_NAME__`, or `reflect.Package.current()`) and cannot be used as a bare function value; wrap it in a closure to make the captured call site explicit: `{closure_hint}`"
-                ),
-                TirTypeError::UnknownInterfaceFieldLink { interface, field } => {
-                    write!(
-                        f,
-                        "interface `{}` has no field `{field}` to link",
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::UnknownClassFieldInInterfaceLink {
-                    class,
-                    interface,
-                    field,
-                } => {
-                    write!(
-                        f,
-                        "class `{class}` has no field `{field}` to link for interface `{}`",
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::DuplicateInterfaceFieldLink { interface, field } => {
-                    write!(
-                        f,
-                        "field `{field}` of interface `{}` is linked more than once",
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::UnknownAssociatedTypeBinding { interface, name } => {
-                    write!(
-                        f,
-                        "unknown associated type `{name}` for interface `{}`",
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::DuplicateAssociatedTypeBinding { interface, name } => {
-                    write!(
-                        f,
-                        "associated type `{name}` of interface `{}` is bound more than once",
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::MissingImplAssociatedTypeBinding { interface, name } => {
-                    write!(
-                        f,
-                        "missing associated type binding `{name}` for interface `{}` (add `type {name} = \
-                     …` to the implements block)",
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::AssociatedTypeBindingsOnImplementsTarget { interface } => {
-                    write!(
-                        f,
-                        "associated type bindings are not allowed on an `implements` target for `{}`; \
-                     bind them inside the block with `type Name = …`",
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::AssociatedTypeBindingViolatesBound {
-                    interface,
-                    name,
-                    binding,
-                    bound,
-                } => {
-                    write!(
-                        f,
-                        "associated type binding `{name}` = `{}` does not implement bound `{}` declared \
-                     by interface `{}`",
-                        binding.spell(vp),
-                        bound.to_ty().spell(vp),
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::SelfInInterfaceField { interface, field } => {
-                    write!(
-                        f,
-                        "`Self` is not allowed in the type of interface field `{field}` on `{}`; name \
-                     the interface itself for recursion",
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::SelfInAssociatedTypeDefault {
-                    interface,
-                    associated_type,
-                } => {
-                    write!(
-                        f,
-                        "`Self` is not allowed in the default for associated type `{associated_type}` \
-                     on `{}`: `Self` names each implementor, so it has no meaning where `{0}` is \
-                     used as an interface-existential type and the implementor is hidden. Drop the \
-                     default and let each `implements` block bind `{associated_type}` (uses as a \
-                     bound are unaffected; uses as an interface-existential type then write \
-                     `{0}<…, {associated_type} = …>`). A `Self.Assoc` projection is allowed",
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::InterfaceRequiresNonInterface { interface, target } => {
-                    write!(
-                        f,
-                        "interface `{}` cannot require `{}`, which is not an interface",
-                        interface.spell(vp),
-                        target.spell(vp)
-                    )
-                }
-                TirTypeError::InterfaceRequiresCycle { chain } => {
-                    let rendered = chain
-                        .iter()
-                        .map(Name::as_str)
-                        .collect::<Vec<_>>()
-                        .join(" → ");
-                    write!(f, "interface `requires` cycle: {rendered}")
-                }
-                TirTypeError::AssociatedTypeDefaultViolatesBound {
-                    interface,
-                    name,
-                    default,
-                    bound,
-                } => {
-                    write!(
-                        f,
-                        "associated type default `{name}` = `{}` does not implement bound `{}` declared \
-                     by interface `{}`",
-                        default.spell(vp),
-                        bound.to_ty().spell(vp),
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::CyclicImplHeader => write!(
-                    f,
-                    "a concrete associated-type projection in an impl header is illegal here (it \
-                 resolves through this impl); name the resolved type directly"
-                ),
-                TirTypeError::InterfaceMethodMissingThrows { interface, method } => {
-                    write!(
-                        f,
-                        "interface method `{method}` on `{}` must declare an explicit `throws` clause",
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::FunctionTypeMissingThrows => {
-                    write!(
-                        f,
-                        "function type must declare an explicit `throws` clause; add `throws never` \
-                     if calling it cannot throw"
-                    )
-                }
-                TirTypeError::JsonAttributesWithOverride { name, interface } => write!(
-                    f,
-                    "`{name}` implements `{interface}`, so its `@baml.json` tags would be \
-                     ignored. Remove the tags or the override"
-                ),
-                TirTypeError::UnknownTag { path } => {
-                    write!(f, "unknown tag `{path}`")
-                }
-                TirTypeError::TagNotAClass { path } => {
-                    write!(f, "`{path}` is not a class and cannot be used as a tag")
-                }
-                TirTypeError::TagGenericClassNotAllowed { tag } => {
-                    write!(
-                        f,
-                        "generic class `{}` cannot be used as a tag",
-                        tag.spell(vp)
-                    )
-                }
-                TirTypeError::TagWrongPosition {
-                    tag,
-                    required,
-                    implemented,
-                } => {
-                    if implemented.is_empty() {
-                        write!(f, "`{}` does not implement `{required}`", tag.spell(vp))
-                    } else {
-                        let list = implemented
-                            .iter()
-                            .map(|name| format!("`{name}`"))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        write!(f, "`{}` implements {list}, not `{required}`", tag.spell(vp))
-                    }
-                }
-                TirTypeError::DuplicateTag { tag, member } => match member {
-                    Some(member) => {
-                        write!(f, "duplicate tag `{}` on `{member}`", tag.spell(vp))
-                    }
-                    None => write!(f, "duplicate tag `{}`", tag.spell(vp)),
-                },
-                TirTypeError::TagArgNotConstant => {
-                    write!(f, "tag arguments must be compile-time constants")
-                }
-                TirTypeError::JsonAttributeSkipped { field } => write!(
-                    f,
-                    "`@sap.Skip` leaves `{field}` out of JSON, which its `@baml.json` role needs"
-                ),
-                TirTypeError::JsonFallbackNoTag { class } => write!(
-                    f,
-                    "`{class}` has a `@baml.json.Fallback` field, so it needs a literal field to \
-                     name the union's tag, such as `type: \"UNKNOWN\"`"
-                ),
-                TirTypeError::JsonFallbackOverlap { first, second } => write!(
-                    f,
-                    "no literal field tells `{}` from `{}`, so this union can't pick between \
-                     them. Give one of them a literal the other doesn't have",
-                    first.spell(vp),
-                    second.spell(vp)
-                ),
-                TirTypeError::JsonRestFieldType { attribute, field } => write!(
-                    f,
-                    "`{attribute}` needs a `map<string, json>` field, and `{field}` is not one"
-                ),
-                TirTypeError::JsonRestRenamed { attribute, field } => write!(
-                    f,
-                    "`{field}` holds keys of the object through `{attribute}`, so it has no key \
-                     for `@baml.json.Rename` to set"
-                ),
-                TirTypeError::JsonRestRepeated { class } => write!(
-                    f,
-                    "`{class}` can have only one `@baml.json.Flatten` or `@baml.json.Fallback` field"
-                ),
-                TirTypeError::JsonFallbackFieldNotLiteral { class, field } => write!(
-                    f,
-                    "`{class}` has a `@baml.json.Fallback` field, so its other fields must be \
-                     literals, and `{field}` is not one"
-                ),
-                TirTypeError::JsonFallbackUntaggedMember { fallback, member } => write!(
-                    f,
-                    "`{fallback}` is this union's `@baml.json.Fallback` member, but `{}` has no \
-                     literal field for its tag, so the union can't tell when an object is one. \
-                     Add a literal field such as `type: \"name\"`, or remove `@baml.json.Fallback`",
-                    member.spell(vp)
-                ),
-                TirTypeError::InitThrowNotHandled {
-                    declaration,
-                    thrown,
-                } => {
-                    write!(
-                        f,
-                        "global `{declaration}` can throw `{}` while it is initialized — globals \
-                     are evaluated once, at startup, and an uncaught throw there stops the \
-                     program from starting; if that is not intended, handle it in the \
-                     initializer with `catch`",
-                        thrown.spell(vp)
-                    )
-                }
-                TirTypeError::AssignmentToGlobal { name } => {
-                    write!(
-                        f,
-                        "cannot assign to global variable `{name}` — top-level bindings are set once, at \
-                     startup, and shared by every call, so they cannot be reassigned; \
-                     declare a local (`let x = {name};`) to work with a copy of the binding, \
-                     or change what it holds through its fields or elements"
-                    )
-                }
-                TirTypeError::ReturnOutsideFunctionBody { context } => match context {
-                    ReturnContext::GlobalInitializer { name } => write!(
-                        f,
-                        "`return` is not allowed in the initializer of global `{name}` — an \
-                         initializer is an expression, not a function body; its value is its \
-                         last expression (move early exits into a helper function)"
-                    ),
-                    ReturnContext::ParameterDefault => write!(
-                        f,
-                        "`return` is not allowed in a parameter default — a default is an \
-                         expression evaluated when the argument is omitted, not part of the \
-                         function body; its value is its last expression"
-                    ),
-                    ReturnContext::TagArgument => write!(
-                        f,
-                        "`return` is not allowed in a tag argument — tag arguments must be \
-                         compile-time constant expressions"
-                    ),
-                    ReturnContext::TemplateInterpolation => write!(
-                        f,
-                        "`return` is not allowed in a template interpolation — the \
-                         interpolation runs when the template is rendered, not as part of the \
-                         enclosing function; its value is its last expression"
-                    ),
-                },
-                TirTypeError::GlobalInitializationCycle { chain } => {
-                    let first = chain.first().map(Name::as_str).unwrap_or_default();
-                    let path = chain
-                        .iter()
-                        .map(|name| format!("`{name}`"))
-                        .collect::<Vec<_>>()
-                        .join(" → ");
-                    write!(
-                        f,
-                        "initialization cycle: global `{first}` needs its own value to be \
-                     initialized ({path}) — globals are initialized once, at startup, in \
-                     dependency order, and no order can satisfy a cycle"
+                         interface that declares `{member}`",
+                        t(union)
                     )
                 }
             }
-        })();
-        written.unwrap_or_else(|never| unreachable!("writing to a String cannot fail: {never}"));
-        out
+            Self::UnionMemberAssociatedTypeConflict {
+                union,
+                member,
+                is_method,
+                types,
+            } => {
+                let position = if *is_method {
+                    "a parameter's type"
+                } else {
+                    "its type"
+                };
+                format!(
+                    "member `{member}` cannot be used on `{}`: {position} depends on an \
+                     associated type its members bind differently ({}); narrow the union first",
+                    t(union),
+                    quoted(types.iter().map(|ty| t(ty)))
+                )
+            }
+            Self::ItemShadowsPackage { name } => format!(
+                "`{name}` is an item of this namespace, which shadows the package `{name}`: \
+                 the package cannot be reached by that name from here"
+            ),
+            Self::UnresolvedName { name, suggestions } => {
+                format!(
+                    "unresolved name: {name}{}",
+                    did_you_mean(suggestions.iter())
+                )
+            }
+            Self::ComputedGenericArgumentRequiresLetType { name } => {
+                runtime_type::computed_generic_argument_requires_let_type(name.as_str()).message
+            }
+            Self::BoundedLetTypeRequiresElse { name } => {
+                runtime_type::bounded_let_type_requires_else(name.as_str()).message
+            }
+            Self::LetTypePendingOperand => runtime_type::let_type_pending_operand().message,
+            Self::UnresolvedPropertyShorthand { name, suggestions } => format!(
+                "property shorthand `{name}` requires an in-scope value named `{name}`{}",
+                did_you_mean(
+                    suggestions
+                        .iter()
+                        .map(|suggestion| format!("{name}: {suggestion}"))
+                )
+            ),
+            Self::UnknownClassPropertyShorthand {
+                class_name,
+                name,
+                suggestions,
+            } => {
+                if suggestions.is_empty() {
+                    format!(
+                        "property shorthand `{name}` requires class `{}` to have a field named \
+                         `{name}`",
+                        t(class_name)
+                    )
+                } else {
+                    format!(
+                        "class `{}` has no field `{name}` for property shorthand{}",
+                        t(class_name),
+                        did_you_mean(suggestions.iter().map(|field| format!("{field}: {name}")))
+                    )
+                }
+            }
+            Self::CannotConstructReflectionKind { class_name } => {
+                runtime_type::cannot_construct_reflection_kind(&t(class_name)).message
+            }
+            Self::CannotConstructBuiltinCompanion {
+                class_name,
+                companion,
+            } => {
+                runtime_type::cannot_construct_builtin_companion(
+                    &t(class_name),
+                    companion.builtin,
+                    companion.origin,
+                    companion.carries_methods,
+                )
+                .message
+            }
+            Self::CannotConstructOpaqueClass { class_name } => format!(
+                "class `{}` cannot be built with a class literal: it is a `rust class`, \
+                 whose state only its own functions create",
+                t(class_name)
+            ),
+            Self::CannotConstructAlias { name, denotes } => format!(
+                "cannot construct `{name}`: it is an alias of `{}`, not a class",
+                t(denotes)
+            ),
+            Self::ConstructedTypeParameter { name } => {
+                format!("cannot construct `{name}`: it is a type parameter here, not a class")
+            }
+            Self::InvalidAssignmentTarget { path } => format!(
+                "invalid assignment target; `{path}` is not a variable, so it cannot be \
+                 assigned to"
+            ),
+            Self::MountedPackageCallUnsupported { path } => {
+                runtime_type::mounted_package_call_unsupported(path.as_str()).message
+            }
+            Self::InvalidRegexPattern {
+                kind,
+                message,
+                offset,
+            } => {
+                let headline = match kind {
+                    sys_regex::ErrorKind::Syntax => "invalid regex pattern",
+                    sys_regex::ErrorKind::Unsupported => "unsupported regex construct",
+                    sys_regex::ErrorKind::TooLarge => "regex pattern is too large",
+                };
+                match offset {
+                    Some(offset) => format!("{headline} at character {offset}: {message}"),
+                    None => format!("{headline}: {message}"),
+                }
+            }
+            Self::DeadCode { unreachable_count } => format!(
+                "unreachable code: {unreachable_count} statement(s) after diverging statement"
+            ),
+            Self::UnitExpected { context, found } => {
+                let (before, after) = context.around_found();
+                format!("{before}`{}`{after}", t(found))
+            }
+            Self::NotCallable { ty } => {
+                format!("`{}` is not a function — it cannot be called", t(ty))
+            }
+            Self::NotIterable { ty } => format!("cannot iterate over type `{}`", t(ty)),
+            Self::ExplicitCleanupCall => {
+                "cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers \
+                 are invoked automatically by the garbage collector"
+                    .to_string()
+            }
+            Self::InvalidSpreadOperand { ty, container } => {
+                let noun = container.noun();
+                format!(
+                    "cannot spread a value of type `{}` into a {noun}: the operand of `...` must \
+                     be a {noun}{}",
+                    t(ty),
+                    container.advice(ty)
+                )
+            }
+            Self::SpreadTypeMismatch {
+                container,
+                expected,
+                got,
+            } => {
+                let noun = container.noun();
+                format!(
+                    "expected `{}`, found `{}`: every {} of the spread {noun} must fit the \
+                     {noun} being built",
+                    t(expected),
+                    t(got),
+                    container.contribution()
+                )
+            }
+            Self::NotIndexable { ty } => {
+                let advice = if matches!(ty, Ty::Tuple(_)) {
+                    "; tuples use fixed dot slots such as `.0`; use `reflect.Tuple.get_element` \
+                     for a runtime-selected slot"
+                } else {
+                    ""
+                };
+                format!("type `{}` is not indexable{advice}", t(ty))
+            }
+            Self::UnknownClassField {
+                class_name,
+                field_name,
+                suggestions,
+            }
+            | Self::UnknownClassPatternField {
+                class_name,
+                field_name,
+                suggestions,
+            } => format!(
+                "class `{}` has no field `{field_name}`{}",
+                t(class_name),
+                did_you_mean(suggestions)
+            ),
+            Self::MissingRequiredClassFields {
+                class_name,
+                field_names,
+            } => {
+                let noun = if field_names.len() == 1 {
+                    "field"
+                } else {
+                    "fields"
+                };
+                format!(
+                    "class `{}` is missing required {noun}: {}",
+                    t(class_name),
+                    quoted(field_names)
+                )
+            }
+            Self::InvalidMapKeyType { key } => {
+                format!("map keys must implement `baml.Hash`; got `{}`", t(key))
+            }
+            Self::InvalidBinaryOp { op, lhs, rhs } => format!(
+                "operator `{op}` cannot be applied to `{}` and `{}`",
+                t(lhs),
+                t(rhs)
+            ),
+            Self::OrderingDifferentTypes { op, lhs, rhs } => format!(
+                "cannot order `{}` and `{}` with `{op}`: ordering requires both operands \
+                 to have the same type",
+                t(lhs),
+                t(rhs)
+            ),
+            Self::OrderingRequiresCompare { op, ty } => format!(
+                "`{}` does not implement `Compare`, so it cannot be ordered with `{op}`",
+                t(ty)
+            ),
+            Self::ComparisonAlwaysDisjoint { op, lhs, rhs } => {
+                let always = matches!(op, baml_compiler2_ast::BinaryOp::Ne);
+                format!(
+                    "`{}` and `{}` share no value, so this comparison is always {always}",
+                    t(lhs),
+                    t(rhs)
+                )
+            }
+            Self::InvalidUnaryOp { op, operand } => {
+                format!("operator `{op}` cannot be applied to `{}`", t(operand))
+            }
+            Self::NonInterfaceProjectionQualifier => {
+                "qualified associated type projection must use an interface".to_string()
+            }
+            Self::WildcardInProjectionSubject => {
+                "`_` is not allowed in the subject of an associated-type projection: \
+                 the subject decides which interface declares the member, so write it out"
+                    .to_string()
+            }
+            Self::CannotInferType => "type inference failed; write the type explicitly".to_string(),
+            Self::ReceiverTypeMustBeKnown { member } => format!(
+                "type annotations needed: the type of this value must be known \
+                 before accessing `{member}`"
+            ),
+            Self::TypeMustBeKnown { full_type } => {
+                format!("type annotations needed\nfull type: `{}`", t(full_type))
+            }
+            Self::UnknownAssociatedType { member, container } => {
+                format!("unknown associated type `{member}` for {}", t(container))
+            }
+            Self::AmbiguousAssociatedTypeProjection { member, candidates } => format!(
+                "ambiguous associated type `{member}`: declared by multiple interfaces \
+                 ({}); qualify the projection with `(... as Interface).{member}`",
+                quoted(candidates.iter().map(|candidate| t(candidate)))
+            ),
+            Self::UnresolvedType { name, suggestions } => {
+                format!(
+                    "unresolved type: {name}{}",
+                    did_you_mean(suggestions.iter())
+                )
+            }
+            Self::ArgumentCountMismatch { expected, got } => {
+                format!("expected {expected} argument(s), got {got}")
+            }
+            Self::FunctionFieldNeedsParens => {
+                "calling a function-valued member requires parentheses: \
+                 use `(obj.f)(...)` or `(t.0)(...)`"
+                    .to_string()
+            }
+            Self::TupleElementNotAssignable => {
+                "cannot assign to a tuple field: tuples are immutable; build a new tuple instead"
+                    .to_string()
+            }
+            Self::TupleIndexOutOfRange {
+                index,
+                tuple,
+                variant,
+            } => {
+                let place = match variant {
+                    Some(variant) => format!(
+                        "`{}`, a variant of `{}`: every tuple variant must have the slot",
+                        t(variant),
+                        t(tuple)
+                    ),
+                    None => format!("`{}`", t(tuple)),
+                };
+                let arity = match tuple {
+                    Ty::Tuple(slots) => format!(" (arity {})", slots.len()),
+                    _ => String::new(),
+                };
+                let hint = if *index < 0 {
+                    "; tuple indices start at 0"
+                } else {
+                    ""
+                };
+                format!("tuple slot {index} is out of range for {place}{arity}{hint}")
+            }
+            Self::TupleTypeTestNeverMatches { scrutinee, tested } => format!(
+                "this pattern tests whether the tuple's type is `{}`, which can never \
+                 match a `{}`; to compare values use `==`, or add a binding or `_` to \
+                 destructure the tuple",
+                t(tested),
+                t(scrutinee)
+            ),
+            Self::PositionalArgumentAfterNamed => {
+                "positional arguments cannot appear after named arguments".to_string()
+            }
+            Self::DuplicateNamedArgument { name } => format!("duplicate named argument `{name}`"),
+            Self::UnknownNamedArgument { name } => format!("unknown named argument `{name}`"),
+            Self::TraceUnsupportedCall => {
+                "`$trace` is not supported on native, host, or compiler-intrinsic calls".to_string()
+            }
+            Self::DefaultedParamPassedPositionally { name } => {
+                format!("defaulted parameter `{name}` must be passed by name")
+            }
+            Self::MissingRequiredArgument { name } => format!("missing required argument `{name}`"),
+            Self::RequiredParamAfterDefault { name } => {
+                format!("required parameter `{name}` cannot appear after a defaulted parameter")
+            }
+            Self::SelfParamDefault => "`self` cannot have a default value".to_string(),
+            Self::SelfParamOutsideMethod => {
+                "`self` is the receiver of a method; this function is not declared in a \
+                 class, interface or `implements` block"
+                    .to_string()
+            }
+            Self::DefaultParamForwardReference { param, referenced } => format!(
+                "default for parameter `{param}` cannot reference later parameter `{referenced}`"
+            ),
+            Self::ImplicitUnit {
+                form,
+                expected,
+                admits_unit,
+            } => {
+                let (before, after) = form.around_expected(*admits_unit);
+                format!("{before}`{}`{after}", t(expected))
+            }
+            Self::AliasCycle { name } => format!("recursive type alias cycle: {name}"),
+            Self::NonExhaustiveMatch {
+                scrutinee_type,
+                missing_cases,
+            } => format!(
+                "non-exhaustive match on `{}`; missing: {}",
+                t(scrutinee_type),
+                missing_cases.join(", ")
+            ),
+            Self::NonExhaustiveCatchAll {
+                keyword,
+                caught_type,
+                missing_cases,
+            } => format!(
+                "non-exhaustive {keyword} on `{}`; missing: {}",
+                t(caught_type),
+                missing_cases.join(", ")
+            ),
+            Self::UnreachableArm => "unreachable arm".to_string(),
+            Self::OrPatternBindingTypeMismatch {
+                name,
+                first_type,
+                other_type,
+            } => format!(
+                "Or-pattern alternatives bind `{name}` with conflicting types: `{}` vs `{}`",
+                t(first_type),
+                t(other_type)
+            ),
+            Self::GenericClassDestructureRequiresTypeArgs { class_name } => format!(
+                "generic class destructure `{class_name} {{ ... }}` must specify type arguments"
+            ),
+            Self::RestSubPatternNotBinding => "rest pattern `..` can only carry a binding; \
+                 write `..let name` or `..let name: T[]`"
+                .to_string(),
+            Self::RefutablePatternInLet { context } => format!(
+                "refutable pattern in {} binding; refutable patterns belong in `match`",
+                context.as_str()
+            ),
+            Self::LetElseMustDiverge { got } => format!(
+                "`let … else` requires a diverging else block \
+                 (`return`, `throw`, `break`, or `continue`); got `{}`",
+                t(got)
+            ),
+            Self::DeferControlFlowEscape { keyword } => format!(
+                "`{keyword}` cannot leave a `defer` body; \
+                 only `throw` may propagate out of a defer"
+            ),
+            Self::LoopControlOutsideLoop { keyword, barrier } => {
+                let problem = match barrier {
+                    LoopControlBarrier::NoLoop => "outside of a loop",
+                    LoopControlBarrier::Lambda => "cannot leave a loop from inside a lambda body",
+                    LoopControlBarrier::Template => {
+                        "cannot leave a loop from inside a template interpolation"
+                    }
+                };
+                format!("`{keyword}` {problem}")
+            }
+            Self::LoopControlInLoopHeader { keyword, slot } => {
+                let slot = match slot {
+                    LoopHeaderSlot::WhileCondition => "a `while` condition",
+                    LoopHeaderSlot::WhileLetScrutinee => "a `while let` scrutinee",
+                    LoopHeaderSlot::ForUpdate => "a `for` loop's update expression",
+                };
+                format!(
+                    "`{keyword}` cannot appear in {slot}; \
+                     a loop is left from its body - move the `{keyword}` there"
+                )
+            }
+            Self::ThrowsContractViolation {
+                declared,
+                extra,
+                unknown_help,
+            } => {
+                let help = match unknown_help {
+                    Some(help) => unknown_throws_violation_help(declared, help, &|ty| t(ty)),
+                    None => String::new(),
+                };
+                format!(
+                    "declared throws is `{}`, but this function may also throw `{}`{help}",
+                    t(declared),
+                    t(extra)
+                )
+            }
+            Self::CallbackThrowsContractViolation {
+                callback_name,
+                declared,
+                concrete_throws,
+            } => {
+                let remedy = match concrete_throws {
+                    Some(throws) => format!(
+                        "Add `throws {}` to the callback, catch the call, \
+                         or make the callback non-throwing.",
+                        t(throws)
+                    ),
+                    None => format!(
+                        "The callback type does not say what it can throw. \
+                         If `{callback_name}` is an infallible host callback, \
+                         annotate it with `throws never`; otherwise catch the call \
+                         or let the enclosing function declare/propagate the callback's throws."
+                    ),
+                };
+                format!(
+                    "this body may throw through callback `{callback_name}`, \
+                     but declared throws is `{}`. {remedy}",
+                    t(declared)
+                )
+            }
+            Self::ExtraneousThrowsDeclaration { extra_types } => {
+                format!("extraneous throws declaration: {}", extra_types.join(", "))
+            }
+            Self::ImpreciseUnknownThrows {
+                inferred,
+                needs_declaration,
+            } => match inferred.as_ref().map(|inferred| t(inferred)) {
+                None => "`throws unknown` is unnecessary: BAML infers thrown types automatically, \
+                         and this function does not throw. Remove the declaration; \
+                         write an explicit `throws` type only to bound what may escape"
+                    .to_string(),
+                Some(inferred) if *needs_declaration => format!(
+                    "`throws unknown` is imprecise: this function throws `{inferred}`; \
+                     write `throws {inferred}`"
+                ),
+                Some(inferred) => format!(
+                    "`throws unknown` is imprecise: this function only throws `{inferred}`. \
+                     BAML infers thrown types automatically, so remove the declaration; \
+                     write `throws {inferred}` only to explicitly bound what may escape"
+                ),
+            },
+            Self::CannotInferTypeParameter { name } => {
+                format!("cannot infer type parameter `{name}`")
+            }
+            Self::CannotInferAssociatedType { name } => format!(
+                "cannot infer associated type `{name}`; write it on the pattern's interface"
+            ),
+            Self::ConflictingTypeArguments {
+                name,
+                first,
+                second,
+            } => format!(
+                "cannot infer type parameter `{name}`: its arguments give it the conflicting \
+                 types `{}` and `{}`; write the type argument or annotate the expected type",
+                t(first),
+                t(second)
+            ),
+            Self::WrongNumberOfTypeArgs {
+                type_name,
+                expected,
+                got,
+            } => format!("type `{type_name}` expects {expected} type argument(s), got {got}"),
+            Self::WrongTypeArgArity {
+                callee_name,
+                expected,
+                got,
+            } => format!("function `{callee_name}` expects {expected} type argument(s), got {got}"),
+            Self::ScopedTypeEscapesBlock { name, .. } => {
+                runtime_type::scoped_type_escapes_block(name.as_str()).message
+            }
+            Self::GenericFunctionValueNotSpecialized {
+                name,
+                reference,
+                had_expected_type,
+                generic_params,
+                binding_name,
+                function_shape,
+                annotation_example,
+                specialization_example,
+                specialization_syntax_available,
+            } => {
+                let params = join_names(generic_params, ", ");
+                let problem = match binding_name {
+                    _ if *had_expected_type => format!(
+                        "cannot determine every type argument for generic function `{name}` \
+                         from the expected function type."
+                    ),
+                    Some(binding) => format!(
+                        "generic function `{name}` needs concrete type arguments \
+                         before it can be stored in `{binding}`."
+                    ),
+                    None => format!(
+                        "generic function `{name}` needs concrete type arguments \
+                         before it can be used as a value."
+                    ),
+                };
+                let specialize = match specialization_example {
+                    Some(args) => {
+                        format!("Specialize it explicitly, for example `{reference}<{args}>`.")
+                    }
+                    None if *specialization_syntax_available => format!(
+                        "Specialize it explicitly by choosing concrete types for {params}; \
+                         each type must satisfy its declared bounds."
+                    ),
+                    None => format!(
+                        "This reference form cannot take type arguments as a stored value; \
+                         choose concrete types for {params} with a function type annotation \
+                         instead."
+                    ),
+                };
+                // Ends in a space, since there may be nothing to say here.
+                let annotate = match (binding_name, annotation_example, function_shape) {
+                    (Some(binding), Some(example), _) => format!(
+                        "Or write the concrete function type after the binding name: \
+                         `let {binding}: {example} = {reference}`. "
+                    ),
+                    (Some(binding), None, Some(shape)) => format!(
+                        "Or write the concrete function type after the binding name, \
+                         using `{shape}` as the shape and replacing {params} with the types \
+                         you want: `let {binding}: ... = {reference}`. "
+                    ),
+                    (None, Some(example), _) => format!(
+                        "Bind it first with a concrete function type: \
+                         `let function_value: {example} = {reference}`. "
+                    ),
+                    (None, None, Some(shape)) => format!(
+                        "A concrete annotation can use `{shape}` as its shape; \
+                         replace {params} with the types you want. "
+                    ),
+                    (_, None, None) => String::new(),
+                };
+                format!(
+                    "{problem} {specialize} {annotate}Calling `{reference}(...)` directly works \
+                     only when that call's arguments or expected result determine every type \
+                     argument"
+                )
+            }
+            Self::TypeParamShadowed {
+                param_name,
+                type_name,
+                owner,
+            } => format!(
+                "type parameter `{param_name}` on method shadows the same parameter on {owner} \
+                 `{type_name}`. Please use a different name for the type parameter."
+            ),
+            Self::TypeParamShadowedImplParam { param_name } => format!(
+                "type parameter `{param_name}` on method shadows the same parameter on the \
+                 enclosing `implements` block. Please use a different name for the type parameter."
+            ),
+            Self::DuplicateGenericParam { name } => {
+                format!("generic type parameter `{name}` is declared more than once")
+            }
+            Self::UnusedTypeAliasGenericParam { alias, param } => {
+                format!("unused generic type parameter `{param}` on type alias `{alias}`")
+            }
+            Self::CannotInferLambdaParamType { param_name } => format!(
+                "cannot infer type of lambda parameter `{param_name}` — add a type annotation or \
+                 provide context"
+            ),
+            Self::UnnecessaryOptionalChaining { expr, base } => {
+                // Rewrite from the base/suffix boundary so we strip the diagnosed `?.`, not the
+                // first one in the string (which may be inside a nested sub-expression like
+                // `foo(bar?.baz)?.qux`).
+                let suffix = &expr[base.len()..];
+                let dotted = if let Some(rest) = suffix.strip_prefix("?.(") {
+                    format!("{base}({rest}")
+                } else if let Some(rest) = suffix.strip_prefix("?.[") {
+                    format!("{base}[{rest}")
+                } else if let Some(rest) = suffix.strip_prefix("?.") {
+                    format!("{base}.{rest}")
+                } else {
+                    // Should not happen, but be safe.
+                    expr.replacen("?.", ".", 1)
+                };
+                format!(
+                    "did you mean `{dotted}`? `{expr}` is unnecessary, because `{base}` cannot be \
+                     null"
+                )
+            }
+            Self::TaggedTagNotAFunction { name } => format!(
+                "`{name}` is not a function — a tagged-template tag must be a function marked \
+                 `//baml:tagged_string`"
+            ),
+            Self::TaggedTagNotMarked { name } => format!(
+                "`{name}` is not a tagged-string function — only functions marked \
+                 `//baml:tagged_string` can be used as a tagged-template tag"
+            ),
+            Self::TaggedTagBadBodyParam { name } => format!(
+                "the first parameter of tagged-string function `{name}` must be \
+                 `body: (...) -> baml.TaggedString`"
+            ),
+            // A value that is only ever `null` has nothing to coalesce:
+            // it is a unit expression, written for its effect.
+            Self::InterpolatedValueMaybeNull { ty: Ty::Null } => {
+                "cannot interpolate a value of type `null`; to run the expression without \
+                 rendering it, end it with `;`"
+                    .to_string()
+            }
+            Self::InterpolatedValueMaybeNull { ty } => format!(
+                "cannot interpolate a value of type `{}` — it may be null; coalesce with \
+                 `?? \"…\"` or unwrap it first",
+                t(ty)
+            ),
+            Self::OutputFormatNotCalled => {
+                "`output_format` must be called; use `output_format()`".to_string()
+            }
+            Self::UncalledFunctionInCondition { name, .. } => {
+                format!("function `{name}` is always truthy")
+            }
+            Self::ConditionAlwaysConstant { ty, always_true } => {
+                let (always, never) = if *always_true {
+                    ("truthy", "falsy")
+                } else {
+                    ("falsy", "truthy")
+                };
+                let reason = match ty {
+                    Some(ty) => format!(": a value of type `{}` can never be {never}", t(ty)),
+                    None => String::new(),
+                };
+                format!("this condition is always {always}{reason}")
+            }
+            Self::RoleMarkerInUntaggedTemplate { ty } => format!(
+                "cannot interpolate `{}` into an untagged string; a role marker only starts a \
+                 message when interpolated directly into a `prompt` template\n\
+                 help: interpolate it in the `prompt` template itself (use `${{for}}` there to \
+                 repeat turns), or use `.name` for the role's text",
+                t(ty)
+            ),
+            Self::AmbiguousInterfaceMethod {
+                class_name,
+                method_name,
+                sources,
+                includes_inherent,
+            } => {
+                let interfaces = quoted(sources);
+                let problem = if *includes_inherent {
+                    format!(
+                        "`{class_name}` is ambiguous between inherent method \
+                         `{class_name}.{method_name}` and interface(s) {interfaces}"
+                    )
+                } else {
+                    format!(
+                        "class `{class_name}` is declared by multiple interfaces: {interfaces}; \
+                         unqualified calls will be ambiguous"
+                    )
+                };
+                let hint = includes_inherent
+                    .then(|| format!("{class_name}.{method_name}(obj)"))
+                    .into_iter()
+                    .chain(
+                        sources
+                            .iter()
+                            .map(|source| format!("obj.upcast<{source}>().{method_name}()")),
+                    )
+                    .collect::<Vec<_>>()
+                    .join(" or ");
+                format!("method `{method_name}` on {problem} — use {hint}")
+            }
+            Self::AmbiguousInterfaceField {
+                class_name,
+                field_name,
+                sources,
+            } => {
+                let interfaces = quoted(sources);
+                let hint = sources
+                    .iter()
+                    .map(|source| format!("obj.upcast<{source}>().{field_name}"))
+                    .collect::<Vec<_>>()
+                    .join(" or ");
+                format!(
+                    "field `{field_name}` on class `{class_name}` is ambiguous because it is \
+                     declared by multiple interfaces: {interfaces}; use {hint}"
+                )
+            }
+            Self::InterfaceFieldRequiresProjection {
+                class_name,
+                field_name,
+                interface_name,
+            } => format!(
+                "field `{field_name}` is an interface field on `{interface_name}`, not a concrete \
+                 field on class `{class_name}`; use obj.upcast<{interface_name}>().{field_name}"
+            ),
+            Self::InterfaceFieldRequiresQualifiedConstruction {
+                field_name,
+                qualified_name,
+            } => format!(
+                "interface-qualified field `{field_name}` cannot be used in a class constructor; \
+                 use class field `{qualified_name}`"
+            ),
+            Self::InvalidInterfaceUpcastTarget { target } => format!(
+                "`.upcast<T>()` target must be an interface, got `{}`",
+                t(target)
+            ),
+            Self::SelflessInstanceMember {
+                interface_name,
+                method_name,
+            } => {
+                let (owner, qualifier) = match interface_name {
+                    Some(interface) => (
+                        format!(" on interface `{interface}`"),
+                        format!("(SomeImplementor as {interface})"),
+                    ),
+                    // No interface: a class-INHERENT static, whose spelling is the
+                    // owning type, not a qualifier.
+                    None => (String::new(), "TypeName".to_string()),
+                };
+                format!(
+                    "method `{method_name}`{owner} has no `self` receiver, so it cannot be called \
+                     on a value — qualify the type instead: `{qualifier}.{method_name}(...)`"
+                )
+            }
+            Self::ErasedSelfMethodValue {
+                interface_name,
+                method_name,
+                self_ty,
+            } => format!(
+                "cannot take `{interface_name}.{method_name}` as a function value with `Self` = \
+                 `{}`: the implementation is only known from a receiver at each call — \
+                 call the method directly, or name a concrete implementor \
+                 (`(SomeImplementor as {interface_name}).{method_name}`)",
+                t(self_ty)
+            ),
+            Self::SelflessMethodNeedsConcreteSelf {
+                interface_name,
+                method_name,
+                self_ty,
+            } => format!(
+                "method `{method_name}` on interface `{interface_name}` has no `Self`-typed \
+                 parameter to dispatch on, so `Self` must be a concrete implementor type — \
+                 `{}` does not name one; write `(SomeImplementor as \
+                 {interface_name}).{method_name}`",
+                t(self_ty)
+            ),
+            Self::InvalidSelfCallThroughInterface {
+                interface_name,
+                method_name,
+                position,
+            } => {
+                let position = match position {
+                    SelfCallPosition::Parameter => {
+                        "more than one parameter, or nested in a parameter"
+                    }
+                    SelfCallPosition::OptionalParameter => {
+                        "a parameter with a default, which a call may omit"
+                    }
+                    SelfCallPosition::NestedInReturn => {
+                        "its return/throws type, nested in a container (e.g. `Self[]`)"
+                    }
+                };
+                format!(
+                    "method `{method_name}` on interface `{interface_name}` uses `Self` in \
+                     {position}, so it requires a concrete `Self`, not an erased one (an \
+                     interface-existential or union)"
+                )
+            }
+            Self::TypeDoesNotImplementInterface {
+                value_type,
+                interface,
+            } => format!(
+                "type `{}` does not implement interface `{}`",
+                t(value_type),
+                t(interface)
+            ),
+            Self::BlanketBoundNotSatisfied { value_type, bound } => format!(
+                "type `{}` does not satisfy the bound `{}` required by the blanket \
+                 `implements` rule",
+                t(value_type),
+                t(bound)
+            ),
+            Self::AmbiguousImplementation {
+                value_type,
+                interface,
+            } => format!(
+                "type annotations needed: more than one implementation could make type \
+                 `{}` implement `{}`",
+                t(value_type),
+                t(interface)
+            ),
+            Self::GenericBoundNotInterface { bound } => format!(
+                "generic bound `{}` is not an interface; bounds must be interfaces",
+                t(bound)
+            ),
+            Self::BuiltinInterfaceNotImplementable { interface } => format!(
+                "`{}` is a compiler builtin and cannot be implemented by hand; \
+                 every function type implements it automatically",
+                t(interface)
+            ),
+            Self::BuiltinInterfaceNotABound { interface } => format!(
+                "`{0}` cannot be used as a generic bound; use it as a value type \
+                 instead (e.g. `f: {0}`)",
+                t(interface)
+            ),
+            Self::BoundedTypeArgNotConcrete { arg, bound } => {
+                let bound = bound
+                    .iter()
+                    .map(|interface| t(interface))
+                    .collect::<Vec<_>>()
+                    .join(" & ");
+                format!(
+                    "type argument `{}` is not concrete; a type parameter bounded by `{bound}` \
+                     requires a concrete type that implements it (a union, an interface, \
+                     `unknown` or `never` has no single runtime type to dispatch on, and a \
+                     literal type is a subset of its concrete type, not one)",
+                    t(arg)
+                )
+            }
+            Self::MissingAssociatedTypeBindings { interface, missing } => format!(
+                "interface-existential type `{0}` must specify its associated type(s) {1} \
+                 (only associated types with a default may be omitted; an interface *bound* \
+                 `<T extends {0}>` does not require them)",
+                t(interface),
+                quoted(missing)
+            ),
+            Self::InterfaceProjectionBase { interface, member } => format!(
+                "cannot project `{member}` directly off interface `{0}`: a projection's \
+                 base is an implementor type, a bounded type variable, or `Self` — to name \
+                 the interface explicitly, write a qualified projection \
+                 (`(Base as {0}).{member}`)",
+                t(interface)
+            ),
+            Self::MissingInterfaceMethod { interface, method } => format!(
+                "missing implementation of method `{method}` required by interface `{}`",
+                t(interface)
+            ),
+            Self::OutOfBodyImplementsInClassOnlyInterface {
+                interface,
+                in_class_only,
+            } => {
+                let restriction = if *in_class_only {
+                    "is marked `//baml:in_class_only` and can only be implemented in a"
+                } else {
+                    "declares fields and can only be implemented in the"
+                };
+                format!(
+                    "interface `{}` {restriction} class body, not out-of-body",
+                    t(interface)
+                )
+            }
+            Self::RustClassImplementsCleanup { class_name } => format!(
+                "rust class `{class_name}` cannot implement `baml.Cleanup`; use Rust `Drop` \
+                 for GC teardown and a regular `close(self)` method for `defer`, or wrap it \
+                 in an ordinary `class` for an async finalizer"
+            ),
+            Self::UnknownInterfaceMember { interface, member } => {
+                format!("`{member}` is not a method of interface `{}`", t(interface))
+            }
+            Self::MissingInterfaceField { interface, field } => format!(
+                "missing field `{field}` required by interface `{}` (add a class field named \
+                 `{field}` or link one with `{field} as <class_field>`)",
+                t(interface)
+            ),
+            Self::InterfaceFieldTypeMismatch {
+                interface,
+                field,
+                expected,
+                got,
+            } => format!(
+                "field `{field}` has type {}, but interface `{}` declares it as {}",
+                t(got),
+                t(interface),
+                t(expected)
+            ),
+            Self::InterfaceMethodSignatureMismatch {
+                interface,
+                method,
+                expected,
+                got,
+            } => format!(
+                "method `{method}` has signature {}, which does not conform to interface `{}`'s \
+                 declared {}",
+                t(got),
+                t(interface),
+                t(expected)
+            ),
+            Self::InterfaceMethodAddsGenericBound {
+                interface,
+                method,
+                param,
+                bound,
+            } => format!(
+                "method `{method}` requires `{param}: {}`, but interface `{}`'s `{method}` \
+                 declares no such bound — an implementation may not add requirements the \
+                 interface does not",
+                t(bound),
+                t(interface)
+            ),
+            Self::MissingRequiredInterface {
+                interface,
+                required,
+            } => format!(
+                "implementing `{}` also requires implementing `{}`",
+                t(interface),
+                t(required)
+            ),
+            Self::ImplTargetNotInterface { name } => {
+                format!("`{name}` is not an interface and cannot be implemented")
+            }
+            Self::ImplTargetNotConcrete { target } => format!(
+                "cannot implement an interface for {} — the target must be a single concrete type",
+                t(target)
+            ),
+            Self::UnconstrainedImplTypeParam { name } => format!(
+                "generic parameter `{name}` is not constrained by the `for` type or interface \
+                 arguments, so it can never be inferred"
+            ),
+            Self::ImplViolatesOrphanRule {
+                interface,
+                uncovered_param,
+            } => match uncovered_param {
+                Some(param) => format!(
+                    "orphan rule: implementing the foreign interface `{}` requires a local type \
+                     before the uncovered parameter `{param}`",
+                    t(interface)
+                ),
+                None => format!(
+                    "orphan rule: a foreign interface `{}` can only be implemented for a local \
+                     type",
+                    t(interface)
+                ),
+            },
+            Self::DefaultImplOrphan { interface } => {
+                let interface = t(interface);
+                format!(
+                    "orphan rule: `default implements` for `{interface}` may only be declared in \
+                     the package that defines `{interface}`"
+                )
+            }
+            Self::InvalidDefaultImplTarget { interface, reason } => {
+                format!(
+                    "invalid `default implements` for `{}`: {reason}",
+                    t(interface)
+                )
+            }
+            Self::DefaultImplAbstractAssociatedType { interface, name } => format!(
+                "`default implements` is not supported for `{}` because it declares associated \
+                 type `{name}`",
+                t(interface)
+            ),
+            Self::InherentMethodCollidesWithDefaultImpl {
+                class_name,
+                method_name,
+                interface,
+            } => {
+                let interface = t(interface);
+                format!(
+                    "`{method_name}` cannot be declared as a direct method on `{class_name}` \
+                     because `{interface}` provides a `default implements`; write `implements \
+                     {interface} {{ ... }}` instead"
+                )
+            }
+            Self::InvalidInlineTarget { name, reason } => {
+                format!("`inline function` `{name}` is not allowed: {reason}")
+            }
+            Self::RecursiveInlineFunction { cycle } => format!(
+                "`inline function` cannot be recursive: {}",
+                join_names(cycle, " -> ")
+            ),
+            Self::CallSiteInlineFunctionValue { name, closure_hint } => format!(
+                "`inline function` `{name}` depends on its call site (`__FILE__`, `__LINE__`, \
+                 `__COLUMN__`, `__FUNCTION__`, `__PACKAGE_NAME__`, or \
+                 `reflect.Package.current()`) and cannot be used as a bare function value; wrap \
+                 it in a closure to make the captured call site explicit: `{closure_hint}`"
+            ),
+            Self::UnknownInterfaceFieldLink { interface, field } => {
+                format!(
+                    "interface `{}` has no field `{field}` to link",
+                    t(interface)
+                )
+            }
+            Self::UnknownClassFieldInInterfaceLink {
+                class,
+                interface,
+                field,
+            } => format!(
+                "class `{class}` has no field `{field}` to link for interface `{}`",
+                t(interface)
+            ),
+            Self::DuplicateInterfaceFieldLink { interface, field } => format!(
+                "field `{field}` of interface `{}` is linked more than once",
+                t(interface)
+            ),
+            Self::UnknownAssociatedTypeBinding { interface, name } => format!(
+                "unknown associated type `{name}` for interface `{}`",
+                t(interface)
+            ),
+            Self::DuplicateAssociatedTypeBinding { interface, name } => format!(
+                "associated type `{name}` of interface `{}` is bound more than once",
+                t(interface)
+            ),
+            Self::MissingImplAssociatedTypeBinding { interface, name } => format!(
+                "missing associated type binding `{name}` for interface `{}` (add `type {name} = \
+                 …` to the implements block)",
+                t(interface)
+            ),
+            Self::AssociatedTypeBindingsOnImplementsTarget { interface } => format!(
+                "associated type bindings are not allowed on an `implements` target for `{}`; \
+                 bind them inside the block with `type Name = …`",
+                t(interface)
+            ),
+            Self::AssociatedTypeBindingViolatesBound {
+                interface,
+                name,
+                binding,
+                bound,
+            } => format!(
+                "associated type binding `{name}` = `{}` does not implement bound `{}` declared \
+                 by interface `{}`",
+                t(binding),
+                t(bound),
+                t(interface)
+            ),
+            Self::InterfaceRequiresNonInterface { interface, target } => format!(
+                "interface `{}` cannot require `{}`, which is not an interface",
+                t(interface),
+                t(target)
+            ),
+            Self::InterfaceRequiresCycle { chain } => {
+                format!("interface `requires` cycle: {}", join_names(chain, " → "))
+            }
+            Self::AssociatedTypeDefaultViolatesBound {
+                interface,
+                name,
+                default,
+                bound,
+            } => format!(
+                "associated type default `{name}` = `{}` does not implement bound `{}` declared \
+                 by interface `{}`",
+                t(default),
+                t(bound),
+                t(interface)
+            ),
+            Self::CyclicImplHeader => "a concrete associated-type projection in an impl header is \
+                                       illegal here (it resolves through this impl); name the \
+                                       resolved type directly"
+                .to_string(),
+            Self::InterfaceMethodMissingThrows { interface, method } => format!(
+                "interface method `{method}` on `{}` must declare an explicit `throws` clause",
+                t(interface)
+            ),
+            Self::FunctionTypeMissingThrows => "function type must declare an explicit `throws` \
+                                                clause; add `throws never` if calling it cannot \
+                                                throw"
+                .to_string(),
+            Self::JsonAttributesWithOverride { name, interface } => format!(
+                "`{name}` implements `{interface}`, so its `@baml.json` tags would be ignored. \
+                 Remove the tags or the override"
+            ),
+            Self::UnknownTag { path } => format!("unknown tag `{path}`"),
+            Self::TagNotAClass { path } => {
+                format!("`{path}` is not a class and cannot be used as a tag")
+            }
+            Self::TagGenericClassNotAllowed { tag } => {
+                format!("generic class `{}` cannot be used as a tag", t(tag))
+            }
+            Self::TagWrongPosition {
+                tag,
+                required,
+                implemented,
+            } => {
+                let tag = t(tag);
+                if implemented.is_empty() {
+                    format!("`{tag}` does not implement `{required}`")
+                } else {
+                    format!(
+                        "`{tag}` implements {}, not `{required}`",
+                        quoted(implemented)
+                    )
+                }
+            }
+            Self::DuplicateTag { tag, member } => match member {
+                Some(member) => format!("duplicate tag `{}` on `{member}`", t(tag)),
+                None => format!("duplicate tag `{}`", t(tag)),
+            },
+            Self::TagArgNotConstant => "tag arguments must be compile-time constants".to_string(),
+            Self::JsonAttributeSkipped { field } => format!(
+                "`@sap.Skip` leaves `{field}` out of JSON, which its `@baml.json` role needs"
+            ),
+            Self::JsonFallbackNoTag { class } => format!(
+                "`{class}` has a `@baml.json.Fallback` field, so it needs a literal field to name \
+                 the union's tag, such as `type: \"UNKNOWN\"`"
+            ),
+            Self::JsonFallbackOverlap { first, second } => format!(
+                "no literal field tells `{}` from `{}`, so this union can't pick between them. \
+                 Give one of them a literal the other doesn't have",
+                t(first),
+                t(second)
+            ),
+            Self::JsonRestFieldType { attribute, field } => {
+                format!("`{attribute}` needs a `map<string, json>` field, and `{field}` is not one")
+            }
+            Self::JsonRestRenamed { attribute, field } => format!(
+                "`{field}` holds keys of the object through `{attribute}`, so it has no key for \
+                 `@baml.json.Rename` to set"
+            ),
+            Self::JsonRestRepeated { class } => format!(
+                "`{class}` can have only one `@baml.json.Flatten` or `@baml.json.Fallback` field"
+            ),
+            Self::JsonFallbackFieldNotLiteral { class, field } => format!(
+                "`{class}` has a `@baml.json.Fallback` field, so its other fields must be \
+                 literals, and `{field}` is not one"
+            ),
+            Self::JsonFallbackUntaggedMember { fallback, member } => format!(
+                "`{fallback}` is this union's `@baml.json.Fallback` member, but `{}` has no \
+                 literal field for its tag, so the union can't tell when an object is one. Add a \
+                 literal field such as `type: \"name\"`, or remove `@baml.json.Fallback`",
+                t(member)
+            ),
+            Self::InitThrowNotHandled {
+                declaration,
+                thrown,
+            } => format!(
+                "global `{declaration}` can throw `{}` while it is initialized — globals are \
+                 evaluated once, at startup, and an uncaught throw there stops the program from \
+                 starting; if that is not intended, handle it in the initializer with `catch`",
+                t(thrown)
+            ),
+            Self::AssignmentToGlobal { name } => format!(
+                "cannot assign to global variable `{name}` — top-level bindings are set once, at \
+                 startup, and shared by every call, so they cannot be reassigned; declare a local \
+                 (`let x = {name};`) to work with a copy of the binding, or change what it holds \
+                 through its fields or elements"
+            ),
+            Self::ReturnOutsideFunctionBody { context } => {
+                let place_and_reason = match context {
+                    ReturnContext::GlobalInitializer { name } => &format!(
+                        "the initializer of global `{name}` — an initializer is an expression, \
+                         not a function body; its value is its last expression (move early exits \
+                         into a helper function)"
+                    ),
+                    ReturnContext::ParameterDefault => {
+                        "a parameter default — a default is an expression evaluated when the \
+                         argument is omitted, not part of the function body; its value is its \
+                         last expression"
+                    }
+                    ReturnContext::TagArgument => {
+                        "a tag argument — tag arguments must be compile-time constant expressions"
+                    }
+                    ReturnContext::TemplateInterpolation => {
+                        "a template interpolation — the interpolation runs when the template is \
+                         rendered, not as part of the enclosing function; its value is its last \
+                         expression"
+                    }
+                };
+                format!("`return` is not allowed in {place_and_reason}")
+            }
+            Self::GlobalInitializationCycle { chain } => {
+                let first = chain.first().map(Name::as_str).unwrap_or_default();
+                let path = chain
+                    .iter()
+                    .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(" → ");
+                format!(
+                    "initialization cycle: global `{first}` needs its own value to be initialized \
+                     ({path}) — globals are initialized once, at startup, in dependency order, \
+                     and no order can satisfy a cycle"
+                )
+            }
+        }
     }
 }
 
-/// Diagnostic severity used by compiler2 TIR diagnostics.
+/// "`a`, `b`"
+fn quoted<T: fmt::Display>(items: impl IntoIterator<Item = T>) -> String {
+    items
+        .into_iter()
+        .map(|item| format!("`{item}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The sentence offering `suggestions`, or nothing without any.
+fn did_you_mean<T: fmt::Display>(suggestions: impl IntoIterator<Item = T>) -> String {
+    let suggestions: Vec<T> = suggestions.into_iter().collect();
+    match suggestions.len() {
+        0 => String::new(),
+        1 => format!(". Did you mean {}?", quoted(suggestions)),
+        _ => format!(". Did you mean one of these: {}?", quoted(suggestions)),
+    }
+}
+
+fn join_names(names: &[Name], separator: &str) -> String {
+    names
+        .iter()
+        .map(Name::as_str)
+        .collect::<Vec<_>>()
+        .join(separator)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticSeverity {
     Error,
@@ -3497,10 +2790,8 @@ impl<'db> RelatedNote<'db> {
     }
 }
 
-/// Primary location for a diagnostic — either an expression, a statement,
-/// or a raw source span (for type annotations that lack an `ExprId`).
 /// "Did you mean" candidates for an unknown member/field name: fuzzy-scored
-/// against the declared names (TIR's `similar_name_suggestions`, verbatim).
+/// against the declared names, the best three.
 pub fn similar_name_suggestions<'a>(
     unknown_name: &Name,
     candidates: impl IntoIterator<Item = &'a Name>,
@@ -3532,30 +2823,50 @@ pub fn similar_name_suggestions<'a>(
     scored.into_iter().map(|(_, name)| name).take(3).collect()
 }
 
+/// Where a diagnostic is reported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiagnosticLocation {
     Expr(ExprId),
     /// The member-name portion of a `MemberAccess` expression (after the dot).
     ExprMember(ExprId),
-    /// A specific segment of a multi-segment `Path` expression.
-    /// `ExprSegment(path_id, segment_idx)` resolves to `path_segment_span(path_id, segment_idx)`.
-    ExprSegment(ExprId, usize),
     /// A lambda parameter name, keyed by its lambda expression and declaration index.
     LambdaParameter(ExprId, usize),
     Stmt(StmtId),
-    TypeAnnot(TypeAnnotId),
-    /// A pattern's span (`hir_ty`'s emissions stay arena-anchored; TIR
-    /// resolved pattern spans eagerly through its held source map).
-    Pat(baml_compiler2_ast::PatId),
+    /// A pattern's span.
+    Pat(PatId),
     /// A written body type reference, resolved through the owning body's
     /// source map at render time. Declaration type-reference ids have a
     /// distinct type and cannot inhabit this location.
-    BodyTypeRef(baml_compiler2_hir::body_type_refs::BodyTypeRefId),
+    BodyTypeRef(BodyTypeRefId),
     /// The field-NAME portion of an object-literal entry:
     /// `(object_expr, field_value_expr)` resolves through
     /// `object_field_name_span` at render time.
     ObjectFieldName(ExprId, ExprId),
     Span(TextRange),
+}
+
+impl From<ExprId> for DiagnosticLocation {
+    fn from(id: ExprId) -> Self {
+        Self::Expr(id)
+    }
+}
+
+impl From<StmtId> for DiagnosticLocation {
+    fn from(id: StmtId) -> Self {
+        Self::Stmt(id)
+    }
+}
+
+impl From<PatId> for DiagnosticLocation {
+    fn from(id: PatId) -> Self {
+        Self::Pat(id)
+    }
+}
+
+impl From<BodyTypeRefId> for DiagnosticLocation {
+    fn from(id: BodyTypeRefId) -> Self {
+        Self::BodyTypeRef(id)
+    }
 }
 
 /// A single type-check diagnostic with primary location and optional related spans.
@@ -3572,6 +2883,28 @@ pub struct TirDiagnostic<'db> {
 }
 
 impl<'db> TirDiagnostic<'db> {
+    pub fn error(at: impl Into<DiagnosticLocation>, error: TirTypeError) -> Self {
+        Self {
+            error,
+            severity: DiagnosticSeverity::Error,
+            primary: at.into(),
+            related: Vec::new(),
+        }
+    }
+
+    pub fn warning(at: impl Into<DiagnosticLocation>, error: TirTypeError) -> Self {
+        Self {
+            severity: DiagnosticSeverity::Warning,
+            ..Self::error(at, error)
+        }
+    }
+
+    #[must_use]
+    pub fn with_related(mut self, note: RelatedNote<'db>) -> Self {
+        self.related.push(note);
+        self
+    }
+
     /// Resolve this diagnostic's arena IDs to source ranges and produce a
     /// rendered diagnostic with a human-readable message and `TextRange`.
     ///
@@ -3593,7 +2926,7 @@ impl<'db> TirDiagnostic<'db> {
         db: &'db dyn baml_compiler2_hir::Db,
         scope_file: SourceFile,
         source_map: Option<&AstSourceMap>,
-        type_ref_spans: Option<&baml_compiler2_hir::body_type_refs::BodyTypeRefSourceMap>,
+        type_ref_spans: Option<&BodyTypeRefSourceMap>,
     ) -> RenderedTirDiagnostic {
         let primary_range = match &self.primary {
             DiagnosticLocation::Expr(id) => {
@@ -3605,18 +2938,12 @@ impl<'db> TirDiagnostic<'db> {
             DiagnosticLocation::ExprMember(id) => source_map
                 .map(|sm| sm.member_access_member_span(*id))
                 .unwrap_or_default(),
-            DiagnosticLocation::ExprSegment(id, seg_idx) => source_map
-                .map(|sm| sm.path_segment_span(*id, *seg_idx))
-                .unwrap_or_default(),
             DiagnosticLocation::LambdaParameter(id, parameter_index) => source_map
                 .map(|sm| sm.lambda_parameter_span(*id, *parameter_index))
                 .unwrap_or_default(),
             DiagnosticLocation::Stmt(id) => {
                 source_map.map(|sm| sm.stmt_span(*id)).unwrap_or_default()
             }
-            DiagnosticLocation::TypeAnnot(id) => source_map
-                .map(|sm| sm.type_annotation_span(*id))
-                .unwrap_or_default(),
             DiagnosticLocation::Pat(id) => source_map
                 .map(|sm| sm.pattern_span(*id))
                 .unwrap_or_default(),
@@ -3736,10 +3063,4 @@ impl fmt::Display for RenderedTirDiagnostic {
         let end = u32::from(self.range.end());
         write!(f, "{start}..{end}: {}", self.message)
     }
-}
-
-/// Accumulated diagnostics for a single scope inference run.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct TypeCheckDiagnostics<'db> {
-    pub diagnostics: Vec<TirDiagnostic<'db>>,
 }

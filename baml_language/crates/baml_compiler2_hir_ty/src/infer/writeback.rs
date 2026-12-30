@@ -2189,11 +2189,9 @@ impl<'db> InferenceContext<'db> {
             diags.sort_by_key(|d| match d.primary {
                 DiagnosticLocation::Expr(id)
                 | DiagnosticLocation::ExprMember(id)
-                | DiagnosticLocation::ExprSegment(id, _)
                 | DiagnosticLocation::LambdaParameter(id, _)
                 | DiagnosticLocation::ObjectFieldName(_, id) => (0u8, u32::from(id.into_raw())),
                 DiagnosticLocation::Stmt(id) => (1, u32::from(id.into_raw())),
-                DiagnosticLocation::TypeAnnot(id) => (2, u32::from(id.into_raw())),
                 DiagnosticLocation::Pat(id) => (4, u32::from(id.into_raw())),
                 DiagnosticLocation::BodyTypeRef(id) => {
                     (5, u32::from(self.type_refs.raw_id(id).into_raw()))
