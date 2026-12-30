@@ -825,7 +825,7 @@ impl<'db> InferenceContext<'db> {
         let frame = layout::interface_assoc_decls(self.db, interface);
         let qtn = layout::interface_head(self.db, interface);
 
-        let written_args = self.lower_pattern_type_args(pat, short, data.generic_params.len());
+        let written_args = self.lower_pattern_type_args(pat, qtn.name(), frame.params.len());
         let written_pins: Vec<(baml_type::Name, Ty)> = self
             .type_refs
             .pattern_assoc_bindings
