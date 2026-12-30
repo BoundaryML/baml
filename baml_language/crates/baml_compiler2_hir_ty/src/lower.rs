@@ -126,6 +126,7 @@ impl TypePosition {
 /// The environment type syntax lowers in: whose names it sees, and what the
 /// enclosing declaration binds. Each lowering call runs on its own
 /// [`Lowering`], so nothing one call reports or permits reaches the next.
+#[derive(Clone)]
 pub struct LowerCtx<'db> {
     db: &'db dyn baml_compiler2_hir::Db,
     package_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
@@ -2153,6 +2154,18 @@ pub(crate) fn is_open_throws_contract(db: &dyn baml_compiler2_hir::Db, ty: &Ty) 
 
 // -- Item types ---------------------------------------------------------------
 
+/// What a class's fields lower against: its frame, its bounds, and `Self` as
+/// the class applied to its own parameters.
+fn class_field_ctx<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: ClassLoc<'db>,
+) -> LowerCtx<'db> {
+    lower_ctx_for_file(db, class.file(db))
+        .with_frame(class_generic_frame(db, class))
+        .with_bounds(class_generic_bounds(db, class))
+        .with_self_ty(Some(class_self_ty(db, class)))
+}
+
 /// A class's fields resolved to plain types, lowered in the class's frame AND
 /// its bounds, so a field typed by a projection on a class parameter
 /// (`v T.Out` under `T extends HasOut`) resolves its declaring interface.
@@ -2163,9 +2176,7 @@ pub fn resolve_class_fields<'db>(
     class: ClassLoc<'db>,
 ) -> Vec<(Name, baml_type::Ty)> {
     let data = class_data(db, class);
-    let ctx = lower_ctx_for_file(db, class.file(db))
-        .with_frame(class_generic_frame(db, class))
-        .with_bounds(class_generic_bounds(db, class));
+    let ctx = class_field_ctx(db, class);
     data.fields
         .iter()
         .map(|field| {
@@ -2651,9 +2662,7 @@ pub fn class_lowering_diagnostics<'db>(
     class: ClassLoc<'db>,
 ) -> SpannedErrors {
     let data = class_data(db, class);
-    let ctx = lower_ctx_for_file(db, class.file(db))
-        .with_frame(class_generic_frame(db, class))
-        .with_bounds(class_generic_bounds(db, class));
+    let ctx = class_field_ctx(db, class);
     let mut out = Vec::new();
     let mut check = DeclCheck {
         ctx: &ctx,
@@ -2664,7 +2673,13 @@ pub fn class_lowering_diagnostics<'db>(
     for field in &data.fields {
         check.annotation(field.type_ref);
     }
-    check.generic_bounds(&data.generic_params);
+    // The header's own bounds stand outside the class: no `Self`.
+    let header = ctx.clone().with_self_ty(None);
+    DeclCheck {
+        ctx: &header,
+        ..check
+    }
+    .generic_bounds(&data.generic_params);
     out
 }
 
