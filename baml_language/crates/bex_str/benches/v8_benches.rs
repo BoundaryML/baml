@@ -281,21 +281,6 @@ fn startswith_inputs() -> Vec<BexStr> {
 }
 
 #[divan::bench]
-fn v8_direct_strings_direct_search(bencher: Bencher) {
-    let inputs = startswith_inputs();
-    let firsts: Vec<BexStr> = STARTSWITH_FIRSTS.iter().map(|x| s(x)).collect();
-    bencher.bench(|| {
-        let mut sum = 0;
-        for input in black_box(&inputs) {
-            for first in &firsts {
-                sum += i64::from(baml::starts_with(input, first));
-            }
-        }
-        sum
-    });
-}
-
-#[divan::bench]
 fn v8_cons_strings_direct_search(bencher: Bencher) {
     let inputs = startswith_inputs();
     let firsts: Vec<BexStr> = STARTSWITH_FIRSTS.iter().map(|x| s(x)).collect();
@@ -358,18 +343,8 @@ fn startsends_bench(bencher: Bencher, f: fn(&BexStr, &BexStr) -> bool) {
 }
 
 #[divan::bench]
-fn v8_starts_with(bencher: Bencher) {
-    startsends_bench(bencher, baml::starts_with);
-}
-
-#[divan::bench]
 fn v8_starts_index(bencher: Bencher) {
     startsends_bench(bencher, |x, first| baml::at(x, 0).as_ref() == Some(first));
-}
-
-#[divan::bench]
-fn v8_ends_with(bencher: Bencher) {
-    startsends_bench(bencher, baml::ends_with);
 }
 
 #[divan::bench]
@@ -385,30 +360,6 @@ fn v8_ends_index(bencher: Bencher) {
 fn v8_string_repeat(bencher: Bencher) {
     let source = s("abc");
     bencher.bench(|| baml::repeat(black_box(&source), 500));
-}
-
-#[divan::bench]
-fn v8_string_starts_with(bencher: Bencher) {
-    let (str, substr) = (s(&"abc".repeat(500)), s(&"abc".repeat(200)));
-    bencher.bench(|| baml::starts_with(black_box(&str), &substr));
-}
-
-#[divan::bench]
-fn v8_string_ends_with(bencher: Bencher) {
-    let (str, substr) = (s(&"abc".repeat(500)), s(&"abc".repeat(200)));
-    bencher.bench(|| baml::ends_with(black_box(&str), &substr));
-}
-
-#[divan::bench]
-fn v8_string_includes(bencher: Bencher) {
-    let str = s(&format!(
-        "{}{}{}",
-        "def".repeat(100),
-        "abc".repeat(100),
-        "qqq".repeat(100)
-    ));
-    let substr = s(&"abc".repeat(100));
-    bencher.bench(|| baml::includes(black_box(&str), &substr));
 }
 
 const MAX_CODE_POINT: i64 = 0xFFFFF;

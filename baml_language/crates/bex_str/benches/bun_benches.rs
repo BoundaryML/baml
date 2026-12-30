@@ -2,7 +2,7 @@
 //!
 //! Source (paths relative to the Bun repo root):
 //! `bench/snippets/string-{search,includes,equality-16bit}.mjs` and
-//! `bench/snippets/text-{encoder,decoder}.mjs`.
+//! `bench/snippets/text-decoder.mjs`.
 //!
 //! Each benchmark is one call of the original benchmark's run function, with
 //! the same inputs. JS string methods map to the BAML `String` method of the
@@ -82,30 +82,6 @@ fn search_fixtures() -> SearchFixtures {
 }
 
 #[divan::bench]
-fn bun_search_starts_with_urls(bencher: Bencher) {
-    let f = search_fixtures();
-    let p = s("https://");
-    bencher.bench(|| {
-        black_box(&f.urls)
-            .iter()
-            .filter(|u| baml::starts_with(u, &p))
-            .count()
-    });
-}
-
-#[divan::bench]
-fn bun_search_ends_with_paths(bencher: Bencher) {
-    let f = search_fixtures();
-    let p = s(".test.tsx");
-    bencher.bench(|| {
-        black_box(&f.file_paths)
-            .iter()
-            .filter(|u| baml::ends_with(u, &p))
-            .count()
-    });
-}
-
-#[divan::bench]
 fn bun_search_last_index_of_slash_paths(bencher: Bencher) {
     let f = search_fixtures();
     let p = s("/");
@@ -168,46 +144,6 @@ fn bun_search_substring_urls(bencher: Bencher) {
 
 const INCLUDES_SHORT: &str = "The quick brown fox jumps over the lazy dog";
 
-fn includes_bench(bencher: Bencher, long: bool, needle: &str) {
-    let hay = if long {
-        s(&INCLUDES_SHORT.repeat(100))
-    } else {
-        s(INCLUDES_SHORT)
-    };
-    let needle = s(needle);
-    bencher.bench(|| baml::includes(black_box(&hay), &needle));
-}
-
-#[divan::bench]
-fn bun_includes_short_hit_middle(bencher: Bencher) {
-    includes_bench(bencher, false, "jumps");
-}
-
-#[divan::bench]
-fn bun_includes_short_hit_start(bencher: Bencher) {
-    includes_bench(bencher, false, "The");
-}
-
-#[divan::bench]
-fn bun_includes_short_hit_end(bencher: Bencher) {
-    includes_bench(bencher, false, "dog");
-}
-
-#[divan::bench]
-fn bun_includes_short_miss(bencher: Bencher) {
-    includes_bench(bencher, false, "cat");
-}
-
-#[divan::bench]
-fn bun_includes_long_hit_middle(bencher: Bencher) {
-    includes_bench(bencher, true, "jumps");
-}
-
-#[divan::bench]
-fn bun_includes_long_miss(bencher: Bencher) {
-    includes_bench(bencher, true, "cat");
-}
-
 /// `includes("fox", 10)`: BAML's `includes` takes no position, so this uses
 /// the positional search behind `index_of` with a start.
 #[divan::bench]
@@ -243,47 +179,13 @@ fn bun_equality_256_char_16bit(bencher: Bencher) {
     equality_bench(bencher, 255);
 }
 
-// ═══ Bun: bench/snippets/text-encoder.mjs and text-decoder.mjs ═══════════════
+// ═══ Bun: bench/snippets/text-decoder.mjs ════════════════════════════════════
 //
-// `TextEncoder.encode(s)` → `s.to_utf8()`; `TextDecoder.decode(b)` →
-// `string.from_utf8(b)`. The Node `Buffer#toString` variants are not ported.
+// `TextDecoder.decode(b)` → `string.from_utf8(b)`. The Node `Buffer#toString`
+// variants are not ported.
 
 const TEXT_SHORT: &str = "Hello World!";
 const TEXT_SHORT_UTF16: &str = "Hello World 💕💕💕";
-
-fn encode_bench(bencher: Bencher, text: BexStr) {
-    bencher.bench(|| baml::to_utf8(black_box(&text)));
-}
-
-#[divan::bench]
-fn bun_encode_4_ascii(bencher: Bencher) {
-    encode_bench(bencher, s("heyo"));
-}
-
-#[divan::bench]
-fn bun_encode_4_utf8(bencher: Bencher) {
-    encode_bench(bencher, s("💕💕"));
-}
-
-#[divan::bench]
-fn bun_encode_short_ascii(bencher: Bencher) {
-    encode_bench(bencher, s(TEXT_SHORT));
-}
-
-#[divan::bench]
-fn bun_encode_short_utf8(bencher: Bencher) {
-    encode_bench(bencher, s(TEXT_SHORT_UTF16));
-}
-
-#[divan::bench]
-fn bun_encode_long_ascii(bencher: Bencher) {
-    encode_bench(bencher, s(&TEXT_SHORT.repeat(1024)));
-}
-
-#[divan::bench]
-fn bun_encode_long_utf8(bencher: Bencher) {
-    encode_bench(bencher, s(&TEXT_SHORT_UTF16.repeat(1024)));
-}
 
 fn decode_bench(bencher: Bencher, text: &str) {
     let bytes = text.as_bytes().to_vec();

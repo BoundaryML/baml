@@ -62,16 +62,8 @@ pub mod baml {
         s.char_rfind(x.as_str()).map(|i| i as i64)
     }
 
-    pub fn includes(s: &BexStr, x: &BexStr) -> bool {
-        s.as_str().contains(x.as_str())
-    }
-
     pub fn starts_with(s: &BexStr, x: &BexStr) -> bool {
         s.as_str().starts_with(x.as_str())
-    }
-
-    pub fn ends_with(s: &BexStr, x: &BexStr) -> bool {
-        s.as_str().ends_with(x.as_str())
     }
 
     fn char_substrings(s: &BexStr) -> Vec<BexStr> {
@@ -112,11 +104,6 @@ pub mod baml {
 
     pub fn repeat(s: &BexStr, n: i64) -> BexStr {
         s.repeat(usize::try_from(n.max(0)).unwrap_or(0))
-    }
-
-    /// `s.to_utf8()`
-    pub fn to_utf8(s: &BexStr) -> Vec<u8> {
-        s.as_bytes().to_vec()
     }
 
     /// `string.from_utf8(bytes)`
