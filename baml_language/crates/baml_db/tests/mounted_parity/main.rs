@@ -24,6 +24,8 @@ use baml_db::{
     testing::TestDbExt,
 };
 
+mod patterns;
+
 static STDLIB: LazyLock<BTreeMap<String, Vec<u8>>> = LazyLock::new(|| {
     let mut db = ProjectDatabase::new();
     db.ensure_stdlib_sources();
@@ -225,6 +227,7 @@ function first<T, S extends Source<T>>(source: S) -> T throws never { source.nex
 /// `PARITY_DIR=dir cargo test -p baml_db --test mounted_parity -- --ignored --nocapture probe`.
 #[test]
 #[ignore = "a tool: it reads its case from $PARITY_DIR"]
+#[expect(clippy::print_stdout)]
 fn probe() {
     let dir = std::env::var_os("PARITY_DIR").expect("PARITY_DIR names a directory");
     let read = |name: &str| {

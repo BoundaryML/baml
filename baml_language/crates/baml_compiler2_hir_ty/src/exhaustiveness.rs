@@ -635,28 +635,16 @@ pub fn render_witness_pat(
 ) -> String {
     w.render_with(
         vp,
-        Some(
-            &|qtn: &DeclName| match crate::facts::definition_of(db, qtn) {
-                Some(baml_compiler2_hir::contributions::Definition::Class(class_loc)) => {
-                    baml_compiler2_hir::item_data::class_data(db, class_loc)
-                        .fields
-                        .iter()
-                        .map(|f| f.name.clone())
+        Some(&|qtn: &DeclName| {
+            crate::layout::class_ref_of(db, qtn)
+                .map(|class| {
+                    crate::layout::class_fields(db, class)
+                        .into_iter()
+                        .map(|(name, _)| name)
                         .collect()
-                }
-                // A served package's class: its row's field names.
-                _ => crate::extern_loc::mounted_class_loc(db, qtn)
-                    .map(|class| {
-                        crate::extern_loc::extern_class_row(db, class)
-                            .body
-                            .fields()
-                            .iter()
-                            .map(|(name, ..)| name.clone())
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-            },
-        ),
+                })
+                .unwrap_or_default()
+        }),
     )
 }
 
