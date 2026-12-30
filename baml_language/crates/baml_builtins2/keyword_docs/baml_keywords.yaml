@@ -331,6 +331,7 @@ bridge:
     language = "python/pydantic"
     destination = "."
     naming_convention = "language"
+    client_mode = "async"
   details: |
     Bridges are declared in `baml.toml` as `[bridge.<name>]` tables, where `<name>` is an arbitrary identifier. `destination` is optional and defaults to `.`; the generated SDK is placed in a directory inside `destination`, `baml_sdk` unless `package_name` says otherwise.
 
@@ -348,6 +349,8 @@ bridge:
     - `"csharp"` — C#
 
     `naming_convention` is required and accepts `"preserve-case"`, which spells generated functions, modules, fields, parameters and types exactly as in BAML, or `"language"`, which respells them in the target language's casing (`nextCursor` becomes `next_cursor` in Python and Rust). Names that already follow that casing keep their spelling, and the runtime always sees the BAML names. Python and Rust accept either; `baml bridge add` writes `"language"`. Go and C# require `"language"`; Go also requires `sdk_import_path`. All other targets require `"preserve-case"`.
+
+    `client_mode` is required and accepts `"async"` or `"sync"`. It chooses whether generated functions and methods are asynchronous or synchronous (without generating `_sync` duplicates). Python, TypeScript, and Rust accept either (`baml bridge add` writes `"async"`). Go requires `"sync"`.
 
     `package_name` is optional and names the generated SDK; it defaults to `baml_sdk`. For Python it is a dotted import path such as `"my_app._generated"`: the SDK is written to `<destination>/my_app/_generated` and imported as `my_app._generated`, so `destination` is the import root. BAML creates missing parent directories but never writes or edits their `__init__.py`. For Go it is the root package's name (`[a-z][a-z0-9_]*`), and the last segment of `sdk_import_path` must be `<package_name>` (a bare `<package_name>` is the root of a module with that name). For Rust it is the crate name, used for both the Cargo package and the library you `use`. For TypeScript it is only the directory name. Swift, Java, C++ and C# do not accept `package_name` yet. With `package_name` set, `baml bridge build` refuses to write into an existing, non-empty directory that it did not create. `baml bridge build --destination <PATH>` writes the SDK to exactly `<PATH>`, overriding both `destination` and the directory `package_name` selects; the check against writing into a directory BAML did not create still applies.
 
@@ -1070,6 +1073,7 @@ baml_sdk:
     language = "python/pydantic"     # python/pydantic | python/pydantic/v1 | typescript/node
     destination = "../app"
     naming_convention = "language"   # language | preserve-case
+    client_mode = "async"            # async | sync
 
     # 2. build the typed client
     baml bridge build
@@ -1092,20 +1096,19 @@ python:
     language = "python/pydantic"           # or "python/pydantic/v1"
     destination = "../app"
     naming_convention = "language"         # snake_case functions and fields
+    client_mode = "async"                  # "async" or "sync"
 
     baml bridge build                      # emits the `baml_sdk` package into destination
   details: |
     You install `baml_bridge` (the runtime); you import `baml_sdk` (the generated
-    code). Functions become top-level Python functions; classes/enums become
-    Pydantic models. Each function is async; its blocking twin ends in `_sync`:
+    code). Functions become top-level async Python functions; classes/enums become
+    Pydantic models:
 
       import baml_sdk                       # initializes the BAML runtime
-      from baml_sdk import classify_ticket, classify_ticket_sync
+      from baml_sdk import classify_ticket
 
       async def main():
           ticket = await classify_ticket("login is broken")   # typed in, typed Pydantic out
-
-      ticket = classify_ticket_sync("login is broken")        # same call, blocking
 
     See also: `baml describe baml_sdk`, `baml describe typescript`.
 
@@ -1119,6 +1122,7 @@ typescript:
     language = "typescript/node"
     destination = "../app"
     naming_convention = "preserve-case"
+    client_mode = "async"                  # "async" or "sync"
 
     baml bridge build                        # emits the `baml_sdk` package into destination
   details: |

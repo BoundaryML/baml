@@ -35,7 +35,8 @@ fn project(source: &str) -> tempfile::TempDir {
          [bridge.py]\n\
          language = \"python/pydantic\"\n\
          destination = \"generated\"\n\
-         naming_convention = \"preserve-case\"\n",
+         naming_convention = \"preserve-case\"\n\
+         client_mode = \"async\"\n",
     )
     .unwrap();
     std::fs::create_dir(dir.path().join("baml_src")).unwrap();

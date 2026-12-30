@@ -96,29 +96,18 @@ fn root_reserved_types(convention: NamingConvention) -> Vec<String> {
 /// One of the Rust functions generated for a BAML callable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Binding {
-    Sync,
-    Async,
-    SyncWithOptions,
-    AsyncWithOptions,
+    Direct,
+    DirectWithOptions,
 }
 
 impl Binding {
-    /// The bindings of a callable, the direct (async) one first.
-    const ALL: [Self; 4] = [
-        Self::Async,
-        Self::Sync,
-        Self::AsyncWithOptions,
-        Self::SyncWithOptions,
-    ];
+    /// The bindings of a callable, the direct one first.
+    const ALL: [Self; 2] = [Self::Direct, Self::DirectWithOptions];
 
-    /// The plain name is the async binding; each blocking twin carries
-    /// `_sync`.
     const fn suffix(self) -> &'static str {
         match self {
-            Self::Async => "",
-            Self::Sync => "_sync",
-            Self::AsyncWithOptions => "_with_options",
-            Self::SyncWithOptions => "_sync_with_options",
+            Self::Direct => "",
+            Self::DirectWithOptions => "_with_options",
         }
     }
 }
@@ -141,10 +130,8 @@ pub(crate) struct RustNames {
     convention: NamingConvention,
     /// Each class's generated field constructor, named after its methods.
     constructors: HashMap<Name, String>,
-    /// Each interface trait method's `(sync, async)` Rust names, allocated as
-    /// a group per interface so `_sync` twins cannot collide with authored
-    /// methods.
-    interface_methods: HashMap<(Name, String), (String, String)>,
+    /// Each interface trait method's async Rust name.
+    interface_methods: HashMap<(Name, String), String>,
 }
 
 /// The spelling a class's generated field constructor asks for.
@@ -353,14 +340,13 @@ impl RustNames {
             .unwrap_or_else(|| unreachable!("every class has a constructor name: `{class}`"))
     }
 
-    /// The `(sync, async)` Rust names allocated for interface method
-    /// `interface.method`.
-    pub(crate) fn interface_method(&self, interface: &Name, method: &str) -> (&str, &str) {
+    /// The Rust name allocated for interface method `interface.method`.
+    pub(crate) fn interface_method(&self, interface: &Name, method: &str) -> &str {
         self.interface_methods
             .get(&(interface.clone(), method.to_string()))
-            .map(|(sync_name, async_name)| (sync_name.as_str(), async_name.as_str()))
+            .map(String::as_str)
             .unwrap_or_else(|| {
-                unreachable!("every interface method has allocated names: `{interface}.{method}`")
+                unreachable!("every interface method has an allocated name: `{interface}.{method}`")
             })
     }
 
@@ -384,8 +370,7 @@ impl RustNames {
         )
     }
 
-    /// Name every method of an interface trait as a group: direct (async)
-    /// bindings first, then `_sync` twins against the shared namespace.
+    /// Name every method of an interface trait.
     fn allocate_interface_methods(
         &mut self,
         interface_name: &Name,
@@ -405,14 +390,10 @@ impl RustNames {
             convention,
             [],
         );
-        let mut used: HashSet<String> = direct.values().cloned().collect();
         for raw in methods {
             let async_name = direct[raw].clone();
-            let sync_name = allocate_one(&format!("{async_name}_sync"), &mut used);
-            self.interface_methods.insert(
-                (interface_name.clone(), raw.to_string()),
-                (sync_name, async_name),
-            );
+            self.interface_methods
+                .insert((interface_name.clone(), raw.to_string()), async_name);
         }
     }
 
@@ -469,8 +450,10 @@ impl RustNames {
             let base = &direct[id];
             for binding in Binding::ALL {
                 let spelling = match binding {
-                    Binding::Async => base.clone(),
-                    _ => allocate_one(&format!("{base}{}", binding.suffix()), &mut used),
+                    Binding::Direct => base.clone(),
+                    Binding::DirectWithOptions => {
+                        allocate_one(&format!("{base}{}", binding.suffix()), &mut used)
+                    }
                 };
                 self.callables.insert((id.clone(), binding), spelling);
             }
@@ -693,15 +676,14 @@ mod tests {
             class: counter.clone(),
             method: baml_base::Name::new(raw),
         };
-        assert_eq!(names.binding(&method("bump"), Binding::Async), "bump");
-        assert_eq!(names.binding(&method("bump"), Binding::Sync), "bump_sync_");
+        assert_eq!(names.binding(&method("bump"), Binding::Direct), "bump");
         assert_eq!(
-            names.binding(&method("bump_sync"), Binding::Async),
+            names.binding(&method("bump_sync"), Binding::Direct),
             "bump_sync"
         );
         assert_eq!(
-            names.binding(&method("bump_sync"), Binding::Sync),
-            "bump_sync_sync"
+            names.binding(&method("bump"), Binding::DirectWithOptions),
+            "bump_with_options"
         );
     }
 
@@ -735,7 +717,7 @@ mod tests {
         };
         let binding = |names: &RustNames, ns: &[&str], leaf: &str| {
             let id = CallableId::Function(name("user", ns, leaf));
-            names.binding(&id, Binding::Async).to_string()
+            names.binding(&id, Binding::Direct).to_string()
         };
 
         // The dependency modules are reserved even when the program has none
@@ -819,7 +801,7 @@ mod tests {
         assert_eq!(names.module_path(&experimental), ["experimental_"]);
         assert_eq!(names.module_path(&lib), ["lib_"]);
         assert_eq!(
-            names.binding(&CallableId::Function(init), Binding::Async),
+            names.binding(&CallableId::Function(init), Binding::Direct),
             "init_"
         );
     }
@@ -832,18 +814,15 @@ mod tests {
         let create_token = name("user", &["deploymentGroups"], "createToken");
         let callable = CallableId::Function(create_token.clone());
         assert_eq!(names.module_path(&create_token), ["deployment_groups"]);
-        assert_eq!(names.binding(&callable, Binding::Async), "create_token");
-        // `createTokenSync` is a direct binding, so it keeps the name
-        // `createToken`'s blocking binding would have derived.
+        assert_eq!(names.binding(&callable, Binding::Direct), "create_token");
         let sibling = CallableId::Function(name("user", &["deploymentGroups"], "createTokenSync"));
-        assert_eq!(names.binding(&sibling, Binding::Async), "create_token_sync");
         assert_eq!(
-            names.binding(&callable, Binding::Sync),
-            "create_token_sync_"
+            names.binding(&sibling, Binding::Direct),
+            "create_token_sync"
         );
         assert_eq!(
-            names.binding(&callable, Binding::SyncWithOptions),
-            "create_token_sync_with_options"
+            names.binding(&callable, Binding::DirectWithOptions),
+            "create_token_with_options"
         );
         // The authored `group_id` keeps its spelling.
         assert_eq!(
@@ -873,8 +852,11 @@ mod tests {
         let create_token = name("user", &["deploymentGroups"], "createToken");
         let callable = CallableId::Function(create_token.clone());
         assert_eq!(names.module_path(&create_token), ["deploymentGroups"]);
-        assert_eq!(names.binding(&callable, Binding::Async), "createToken");
-        assert_eq!(names.binding(&callable, Binding::Sync), "createToken_sync");
+        assert_eq!(names.binding(&callable, Binding::Direct), "createToken");
+        assert_eq!(
+            names.binding(&callable, Binding::DirectWithOptions),
+            "createToken_with_options"
+        );
         assert_eq!(
             names.param(&callable, &baml_base::Name::new("groupId")),
             "groupId"
@@ -909,9 +891,8 @@ mod tests {
             method: baml_base::Name::new(raw),
         };
         // The BAML methods keep their names; the constructor yields.
-        assert_eq!(names.binding(&method("new"), Binding::Async), "new");
-        assert_eq!(names.binding(&method("new"), Binding::Sync), "new_sync");
-        assert_eq!(names.binding(&method("new_"), Binding::Async), "new_");
+        assert_eq!(names.binding(&method("new"), Binding::Direct), "new");
+        assert_eq!(names.binding(&method("new_"), Binding::Direct), "new_");
         assert_eq!(names.constructor(&account), "new__");
     }
 

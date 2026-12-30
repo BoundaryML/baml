@@ -29,6 +29,7 @@ name = "native_run"
 [bridge.rust]
 language = "rust"
 naming_convention = "preserve-case"
+client_mode = "async"
 backend = "native"
 destination = "sdk"
 "#;
@@ -481,30 +482,31 @@ fn show<T: std::fmt::Debug, E: std::fmt::Debug>(label: &str, r: Result<T, baml_b
     }
 }
 fn main() {
+    use futures::executor::block_on;
     init_with_path(std::env::args().nth(1).unwrap()).unwrap();
-    show("th_tr", th_tr_sync(5));
-    show("th_tr async", futures::executor::block_on(th_tr(5)));
-    show("th_tr_enum", th_tr_enum_sync(0));
-    show("th_tr_list", th_tr_list_sync(5));
-    show("th_tr_map", th_tr_map_sync(5));
-    show("th_tr_opt", th_tr_opt_sync(5));
-    show("th_tr2", th_tr2_sync(5));
-    show("th_list", th_list_sync(5));
-    show("th_union", th_union_sync(5));
-    show("th_col", th_col_sync(0));
-    show("th_unrel", th_unrel_sync(5));
-    show("th_tuple", th_tuple_sync(5));
-    show("th_tuples", th_tuples_sync(5));
-    show("plain", plain_sync(5));
-    show("th_list_union", th_list_union_sync(5));
-    show("th_map_union", th_map_union_sync(5));
-    show("th_tuple_union", th_tuple_union_sync(5));
-    show("th_union_order", th_union_order_sync(5));
-    show("th_kept", th_kept_sync(5));
-    show("th_kept_list", th_kept_list_sync(5));
-    show("th_lit", th_lit_sync(5));
-    show("th_lit_int", th_lit_int_sync(5));
-    show("th_lit_bool", th_lit_bool_sync(5));
+    show("th_tr", block_on(th_tr(5)));
+    show("th_tr async", block_on(th_tr(5)));
+    show("th_tr_enum", block_on(th_tr_enum(0)));
+    show("th_tr_list", block_on(th_tr_list(5)));
+    show("th_tr_map", block_on(th_tr_map(5)));
+    show("th_tr_opt", block_on(th_tr_opt(5)));
+    show("th_tr2", block_on(th_tr2(5)));
+    show("th_list", block_on(th_list(5)));
+    show("th_union", block_on(th_union(5)));
+    show("th_col", block_on(th_col(0)));
+    show("th_unrel", block_on(th_unrel(5)));
+    show("th_tuple", block_on(th_tuple(5)));
+    show("th_tuples", block_on(th_tuples(5)));
+    show("plain", block_on(plain(5)));
+    show("th_list_union", block_on(th_list_union(5)));
+    show("th_map_union", block_on(th_map_union(5)));
+    show("th_tuple_union", block_on(th_tuple_union(5)));
+    show("th_union_order", block_on(th_union_order(5)));
+    show("th_kept", block_on(th_kept(5)));
+    show("th_kept_list", block_on(th_kept_list(5)));
+    show("th_lit", block_on(th_lit(5)));
+    show("th_lit_int", block_on(th_lit_int(5)));
+    show("th_lit_bool", block_on(th_lit_bool(5)));
 }
 "#;
 
@@ -626,19 +628,20 @@ fn show<T: std::fmt::Debug, E: std::fmt::Debug>(label: &str, r: Result<T, baml_b
     }
 }
 fn main() {
+    use futures::executor::block_on;
     init_with_path(std::env::args().nth(1).unwrap()).unwrap();
-    show("rep_alias true", rep_alias_sync(0));
-    show("rep_alias 5", rep_alias_sync(5));
-    show("rep_alias_list", rep_alias_list_sync(5));
-    show("null_twice null", null_twice_sync(0));
-    show("null_twice 5", null_twice_sync(5));
-    show("null_twice_list", null_twice_list_sync(5));
-    show("one_mk null", one_mk_sync(0));
-    show("one_mk true", one_mk_sync(1));
-    show("one_id bool", one_id_sync(Some(false)));
-    show("one_id null", one_id_sync(None));
-    show("one_cls class", one_cls_sync(Some(C0 { a: 1 })));
-    show("one_cls null", one_cls_sync(None));
+    show("rep_alias true", block_on(rep_alias(0)));
+    show("rep_alias 5", block_on(rep_alias(5)));
+    show("rep_alias_list", block_on(rep_alias_list(5)));
+    show("null_twice null", block_on(null_twice(0)));
+    show("null_twice 5", block_on(null_twice(5)));
+    show("null_twice_list", block_on(null_twice_list(5)));
+    show("one_mk null", block_on(one_mk(0)));
+    show("one_mk true", block_on(one_mk(1)));
+    show("one_id bool", block_on(one_id(Some(false))));
+    show("one_id null", block_on(one_id(None)));
+    show("one_cls class", block_on(one_cls(Some(C0 { a: 1 }))));
+    show("one_cls null", block_on(one_cls(None)));
     let mut m = baml_bridge::Map::new();
     m.insert("k".to_string(), Some(false));
     let h = HoldOne {
@@ -646,8 +649,8 @@ fn main() {
         l: vec![Some(C0 { a: 1 }), None],
         m,
     };
-    show("one_hold", one_hold_sync(&h));
-    show("one_th", one_th_sync(0));
+    show("one_hold", block_on(one_hold(&h)));
+    show("one_th", block_on(one_th(0)));
 }
 "#;
 
@@ -759,36 +762,37 @@ fn show<T: std::fmt::Debug, E: std::fmt::Debug>(label: &str, r: Result<T, baml_b
     }
 }
 fn main() {
+    use futures::executor::block_on;
     init_with_path(std::env::args().nth(1).unwrap()).unwrap();
     for k in 0..4 {
-        show(&format!("mk_v {k}"), mk_v_sync(k));
-        show(&format!("mk_n {k}"), mk_n_sync(k));
-        show(&format!("mk_h {k}"), mk_h_sync(k));
-        show(&format!("mk_h async {k}"), futures::executor::block_on(mk_h(k)));
-        show(&format!("mk_hu {k}"), mk_hu_sync(k));
-        show(&format!("th_u {k}"), th_u_sync(k));
-        show(&format!("th_h {k}"), th_h_sync(k));
-        show(&format!("th_n {k}"), th_n_sync(k));
-        show(&format!("mk_list {k}"), mk_list_sync(k));
-        show(&format!("mk_tuple {k}"), mk_tuple_sync(k));
-        let n = mk_n_sync(k).unwrap();
-        println!("id_n {k}: {}", id_n_sync(&n).unwrap() == n);
+        show(&format!("mk_v {k}"), block_on(mk_v(k)));
+        show(&format!("mk_n {k}"), block_on(mk_n(k)));
+        show(&format!("mk_h {k}"), block_on(mk_h(k)));
+        show(&format!("mk_h async {k}"), block_on(mk_h(k)));
+        show(&format!("mk_hu {k}"), block_on(mk_hu(k)));
+        show(&format!("th_u {k}"), block_on(th_u(k)));
+        show(&format!("th_h {k}"), block_on(th_h(k)));
+        show(&format!("th_n {k}"), block_on(th_n(k)));
+        show(&format!("mk_list {k}"), block_on(mk_list(k)));
+        show(&format!("mk_tuple {k}"), block_on(mk_tuple(k)));
+        let n = block_on(mk_n(k)).unwrap();
+        println!("id_n {k}: {}", block_on(id_n(&n)).unwrap() == n);
     }
     let mut all = Vec::new();
     for k in 0..5 {
-        let v = mk_l3_sync(k).unwrap();
+        let v = block_on(mk_l3(k)).unwrap();
         println!("mk_l3 {k}: {v:?}");
-        println!("id_l3 {k}: {}", id_l3_sync(v.clone()).unwrap() == v);
+        println!("id_l3 {k}: {}", block_on(id_l3(v.clone())).unwrap() == v);
         all.push(v);
     }
-    println!("id_l3s: {}", id_l3s_sync(all.clone()).unwrap() == all);
+    println!("id_l3s: {}", block_on(id_l3s(all.clone())).unwrap() == all);
     for k in [0, 1, 5] {
-        let v = rep_opt_sync(k).unwrap();
+        let v = block_on(rep_opt(k)).unwrap();
         println!("rep_opt {k}: {v:?}");
-        println!("id_rep_opt {k}: {}", id_rep_opt_sync(v.clone()).unwrap() == v);
-        let v = deep_null_sync(k).unwrap();
+        println!("id_rep_opt {k}: {}", block_on(id_rep_opt(v.clone())).unwrap() == v);
+        let v = block_on(deep_null(k)).unwrap();
         println!("deep_null {k}: {v:?}");
-        println!("id_deep_null {k}: {}", id_deep_null_sync(v.clone()).unwrap() == v);
+        println!("id_deep_null {k}: {}", block_on(id_deep_null(v.clone())).unwrap() == v);
     }
 }
 "#;
@@ -968,8 +972,8 @@ fn generics_after_restart(lib: &PathBuf) -> bool {
         let mut out = vec![0u8; 8192];
         unsafe { inst(id, args.as_ptr(), args.len(), &mut d, out.as_mut_ptr(), out.len(), &mut n) };
     }
-    baml_sdk::ident_sync(7i64).ok() == Some(7)
-        && baml_sdk::first_of_sync(vec!["a".to_string()]).ok().as_deref() == Some("a")
+    futures::executor::block_on(baml_sdk::ident(7i64)).ok() == Some(7)
+        && futures::executor::block_on(baml_sdk::first_of(vec!["a".to_string()])).ok().as_deref() == Some("a")
         && futures::executor::block_on(baml_sdk::ident("b".to_string())).ok().as_deref() == Some("b")
 }
 fn pending(n: usize, ms: i64) -> mpsc::Receiver<(Vec<bool>, Duration)> {
@@ -994,8 +998,8 @@ fn main() {
     let c = c(&lib);
     assert_eq!(futures::executor::block_on(baml_sdk::nap(1)).unwrap(), 1);
     // Instantiated before the restart, so the SDK holds derived ids.
-    assert_eq!(baml_sdk::ident_sync(1i64).unwrap(), 1);
-    assert_eq!(baml_sdk::first_of_sync(vec![1i64]).unwrap(), 1);
+    assert_eq!(futures::executor::block_on(baml_sdk::ident(1i64)).unwrap(), 1);
+    assert_eq!(futures::executor::block_on(baml_sdk::first_of(vec![1i64])).unwrap(), 1);
     match a[2].as_str() {
         "fast" => {
             let rx = pending(3, 3000);
@@ -1004,7 +1008,7 @@ fn main() {
             println!("init: {}", reinit(&c));
             wait("in flight", rx, 8);
             wait("new async", pending(1, 1), 5);
-            println!("new sync: {:?}", baml_sdk::nap_sync(1).is_ok());
+            println!("new sync: {:?}", futures::executor::block_on(baml_sdk::nap(1)).is_ok());
             println!("generics: {}", generics_after_restart(&lib));
         }
         "slow" => {
@@ -1015,7 +1019,7 @@ fn main() {
             std::thread::sleep(Duration::from_millis(1500));
             println!("init: {}", reinit(&c));
             wait("new async", pending(1, 1), 5);
-            println!("new sync: {:?}", baml_sdk::nap_sync(1).is_ok());
+            println!("new sync: {:?}", futures::executor::block_on(baml_sdk::nap(1)).is_ok());
             println!("generics: {}", generics_after_restart(&lib));
         }
         "cycles" => {
@@ -1128,44 +1132,45 @@ fn show<T: std::fmt::Debug, E: std::fmt::Debug>(label: &str, r: Result<T, baml_b
     }
 }
 fn main() {
+    use futures::executor::block_on;
     init_with_path(std::env::args().nth(1).unwrap()).unwrap();
     for k in 0..3 {
-        let n = mk_node_sync(k).unwrap();
+        let n = block_on(mk_node(k)).unwrap();
         println!("mk_node {k}: {n:?}");
-        println!("id_node {k}: {}", id_node_sync(&n).unwrap() == n);
-        show(&format!("th_node {k}"), th_node_sync(k));
+        println!("id_node {k}: {}", block_on(id_node(&n)).unwrap() == n);
+        show(&format!("th_node {k}"), block_on(th_node(k)));
     }
-    let p = mk_p_sync(9).unwrap();
+    let p = block_on(mk_p(9)).unwrap();
     println!("mk_p: {p:?}");
-    println!("id_p: {}", id_p_sync(&p).unwrap() == p);
+    println!("id_p: {}", block_on(id_p(&p)).unwrap() == p);
     let mut all = Vec::new();
     for k in 0..4 {
-        let m = mk_m_sync(k).unwrap();
+        let m = block_on(mk_m(k)).unwrap();
         println!("mk_m {k}: {m:?}");
-        println!("id_m {k}: {}", id_m_sync(m.clone()).unwrap() == m);
-        let mo = mk_mo_sync(k).unwrap();
+        println!("id_m {k}: {}", block_on(id_m(m.clone())).unwrap() == m);
+        let mo = block_on(mk_mo(k)).unwrap();
         println!("mk_mo {k}: {mo:?}");
-        println!("id_mo {k}: {}", id_mo_sync(mo.clone()).unwrap() == mo);
-        let f = mk_f_sync(k).unwrap();
+        println!("id_mo {k}: {}", block_on(id_mo(mo.clone())).unwrap() == mo);
+        let f = block_on(mk_f(k)).unwrap();
         println!("mk_f {k}: {f:?}");
-        println!("id_f {k}: {}", id_f_sync(&f).unwrap() == f);
-        show(&format!("th_m {k}"), th_m_sync(k));
+        println!("id_f {k}: {}", block_on(id_f(&f)).unwrap() == f);
+        show(&format!("th_m {k}"), block_on(th_m(k)));
         all.push(m);
     }
-    println!("id_ml: {}", id_ml_sync(all.clone()).unwrap() == all);
+    println!("id_ml: {}", block_on(id_ml(all.clone())).unwrap() == all);
     let mut map = baml_bridge::Map::new();
     for (i, m) in all.iter().enumerate() {
         map.insert(format!("k{i}"), m.clone());
     }
-    println!("id_mm: {}", id_mm_sync(map.clone()).unwrap() == map);
+    println!("id_mm: {}", block_on(id_mm(map.clone())).unwrap() == map);
     for (i, m) in all.iter().enumerate() {
         let t = (m.clone(), i as i64);
-        println!("id_mt {i}: {}", id_mt_sync(t.clone()).unwrap() == t);
+        println!("id_mt {i}: {}", block_on(id_mt(t.clone())).unwrap() == t);
     }
     for k in 0..2 {
-        let a = mk_alone_sync(k).unwrap();
+        let a = block_on(mk_alone(k)).unwrap();
         println!("mk_alone {k}: {a:?}");
-        println!("id_alone {k}: {}", id_alone_sync(a.clone()).unwrap() == a);
+        println!("id_alone {k}: {}", block_on(id_alone(a.clone())).unwrap() == a);
     }
 }
 "#;
@@ -1260,7 +1265,9 @@ fn calls_callbacks_handles_and_methods() {
         .and_then(|rest| rest.split("\nimpl ").next())
         .unwrap_or("");
     assert!(
-        !cyborg.is_empty() && !cyborg.contains("fn speak_sync") && cyborg.contains("fn greet_sync"),
+        !cyborg.is_empty()
+            && !cyborg.contains("fn speak(")
+            && cyborg.contains("pub async fn greet("),
         "Cyborg's inherent methods: {cyborg}"
     );
     // Nothing of the program is skipped.
@@ -1376,8 +1383,8 @@ fn main() {
             });
         baml_sdk::init_with_config(cfg).expect("init_with_config dynamic");
 
-        let hit = baml_sdk::read_env_sync("DYN_KEY".to_string()).expect("dyn hit");
-        let miss = baml_sdk::read_env_sync("MISSING".to_string()).expect("dyn miss");
+        let hit = futures::executor::block_on(baml_sdk::read_env("DYN_KEY".to_string())).expect("dyn hit");
+        let miss = futures::executor::block_on(baml_sdk::read_env("MISSING".to_string())).expect("dyn miss");
         println!("dyn_hit: {hit:?}");
         println!("dyn_miss: {miss:?}");
         return;
@@ -1401,12 +1408,12 @@ fn main() {
         .with_sysop_policy(SysopKind::Filesystem, SysopPolicy::Denied);
     baml_sdk::init_with_config(cfg).expect("init_with_config static");
 
-    let env_hit = baml_sdk::read_env_sync("STATIC_KEY".to_string()).expect("static hit");
-    let env_miss = baml_sdk::read_env_sync("PATH".to_string()).expect("static miss");
+    let env_hit = futures::executor::block_on(baml_sdk::read_env("STATIC_KEY".to_string())).expect("static hit");
+    let env_miss = futures::executor::block_on(baml_sdk::read_env("PATH".to_string())).expect("static miss");
     println!("env_hit: {env_hit:?}");
     println!("env_miss: {env_miss:?}");
 
-    let http_sync = baml_sdk::fetch_text_sync("https://mock.rust.local/sync".to_string())
+    let http_sync = futures::executor::block_on(baml_sdk::fetch_text("https://mock.rust.local/sync".to_string()))
         .expect("http sync");
     println!("http_sync: {http_sync}");
 
@@ -1416,7 +1423,7 @@ fn main() {
     .expect("http async");
     println!("http_async: {http_async}");
 
-    let fs_res = baml_sdk::try_fs_sync("/etc/hosts".to_string());
+    let fs_res = futures::executor::block_on(baml_sdk::try_fs("/etc/hosts".to_string()));
     println!("fs_denied: {}", fs_res.is_err());
 }
 "#;

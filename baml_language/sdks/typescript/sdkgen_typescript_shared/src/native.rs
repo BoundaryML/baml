@@ -874,30 +874,22 @@ pub(crate) fn reserve_root_names(body: &mut LeafBody, kids: &std::collections::B
         if let EmittedSymbol::Function(f) = sym
             && f.name == "initNative"
         {
-            // Free means neither the name nor its `_sync` twin is bound.
             let mut name = "initNative_".to_string();
-            while taken.contains(&name) || taken.contains(&format!("{name}_sync")) {
+            while taken.contains(&name) {
                 name.push('_');
             }
-            taken.insert(format!("{name}_sync"));
             taken.insert(name.clone());
             f.name = name;
         }
     }
 }
 
-/// Every name a leaf binds at module scope: its symbols, each function's
-/// `_sync` twin, and its child namespaces.
+/// Every name a leaf binds at module scope: its symbols and its child namespaces.
 pub(crate) fn bound_names(
     body: &LeafBody,
     kids: &std::collections::BTreeSet<String>,
 ) -> std::collections::BTreeSet<String> {
     let mut out = body.local_names();
-    for (sym, _) in &body.symbols {
-        if let EmittedSymbol::Function(f) = sym {
-            out.insert(format!("{}_sync", f.name));
-        }
-    }
     out.extend(kids.iter().cloned());
     out
 }
@@ -2862,7 +2854,11 @@ mod tests {
     }
 
     fn generate(pool: &SymbolPool) -> crate::GeneratedTypeScriptSdk {
-        crate::sdkgen_typescript::generate_native(pool, NamingConvention::PreserveCase)
+        crate::sdkgen_typescript::generate_native(
+            pool,
+            NamingConvention::PreserveCase,
+            crate::ClientMode::Async,
+        )
     }
 
     fn file<'a>(sdk: &'a crate::GeneratedTypeScriptSdk, path: &str) -> &'a str {
@@ -2876,10 +2872,11 @@ mod tests {
         let sdk = generate(&pool());
         let root = file(&sdk, "index.ts");
         assert!(root.contains(
-            "export const birthday_sync = ((p, $opts) => $c.call_birthday(p, $rt.controls($opts, [], \"user.birthday\"))) as (p: Person, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Person;"
+            "export const birthday = (async (p, $opts) => $c.call_birthday_async(p, $rt.controls($opts, [], \"user.birthday\"))) as (p: Person, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Promise<Person>;"
         ), "{root}");
+        assert!(!root.contains("birthday_sync"), "{root}");
         // Optional arguments come from the options object; undefined omits.
-        assert!(root.contains("const $b = $rt.controls($opts, [\"opt\"], \"user.pick\"); return $c.call_pick(x, $rt.own($opts, \"opt\"), $b);"), "{root}");
+        assert!(root.contains("const $b = $rt.controls($opts, [\"opt\"], \"user.pick\"); return $c.call_pick_async(x, $rt.own($opts, \"opt\"), $b);"), "{root}");
         // The function's call, from its types' codecs.
         let codecs = file(&sdk, "_baml_codecs.ts");
         assert!(codecs.contains("export const call_birthday = functionSpec(0, \"user.birthday\", [\"p\"], [e_Person], [0], d_Person);\nexport const call_birthday_async = functionSpec(0, \"user.birthday\", [\"p\"], [e_Person], [0], d_Person, \"async\");"), "{codecs}");
@@ -2950,16 +2947,18 @@ mod tests {
         let sdk = generate(&pool);
         let root = file(&sdk, "index.ts");
         assert!(
-            root.contains("export const pad_sync = ((default_, width, $opts) => $c.call_pad(default_, width, $rt.controls($opts, [], \"user.pad\"))) as (default_: number, width: number"),
+            root.contains("export const pad = (async (default_, width, $opts) => $c.call_pad_async(default_, width, $rt.controls($opts, [], \"user.pad\"))) as (default_: number, width: number"),
             "{root}"
         );
+        assert!(!root.contains("pad_sync"), "{root}");
     }
 
     #[test]
     fn unsupported_function_keeps_a_throwing_binding_and_is_reported() {
         let sdk = generate(&pool());
         let root = file(&sdk, "index.ts");
-        assert!(root.contains("export const Extract_sync = defineFunction(\"user.Extract\""));
+        assert!(root.contains("export const Extract = defineFunction(\"user.Extract\""));
+        assert!(!root.contains("Extract_sync"), "{root}");
         assert!(
             root.contains("import { defineFunction, type BamlType } from \"./_baml_native.js\";")
         );
@@ -3069,20 +3068,13 @@ mod tests {
     fn methods_get_bodies_that_call_the_library() {
         let sdk = generate(&calls_pool());
         let root = file(&sdk, "index.ts");
-        // A static method: a class field with a body.
+        // A static method: a class field with a body (async only, no `_sync`).
         assert!(
-            root.contains("  static zero_sync = (($opts) => $c.call_Counter_zero($rt.controls($opts, [], \"user.Counter.zero\")))"),
+            root.contains("  static zero = (async ($opts) => $c.call_Counter_zero_async($rt.controls($opts, [], \"user.Counter.zero\")))"),
             "{root}"
         );
-        // An instance method sends `this` as `self`.
-        assert!(
-            root.contains("  bump_sync = ((by, $opts) => $c.call_Counter_bump("),
-            "{root}"
-        );
-        assert!(
-            root.contains("(this, by, $rt.controls($opts, [], \"user.Counter.bump\"))"),
-            "{root}"
-        );
+        assert!(!root.contains("zero_sync"), "{root}");
+        assert!(!root.contains("bump_sync"), "{root}");
         // Async: its own call (the runtime decodes a late result of a call
         // given up too).
         assert!(
@@ -3161,7 +3153,9 @@ mod tests {
         let sdk = generate(&pool);
         let root = file(&sdk, "index.ts");
         assert!(
-            root.contains("(default_, default__, $opts) => $c.call_collide(default_, default__, "),
+            root.contains(
+                "(default_, default__, $opts) => $c.call_collide_async(default_, default__, "
+            ),
             "{root}"
         );
     }
@@ -3225,10 +3219,11 @@ mod tests {
         let codecs = file(&sdk, "_baml_codecs.ts");
         // Static method exposes class type param `T` in `$types`.
         assert!(
-            root.contains("static static_echo_sync = defineFunction(")
+            root.contains("static static_echo = defineFunction(")
                 && root.contains("$types?: { T?: BamlType | BamlTypeToken }"),
             "{root}"
         );
+        assert!(!root.contains("static_echo_sync"), "{root}");
         // Instance method keeps `$types` limited to its own method param `U`.
         assert!(
             root.contains("$types?: { U?: BamlType | BamlTypeToken }"),
@@ -3236,7 +3231,7 @@ mod tests {
         );
         // `registry.classMethods` records generated instance methods for fallback paths.
         assert!(
-            codecs.contains("\"GenericBox\": [\"inst_pair\", \"inst_pair_sync\"],"),
+            codecs.contains("\"GenericBox\": [\"inst_pair\"],"),
             "{codecs}"
         );
         // `SHAPES` includes generic arguments (`class:GenericBox<int>`).
@@ -3305,6 +3300,28 @@ mod tests {
             !root.contains("T extends number ?"),
             "int and float collide in TS and must fall back to unknown:\n{root}"
         );
-        assert!(root.contains("=> unknown;"), "{root}");
+        assert!(root.contains("=> Promise<unknown>;"), "{root}");
+    }
+
+    #[test]
+    fn sync_client_mode_emits_unsuffixed_sync_bindings() {
+        let sdk = crate::sdkgen_typescript::generate_native(
+            &pool(),
+            NamingConvention::PreserveCase,
+            crate::ClientMode::Sync,
+        );
+        let root = file(&sdk, "index.ts");
+        let exp = file(&sdk, "experimental.ts");
+        assert!(
+            root.contains(
+                "export const birthday = ((p, $opts) => $c.call_birthday(p, $rt.controls($opts, [], \"user.birthday\"))) as (p: Person, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Person;"
+            ),
+            "{root}"
+        );
+        assert!(!root.contains("birthday_sync"), "{root}");
+        assert!(!root.contains("call_birthday_async"), "{root}");
+        assert!(exp.contains("_invokeSync"), "{exp}");
+        assert!(exp.contains("=> unknown;"), "{exp}");
+        assert!(!exp.contains("=> Promise<unknown>;"), "{exp}");
     }
 }

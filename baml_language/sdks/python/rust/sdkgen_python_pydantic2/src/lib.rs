@@ -26,8 +26,8 @@ use std::{
     rc::Rc,
 };
 
+pub use baml_sdkgen_types::{ClientMode, NamingConvention, OutputType};
 use baml_sdkgen_types::{Name, RuntimeImport, Symbol, SymbolPool, public_interface_tokens};
-pub use baml_sdkgen_types::{NamingConvention, OutputType};
 pub use names::{IdentifierRename, IdentifierRenameReason};
 
 use crate::{
@@ -186,6 +186,7 @@ pub fn to_source_code(
         pool,
         RuntimePayload::SourceFiles(user_baml_files),
         naming_convention,
+        ClientMode::Async,
     )
     .files
 }
@@ -198,11 +199,13 @@ pub fn generate_native(
     pool: &SymbolPool,
     user_baml_files: &[UserBamlFile],
     naming_convention: NamingConvention,
+    client_mode: ClientMode,
 ) -> GeneratedPythonSdk {
     to_source_code_internal(
         pool,
         RuntimePayload::Native(user_baml_files),
         naming_convention,
+        client_mode,
     )
 }
 
@@ -210,6 +213,7 @@ fn to_source_code_internal(
     pool: &SymbolPool,
     runtime_payload: RuntimePayload<'_>,
     naming_convention: NamingConvention,
+    client_mode: ClientMode,
 ) -> GeneratedPythonSdk {
     let mut out: HashMap<PathBuf, String> = HashMap::new();
     let projected = pool;
@@ -287,7 +291,7 @@ fn to_source_code_internal(
     // Build the populated-leaf bodies. Every directory that gets
     // at least one routed symbol ends up with a `LeafBody` here; all
     // others render with G1-identical content.
-    let triples = build_emitted(pool, &names);
+    let triples = build_emitted(pool, &names, client_mode);
     let mut bodies: BTreeMap<LeafPath, LeafBody> = group_and_sort_with_names(triples, &names);
     let native = runtime_payload
         .is_native()
@@ -336,10 +340,20 @@ fn to_source_code_internal(
                 leaf::py_runtime_module(&runtime_import, dir.len(), Some("_execution_context"));
             let instr =
                 leaf::py_runtime_module(&runtime_import, dir.len(), Some("_instrumentation"));
-            let _ = write!(
-                content,
-                "\n# Host inspection reads the dispatch frame without another invocation.\nfrom {exec_ctx} import current_context as current_context_sync, current_cancel_token as current_cancel_token\nfrom {instr} import instrument as instrument, TraceUsageError as TraceUsageError, register_capture as register_capture, capture_for as capture_for\n\nasync def current_context():\n    return current_context_sync()\n"
-            );
+            match client_mode {
+                ClientMode::Async => {
+                    let _ = write!(
+                        content,
+                        "\n# Host inspection reads the dispatch frame without another invocation.\nfrom {exec_ctx} import current_context as _current_context, current_cancel_token as current_cancel_token\nfrom {instr} import instrument as instrument, TraceUsageError as TraceUsageError, register_capture as register_capture, capture_for as capture_for\n\nasync def current_context():\n    return _current_context()\n"
+                    );
+                }
+                ClientMode::Sync => {
+                    let _ = write!(
+                        content,
+                        "\n# Host inspection reads the dispatch frame without another invocation.\nfrom {exec_ctx} import current_context as current_context, current_cancel_token as current_cancel_token\nfrom {instr} import instrument as instrument, TraceUsageError as TraceUsageError, register_capture as register_capture, capture_for as capture_for\n"
+                    );
+                }
+            }
         }
         content.push_str(&render_interface_tokens(
             interface_tokens
@@ -406,17 +420,26 @@ fn to_source_code_internal(
             .replace("from baml_bridge import", &format!("from {root_rt} import")),
     );
     let exp_inv = leaf::py_runtime_module(&runtime_import, 1, Some("_invocation"));
-    out.insert(
-        PathBuf::from("experimental/__init__.py"),
-        include_str!("experimental_facade.py").replace(
+    let exp_py = match client_mode {
+        ClientMode::Async => include_str!("experimental_facade.py").replace(
             "from baml_bridge._invocation import",
             &format!("from {exp_inv} import"),
         ),
-    );
-    out.insert(
-        PathBuf::from("experimental/__init__.pyi"),
-        include_str!("experimental_facade.pyi").into(),
-    );
+        ClientMode::Sync => include_str!("experimental_facade.py")
+            .replace(
+                "from baml_bridge._invocation import",
+                &format!("from {exp_inv} import"),
+            )
+            .replace("invoke as invoke", "invoke_sync as invoke"),
+    };
+    let exp_pyi = match client_mode {
+        ClientMode::Async => include_str!("experimental_facade.pyi").into(),
+        ClientMode::Sync => {
+            include_str!("experimental_facade.pyi").replace("async def invoke(", "def invoke(")
+        }
+    };
+    out.insert(PathBuf::from("experimental/__init__.py"), exp_py);
+    out.insert(PathBuf::from("experimental/__init__.pyi"), exp_pyi);
 
     // `_inlinedbaml.py` lives at the SDK root so the root init can
     // `from . import _inlinedbaml` without loading the `baml/` subpackage
@@ -1257,9 +1280,9 @@ mod tests {
     }
 
     #[test]
-    fn callable_child_collision_covers_the_sync_twin() {
-        // `id`'s blocking twin `id_sync` shares its name with an `id_sync`
-        // child namespace: it gets the same callable-namespace surface.
+    fn no_sync_twin_means_id_does_not_collide_with_id_sync_child() {
+        // Without synthesized `_sync` twins, function `id` does not collide
+        // with an `id_sync` child namespace.
         let mut pool: SymbolPool = HashMap::new();
         pool.insert(
             cg_name("factory", &[], "id"),
@@ -1272,25 +1295,10 @@ mod tests {
 
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("vendor/factory/__init__.py")];
-        assert!(leaf.contains(
-            "_baml_callable = id_sync\n_baml_namespace = importlib.import_module(\".id_sync\", __name__)\nid_sync = _baml_callable\n"
-        ), "{leaf}");
+        assert!(!leaf.contains("_baml_callable = id_sync"), "{leaf}");
 
         let pyi = &out[&PathBuf::from("vendor/factory/__init__.pyi")];
-        assert!(
-            pyi.contains("class _BamlCallableNamespace_id_sync(typing.Protocol):\n"),
-            "{pyi}"
-        );
-        assert!(
-            pyi.contains(
-                "    def __call__(self, *, _baml: _BamlOptions | None = None) -> str: ...\n"
-            ),
-            "{pyi}"
-        );
-        assert!(
-            pyi.contains("\nid_sync: _BamlCallableNamespace_id_sync\n"),
-            "{pyi}"
-        );
+        assert!(!pyi.contains("_BamlCallableNamespace_id_sync"), "{pyi}");
         assert!(
             pyi.contains("async def id(*, _baml: _BamlOptions | None = None) -> str: ..."),
             "{pyi}"
@@ -1719,19 +1727,10 @@ mod tests {
 
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("lorem/__init__.py")];
-        let sync_line = "extract_resume_sync = _define_function(\"user.lorem.extract_resume\", \"sync\",  [\"x\"]";
         let async_line = "extract_resume      = _define_function(\"user.lorem.extract_resume\", \"async\", [\"x\"]";
-        assert!(leaf.contains(sync_line), "missing sync line in:\n{leaf}");
         assert!(leaf.contains(async_line), "missing async line in:\n{leaf}");
+        assert!(!leaf.contains("extract_resume_sync"));
         assert!(!leaf.contains("extract_resume_stream"));
-
-        // Fan-out siblings should be adjacent (no blank between): the async
-        // plain name first, then its `_sync` twin.
-        let idx_async = leaf.find(async_line).unwrap();
-        let idx_sync = leaf.find(sync_line).unwrap();
-        let async_end = idx_async + leaf[idx_async..].find('\n').unwrap() + 1;
-        let between = &leaf[async_end..idx_sync];
-        assert_eq!(between, "");
     }
 
     #[test]
@@ -2344,8 +2343,8 @@ mod tests {
         insert_parent_only(&mut pool, "user", &["lorem"], "ping", &[], "x.baml", 0);
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("lorem/__init__.py")];
-        assert!(leaf.contains("ping_sync = _define_function(\"user.lorem.ping\", \"sync\",  []"));
         assert!(leaf.contains("ping      = _define_function(\"user.lorem.ping\", \"async\", []"));
+        assert!(!leaf.contains("ping_sync"));
     }
 
     #[test]
@@ -2363,11 +2362,9 @@ mod tests {
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("lorem/__init__.py")];
         assert!(leaf.contains(
-            "make_sync = _define_function(\"user.lorem.make\", \"sync\",  [\"a\", \"b\", \"c\"]"
-        ));
-        assert!(leaf.contains(
             "make      = _define_function(\"user.lorem.make\", \"async\", [\"a\", \"b\", \"c\"]"
         ));
+        assert!(!leaf.contains("make_sync"));
     }
 
     #[test]
@@ -2435,11 +2432,9 @@ mod tests {
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let py = &out[&PathBuf::from("lorem/__init__.py")];
         assert!(py.contains(
-            "search_sync = _define_function(\"user.lorem.search\", \"sync\",  [\"query\"], [\"max_results\", \"filter\", \"tags\", \"metadata\", \"fallback\"]"
-        ));
-        assert!(py.contains(
             "search      = _define_function(\"user.lorem.search\", \"async\", [\"query\"], [\"max_results\", \"filter\", \"tags\", \"metadata\", \"fallback\"]"
         ));
+        assert!(!py.contains("search_sync"));
 
         let pyi = &out[&PathBuf::from("lorem/__init__.pyi")];
         assert!(pyi.contains(
@@ -2512,8 +2507,9 @@ mod tests {
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("vendor/aws/s3/__init__.py")];
         assert!(leaf.contains(
-            "create_bucket_sync = _define_function(\"aws.s3.create_bucket\", \"sync\",  []"
+            "create_bucket      = _define_function(\"aws.s3.create_bucket\", \"async\", []"
         ));
+        assert!(!leaf.contains("create_bucket_sync"));
     }
 
     #[test]
@@ -2524,9 +2520,10 @@ mod tests {
         let leaf = &out[&PathBuf::from("baml/http/__init__.py")];
         assert!(
             leaf.contains(
-                "fetch_sync = _define_function(\"baml.http.fetch\", \"sync\",  [\"url\"]"
+                "fetch      = _define_function(\"baml.http.fetch\", \"async\", [\"url\"]"
             )
         );
+        assert!(!leaf.contains("fetch_sync"));
     }
 
     #[test]
@@ -2536,9 +2533,10 @@ mod tests {
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let root = &out[&PathBuf::from("__init__.py")];
         assert!(
-            root.contains("ping_sync = _define_function(\"user.ping\", \"sync\",  []"),
+            root.contains("ping      = _define_function(\"user.ping\", \"async\", []"),
             "missing root binding in:\n{root}"
         );
+        assert!(!root.contains("ping_sync"));
     }
 
     #[test]
@@ -2639,17 +2637,17 @@ mod tests {
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("lorem/__init__.py")];
         for line in [
-            "foo           = _define_function(\"user.lorem.foo\", \"async\"",
-            "foo_sync_     = _define_function(\"user.lorem.foo\", \"sync\"",
-            "foo_sync      = _define_function(\"user.lorem.foo_sync\", \"async\"",
-            "foo_sync_sync = _define_function(\"user.lorem.foo_sync\", \"sync\"",
-            "bump_sync_ = _define_function(\"user.lorem.Counter.bump\", \"sync\"",
-            "bump_sync_sync = _define_function(\"user.lorem.Counter.bump_sync\", \"sync\"",
+            "foo = _define_function(\"user.lorem.foo\", \"async\"",
+            "foo_sync = _define_function(\"user.lorem.foo_sync\", \"async\"",
+            "bump = _define_function(\"user.lorem.Counter.bump\", \"async\"",
+            "bump_sync = _define_function(\"user.lorem.Counter.bump_sync\", \"async\"",
         ] {
             let flat = line.split_whitespace().collect::<Vec<_>>().join(" ");
             let leaf_flat = leaf.split_whitespace().collect::<Vec<_>>().join(" ");
             assert!(leaf_flat.contains(&flat), "missing `{line}`:\n{leaf}");
         }
+        assert!(!leaf.contains("foo_sync_sync"));
+        assert!(!leaf.contains("bump_sync_sync"));
     }
 
     #[test]
@@ -2733,16 +2731,11 @@ mod tests {
         );
         assert!(
             leaf.contains(
-                "    zero_sync = staticmethod(_define_function(\"user.lorem.Counter.zero\", \"sync\",  []"
-            ),
-            "missing static method sync line in:\n{leaf}"
-        );
-        assert!(
-            leaf.contains(
                 "    zero      = staticmethod(_define_function(\"user.lorem.Counter.zero\", \"async\", []"
             ),
             "missing static method async line in:\n{leaf}"
         );
+        assert!(!leaf.contains("zero_sync"));
     }
 
     #[test]
@@ -2772,16 +2765,11 @@ mod tests {
         );
         assert!(
             leaf.contains(
-                "    bump_sync = _define_function(\"user.lorem.Counter.bump\", \"sync\",  [\"self\", \"by\"]"
-            ),
-            "missing instance method sync line in:\n{leaf}"
-        );
-        assert!(
-            leaf.contains(
                 "    bump      = _define_function(\"user.lorem.Counter.bump\", \"async\", [\"self\", \"by\"]"
             ),
             "missing instance method async line in:\n{leaf}"
         );
+        assert!(!leaf.contains("bump_sync"));
         // Critical: instance methods must NOT be wrapped in
         // `staticmethod(...)` — that breaks descriptor-protocol binding.
         assert!(
@@ -3054,15 +3042,11 @@ mod tests {
         // 12b method-bearing class: body is the method block, not `...`.
         assert!(leaf.contains("class Counter(pydantic.BaseModel):\n"));
         assert!(!leaf.contains("class Counter(pydantic.BaseModel): ..."));
-        // Each fan-out gets its own @staticmethod decorator.
-        assert!(
-            leaf.contains("    @staticmethod\n    def zero_sync(*, _baml: _BamlOptions | None = None) -> int: ...\n"),
-            "missing static sync sig in:\n{leaf}"
-        );
         assert!(
             leaf.contains("    @staticmethod\n    async def zero(*, _baml: _BamlOptions | None = None) -> int: ...\n"),
             "missing static async sig in:\n{leaf}"
         );
+        assert!(!leaf.contains("zero_sync"));
     }
 
     #[test]
@@ -3085,15 +3069,10 @@ mod tests {
 
         // Instance methods: `self` (no annotation) + typed remaining params.
         assert!(
-            leaf.contains(
-                "    def bump_sync(self, by: int, *, _baml: _BamlOptions | None = None) -> int: ...\n"
-            ),
-            "missing instance sync sig in:\n{leaf}"
-        );
-        assert!(
             leaf.contains("    async def bump(self, by: int, *, _baml: _BamlOptions | None = None) -> int: ...\n"),
             "missing instance async sig in:\n{leaf}"
         );
+        assert!(!leaf.contains("bump_sync"));
         // No `@staticmethod` decorator on instance methods.
         assert!(!leaf.contains("@staticmethod\n    def bump"));
     }
@@ -4199,6 +4178,7 @@ mod tests {
             &pool,
             RuntimePayload::SourceFiles(&[]),
             NamingConvention::Language,
+            ClientMode::Async,
         );
         let py = &generated.files[&PathBuf::from("deployment_groups/__init__.py")];
         let pyi = &generated.files[&PathBuf::from("deployment_groups/__init__.pyi")];
@@ -4218,10 +4198,11 @@ mod tests {
         assert!(py.contains("NotFound = \"NotFound\""), "{py}");
         assert!(
             py.contains(
-                "create_token_sync = _define_function(\"user.deploymentGroups.createToken\""
+                "create_token      = _define_function(\"user.deploymentGroups.createToken\""
             ),
             "{py}"
         );
+        assert!(!py.contains("create_token_sync"));
         assert!(
             py.contains("param_aliases={\"group_id\": \"groupId\", \"class_\": \"Class\"}"),
             "{py}"
@@ -4351,6 +4332,7 @@ mod tests {
             &pool,
             RuntimePayload::SourceFiles(&[]),
             NamingConvention::PreserveCase,
+            ClientMode::Async,
         );
         let py = &generated.files[&PathBuf::from("__init__.py")];
         let pyi = &generated.files[&PathBuf::from("__init__.pyi")];
@@ -4370,7 +4352,8 @@ mod tests {
             "{py}"
         );
         assert!(py.contains("None__ = \"None\""), "{py}");
-        assert!(py.contains("from__sync = _define_function"), "{py}");
+        assert!(py.contains("from_      = _define_function"), "{py}");
+        assert!(!py.contains("from__sync"));
         assert!(
             py.contains(
                 "binding_name=\"from_\", binding_qualname=\"from_\", binding_module=__name__"

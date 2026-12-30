@@ -167,6 +167,7 @@ name = "go_release_smoke"
 language = "go"
 destination = "."
 naming_convention = "language"
+client_mode = "sync"
 sdk_import_path = "example.com/baml-go-release-smoke/baml_sdk"
 """,
         encoding="utf-8",
