@@ -496,6 +496,15 @@ fn resolve_inline_callee<'db>(
     if !function_is_inline(db, func_ref) {
         return None;
     }
+    // The body of a function of this package is only in `local_inlines`:
+    // reading its exported one would need this very lowering.
+    if let DeclRef::Source(loc) = func_ref {
+        assert!(
+            loc.file(db).source_root(db) != interner.root,
+            "`{}` is called before its own `inline` calls are expanded",
+            crate::function_display_name(db, func_ref),
+        );
+    }
 
     let (dep_root, exported_inline, display_name) = lookup_foreign_inline_meta(db, func_ref)?;
     let dep_meta = export_interface_ref(db, dep_root);
