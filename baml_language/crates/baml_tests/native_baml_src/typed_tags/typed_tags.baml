@@ -1,6 +1,6 @@
 // End-to-end runtime tests for BEP-typed-tags across Cranelift and Wasm:
 // - Custom ClassTag / FieldTag / EnumTag / VariantTag classes (single & multi-position)
-// - Positional args, named kwargs, defaulted kwargs, zero-arg bare `@Flag` and `@Flag()`
+// - Named kwargs, defaulted kwargs, zero-arg bare `@Flag` and `@Flag()`
 // - Constant arg expressions: null, bool, int, negative int, float, negative float,
 //   string, interpolation-free backtick string, Enum.Variant, array, map
 // - `docstring()` on Class, class.Field, Enum, enum.Value
@@ -116,11 +116,16 @@ class UnusedFieldTag {
 }
 
 /// A tagged user record.
+@TableTag(name = "users", schema = "core")
+@Marker
 class TaggedUser {
     /// Primary key.
-    id: int @ProtoField(1) @Marker,
+    @ProtoField(number = 1)
+    @Marker
+    id: int,
     /// Full name.
-    name: string @Marker() @ProtoField(
+    @Marker()
+    @ProtoField(
         wire = WireKind.LengthDelimited,
         number = 2,
         packed = true,
@@ -128,11 +133,9 @@ class TaggedUser {
         note = `hello backtick`,
         labels = ["a", "b"],
         opts = { "min": -1, "max": 100 },
-    ),
+    )
+    name: string,
     plain: string,
-
-    @@TableTag("users", schema = "core")
-    @@Marker
 }
 
 class PlainRecord {
@@ -140,15 +143,18 @@ class PlainRecord {
 }
 
 /// Traffic light state.
+@EnumMeta(prefix = "LIGHT_")
+@Marker()
 enum Light {
     /// Stop now.
-    Red @VariantCode(-1, label = "stop") @Marker,
+    @VariantCode(code = -1, label = "stop")
+    @Marker
+    Red,
     /// Proceed.
-    Green @Marker @VariantCode(code = 2),
+    @Marker
+    @VariantCode(code = 2)
+    Green,
     Yellow,
-
-    @@EnumMeta(prefix = "LIGHT_")
-    @@Marker()
 }
 
 enum PlainEnum {
@@ -358,18 +364,18 @@ test "scion reflect.Package.compile preserves typed tags" {
         {
             "dyn.baml": `
 /// Dynamically compiled tagged model.
+@host.typed_tags.TableTag(name = "dyn_rows")
 class DynRow {
     /// Dynamic key.
-    k: string @host.typed_tags.ProtoField(7, packed = true),
-
-    @@host.typed_tags.TableTag("dyn_rows")
+    @host.typed_tags.ProtoField(number = 7, packed = true)
+    k: string,
 }
 `,
         },
         packages = { "host": reflect.Package.current() },
     );
 
-    let cls = dyn_pkg.find_class("root.DynRow");
+    let cls = dyn_pkg.find_class("root.DynRow")?.as_type().as_class();
     if (cls == null) {
         baml.sys.panic("expected DynRow");
     }
@@ -426,11 +432,12 @@ class NullableCollectionsTag {
     }
 }
 
+@CachedTag
 class FreshnessAndNullableHost {
-    a: int @NullableCollectionsTag(items = ["x", "y"], meta = { "k": 7 }),
-    b: int @NullableCollectionsTag(items = [], meta = {}),
-
-    @@CachedTag
+    @NullableCollectionsTag(items = ["x", "y"], meta = { "k": 7 })
+    a: int,
+    @NullableCollectionsTag(items = [], meta = {})
+    b: int,
 }
 
 test "cached global tag returned from build_tag is deep-copied per read" {
@@ -573,9 +580,11 @@ class ComputedTag {
 }
 
 /// A self-referential tag class that tags itself and its own field.
+@SelfTag(label = "self_root")
 class SelfTag {
     /// Self-tagged label.
-    label: string @SelfTag("self_field"),
+    @SelfTag(label = "self_field")
+    label: string,
 
     implements reflect.Tag {}
     implements reflect.ClassTag {
@@ -588,29 +597,29 @@ class SelfTag {
             SelfTag { label: label }
         }
     }
-
-    @@SelfTag("self_root")
 }
 
 /// A generic container carrying class and field tags.
+@TableTag(name = "boxes", schema = "generics")
+@ComputedTag(
+    prefix = "box_cls",
+    kinds = [WireKind.LengthDelimited],
+    matrix = [[5, -2]],
+    buckets = { "k": [7, 3] },
+)
 class TaggedBox<T> {
     /// Generic payload.
-    value: T @ProtoField(10, wire = WireKind.LengthDelimited) @Marker,
+    @ProtoField(number = 10, wire = WireKind.LengthDelimited)
+    @Marker
+    value: T,
     /// Computed field metadata.
-    note: string @ComputedTag(
-        "box_note",
+    @ComputedTag(
+        prefix = "box_note",
         kinds = [WireKind.Varint, WireKind.LengthDelimited],
         matrix = [[1, 2], [3, 4]],
         buckets = { "a": [10, 20], "b": [-5] },
-    ),
-
-    @@TableTag("boxes", schema = "generics")
-    @@ComputedTag(
-        prefix = "box_cls",
-        kinds = [WireKind.LengthDelimited],
-        matrix = [[5, -2]],
-        buckets = { "k": [7, 3] },
     )
+    note: string,
 }
 
 test "complex const args and computed build_tag logic" {
@@ -756,34 +765,44 @@ test "self-tagged class works without cycles" {
 // exercising `.tag<sap.Description>()`, `.tag<sap.Alias>()`, and `.has_tag<sap.Skip>()`
 // ============================================================================
 
+@sap.Description(text = "Which team should handle this ticket?")
 enum DecisionTeam {
-    Billing @sap.Description("Payments and refunds"),
-    Technical @sap.Alias("tech") @sap.Description("Bugs and outages"),
+    @sap.Description(text = "Payments and refunds")
+    Billing,
+    @sap.Alias(name = "tech")
+    @sap.Description(text = "Bugs and outages")
+    Technical,
     Account,
-    Hidden @sap.Skip,
-
-    @@sap.Description("Which team should handle this ticket?")
+    @sap.Skip
+    Hidden,
 }
 
 class DecisionSentiment {
-    angry: bool @sap.Description("Is the customer angry?"),
-    churn: float @sap.Description("How likely is cancellation?"),
+    @sap.Description(text = "Is the customer angry?")
+    angry: bool,
+    @sap.Description(text = "How likely is cancellation?")
+    churn: float,
 }
 
 class DecisionReport {
-    route: DecisionTeam @sap.Alias("department"),
-    customer: DecisionSentiment @sap.Alias("the customer"),
-    notes: string? @sap.Skip,
+    @sap.Alias(name = "department")
+    route: DecisionTeam,
+    @sap.Alias(name = "the customer")
+    customer: DecisionSentiment,
+    @sap.Skip
+    notes: string?,
 }
 
 class DecisionJudged<T> {
     value: T,
-    confident: bool @sap.Description("Is the judgment clear?"),
+    @sap.Description(text = "Is the judgment clear?")
+    confident: bool,
 }
 
 class DecisionBadSkip {
     route: DecisionTeam,
-    required_secret: string @sap.Skip,
+    @sap.Skip
+    required_secret: string,
 }
 
 test "openai.internal.decisions reads sap.Alias, sap.Description, and sap.Skip tags end-to-end" {
@@ -806,7 +825,7 @@ test "openai.internal.decisions reads sap.Alias, sap.Description, and sap.Skip t
     assert.equal(subset_opts[0].description, "Bugs and outages");
     assert.equal(subset_opts[1].key, "Account");
 
-    // Class + nested class + skipped nullable field + enum @@sap.Description fallback.
+    // Class + nested class + skipped nullable field + enum @sap.Description fallback.
     let leaves = openai.internal.decisions.collect(
         reflect.Type.of<DecisionReport>(),
         [],

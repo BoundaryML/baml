@@ -45,12 +45,19 @@ function HostEntry(query: string, max_results: int = 10, filter: string? = null)
   }
 }
 
-// LLM functions cannot use defaulted parameters: the spec desugar forwards
-// args positionally, and defaulted parameters must be passed by name (E0005).
-// This LLM function keeps only required parameters.
-function AskDocs(query: string, max_results: int, filter: string) -> string {
-  client: TestClient
-  prompt: `${query} ${max_results} ${filter}`
+function AskDocs_spec(query: string, max_results: int, filter: string) -> ai.FunctionSpec<string> {
+  ai.FunctionSpec<string> {
+    spec_name: "AskDocs",
+    target_function: AskDocs,
+    args: { "query": query, "max_results": max_results, "filter": filter },
+    default_client: ai.clients.resolve(TestClient),
+    toolbox: ai.tools.Toolbox.new([]),
+    prompt_template: root.spec_support.prompt_template`${query} ${max_results} ${filter}`,
+  }
+}
+
+function AskDocs(query: string, max_results: int, filter: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+  AskDocs_spec(query = query, max_results = max_results, filter = filter).call(client = client, on_event = on_event)
 }
 
 class SearchService {

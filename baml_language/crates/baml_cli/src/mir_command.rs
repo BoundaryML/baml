@@ -356,6 +356,7 @@ impl Printer<'_> {
                 FuncKey::Free { .. }
                 | FuncKey::Method { .. }
                 | FuncKey::InterfaceDefault { .. }
+                | FuncKey::DefaultImplMethod { .. }
                 | FuncKey::ImplMethod { .. } => {
                     (resolver.func_display_name(func_id), ItemKind::Function)
                 }
@@ -751,7 +752,8 @@ impl Stats {
             | Rvalue::Take(_)
             | Rvalue::MakeGenericFunction { .. }
             | Rvalue::LoadType { .. }
-            | Rvalue::CurrentPackage => {}
+            | Rvalue::Site(_)
+            | Rvalue::PackageConst(_) => {}
         }
     }
 
@@ -889,10 +891,10 @@ fn is_omitted(operand: &Operand) -> bool {
 
 fn intrinsic_name(op: IntrinsicOp) -> &'static str {
     match op {
-        IntrinsicOp::Log(_) => "log",
         IntrinsicOp::BindType { .. } => "bind_type",
         IntrinsicOp::ApplyTraceHook => "apply_trace_hook",
         IntrinsicOp::BuiltinTraceHook(_) => "builtin_trace_hook",
+        IntrinsicOp::KeepAlive => "keep_alive",
     }
 }
 

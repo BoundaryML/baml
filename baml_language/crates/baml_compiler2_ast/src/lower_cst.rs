@@ -1,5 +1,5 @@
 //! Item-level desugarings shared by every reader: the `$init_test` registrar
-//! synthesis, the LLM client and prompt rules, the injected `@spec` parameters.
+//! synthesis and the provider shorthand table.
 //! The tree readers live in `lower_tree`.
 
 use baml_base::{Name, Path, compiler_path};
@@ -9,7 +9,7 @@ use crate::{
     LoweringDiagnostic,
     ast::{
         CallArg, Expr, ExprId, FunctionBodyDef, FunctionDef, FunctionDefaults, LambdaDef,
-        LambdaKind, Param, TypeExprKind,
+        LambdaKind, Param,
     },
     lower_expr_body,
 };
@@ -27,141 +27,17 @@ pub(crate) fn check_missing_type(
     }
 }
 
-/// The class a method is declared in, for the companion bodies it needs.
-#[derive(Clone, Copy)]
-pub(crate) struct ClassMethodContext<'a> {
-    pub(crate) name: &'a Name,
-    pub(crate) generic_params: &'a [crate::ast::GenericParam],
-}
-
-/// Append the spec-mode client override parameter: `client: ai.Client? = null`.
-///
-/// The spec-mode direct-call body passes it to `ai.Agent.new(client = client)`;
-/// a null override makes the runner fall back to the spec's default client.
-pub(crate) fn append_spec_client_param(
-    params: &mut Vec<Param>,
-    defaults: &mut FunctionDefaults,
-    span: text_size::TextRange,
-) {
-    let null_default = {
-        let id = defaults.exprs.exprs.alloc(Expr::Null);
-        defaults.source_map.expr_spans.alloc(span);
-        id
-    };
-    let client_ty = TypeExprKind::named(baml_base::compiler_path!(ai.Client)).at(span);
-    params.push(Param {
-        name: Name::new("client"),
-        type_expr: Some(
-            TypeExprKind::Optional {
-                inner: Box::new(client_ty),
-            }
-            .at(span),
-        ),
-        default: Some(crate::ast::DefaultExprId::new(null_default)),
-        span,
-        name_span: span,
-    });
-}
-
-/// Append the spec-mode listener parameter:
-/// `on_event: ((ai.events.Event) -> void)? = null`.
-///
-/// Both synthesized companion bodies thread it through unchanged —
-/// `Agent.new(on_event = on_event)` for the direct call and
-/// `ai.stream.from_spec(..., on_event = on_event)` for the stream; a null
-/// listener means no events are delivered.
-pub(crate) fn append_spec_on_event_param(
-    params: &mut Vec<Param>,
-    defaults: &mut FunctionDefaults,
-    span: text_size::TextRange,
-) {
-    let null_default = {
-        let id = defaults.exprs.exprs.alloc(Expr::Null);
-        defaults.source_map.expr_spans.alloc(span);
-        id
-    };
-    let event_ty = TypeExprKind::named(baml_base::compiler_path!(ai.events.Event)).at(span);
-    let listener_ty = TypeExprKind::Function {
-        params: vec![crate::ast::FunctionTypeParam {
-            name: None,
-            optional: false,
-            ty: event_ty,
-        }],
-        ret: Box::new(TypeExprKind::Null.at(span)),
-        throws: None,
-    }
-    .at(span);
-    params.push(Param {
-        name: Name::new("on_event"),
-        type_expr: Some(
-            TypeExprKind::Optional {
-                inner: Box::new(listener_ty),
-            }
-            .at(span),
-        ),
-        default: Some(crate::ast::DefaultExprId::new(null_default)),
-        span,
-        name_span: span,
-    });
-}
-
-pub(crate) fn reject_reserved_llm_params(
-    params: &mut Vec<Param>,
-    function_name: &str,
-    diags: &mut Vec<LoweringDiagnostic>,
-) {
-    const RESERVED: &[(&str, &str)] = &[
-        ("client", "the compiler-injected LLM client override"),
-        (
-            "on_event",
-            "the compiler-injected LLM event listener override",
-        ),
-        ("ctx", "the compiler-provided prompt context"),
-    ];
-
-    params.retain(|param| {
-        let Some((param_name, reserved_for)) = RESERVED
-            .iter()
-            .find(|(name, _)| *name == param.name.as_str())
-        else {
-            return true;
-        };
-        diags.push(LoweringDiagnostic::ReservedLlmParam {
-            function_name: function_name.to_string(),
-            param_name: (*param_name).to_string(),
-            reserved_for,
-            span: param.name_span,
-        });
-        false
-    });
-}
-
-/// The provider package + client class the `@spec` desugar constructs for a
-/// `"prefix/model"` client string, or `None` for an unknown prefix.
-///
-/// Kept in sync with the builtin provider packages (`baml_std/openai` etc.)
-/// and the user-land `resolve()` convention.
-///
-/// DRIFT HAZARD — this compile-time `"provider/model"` prefix map is mirrored
-/// at runtime by `ai.clients.resolve` (`baml_std/ai/clients/clients.baml`),
-/// which handles the same shorthand when the `client:` value is a dynamic
-/// string / `baml.env.Ref` instead of a literal. Add a prefix in one place and
-/// you must add it in the other.
 /// The builtin `"provider/model"` shorthand: each prefix and the provider
 /// class it constructs (`<pkg>.<class>.new(model = ...)`).
 ///
 /// Azure is deliberately absent: an Azure request goes to a deployment, which
 /// a model name does not identify, so `openai.AzureClient` must be built with
-/// its `deployment_id` or `base_url` (see `AZURE_SHORTHAND_REMOVED`).
+/// its `deployment_id` or `base_url`.
 ///
-/// The ONE provider table. A literal `client "openai/gpt-4o-mini"` lowers
-/// straight to the constructor (`spec_client_provider`); a dynamic
-/// `client:` expression lowers to `ai.clients.resolve(selector, providers)`
-/// where `providers` is a lambda synthesized from this same table
-/// (`synthesize_llm_spec_body`). The stdlib never names a provider package —
-/// every provider implements `ai.Client`, so `ai` sits below them in the
-/// package graph — and the two lowerings cannot drift because they read one
-/// list.
+/// The ONE provider table: an `ai.clients.resolve(selector)` call is completed
+/// with a lambda synthesized from it. The stdlib never names a provider
+/// package — every provider implements `ai.Client`, so `ai` sits below them in
+/// the package graph.
 pub const SHORTHAND_PROVIDERS: &[(&str, Path)] = &[
     ("openai", compiler_path!(openai.ResponsesClient.new)),
     ("openai-chat", compiler_path!(openai.ChatClient.new)),
@@ -187,106 +63,6 @@ pub const SHORTHAND_PROVIDERS: &[(&str, Path)] = &[
     ),
     ("codex", compiler_path!(codex.CodexClient.new)),
 ];
-
-/// Why a literal `client: "azure/<model>"` is rejected. `ai.clients.resolve`
-/// gives the same reason at runtime (`_from_shorthand` in `ai/internal`).
-const AZURE_SHORTHAND_REMOVED: &str = "there is no \"azure/<model>\" shorthand: an Azure \
-     request goes to a deployment, which a model name does not identify; build \
-     openai.AzureClient.new(model = ..., deployment_id = ..., resource_name = ...)";
-
-/// The constructor a `"provider/model"` literal's provider names
-/// (`<package>.<Client>.new`).
-pub(crate) fn spec_client_provider(client: &str) -> Option<&'static Path> {
-    let (prefix, _model) = client.split_once('/')?;
-    SHORTHAND_PROVIDERS
-        .iter()
-        .find(|(known, _)| *known == prefix)
-        .map(|(_, constructor)| constructor)
-}
-
-/// Warn on each `${` in a quoted prompt.
-///
-/// A quoted prompt is inert, so a `${...}` the author meant as an
-/// interpolation reaches the model verbatim with nothing else going wrong —
-/// no parse error, no unresolved name, just a wrong prompt. The marker is
-/// searched in the *raw* token text so the span lands on the source
-/// characters; a quoted string's escapes never introduce or remove a `${`
-/// (`\$` is not an escape in this flavor, so it decodes to `\$`).
-pub(crate) fn warn_quoted_prompt_interpolation(
-    text: &str,
-    range: text_size::TextRange,
-    diags: &mut Vec<LoweringDiagnostic>,
-) {
-    for (offset, _) in text.match_indices("${") {
-        let offset = u32::try_from(offset).expect("prompt literal exceeds u32 length");
-        let start = range.start() + text_size::TextSize::from(offset);
-        diags.push(LoweringDiagnostic::QuotedPromptInterpolation {
-            span: text_size::TextRange::new(start, start + text_size::TextSize::of("${")),
-        });
-    }
-}
-
-/// Classify a quoted `client "provider/model"` string: the builtin provider
-/// constructor it names, or `None` after reporting why it names none.
-pub(crate) fn classify_client_string(
-    function_name: &str,
-    text: &str,
-    span: text_size::TextRange,
-    diags: &mut Vec<LoweringDiagnostic>,
-) -> Option<lower_expr_body::LlmClient> {
-    let Some((prefix, model)) = text.split_once('/') else {
-        diags.push(LoweringDiagnostic::InvalidLlmClient {
-            function_name: function_name.to_string(),
-            reason: format!("\"{text}\" is not a \"provider/model\" string (no `/`)"),
-            span,
-        });
-        return None;
-    };
-    let Some(constructor) = spec_client_provider(text) else {
-        if prefix == "azure" {
-            diags.push(LoweringDiagnostic::InvalidLlmClient {
-                function_name: function_name.to_string(),
-                reason: AZURE_SHORTHAND_REMOVED.to_string(),
-                span,
-            });
-            return None;
-        }
-        diags.push(LoweringDiagnostic::InvalidLlmClient {
-            function_name: function_name.to_string(),
-            reason: format!(
-                "no builtin provider for prefix \"{prefix}\"; construct a client \
-                 value instead (OpenAI-compatible endpoints: \
-                 openai.GenericClient.new(base_url = ..., model = \"{model}\"))"
-            ),
-            span,
-        });
-        return None;
-    };
-    Some(lower_expr_body::LlmClient::Provider {
-        constructor,
-        model: model.to_string(),
-    })
-}
-
-/// The removed unquoted shorthand (`client: openai/gpt-4o-mini`) parses as a
-/// whitespace-free division chain; report it before it cascades into
-/// unresolved-name errors. `text` is the binary expression's source.
-pub(crate) fn reject_unquoted_client_shorthand(
-    function_name: &str,
-    text: &str,
-    span: text_size::TextRange,
-    diags: &mut Vec<LoweringDiagnostic>,
-) -> bool {
-    if text.contains('/') && !text.contains(char::is_whitespace) {
-        diags.push(LoweringDiagnostic::InvalidLlmClient {
-            function_name: function_name.to_string(),
-            reason: format!("quote the model string: client: \"{text}\""),
-            span,
-        });
-        return true;
-    }
-    false
-}
 
 /// Synthesize a `$init_test` function that registers tests and testsets
 /// into a `testing.Registry` parameter.
@@ -347,8 +123,7 @@ pub(crate) fn test_owner_from_path(path: Option<&std::path::Path>) -> String {
 
 /// The static site key of the `index`-th top-level `test`/`testset` of the
 /// file whose `$init_test_<key>` registrar is keyed `file_key`: the value the
-/// registrar passes as `register_test_at`'s `site` argument. Stable for a given
-/// source text; incremental test selection names declarations by it.
+/// registrar passes as `register_test_at`'s `site` argument.
 pub fn test_site_key(file_key: Option<&str>, index: usize) -> String {
     format!("{}#{index}", file_key.unwrap_or(""))
 }
@@ -429,17 +204,14 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
         return_type: Some(crate::ast::TypeExprKind::Null.at(span)),
         throws: None,
         body: Some(FunctionBodyDef::Expr(body, source_map)),
-        declarative_meta: None,
         metadata: crate::ast::FunctionMetadata::language_internal(
             crate::ast::FunctionOrigin::TestInitializer,
         ),
         docstring: None,
-        header_title: None,
+        is_inline: false,
         is_tagged_template_tag: false,
         trust_me_bro: None,
         directives: crate::ast::RustDirectives::NONE,
-        effects: None,
-        dispatches: None,
         rust_crate: None,
         rust_crate_span: None,
         trace_hook: None,

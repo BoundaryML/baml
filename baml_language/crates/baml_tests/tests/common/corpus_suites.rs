@@ -92,7 +92,10 @@ macro_rules! for_each_corpus_suite {
             e2e_baml_suite_tuples_reflection:
                 root = "baml_src",
                 suite = "tuples_reflection",
-                files = ["tuples/reflection.baml"],
+                files = [
+                    "tuples/reflection.baml",
+                    "spec_support/spec_support.baml",
+                ],
                 // Dynamic `Class.new` / `Interface.implementation` tests are deferred.
                 excludes = [
                     "*tuple_to_baml_spells_nested_runtime_classes*",
@@ -114,8 +117,7 @@ macro_rules! for_each_corpus_suite {
                     "tuples/recursive_aliases.baml",
                     "tuples/element_tests.baml",
                 ],
-                // `sap` is not supported in native/wasm AOT builds yet.
-                excludes = ["*tuple_sap_parse*"],
+                excludes = [],
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
@@ -197,12 +199,9 @@ macro_rules! for_each_corpus_suite {
                     "reflect_call_any_phase1/signature_bound_method_drops_receiver/signature_bound_method_drops_receiver.baml",
                     "reflect_call_any_phase1/signature_object_literal_construction/signature_object_literal_construction.baml",
                     "reflect_call_any_phase1/signature_reports_types_and_param_split/signature_reports_types_and_param_split.baml",
+                    "spec_support/spec_support.baml",
                 ],
-                // These 2 tests invoke `@render_prompt` (LLM `ai` package prompt renderer, not `reflect.*`).
-                excludes = [
-                    "*call_any_still_invokes_a_non_generic_companion*",
-                    "*get_function_still_extracts_a_non_generic_companion*",
-                ],
+                excludes = [],
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
@@ -308,6 +307,7 @@ macro_rules! for_each_corpus_suite {
                     "scoped_type_bindings/unreflect_call/unreflect_call.baml",
                     "scoped_type_bindings/unreflect_word/unreflect_word.baml",
                     "scoped_type_bindings/scoped_type_bindings.baml",
+                    "spec_support/spec_support.baml",
                 ],
                 // Dynamic `reflect.Class._new` test is deferred.
                 excludes = ["*an agent spec takes a scoped runtime type*"],
@@ -499,8 +499,7 @@ macro_rules! for_each_corpus_suite {
                     "crypto/hmac.baml",
                     "crypto/rsa.baml",
                 ],
-                // `std_crypto`'s `Sha256` handle has no `clone_fn` in `bex2_runtime` yet.
-                excludes = ["*sha256_deep_copy_is_independent*"],
+                excludes = [],
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
@@ -792,14 +791,12 @@ macro_rules! for_each_corpus_suite {
                     "runtime_package_compile_phase1/finish_pins.baml",
                     "runtime_package_compile_phase1/mounts_implementing_a_third_packages_interface/mounts_implementing_a_third_packages_interface.baml",
                     "runtime_package_compile_phase1/runtime_package_compile_phase1.baml",
+                    "spec_support/spec_support.baml",
                 ],
                 excludes = [
                     // Uses `Package.with_types` / `Class.new` (deferred dynamic-type reflection).
                     "*finish refuses the base of the view*",
                     "*mounted runtime types do not leak into phantom stub diagnostics*",
-                    // Uses LLM `rpc_extract@parse` / `rpc_extract@render_prompt`.
-                    "*runtime schema compiles parses and encodes*",
-                    "*render prompt uses the runtime package schema*",
                 ],
                 cranelift_excludes = [],
                 wasm_excludes = [],
@@ -836,6 +833,24 @@ macro_rules! for_each_corpus_suite {
                 root = "native_baml_src",
                 suite = "typed_tags",
                 files = ["typed_tags/typed_tags.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_default_impls:
+                root = "native_baml_src",
+                suite = "default_impls",
+                files = ["default_impls/default_impls.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_inline_functions:
+                root = "native_baml_src",
+                suite = "inline_functions",
+                files = ["inline_functions/inline_functions.baml"],
                 excludes = [],
                 cranelift_excludes = [],
                 wasm_excludes = [],

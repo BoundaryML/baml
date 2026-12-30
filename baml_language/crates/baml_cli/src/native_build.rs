@@ -178,6 +178,123 @@ pub(crate) fn build_native_artifact(
     Ok(std::fs::metadata(output_path).map_or(0, |metadata| metadata.len()))
 }
 
+/// Compiles `linked` to a `--shared` boundary shared library exporting only
+/// `baml_lib_*`, embedding `manifest_json` as `.rodata` symbols
+/// (`baml_boundary_manifest` / `baml_boundary_manifest_len`) and linking
+/// against `libbex2_boundary.a` (which embeds `bex2_runtime`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_native_boundary_shared_library(
+    db: &ProjectDatabase,
+    root: SourceRoot,
+    linked: &LinkedMirProgram,
+    roots: &CompileRoots,
+    manifest_json: &str,
+    boundary_lib_explicit: Option<&Path>,
+    output_path: &Path,
+    config: &NativeBuildConfig<'_>,
+) -> Result<u64> {
+    let options = CompileOptions {
+        opt_level: config.opt_level,
+        profile: RuntimeProfile::Release,
+        emit_clif: false,
+        emit_disassembly: false,
+    };
+    let target = TargetTriple(config.target_triple.to_string());
+    let boundary_lib = native_link::resolve_boundary_lib(
+        boundary_lib_explicit,
+        config.runtime_lib,
+        config.target_triple,
+    )?;
+    let compile = || {
+        baml_cranelift::compile(linked, roots, None, &target, &options)
+            .map_err(|error| anyhow!("compilation failed: {error}"))
+    };
+
+    let home = rust::home_of(db, root);
+    let ReachableRust { packages, all } = reachable_rust(db, root, &home, linked, roots)?;
+    let (object, mut extras) = if packages.is_empty() {
+        config
+            .reporter
+            .spin("Compiling", format!("BAML ({})", config.target_triple));
+        (compile()?, ExtraLinkInputs::default())
+    } else {
+        let names: Vec<&str> = packages
+            .iter()
+            .map(|package| package.name.as_str())
+            .collect();
+        config.reporter.spin(
+            "Compiling",
+            format!("BAML and the Rust of {}", names.join(", ")),
+        );
+        let (object, extras) = std::thread::scope(|scope| {
+            let baml = scope.spawn(compile);
+            let rust = rust::build(
+                &packages,
+                &all,
+                &home,
+                NativeOutputKind::SharedLibrary,
+                config,
+            );
+            let baml = baml
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (baml, rust)
+        });
+        (object?, extras?)
+    };
+
+    let manifest_obj = baml_cranelift::emit_rodata_blob_object(
+        &target,
+        "baml_boundary_manifest",
+        "baml_boundary_manifest_len",
+        manifest_json.as_bytes(),
+    )
+    .map_err(|error| anyhow!("manifest object emission failed: {error}"))?;
+    let manifest_dir = tempfile::Builder::new()
+        .prefix("baml-manifest-")
+        .tempdir()?;
+    let manifest_path =
+        manifest_dir
+            .path()
+            .join(if native_link::is_windows_msvc(config.target_triple) {
+                "manifest.obj"
+            } else {
+                "manifest.o"
+            });
+    std::fs::write(&manifest_path, &manifest_obj)?;
+    extras.objects.push(manifest_path);
+
+    let mut std_libs = native_link::resolve_std_libs(
+        object.needed_rust_crates.iter().map(String::as_str),
+        config.std_lib_dir,
+        &boundary_lib,
+        config.target_triple,
+    )?;
+    if object.reaches_runtime_compile {
+        std_libs.push(native_link::resolve_native_compiler_lib(
+            &boundary_lib,
+            config.target_triple,
+        )?);
+    }
+
+    config.reporter.spin(
+        "Linking",
+        format!("shared library ({})", config.target_triple),
+    );
+    native_link::link_native_artifact(
+        &object,
+        &boundary_lib,
+        &std_libs,
+        &extras,
+        output_path,
+        config.target_triple,
+        NativeOutputKind::SharedLibrary,
+        config.profile == NativeBuildProfile::Release,
+        native_link::LinkSymbols::ExportOnly(native_link::BOUNDARY_EXPORTS),
+    )?;
+    Ok(std::fs::metadata(output_path).map_or(0, |metadata| metadata.len()))
+}
+
 /// Compiles `linked` to a linked `wasm32-unknown-unknown` WebAssembly module at
 /// `output_wasm`, and returns its size in bytes.
 ///

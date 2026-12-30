@@ -39,18 +39,17 @@
 use baml_base::{Name, SourceFile};
 use baml_compiler2_ast::{Expr, ExprBody};
 use baml_compiler2_hir::{
-    body::BodyOwnerId,
     contributions::Definition,
     item_data,
     loc::DeclRef,
-    scope::{FileScopeId, ItemScopeOwner, ScopeKind},
+    scope::{FileScopeId, ScopeKind},
     semantic_index::{
         BindingId, ExprMetadataKey, ExprMetadataScope, FileSemanticIndex, PathResolution,
     },
 };
-use baml_compiler2_hir_ty::extern_loc::DefinitionRef;
+use baml_compiler2_hir_ty::{extern_loc::DefinitionRef, infer::PathBase};
 use baml_syntax::token::{Ident, TokenSet as _};
-use text_size::TextSize;
+use text_size::{TextRange, TextSize};
 
 use crate::resolve::{Location, SymbolTarget, member_resolution_target, symbol_at};
 
@@ -178,53 +177,11 @@ fn definition_name(db: &dyn baml_compiler2_hir::Db, def: Definition<'_>) -> Opti
 
 // ── locals ───────────────────────────────────────────────────────────────────
 
-/// References to a local binding within its owning function.
-///
-/// An LLM function is lowered to several functions over the same source, each
-/// with its own copy of the parameters, and only one of them reads the prompt.
-/// So a parameter is searched for in every function with the owner's span.
+/// References to a local binding within its owning function (including
+/// nested lambda bodies and parameter-default arenas).
 fn find_local_usages(
     db: &dyn baml_compiler2_hir::Db,
-    owner: BodyOwnerId<'_>,
-    func_scope: FileScopeId,
-    target_binding: BindingId,
-) -> Vec<Location> {
-    let mut usages = local_usages_in_body(db, owner, func_scope, target_binding);
-    let BodyOwnerId::Function(func) = owner else {
-        return usages;
-    };
-    if target_binding.scope != func_scope || target_binding.local_index().is_some() {
-        return usages;
-    }
-    let index = baml_compiler2_hir::file_semantic_index(db, func.file(db));
-    let span = |func| item_data::function_source_map(db, func).span;
-    for &copy in item_data::file_functions(db, func.file(db)) {
-        if copy != func
-            && span(copy) == span(func)
-            && let Some(scope) = index.item_scope(ItemScopeOwner::Function(copy.id(db)))
-        {
-            // The compiler adds its own parameters last, so an index means the
-            // same parameter in every copy that has it.
-            let binding = BindingId {
-                scope,
-                ..target_binding
-            };
-            for usage in local_usages_in_body(db, BodyOwnerId::Function(copy), scope, binding) {
-                // The copies share their parameter defaults.
-                if !usages.contains(&usage) {
-                    usages.push(usage);
-                }
-            }
-        }
-    }
-    usages
-}
-
-/// References to a local binding in one body (including nested lambda bodies
-/// and parameter-default arenas).
-fn local_usages_in_body(
-    db: &dyn baml_compiler2_hir::Db,
-    owner: BodyOwnerId<'_>,
+    owner: baml_compiler2_hir::body::BodyOwnerId<'_>,
     func_scope: FileScopeId,
     target_binding: BindingId,
 ) -> Vec<Location> {
@@ -246,7 +203,6 @@ fn local_usages_in_body(
 
     let mut collector = LocalUsageCollector {
         file,
-        text: file.text(db),
         index,
         name,
         target_binding,
@@ -315,7 +271,6 @@ fn binding_name(
 
 struct LocalUsageCollector<'index, 'db> {
     file: SourceFile,
-    text: &'index str,
     index: &'index FileSemanticIndex<'db>,
     name: Name,
     target_binding: BindingId,
@@ -348,10 +303,10 @@ impl LocalUsageCollector<'_, '_> {
             let expr = &expr_body.exprs[expr_id];
             match expr {
                 Expr::Path(segments) if segments.first() == Some(&self.name) => {
-                    let range = source_map.path_segment_span(expr_id, 0);
-                    // A path the compiler wrote has a span that spells
-                    // something else.
-                    if self.text[range] != *self.name {
+                    let segment_range = source_map.path_segment_span(expr_id, 0);
+                    let range =
+                        TextRange::at(segment_range.start(), TextSize::of(segments[0].as_str()));
+                    if range.is_empty() {
                         continue;
                     }
 
@@ -465,10 +420,10 @@ fn find_member_usages(
                     continue;
                 }
                 let range = if let Expr::Path(segments) = &expr_body.exprs[*expr_id] {
-                    let ladder_resolved =
-                        inference.path_resolutions.get(expr_id).is_some_and(|path| {
-                            path.segments.iter().any(|step| step.resolution.is_some())
-                        });
+                    let ladder_resolved = inference
+                        .path_resolutions
+                        .get(expr_id)
+                        .is_some_and(|path| path.resolutions().next().is_some());
                     if ladder_resolved {
                         continue;
                     }
@@ -490,18 +445,29 @@ fn find_member_usages(
                 }
             }
 
-            // Non-root segments of multi-segment `Path`s.
+            // The segments of multi-segment `Path`s. The base has a resolution
+            // only when it is an enum variant.
             for (expr_id, resolved_path) in &inference.path_resolutions {
-                // Ladder entry `i` is written segment `i + qualifiers`: a
-                // qualified global's qualifiers have no entry of their own.
-                let written_offset = inference.path_root_qualifiers(*expr_id);
-                for (seg_idx, step) in resolved_path.segments.iter().enumerate().skip(1) {
+                // The members follow the written segments that name the base.
+                let first_member = resolved_path.base.written_segments();
+                match &resolved_path.base {
+                    PathBase::Variant {
+                        enum_loc, variant, ..
+                    } if crate::resolve::variant_target(db, *enum_loc, variant) == Some(target) => {
+                        let range = source_map.path_segment_span(*expr_id, first_member - 1);
+                        if !range.is_empty() {
+                            results.push(Location { file: sf, range });
+                        }
+                    }
+                    PathBase::Variant { .. } | PathBase::Local | PathBase::Global { .. } => {}
+                }
+                for (member_idx, step) in resolved_path.members.iter().enumerate() {
                     let Some(resolution) = step.resolution.as_ref() else {
                         continue;
                     };
                     if member_resolution_target(db, resolution) == Some(target) {
                         let range =
-                            source_map.path_segment_span(*expr_id, seg_idx + written_offset);
+                            source_map.path_segment_span(*expr_id, first_member + member_idx);
                         if !range.is_empty() {
                             results.push(Location { file: sf, range });
                         }

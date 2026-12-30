@@ -211,7 +211,7 @@ pub(crate) fn inline_funcs(
 }
 
 /// Whether `func` participates in tracing (`trace_passthrough`, `body_meta`
-/// LLM/ModelInvoke, or a `@trace(...)` declaration hook intrinsic/settings).
+/// `ModelInvoke`, or a `@trace(...)` declaration hook intrinsic/settings).
 fn is_traced(func: &MirFunction) -> bool {
     if func.trace_passthrough || func.has_trace_hook || func.body_meta.is_some() {
         return true;
@@ -949,12 +949,16 @@ fn body_cost(
         for stmt in &block.statements {
             match &stmt.kind {
                 kind if kind.is_hidden_trace_hook() => {}
+                StatementKind::Intrinsic {
+                    op: IntrinsicOp::KeepAlive,
+                    ..
+                } => {}
                 StatementKind::Intrinsic { .. } | StatementKind::FreshCell { .. } => return None,
                 StatementKind::Assign { value, .. } => {
                     if matches!(
                         value,
                         Rvalue::TraceHookSettings { .. }
-                            | Rvalue::CurrentPackage
+                            | Rvalue::Site(_)
                             | Rvalue::MakeClosure { .. }
                     ) {
                         return None;
@@ -1017,6 +1021,9 @@ fn body_cost(
                         stmt.kind,
                         StatementKind::Assign {
                             value: Rvalue::Narrow(_) | Rvalue::Widen(_),
+                            ..
+                        } | StatementKind::Intrinsic {
+                            op: IntrinsicOp::KeepAlive,
                             ..
                         }
                     ) || stmt.kind.is_hidden_trace_hook()

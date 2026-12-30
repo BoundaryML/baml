@@ -28,6 +28,7 @@
 
 use std::collections::VecDeque;
 
+use baml_bcu::mir::passes::call_destination;
 use baml_compiler2_hir_ty::{extern_loc::ClassRef, layout};
 use baml_type::Literal;
 
@@ -115,7 +116,9 @@ impl<'db> Groups<'db> {
                             Rvalue::Aggregate {
                                 kind:
                                     AggregateKind::Class {
-                                        class: built_as, ..
+                                        class: built_as,
+                                        finalizable: false,
+                                        ..
                                     },
                                 ..
                             } => {
@@ -139,7 +142,7 @@ impl<'db> Groups<'db> {
             match &block.terminator {
                 Some(Terminator::NarrowBind { destination, .. }) => defs[destination.0] += 1,
                 Some(terminator) => {
-                    if let Some(Place::Local(local)) = terminator_destination(terminator) {
+                    if let Some(Place::Local(local)) = call_destination(terminator) {
                         defs[local.0] += 1;
                     }
                 }
@@ -329,6 +332,15 @@ impl<'db> Groups<'db> {
                         value: Rvalue::Use(_) | Rvalue::Narrow(_) | Rvalue::Widen(_),
                     } if self.is_alias(*local) => {}
                     StatementKind::Drop(Place::Local(local)) if self.root[local.0].is_some() => {}
+                    StatementKind::Intrinsic {
+                        op: crate::IntrinsicOp::KeepAlive,
+                        args,
+                    } if matches!(
+                        args.as_slice(),
+                        [Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))]
+                            if self.root[local.0].is_some()
+                                && (!self.is_alias(*local) || valid[local.0])
+                    ) => {}
                     kind => visit_statement(kind, &mut |place, access| {
                         self.mention(place, Some(access), &valid);
                     }),
@@ -596,6 +608,31 @@ impl<'db> Groups<'db> {
                         value: Rvalue::Use(_) | Rvalue::Narrow(_) | Rvalue::Widen(_),
                     } if self.is_alias(*local) && replaced[local.0].is_some() => {}
                     StatementKind::Drop(Place::Local(local)) if replaced[local.0].is_some() => {}
+                    StatementKind::Intrinsic {
+                        op: crate::IntrinsicOp::KeepAlive,
+                        args,
+                    } if matches!(
+                        args.as_slice(),
+                        [Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))]
+                            if replaced[local.0].is_some()
+                    ) =>
+                    {
+                        let (Operand::Copy(Place::Local(local))
+                        | Operand::Move(Place::Local(local))) = &args[0]
+                        else {
+                            unreachable!()
+                        };
+                        let root = replaced[local.0].expect("checked above");
+                        for &slot in &slots[root.0] {
+                            block.statements.push(Statement {
+                                kind: StatementKind::Intrinsic {
+                                    op: crate::IntrinsicOp::KeepAlive,
+                                    args: vec![Operand::Copy(Place::Local(slot))],
+                                },
+                                span,
+                            });
+                        }
+                    }
                     kind => {
                         let mut replaced_any = false;
                         visit_statement(kind, &mut |place, _| {
@@ -701,26 +738,6 @@ enum Access {
     Write,
 }
 
-/// The place a terminator stores its result in, on its normal edge.
-pub(super) fn terminator_destination(terminator: &Terminator) -> Option<&Place> {
-    match terminator {
-        Terminator::Call { destination, .. }
-        | Terminator::CallValue { destination, .. }
-        | Terminator::VirtualCall { destination, .. }
-        | Terminator::Await { destination, .. }
-        | Terminator::HeapCall { destination, .. } => Some(destination),
-        Terminator::Spawn { future, .. } => Some(future),
-        Terminator::Goto { .. }
-        | Terminator::Branch { .. }
-        | Terminator::NarrowBind { .. }
-        | Terminator::Switch { .. }
-        | Terminator::Return
-        | Terminator::Unreachable
-        | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. } => None,
-    }
-}
-
 fn visit_operand(operand: &mut Operand, f: &mut impl FnMut(&mut Place, Access)) {
     match operand {
         Operand::Copy(place) | Operand::Move(place) => f(place, Access::Read),
@@ -792,7 +809,8 @@ fn visit_rvalue(value: &mut Rvalue, f: &mut impl FnMut(&mut Place, Access)) {
         | Rvalue::Uint8Array(_)
         | Rvalue::MakeGenericFunction { .. }
         | Rvalue::LoadType { .. }
-        | Rvalue::CurrentPackage => {}
+        | Rvalue::Site(_)
+        | Rvalue::PackageConst(_) => {}
     }
 }
 

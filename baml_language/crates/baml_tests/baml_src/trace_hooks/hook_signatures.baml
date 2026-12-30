@@ -75,13 +75,23 @@ class SigHandler {
 /// baml:$trace=SigHandler.quiet
 function sig_static_hook_target(value: int) -> int { value }
 
-// An LLM function's hook receives its authored arguments.
+// A hook receives every argument of its target, defaulted ones included.
 const SigLocal = openai.ResponsesClient.new(model = "gpt-5.4-nano", api_key = "not-used");
-function sig_llm_policy(text: string, settings: trace.Settings) -> trace.Options throws never { trace.timing() }
+function sig_llm_policy(text: string, client: ai.Client?, on_event: ((ai.events.Event) -> void)?, settings: trace.Settings) -> trace.Options throws never { trace.timing() }
+function SigDemo_spec(text: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "SigDemo",
+        target_function: SigDemo,
+        args: { "text": text },
+        default_client: ai.clients.resolve(SigLocal),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}Say hello: ${text}`,
+    }
+}
+
 /// baml:$trace=sig_llm_policy
-function SigDemo(text: string) -> string {
-    client: SigLocal
-    prompt: `${role("user")}Say hello: ${text}`
+function SigDemo(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    SigDemo_spec(text = text).call(client = client, on_event = on_event)
 }
 
 // `void` is the unit type `null`, which keeps the current settings.

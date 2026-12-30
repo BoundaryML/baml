@@ -182,6 +182,7 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("baml", "media/media.baml"),
     builtin!("baml", "regex/regex.baml"),
     builtin!("baml", "json/json.baml"),
+    builtin!("baml", "json/schema.baml"),
     builtin!("baml", "json/tags.baml"),
     builtin!("baml", "yaml/yaml.baml"),
     builtin!("baml", "toml/toml.baml"),
@@ -221,12 +222,16 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("reflect", "enum/enum.baml"),
     builtin!("reflect", "interface/interface.baml"),
     builtin!("reflect", "function/function.baml"),
+    builtin!("reflect", "primitive/primitive.baml"),
     builtin!("reflect", "errors/errors.baml"),
     // --- trace package ---
     builtin!("trace", "trace.baml"),
     builtin!("trace", "tags.baml"),
     // --- sap package ---
     builtin!("sap", "sap.baml"),
+    builtin!("sap", "model.baml"),
+    builtin!("sap", "match_string.baml"),
+    builtin!("sap", "coerce.baml"),
     builtin!("sap", "tags.baml"),
     builtin!("sap", "stream/tags.baml"),
     builtin!("sap", "from_llm_output.baml"),
@@ -243,7 +248,7 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("ai", "events/events.baml"),
     builtin!("ai", "journal.baml"),
     // Render-context surface (`ai.Context`, `ai.Role`, `ai.OutputFormat`,
-    // `ai.ContextClient`) — the `ctx` object LLM prompt bodies touch.
+    // `ai.ContextClient`) — the `ctx` object prompt templates touch.
     builtin!("ai", "context.baml"),
     builtin!("ai", "spec.baml"),
     builtin!("ai", "tools/tools.baml"),
@@ -270,6 +275,7 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("ai", "internal/http_errors.baml"),
     // Prompt-rendering plumbing shared by `ai.*` and the `prompt` tag desugar;
     // lives here; the render-context classes sit in ai/context.baml.
+    builtin!("ai", "internal/output_format.baml"),
     builtin!("ai", "internal/prompt.baml"),
     builtin!("ai", "internal/prompt_assemble.baml"),
     // --- provider client packages ---

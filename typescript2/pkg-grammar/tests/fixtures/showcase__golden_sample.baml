@@ -16,8 +16,10 @@ class LineItem {
 }
 
 class Invoice {
-    vendor: string @alias("seller"),
-    status: "draft" | "final" @description("invoice state"),
+    @alias("seller")
+    vendor: string,
+    @description("invoice state")
+    status: "draft" | "final",
     items: LineItem[],
     note: string?,
 }
@@ -27,9 +29,37 @@ const Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPEN
 
 const Reliable = ai.clients.Retry.new(inner = Fast, max_attempts = 3);
 
+/// Fills `ai.FunctionSpec.prompt_template` from a `prompt` template.
+function from_prompt(
+    render: (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError,
+) -> (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError {
+    (output_format: ai.OutputFormat) -> {
+        render(ai.Context {
+            client: ai.ContextClient {
+                name: "",
+                provider: "",
+                default_role: "user",
+                allowed_roles: ["system", "user", "assistant"],
+            },
+            tags: {},
+            _output_format: output_format,
+        })
+    }
+}
+
+function Extract_spec(raw: string) -> ai.FunctionSpec<Invoice> {
+    ai.FunctionSpec<Invoice> {
+        spec_name: "Extract",
+        target_function: Extract,
+        args: { "raw": raw },
+        default_client: Reliable,
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: from_prompt(prompt`Extract the invoice. ${ctx.output_format()}\n${raw}`),
+    }
+}
+
 function Extract(raw: string) -> Invoice {
-    client: Reliable
-    prompt: `Extract the invoice. ${ctx.output_format()}\n${raw}`
+    Extract_spec(raw).call()
 }
 
 const MAX_ATTEMPTS = 3;
@@ -105,7 +135,7 @@ function parse_count(text: string) -> int {
 
 test "status and totals without calling the model" {
     let reply = `{"seller": "Acme", "status": "final", "items": [], "note": null}`;
-    let inv = Extract@spec("raw").parse(reply);
+    let inv = Extract_spec("raw").parse(reply);
     inv.items.push(LineItem { name: "srv", amount: 900.0, priority: Priority.High });
     let jobs: Job[] = [Queued {}, Retrying { attempt: 3 }, Done { invoice: inv }];
     assert.equal(

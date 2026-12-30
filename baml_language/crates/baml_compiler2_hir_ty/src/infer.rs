@@ -69,7 +69,6 @@ use crate::{
     extern_loc::{
         ClassRef, EnumRef, FunctionRef, ImplRef, InterfaceRef, extern_class_method,
         extern_class_row, extern_function_row, extern_interface_method, mounted_class_loc,
-        mounted_enum_loc,
     },
     facts::Facts,
     infer::unify::InferenceTable,
@@ -522,59 +521,144 @@ impl<'db, T> MemberResolution<'db, T> {
     }
 }
 
-/// A value-rooted path expression's resolved ladder (`a.b.c`: one
-/// `Expr::Path` node, unnumbered segments). rustc keys per-segment info
-/// by `HirId` because every segment has one; BAML's flat path AST does
-/// not, so the ladder lives in one entry per path expression - one
-/// structure, not TIR's three parallel maps. Package-rooted paths
-/// (statics, variants, free items) resolve as a whole and record only a
-/// `MemberResolution`; this table is for paths whose ROOT is a value.
+/// A path expression that starts at a value (`a.b.c`: one `Expr::Path`
+/// node, unnumbered segments): the value its leading segments name, then one
+/// member access per remaining segment. rustc keys per-segment info by
+/// `HirId` because every segment has one; BAML's flat path AST does not, so
+/// the whole path lives in one entry per path expression. A path that names
+/// a declaration and stops there (a static, a free item, a variant with
+/// nothing after it) resolves as a whole and records only a
+/// `MemberResolution`.
+///
+/// Recorded for every path that starts at a global, for a path that goes on
+/// after an enum variant, and for a path that starts at a local when it has
+/// members: a bare local is fully described by name resolution.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedPath<'db, T = baml_type::Ty> {
-    /// The ladder: entry 0 is the root value (no member resolution), entry
-    /// `i > 0` the `i`-th member access after it. For a qualified global the
-    /// written qualifiers have no entry — see
-    /// [`InferenceResult::path_segment_at_written`].
-    pub segments: Vec<ResolvedPathSegment<'db, T>>,
+    /// The value the members are read from.
+    pub base: PathBase<'db>,
+    /// The base value's type.
+    pub base_ty: T,
+    /// One entry per written segment after the base.
+    pub members: Vec<ResolvedPathSegment<'db, T>>,
 }
 
-/// A path expression whose leading written segments name a top-level `let`
-/// (a global variable or a client): bare
-/// `x` in the binding's own namespace, `root.ns.x` / `dep.ns.x`
-/// elsewhere. Recorded by the checker so MIR loads the global without
-/// re-resolving the spelling, and so the initialization-order analysis reads
-/// its edges from resolved references rather than names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GlobalRoot<'db> {
-    /// The binding: a source `let`, or an exported row of a package served
-    /// from its interface.
-    pub binding: crate::extern_loc::GlobalRef<'db>,
-    /// How many written segments name the binding (`1` for a bare name).
-    pub segments: usize,
+/// The value a path's leading written segments name. Recorded by the checker
+/// so MIR reads the base without re-resolving the spelling, and so the
+/// initialization-order analysis reads its edges from resolved references
+/// rather than names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathBase<'db> {
+    /// A local binding, a parameter, or a tagged-template body parameter.
+    Local,
+    /// A top-level `let` (a global variable or a client): bare `x` in the
+    /// binding's own namespace, `root.ns.x` / `dep.ns.x` elsewhere.
+    Global {
+        /// The binding: a source `let`, or an exported row of a package
+        /// served from its interface.
+        binding: crate::extern_loc::GlobalRef<'db>,
+        /// How many written segments name the binding (`1` for a bare name).
+        segments: usize,
+    },
+    /// An enum variant (`Side.Left`), when the path goes on after it. A path
+    /// that ends at the variant resolves as a whole
+    /// ([`MemberResolution::Variant`]).
+    Variant {
+        enum_loc: crate::extern_loc::EnumRef<'db>,
+        variant: Name,
+        /// How many written segments name the variant (`2` for `Side.Left`).
+        segments: usize,
+    },
 }
 
+impl<'db> PathBase<'db> {
+    /// How many written segments name the base.
+    pub fn written_segments(&self) -> usize {
+        match self {
+            PathBase::Local => 1,
+            PathBase::Global { segments, .. } | PathBase::Variant { segments, .. } => *segments,
+        }
+    }
+
+    /// The top-level `let` the base is, if it is one.
+    pub fn global(&self) -> Option<crate::extern_loc::GlobalRef<'db>> {
+        match self {
+            PathBase::Local | PathBase::Variant { .. } => None,
+            PathBase::Global { binding, .. } => Some(*binding),
+        }
+    }
+}
+
+/// One member access of a [`ResolvedPath`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedPathSegment<'db, T = baml_type::Ty> {
     /// The value's type AFTER this segment.
     pub ty: T,
+    /// What the segment names; `None` when it did not resolve.
     pub resolution: Option<MemberResolution<'db, T>>,
 }
 
+/// What one written segment of a [`ResolvedPath`] is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WrittenSegment<'a, 'db, T> {
+    /// A package, namespace or enum name before the segment that names the
+    /// base.
+    Qualifier,
+    /// The segment that names the base ([`ResolvedPath::base`]).
+    Base,
+    /// A member access.
+    Member(&'a ResolvedPathSegment<'db, T>),
+}
+
 impl<'db, T> ResolvedPath<'db, T> {
-    /// The member segments (everything after the root, which performs no
-    /// member access), when every one of them resolved: a partial ladder
-    /// still types each segment, but its members cannot be consumed
+    /// The members, when every one of them resolved: a partially resolved
+    /// path still types each segment, but its members cannot be consumed
     /// positionally.
     fn resolved_members(&self) -> Option<&[ResolvedPathSegment<'db, T>]> {
-        let members = self.segments.get(1..)?;
-        members
+        self.members
             .iter()
             .all(|segment| segment.resolution.is_some())
-            .then_some(members)
+            .then_some(&self.members[..])
+    }
+
+    /// The type of the value after each step: the base, then every member.
+    pub fn tys(&self) -> impl DoubleEndedIterator<Item = &T> {
+        std::iter::once(&self.base_ty).chain(self.members.iter().map(|member| &member.ty))
+    }
+
+    /// What every member that resolved names.
+    pub fn resolutions(&self) -> impl Iterator<Item = &MemberResolution<'db, T>> {
+        self.members
+            .iter()
+            .filter_map(|member| member.resolution.as_ref())
+    }
+
+    /// What WRITTEN segment `written` is, or `None` past the end of what was
+    /// recorded.
+    pub fn segment_at_written(&self, written: usize) -> Option<WrittenSegment<'_, 'db, T>> {
+        let base_segments = self.base.written_segments();
+        match (written + 1).cmp(&base_segments) {
+            std::cmp::Ordering::Less => Some(WrittenSegment::Qualifier),
+            std::cmp::Ordering::Equal => Some(WrittenSegment::Base),
+            std::cmp::Ordering::Greater => self
+                .members
+                .get(written - base_segments)
+                .map(WrittenSegment::Member),
+        }
+    }
+
+    /// The type of the value WRITTEN segment `written` ends at: `None` for
+    /// a qualifier, which names no value.
+    pub fn ty_at_written(&self, written: usize) -> Option<&T> {
+        match self.segment_at_written(written)? {
+            WrittenSegment::Qualifier => None,
+            WrittenSegment::Base => Some(&self.base_ty),
+            WrittenSegment::Member(member) => Some(&member.ty),
+        }
     }
 
     /// The resolution of member `member_index` (0 = the first segment after
-    /// the root), or `None` when any member is unresolved.
+    /// the base), or `None` when any member is unresolved.
     pub fn member_resolution(&self, member_index: usize) -> Option<&MemberResolution<'db, T>> {
         self.resolved_members()?
             .get(member_index)?
@@ -1086,6 +1170,7 @@ enum PendingDiag<'db> {
         member: baml_type::Name,
         sources: Vec<baml_type::interned::InferInterface>,
         is_field: bool,
+        includes_inherent: bool,
     },
     /// An interface FIELD reached on a concrete receiver: reachable only
     /// through an explicit `obj.upcast<I>().field` projection.
@@ -1558,6 +1643,9 @@ enum PendingDiag<'db> {
         first: Ty,
         other: Ty,
     },
+    TagArgNotConstant {
+        expr: ExprId,
+    },
 }
 
 /// Grows one map per slice; consumers must treat a missing entry as "not
@@ -1586,14 +1674,11 @@ pub struct InferenceResult<'db, T = baml_type::Ty> {
     /// expr, TIR's keying). S16: MIR consumes this instead of re-running
     /// resolution.
     pub member_resolutions: FxHashMap<ExprId, MemberResolution<'db, T>>,
-    /// Value-rooted multi-segment paths' per-segment ladders. S16: MIR's
-    /// field-chain-vs-method decisions read the ladder instead of
-    /// re-resolving.
+    /// Paths that start at a value, keyed by the path expression. MIR loads
+    /// a global base and makes its field-chain-vs-method decisions from
+    /// here instead of re-resolving; the init-order analysis reads its
+    /// dependency edges from here.
     pub path_resolutions: FxHashMap<ExprId, ResolvedPath<'db, T>>,
-    /// Path expressions rooted at a top-level `let`, keyed by the path
-    /// expression. MIR loads the global from here; the init-order analysis
-    /// reads its dependency edges from here.
-    pub global_roots: FxHashMap<ExprId, GlobalRoot<'db>>,
     /// Per-call argument matching and solved instantiations, keyed by the
     /// CALL expression. S16: MIR's argument emission and `LoadType`
     /// operands read this instead of re-planning.
@@ -1645,7 +1730,6 @@ impl<T> InferenceResult<'_, T> {
             diagnostics: Vec::new(),
             member_resolutions: FxHashMap::default(),
             path_resolutions: FxHashMap::default(),
-            global_roots: FxHashMap::default(),
             call_plans: FxHashMap::default(),
             type_bindings: FxHashMap::default(),
             expr_adjustments: FxHashMap::default(),
@@ -1773,7 +1857,6 @@ impl<'db, T> InferenceResult<'db, T> {
             diagnostics,
             member_resolutions,
             path_resolutions,
-            global_roots,
             call_plans,
             type_bindings,
             expr_adjustments,
@@ -1800,8 +1883,9 @@ impl<'db, T> InferenceResult<'db, T> {
             path_resolutions: path_resolutions
                 .into_iter()
                 .map(|(expr, path)| {
-                    let segments = path
-                        .segments
+                    let base_ty = convert(path.base_ty)?;
+                    let members = path
+                        .members
                         .into_iter()
                         .map(|segment| {
                             Ok(ResolvedPathSegment {
@@ -1813,10 +1897,16 @@ impl<'db, T> InferenceResult<'db, T> {
                             })
                         })
                         .collect::<Result<_, E>>()?;
-                    Ok((expr, ResolvedPath { segments }))
+                    Ok((
+                        expr,
+                        ResolvedPath {
+                            base: path.base,
+                            base_ty,
+                            members,
+                        },
+                    ))
                 })
                 .collect::<Result<_, E>>()?,
-            global_roots,
             call_plans: call_plans
                 .into_iter()
                 .map(|(expr, plan)| Ok((expr, plan.try_map_types(&mut convert)?)))
@@ -1844,37 +1934,15 @@ impl<'db, T> InferenceResult<'db, T> {
     }
 
     /// What the callee expression of a call resolves to. A value-rooted
-    /// `a.b.c()` records its ladder in `path_resolutions`, and the call
-    /// targets the last rung.
+    /// `a.b.c()` records its members in `path_resolutions`, and the call
+    /// targets the last one.
     pub fn callee_resolution(&self, callee: ExprId) -> Option<&MemberResolution<'db, T>> {
         self.member_resolutions.get(&callee).or_else(|| {
             self.path_resolutions
                 .get(&callee)
-                .and_then(|path| path.segments.last())
+                .and_then(|path| path.members.last())
                 .and_then(|segment| segment.resolution.as_ref())
         })
-    }
-
-    /// How many written segments of path `expr` qualify its root value: the
-    /// package and namespace segments of a qualified global
-    /// ([`GlobalRoot::segments`]), else `0`.
-    pub fn path_root_qualifiers(&self, expr: ExprId) -> usize {
-        self.global_roots
-            .get(&expr)
-            .map_or(0, |root| root.segments.saturating_sub(1))
-    }
-
-    /// The ladder entry of path `expr` for WRITTEN segment `written`: `None`
-    /// for the qualifiers of a qualified global, which name no value.
-    pub fn path_segment_at_written(
-        &self,
-        expr: ExprId,
-        written: usize,
-    ) -> Option<&ResolvedPathSegment<'db, T>> {
-        self.path_resolutions
-            .get(&expr)?
-            .segments
-            .get(written.checked_sub(self.path_root_qualifiers(expr))?)
     }
 
     /// Whether `expr` holds a condition the checker marked for truthiness
@@ -1943,7 +2011,8 @@ impl<'db, T> InferenceResult<'db, T> {
             );
         }
         for (expr, path) in sorted(&self.path_resolutions) {
-            for segment in &path.segments {
+            recorded.push((RecordedSite::PathSegment(expr), &path.base_ty));
+            for segment in &path.members {
                 recorded.push((RecordedSite::PathSegment(expr), &segment.ty));
                 if let Some(resolution) = &segment.resolution {
                     let mut tys = Vec::new();
@@ -2168,6 +2237,36 @@ fn infer_parameter_defaults<'db>(
     infer_body_impl(db, BodyOwnerId::ParameterDefaults(function))
 }
 
+/// TRACKED: a class's typed-tag argument expressions as its own inference root.
+#[salsa::tracked(returns(ref))]
+fn infer_class_tags<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: baml_compiler2_hir::loc::ClassLoc<'db>,
+) -> InferenceResult<'db> {
+    if crate::tags::checked_class_tags(db, class)
+        .arg_checks
+        .is_empty()
+    {
+        return InferenceResult::empty(baml_type::Ty::Never);
+    }
+    infer_body_impl(db, BodyOwnerId::ClassTags(class))
+}
+
+/// TRACKED: an enum's typed-tag argument expressions as its own inference root.
+#[salsa::tracked(returns(ref))]
+fn infer_enum_tags<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    enm: baml_compiler2_hir::loc::EnumLoc<'db>,
+) -> InferenceResult<'db> {
+    if crate::tags::checked_enum_tags(db, enm)
+        .arg_checks
+        .is_empty()
+    {
+        return InferenceResult::empty(baml_type::Ty::Never);
+    }
+    infer_body_impl(db, BodyOwnerId::EnumTags(enm))
+}
+
 /// The bounds the owner declared — the param env a body owner's inference
 /// runs in (each rigid type variable's declared bound conjunction), in the
 /// declaration side's own plain vocabulary (the lowering ctx and the fact
@@ -2180,7 +2279,9 @@ pub(crate) fn owner_declared_bounds<'db>(
         BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
             crate::lower::function_generic_bounds(db, function)
         }
-        BodyOwnerId::Let(_) => FxHashMap::default(),
+        BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
+            FxHashMap::default()
+        }
     }
 }
 
@@ -2198,6 +2299,8 @@ pub fn infer_body<'db>(
         BodyOwnerId::Function(function) => infer_function_body(db, function),
         BodyOwnerId::Let(let_binding) => infer_let_body(db, let_binding),
         BodyOwnerId::ParameterDefaults(function) => infer_parameter_defaults(db, function),
+        BodyOwnerId::ClassTags(class) => infer_class_tags(db, class),
+        BodyOwnerId::EnumTags(enm) => infer_enum_tags(db, enm),
     }
 }
 
@@ -2254,6 +2357,8 @@ pub fn checked_body<'db>(
         BodyOwnerId::Function(function) => checked_function_body(db, function),
         BodyOwnerId::Let(let_binding) => checked_let_body(db, let_binding),
         BodyOwnerId::ParameterDefaults(function) => checked_parameter_defaults(db, function),
+        BodyOwnerId::ClassTags(class) => checked_class_tags_body(db, class),
+        BodyOwnerId::EnumTags(enm) => checked_enum_tags_body(db, enm),
     }
     .as_ref()
 }
@@ -2280,6 +2385,22 @@ fn checked_parameter_defaults<'db>(
     function: baml_compiler2_hir::loc::FunctionLoc<'db>,
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
     checked_body_impl(db, infer_parameter_defaults(db, function))
+}
+
+#[salsa::tracked(returns(ref))]
+fn checked_class_tags_body<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: baml_compiler2_hir::loc::ClassLoc<'db>,
+) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    checked_body_impl(db, infer_class_tags(db, class))
+}
+
+#[salsa::tracked(returns(ref))]
+fn checked_enum_tags_body<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    enm: baml_compiler2_hir::loc::EnumLoc<'db>,
+) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    checked_body_impl(db, infer_enum_tags(db, enm))
 }
 
 fn checked_body_impl<'db>(
@@ -2364,6 +2485,9 @@ fn infer_body_impl<'db>(
                 .map(crate::impls::interned_ty),
             None,
         ),
+        BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
+            (Vec::new(), Vec::new(), None, None)
+        }
     };
     let concrete_self = match owner {
         BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
@@ -2385,13 +2509,13 @@ fn infer_body_impl<'db>(
                 _ => crate::lower::owner_self_ty(db, function),
             }
         }
-        BodyOwnerId::Let(_) => None,
+        BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => None,
     };
     let impl_target = match owner {
         BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
             crate::lower::owner_impl_target(db, function, &frame)
         }
-        BodyOwnerId::Let(_) => None,
+        BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => None,
     };
     let lower = lower_ctx_for_file(db, owner.file(db))
         .with_frame(frame)
@@ -2425,6 +2549,40 @@ fn infer_body_impl<'db>(
                     _ => {
                         ctx.infer_expr(arena, default.expr.expr(), &Expectation::None);
                     }
+                }
+            }
+            ctx.check_tag_values(arena);
+            ctx.backfill_untyped_patterns(arena);
+        }
+    } else if matches!(owner, BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_)) {
+        // The tag arena has no single root: each matched tag argument checks
+        // against its `build_tag` parameter's declared type and must satisfy
+        // the compile-time constant expression gate.
+        let arg_checks: &[(ExprId, Option<baml_type::Ty>)] = match owner {
+            BodyOwnerId::ClassTags(class) => &crate::tags::checked_class_tags(db, class).arg_checks,
+            BodyOwnerId::EnumTags(enm) => &crate::tags::checked_enum_tags(db, enm).arg_checks,
+            _ => unreachable!(),
+        };
+        if let Some(arena) = body.expr_body() {
+            ctx.register_property_shorthands(arena);
+            for (expr_id, expected) in arg_checks {
+                match expected {
+                    Some(ty) => {
+                        let expected_ty = crate::impls::interned_ty(ty);
+                        if expected_ty.has_error() {
+                            ctx.infer_expr(arena, *expr_id, &Expectation::None);
+                        } else {
+                            ctx.check_expr(arena, *expr_id, &expected_ty);
+                        }
+                    }
+                    None => {
+                        ctx.infer_expr(arena, *expr_id, &Expectation::None);
+                    }
+                }
+                if !crate::tags::is_const_tag_expr(db, arena, *expr_id, &ctx.result, |ty| {
+                    ty.has_error()
+                }) {
+                    ctx.report(PendingDiag::TagArgNotConstant { expr: *expr_id });
                 }
             }
             ctx.check_tag_values(arena);
@@ -2849,9 +3007,14 @@ impl<'db> InferenceContext<'db> {
     /// included - their frame names their scope).
     fn metadata_key(&self, expr: ExprId) -> Option<ExprMetadataKey> {
         let scope = self.current_scope()?;
-        let defaults_owner = matches!(self.owner, BodyOwnerId::ParameterDefaults(_));
-        let metadata_scope = if defaults_owner && Some(scope) == self.owner_scope {
-            ExprMetadataScope::ParameterDefault(scope)
+        let metadata_scope = if Some(scope) == self.owner_scope {
+            match self.owner {
+                BodyOwnerId::ParameterDefaults(_) => ExprMetadataScope::ParameterDefault(scope),
+                BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
+                    ExprMetadataScope::TagArg(scope)
+                }
+                BodyOwnerId::Function(_) | BodyOwnerId::Let(_) => ExprMetadataScope::Body(scope),
+            }
         } else {
             ExprMetadataScope::Body(scope)
         };
@@ -3368,7 +3531,7 @@ impl<'db> InferenceContext<'db> {
             BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
                 Some(function)
             }
-            BodyOwnerId::Let(_) => None,
+            BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => None,
         }
     }
 
@@ -3403,6 +3566,14 @@ impl<'db> InferenceContext<'db> {
     fn infer_expr(&mut self, body: &ExprBody, expr: ExprId, expected: &Expectation) -> Ty {
         let ty = match &body.exprs[expr] {
             Expr::Literal(lit) => Ty::intern(InferTy::Literal(lit.clone(), Freshness::Fresh)),
+            Expr::SiteToken(token) => match token {
+                baml_compiler2_ast::SiteToken::File
+                | baml_compiler2_ast::SiteToken::Function
+                | baml_compiler2_ast::SiteToken::PackageName => Ty::intern(InferTy::String),
+                baml_compiler2_ast::SiteToken::Line | baml_compiler2_ast::SiteToken::Column => {
+                    Ty::intern(InferTy::Int)
+                }
+            },
             Expr::Null => Ty::null(),
             // A byte-string literal (`b"..."`) IS a `uint8array` value -
             // its own expr kind, not a `Literal` (no literal TYPE per
@@ -3552,9 +3723,32 @@ impl<'db> InferenceContext<'db> {
                     });
                     Ty::error()
                 } else {
-                    let saved_anchor = self.obligation_anchor.replace(expr);
-                    let fits = self.sub(&base_ty, &target);
-                    self.obligation_anchor = saved_anchor;
+                    // BEP-104: an interface with an unconditional universal
+                    // `default implements<T> I for T` is implemented by every
+                    // runtime value, so explicit `.upcast<I>()` succeeds
+                    // unconditionally without adding a subtype upper bound onto
+                    // inference variables (e.g. `identity(x).upcast<Check>()`
+                    // where `x: unknown`).
+                    let has_default = matches!(
+                        target.kind(),
+                        InferTy::Interface(name, args, pins)
+                            if crate::impls::has_unconditional_default(
+                                self.db,
+                                &baml_type::interned::InferInterface::new(
+                                    name.clone(),
+                                    args.clone(),
+                                    pins.clone(),
+                                ),
+                            )
+                    );
+                    let fits = if has_default {
+                        true
+                    } else {
+                        let saved_anchor = self.obligation_anchor.replace(expr);
+                        let fits = self.sub(&base_ty, &target);
+                        self.obligation_anchor = saved_anchor;
+                        fits
+                    };
                     if !fits {
                         // BEP-044's dedicated form: the value's type does
                         // not implement the requested interface - clearer
@@ -4239,7 +4433,7 @@ impl<'db> InferenceContext<'db> {
                 // after the loop is as unreachable as after it.
                 self.continue_from(exits);
             }
-            _ => {
+            Stmt::Missing => {
                 let mut children = Vec::new();
                 body.stmt_children(stmt, &mut children);
                 for node in children {
@@ -4977,6 +5171,19 @@ impl<'db> InferenceContext<'db> {
                 };
                 self.lower_pattern(body, pattern, &settled);
             }
+            // Typed wildcard `let _: T = expr` (lowered to a pure type
+            // ascription pattern): check the initializer against the written
+            // type just like `let x: T = expr`, without introducing a binding.
+            Pattern::Type(_) | Pattern::Or(_) => {
+                if let Some(annotation_ty) = self.pattern_ascription_ty(body, pattern) {
+                    if let Some(init) = initializer {
+                        self.check_expr(body, init, &annotation_ty);
+                    }
+                    self.lower_pattern(body, pattern, &annotation_ty);
+                } else {
+                    self.infer_let_destructure(body, pattern, initializer, false);
+                }
+            }
             // Destructures: the pattern walk records each binding's type
             // itself; the let-level entry keeps the initializer type for
             // the pattern node (refutability is S17's diagnostic).
@@ -5109,10 +5316,14 @@ impl<'db> InferenceContext<'db> {
         // `x[i] = v` change what the global holds, not the binding.
         if binding.is_none()
             && let Expr::Path(segments) = &body.exprs[target]
-            && let Some(root) = self.result.global_roots.get(&target).copied()
-            && root.segments == segments.len()
+            && let Some(path) = self.result.path_resolutions.get(&target)
+            && let PathBase::Global {
+                binding: global,
+                segments: base_segments,
+            } = path.base
+            && base_segments == segments.len()
         {
-            let name = match root.binding {
+            let name = match global {
                 DeclRef::Source(binding) => {
                     baml_compiler2_hir::item_data::let_data(self.db, binding)
                         .name
@@ -5125,7 +5336,7 @@ impl<'db> InferenceContext<'db> {
         if let Some(declared) = &declared {
             self.result.type_of_expr.insert(target, declared.clone());
         }
-        self.check_path_assignment_target(body, target);
+        self.check_assignment_target(body, target);
         if let Some(binding) = binding {
             // The overlay narrows to the assigned value's OWN type
             // (B-618's rule; TS narrows assignments to the literal the
@@ -5148,12 +5359,44 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    fn check_path_assignment_target(&mut self, body: &ExprBody, target: ExprId) {
+    /// Reports a target that names something other than a place: a method, or a
+    /// path to a declaration.
+    fn check_assignment_target(&mut self, body: &ExprBody, target: ExprId) {
+        let names_a_method = match self.result.member_resolutions.get(&target) {
+            Some(MemberResolution::Method { .. }) => true,
+            Some(
+                MemberResolution::Field { .. }
+                | MemberResolution::InterfaceVirtualField { .. }
+                | MemberResolution::Variant { .. }
+                | MemberResolution::Free { .. },
+            )
+            | None => false,
+        };
+        if names_a_method {
+            let path = match &body.exprs[target] {
+                Expr::Path(segments) => segments
+                    .last()
+                    .unwrap_or_else(|| unreachable!("a path has a segment"))
+                    .clone(),
+                Expr::MemberAccess { member, .. }
+                | Expr::OptionalMemberAccess { member, .. }
+                | Expr::QualifiedPath { member, .. } => member.clone(),
+                other => unreachable!("only a member access resolves to a method, not {other:?}"),
+            };
+            self.report(PendingDiag::InvalidAssignmentTarget { expr: target, path });
+            return;
+        }
         let Expr::Path(segments) = &body.exprs[target] else {
             return;
         };
-        if self.result.global_roots.contains_key(&target) {
-            return;
+        match self
+            .result
+            .path_resolutions
+            .get(&target)
+            .map(|path| &path.base)
+        {
+            Some(PathBase::Global { .. } | PathBase::Variant { .. }) => return,
+            Some(PathBase::Local) | None => {}
         }
         let resolves_to_local = self
             .metadata_key(target)
@@ -5173,13 +5416,7 @@ impl<'db> InferenceContext<'db> {
         {
             return;
         }
-        let path = baml_type::Name::new(
-            segments
-                .iter()
-                .map(baml_type::Name::as_str)
-                .collect::<Vec<_>>()
-                .join("."),
-        );
+        let path = dotted(segments);
         self.report(PendingDiag::InvalidAssignmentTarget { expr: target, path });
     }
 
@@ -5200,11 +5437,7 @@ impl<'db> InferenceContext<'db> {
                 let alternatives = alternatives.clone();
                 let mut members = Vec::new();
                 for alt in alternatives {
-                    if !matches!(body.patterns[alt], Pattern::Type(_)) {
-                        return None;
-                    }
-                    let type_ref = self.type_refs.pattern_types.get(&alt).copied()?;
-                    members.push(self.lower_body_annotation(type_ref));
+                    members.push(self.pattern_ascription_ty(body, alt)?);
                 }
                 Some(Ty::union(members))
             }
@@ -6767,7 +7000,6 @@ impl<'db> InferenceContext<'db> {
     ) -> Ty {
         let (callee_fn_ty, bound_receiver) = self.infer_callee(body, call, callee);
         self.report_mounted_reserved_call(call, callee);
-        self.seed_implicit_llm_schema(body, call, callee, args);
         let ret = self.check_call_args(body, call, callee, &callee_fn_ty, bound_receiver, args);
         self.report_constant_regex_pattern(body, call, callee);
         ret
@@ -6935,113 +7167,6 @@ impl<'db> InferenceContext<'db> {
         self.check_inferred(operand, got, &expected);
     }
 
-    /// Seed the otherwise-unconstrained schema parameter of the three legacy
-    /// `baml.llm` helper functions from their named, non-generic LLM target.
-    fn seed_implicit_llm_schema(
-        &mut self,
-        body: &ExprBody,
-        call: ExprId,
-        callee: ExprId,
-        args: &[baml_compiler2_ast::CallArg],
-    ) {
-        let callee_name = match &body.exprs[callee] {
-            Expr::Path(segments) => segments.last(),
-            Expr::MemberAccess { member, .. } | Expr::OptionalMemberAccess { member, .. } => {
-                Some(member)
-            }
-            _ => None,
-        };
-        if !callee_name.is_some_and(|name| {
-            matches!(
-                name.as_str(),
-                "render_prompt" | "build_request" | "build_request_stream"
-            )
-        }) {
-            return;
-        }
-        if self.type_refs.expr_type_args.contains_key(&call) {
-            return;
-        }
-        let Some(MemberResolution::Free {
-            func: DeclRef::Source(func),
-        }) = self.result.member_resolutions.get(&callee).cloned()
-        else {
-            return;
-        };
-        let package = baml_compiler2_hir::file_package::file_package(self.db, func.file(self.db));
-        let data = baml_compiler2_hir::item_data::function_data(self.db, func);
-        if !self.lang().is(baml_base::LangPackage::Baml, package.root)
-            || !package
-                .namespace_path
-                .iter()
-                .map(baml_type::Name::as_str)
-                .eq(["llm"])
-            || !matches!(
-                data.name.as_str(),
-                "render_prompt" | "build_request" | "build_request_stream"
-            )
-        {
-            return;
-        }
-        let signature = function_signature(self.db, func);
-        let writable: Vec<_> = signature
-            .generic_params
-            .iter()
-            .filter(|param| !baml_type::is_synthetic_effect_param(param.name()))
-            .collect();
-        let [schema_param] = writable.as_slice() else {
-            return;
-        };
-        let Some(function_name_arg) = args
-            .iter()
-            .find(|arg| {
-                arg.label
-                    .as_ref()
-                    .is_some_and(|label| label.as_str() == "function_name")
-            })
-            .or_else(|| args.get(1))
-        else {
-            return;
-        };
-        let Expr::Literal(Literal::String(function_name)) = &body.exprs[function_name_arg.expr]
-        else {
-            return;
-        };
-        let path: Vec<baml_type::Name> =
-            function_name.split('.').map(baml_type::Name::new).collect();
-        let Some(ResolvedValue::Source(baml_compiler2_hir::contributions::Definition::Function(
-            target,
-        ))) = self.lower.resolve_value(self.lower.path_head(&path), &path)
-        else {
-            return;
-        };
-        if baml_compiler2_hir::item_data::function_llm_meta(self.db, target).is_none()
-            || !baml_compiler2_hir::item_data::function_data(self.db, target)
-                .generic_params
-                .is_empty()
-        {
-            return;
-        }
-        let target_ret = function_signature(self.db, target).ret.clone();
-        if target_ret.as_lowering_ty().contains_error()
-            || matches!(target_ret, baml_type::Ty::Unknown)
-        {
-            return;
-        }
-        let Some(schema_arg) = self
-            .result
-            .call_plans
-            .get(&call)
-            .and_then(|plan| plan.type_args.get(schema_param.index() as usize))
-            .cloned()
-        else {
-            return;
-        };
-        let _ = self
-            .table
-            .unify(&schema_arg, &crate::impls::interned_ty(&target_ret));
-    }
-
     /// The argument/return half of a call, shared by ordinary calls and
     /// `?.()` (which strips the callee's null first): labeled args match
     /// by name, lambdas check in the second pass, the callee's throws
@@ -7191,33 +7316,14 @@ impl<'db> InferenceContext<'db> {
             .cloned()
             .collect();
         let ret = ret.clone();
-        // Labels select parameters by name; unlabeled arguments fill positionally.
-        // An unknown label falls back to its position for type checking only.
-        let matched: Vec<Option<usize>> = args
+        let param_specs: Vec<crate::call_args::CallParamSpec<'_>> = params
             .iter()
-            .enumerate()
-            .map(|(index, arg)| match &arg.label {
-                Some(label) => params
-                    .iter()
-                    .position(|param| param.name.as_ref() == Some(label))
-                    .or_else(|| params.get(index).map(|_| index)),
-                None => params.get(index).map(|_| index),
+            .map(|param| crate::call_args::CallParamSpec {
+                name: param.name.as_ref(),
+                mode: param.mode,
             })
             .collect();
-        // An UNKNOWN label's positional fallback types the value but
-        // never FILLS the parameter: `search(q = "cats")` still owes
-        // `query`, so both the unknown-label and missing-required
-        // diagnostics report.
-        let label_fallback: Vec<bool> = args
-            .iter()
-            .map(|arg| {
-                arg.label.as_ref().is_some_and(|label| {
-                    !params
-                        .iter()
-                        .any(|param| param.name.as_ref() == Some(label))
-                })
-            })
-            .collect();
+        let match_result = crate::call_args::match_call_args(args, &param_specs);
         let is_lambda_arg =
             |arg: &baml_compiler2_ast::CallArg| matches!(body.exprs[arg.expr], Expr::Lambda(_));
         for pass in 0..2 {
@@ -7225,7 +7331,7 @@ impl<'db> InferenceContext<'db> {
                 if (pass == 0) == is_lambda_arg(arg) {
                     continue;
                 }
-                match matched[index] {
+                match match_result.matched[index] {
                     Some(param_index) => {
                         self.check_expr(body, arg.expr, &params[param_index].ty);
                     }
@@ -7236,65 +7342,26 @@ impl<'db> InferenceContext<'db> {
                 }
             }
         }
-        // Parameter-ordered bindings: provided slots from the matching,
-        // omitted OPTIONAL slots as defaults (required gaps get no entry;
-        // arity is S17's).
-        let mut slots: Vec<Option<ExprId>> = vec![None; params.len()];
-        for (index, arg) in args.iter().enumerate() {
-            if let Some(param_index) = matched[index]
-                && slots[param_index].is_none()
-                && !label_fallback[index]
-            {
-                slots[param_index] = Some(arg.expr);
-            }
-        }
         {
-            let provided = args.len();
-            let required = params
-                .iter()
-                .filter(|param| param.mode == baml_type::FunctionParamMode::Required)
-                .count();
-            let reports_before = self.journals.pending_diags.len();
-            if provided > params.len() {
-                self.report(PendingDiag::ArgCountMismatch {
-                    expr: call,
-                    expected: params.len(),
-                    got: provided,
-                });
-            } else {
-                let saw_named = args.iter().any(|arg| arg.label.as_ref().is_some());
-                let unfilled: Vec<usize> = (0..params.len())
-                    .filter(|&param_index| {
-                        params[param_index].mode == baml_type::FunctionParamMode::Required
-                            && slots[param_index].is_none()
-                    })
-                    .collect();
-                if !unfilled.is_empty() {
-                    if saw_named {
-                        // A named call reports each missing parameter BY
-                        // NAME (the count would misread as positional).
-                        for param_index in unfilled {
-                            if let Some(name) = params[param_index].name.clone() {
-                                self.report(PendingDiag::MissingNamedArg { expr: call, name });
-                            } else {
-                                self.report(PendingDiag::ArgCountMismatch {
-                                    expr: call,
-                                    expected: required,
-                                    got: provided,
-                                });
-                                break;
-                            }
+            if !match_result.arity_issues.is_empty() {
+                for issue in &match_result.arity_issues {
+                    match issue {
+                        crate::call_args::CallArgIssue::ArgCountMismatch { expected, got } => {
+                            self.report(PendingDiag::ArgCountMismatch {
+                                expr: call,
+                                expected: *expected,
+                                got: *got,
+                            });
                         }
-                    } else {
-                        self.report(PendingDiag::ArgCountMismatch {
-                            expr: call,
-                            expected: required,
-                            got: provided,
-                        });
+                        crate::call_args::CallArgIssue::MissingNamedArg { name } => {
+                            self.report(PendingDiag::MissingNamedArg {
+                                expr: call,
+                                name: name.clone(),
+                            });
+                        }
+                        _ => {}
                     }
                 }
-            }
-            if self.journals.pending_diags.len() > reports_before {
                 // The arity report owns every class the parameters carry:
                 // a slot only a missing argument would have determined is
                 // its cascade, not a "cannot infer" of its own.
@@ -7302,59 +7369,36 @@ impl<'db> InferenceContext<'db> {
                     self.table.taint_vars_in(&param.ty);
                 }
             }
-            // Argument-form rules (TIR's family): a positional
-            // argument after a named one; a DEFAULTED parameter
-            // supplied positionally (by-name only); a repeated name.
-            let mut seen_named = false;
-            let mut seen_labels: Vec<&baml_type::Name> = Vec::new();
-            for (index, arg) in args.iter().enumerate() {
-                match &arg.label {
-                    Some(label) => {
-                        // A named argument can also duplicate a parameter
-                        // already supplied positionally. Report it once,
-                        // including when the label itself was repeated.
-                        let duplicates_binding = !label_fallback[index]
-                            && matched[index].is_some_and(|param_index| {
-                                slots[param_index].is_some_and(|first| first != arg.expr)
-                            });
-                        if seen_labels.contains(&label) || duplicates_binding {
-                            self.report(PendingDiag::DuplicateNamedArg {
-                                expr: arg.expr,
-                                name: label.clone(),
-                            });
-                        }
-                        seen_labels.push(label);
-                        seen_named = true;
+            for issue in &match_result.form_issues {
+                match issue {
+                    crate::call_args::CallArgIssue::DuplicateNamedArg { expr, name, .. } => {
+                        self.report(PendingDiag::DuplicateNamedArg {
+                            expr: *expr,
+                            name: name.clone(),
+                        });
                     }
-                    None if seen_named => {
-                        self.report(PendingDiag::PositionalAfterNamed { expr: arg.expr });
+                    crate::call_args::CallArgIssue::PositionalAfterNamed { expr, .. } => {
+                        self.report(PendingDiag::PositionalAfterNamed { expr: *expr });
                     }
-                    None => {
-                        if let Some(param_index) = matched[index]
-                            && params[param_index].mode == baml_type::FunctionParamMode::Optional
-                            && let Some(name) = params[param_index].name.clone()
-                        {
-                            self.report(PendingDiag::PositionalDefaultedArg {
-                                expr: arg.expr,
-                                name,
-                            });
-                        }
+                    crate::call_args::CallArgIssue::PositionalDefaultedArg {
+                        expr, name, ..
+                    } => {
+                        self.report(PendingDiag::PositionalDefaultedArg {
+                            expr: *expr,
+                            name: name.clone(),
+                        });
                     }
-                }
-            }
-            for arg in args {
-                if let Some(label) = &arg.label
-                    && !params
-                        .iter()
-                        .any(|param| param.name.as_ref() == Some(label))
-                {
-                    self.report(PendingDiag::UnknownNamedArg {
-                        expr: call,
-                        name: label.clone(),
-                    });
+                    crate::call_args::CallArgIssue::UnknownNamedArg { name, .. } => {
+                        self.report(PendingDiag::UnknownNamedArg {
+                            expr: call,
+                            name: name.clone(),
+                        });
+                    }
+                    _ => {}
                 }
             }
         }
+        let slots = match_result.slots;
         let bindings: Vec<ParamBinding> = slots
             .iter()
             .enumerate()
@@ -7585,7 +7629,7 @@ impl<'db> InferenceContext<'db> {
                             .template_param_heads(self.item_head(callee, segments), segments)) =>
             {
                 let segments = segments.clone();
-                let root = if self.path_resolves_locally(callee) {
+                let base_ty = if self.path_resolves_locally(callee) {
                     self.infer_path(callee)
                 } else {
                     // Guard admitted a tagged-template body param root.
@@ -7597,16 +7641,19 @@ impl<'db> InferenceContext<'db> {
                 // Intermediate segments walk the ladder; the FINAL member
                 // resolves as the callee, and its step completes the
                 // recorded path.
-                let (receiver, mut steps) =
-                    self.walk_path_members(callee, root, &segments[1..segments.len() - 1]);
+                let (receiver, mut members) = self.walk_path_members(
+                    callee,
+                    base_ty.clone(),
+                    &segments[1..segments.len() - 1],
+                );
                 let member = segments.last().expect("checked len");
                 let (ty, bound, resolution) = self.member_callee(call, callee, &receiver, member);
                 self.result.type_of_expr.insert(callee, ty.clone());
-                steps.push(ResolvedPathSegment {
+                members.push(ResolvedPathSegment {
                     ty: ty.clone(),
                     resolution,
                 });
-                self.write_resolved_path(callee, steps);
+                self.write_resolved_path(callee, PathBase::Local, base_ty, members);
                 return (ty, bound);
             }
             // A method called on a global (`G.m(..)`, `root.ns.G.field.m(..)`):
@@ -7618,25 +7665,24 @@ impl<'db> InferenceContext<'db> {
                 let segments = segments.clone();
                 let (receiver_segments, member) = segments.split_at(segments.len() - 1);
                 let head = self.item_head(callee, &segments);
-                if let Some((binding, root_len)) = self.global_root(head, receiver_segments) {
-                    self.result.global_roots.insert(
+                if let Some((base, base_ty)) = self.value_base(head, receiver_segments) {
+                    // A global whose type depends on itself is still recorded:
+                    // the reference is an edge the initialization-order
+                    // analysis must see.
+                    let base_ty = base_ty.unwrap_or_else(Ty::error);
+                    let (receiver, mut members) = self.walk_path_members(
                         callee,
-                        GlobalRoot {
-                            binding,
-                            segments: root_len,
-                        },
+                        base_ty.clone(),
+                        &receiver_segments[base.written_segments()..],
                     );
-                    let root = self.global_value_ty(binding).unwrap_or_else(Ty::error);
-                    let (receiver, mut steps) =
-                        self.walk_path_members(callee, root, &receiver_segments[root_len..]);
                     let (ty, bound, resolution) =
                         self.member_callee(call, callee, &receiver, &member[0]);
                     self.result.type_of_expr.insert(callee, ty.clone());
-                    steps.push(ResolvedPathSegment {
+                    members.push(ResolvedPathSegment {
                         ty: ty.clone(),
                         resolution,
                     });
-                    self.write_resolved_path(callee, steps);
+                    self.write_resolved_path(callee, base, base_ty, members);
                     return (ty, bound);
                 }
             }
@@ -7718,6 +7764,7 @@ impl<'db> InferenceContext<'db> {
                             member: member.clone(),
                             sources,
                             is_field,
+                            includes_inherent: false,
                         });
                     }
                     return (Ty::error(), false, None);
@@ -7743,13 +7790,14 @@ impl<'db> InferenceContext<'db> {
         // implemented interfaces declaring `member` still make the
         // unqualified access ambiguous (E0121), own method or not.
         if candidate.is_some()
-            && let Some((sources, is_field)) = crate::method_resolution::concrete_member_ambiguity(
-                self.db,
-                self.viewer(),
-                &self.facts,
-                &resolved,
-                member,
-            )
+            && let Some((sources, is_field, includes_inherent)) =
+                crate::method_resolution::concrete_member_ambiguity(
+                    self.db,
+                    self.viewer(),
+                    &self.facts,
+                    &resolved,
+                    member,
+                )
         {
             if !self.suppressed(Suppress::MemberProbe) {
                 self.report(PendingDiag::AmbiguousMember {
@@ -7758,6 +7806,7 @@ impl<'db> InferenceContext<'db> {
                     member: member.clone(),
                     sources,
                     is_field,
+                    includes_inherent,
                 });
             }
             return (Ty::error(), false, None);
@@ -7799,6 +7848,7 @@ impl<'db> InferenceContext<'db> {
                             member: member.clone(),
                             sources,
                             is_field,
+                            includes_inherent: false,
                         });
                     }
                     return (Ty::error(), false, None);
@@ -8204,9 +8254,9 @@ impl<'db> InferenceContext<'db> {
             // The root resolves through the semantic index; the remaining
             // segments are member accesses (the AST cannot split `b.v` into
             // base+member before name resolution).
-            let root_ty = self.infer_path(expr);
-            let (ty, steps) = self.walk_path_members(expr, root_ty, &segments[1..]);
-            self.write_resolved_path(expr, steps);
+            let base_ty = self.infer_path(expr);
+            let (ty, members) = self.walk_path_members(expr, base_ty.clone(), &segments[1..]);
+            self.write_resolved_path(expr, PathBase::Local, base_ty, members);
             return ty;
         }
         // Tagged-template body params (`prompt`'s `role`/`ctx`): the
@@ -8214,12 +8264,12 @@ impl<'db> InferenceContext<'db> {
         // item), so they resolve here, shadowing package items exactly as
         // locals do, with the same root + member-access fold.
         if self.template_param_heads(head, segments)
-            && let Some(root_ty) = segments
+            && let Some(base_ty) = segments
                 .first()
                 .and_then(|root| self.template_param_ty(root))
         {
-            let (ty, steps) = self.walk_path_members(expr, root_ty, &segments[1..]);
-            self.write_resolved_path(expr, steps);
+            let (ty, members) = self.walk_path_members(expr, base_ty.clone(), &segments[1..]);
+            self.write_resolved_path(expr, PathBase::Local, base_ty, members);
             return ty;
         }
         if let Some(ResolvedValue::Source(
@@ -8397,6 +8447,13 @@ impl<'db> InferenceContext<'db> {
             self.write_member_resolution(expr, MemberResolution::Free { func: callable });
             return instantiate_callable_signature(self.db, callable, &instantiation);
         }
+        // An enum variant as a value (`Shape.Rectangle`) has the variant's
+        // literal type, which the same path names as a type. A variant comes
+        // before a method of the same name, as it does in a pattern and in a
+        // path that goes on (`Shape.Rectangle.area()`).
+        if let Some(ty) = self.enum_variant_value(head, segments, Some(expr)) {
+            return ty;
+        }
         // A type-qualified static as a VALUE (`let f = float.nan;`,
         // `Array.filled`): the same tier the call spellings use, with
         // the own suffix fresh (only a call site can spell turbofish).
@@ -8426,13 +8483,6 @@ impl<'db> InferenceContext<'db> {
         {
             return self.interface_member_value(interface_member, expr);
         }
-        // Enum VARIANT values (`Shape.Rectangle`): the variant's singleton
-        // literal type - the same product the type-position path gives
-        // (`lower_path` fallback 2; r-a resolves the value namespace to
-        // the variant the same way).
-        if let Some(ty) = self.enum_variant_value(head, segments, Some(expr)) {
-            return ty;
-        }
         // Every reading of a type variable's members has declined above
         // (a static through its bound, `T.from_json`): the path names a
         // member the variable does not have — never the package item its
@@ -8451,31 +8501,25 @@ impl<'db> InferenceContext<'db> {
             });
             return Ty::error();
         }
-        // A global variable named by the
-        // path's leading segments: bare
-        // (`x`) in its own namespace, qualified from a package head
-        // (`root.ns.x`, `dep.x`) anywhere else; the remaining segments are
-        // member accesses on its value. Every other value tier runs first
-        // (functions, exported values, statics, `default.m`, enum variants),
-        // so a global named like a type never captures its statics:
-        // `float.nan` stays the static. A global named like a package is an
-        // item of its namespace, and `head` already reads `reflect.x` as that
-        // item there, as for any item (#4543).
-        if let Some((binding, root_len)) = self.global_root(head, segments) {
-            // Recorded before typing: a reference whose type is cyclic is
-            // still an edge the initialization-order analysis must see.
-            self.result.global_roots.insert(
-                expr,
-                GlobalRoot {
-                    binding,
-                    segments: root_len,
-                },
-            );
-            let Some(root_ty) = self.global_value_ty(binding) else {
+        // Members of a value that the leading segments name: an enum variant
+        // (`Side.Left`), or a global variable, bare (`x`) in its own namespace
+        // or qualified from a package head (`root.ns.x`, `dep.x`) anywhere
+        // else. Every reading of the whole path runs first (functions, exported
+        // values, variants, statics, `default.m`), so a global named like a
+        // type never captures its statics: `float.nan` stays the static. A
+        // global named like a package is an item of its namespace, and `head`
+        // already reads `reflect.x` as that item there, as for any item (#4543).
+        if let Some((base, base_ty)) = self.value_base(head, segments) {
+            let Some(base_ty) = base_ty else {
+                // Recorded without its members: a reference whose type is
+                // cyclic is still an edge the initialization-order analysis
+                // must see.
+                self.write_resolved_path(expr, base, Ty::error(), Vec::new());
                 return Ty::error();
             };
-            let (ty, steps) = self.walk_path_members(expr, root_ty, &segments[root_len..]);
-            self.write_resolved_path(expr, steps);
+            let (ty, members) =
+                self.walk_path_members(expr, base_ty.clone(), &segments[base.written_segments()..]);
+            self.write_resolved_path(expr, base, base_ty, members);
             return ty;
         }
         // A name that RESOLVES to a definition kind this road doesn't
@@ -8510,15 +8554,7 @@ impl<'db> InferenceContext<'db> {
                 Some(_) => Box::default(),
                 None => self.lower.value_suggestions(segments),
             };
-            let name = failed.unwrap_or_else(|| {
-                baml_type::Name::new(
-                    segments
-                        .iter()
-                        .map(smol_str::SmolStr::as_str)
-                        .collect::<Vec<_>>()
-                        .join("."),
-                )
-            });
+            let name = failed.unwrap_or_else(|| dotted(segments));
             if let Some(package) = self.lower.package_shadowed_by_item(head, segments) {
                 self.report(PendingDiag::ItemShadowsPackage {
                     expr,
@@ -9011,6 +9047,19 @@ impl<'db> InferenceContext<'db> {
             (OwnArgs::Call(call), skip) if skip > 0 => OwnArgs::CallSkip(call, skip),
             (own, _) => own,
         };
+        // When a single-segment compiler alias (`set`) is shadowed by a
+        // top-level value binding (`const set: int[] = [1]`), static
+        // constructors (`set.from(...)`, `set.new()`) still resolve to the
+        // alias class, while instance methods (`set.length()`) fall through
+        // to the global receiver instead of being hijacked as UFCS calls.
+        let static_only = matches!(
+            prefix,
+            [single] if baml_type::compiler_aliases::by_spelling(single.as_str()).is_some()
+        ) && self.lower.resolve_type(head, prefix).is_none()
+            && self.lower.resolve_value(head, prefix).is_some();
+        if static_only && self.class_method_takes_self(class, member) {
+            return None;
+        }
         let inherent = match class {
             DeclRef::Source(class) => self.source_class_static_value(
                 class,
@@ -9032,10 +9081,39 @@ impl<'db> InferenceContext<'db> {
         if inherent.is_some() {
             return inherent;
         }
+        if static_only {
+            return None;
+        }
         // TIER: a type-qualified implements-block member on a class, wherever
         // it is declared - the bare spelling of the `(C as I).item` projection
         // with the interface INFERRED.
         self.class_impl_static_value(class, pinned, member, own, anchor, record_at)
+    }
+
+    /// Whether inherent method `member` on `class` takes a `self` receiver.
+    fn class_method_takes_self(&self, class: ClassRef<'db>, member: &baml_type::Name) -> bool {
+        match class {
+            DeclRef::Source(class) => baml_compiler2_hir::item_data::class_data(self.db, class)
+                .methods
+                .iter()
+                .copied()
+                .find(|&method| {
+                    baml_compiler2_hir::item_data::function_data(self.db, method).name == *member
+                })
+                .is_some_and(|method| {
+                    function_signature(self.db, method)
+                        .params
+                        .first()
+                        .is_some_and(|p| p.name.as_str() == "self")
+                }),
+            DeclRef::External(class) => extern_class_method(self.db, class.head(self.db), member)
+                .is_some_and(|method| {
+                    extern_function_row(self.db, method)
+                        .params
+                        .first()
+                        .is_some_and(|p| p.name.as_deref() == Some("self"))
+                }),
+        }
     }
 
     /// The inherent tier of [`Self::class_static_value`] for a class served
@@ -9222,6 +9300,11 @@ impl<'db> InferenceContext<'db> {
         if qself.has_infer() || qself.has_error() {
             return None;
         }
+        // In an expression `Side.Left` is a value, so a member after it is the
+        // value's. A variant's type has no statics of its own.
+        if matches!(qself.kind(), InferTy::EnumVariant(..)) {
+            return None;
+        }
         let (determination, _) = crate::interfaces::determine_member_interface_with_facts(
             self.db,
             self.viewer(),
@@ -9254,6 +9337,7 @@ impl<'db> InferenceContext<'db> {
                             })
                             .collect(),
                         is_field: false,
+                        includes_inherent: false,
                     });
                 }
                 return Some(Ty::error());
@@ -9376,38 +9460,41 @@ impl<'db> InferenceContext<'db> {
         segments: &[baml_type::Name],
         record_at: Option<ExprId>,
     ) -> Option<Ty> {
-        if segments.len() < 2 {
-            return None;
-        }
-        let lowered = self.lower_scoped_type_path(head, segments);
-        let baml_type::LoweringTy::EnumVariant(qtn, variant) = &lowered else {
-            return None;
-        };
-        let ty = crate::impls::interned_ty(&crate::lower::reject_holes(&lowered))
-            .with_freshness(Freshness::Fresh);
-        if let Some(record_at) = record_at
-            && let Some(baml_compiler2_hir::contributions::Definition::Enum(enum_loc)) =
-                self.facts.definition_of(qtn)
-        {
+        let (enum_loc, variant) = self.enum_variant_at(head, segments)?;
+        let ty = self.variant_ty(enum_loc, &variant);
+        if let Some(record_at) = record_at {
             self.write_member_resolution(
                 record_at,
-                MemberResolution::Variant {
-                    enum_loc: DeclRef::Source(enum_loc),
-                    variant: variant.clone(),
-                },
-            );
-        } else if let Some(record_at) = record_at
-            && let Some(enum_loc) = mounted_enum_loc(self.db, qtn)
-        {
-            self.write_member_resolution(
-                record_at,
-                MemberResolution::Variant {
-                    enum_loc: DeclRef::External(enum_loc),
-                    variant: variant.clone(),
-                },
+                MemberResolution::Variant { enum_loc, variant },
             );
         }
         Some(ty)
+    }
+
+    /// The enum variant the whole of `segments` names.
+    fn enum_variant_at(
+        &mut self,
+        head: PathHead,
+        segments: &[baml_type::Name],
+    ) -> Option<(crate::extern_loc::EnumRef<'db>, Name)> {
+        if segments.len() < 2 {
+            return None;
+        }
+        let baml_type::LoweringTy::EnumVariant(name, variant) =
+            self.lower_scoped_type_path(head, segments)
+        else {
+            return None;
+        };
+        Some((crate::layout::enum_ref_of(self.db, &name)?, variant))
+    }
+
+    /// The type of one variant's value as a path writes it: fresh, so it
+    /// widens to its enum where a fresh literal widens to its primitive.
+    fn variant_ty(&self, enum_loc: crate::extern_loc::EnumRef<'db>, variant: &Name) -> Ty {
+        Ty::intern(InferTy::FreshEnumVariant(
+            crate::layout::enum_head(self.db, enum_loc),
+            variant.clone(),
+        ))
     }
 
     /// The `MemberAccess` spelling of a type-qualified callee uses the
@@ -9475,7 +9562,27 @@ impl<'db> InferenceContext<'db> {
             Some(ref def) => self
                 .resolved_type_alias_info(def)
                 .filter(|info| !info.params.is_empty()),
-            None => None,
+            None => {
+                // Generic class aliases like `set` -> `baml.Set<T>` resolve
+                // unpinned so static calls (`set.new<int>()`, `set.from([...])`,
+                // `set<int>.new()`) instantiate the class's generic parameter
+                // at the call site.
+                if let [single] = prefix
+                    && let Some(alias) = baml_type::compiler_aliases::by_spelling(single.as_str())
+                    && matches!(
+                        alias.construction,
+                        baml_type::compiler_aliases::Construction::Class
+                    )
+                    && alias.arity > 0
+                    && let Some(name) = alias.definition.and_then(|d| d.decl_name(self.lang()))
+                {
+                    let probe = Ty::intern(baml_type::interned::InferTy::Class(name, [].into()));
+                    if let Some((class_ref, _)) = self.class_ref_for_ty(&probe) {
+                        return Some((class_ref, None, 0));
+                    }
+                }
+                None
+            }
         };
         if let Some(alias_info) = alias_info {
             let (_, target, consumed) = self.instantiate_qualifier_generic_alias(
@@ -9532,8 +9639,8 @@ impl<'db> InferenceContext<'db> {
             [single] => {
                 baml_type::compiler_aliases::by_spelling(single.as_str()).and_then(|alias| {
                     match alias.construction {
-                        // `image` names its class, wherever the qualifier is.
-                        baml_type::compiler_aliases::Construction::Class => {
+                        // `image` names its 0-arity class, wherever the qualifier is.
+                        baml_type::compiler_aliases::Construction::Class if alias.arity == 0 => {
                             let name = alias.definition?.decl_name(self.lang())?;
                             Some(crate::lower::class_ty(self.lang(), name, Vec::new()))
                         }
@@ -10461,15 +10568,7 @@ impl<'db> InferenceContext<'db> {
                     .iter()
                     .map(|segment| baml_type::Name::new(segment.as_str()))
                     .collect();
-                let name = || {
-                    baml_type::Name::new(
-                        segments
-                            .iter()
-                            .map(smol_str::SmolStr::as_str)
-                            .collect::<Vec<_>>()
-                            .join("."),
-                    )
-                };
+                let name = || dotted(&segments);
                 match miss {
                     ConstructorMiss::Unresolved if !segments.is_empty() => {
                         self.report(PendingDiag::UnresolvedCtor {
@@ -10680,8 +10779,7 @@ impl<'db> InferenceContext<'db> {
             instantiation.push(self.table.new_var_ty());
         }
         self.register_class_bounds(class, &instantiation, object);
-        // The object's head: the written spelling (a `$stream` companion
-        // re-qualifies under its own name), or through an alias the class
+        // The object's head: the written spelling, or through an alias the class
         // the alias denotes.
         let object_head = if through_alias {
             class_name.clone()
@@ -11054,13 +11152,15 @@ impl<'db> InferenceContext<'db> {
         {
             // An own method does not arbitrate an interface clash (E0121)
             // - see the callee road's twin check.
-            if let Some((sources, is_field)) = crate::method_resolution::concrete_member_ambiguity(
-                self.db,
-                self.viewer(),
-                &self.facts,
-                &resolved,
-                member,
-            ) {
+            if let Some((sources, is_field, includes_inherent)) =
+                crate::method_resolution::concrete_member_ambiguity(
+                    self.db,
+                    self.viewer(),
+                    &self.facts,
+                    &resolved,
+                    member,
+                )
+            {
                 if !self.suppressed(Suppress::MemberProbe) {
                     self.report(PendingDiag::AmbiguousMember {
                         expr: at,
@@ -11068,6 +11168,7 @@ impl<'db> InferenceContext<'db> {
                         member: member.clone(),
                         sources,
                         is_field,
+                        includes_inherent,
                     });
                 }
                 return (Ty::error(), None);
@@ -11139,6 +11240,7 @@ impl<'db> InferenceContext<'db> {
                         member: member.clone(),
                         sources,
                         is_field,
+                        includes_inherent: false,
                     });
                 }
                 return (Ty::error(), None);
@@ -11261,6 +11363,7 @@ impl<'db> InferenceContext<'db> {
                         member: member.clone(),
                         sources,
                         is_field,
+                        includes_inherent: false,
                     });
                 }
                 (Ty::error(), None)
@@ -12125,7 +12228,7 @@ impl<'db> InferenceContext<'db> {
     /// with how many segments name it: a plain path's first segment, an item
     /// of the current namespace (`x`), or the SHORTEST `<namespace*>.<item>`
     /// after a package head (`root.ns.x`, `dep.ns.x`).
-    fn global_root(
+    fn global_base(
         &self,
         head: PathHead,
         segments: &[baml_type::Name],
@@ -12146,6 +12249,32 @@ impl<'db> InferenceContext<'db> {
                 ResolvedValue::ExternalLet(binding) => Some((DeclRef::External(binding), len)),
                 ResolvedValue::Source(_) | ResolvedValue::External(_) => None,
             }
+        })
+    }
+
+    /// The value declared outside any body that a path starts with: the enum
+    /// variant that its shortest prefix names, or else a global. With the
+    /// value's type, which is `None` (after diagnosing) for a global whose
+    /// type depends on itself.
+    fn value_base(
+        &mut self,
+        head: PathHead,
+        segments: &[baml_type::Name],
+    ) -> Option<(PathBase<'db>, Option<Ty>)> {
+        let variant = (2..=segments.len()).find_map(|len| {
+            let (enum_loc, variant) = self.enum_variant_at(head, &segments[..len])?;
+            let ty = self.variant_ty(enum_loc, &variant);
+            let base = PathBase::Variant {
+                enum_loc,
+                variant,
+                segments: len,
+            };
+            Some((base, Some(ty)))
+        });
+        variant.or_else(|| {
+            let (binding, segments) = self.global_base(head, segments)?;
+            let ty = self.global_value_ty(binding);
+            Some((PathBase::Global { binding, segments }, ty))
         })
     }
 
@@ -13939,21 +14068,18 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// Walks the MEMBER segments of a value-rooted path (everything after
-    /// the root name), returning the final type and the recorded ladder.
+    /// the base), returning the final type and one entry per member.
     /// Shared by the value road and the callee road; callers append their
     /// final segment when they resolve it differently (a callee's last
     /// member goes through `member_callee`) and then write the tables.
     fn walk_path_members(
         &mut self,
         expr: ExprId,
-        root_ty: Ty,
+        base_ty: Ty,
         members: &[baml_type::Name],
     ) -> (Ty, Vec<ResolvedPathSegment<'db, Ty>>) {
-        let mut steps = vec![ResolvedPathSegment {
-            ty: root_ty.clone(),
-            resolution: None,
-        }];
-        let mut ty = root_ty;
+        let mut steps = Vec::with_capacity(members.len());
+        let mut ty = base_ty;
         for member in members {
             let (next, resolution) = self.field_access_resolved(expr, &ty, member);
             steps.push(ResolvedPathSegment {
@@ -13965,16 +14091,43 @@ impl<'db> InferenceContext<'db> {
         (ty, steps)
     }
 
-    fn write_resolved_path(&mut self, expr: ExprId, steps: Vec<ResolvedPathSegment<'db, Ty>>) {
-        if steps.len() < 2 {
-            return;
+    /// Records the path `expr` as `members` accessed on `base`. A bare local
+    /// records nothing: name resolution already says all there is.
+    fn write_resolved_path(
+        &mut self,
+        expr: ExprId,
+        base: PathBase<'db>,
+        base_ty: Ty,
+        members: Vec<ResolvedPathSegment<'db, Ty>>,
+    ) {
+        match &base {
+            PathBase::Local if members.is_empty() => return,
+            PathBase::Local => {}
+            PathBase::Global { segments, .. } => {
+                debug_assert!(*segments >= 1, "a global is named by at least one segment");
+            }
+            PathBase::Variant { segments, .. } => {
+                debug_assert!(
+                    *segments >= 2,
+                    "a variant is named by its enum and its own name"
+                );
+                debug_assert!(
+                    !members.is_empty(),
+                    "a path that ends at a variant resolves as a whole"
+                );
+            }
         }
-        if let Some(last) = steps.last().and_then(|step| step.resolution.clone()) {
+        if let Some(last) = members.last().and_then(|step| step.resolution.clone()) {
             self.write_member_resolution(expr, last);
         }
-        self.result
-            .path_resolutions
-            .insert(expr, ResolvedPath { segments: steps });
+        self.result.path_resolutions.insert(
+            expr,
+            ResolvedPath {
+                base,
+                base_ty,
+                members,
+            },
+        );
     }
 
     fn untyped_empty_container_ty(
@@ -14841,11 +14994,7 @@ impl<'db> InferenceContext<'db> {
                         expr,
                         name,
                         suggestions,
-                    } => (
-                        crate::diagnostics::removed_reflect_spelling(&name)
-                            .unwrap_or(TirTypeError::UnresolvedType { name, suggestions }),
-                        expr,
-                    ),
+                    } => (TirTypeError::UnresolvedType { name, suggestions }, expr),
                     PendingDiag::ConstructedTypeParameter { expr, name } => {
                         (TirTypeError::ConstructedTypeParameter { name }, expr)
                     }
@@ -14894,11 +15043,7 @@ impl<'db> InferenceContext<'db> {
                         expr,
                         name,
                         suggestions,
-                    } => (
-                        crate::diagnostics::removed_reflect_spelling(&name)
-                            .unwrap_or(TirTypeError::UnresolvedName { name, suggestions }),
-                        expr,
-                    ),
+                    } => (TirTypeError::UnresolvedName { name, suggestions }, expr),
                     PendingDiag::ItemShadowsPackage { expr, name } => {
                         (TirTypeError::ItemShadowsPackage { name }, expr)
                     }
@@ -14968,6 +15113,7 @@ impl<'db> InferenceContext<'db> {
                         member,
                         sources,
                         is_field,
+                        includes_inherent,
                     } => {
                         let receiver = baml_type::Name::new(
                             self.plain_finalized(&base).spell(&self.viewpoint()),
@@ -14987,6 +15133,7 @@ impl<'db> InferenceContext<'db> {
                                 class_name: receiver,
                                 method_name: member,
                                 sources,
+                                includes_inherent,
                             }
                         };
                         (err, expr)
@@ -15918,8 +16065,7 @@ impl<'db> InferenceContext<'db> {
                         suggestions,
                     } => {
                         diags.push(TirDiagnostic {
-                            error: crate::diagnostics::removed_reflect_spelling(&name)
-                                .unwrap_or(TirTypeError::UnresolvedType { name, suggestions }),
+                            error: TirTypeError::UnresolvedType { name, suggestions },
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
@@ -15949,6 +16095,15 @@ impl<'db> InferenceContext<'db> {
                             },
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
+                            related: Vec::new(),
+                        });
+                        continue;
+                    }
+                    PendingDiag::TagArgNotConstant { expr } => {
+                        diags.push(TirDiagnostic {
+                            error: TirTypeError::TagArgNotConstant,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
+                            primary: DiagnosticLocation::Expr(expr),
                             related: Vec::new(),
                         });
                         continue;
@@ -16024,12 +16179,10 @@ impl<'db> InferenceContext<'db> {
                 }
             }
             for (&expr, path) in &result.path_resolutions {
-                if path.segments.iter().any(|segment| {
-                    segment
-                        .resolution
-                        .as_ref()
-                        .is_some_and(|res| is_cleanup_method_resolution(self.db, res))
-                }) {
+                if path
+                    .resolutions()
+                    .any(|res| is_cleanup_method_resolution(self.db, res))
+                {
                     explicit_cleanup_exprs.insert(expr);
                 }
             }
@@ -16067,7 +16220,8 @@ impl<'db> InferenceContext<'db> {
             finalize_member_resolution(&mut self, resolution);
         }
         for path in result.path_resolutions.values_mut() {
-            for segment in &mut path.segments {
+            path.base_ty = self.finalize_ty(&path.base_ty).into_ty();
+            for segment in &mut path.members {
                 segment.ty = self.finalize_ty(&segment.ty).into_ty();
                 if let Some(resolution) = &mut segment.resolution {
                     finalize_member_resolution(&mut self, resolution);
@@ -17957,6 +18111,12 @@ fn call_bound_purpose(param: &baml_type::ParamTy, own_start: usize) -> obligatio
     } else {
         obligations::GoalPurpose::Coercion
     }
+}
+
+/// A path as it is written.
+fn dotted(segments: &[Name]) -> Name {
+    let segments: Vec<&str> = segments.iter().map(Name::as_str).collect();
+    Name::new(segments.join("."))
 }
 
 /// An operand's union alternatives for operator dispatch, literals widened

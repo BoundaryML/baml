@@ -7,7 +7,7 @@
 //! sequence — never text, so the tree is small, `Send + Sync` plain data, and
 //! lossless by construction: the text is always there. Trivia stays between
 //! the tokens nodes own; the one node that owns a trivia token is the `//#`
-//! header statement, and the raw ranges of recovered or removed text cover
+//! header statement, and the raw ranges of recovered text cover
 //! trivia without reading it.
 //!
 //! Every grammar position is spelled out in a struct's type:

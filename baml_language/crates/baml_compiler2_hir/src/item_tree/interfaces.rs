@@ -63,6 +63,8 @@ pub struct ImplBlock {
     pub for_target: ast::TypeExpr,
     pub generics: Vec<GenericParam>,
     pub origin: ast::ImplOrigin,
+    /// True when declared as `default implements<T> I for T { ... }` (BEP-104).
+    pub is_default: bool,
     /// The class whose body an in-body block was written in: its identity,
     /// recorded as the builder walks the items (a class's in-body blocks
     /// directly follow it), so attachment never goes through the name.

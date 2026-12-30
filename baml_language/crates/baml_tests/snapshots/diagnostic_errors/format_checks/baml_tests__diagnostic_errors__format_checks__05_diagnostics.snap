@@ -257,199 +257,129 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0015
 
   × unknown tag `stream.not_null`
-    ╭─[class_decls.baml:33:87]
- 33 │     summary string? @sap.Description("A summary") @sap.Alias("sum") @sap.stream.Done @stream.not_null
-    ·                                                                                       ───────────────
+    ╭─[class_decls.baml:39:6]
+ 39 │     @stream.not_null
+    ·      ───────────────
     ╰────
 
   [type] E0015
 
   × unknown tag `streaming`
-    ╭─[class_decls.baml:73:7]
- 73 │     @@streaming
-    ·       ─────────
+    ╭─[class_decls.baml:83:2]
+ 83 │ @streaming
+    ·  ─────────
     ╰────
 
   [type] E0015
 
   × unknown tag `first`
-    ╭─[class_decls.baml:79:7]
- 79 │     @@first
-    ·       ─────
+    ╭─[class_decls.baml:89:2]
+ 89 │ @first
+    ·  ─────
     ╰────
 
   [type] E0015
 
   × unknown tag `streaming`
-    ╭─[class_decls.baml:80:7]
- 80 │     @@streaming
-    ·       ─────────
+    ╭─[class_decls.baml:90:2]
+ 90 │ @streaming
+    ·  ─────────
     ╰────
 
   [type] E0015
 
   × unknown tag `description`
-     ╭─[class_decls.baml:128:6]
- 128 │     @description // 8 attr name trailing
+     ╭─[class_decls.baml:135:6]
+ 135 │     @description // 8 attr name trailing
      ·      ───────────
      ╰────
 
   [type] E0015
 
   × unknown tag `description`
-     ╭─[class_decls.baml:146:6]
- 146 │     @description /* 8 attr name trailing */
+     ╭─[class_decls.baml:153:6]
+ 153 │     @description /* 8 attr name trailing */
      ·      ───────────
      ╰────
 
   [type] E0015
 
   × unknown tag `description`
-     ╭─[class_decls.baml:183:6]
- 183 │     @description // 27 attr name trailing
+     ╭─[class_decls.baml:171:6]
+ 171 │     @description // 27 attr name trailing
      ·      ───────────
      ╰────
 
   [type] E0015
 
   × unknown tag `description`
-     ╭─[class_decls.baml:218:6]
- 218 │     @description /* 27 attr name trailing */
+     ╭─[class_decls.baml:206:6]
+ 206 │     @description /* 27 attr name trailing */
      ·      ───────────
      ╰────
 
   [type] E0015
 
   × unknown tag `description`
-     ╭─[class_decls.baml:234:6]
- 234 │     @description // 8 first attr name trailing
+     ╭─[class_decls.baml:241:6]
+ 241 │     @description // 8 first attr name trailing
      ·      ───────────
      ╰────
 
   [type] E0015
 
   × unknown tag `alias`
-     ╭─[class_decls.baml:240:6]
- 240 │     @alias // 14 second attr name trailing
+     ╭─[class_decls.baml:247:6]
+ 247 │     @alias // 14 second attr name trailing
      ·      ─────
      ╰────
 
   [type] E0015
 
   × unknown tag `description`
-     ╭─[class_decls.baml:258:6]
- 258 │     @description /* 8 first attr name trailing */
+     ╭─[class_decls.baml:265:6]
+ 265 │     @description /* 8 first attr name trailing */
      ·      ───────────
      ╰────
 
   [type] E0015
 
   × unknown tag `alias`
-     ╭─[class_decls.baml:264:6]
- 264 │     @alias /* 14 second attr name trailing */
+     ╭─[class_decls.baml:271:6]
+ 271 │     @alias /* 14 second attr name trailing */
      ·      ─────
      ╰────
 
   [type] E0015
 
   × unknown tag `stream.not_null`
-     ╭─[class_decls.baml:291:15]
- 291 │     e string @stream.not_null
-     ·               ───────────────
+     ╭─[class_decls.baml:306:6]
+ 306 │     @stream.not_null
+     ·      ───────────────
      ╰────
 
   [type] E0015
 
   × unknown tag `stream.with_state`
-     ╭─[class_decls.baml:292:15]
- 292 │     f string @stream.with_state
-     ·               ─────────────────
+     ╭─[class_decls.baml:308:6]
+ 308 │     @stream.with_state
+     ·      ─────────────────
      ╰────
 
-  [hir] E0010
+  [type] E0001
 
-  × `retry_policy` blocks are removed; wrap the client instead: `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);` (`BasicRetry` has no effect)
-   ╭─[config_decls.baml:5:1]
- 5 │ ╭─▶ retry_policy BasicRetry {
- 6 │ │       max_retries 3
- 7 │ ├─▶ }
-   · ╰──── retry composes at the client boundary now
+  × mismatched types
+   ╭─[config_decls.baml:9:5]
+ 9 │     TestTarget()
+   ·     ──────┬─────
+   ·           ╰── expected `null`, found `string`; end this with `;` to discard the value
    ╰────
 
-  [hir] E0010
-
-  × `retry_policy` blocks are removed; wrap the client instead: `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);` (`FullRetry` has no effect)
-    ╭─[config_decls.baml:10:1]
- 10 │ ╭─▶ retry_policy FullRetry {
- 11 │ │       max_retries 5
- 12 │ │       backoff_multiplier 2.0
- 13 │ │       initial_delay_ms 1000
- 14 │ ├─▶ }
-    · ╰──── retry composes at the client boundary now
-    ╰────
-
-  [hir] E0010
-
-  × `retry_policy` blocks are removed; wrap the client instead: `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);`
-  │ (`ThisIsAnExtremelyLongRetryPolicyNameThatDefinitelyExceedsTheDefaultLineLimitOfOneHundredCols` has no effect)
-    ╭─[config_decls.baml:17:1]
- 17 │ ╭─▶ retry_policy ThisIsAnExtremelyLongRetryPolicyNameThatDefinitelyExceedsTheDefaultLineLimitOfOneHundredCols {
- 18 │ │       max_retries 10
- 19 │ │       backoff_multiplier 3.0
- 20 │ │       initial_delay_ms 5000
- 21 │ ├─▶ }
-    · ╰──── retry composes at the client boundary now
-    ╰────
-
-  [hir] E0010
-
-  × `retry_policy` blocks are removed; wrap the client instead: `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);` (`TriviaRetry` has no effect)
-    ╭─[config_decls.baml:25:1]
- 25 │ ╭─▶ retry_policy // 2 keyword trailing
- 26 │ │   // 3 name leading
- 27 │ │   TriviaRetry // 4 name trailing
- 28 │ │   // 5 open brace leading
- 29 │ │   { // 6 open brace trailing
- 30 │ │       // 7 first item leading
- 31 │ │       max_retries // 8 key trailing
- 32 │ │       // 9 value leading
- 33 │ │       3 // 10 value trailing
- 34 │ │   // 11 close brace leading
- 35 │ ├─▶ } // 12 close brace trailing
-    · ╰──── retry composes at the client boundary now
-    ╰────
-
-  [hir] E0010
-
-  × `retry_policy` blocks are removed; wrap the client instead: `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);` (`TriviaRetryBlock` has no effect)
-    ╭─[config_decls.baml:39:1]
- 39 │ ╭─▶ retry_policy /* 2 keyword trailing */
- 40 │ │   /* 3 name leading */
- 41 │ │   TriviaRetryBlock /* 4 name trailing */
- 42 │ │   /* 5 open brace leading */
- 43 │ │   { /* 6 open brace trailing */
- 44 │ │       /* 7 first item leading */
- 45 │ │       max_retries /* 8 key trailing */
- 46 │ │       /* 9 value leading */
- 47 │ │       3 /* 10 value trailing */
- 48 │ │   /* 11 close brace leading */
- 49 │ ├─▶ } /* 12 close brace trailing */
-    · ╰──── retry composes at the client boundary now
-    ╰────
-
-  [type] E0003
-
-  × unresolved name: `BasicClient`
-    ╭─[config_decls.baml:53:13]
- 53 │     client: BasicClient
-    ·             ───────────
-    ╰────
-
   [type] E0001
 
   × mismatched types
-    ╭─[config_decls.baml:58:5]
- 58 │     TestTarget()
+    ╭─[config_decls.baml:20:5]
+ 20 │     TestTarget() // 8 body trailing
     ·     ──────┬─────
     ·           ╰── expected `null`, found `string`; end this with `;` to discard the value
     ╰────
@@ -457,169 +387,140 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0001
 
   × mismatched types
-    ╭─[config_decls.baml:69:5]
- 69 │     TestTarget() // 8 body trailing
+    ╭─[config_decls.baml:32:5]
+ 32 │     TestTarget() /* 8 body trailing */
     ·     ──────┬─────
     ·           ╰── expected `null`, found `string`; end this with `;` to discard the value
-    ╰────
-
-  [type] E0001
-
-  × mismatched types
-    ╭─[config_decls.baml:81:5]
- 81 │     TestTarget() /* 8 body trailing */
-    ·     ──────┬─────
-    ·           ╰── expected `null`, found `string`; end this with `;` to discard the value
-    ╰────
-
-  [hir] E0010
-
-  × `retry_policy` blocks are removed; wrap the client instead: `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);` (`R` has no effect)
-    ╭─[config_decls.baml:85:1]
- 85 │ ╭─▶ retry_policy R {
- 86 │ │       max_retries 1
- 87 │ ├─▶ }
-    · ╰──── retry composes at the client boundary now
-    ╰────
-
-  [hir] E0010
-
-  × `retry_policy` blocks are removed; wrap the client instead: `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);` (`ExtraWhitespaceRetry` has no effect)
-    ╭─[config_decls.baml:89:1]
- 89 │ ╭─▶ retry_policy    ExtraWhitespaceRetry    {
- 90 │ │       max_retries    3
- 91 │ ├─▶ }
-    · ╰──── retry composes at the client boundary now
     ╰────
 
   [type] E0016
 
   × `sap.stream.Done` implements `reflect.ClassTag`, `reflect.FieldTag`, not `reflect.VariantTag`
-    ╭─[enum_decls.baml:49:111]
- 49 │     ConfiguredVariant @sap.Description("A configured variant with many attributes") @sap.Alias("configured") @sap.stream.Done @stream.not_null @stream.with_state
-    ·                                                                                                               ───────────────
+    ╭─[enum_decls.baml:58:6]
+ 58 │     @sap.stream.Done
+    ·      ───────────────
     ╰────
 
   [type] E0015
 
   × unknown tag `stream.not_null`
-    ╭─[enum_decls.baml:49:128]
- 49 │     ConfiguredVariant @sap.Description("A configured variant with many attributes") @sap.Alias("configured") @sap.stream.Done @stream.not_null @stream.with_state
-    ·                                                                                                                                ───────────────
+    ╭─[enum_decls.baml:59:6]
+ 59 │     @stream.not_null
+    ·      ───────────────
     ╰────
 
   [type] E0015
 
   × unknown tag `stream.with_state`
-    ╭─[enum_decls.baml:49:145]
- 49 │     ConfiguredVariant @sap.Description("A configured variant with many attributes") @sap.Alias("configured") @sap.stream.Done @stream.not_null @stream.with_state
-    ·                                                                                                                                                 ─────────────────
+    ╭─[enum_decls.baml:60:6]
+ 60 │     @stream.with_state
+    ·      ─────────────────
     ╰────
 
   [type] E0015
 
   × unknown tag `streaming`
-    ╭─[enum_decls.baml:62:7]
- 62 │     @@streaming
-    ·       ─────────
+    ╭─[enum_decls.baml:75:2]
+ 75 │ @streaming
+    ·  ─────────
     ╰────
-
-  [type] E0015
-
-  × unknown tag `description`
-     ╭─[enum_decls.baml:102:6]
- 102 │     @description // 4 attr name trailing
-     ·      ───────────
-     ╰────
 
   [type] E0015
 
   × unknown tag `description`
      ╭─[enum_decls.baml:116:6]
- 116 │     @description /* 4 attr name trailing */
+ 116 │     @description // 4 attr name trailing
      ·      ───────────
      ╰────
 
   [type] E0015
 
   × unknown tag `description`
-     ╭─[enum_decls.baml:130:6]
- 130 │     @description // 4 first attr name trailing
+     ╭─[enum_decls.baml:131:6]
+ 131 │     @description /* 4 attr name trailing */
+     ·      ───────────
+     ╰────
+
+  [type] E0015
+
+  × unknown tag `description`
+     ╭─[enum_decls.baml:145:6]
+ 145 │     @description // 4 first attr name trailing
      ·      ───────────
      ╰────
 
   [type] E0015
 
   × unknown tag `alias`
-     ╭─[enum_decls.baml:138:6]
- 138 │     @alias // 12 second attr name trailing
+     ╭─[enum_decls.baml:152:6]
+ 152 │     @alias // 12 second attr name trailing
      ·      ─────
      ╰────
 
   [type] E0016
 
   × `sap.stream.Done` implements `reflect.ClassTag`, `reflect.FieldTag`, not `reflect.VariantTag`
-     ╭─[enum_decls.baml:146:6]
- 146 │     @sap.stream.Done // 20 third attr trailing
+     ╭─[enum_decls.baml:159:6]
+ 159 │     @sap.stream.Done
      ·      ───────────────
      ╰────
 
   [type] E0015
 
   × unknown tag `stream.not_null`
-     ╭─[enum_decls.baml:148:6]
- 148 │     @stream.not_null // 22 fourth attr trailing
+     ╭─[enum_decls.baml:160:6]
+ 160 │     @stream.not_null
      ·      ───────────────
      ╰────
 
   [type] E0015
 
   × unknown tag `description`
-     ╭─[enum_decls.baml:156:6]
- 156 │     @description /* 4 first attr name trailing */
+     ╭─[enum_decls.baml:175:6]
+ 175 │     @description /* 4 first attr name trailing */
      ·      ───────────
      ╰────
 
   [type] E0015
 
   × unknown tag `alias`
-     ╭─[enum_decls.baml:164:6]
- 164 │     @alias /* 12 second attr name trailing */
+     ╭─[enum_decls.baml:182:6]
+ 182 │     @alias /* 12 second attr name trailing */
      ·      ─────
      ╰────
 
   [type] E0016
 
   × `sap.stream.Done` implements `reflect.ClassTag`, `reflect.FieldTag`, not `reflect.VariantTag`
-     ╭─[enum_decls.baml:172:6]
- 172 │     @sap.stream.Done /* 20 third attr trailing */
+     ╭─[enum_decls.baml:189:6]
+ 189 │     @sap.stream.Done
      ·      ───────────────
      ╰────
 
   [type] E0015
 
   × unknown tag `stream.not_null`
-     ╭─[enum_decls.baml:174:6]
- 174 │     @stream.not_null /* 22 fourth attr trailing */
+     ╭─[enum_decls.baml:190:6]
+ 190 │     @stream.not_null
      ·      ───────────────
      ╰────
 
   [validation] E0011
 
   × name `ExtraWhitespace` defined 4 times as: class, enum, function, type
-     ╭─[enum_decls.baml:211:9]
- 211 │ enum    ExtraWhitespace    {
+     ╭─[enum_decls.baml:232:9]
+ 232 │ enum    ExtraWhitespace    {
      ·         ───────┬───────
      ·                ╰── duplicate enum definition
      ╰────
   ├─▶   ☞ first defined as class here
-  │        ╭─[class_decls.baml:296:10]
-  │    296 │ class    ExtraWhitespace    {
+  │        ╭─[class_decls.baml:313:10]
+  │    313 │ class    ExtraWhitespace    {
   │        ·          ───────────────
   │        ╰────
   ├─▶   ☞ duplicate function definition
-  │        ╭─[function_decls.baml:497:13]
-  │    497 │ function    ExtraWhitespace   (   a   :   int   ,   b   :   int   )   ->   int   {
+  │        ╭─[function_decls.baml:469:13]
+  │    469 │ function    ExtraWhitespace   (   a   :   int   ,   b   :   int   )   ->   int   {
   │        ·             ───────────────
   │        ╰────
   ╰─▶   ☞ duplicate type definition
@@ -631,24 +532,24 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0016
 
   × `sap.stream.Done` implements `reflect.ClassTag`, `reflect.FieldTag`, not `reflect.VariantTag`
-     ╭─[enum_decls.baml:218:8]
- 218 │     X @sap.stream.Done
-     ·        ───────────────
+     ╭─[enum_decls.baml:241:6]
+ 241 │     @sap.stream.Done
+     ·      ───────────────
      ╰────
 
   [type] E0015
 
   × unknown tag `stream.not_null`
-     ╭─[enum_decls.baml:219:8]
- 219 │     Y @stream.not_null
-     ·        ───────────────
+     ╭─[enum_decls.baml:243:6]
+ 243 │     @stream.not_null
+     ·      ───────────────
      ╰────
 
   [validation] E0011
 
   × name `Minimal` defined 2 times as: enum, function
-   ╭─[function_decls.baml:5:10]
- 5 │ function Minimal() -> int {
+   ╭─[function_decls.baml:4:10]
+ 4 │ function Minimal() -> int {
    ·          ───┬───
    ·             ╰── duplicate function definition
    ╰────
@@ -661,44 +562,12 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0001
 
   × mismatched types
-    ╭─[function_decls.baml:72:167]
- 72 │ ╭─▶ function DeepFnReturn() -> (x: int) -> ((y: int) -> ((z: int) -> ((w: int) -> map<string, int | string | bool> throws never) throws never) throws never) throws never {
- 73 │ │       1
- 74 │ ├─▶ }
+    ╭─[function_decls.baml:71:167]
+ 71 │ ╭─▶ function DeepFnReturn() -> (x: int) -> ((y: int) -> ((z: int) -> ((w: int) -> map<string, int | string | bool> throws never) throws never) throws never) throws never {
+ 72 │ │       1
+ 73 │ ├─▶ }
     · ╰──── expected `(x: int) -> ((y: int) -> ((z: int) -> ((w: int) -> map<string, int | string | bool> throws never) throws never) throws never) throws never`, found `1`
     ╰────
-
-  [type] E0003
-
-  × unresolved name: `GPT4`
-     ╭─[function_decls.baml:454:13]
- 454 │     client: GPT4
-     ·             ────
-     ╰────
-
-  [type] E0003
-
-  × unresolved name: `GPT4`
-     ╭─[function_decls.baml:465:13]
- 465 │     client: GPT4
-     ·             ────
-     ╰────
-
-  [type] E0003
-
-  × unresolved name: `GPT4`
-     ╭─[function_decls.baml:482:13]
- 482 │     client: GPT4
-     ·             ────
-     ╰────
-
-  [type] E0003
-
-  × unresolved name: `GPT4`
-     ╭─[function_decls.baml:489:13]
- 489 │     client: GPT4
-     ·             ────
-     ╰────
 
   [type] E0146
 
@@ -917,8 +786,8 @@ source: crates/baml_tests/src/generated_tests.rs
     ·               ╰── duplicate function definition
     ╰────
   ╰─▶   ☞ first defined as function here
-          ╭─[function_decls.baml:23:10]
-       23 │ function ManyParams(first_parameter: int, second_parameter: string, third_parameter: bool, fourth_parameter: float) -> string {
+          ╭─[function_decls.baml:22:10]
+       22 │ function ManyParams(first_parameter: int, second_parameter: string, third_parameter: bool, fourth_parameter: float) -> string {
           ·          ──────────
           ╰────
 

@@ -22,25 +22,6 @@ pub struct MemberSite {
     pub kind: DefinitionKind,
 }
 
-/// A method a class may not declare directly: an interface provides it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MagicMethod {
-    ToString,
-    ToJson,
-    FromJson,
-}
-
-impl MagicMethod {
-    pub fn named(name: &str) -> Option<Self> {
-        match name {
-            "to_string" => Some(Self::ToString),
-            "to_json" => Some(Self::ToJson),
-            "from_json" => Some(Self::FromJson),
-            _ => None,
-        }
-    }
-}
-
 /// Per-file diagnostic produced during HIR2 semantic indexing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Hir2Diagnostic {
@@ -56,7 +37,7 @@ pub enum Hir2Diagnostic {
         scope: Option<Name>,
         sites: Vec<MemberSite>,
     },
-    /// A `@` / `@@` tag written on a declaration position that admits no tags
+    /// A `@` tag written on a declaration position that admits no tags
     /// (interface, interface field, or function).
     UnknownAttribute {
         attr_name: Name,
@@ -169,16 +150,6 @@ pub enum Hir2Diagnostic {
     UnknownInterfaceMember {
         interface_name: Name,
         method_name: Name,
-        span: TextRange,
-    },
-    /// A class declares `to_string`, `to_json` or `from_json` directly in its
-    /// body. Each is provided by an interface (`baml.ToString`, `baml.ToJson`,
-    /// `baml.FromJson`), not as a magic method, so it must live inside that
-    /// interface's `implements` block. (The auto-derived structural-default
-    /// `from_json` delegate is exempt.)
-    MagicMethodMustImplementInterface {
-        method: MagicMethod,
-        class_name: Name,
         span: TextRange,
     },
     /// A class field has a different type than the interface declares for
@@ -370,11 +341,10 @@ impl Hir2Diagnostic {
                 position,
                 span,
             } => {
-                let sigil = position.sigil();
                 Diagnostic::error(
                     DiagnosticId::InvalidAttributeContext,
                     format!(
-                        "tags are not allowed on {}; `{sigil}{attr_name}` cannot be attached here",
+                        "tags are not allowed on {}; `@{attr_name}` cannot be attached here",
                         position.describe(),
                     ),
                 )
@@ -603,40 +573,6 @@ impl Hir2Diagnostic {
             )
             .with_primary(at(*span), "not a member of the interface")
             .with_phase(DiagnosticPhase::Hir),
-
-            Hir2Diagnostic::MagicMethodMustImplementInterface {
-                method,
-                class_name,
-                span,
-            } => {
-                let (name, interface, id) = match method {
-                    MagicMethod::ToString => (
-                        "to_string",
-                        "ToString",
-                        DiagnosticId::ToStringMustImplementInterface,
-                    ),
-                    MagicMethod::ToJson => {
-                        ("to_json", "ToJson", DiagnosticId::ToJsonMustImplementInterface)
-                    }
-                    MagicMethod::FromJson => (
-                        "from_json",
-                        "FromJson",
-                        DiagnosticId::FromJsonMustImplementInterface,
-                    ),
-                };
-                Diagnostic::error(
-                    id,
-                    format!(
-                        "`{name}` cannot be defined as a method on class `{class_name}`; \
-                         implement the `baml.{interface}` interface instead"
-                    ),
-                )
-                .with_primary(
-                    at(*span),
-                    format!("move this into `implements baml.{interface} {{ ... }}`"),
-                )
-                .with_phase(DiagnosticPhase::Hir)
-            }
 
             Hir2Diagnostic::InterfaceFieldTypeMismatch {
                 class_name,

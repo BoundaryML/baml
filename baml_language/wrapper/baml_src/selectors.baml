@@ -22,28 +22,23 @@ class ManagedVersion {
         let identifier = "(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)";
         let pattern = `^${number}\\.${number}\\.${number}(-${identifier}(\\.${identifier})*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$`;
         if (
-            !(
-                baml.regex.new(pattern) catch (error) {
-                    baml.regex.Error => baml.sys.panic(`invalid built-in SemVer pattern: ${error}`),
-                }
-            )
+            !(baml.regex.new(pattern) catch (error) {
+                baml.regex.Error => baml.sys.panic(`invalid built-in SemVer pattern: ${error}`),
+            })
                 .has_match(value)
         ) {
-            throw InvalidToolchainVersion { value: value }
+            throw InvalidToolchainVersion { value: value };
         }
         let core = value.split("-")[0].split("+")[0];
         if (
             !core.split(".").every((component) -> bool {
                 component.length() <= SEMVER_COMPONENT_MAX_DIGITS
-                    && (
-                        bigint.parse(component) catch (error) {
-                            baml.errors.ParseError => throw InvalidToolchainVersion { value: value },
-                        }
-                    )
-                        <= SEMVER_COMPONENT_MAX
+                    && (bigint.parse(component) catch (error) {
+                        baml.errors.ParseError => throw InvalidToolchainVersion { value: value },
+                    }) <= SEMVER_COMPONENT_MAX
             })
         ) {
-            throw InvalidToolchainVersion { value: value }
+            throw InvalidToolchainVersion { value: value };
         }
         ManagedVersion { value: value }
     }
@@ -108,11 +103,8 @@ const CHANNEL_NAMES: ChannelName[] = ["canary", "nightly"];
 // to installation, update, and freshness dispatchers.
 interface ToolchainSelector requires baml.ToString {
     function kind(self) -> ToolchainKind throws never;
-    function ensure_installed(
-        self,
-        source: string,
-        telemetry: WrapperTelemetry?,
-    ) -> string throws WrapperFailure;
+    function ensure_installed(self, source: string, telemetry: WrapperTelemetry?) -> string
+        throws WrapperFailure;
     function update(self, telemetry: WrapperTelemetry?) -> null throws WrapperFailure;
     function warn_if_outdated(self) -> bool throws never {
         false
@@ -126,7 +118,9 @@ class VersionSelector {
     value: string,
 
     function new(value: string) -> Self throws InvalidToolchainVersion {
-        VersionSelector { value: ManagedVersion.new(value).value }
+        VersionSelector {
+            value: ManagedVersion.new(value).value,
+        }
     }
 
     implements baml.ToString {
@@ -173,7 +167,8 @@ class ChannelSelector {
 
         function ensure_installed(self, source: string, telemetry: WrapperTelemetry?) -> string {
             let concrete = ChannelState.new().recorded(self.value)
-                ?? ReleaseStore.new().install(self.value, true, false, false, telemetry = telemetry);
+                ?? ReleaseStore.new()
+                    .install(self.value, true, false, false, telemetry = telemetry);
             if (!installation_present(concrete)) {
                 ChannelState.new().validate();
                 ReleaseStore.new().install(concrete, false, false, false, telemetry = telemetry);
@@ -188,34 +183,20 @@ class ChannelSelector {
         }
 
         function warn_if_outdated(self) -> bool {
-            self.warn_if_outdated_impl(
-                $trace = trace.span(inputs = false, output = false, error = false),
-            ) catch (error) {
+            self.warn_if_outdated_impl() catch (error) {
                 WrapperFailure => {
-                    record_wrapper_error(
-                        "freshness",
-                        wrapper_error_category(error, $trace = trace.hidden()),
-                        "recovered",
-                        $trace = trace.hidden(),
-                    );
+                    record_wrapper_error("freshness", wrapper_error_category(error), "recovered");
                     false
-                }
+                },
             }
         }
 
         function refresh_channel(self) -> null {
-            self.refresh_channel_impl(
-                $trace = trace.span(inputs = false, output = false, error = false),
-            ) catch (error) {
+            self.refresh_channel_impl() catch (error) {
                 WrapperFailure => {
-                    record_wrapper_error(
-                        "refresh",
-                        wrapper_error_category(error, $trace = trace.hidden()),
-                        "recovered",
-                        $trace = trace.hidden(),
-                    );
+                    record_wrapper_error("refresh", wrapper_error_category(error), "recovered");
                     null
-                }
+                },
             }
         }
     }

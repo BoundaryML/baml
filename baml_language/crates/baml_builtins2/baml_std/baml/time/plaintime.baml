@@ -8,6 +8,7 @@
 /// inside it rather than carrying into a date: `23:00:00` plus two hours is
 /// `01:00:00`, with nothing recording that a day boundary was crossed. Leap
 /// seconds are not representable, so `second` is `[0, 59]`.
+@sap.Description(text = "An ISO 8601 time of day, for example 07:32:00")
 class PlainTime {
     /// (internal) Nanoseconds since midnight.
     ///
@@ -171,8 +172,6 @@ class PlainTime {
             root.json.from(self.to_string())
         }
     }
-
-    @@sap.Description("An ISO 8601 time of day, for example 07:32:00")
 }
 
 implement root.ops.Add<Duration> for PlainTime {

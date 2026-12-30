@@ -5,14 +5,6 @@ class Value {
     _owner_ty: root.Type?,
     /// (internal) Variant index in `_owner_ty`'s enum declaration.
     _index: int,
-    /// (internal) Optional metadata carried by `reflect.Enum.value(...)` rows.
-    _alias: string?,
-    /// (internal) Optional description carried by `reflect.Enum.value(...)` rows.
-    _description: string?,
-    /// (internal) Optional docstring carried by `reflect.Enum.value(...)` rows.
-    _docstring: string?,
-    /// (internal) Optional custom metadata carried by `reflect.Enum.value(...)` rows.
-    _other: map<string, string>?,
 
     /// This variant's `///` documentation comment, or `null` if none was written.
     //rust:allow_object_writes

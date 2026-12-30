@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
+import { serverSecret } from "@/lib/bcs-convex";
 import { api } from "../../../../../../../../convex/_generated/api";
 import type { Id } from "../../../../../../../../convex/_generated/dataModel";
 
@@ -187,6 +188,7 @@ export async function POST(
 
     // Add the reply comment
     const commentId = await convex.mutation(api.comments.add, {
+      secret: serverSecret(),
       bepId: bepData._id,
       versionId: currentVersion._id,
       pageId: parentComment.pageId,

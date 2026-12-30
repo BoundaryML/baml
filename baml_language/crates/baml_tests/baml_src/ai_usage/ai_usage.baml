@@ -2,13 +2,23 @@
 // a turn's or run's usage is its calls' usage summed per model. Offline: every
 // client here is scripted.
 
-function UsageSpec() -> int {
-    client: "openai/gpt-4o-mini"
-    prompt: `Return a number. ${ctx.output_format()}`
+function UsageSpec_spec() -> ai.FunctionSpec<int> {
+    ai.FunctionSpec<int> {
+        spec_name: "UsageSpec",
+        target_function: UsageSpec,
+        args: {},
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Return a number. ${ctx.output_format()}`,
+    }
+}
+
+function UsageSpec(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> int {
+    UsageSpec_spec().call(client = client, on_event = on_event)
 }
 
 function usage_input() -> ai.ModelTurnInput {
-    let spec = UsageSpec@spec();
+    let spec = UsageSpec_spec();
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal.new(spec),
@@ -426,7 +436,7 @@ test "a run sums every call and journals each with its usage" {
         classifier: usage_client("openai", "gpt-5-mini", 30, 2),
         inner: usage_client("anthropic", "sonnet", 100, 20, replies = ["nope", "7"]),
     };
-    let result = ai.Agent.new(client = composite, schema_attempts = 2).run(UsageSpec@spec());
+    let result = ai.Agent.new(client = composite, schema_attempts = 2).run(UsageSpec_spec());
     assert.equal(result.value, 7);
     assert.equal(usage_label(result.usage), "openai/gpt-5-mini=60/4,anthropic/sonnet=200/40");
     let journaled: string[] = [];

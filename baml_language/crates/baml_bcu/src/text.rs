@@ -263,6 +263,12 @@ fn fmt_exported_type(
             is_panic,
             ..
         } => {
+            if let ExportedClassBody::RustType(kind) = body {
+                match kind.spelling() {
+                    Some(spelling) => writeln!(f, "  @rust_type(\"{spelling}\")")?,
+                    None => writeln!(f, "  @rust_type")?,
+                }
+            }
             write!(f, "  class {item_path}")?;
             fmt_generics(generic_params, generic_param_bounds, renderer, f)?;
             if *is_panic {
@@ -281,10 +287,8 @@ fn fmt_exported_type(
                         writeln!(f, "    {}: {}", name.as_str(), renderer.render_ty(ty))?;
                     }
                 }
-                ExportedClassBody::RustType(kind) => match kind.spelling() {
-                    Some(spelling) => writeln!(f, "    @@rust_type(\"{spelling}\")")?,
-                    None => writeln!(f, "    @@rust_type")?,
-                },
+                // Written before the class.
+                ExportedClassBody::RustType(_) => {}
             }
             for method in methods {
                 write!(f, "    ")?;
@@ -323,6 +327,7 @@ fn fmt_exported_type(
             required_methods,
             default_methods,
             in_class_only,
+            default_impl,
             ..
         } => {
             if *in_class_only {
@@ -345,33 +350,43 @@ fn fmt_exported_type(
                 && default_methods.is_empty();
             if empty_body {
                 writeln!(f, " {{}}")?;
-                return Ok(());
-            }
-            writeln!(f, " {{")?;
-            for assoc in associated_types {
-                write!(f, "    type {}", assoc.name.as_str())?;
-                if let Some(bound) = &assoc.bound {
-                    write!(f, " extends {}", renderer.render_interface(bound))?;
+            } else {
+                writeln!(f, " {{")?;
+                for assoc in associated_types {
+                    write!(f, "    type {}", assoc.name.as_str())?;
+                    if let Some(bound) = &assoc.bound {
+                        write!(f, " extends {}", renderer.render_interface(bound))?;
+                    }
+                    if let Some(default) = &assoc.default {
+                        write!(f, " = {}", renderer.render_ty(default))?;
+                    }
+                    writeln!(f)?;
                 }
-                if let Some(default) = &assoc.default {
-                    write!(f, " = {}", renderer.render_ty(default))?;
+                for (name, ty, _) in fields {
+                    writeln!(f, "    {}: {}", name.as_str(), renderer.render_ty(ty))?;
                 }
-                writeln!(f)?;
+                for method in required_methods {
+                    write!(f, "    ")?;
+                    fmt_exported_function(method, method.name.as_str(), None, renderer, f)?;
+                    writeln!(f)?;
+                }
+                for method in default_methods {
+                    write!(f, "    ")?;
+                    fmt_exported_function(
+                        method,
+                        method.name.as_str(),
+                        Some("default"),
+                        renderer,
+                        f,
+                    )?;
+                    writeln!(f)?;
+                }
+                writeln!(f, "  }}")?;
             }
-            for (name, ty, _) in fields {
-                writeln!(f, "    {}: {}", name.as_str(), renderer.render_ty(ty))?;
+            if let Some(default_impl) = default_impl {
+                fmt_exported_impl_with_prefix(default_impl, "  default implements", renderer, f)?;
             }
-            for method in required_methods {
-                write!(f, "    ")?;
-                fmt_exported_function(method, method.name.as_str(), None, renderer, f)?;
-                writeln!(f)?;
-            }
-            for method in default_methods {
-                write!(f, "    ")?;
-                fmt_exported_function(method, method.name.as_str(), Some("default"), renderer, f)?;
-                writeln!(f)?;
-            }
-            writeln!(f, "  }}")
+            Ok(())
         }
     }
 }
@@ -439,7 +454,16 @@ fn fmt_exported_impl(
     renderer: &WireTyRenderer,
     f: &mut impl fmt::Write,
 ) -> fmt::Result {
-    write!(f, "  implements")?;
+    fmt_exported_impl_with_prefix(imp, "  implements", renderer, f)
+}
+
+fn fmt_exported_impl_with_prefix(
+    imp: &ExportedImpl<WireName>,
+    prefix: &str,
+    renderer: &WireTyRenderer,
+    f: &mut impl fmt::Write,
+) -> fmt::Result {
+    write!(f, "{prefix}")?;
     fmt_generics(&imp.generic_params, &imp.param_bounds, renderer, f)?;
     write!(
         f,
@@ -483,10 +507,9 @@ mod tests {
     use indexmap::IndexMap;
 
     use crate::{
-        BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedEffects,
-        ExportedFieldAttrs, ExportedFunction, ExportedImpl, ExportedImplOrigin, ExportedType,
-        ExportedValue, ExternalCallTarget, ExternalLinkability, FunctionThrowSets,
-        PackageInterface, ReExport,
+        BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedFieldAttrs,
+        ExportedFunction, ExportedImpl, ExportedImplOrigin, ExportedType, ExportedValue,
+        ExternalCallTarget, ExternalLinkability, FunctionThrowSets, PackageInterface, ReExport,
     };
 
     fn sample_meta() -> BcuMeta {
@@ -521,6 +544,7 @@ mod tests {
             Name::new("Show"),
             ExportedType::Interface {
                 qtn: own_show.clone(),
+                docstring: None,
                 self_param,
                 generic_params: Vec::new(),
                 param_bounds: Vec::new(),
@@ -533,6 +557,7 @@ mod tests {
                 fields: Vec::new(),
                 required_methods: vec![ExportedFunction {
                     name: Name::new("show"),
+                    docstring: None,
                     params: vec![FunctionParamTy {
                         name: Some(Name::new("self")),
                         ty: Ty::TypeVar(ParamTy::new(0, Name::new("Self"))),
@@ -548,16 +573,20 @@ mod tests {
                         method: Name::new("show"),
                     },
                     linkability: ExternalLinkability::Linkable,
-                    effects: ExportedEffects::default(),
+                    is_language_internal: false,
+                    origin: crate::mir::FunctionOrigin::UserDefined,
+                    inline: None,
                 }],
                 default_methods: Vec::new(),
                 in_class_only: false,
+                default_impl: None,
             },
         );
         root_types.insert(
             Name::new("User"),
             ExportedType::Class {
                 qtn: own_user.clone(),
+                docstring: None,
                 body: ExportedClassBody::Fields(vec![
                     (Name::new("name"), Ty::String, ExportedFieldAttrs::default()),
                     (
@@ -578,6 +607,7 @@ mod tests {
                 ]),
                 methods: vec![ExportedFunction {
                     name: Name::new("id"),
+                    docstring: None,
                     params: vec![FunctionParamTy {
                         name: Some(Name::new("self")),
                         ty: Ty::Class(own_user.clone(), Box::new([Ty::TypeVar(t_param.clone())])),
@@ -593,11 +623,15 @@ mod tests {
                         name: Name::new("id"),
                     },
                     linkability: ExternalLinkability::Linkable,
-                    effects: ExportedEffects::default(),
+                    is_language_internal: false,
+                    origin: crate::mir::FunctionOrigin::UserDefined,
+                    inline: None,
                 }],
                 generic_params: vec![t_param],
                 generic_param_bounds: vec![vec![show_iface.clone()]],
                 is_panic: false,
+                crossing: baml_type::ClassCrossing::Fields,
+                json_omit_nulls: false,
             },
         );
         root_types.insert(
@@ -613,7 +647,12 @@ mod tests {
             Name::new("Color"),
             ExportedType::Enum {
                 qtn: own_color,
+                docstring: None,
                 variants: vec![Name::new("Red"), Name::new("Blue")],
+                variant_attrs: vec![
+                    crate::ExportedEnumVariantAttrs::default(),
+                    crate::ExportedEnumVariantAttrs::default(),
+                ],
             },
         );
 
@@ -634,6 +673,7 @@ mod tests {
             Name::new("parse"),
             ExportedFunction {
                 name: Name::new("parse"),
+                docstring: None,
                 params: vec![
                     FunctionParamTy {
                         name: Some(Name::new("raw")),
@@ -653,7 +693,9 @@ mod tests {
                 builtin_kind: Some(BuiltinKind::Vm),
                 target: ExternalCallTarget::Free { function: parse_fn },
                 linkability: ExternalLinkability::ReservedBuiltin,
-                effects: ExportedEffects::default(),
+                is_language_internal: false,
+                origin: crate::mir::FunctionOrigin::UserDefined,
+                inline: None,
             },
         );
 
@@ -674,6 +716,7 @@ mod tests {
             origin: ExportedImplOrigin::OutOfBody,
             methods: vec![ExportedFunction {
                 name: Name::new("show"),
+                docstring: None,
                 params: vec![FunctionParamTy {
                     name: Some(Name::new("self")),
                     ty: Ty::Int,
@@ -689,7 +732,9 @@ mod tests {
                     method: Name::new("show"),
                 },
                 linkability: ExternalLinkability::Linkable,
-                effects: ExportedEffects::default(),
+                is_language_internal: false,
+                origin: crate::mir::FunctionOrigin::UserDefined,
+                inline: None,
             }],
         }];
 
@@ -716,6 +761,7 @@ mod tests {
                 impls,
                 reexports,
             },
+            inline_mir: crate::InlineMirSection::default(),
         }
     }
 
@@ -739,54 +785,6 @@ mod tests {
             baml_artifact::payload_digest(baml_artifact::ArtifactKind::PackageInterface, &artifact)
                 .expect("artifact payload digest computes");
         assert_eq!(meta.payload_digest(), artifact_digest);
-    }
-
-    #[test]
-    fn exported_effects_borsh_round_trip_and_digest_sensitivity() {
-        let base = sample_meta().in_deterministic_form();
-        let mut with_effects = base.clone();
-        let parse_fn = with_effects
-            .rows
-            .functions
-            .get_mut(&Vec::new())
-            .and_then(|ns| ns.get_mut(&Name::new("parse")))
-            .expect("parse function present");
-        parse_fn.effects = ExportedEffects {
-            call: crate::ExportedEffectSet {
-                tags_bits: 0b101,
-                opaque: false,
-                indirect: true,
-                params: vec![Name::new("cb")],
-                dispatched_methods: vec![Name::new("eq"), Name::new("hash")],
-            },
-            returns: crate::ExportedEffectSet {
-                tags_bits: 0,
-                opaque: false,
-                indirect: false,
-                params: vec![Name::new("cb")],
-                dispatched_methods: Vec::new(),
-            },
-            mutates: vec![(
-                Name::new("self"),
-                crate::ExportedEffectSet {
-                    tags_bits: 0,
-                    opaque: false,
-                    indirect: false,
-                    params: vec![Name::new("cb")],
-                    dispatched_methods: Vec::new(),
-                },
-            )],
-            defaults: Vec::new(),
-            called_params: vec![Name::new("cb")],
-            returned_params: vec![Name::new("cb")],
-        };
-
-        assert_ne!(base.payload_digest(), with_effects.payload_digest());
-        let encoded = with_effects
-            .encode_artifact()
-            .expect("encodes with effects");
-        let decoded = BcuMeta::decode_artifact(&encoded).expect("decodes with effects");
-        assert_eq!(with_effects, decoded);
     }
 
     #[test]

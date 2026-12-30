@@ -4,8 +4,7 @@
 // to the matcher.
 
 // What the parser expects next.
-class ValuesDone {
-}
+class ValuesDone {}
 
 // The option `id` is waiting for its value.
 class Opt {
@@ -20,8 +19,7 @@ class Pos {
 type ParseState = ValuesDone | Opt | Pos;
 
 // The argument was not a flag at all.
-class NoArg {
-}
+class NoArg {}
 
 // No arg of the command has this name.
 class NoMatchingArg {
@@ -36,8 +34,7 @@ class UnneededAttachedValue {
 
 // It looks like a flag, but the arg collecting values accepts values
 // that start with `-`.
-class MaybeHyphenValue {
-}
+class MaybeHyphenValue {}
 
 type ParseResult = ValuesDone
     | Opt
@@ -57,7 +54,12 @@ class _Progress {
     deferred: string[],
 
     function start() -> _Progress {
-        _Progress { state: ValuesDone {}, pos_counter: 1, trailing_values: false, deferred: [] }
+        _Progress {
+            state: ValuesDone {},
+            pos_counter: 1,
+            trailing_values: false,
+            deferred: [],
+        }
     }
 }
 
@@ -68,24 +70,18 @@ class Parser {
         Parser { cmd: cmd }
     }
 
-    function get_matches_with(
-        self,
-        matcher: ArgMatcher,
-        raw: RawArgs,
-        cursor: ArgCursor,
-    ) -> null throws Error {
+    function get_matches_with(self, matcher: ArgMatcher, raw: RawArgs, cursor: ArgCursor) -> null
+        throws Error
+    {
         self.parse(matcher, raw, cursor);
         self.resolve_pending(matcher);
         self.add_defaults(matcher);
         Validator.new(self.cmd).validate(matcher)
     }
 
-    function parse(
-        self,
-        matcher: ArgMatcher,
-        raw: RawArgs,
-        cursor: ArgCursor,
-    ) -> null throws Error {
+    function parse(self, matcher: ArgMatcher, raw: RawArgs, cursor: ArgCursor) -> null
+        throws Error
+    {
         let progress = _Progress.start();
         let subcommand: Command? = null;
         while let arg_os: ParsedArg = raw.next(cursor) {
@@ -156,14 +152,11 @@ class Parser {
                 },
                 let unneeded: UnneededAttachedValue => {
                     // The usage names the optional args given before this one.
-                    let used = self._given(matcher)
-                        .filter((arg: Arg) -> bool {
-                            !arg.is_required
-                        })
+                    let used = self
+                        ._given(matcher)
+                        .filter((arg: Arg) -> bool { !arg.is_required })
                         .concat([unneeded.arg])
-                        .map((arg: Arg) -> string {
-                            arg.id
-                        });
+                        .map((arg: Arg) -> string { arg.id });
                     self._ignore_errors_of_pending(matcher);
                     throw Error.too_many_values(self.cmd, unneeded.arg, unneeded.rest, used);
                 },
@@ -217,7 +210,9 @@ class Parser {
                 if (matcher.pending_id() != arg.id || !arg.is_multiple()) {
                     self.resolve_pending(matcher);
                 }
-                matcher.pending_values(arg.id, Identifier.Index).push(arg_os.inner);
+                matcher
+                    .pending_values(arg.id, Identifier.Index)
+                    .push(arg_os.inner);
                 if (arg.is_multiple()) {
                     progress.state = Pos { id: arg.id };
                 } else {
@@ -232,13 +227,11 @@ class Parser {
                     throw self.match_arg_error(arg_os, progress.trailing_values);
                 }
                 self.resolve_pending(matcher);
-                matcher.subcommand(
-                    self.external_subcommand(
-                        arg_os.inner,
-                        raw.remaining(cursor),
-                        progress.trailing_values,
-                    ),
-                );
+                matcher.subcommand(self.external_subcommand(
+                    arg_os.inner,
+                    raw.remaining(cursor),
+                    progress.trailing_values,
+                ));
                 true
             },
         }
@@ -246,9 +239,10 @@ class Parser {
 
     // The visible args given so far.
     function _given(self, matcher: ArgMatcher) -> Arg[] {
-        matcher.explicit_ids().filter_map(self.cmd.find_arg).filter((arg: Arg) -> bool {
-            !arg.is_hidden
-        })
+        matcher
+            .explicit_ids()
+            .filter_map(self.cmd.find_arg)
+            .filter((arg: Arg) -> bool { !arg.is_hidden })
     }
 
     function _pending_allows_hyphen(self, state: ParseState) -> bool {
@@ -286,7 +280,10 @@ class Parser {
                     return self.parse_opt_value(Identifier.Long, long.value, arg, matcher);
                 }
                 match (long.value) {
-                    let rest: string => UnneededAttachedValue { rest: rest, arg: arg },
+                    let rest: string => UnneededAttachedValue {
+                        rest: rest,
+                        arg: arg,
+                    },
                     null => self.react(Identifier.Long, ValueSource.CommandLine, arg, [], matcher),
                 }
             },
@@ -294,7 +291,9 @@ class Parser {
                 if (self._positional_allows_hyphen(pos_counter)) {
                     MaybeHyphenValue {}
                 } else {
-                    NoMatchingArg { arg: `--${long.name}` }
+                    NoMatchingArg {
+                        arg: `--${long.name}`,
+                    }
                 }
             },
         }
@@ -312,9 +311,7 @@ class Parser {
         }
         if (
             self._positional_allows_hyphen(pos_counter)
-                && shorts.chars.some((flag: string) -> bool {
-                    self.cmd.find_short(flag) == null
-                })
+                && shorts.chars.some((flag: string) -> bool { self.cmd.find_short(flag) == null })
         ) {
             return MaybeHyphenValue {};
         }
@@ -335,7 +332,8 @@ class Parser {
                         };
                         return self.parse_opt_value(Identifier.Short, attached, arg, matcher);
                     }
-                    result = self.react(Identifier.Short, ValueSource.CommandLine, arg, [], matcher);
+                    result =
+                        self.react(Identifier.Short, ValueSource.CommandLine, arg, [], matcher);
                 },
             }
         }
@@ -368,7 +366,13 @@ class Parser {
     function resolve_pending(self, matcher: ArgMatcher) -> null throws Error {
         if let pending: PendingArg = matcher.take_pending() {
             if let arg: Arg = self.cmd.find_arg(pending.id) {
-                self.react(pending.ident, ValueSource.CommandLine, arg, pending.raw_vals, matcher);
+                self.react(
+                    pending.ident,
+                    ValueSource.CommandLine,
+                    arg,
+                    pending.raw_vals,
+                    matcher,
+                );
             }
         }
         null
@@ -401,16 +405,16 @@ class Parser {
                 if (matcher.remove(arg.id)) {
                     throw Error.argument_repeated(self.cmd, arg);
                 }
-                let vals = if (raw_vals) {
-                    raw_vals
-                } else {
-                    ["true"]
-                };
+                let vals = if (raw_vals) { raw_vals } else { ["true"] };
                 self.push_arg_values(arg, vals, source, matcher);
             },
             ArgAction.Help => throw self.help_err(),
             ArgAction.Version => {
-                throw Error._display(self.cmd, ErrorKind.DisplayVersion, self.cmd.render_version())
+                throw Error._display(
+                    self.cmd,
+                    ErrorKind.DisplayVersion,
+                    self.cmd.render_version(),
+                );
             },
         };
         ValuesDone {}
@@ -459,7 +463,7 @@ class Parser {
             },
             self.cmd,
         );
-        throw Parser.new(target).help_err()
+        throw Parser.new(target).help_err();
     }
 
     function help_err(self) -> Error {
@@ -475,18 +479,18 @@ class Parser {
     ) -> null throws Error {
         let sub_matcher = ArgMatcher.new();
         Parser.new(sub).get_matches_with(sub_matcher, raw, cursor);
-        matcher.subcommand(SubCommand { name: sub.name, matches: sub_matcher.matches })
+        matcher.subcommand(SubCommand {
+            name: sub.name,
+            matches: sub_matcher.matches,
+        })
     }
 
     // The external subcommand `name` and its arguments, kept verbatim.
     // A passthrough command also reads its global args out of them,
     // unless they followed a `--`.
-    function external_subcommand(
-        self,
-        name: string,
-        args: string[],
-        escaped: bool,
-    ) -> SubCommand throws Error {
+    function external_subcommand(self, name: string, args: string[], escaped: bool) -> SubCommand
+        throws Error
+    {
         let sub_matcher = ArgMatcher.new();
         sub_matcher.start_arg(EXTERNAL_ID, ValueSource.CommandLine);
         for (let arg in args) {
@@ -495,10 +499,16 @@ class Parser {
         if (self.cmd.passes_externals_through && !escaped) {
             // A bad global among its arguments is reported as the subcommand's.
             self._read_globals(sub_matcher, RawArgs.new(args)) catch (error) {
-                Error => throw Error { ...error, command_path: self.cmd.path.concat([name]) },
+                Error => throw Error {
+                    ...error,
+                    command_path: self.cmd.path.concat([name]),
+                },
             };
         }
-        SubCommand { name: name, matches: sub_matcher.matches }
+        SubCommand {
+            name: name,
+            matches: sub_matcher.matches,
+        }
     }
 
     // The arguments may span several of the external program's command
@@ -544,7 +554,13 @@ class Parser {
             }
         }
         for (let id in order) {
-            self.react(null, ValueSource.CommandLine, hits[id].arg, given[id], matcher);
+            self.react(
+                null,
+                ValueSource.CommandLine,
+                hits[id].arg,
+                given[id],
+                matcher,
+            );
         }
         null
     }
@@ -567,21 +583,25 @@ class Parser {
         matcher: ArgMatcher,
     ) -> Error {
         if (!arg.starts_with("--")) {
-            return Error.unknown_argument(self.cmd, arg, self._as_value_tip(arg), Usage.of(self.cmd));
+            return Error.unknown_argument(
+                self.cmd,
+                arg,
+                self._as_value_tip(arg),
+                Usage.of(self.cmd),
+            );
         }
         let name = arg.slice(2, arg.length());
         // The usage shows what was given, and the arg that was probably meant.
-        let similar = self.cmd.find_long(Suggestions.did_you_mean(name, Parser._longs(self.cmd)).at(-1) ?? "");
-        let used = self._given(matcher)
-            .map((arg: Arg) -> string {
-                arg.id
-            })
-            .concat(
-                match (similar) {
-                    let arg: Arg => [arg.id],
-                    null => [],
-                },
-            );
+        let similar = self.cmd.find_long(
+            Suggestions.did_you_mean(name, Parser._longs(self.cmd)).at(-1) ?? "",
+        );
+        let used = self
+            ._given(matcher)
+            .map((arg: Arg) -> string { arg.id })
+            .concat(match (similar) {
+                let arg: Arg => [arg.id],
+                null => [],
+            });
         let tips: string[] = match (self._similar_flag_tip(similar, name, remaining)) {
             let tip: string => [tip],
             null => self._as_value_tip(arg),
@@ -618,12 +638,11 @@ class Parser {
                         let current: _SubcommandFlag => position < current.position,
                     };
                     if (closer) {
-                        nearest
-                            = _SubcommandFlag {
-                                subcommand: sub.name,
-                                flag: flag,
-                                position: position,
-                            };
+                        nearest = _SubcommandFlag {
+                            subcommand: sub.name,
+                            flag: flag,
+                            position: position,
+                        };
                     }
                 }
             }
@@ -635,9 +654,7 @@ class Parser {
     }
 
     function _longs(cmd: Command) -> string[] {
-        cmd.arg_list.filter_map((arg: Arg) -> string? {
-            arg.long_name
-        })
+        cmd.arg_list.filter_map((arg: Arg) -> string? { arg.long_name })
     }
 
     // A value with no positional left to take it.
@@ -646,16 +663,16 @@ class Parser {
             return Error.unknown_argument(
                 self.cmd,
                 arg_os.inner,
-                [`subcommand '${arg_os.inner}' exists; to use it, remove the '--' before it`],
+                [
+                    `subcommand '${arg_os.inner}' exists; to use it, remove the '--' before it`,
+                ],
                 Usage.of(self.cmd),
             );
         }
         if (self.cmd.has_subcommands()) {
             let similar = Suggestions.did_you_mean(
                 arg_os.inner,
-                self.cmd.subcommand_list.map((sub: Command) -> string {
-                    sub.name
-                }),
+                self.cmd.subcommand_list.map((sub: Command) -> string { sub.name }),
             );
             if (similar) {
                 return Error.invalid_subcommand(self.cmd, arg_os.inner, similar);
@@ -675,7 +692,10 @@ class _GlobalHit {
 
     function of(found: Arg?, attached: string?) -> _GlobalHit? {
         match (found) {
-            let arg: Arg if arg.is_global => _GlobalHit { arg: arg, attached: attached },
+            let arg: Arg if arg.is_global => _GlobalHit {
+                arg: arg,
+                attached: attached,
+            },
             _ => null,
         }
     }

@@ -152,52 +152,6 @@ pub fn prime_file_indexes_parallel(db: &ProjectDatabase) {
     });
 }
 
-/// Infer every body of every file (functions, their parameter defaults, and
-/// top-level `let`s) across worker threads, as [`check_files_parallel`] does
-/// in passing. For a caller about to walk every body on one thread (the test
-/// impact and priority analyses of `baml test --since`), which then finds
-/// each inference memoized.
-pub fn prime_inference_parallel(db: &ProjectDatabase) {
-    use baml_compiler2_hir::body::BodyOwnerId;
-
-    const CHUNK: usize = 4;
-
-    prime_file_indexes_parallel(db);
-    let all_files = baml_compiler2_hir::compiler2_all_files(db);
-    let chunks: Vec<&[SourceFile]> = all_files.chunks(CHUNK).collect();
-    let handles: Vec<ProjectDatabase> = chunks.iter().map(|_| db.clone()).collect();
-    rayon::scope(move |s| {
-        for (chunk, db) in chunks.into_iter().zip(handles) {
-            s.spawn(move |_| {
-                for &file in chunk {
-                    let functions = baml_compiler2_hir::item_data::file_functions(&db, file);
-                    let owners = functions
-                        .iter()
-                        .flat_map(|&function| {
-                            [
-                                BodyOwnerId::Function(function),
-                                BodyOwnerId::ParameterDefaults(function),
-                            ]
-                        })
-                        .chain(
-                            baml_compiler2_hir::item_data::file_lets(&db, file)
-                                .iter()
-                                .map(|&binding| BodyOwnerId::Let(binding)),
-                        );
-                    for owner in owners {
-                        if baml_compiler2_hir::body::body(&db, owner)
-                            .expr_body()
-                            .is_some()
-                        {
-                            let _ = baml_compiler2_hir_ty::infer::infer_body(&db, owner);
-                        }
-                    }
-                }
-            });
-        }
-    });
-}
-
 /// Check `files` across worker threads, returning each file's diagnostics in
 /// input order (so callers that group per file — the LSP's diagnostics
 /// candidate — can zip results back to their inputs).
@@ -555,18 +509,30 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 owners.push(BodyOwnerId::ParameterDefaults(function));
             }
         }
+        for &class in baml_compiler2_hir::item_data::file_classes(db, file) {
+            owners.push(BodyOwnerId::ClassTags(class));
+        }
+        for &enm in baml_compiler2_hir::item_data::file_enums(db, file) {
+            owners.push(BodyOwnerId::EnumTags(enm));
+        }
         for owner in owners {
             // A scopeless owner (a builtin declaration's parameter
             // defaults) has no parse-taint surface; it still infers.
             let owner_tainted = match baml_compiler2_hir::body::body_scope(db, owner) {
                 Some(scope) => {
                     let idx = scope.file_scope_id(db).index() as usize;
-                    idx < index.scopes.len() && {
-                        let descendants = &index.scopes[idx].descendants;
-                        tainted.contains(&idx)
-                            || (descendants.start.index()..descendants.end.index())
-                                .any(|i| tainted.contains(&(i as usize)))
-                    }
+                    idx < index.scopes.len()
+                        && if matches!(owner, BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_))
+                        {
+                            // Class/enum tags live on the declaration header/fields,
+                            // not inside descendant method bodies.
+                            tainted.contains(&idx)
+                        } else {
+                            let descendants = &index.scopes[idx].descendants;
+                            tainted.contains(&idx)
+                                || (descendants.start.index()..descendants.end.index())
+                                    .any(|i| tainted.contains(&(i as usize)))
+                        }
                 }
                 None if matches!(owner, BodyOwnerId::ParameterDefaults(_)) => false,
                 None => continue,
@@ -605,6 +571,21 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
         }
         // SIGNATURE-side diagnostics: unresolved references (E0002) and
         // non-interface bounds (E0145), re-lowered with the sink - plus the
+        // BEP-105: `inline function` validation (E0200 invalid target, E0201
+        // recursion cycles, E0202 call-site-sensitive bare value captures).
+        for (error, range) in
+            baml_compiler2_hir_ty::inline_analysis::file_inline_diagnostics(db, file)
+        {
+            let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
+                message: error.render(&vp),
+                error,
+                range,
+                severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+                related: Vec::new(),
+            };
+            diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+        }
+
         // declaration-structural parameter-default rules (required-after-
         // default ordering, `self` defaults, forward references).
         for &func_loc in baml_compiler2_hir::item_data::file_functions(db, file) {
@@ -633,40 +614,9 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                     diagnostic.render(db, file, None),
                 ));
             }
-            // LLM OUTPUT warnings: a return-type member a model can never
-            // return (E0184), at the written return type.
-            let findings = baml_compiler2_hir_ty::llm_output::llm_output_findings(db, func_loc);
-            if !findings.dropped.is_empty() {
-                let data = baml_compiler2_hir::item_data::elaborated_function_data(db, func_loc);
-                let source_map =
-                    baml_compiler2_hir::item_data::elaborated_function_source_map(db, func_loc);
-                let range = data.return_type.map_or_else(
-                    || baml_compiler2_hir::item_data::function_source_map(db, func_loc).name_span,
-                    |ret| source_map.type_refs.span(ret),
-                );
-                let function = baml_compiler2_hir::item_data::function_data(db, func_loc)
-                    .name
-                    .clone();
-                for (member, no_values) in &findings.dropped {
-                    let error = TirTypeError::LlmOutputMemberDropped {
-                        function: function.clone(),
-                        member: member.clone(),
-                        no_values: *no_values,
-                        kept: findings.kept.clone(),
-                    };
-                    let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                        message: error.render(&vp),
-                        error,
-                        range,
-                        severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning,
-                        related: Vec::new(),
-                    };
-                    diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
-                }
-            }
         }
-        // Global initializer effect diagnostics: io reachable from
-        // an initializer, which `$init` cannot run (E0163).
+        // Global initializer diagnostics: uncaught throws (E0183) and
+        // initialization cycles (E0181).
         //
         // Parse-tainted declarations are skipped for the same reason inference
         // findings are above: recovery rebuilds a broken initializer into some
@@ -702,26 +652,18 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 }
                 continue;
             }
-            // Effects `$init` cannot perform (E0163, E0182), a throw nothing
-            // catches (E0183), and initialization cycles (E0181). An effect
-            // error already explains a throw its io would raise, so the
-            // throw is reported only on its own.
-            let effects = baml_compiler2_hir_ty::init_io::let_init_io_diagnostics(db, let_loc);
-            let throws = if effects.is_empty() {
-                baml_compiler2_hir_ty::globals::let_init_throw_diagnostics(db, let_loc)
-            } else {
-                Vec::new()
-            };
-            let throws = throws.into_iter().map(|(range, error)| {
-                (
-                    range,
-                    error,
-                    baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning,
-                )
-            });
+            // A throw nothing catches (E0183) and initialization cycles (E0181).
+            let throws = baml_compiler2_hir_ty::globals::let_init_throw_diagnostics(db, let_loc)
+                .into_iter()
+                .map(|(range, error)| {
+                    (
+                        range,
+                        error,
+                        baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning,
+                    )
+                });
             for (range, error, severity) in annotation
                 .into_iter()
-                .chain(effects)
                 .chain(baml_compiler2_hir_ty::globals::let_init_cycle_diagnostics(
                     db, let_loc,
                 ))
@@ -838,43 +780,6 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 related: Vec::new(),
             };
             diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
-        }
-        // LLM OUTPUT field warnings: an optional field an LLM function's
-        // output reaches, which a model can never fill (E0185), at the
-        // field's written type.
-        let always_null = baml_compiler2_hir_ty::llm_output::package_always_null_fields(
-            db,
-            baml_compiler2_hir::file_package::file_package(db, file).root,
-        );
-        if !always_null.is_empty() {
-            for &class_loc in baml_compiler2_hir::item_data::file_classes(db, file) {
-                let data = baml_compiler2_hir::item_data::class_data(db, class_loc);
-                let head = baml_compiler2_hir_ty::lower::qualify_def(
-                    db,
-                    baml_compiler2_hir::contributions::Definition::Class(class_loc),
-                    &data.name,
-                );
-                let source_map = baml_compiler2_hir::item_data::class_source_map(db, class_loc);
-                for field in &data.fields {
-                    if always_null
-                        .binary_search(&(head.clone(), field.name.clone()))
-                        .is_err()
-                    {
-                        continue;
-                    }
-                    let error = TirTypeError::LlmOutputFieldAlwaysNull {
-                        field: field.name.clone(),
-                    };
-                    let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                        message: error.render(&vp),
-                        error,
-                        range: source_map.type_refs.span(field.type_ref),
-                        severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning,
-                        related: Vec::new(),
-                    };
-                    diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
-                }
-            }
         }
         // INTERFACE requires-clause diagnostics.
         for &iface_loc in baml_compiler2_hir::item_data::file_interfaces(db, file) {
@@ -1067,6 +972,9 @@ fn check_interfaces(
     // editable source side and retaining a structural description of its
     // mounted partner in the message.
     for &impl_loc in baml_compiler2_hir::item_data::file_impls(db, file) {
+        if baml_compiler2_hir::item_data::impl_block_data(db, impl_loc).is_default {
+            continue;
+        }
         let Some(source) = baml_compiler2_hir_ty::impls::impl_facts(db, impl_loc).resolved() else {
             continue;
         };
@@ -1241,6 +1149,58 @@ dependency's `{partner}`)"
                         .with_primary_span(span)
                         .with_phase(DiagnosticPhase::Type),
                 );
+            }
+        }
+    }
+
+    // ── 4. BEP-104 Rule 3: bare inherent methods colliding with directly
+    //        visible `default implements` interfaces ─────────────────────────
+    let default_roots = baml_compiler2_hir_ty::impls::direct_default_impl_roots(db, pkg_id);
+    if !default_roots.is_empty() {
+        for &class_loc in baml_compiler2_hir::item_data::file_classes(db, file) {
+            let class_data = baml_compiler2_hir::item_data::class_data(db, class_loc);
+            for &method_loc in &class_data.methods {
+                let func_data = baml_compiler2_hir::item_data::function_data(db, method_loc);
+                let method_name = &func_data.name;
+                for iface in &default_roots {
+                    if baml_compiler2_hir_ty::interfaces::interface_declared_kind(
+                        db,
+                        &iface.name,
+                        method_name,
+                        baml_compiler2_hir_ty::interfaces::MemberNamespace::Value,
+                    ) != Some(
+                        baml_compiler2_hir_ty::interfaces::InterfaceMemberKind::Value(
+                            baml_compiler2_hir_ty::interfaces::ValueMemberKind::Method,
+                        ),
+                    ) {
+                        continue;
+                    }
+                    let err = baml_compiler2_hir_ty::diagnostics::TirTypeError::InherentMethodCollidesWithDefaultImpl {
+                        class_name: class_data.name.clone(),
+                        method_name: method_name.clone(),
+                        interface: iface.name.clone(),
+                    };
+                    let span = Span::new(
+                        file_id,
+                        baml_compiler2_hir::item_data::function_source_map(db, method_loc)
+                            .name_span,
+                    );
+                    diagnostics.push(
+                        Diagnostic::error(
+                            DiagnosticId::InherentMethodCollidesWithDefaultImpl,
+                            err.render(&vp),
+                        )
+                        .with_primary(
+                            span,
+                            format!(
+                                "implement `{}` instead of declaring a bare method",
+                                vp.path(&iface.name)
+                            ),
+                        )
+                        .with_phase(DiagnosticPhase::Type),
+                    );
+                    break;
+                }
             }
         }
     }
@@ -2303,7 +2263,6 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::InvalidUnaryOp { .. } => DiagnosticId::InvalidOperator,
         TirTypeError::UnresolvedType { .. } => DiagnosticId::UnknownType,
         TirTypeError::ItemShadowsPackage { .. } => DiagnosticId::UnknownVariable,
-        TirTypeError::RemovedReflectSpelling { .. } => DiagnosticId::RemovedFeature,
         TirTypeError::NonInterfaceProjectionQualifier => DiagnosticId::TypeMismatch,
         TirTypeError::TupleElementNotAssignable | TirTypeError::FunctionFieldNeedsParens => {
             DiagnosticId::TypeMismatch
@@ -2414,12 +2373,8 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::MissingAssociatedTypeBindings { .. }
         | TirTypeError::AmbiguousInterfacePatternBindings { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::InterfaceProjectionBase { .. } => DiagnosticId::InterfaceProjectionBase,
-        // `$init` effect rules.
-        TirTypeError::InitIoNotAllowed { .. } => DiagnosticId::InitIoNotAllowed,
-        TirTypeError::InitSuspendNotAllowed { .. } => DiagnosticId::InitSuspendNotAllowed,
+        // `$init` rules.
         TirTypeError::InitThrowNotHandled { .. } => DiagnosticId::InitThrowNotHandled,
-        TirTypeError::LlmOutputMemberDropped { .. } => DiagnosticId::LlmOutputMemberDropped,
-        TirTypeError::LlmOutputFieldAlwaysNull { .. } => DiagnosticId::LlmOutputFieldAlwaysNull,
         TirTypeError::JsonAttributesWithOverride { .. }
         | TirTypeError::JsonRestFieldType { .. }
         | TirTypeError::JsonRestRenamed { .. }
@@ -2434,15 +2389,7 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::TagGenericClassNotAllowed { .. }
         | TirTypeError::TagWrongPosition { .. } => DiagnosticId::InvalidAttributeContext,
         TirTypeError::DuplicateTag { .. } => DiagnosticId::DuplicateAttribute,
-        TirTypeError::TagBuildNotPure { .. }
-        | TirTypeError::TagArgNotConstant
-        | TirTypeError::TagUnknownKeywordArg { .. }
-        | TirTypeError::TagDuplicateKeywordArg { .. }
-        | TirTypeError::TagPositionalAfterNamed { .. }
-        | TirTypeError::TagTooManyArgs { .. }
-        | TirTypeError::TagMissingRequiredArg { .. }
-        | TirTypeError::TagArgTypeMismatch { .. } => DiagnosticId::InvalidAttributeArg,
-        TirTypeError::DuplicateSerializedKey { .. } => DiagnosticId::DuplicateFieldAlias,
+        TirTypeError::TagArgNotConstant => DiagnosticId::InvalidAttributeArg,
         // Global variables.
         TirTypeError::AssignmentToGlobal { .. } => DiagnosticId::AssignmentToGlobal,
         TirTypeError::ReturnOutsideFunctionBody { .. } => DiagnosticId::ReturnOutsideFunctionBody,
@@ -2465,7 +2412,21 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::ImplTargetNotInterface { .. } => DiagnosticId::NotAnInterface,
         TirTypeError::ImplTargetNotConcrete { .. } => DiagnosticId::ImplTargetNotConcrete,
         TirTypeError::UnconstrainedImplTypeParam { .. } => DiagnosticId::UnconstrainedImplTypeParam,
-        TirTypeError::ImplViolatesOrphanRule { .. } => DiagnosticId::ImplViolatesOrphanRule,
+        TirTypeError::ImplViolatesOrphanRule { .. } | TirTypeError::DefaultImplOrphan { .. } => {
+            DiagnosticId::ImplViolatesOrphanRule
+        }
+        TirTypeError::InvalidDefaultImplTarget { .. }
+        | TirTypeError::DefaultImplAbstractAssociatedType { .. } => {
+            DiagnosticId::InvalidDefaultImpl
+        }
+        TirTypeError::InherentMethodCollidesWithDefaultImpl { .. } => {
+            DiagnosticId::InherentMethodCollidesWithDefaultImpl
+        }
+        TirTypeError::InvalidInlineTarget { .. } => DiagnosticId::InvalidInlineTarget,
+        TirTypeError::RecursiveInlineFunction { .. } => DiagnosticId::RecursiveInlineFunction,
+        TirTypeError::CallSiteInlineFunctionValue { .. } => {
+            DiagnosticId::CallSiteInlineFunctionValue
+        }
         TirTypeError::UnknownInterfaceFieldLink { .. } => DiagnosticId::UnknownInterfaceFieldLink,
         TirTypeError::UnknownClassFieldInInterfaceLink { .. } => {
             DiagnosticId::UnknownClassFieldInInterfaceLink

@@ -151,7 +151,7 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::Rethrow => baml_rt_rethrow as *const (),
         RuntimeFunctionId::PreserveErrorContext => baml_rt_preserve_error_context as *const (),
         RuntimeFunctionId::Trap => baml_rt_trap as *const (),
-        RuntimeFunctionId::Eprintln => baml_rt_eprintln_start as *const (),
+        RuntimeFunctionId::LogEmit => baml_rt_log_emit_start as *const (),
 
         RuntimeFunctionId::Fmod => baml_rt_fmod as *const (),
 

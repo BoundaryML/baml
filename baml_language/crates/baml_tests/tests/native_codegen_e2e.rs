@@ -8,10 +8,9 @@ use std::{
 };
 
 use baml_base::LangPackage;
-use baml_compiler2_emit::OptLevel;
 use baml_compiler2_hir::package::lang_roots;
 use baml_compiler2_hir_ty::package_interface::export_interface;
-use baml_compiler2_mir::lower_package_local;
+use baml_compiler2_mir::{OptLevel, lower_package_local};
 use baml_db::ProjectDatabase;
 use baml_rust_workspace::std_crates;
 use baml_tests::engine::TestDbExt;

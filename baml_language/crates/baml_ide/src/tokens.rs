@@ -28,11 +28,10 @@ use baml_syntax::{
     index::TreeIndex,
     nodes::{
         AnyObjectCtor, Arg, AssocTypeBinding, AssocTypeDecl, AssocTypeDef, Attribute,
-        BindingPattern, BlockAttr, CatchClause, ClassDef, ClientField, DottedName, EnumDef,
-        EnumVariant, Field, FileTree, FunctionDef, GenericApplyExpr, GenericParam, ImplementsBlock,
-        ImplementsFor, InterfaceDef, InterfaceFieldLink, LetItem, MethodSig, Name as NameNode,
-        ObjectField, ObjectLiteral, Param, PathExpr, PathType, PromptField, QualifiedPath,
-        RemovedItem, ToolsField, TypeAliasDef, TypeBindingStmt,
+        BindingPattern, CatchClause, ClassDef, DottedName, EnumDef, EnumVariant, Field, FileTree,
+        FunctionDef, GenericApplyExpr, GenericParam, ImplementsBlock, ImplementsFor, InterfaceDef,
+        InterfaceFieldLink, LetItem, MethodSig, Name as NameNode, ObjectField, ObjectLiteral,
+        Param, PathExpr, PathType, QualifiedPath, TypeAliasDef, TypeBindingStmt,
     },
     ops::{AnyOperator, OpTok, Operator as _},
     token::{TokenIdx, TokenKind, TokenSet as _, sets::CommentToken},
@@ -558,9 +557,7 @@ impl Walk<'_> {
             // Raw strings process no escapes; a template's literal text,
             // delimiters included, is string too.
             TokenKind::RawString
-            | TokenKind::LegacyHashString
             | TokenKind::UnclosedRawString
-            | TokenKind::UnclosedHashString
             | TokenKind::TemplateChunk
             | TokenKind::BacktickStart
             | TokenKind::BacktickEnd => {
@@ -600,7 +597,7 @@ impl Walk<'_> {
                 emit(range, plain(SemanticTokenType::Number), out);
                 return 0;
             }
-            TokenKind::At | TokenKind::AtAt => {
+            TokenKind::At => {
                 emit(range, plain(SemanticTokenType::Decorator), out);
                 return 0;
             }
@@ -666,7 +663,7 @@ impl Walk<'_> {
         let Some(name) = owner.cast::<NameNode>() else {
             // A contextual keyword used as one (`type`, `with`, …), or a
             // word the parser could not place.
-            return self.keyword_word(idx, owner);
+            return self.keyword_word(idx);
         };
         let Some(parent) = self.parent(owner) else {
             return (self.resolve)(range);
@@ -729,15 +726,11 @@ impl Walk<'_> {
             // A named argument `name = value` at a call site: the name
             // refers to the callee's parameter.
             Some(plain(SemanticTokenType::Parameter))
-        } else if parent.cast::<RemovedItem>().is_some() {
-            Some(decl(SemanticTokenType::Struct))
         } else if let Some(link) = parent.cast::<InterfaceFieldLink>() {
             self.interface_field_link(link, name, idx)
         } else if let Some(dotted) = parent.cast::<DottedName>() {
             let grandparent = self.parent(any(dotted))?;
-            if grandparent.cast::<Attribute>().is_some()
-                || grandparent.cast::<BlockAttr>().is_some()
-            {
+            if grandparent.cast::<Attribute>().is_some() {
                 Some(plain(SemanticTokenType::Decorator))
             } else if grandparent.cast::<ObjectField>().is_some() {
                 // A bare-word key (before the `:`) is a `Property`.
@@ -786,17 +779,9 @@ impl Walk<'_> {
         false
     }
 
-    /// A contextual keyword's token owned by a node other than a `Name`:
-    /// the LLM body's field keys are properties, every other spelling is the
-    /// keyword it reads as.
-    fn keyword_word(&self, idx: TokenIdx, owner: AnyNodeId) -> Option<Class> {
-        if owner.cast::<PromptField>().is_some()
-            || owner.cast::<ClientField>().is_some()
-            || owner.cast::<ToolsField>().is_some()
-        {
-            // The key of an LLM body field declares the body's property.
-            return Some(decl(SemanticTokenType::Property));
-        }
+    /// A contextual keyword's token owned by a node other than a `Name`
+    /// is the keyword it reads as.
+    fn keyword_word(&self, idx: TokenIdx) -> Option<Class> {
         if self.tree.tokens().kind(idx).is_contextual_keyword() {
             return Some(plain(SemanticTokenType::Keyword));
         }
@@ -1097,9 +1082,9 @@ function f(t: reflect.Type) -> reflect.Type {
     }
 
     /// The names the grammar admits in a keyword's spelling are names: a
-    /// field, named argument or member called `client`; an LLM body's keys
-    /// declare properties; a type path's dots are its namespace's; an
-    /// associated type's binding declares the name it binds.
+    /// field, named argument or member called `client`; a type path's
+    /// dots are its namespace's; an associated type's binding declares the
+    /// name it binds.
     #[test]
     fn keywords_in_name_positions_and_type_paths_are_classified() {
         let (db, file) = test_db(
@@ -1108,11 +1093,6 @@ function f(t: reflect.Type) -> reflect.Type {
 class Bag { client string }
 
 implements Source for Bag { type Item = int }
-
-function ask(x: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `${x}`
-}
 
 function take(client: string, s: Source<Item = int>) -> reflect.Type {
     reflect.Type.of<int>()
@@ -1125,7 +1105,6 @@ function use(b: Bag) -> string { take(client = b.client, s = b); b.client }
         let rendered = render(&db, file, tokens);
         for expected in [
             "property       [declaration] \"client\"",
-            "property       [declaration] \"prompt\"",
             "type           [declaration] \"Item\"",
             "parameter      [declaration] \"client\"",
             "parameter      \"client\"",

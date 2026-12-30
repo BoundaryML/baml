@@ -17,7 +17,7 @@ export CARGO_INCREMENTAL=0
 BAML_GIT_SHA=$(git -C "${SRC}" rev-parse HEAD)
 export BAML_GIT_SHA
 echo "${BAML_GIT_SHA}" >/cache/trunk-template-basis-sha
-echo "trunk-warm-template-v16" >/cache/trunk-template-variant
+echo "trunk-warm-template-v17" >/cache/trunk-template-variant
 
 # The packages with wasm_support, as the wasm32 and pre-commit jobs select them.
 metadata=$(cargo metadata --no-deps --format-version 1)
@@ -58,17 +58,3 @@ cargo build -p cargo-stow
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 CLIPPY_CONF_DIR="${PWD}/clippy-wasm" cargo clippy "${wasm_packages[@]}" --target wasm32-unknown-unknown \
 	--all-features --locked -- -D warnings -W clippy::disallowed-types
-
-# Typecheck, Unit Tests and Browser Tests: `pnpm --filter pkg-playground build:wasm`.
-(
-	cd "${SRC}/typescript2/pkg-playground"
-	mise exec github:rustwasm/wasm-pack -- wasm-pack build ../../baml_language/crates/bridge_wasm \
-		--target web --out-dir ../../../typescript2/pkg-playground/wasm --release
-)
-
-# wasm-pack test
-cargo check -p bridge_wasm --target wasm32-unknown-unknown
-(
-	cd crates/bridge_wasm
-	mise exec node github:rustwasm/wasm-pack -- wasm-pack test --node
-)

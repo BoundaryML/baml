@@ -499,6 +499,14 @@ mod gc_guard {
         GcVal::from_tracked(builder, v)
     }
 
+    /// Emits a zero-runtime-cost SSA use of `val` so `FunctionBuilder::finalize`
+    /// keeps `val` rooted in GC stack maps across every preceding safepoint up
+    /// to this program point. The dead `isplit` result is eliminated after
+    /// `finalize()` has already inserted the spill and attached stack-map entries.
+    pub(super) fn emit_keep_alive(builder: &mut FunctionBuilder<'_>, val: GcVal) {
+        let _ = builder.ins().isplit(val.0);
+    }
+
     /// A 16-byte-aligned `ExplicitSlot` for `count` (at least one) `Value`s.
     fn value_array_slot(builder: &mut FunctionBuilder<'_>, count: usize) -> ir::StackSlot {
         super::explicit_slot(builder, count.max(1) * VALUE_SIZE, 4)
@@ -2319,6 +2327,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 let recv = self.lower_operand(receiver, unwind)?;
                 let val = self.lower_operand(value, unwind)?;
                 let iface_ptr = self.load_meta_ptr(MetaTable::Interface, iface.name);
+                let iface_args =
+                    self.eval_ty_templates(&iface.generics, "StatementKind::VirtualFieldStore")?;
                 let fidx = self
                     .builder
                     .ins()
@@ -2329,24 +2339,12 @@ impl<'a> FuncLowerer<'a, '_> {
                         RtArg::Mutator,
                         RtArg::Val(recv),
                         RtArg::Raw(iface_ptr),
+                        RtArg::ValSliceWithLen(&iface_args),
                         RtArg::Raw(fidx),
                         RtArg::Val(val),
                     ],
                     unwind,
                 );
-            }
-            StatementKind::Intrinsic {
-                op: IntrinsicOp::Log(_),
-                args,
-            } => {
-                if let Some(first) = args.first() {
-                    let val = self.lower_operand(first, unwind)?;
-                    self.call_rt_checked(
-                        |r| &r.eprintln,
-                        &[RtArg::Mutator, RtArg::Val(val)],
-                        unwind,
-                    );
-                }
             }
             StatementKind::Intrinsic {
                 op: IntrinsicOp::BindType { slot, .. },
@@ -2369,6 +2367,15 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
                 let tval = self.lower_operand(first, unwind)?;
                 self.def_gc_var(self.type_arg_vars[slot_idx], tval);
+            }
+            StatementKind::Intrinsic {
+                op: IntrinsicOp::KeepAlive,
+                args,
+            } => {
+                for arg in args {
+                    let val = self.lower_operand(arg, unwind)?;
+                    gc_guard::emit_keep_alive(self.builder, val);
+                }
             }
             // Trace hooks are no-ops in AOT native mode.
             StatementKind::Drop(_)
@@ -3278,16 +3285,9 @@ impl<'a> FuncLowerer<'a, '_> {
                 frame,
             } => {
                 const CONSTRUCT: &str = "Rvalue::MakeBoundMethod";
-                let cfid = self.reach.compiled_func_id(*func).ok_or_else(|| {
-                    self.unsupported(
-                        CONSTRUCT,
-                        format!(
-                            "target method FuncId({}) is not a compiled bytecode function",
-                            func.raw()
-                        ),
-                    )
-                })?;
-                let target_type_arity = self.reach.funcs[cfid.0 as usize].type_arity;
+                let cfid_opt = self.reach.compiled_func_id(*func);
+                let target_has_type_args =
+                    cfid_opt.is_none_or(|cfid| self.reach.funcs[cfid.0 as usize].type_arity > 0);
                 let raw_fn_ptr = self.raw_func_ptr(*func, CONSTRUCT)?;
                 let recv = self.lower_operand(receiver, unwind)?;
                 match frame {
@@ -3305,7 +3305,7 @@ impl<'a> FuncLowerer<'a, '_> {
                             ],
                         )
                     }
-                    baml_bcu::mir::BoundFrame::Receiver if target_type_arity > 0 => {
+                    baml_bcu::mir::BoundFrame::Receiver if target_has_type_args => {
                         let zero = self.builder.ins().iconst(types::I64, 0);
                         let use_recv = self.builder.ins().iconst(types::I8, 1);
                         self.call_rt(
@@ -3321,19 +3321,39 @@ impl<'a> FuncLowerer<'a, '_> {
                         )
                     }
                     _ => {
-                        let tramp_fref = self.func_ref(self.symbols.trampolines[&cfid]);
-                        let fn_ptr = self.builder.ins().func_addr(types::I64, tramp_fref);
-                        let layout_id = self.builder.ins().iconst(types::I64, 0);
-                        self.call_rt(
-                            |r| &r.alloc_bound_method,
-                            &[
-                                RtArg::Mutator,
-                                RtArg::Raw(fn_ptr),
-                                RtArg::Raw(raw_fn_ptr),
-                                RtArg::Raw(layout_id),
-                                RtArg::Val(recv),
-                            ],
-                        )
+                        if let Some(cfid) = cfid_opt
+                            && let Some(&tramp_id) = self.symbols.trampolines.get(&cfid)
+                        {
+                            let tramp_fref = self.func_ref(tramp_id);
+                            let fn_ptr = self.builder.ins().func_addr(types::I64, tramp_fref);
+                            let layout_id = self.builder.ins().iconst(types::I64, 0);
+                            self.call_rt(
+                                |r| &r.alloc_bound_method,
+                                &[
+                                    RtArg::Mutator,
+                                    RtArg::Raw(fn_ptr),
+                                    RtArg::Raw(raw_fn_ptr),
+                                    RtArg::Raw(layout_id),
+                                    RtArg::Val(recv),
+                                ],
+                            )
+                        } else {
+                            // Imported host/dependency method in a grafted scion: read `entry`
+                            // directly from `raw_fn_ptr`.
+                            let zero = self.builder.ins().iconst(types::I64, 0);
+                            let use_recv = self.builder.ins().iconst(types::I8, 0);
+                            self.call_rt(
+                                |r| &r.alloc_bound_method_typed,
+                                &[
+                                    RtArg::Mutator,
+                                    RtArg::Raw(raw_fn_ptr),
+                                    RtArg::Val(recv),
+                                    RtArg::Raw(zero),
+                                    RtArg::Raw(zero),
+                                    RtArg::Raw(use_recv),
+                                ],
+                            )
+                        }
                     }
                 }
             }
@@ -3345,6 +3365,8 @@ impl<'a> FuncLowerer<'a, '_> {
             } => {
                 let recv = self.lower_operand(receiver, unwind)?;
                 let iface_ptr = self.load_meta_ptr(MetaTable::Interface, iface.name);
+                let iface_args =
+                    self.eval_ty_templates(&iface.generics, "Rvalue::VirtualFieldAccess")?;
                 let fidx = self
                     .builder
                     .ins()
@@ -3355,6 +3377,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         RtArg::Mutator,
                         RtArg::Val(recv),
                         RtArg::Raw(iface_ptr),
+                        RtArg::ValSliceWithLen(&iface_args),
                         RtArg::Raw(fidx),
                     ],
                     unwind,
@@ -3456,11 +3479,26 @@ impl<'a> FuncLowerer<'a, '_> {
                     unwind,
                 )
             }
-            Rvalue::CurrentPackage => {
+            Rvalue::Site(token) => {
+                return Err(self.unsupported(
+                    "Rvalue::Site",
+                    format!("unresolved Rvalue::Site({token:?}) reached Cranelift lowering"),
+                ));
+            }
+            Rvalue::PackageConst(slot) => {
+                let pkg_idx = baml_mir_linker::PackageIdx::new(slot.0);
                 let idx_val = if let Some(scion) = &self.symbols.scion {
-                    self.load_scion_u32_slot(scion.own_package_id_slot)
+                    if pkg_idx == self.program.root_package {
+                        self.load_scion_u32_slot(scion.own_package_id_slot)
+                    } else if let Some(&dep_slot) = scion.dep_package_id_slots.get(&pkg_idx) {
+                        self.load_scion_u32_slot(dep_slot)
+                    } else {
+                        return Err(self.unsupported(
+                            "Rvalue::PackageConst",
+                            format!("missing scion dependency package id slot for {pkg_idx:?}"),
+                        ));
+                    }
                 } else {
-                    let (pkg_idx, _) = self.program.func(self.spec.key.root());
                     self.builder
                         .ins()
                         .iconst(types::I64, i64::from(pkg_idx.raw()))
@@ -6105,6 +6143,11 @@ impl<'a> FuncLowerer<'a, '_> {
                     unwind,
                 ))
             }
+            BuiltinCallee::LogEmit => Ok(self.call_rt_checked(
+                |r| &r.log_emit,
+                &[RtArg::Mutator, RtArg::ValSliceWithLen(eval_args)],
+                unwind,
+            )),
             BuiltinCallee::Rust(spec) => {
                 self.lower_bep092_rust_call(spec, type_arg_vals, eval_args, unwind)
             }
@@ -6249,7 +6292,7 @@ impl<'a> FuncLowerer<'a, '_> {
         if let LocalTypeDecl::Interface(idecl) = &self.program.type_def(iface_id).1.decl
             && let Some(m) = idecl.methods.get(method_idx as usize)
         {
-            let has_default = m.default.is_some() || idecl.structural_default.is_some();
+            let has_default = m.default.is_some() || idecl.has_fallback_default();
             if has_default {
                 max_frame_type_args = max_frame_type_args.max(1 + eval_iface_args.len());
             }

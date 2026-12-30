@@ -50,7 +50,9 @@ interface View<T> requires Parent {
 }
 
 class Box<T extends View<int>> {
-    value T @sap.Description("payload")
+    @sap.Description(text = "payload")
+    @sap.Alias(name = "val")
+    value T
 
     function get_value(self) -> T throws never {
         self.value
@@ -274,6 +276,7 @@ fn slotted(own: &str, mut table: Dependencies, rows: PackageInterface<TypeName>)
         compiler_version: baml_compiler2_hir_ty::package_interface::COMPILER_VERSION.to_owned(),
         dependencies: table,
         rows,
+        inline_mir: baml_bcu::InlineMirSection::default(),
     }
     // Only an interface in deterministic form decodes.
     .in_deterministic_form()
@@ -938,7 +941,10 @@ fn enriched_interface_is_symbolic_loc_free_and_borsh_stable() {
     else {
         panic!("Box must export as a class");
     };
+    assert_eq!(box_fields.len(), 1);
+    assert_eq!(box_fields[0].0.as_str(), "value");
     assert_eq!(box_fields[0].2.description.as_deref(), Some("payload"));
+    assert_eq!(box_fields[0].2.alias.as_deref(), Some("val"));
 
     let choose = interface
         .rows
@@ -1632,7 +1638,8 @@ fn a_declared_mint_address_equals_the_row_target() {
             rows += 1;
             match loc.addr(&db) {
                 ExternRowAddr::Declared(target) => assert_eq!(&row.target, target, "{}", row.name),
-                ExternRowAddr::ImplProvided { method, .. } => {
+                ExternRowAddr::ImplProvided { method, .. }
+                | ExternRowAddr::DefaultImplProvided { method, .. } => {
                     assert_eq!(*method, row.name);
                     assert!(
                         matches!(row.target, ExternalCallTarget::Interface { .. }),
@@ -1788,10 +1795,12 @@ fn structural_defaults_export_no_generated_impl_rows() {
         .get(baml_base::LangPackage::Baml)
         .expect("stdlib installed");
     for row in &package_interface(&db, root).impls {
-        if baml_compiler2_hir_ty::impls::structural_interface(&db, &row.interface.name).is_some() {
+        if baml_compiler2_hir_ty::impls::interface_default_impl(&db, &row.interface.name).is_some()
+            || baml_compiler2_hir_ty::impls::is_compare_interface(&db, &row.interface.name)
+        {
             assert!(
                 !matches!(row.for_ty_pattern, baml_type::Ty::TypeVar(_)),
-                "implicit defaults must not export blanket impls"
+                "default implements must live on ExportedType::Interface, not as blanket impl rows"
             );
         }
     }
@@ -2246,12 +2255,103 @@ function apply(f: () -> int) -> int { f() }
         imported.throw_sets.transitive_for(&Name::new("fail")),
         Some(fail_facts)
     );
+}
 
-    // MIR / VM emission preserves `TyTemplate::TypeArgRef(0)`.
-    let program = baml_tests::engine::compile_source(source);
-    let fail_idx = baml_tests::engine::function_index(&program, "user.fail").unwrap();
-    let Some(bex_vm_types::Object::Function(fail_fn)) = program.objects.get(fail_idx) else {
-        panic!("expected Function object for user.fail");
+#[test]
+fn bmeta_carries_sdk_codegen_metadata() {
+    let mut db = ProjectDatabase::new();
+    db.workspace(std::path::Path::new("/bmeta-sdk-metadata"));
+    let source = r#"
+/// A documented record.
+@baml.json.OmitNulls
+class Record {
+    /// Primary identifier.
+    @baml.json.Rename(key = "recordId")
+    id: string,
+    @baml.json.Flatten
+    extra: map<string, json>,
+    note: string?,
+}
+
+/// An explicit status.
+enum Status {
+    /// Currently running.
+    @baml.json.Rename(key = "active")
+    Active,
+    Done,
+}
+
+/// A documented contract.
+interface Named {
+    function label(self) -> string throws never;
+}
+
+/// A documented helper.
+function greet(name: string, excited: bool = false) -> string {
+    if (excited) { name + "!" } else { name }
+}
+"#;
+    db.file("main.baml", source);
+    assert_no_diagnostic_errors(&db);
+
+    let root = db.workspace_root().expect("workspace root");
+    let bytes = export_interface(&db, root).encode_artifact().unwrap();
+    let decoded = BcuMeta::decode_artifact(&bytes).unwrap();
+    let imported = import_interface(&db, root, &decoded).unwrap();
+
+    let ExportedType::Class {
+        docstring,
+        body,
+        crossing,
+        json_omit_nulls,
+        ..
+    } = imported.lookup_type(&[], &Name::new("Record")).unwrap()
+    else {
+        panic!("expected Record class");
     };
-    assert_eq!(fail_fn.throws_type, baml_type::TyTemplate::TypeArgRef(0));
+    assert_eq!(docstring.as_deref(), Some("A documented record."));
+    assert_eq!(*crossing, baml_type::ClassCrossing::Fields);
+    assert!(*json_omit_nulls);
+    let fields = body.fields();
+    assert_eq!(
+        fields[0].2.docstring.as_deref(),
+        Some("Primary identifier.")
+    );
+    assert_eq!(fields[0].2.json_rename.as_deref(), Some("recordId"));
+    assert!(fields[1].2.json_flatten);
+
+    let ExportedType::Enum {
+        docstring,
+        variants,
+        variant_attrs,
+        ..
+    } = imported.lookup_type(&[], &Name::new("Status")).unwrap()
+    else {
+        panic!("expected Status enum");
+    };
+    assert_eq!(docstring.as_deref(), Some("An explicit status."));
+    assert_eq!(variants.len(), 2);
+    assert_eq!(variant_attrs.len(), 2);
+    assert_eq!(
+        variant_attrs[0].docstring.as_deref(),
+        Some("Currently running.")
+    );
+    assert_eq!(variant_attrs[0].json_rename.as_deref(), Some("active"));
+    assert_eq!(variant_attrs[1].docstring, None);
+    assert_eq!(variant_attrs[1].json_rename, None);
+
+    let ExportedType::Interface { docstring, .. } =
+        imported.lookup_type(&[], &Name::new("Named")).unwrap()
+    else {
+        panic!("expected Named interface");
+    };
+    assert_eq!(docstring.as_deref(), Some("A documented contract."));
+
+    let greet = imported
+        .lookup_function(&[], &Name::new("greet"))
+        .expect("greet function");
+    assert_eq!(greet.docstring.as_deref(), Some("A documented helper."));
+    assert!(!greet.is_language_internal);
+    assert_eq!(greet.origin, baml_bcu::mir::FunctionOrigin::UserDefined);
+    assert_eq!(greet.params[1].mode, baml_type::FunctionParamMode::Optional);
 }

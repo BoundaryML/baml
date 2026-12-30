@@ -17,7 +17,7 @@ pub struct Enum {
     pub name: Name,
     /// Variants of the enum, in declaration order.
     pub variants: Vec<EnumVariant>,
-    /// Raw `@@` tags written on this enum (expressions live in [`Self::tag_exprs`]).
+    /// Raw `@` tags written on this enum (expressions live in [`Self::tag_exprs`]).
     pub tags: Vec<ast::TagAttr>,
     /// Lowered argument expressions for all tags on this enum and its variants.
     pub tag_exprs: ast::TagExprs,

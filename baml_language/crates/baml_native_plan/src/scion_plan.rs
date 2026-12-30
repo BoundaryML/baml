@@ -315,6 +315,28 @@ impl<'a> DynamicPackagePlan<'a> {
                     member,
                 }
             }
+            FuncKey::DefaultImplMethod {
+                interface,
+                name: mname,
+            } => {
+                let (iface_pkg, td) = self.program.type_def(*interface);
+                let iface_dep = self.package_dep(*iface_pkg);
+                let ns = format_ns_joined(&td.namespace);
+                let namespace = arena.text(&ns);
+                let name = arena.text(td.name.as_str());
+                let member = Some(arena.text(mname.as_str()));
+                HostSymbol::DependencyItem {
+                    dep: iface_dep,
+                    kind: if entry {
+                        DependencyItemKind::DefaultImplMethodEntry
+                    } else {
+                        DependencyItemKind::DefaultImplMethod
+                    },
+                    namespace,
+                    name,
+                    member,
+                }
+            }
             FuncKey::ImplMethod {
                 impl_key,
                 name: mname,
@@ -398,6 +420,7 @@ pub struct BakedScionArena {
     pub root_package: Pointer<PackageObject>,
     pub own_globals: u32,
     pub own_package_id_slot: IdIn<section::Data>,
+    pub dep_package_id_slots: FxHashMap<PackageIdx, IdIn<section::Data>>,
     pub local_classes: FxHashMap<TypeDefId, Pointer<ClassObject>>,
     pub local_enums: FxHashMap<TypeDefId, Pointer<EnumObject>>,
     pub local_variants: FxHashMap<(TypeDefId, u32), Pointer<EnumVariantObject>>,
@@ -569,6 +592,18 @@ pub fn bake_dynamic_package_arena<C>(
         contents: DataContents::Bytes(vec![0u8; 4]),
         fixups: vec![(0, FixupValue::OwnPackageId)],
     });
+    let mut dep_entries: Vec<(PackageIdx, ImageDependencyId)> =
+        plan.pkg_to_dep.iter().map(|(&p, &d)| (p, d)).collect();
+    dep_entries.sort_unstable_by_key(|(p, _)| p.raw());
+    let mut dep_package_id_slots: FxHashMap<PackageIdx, IdIn<section::Data>> = FxHashMap::default();
+    for (pkg_idx, dep_id) in dep_entries {
+        let slot = arena.data.push(Definition {
+            align: 4,
+            contents: DataContents::Bytes(vec![0u8; 4]),
+            fixups: vec![(0, FixupValue::DependencyPackageId(dep_id.0))],
+        });
+        dep_package_id_slots.insert(pkg_idx, slot);
+    }
 
     let mut next_tag_offset = 0u32;
     let mut alloc_tag = || -> u32 {
@@ -920,6 +955,13 @@ pub fn bake_dynamic_package_arena<C>(
             }
             FuncKey::InterfaceDefault { interface, name } => (
                 FunctionIdentityRecipe::InterfaceDefaultMethod {
+                    interface: resolve_iface_ptr(arena, *interface),
+                    name: name.as_str().to_owned(),
+                },
+                None,
+            ),
+            FuncKey::DefaultImplMethod { interface, name } => (
+                FunctionIdentityRecipe::InterfaceDefaultImplMethod {
                     interface: resolve_iface_ptr(arena, *interface),
                     name: name.as_str().to_owned(),
                 },
@@ -1324,6 +1366,20 @@ pub fn bake_dynamic_package_arena<C>(
                     .and_then(|fid| resolve_func_ptr(arena, fid)),
             })
             .collect();
+        let (has_default_impl, default_impl_methods) = if iface.default_impl.is_some() {
+            let fns = iface
+                .methods
+                .iter()
+                .map(|m| {
+                    iface
+                        .default_impl_method(m)
+                        .and_then(|fid| resolve_func_ptr(arena, fid))
+                })
+                .collect();
+            (1u8, fns)
+        } else {
+            (0u8, Vec::new())
+        };
         let method_count = u32::try_from(methods.len()).expect("method count fits u32");
         place.fill_tailed(
             InterfaceObjectRecipe {
@@ -1339,7 +1395,9 @@ pub fn bake_dynamic_package_arena<C>(
                 static_rules,
                 dynamic_rules: (),
                 method_count,
-                structural_default: iface.structural_default.as_ref().map(|(s, _)| *s),
+                is_tuple_compare: u8::from(iface.tuple_compare_default.is_some()),
+                has_default_impl,
+                default_impl_methods,
                 methods,
             },
             arena,
@@ -1523,6 +1581,7 @@ pub fn bake_dynamic_package_arena<C>(
         root_package: root_pkg_ptr,
         own_globals,
         own_package_id_slot,
+        dep_package_id_slots,
         local_classes,
         local_enums,
         local_variants,
@@ -1914,6 +1973,7 @@ mod tests {
                 Name::new("Item"),
                 ExportedType::Class {
                     qtn: WireName::own(vec![Name::new("sub")], Name::new("Item")),
+                    docstring: None,
                     generic_params: Vec::new(),
                     generic_param_bounds: Vec::new(),
                     body: ExportedClassBody::Fields(vec![(
@@ -1923,6 +1983,8 @@ mod tests {
                     )]),
                     methods: Vec::new(),
                     is_panic: false,
+                    crossing: baml_type::ClassCrossing::Fields,
+                    json_omit_nulls: false,
                 },
             );
         dep_meta
@@ -1934,6 +1996,7 @@ mod tests {
                 Name::new("make"),
                 ExportedFunction {
                     name: Name::new("make"),
+                    docstring: None,
                     generic_params: Vec::new(),
                     generic_param_bounds: Vec::new(),
                     params: Vec::new(),
@@ -1944,7 +2007,9 @@ mod tests {
                         function: WireName::own(vec![Name::new("sub")], Name::new("make")),
                     },
                     linkability: baml_bcu::ExternalLinkability::Linkable,
-                    effects: baml_bcu::ExportedEffects::default(),
+                    is_language_internal: false,
+                    inline: None,
+                    origin: baml_bcu::mir::FunctionOrigin::UserDefined,
                 },
             );
 

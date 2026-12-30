@@ -40,19 +40,20 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [parse] E0010
 
+  × invalid syntax
+    ╭─[nested.baml:16:18]
+ 16 │   field map<NFoo @alias("key"), NBar>
+    ·                  ──────┬──────
+    ·                        ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
+    ╰────
+
+  [parse] E0010
+
   × unexpected token
     ╭─[nested.baml:16:18]
  16 │   field map<NFoo @alias("key"), NBar>
     ·                  ┬
     ·                  ╰── expected `'>'`, found `'@'`
-    ╰────
-
-  [type] E0015
-
-  × unknown tag `alias`
-    ╭─[nested.baml:16:19]
- 16 │   field map<NFoo @alias("key"), NBar>
-    ·                   ─────
     ╰────
 
   [parse] E0010
@@ -84,19 +85,20 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [parse] E0010
 
+  × invalid syntax
+    ╭─[nested.baml:20:18]
+ 20 │   field map<NFoo @stream.done, NBar>
+    ·                  ──────┬─────
+    ·                        ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
+    ╰────
+
+  [parse] E0010
+
   × unexpected token
     ╭─[nested.baml:20:18]
  20 │   field map<NFoo @stream.done, NBar>
     ·                  ┬
     ·                  ╰── expected `'>'`, found `'@'`
-    ╰────
-
-  [type] E0015
-
-  × unknown tag `stream.done`
-    ╭─[nested.baml:20:19]
- 20 │   field map<NFoo @stream.done, NBar>
-    ·                   ───────────
     ╰────
 
   [parse] E0010
@@ -135,12 +137,13 @@ source: crates/baml_tests/src/generated_tests.rs
     ·               ╰── Unexpected '@' in type expression
     ╰────
 
-  [type] E0015
+  [parse] E0010
 
-  × unknown tag `stream.done`
-    ╭─[nested.baml:28:35]
+  × invalid syntax
+    ╭─[nested.baml:28:34]
  28 │   field (NFoo @alias("inner"))[] @stream.done
-    ·                                   ───────────
+    ·                                  ──────┬─────
+    ·                                        ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
     ╰────
 
   [parse] E0010
@@ -152,12 +155,13 @@ source: crates/baml_tests/src/generated_tests.rs
     ·               ╰── Unexpected '@' in type expression
     ╰────
 
-  [type] E0015
+  [parse] E0010
 
-  × unknown tag `alias`
-    ╭─[nested.baml:32:33]
+  × invalid syntax
+    ╭─[nested.baml:32:32]
  32 │   field (NFoo @alias("inner")) @alias("outer")
-    ·                                 ─────
+    ·                                ───────┬───────
+    ·                                       ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
     ╰────
 
   [hir] E0171
@@ -171,19 +175,20 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [parse] E0010
 
+  × invalid syntax
+    ╭─[nested.baml:36:30]
+ 36 │   field map<string, map<NFoo @alias("key"), NBar>>
+    ·                              ──────┬──────
+    ·                                    ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
+    ╰────
+
+  [parse] E0010
+
   × unexpected token
     ╭─[nested.baml:36:30]
  36 │   field map<string, map<NFoo @alias("key"), NBar>>
     ·                              ┬
     ·                              ╰── expected `'>'`, found `'@'`
-    ╰────
-
-  [type] E0015
-
-  × unknown tag `alias`
-    ╭─[nested.baml:36:31]
- 36 │   field map<string, map<NFoo @alias("key"), NBar>>
-    ·                               ─────
     ╰────
 
   [parse] E0010
@@ -206,38 +211,47 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [parse] E0010
 
-  × unexpected token
+  × invalid syntax
    ╭─[signatures.baml:8:32]
  8 │ type AliasWithAttribute = EFoo @alias("alias")
-   ·                                ┬
-   ·                                ╰── expected `top-level declaration`, found `'@'`
+   ·                                ───────┬───────
+   ·                                       ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
    ╰────
 
   [parse] E0010
 
-  × unexpected token
+  × invalid syntax
     ╭─[signatures.baml:10:38]
  10 │ type AliasWithStreamAttribute = EFoo @stream.done
-    ·                                      ┬
-    ·                                      ╰── expected `top-level declaration`, found `'@'`
+    ·                                      ──────┬─────
+    ·                                            ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
     ╰────
 
   [parse] E0010
 
-  × unexpected token
+  × invalid syntax
     ╭─[signatures.baml:12:37]
  12 │ type AliasWithBothAttributes = EFoo @alias("alias") @stream.done
-    ·                                     ┬
-    ·                                     ╰── expected `top-level declaration`, found `'@'`
+    ·                                     ──────────────┬─────────────
+    ·                                                   ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
     ╰────
 
   [parse] E0010
 
-  × unexpected token
+  × invalid syntax
     ╭─[signatures.baml:14:40]
  14 │ type UnionAliasWithAttribute = EA | EB @alias("alias")
-    ·                                        ┬
-    ·                                        ╰── expected `top-level declaration`, found `'@'`
+    ·                                        ───────┬───────
+    ·                                               ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[signatures.baml:16:39]
+ 16 │ function param_with_attribute(x: EFoo @alias("param")) -> string {
+    ·                                       ───────┬───────
+    ·                                              ╰── attributes must directly precede the class, enum, field or variant they annotate
     ╰────
 
   [parse] E0010
@@ -252,10 +266,46 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0010
 
   × unexpected token
+    ╭─[signatures.baml:16:54]
+ 16 │ function param_with_attribute(x: EFoo @alias("param")) -> string {
+    ·                                                      ┬
+    ·                                                      ╰── expected `top-level declaration`, found `')'`
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[signatures.baml:20:46]
+ 20 │ function param_with_stream_attribute(x: EFoo @stream.done) -> string {
+    ·                                              ──────┬─────
+    ·                                                    ╰── attributes must directly precede the class, enum, field or variant they annotate
+    ╰────
+
+  [parse] E0010
+
+  × unexpected token
     ╭─[signatures.baml:20:46]
  20 │ function param_with_stream_attribute(x: EFoo @stream.done) -> string {
     ·                                              ┬
     ·                                              ╰── expected `')'`, found `'@'`
+    ╰────
+
+  [parse] E0010
+
+  × unexpected token
+    ╭─[signatures.baml:20:58]
+ 20 │ function param_with_stream_attribute(x: EFoo @stream.done) -> string {
+    ·                                                          ┬
+    ·                                                          ╰── expected `top-level declaration`, found `')'`
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[signatures.baml:24:42]
+ 24 │ function return_with_attribute() -> EFoo @alias("return") {
+    ·                                          ────────┬───────
+    ·                                                  ╰── attributes must directly precede the class, enum, field or variant they annotate
     ╰────
 
   [parse] E0010
@@ -270,18 +320,46 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0010
 
   × unexpected token
+    ╭─[signatures.baml:24:59]
+ 24 │ function return_with_attribute() -> EFoo @alias("return") {
+    ·                                                           ┬
+    ·                                                           ╰── expected `top-level declaration`, found `'{'`
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[signatures.baml:28:49]
+ 28 │ function return_with_stream_attribute() -> EFoo @stream.done {
+    ·                                                 ──────┬─────
+    ·                                                       ╰── attributes must directly precede the class, enum, field or variant they annotate
+    ╰────
+
+  [parse] E0010
+
+  × unexpected token
     ╭─[signatures.baml:28:49]
  28 │ function return_with_stream_attribute() -> EFoo @stream.done {
     ·                                                 ┬
     ·                                                 ╰── expected `function body`, found `'@'`
     ╰────
 
-  [type] E0015
+  [parse] E0010
 
-  × unknown tag `stream.done`
-   ╭─[unions.baml:9:18]
+  × unexpected token
+    ╭─[signatures.baml:28:62]
+ 28 │ function return_with_stream_attribute() -> EFoo @stream.done {
+    ·                                                              ┬
+    ·                                                              ╰── expected `top-level declaration`, found `'{'`
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+   ╭─[unions.baml:9:17]
  9 │   field UA | UB @stream.done | UC
-   ·                  ───────────
+   ·                 ──────┬─────
+   ·                       ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
    ╰────
 
   [parse] E0010
@@ -302,12 +380,13 @@ source: crates/baml_tests/src/generated_tests.rs
    ·                                 ╰── field 'UC' is missing a type annotation
    ╰────
 
-  [type] E0015
+  [parse] E0010
 
-  × unknown tag `alias`
-    ╭─[unions.baml:13:13]
+  × invalid syntax
+    ╭─[unions.baml:13:12]
  13 │   field UA @alias("first") | UB | UC
-    ·             ─────
+    ·            ───────┬───────
+    ·                   ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
     ╰────
 
   [parse] E0010
@@ -346,12 +425,13 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                                    ╰── field 'UC' is missing a type annotation
     ╰────
 
-  [type] E0015
+  [parse] E0010
 
-  × unknown tag `stream.done`
-    ╭─[unions.baml:17:18]
+  × invalid syntax
+    ╭─[unions.baml:17:17]
  17 │   field UA | UB @stream.done | UC @alias("trailing")
-    ·                  ───────────
+    ·                 ──────┬─────
+    ·                       ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
     ╰────
 
   [parse] E0010
@@ -372,12 +452,13 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                                 ╰── field 'UC' is missing a type annotation
     ╰────
 
-  [type] E0015
+  [parse] E0010
 
-  × unknown tag `alias`
-    ╭─[unions.baml:17:36]
+  × invalid syntax
+    ╭─[unions.baml:17:35]
  17 │   field UA | UB @stream.done | UC @alias("trailing")
-    ·                                    ─────
+    ·                                   ─────────┬────────
+    ·                                            ╰── attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line
     ╰────
 
   [parse] E0010

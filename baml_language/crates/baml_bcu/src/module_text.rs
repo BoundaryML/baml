@@ -8,7 +8,7 @@
 use std::{borrow::Cow, fmt};
 
 use baml_base::Name;
-use baml_type::{CallLayout, ClassCrossing, StructuralInterface, Ty, TyRenderStrategy, WireName};
+use baml_type::{CallLayout, ClassCrossing, Ty, TyRenderStrategy, WireName};
 
 use crate::{
     ids::{FuncId, GlobalId, TableEntry, TypeDefId},
@@ -189,6 +189,13 @@ impl<'a> ModuleRenderer<'a> {
                     name.as_str()
                 )
             }
+            FuncKey::DefaultImplMethod { interface, name } => {
+                format!(
+                    "{}.$default_impl.{}",
+                    self.type_def_name(*interface),
+                    name.as_str()
+                )
+            }
             FuncKey::ImplMethod {
                 slot,
                 impl_key,
@@ -310,6 +317,7 @@ impl MirNames for ModuleRenderer<'_> {
     fn callee(&self, callee: &InlineCallee) -> String {
         match callee {
             InlineCallee::Func(func_id) => self.func(*func_id),
+            InlineCallee::Inline { name, .. } => format!("inline({name})"),
             InlineCallee::Synthetic {
                 parent,
                 kind,
@@ -534,7 +542,8 @@ fn fmt_local_interface(
     let empty = iface.assoc.is_empty()
         && iface.fields.is_empty()
         && iface.methods.is_empty()
-        && iface.structural_default.is_none();
+        && iface.tuple_compare_default.is_none()
+        && iface.default_impl.is_none();
     if empty {
         return writeln!(f, " {{}}");
     }
@@ -585,28 +594,24 @@ fn fmt_local_interface(
         }
         writeln!(f)?;
     }
-    if let Some((kind, methods)) = &iface.structural_default {
+    if let Some(func_id) = iface.tuple_compare_default {
+        writeln!(
+            f,
+            "      tuple_compare_default cmp = {}",
+            renderer.func(func_id)
+        )?;
+    }
+    if let Some(methods) = &iface.default_impl {
         for (method_name, func_id) in methods {
             writeln!(
                 f,
-                "      structural_default {}.{} = {}",
-                structural_interface_label(*kind),
+                "      default_impl {} = {}",
                 method_name,
                 renderer.func(*func_id)
             )?;
         }
     }
     writeln!(f, "    }}")
-}
-
-fn structural_interface_label(kind: StructuralInterface) -> &'static str {
-    match kind {
-        StructuralInterface::ToString => "to_string",
-        StructuralInterface::ToJson => "to_json",
-        StructuralInterface::FromJson => "from_json",
-        StructuralInterface::Equals => "equals",
-        StructuralInterface::Compare => "compare",
-    }
 }
 
 fn fmt_impl_rule(
@@ -667,7 +672,7 @@ fn fmt_impl_rule(
 mod tests {
     use baml_base::{LangPackage, Name};
     use baml_type::{
-        BuiltinKind, CallLayout, ClassCrossing, StructuralInterface, WireName,
+        BuiltinKind, CallLayout, ClassCrossing, WireName,
         wire::{DepSlot, Locator},
     };
     use num_bigint::BigInt;
@@ -679,11 +684,11 @@ mod tests {
         LocalTypeDecl, LocalTypeDef, SymbolTable, TypeDefId, TypeDefRef,
         mir::{
             AggregateKind, AllocHeapOp, BasicBlock, BinOp, BlockId, BuiltinTraceHook, CallHeapOp,
-            CellId, Constant, FunctionMeta, FunctionOrigin, ImplKey, ImplRule, InlineCallee,
-            InlineHeapOp, InlineScope, InlineScopeId, IntrinsicOp, Landing, Local, LocalDecl,
-            LogLevel, MirFunction, MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place,
-            RealizedTy, RuntimeInterface, RuntimeInterfaceBound, RuntimeSignature, RuntimeTy,
-            Rvalue, Statement, StatementKind, SwitchKey, SyntheticKind, Terminator, TyTemplate,
+            CellId, Constant, FunctionOrigin, ImplKey, ImplRule, InlineCallee, InlineHeapOp,
+            InlineScope, InlineScopeId, IntrinsicOp, Landing, Local, LocalDecl, MirFunction,
+            MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place, RealizedTy,
+            RuntimeInterface, RuntimeInterfaceBound, RuntimeSignature, RuntimeTy, Rvalue,
+            Statement, StatementKind, SwitchKey, SyntheticKind, Terminator, TyTemplate,
             TyTemplateInterface, TypeTest, UnaryOp,
         },
     };
@@ -875,10 +880,8 @@ mod tests {
                             default: Some(show_default_fn),
                         },
                     ],
-                    structural_default: Some((
-                        StructuralInterface::Equals,
-                        vec![(Name::new("eq"), builtin_eq_fn)],
-                    )),
+                    tuple_compare_default: None,
+                    default_impl: Some(vec![(Name::new("eq"), builtin_eq_fn)]),
                 }),
             }),
             show_id
@@ -1066,11 +1069,8 @@ mod tests {
                             },
                             Statement {
                                 kind: StatementKind::Intrinsic {
-                                    op: IntrinsicOp::Log(LogLevel::Info),
-                                    args: vec![
-                                        Operand::Copy(Place::Local(Local(6))),
-                                        Operand::Constant(Constant::Null),
-                                    ],
+                                    op: IntrinsicOp::KeepAlive,
+                                    args: vec![Operand::Copy(Place::Local(Local(6)))],
                                 },
                                 span: None,
                             },
@@ -1216,7 +1216,7 @@ mod tests {
                 display_return_type: "int".to_owned(),
             }),
             origin: FunctionOrigin::UserDefined,
-            body_meta: Some(FunctionMeta::Llm),
+            body_meta: None,
             trace_passthrough: false,
             has_trace_hook: false,
             inline_scopes: vec![InlineScope {
@@ -1845,7 +1845,7 @@ mod tests {
         assert!(rendered.contains("      cleanup = root.User.cleanup\n"));
         assert!(rendered.contains("    enum root.ui.Color {\n"));
         assert!(rendered.contains("    interface root.Show {\n"));
-        assert!(rendered.contains("      structural_default equals.eq = root._equals_default\n"));
+        assert!(rendered.contains("      default_impl eq = root._equals_default\n"));
         assert!(rendered.contains("    type root.Json = int | root.Json[]\n"));
         assert!(rendered.contains("    import type http.Client\n"));
         assert!(

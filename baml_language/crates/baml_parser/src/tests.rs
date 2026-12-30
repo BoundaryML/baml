@@ -48,9 +48,9 @@ fn dump() {
 }
 
 #[test]
-fn function_with_llm_body_and_attributes() {
+fn function_with_attributes() {
     insta::assert_snapshot!(tree(
-        "@@trace(\"x\")\nfunction Classify(text: string, n: int = 3) -> Category throws Err {\n  client: \"openai/gpt-4o\"\n  prompt: \"Hello\"\n}\n"
+        "@trace(\"x\")\nfunction Classify(text: string, n: int = 3) -> Category throws Err {\n  \"Hello\"\n}\n"
     ));
 }
 
@@ -69,7 +69,7 @@ fn interface_with_signatures_and_implements_for() {
 #[test]
 fn enum_with_attributes() {
     insta::assert_snapshot!(tree(
-        "enum E {\n  @@alias(\"e\")\n  A @alias(\"a\") @proto.Field(number = 1, packed = true),\n  B @baml.json.Flatten(),\n  C @baml.json.Rename(key = \"c\");\n}"
+        "@alias(\"e\")\nenum E {\n  @alias(\"a\") @proto.Field(number = 1, packed = true)\n  A,\n  @baml.json.Flatten()\n  B,\n  @baml.json.Rename(key = \"c\")\n  C;\n}"
     ));
 }
 
@@ -81,10 +81,8 @@ fn structural_types() {
 }
 
 #[test]
-fn removed_items_and_recovery() {
-    insta::assert_snapshot!(tree(
-        "retry_policy R { max_retries 3 }\ngenerator g { output_type python }\ntemplate_string Tpl(x: string) #\"hi\"#\ntype_builder { class X { a int } }\ndynamic class D { a int }\ntest Legacy { functions [F] args { a 1 } }\nclasss Oops { a int }\ntyppe Two = int\n"
-    ));
+fn invalid_items_and_recovery() {
+    insta::assert_snapshot!(tree("classs Oops { a int }\ntyppe Two = int\n"));
 }
 
 #[test]
@@ -94,21 +92,17 @@ fn missing_pieces_are_reported_once() {
     ));
 }
 
+/// `//#` is lexed as an ordinary line comment trivia and accepted everywhere.
 #[test]
-fn header_comments_outside_blocks_are_reported() {
-    insta::assert_snapshot!(tree(
-        "//# ok before an expression function\nfunction f() -> int { 1 }\n//# not ok before a class\nclass C { //# nor in a body\n a: int }\n//# not ok before an LLM function\nfunction g() -> int {\n  client: \"x\"\n  prompt: \"y\"\n}\n"
-    ));
-}
-
-/// A `//#` line directly above a function is its title, one per function,
-/// in any order with its docs; above a method too. A second one, or one
-/// above any other declaration, is an error.
-#[test]
-fn function_titles_are_owned() {
-    insta::assert_snapshot!(tree(
-        "//# Title\n/// doc\nfunction f() -> int { 1 }\n/// doc first\n//## Second-level title\nfunction g() -> int {\n  client: \"x\"\n  prompt: \"y\"\n}\n//# one\n//# two\nfunction h() -> int { 1 }\nclass C {\n  //# method title\n  function m(self) -> int { 1 }\n}\n"
-    ));
+fn hash_line_comments_parse_as_ordinary_comments() {
+    let parsed = parse(
+        "//# before function\nfunction f() -> int {\n  //# inside block\n  1\n}\n//# before class\nclass C {\n  //# inside class\n  a: int\n}\n//# before second function\nfunction g() -> int {\n  //# inside second function\n  \"y\"\n}\n",
+    );
+    assert!(
+        parsed.errors.is_empty(),
+        "unexpected parse errors: {:?}",
+        parsed.errors
+    );
 }
 
 /// A prefix operator binds above every binary operator: `-a * b` is
@@ -126,18 +120,6 @@ fn prefix_operators_bind_above_binary_operators() {
 fn there_are_no_increment_operators() {
     insta::assert_snapshot!(tree(
         "function f(x: int) -> int {\n  let a = --x;\n  let b = ++x;\n  a\n}\n"
-    ));
-}
-
-/// Headers where no statement can stand never panic: a `let` with nothing
-/// after it, a header before the `}` that ends a body, a signature whose
-/// `->` a comment split (from the formatter fuzz corpus).
-#[test]
-fn header_comment_recovery_never_panics() {
-    insta::assert_snapshot!(tree("let//#\n}"));
-    insta::assert_snapshot!(tree("let//#\n   "));
-    insta::assert_snapshot!(tree(
-        "function classify(n: int) -/*C1*/> string {\n    //# statements\n    let label = match (n) {\n        0 => \"zero\",\n        _ => \"big\",\n    };\n    //# result\n    label\n}\n"
     ));
 }
 
@@ -190,12 +172,12 @@ fn a_quoted_object_key_is_an_error_at_the_key() {
 }
 
 /// Shapes whose recovery once consumed nothing and looped forever: a map or
-/// object member at a token that starts no expression, `@@` in an
-/// `implements` body, a catch arm whose pattern fails before its `=>`.
+/// object member at a token that starts no expression, a nameless `@`
+/// in an `implements` body, a catch arm whose pattern fails before its `=>`.
 #[test]
 fn zero_progress_shapes_terminate() {
     insta::assert_snapshot!(tree(
-        "function f() -> int {\n  let m = map { < };\n  let o = Foo { catch_all_panics a: 1 };\n  x catch (e) { - => 1 }\n}\nclass A { x: int, implements I { @@dynamic } }\nimplements I for A { @@ }\n"
+        "function f() -> int {\n  let m = map { < };\n  let o = Foo { catch_all_panics a: 1 };\n  x catch (e) { - => 1 }\n}\nclass A { x: int, implements I { @ } }\nimplements I for A { @ }\n"
     ));
 }
 
@@ -356,14 +338,14 @@ fn nesting_is_bounded() {
 #[test]
 fn recovery_decides_after_parsing() {
     insta::assert_snapshot!(tree(
-        "type V = int | ( < ) -> string throws never\ntype A = (]) -> int\n@@a({{ x }) function f() -> int { x }\n@@foo(1) class A { }\ntype K = ( , T as I).Key\n"
+        "type V = int | ( < ) -> string throws never\ntype A = (]) -> int\n@a({{ x }) function f() -> int { x }\n@foo(1) class A { }\ntype K = ( , T as I).Key\n"
     ));
 }
 
 #[test]
 fn unclosed_bodies_resync_at_the_next_item() {
     insta::assert_snapshot!(tree(
-        "function f() -> int {\n\nclass Foo { a int }\nconst X = 1;\n\nretry_policy R {\n\nenum E { A }\n"
+        "function f() -> int {\n\nclass Foo { a int }\nconst X = 1;\n\ninterface R {\n\nenum E { A }\n"
     ));
 }
 
@@ -403,7 +385,7 @@ fn template_tags_out_of_place_are_reported() {
 #[test]
 fn docs_and_directives_are_fields_of_their_declaration() {
     use baml_syntax::nodes::{AnyDoc, Directive, DirectiveKind, FunctionDef};
-    let text = "// file header\n\n/// Adds.\n// a plain comment is transparent\n/// Twice.\n//rust:allow_object_writes\n/// baml:$trace=trace.span\nfunction f(x: int) -> int { x } // tail\n\nclass C {\n  /// The field.\n  x: int\n  @@dynamic\n}\n\n/// alias\ntype A = int;\n/// global\nlet g = 1;\n";
+    let text = "// file header\n\n/// Adds.\n// a plain comment is transparent\n/// Twice.\n//rust:allow_object_writes\n/// baml:$trace=trace.span\nfunction f(x: int) -> int { x } // tail\n\n@dynamic\nclass C {\n  /// The field.\n  @alias(\"y\")\n  x: int\n}\n\n/// alias\ntype A = int;\n/// global\nlet g = 1;\n";
     let parse = parse(text);
     assert!(parse.errors.is_empty(), "{:?}", parse.errors);
     let t = &parse.tree;
@@ -413,7 +395,7 @@ fn docs_and_directives_are_fields_of_their_declaration() {
         .iter()
         .map(|doc| match doc {
             AnyDoc::Directive(id) => Some(t.get(*id).kind),
-            AnyDoc::Doc(_) | AnyDoc::Header(_) | AnyDoc::Bogus(_) => None,
+            AnyDoc::Doc(_) | AnyDoc::Attribute(_) | AnyDoc::Bogus(_) => None,
         })
         .collect();
     assert_eq!(
@@ -436,9 +418,9 @@ fn docs_and_directives_are_fields_of_their_declaration() {
 
 #[test]
 fn docs_that_document_nothing_are_errors() {
-    // In a body, before a class-level attribute, and an unknown directive.
+    // In a body, at the end of a class, and an unknown directive.
     insta::assert_snapshot!(tree(
-        "function f() -> int {\n  /// not here\n  1\n}\nclass C {\n  /// orphan\n  @@dynamic\n  x: int\n}\n//baml:nope\nfunction g() -> int { 1 }\n/// baml:$trace=bad()\nfunction h() -> int { 1 }\n"
+        "function f() -> int {\n  /// not here\n  1\n}\nclass C {\n  x: int\n  /// orphan\n}\n//baml:nope\nfunction g() -> int { 1 }\n/// baml:$trace=bad()\nfunction h() -> int { 1 }\n"
     ));
 }
 
@@ -448,7 +430,7 @@ fn string_escapes_are_reported_where_the_literal_is() {
     // attribute argument do not; byte strings and backtick text have their
     // own rules; a raw literal has no escapes.
     insta::assert_snapshot!(tree(
-        "function f(x: \"a\\d\") -> int {\n  let s = \"\\d\";\n  let b = b\"\\u{41}\u{e9}\";\n  let t = `a\\q${x}b\\z`;\n  let r = r\"\\d\";\n  match (x) { \"\\d\" => 1, _ => 2 }\n}\nclass C { x: string @alias(\"\\d\") }\n"
+        "function f(x: \"a\\d\") -> int {\n  let s = \"\\d\";\n  let b = b\"\\u{41}\u{e9}\";\n  let t = `a\\q${x}b\\z`;\n  let r = r\"\\d\";\n  match (x) { \"\\d\" => 1, _ => 2 }\n}\nclass C { @alias(\"\\d\") x: string }\n"
     ));
     // An unclosed literal has its missing closer as its one diagnostic.
     let parse = parse("function f() -> string { \"\\d }");
@@ -474,11 +456,25 @@ fn directives_belong_to_function_definitions() {
 }
 
 #[test]
-fn block_attributes_are_written_in_the_body() {
-    // A `@@` before a declaration or before a member is not a prefix: at the
-    // top level it is reported, in a body it is the enclosing declaration's.
+fn attributes_precede_the_declaration_they_annotate() {
+    // On lines of their own or on the declaration's, among its docs.
     insta::assert_snapshot!(tree(
-        "@@dynamic\nclass C {\n  @@alias(\"c\")\n  function f(self) -> int { 1 }\n  x: int\n}\n/// doc\n@@alias(\"d\")\nfunction g() -> int { 1 }\n"
+        "/// doc\n@a.b(1)\n/// more\n@c\nclass C { @d x: int, @e @f y: int }\n@g\nenum E {\n  @h\n  A\n  @i B\n}\n@j\ninterface I {\n  @k\n  x: int\n}\n"
+    ));
+}
+
+#[test]
+fn an_attribute_before_what_takes_none_is_an_error() {
+    insta::assert_snapshot!(tree(
+        "@a\nfunction f() -> int { 1 }\n@b\ntype T = int\nclass C {\n  @c\n  function m(self) -> int { 1 }\n  x: int\n  @orphan\n}\n@d\nlet g = 1;\n@end\n"
+    ));
+}
+
+#[test]
+fn an_attribute_after_its_declaration_is_an_error() {
+    // Never the next declaration's: that would move it silently.
+    insta::assert_snapshot!(tree(
+        "class C {\n  x: int @a(\"x\") @b,\n  y: int @c\n  z: int\n}\nenum E {\n  A @d\n  B\n}\ntype T = int @e\ninterface I {\n  function f(self) -> int @g\n  y: int\n}\nlet g = 1 @f\nclass D {}\n"
     ));
 }
 
@@ -497,13 +493,13 @@ fn four_slashes_are_a_plain_comment() {
 }
 
 #[test]
-fn member_block_attributes_take_arguments() {
-    let member = parse("class C { x: int @@check(a, \"s\", {{ j }}) }\n");
+fn attributes_take_arguments() {
+    let member = parse("class C { @check(a, \"s\", {{ j }}) x: int }\n");
     assert!(member.errors.is_empty(), "{:?}", member.errors);
     let attr = member
         .tree
         .arenas()
-        .ids::<baml_syntax::nodes::BlockAttr>()
+        .ids::<baml_syntax::nodes::Attribute>()
         .next()
         .expect("the attribute");
     let args = member.tree.get(attr).args.expect("arguments");
@@ -590,9 +586,7 @@ fn upcast_is_written_with_call_parentheses() {
 /// checked and nothing cascades:
 ///
 /// - `value.upcast<T>` without the parentheses is told to add them;
-/// - arguments between the parentheses are an error;
-/// - the removed `value.as<T>`, with or without parentheses, is E0098 at its
-///   `as`, and a base that is a path does not absorb `.as` as a segment.
+/// - arguments between the parentheses are an error.
 ///
 /// Every message spells the replacement with the written type arguments.
 #[test]
@@ -646,36 +640,6 @@ fn rejected_spellings_of_upcast_name_the_accepted_one() {
         assert!(message.contains(said), "`{source}`: {message}");
         assert_eq!(
             rejected.tree.debug_tree().matches("UpcastExpr").count(),
-            1,
-            "`{source}`"
-        );
-    }
-
-    for (source, said) in [
-        ("p.as<Named>.name", "write `.upcast<Named>()` instead"),
-        ("p.as<Named>().name", "write `.upcast<Named>()` instead"),
-        ("self.as<I>.m()", "write `.upcast<I>()` instead"),
-        (
-            "a.b.as<Boxed<int>>",
-            "write `.upcast<Boxed<int>>()` instead",
-        ),
-        (
-            "g().as<Codec<Text, Output = string>>().decode(x)",
-            "write `.upcast<Codec<Text, Output = string>>()` instead",
-        ),
-    ] {
-        let text = format!("function f() -> int {{\n  {source}\n}}\n");
-        let removed = parse(&text);
-        let [ParseError::RemovedFeature { message, range }] = removed.errors.as_slice() else {
-            panic!(
-                "expected one removed-feature error for `{source}`, got {:#?}",
-                removed.errors
-            );
-        };
-        assert_eq!(&text[*range], "as", "`{source}`");
-        assert!(message.contains(said), "`{source}`: {message}");
-        assert_eq!(
-            removed.tree.debug_tree().matches("UpcastExpr").count(),
             1,
             "`{source}`"
         );
@@ -754,9 +718,8 @@ fn upcast_is_an_ordinary_word_outside_the_view() {
         // declarations with their own keywords
         "test upcast { }",
         "test \"t\" { let upcast = 1; assert.equal(upcast, 1) }",
-        "function upcast(x: string) -> string { client: \"openai/gpt-4o\" prompt: `hi` }",
-        "function f(upcast: string) -> string { client: upcast prompt: `hi` }",
-        "class C { x int @alias(upcast) @@upcast }",
+        "function upcast(x: string) -> string { x }",
+        "@upcast class C { @alias(upcast) x int }",
         "//baml:upcast\nfunction f() -> int { 1 }",
     ];
     let mut differences = String::new();
@@ -860,5 +823,103 @@ class Plain {
     assert!(
         !bad_builtin.errors.is_empty(),
         "expected parse error for `builtin \"http\" function`"
+    );
+}
+
+#[test]
+fn typed_wildcard_match_patterns_parse_cleanly() {
+    use baml_syntax::nodes::WildcardPattern;
+
+    let source = r#"
+class Box {
+    value: int | string,
+}
+
+function f(v: int | string, xs: (int | string)[], b: Box, pair: (int | string, string)) -> int {
+    let _: int = 1;
+    let _: int | string = v;
+    let a = match (v) {
+        let _: int => 1,
+        let _: string => 2,
+    };
+    let b1 = match (v) {
+        let _: int | string => 3,
+    };
+    let b2 = match (v) {
+        (let _: int) | (let _: string) => 4,
+    };
+    let c = match (xs) {
+        [let _: int, ..] => 5,
+        let _ => 6,
+    };
+    let d = match (b) {
+        Box { value: let _: string } => 7,
+        _ => 8,
+    };
+    let e = match (pair) {
+        (let _: int, let _: string) => 9,
+        _ => 10,
+    };
+    a + b1 + b2 + c + d + e
+}
+"#;
+    let parsed = parse(source);
+    assert_eq!(parsed.errors, [], "expected zero parse errors");
+
+    let ascribed_count = parsed
+        .tree
+        .arenas()
+        .ids::<WildcardPattern>()
+        .filter(|&id| parsed.tree.get(id).ascription.is_some())
+        .count();
+    assert_eq!(ascribed_count, 11, "expected 11 ascribed wildcard patterns");
+
+    // Incomplete `let _:` reports a clean missing-pattern error.
+    let missing_ty = parse("function g(v: int) -> int { match (v) { let _: => 1 } }\n");
+    assert!(
+        !missing_ty.errors.is_empty(),
+        "expected parse error for incomplete `let _:`"
+    );
+
+    // Bare `_: Type` without `let` remains rejected.
+    let bare_ascribed = parse("function g(v: int) -> int { match (v) { _: int => 1 } }\n");
+    assert!(
+        !bare_ascribed.errors.is_empty(),
+        "expected parse error for bare `_: int` without `let`"
+    );
+}
+
+#[test]
+fn dollar_names_are_errors() {
+    let texts = [
+        "function f() -> int { let $x = 1; 2 }",
+        "function f($x: int) -> int { 1 }",
+        "function f() -> int { $x }",
+        "function f() -> int { g($x = 1) }",
+        "function f(c: C) -> int { c.$x }",
+        "function $x() -> int { 1 }",
+        "class $x { }",
+        "class C { $x: int }",
+        "enum E { $x }",
+        "type T = $x",
+        "const $x = 1",
+        "function f(a: a.$x) -> int { 1 }",
+        "@$x\nclass C { }",
+    ];
+    for name in ["$x", "x$y", "x$y$z"] {
+        for text in texts {
+            let text = text.replace("$x", name);
+            let errors = errors(&text);
+            let expected = format!("`{name}` is not a valid name: a name cannot contain `$`");
+            assert_eq!(errors.matches(&expected).count(), 1, "{text}\n{errors}");
+        }
+    }
+    assert_eq!(errors("function f() -> int { g(1, $trace = t()) }"), "");
+    assert!(errors("function f() -> int { let $trace = 1; 2 }").contains("not a valid name"));
+    let parameter = errors("function f($trace: int) -> int { 1 }");
+    assert!(
+        parameter.contains("reserved for invocation tracing")
+            && !parameter.contains("not a valid name"),
+        "{parameter}"
     );
 }

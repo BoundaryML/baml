@@ -83,7 +83,7 @@ function _scope_schema_refs(schema: json, prefix: string) -> json {
     }
 }
 
-/// Bound as `ctx` inside a compiler-desugared `@spec` prompt template.
+/// Bound as `ctx` inside a prompt template.
 /// `output_format` is the one placeholder the BEP allows.
 class SpecCtx {
     _output_format: root.OutputFormat,

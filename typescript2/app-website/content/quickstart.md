@@ -92,7 +92,7 @@ baml run -e '"a,b,c".split(",")'
 
 ## 5. Configure an editor
 
-Editor support is optional. Agents can work through the CLI, and humans can also use the browser playground.
+Editor support is optional. Agents work through the CLI, and you can run functions and tests from the terminal with `baml run` and `baml test`.
 
 ### VS Code
 
@@ -126,12 +126,12 @@ baml lsp
 
 Configure the editor to launch that command as its language server for `.baml` files.
 
-### Browser playground
+### CLI only (no editor)
 
-If you do not want editor integration, launch the playground:
+If you do not want editor integration, run functions and tests directly from the terminal:
 
 ```sh
-baml playground
+baml test
 ```
 
 ## What to write in BAML first

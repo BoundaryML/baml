@@ -3,7 +3,7 @@
 
 use core::mem::{offset_of, size_of};
 
-use baml_type::{FunctionParamMode, StructuralInterface};
+use baml_type::FunctionParamMode;
 use bex2_heap_types::{
     AbiMutPtr, AbiPtr, ClassObject, EnumObject, EnumVariantObject, InterfaceObject, LangPackage,
     PackageKind, RawFunctionObject, StringObject, ThinPtr, TypeObject,
@@ -286,7 +286,7 @@ pub struct StaticClassDesc {
     pub methods: Vec<(String, u32)>,
     /// Optional index into [`Self::methods`] for `ClassObject::cleanup`.
     pub cleanup: Option<u32>,
-    /// Baked typed `@@` tags on this class, in declaration order.
+    /// Baked typed `@` tags on this class, in declaration order.
     pub tags: Vec<StaticTagDesc>,
 }
 
@@ -316,7 +316,7 @@ pub struct StaticEnumDesc {
     pub docstring: Option<String>,
     pub type_tag: u64,
     pub variants: Vec<StaticEnumVariantDesc>,
-    /// Baked typed `@@` tags on this enum, in declaration order.
+    /// Baked typed `@` tags on this enum, in declaration order.
     pub tags: Vec<StaticTagDesc>,
 }
 
@@ -349,7 +349,11 @@ pub struct StaticInterfaceDesc {
     /// Type parameter refs `0..type_args` refer to this interface's generic params;
     /// `type_args..type_args + assoc_count` refer to `Self.<Assoc>` pins.
     pub requires: Vec<StaticInterfaceBoundDesc>,
-    pub structural_default: Option<StructuralInterface>,
+    pub is_tuple_compare: bool,
+    /// Universal `default implements<T> I for T` fallback function indices into
+    /// [`StaticProgramMetadata::functions`], parallel to `method_names` (BEP-104).
+    /// `None` when the interface has no `default implements`.
+    pub default_impl_fn_indices: Option<Vec<Option<u32>>>,
     pub method_names: Vec<String>,
     /// Per-method default function index into [`StaticProgramMetadata::functions`].
     pub default_fn_indices: Vec<Option<u32>>,

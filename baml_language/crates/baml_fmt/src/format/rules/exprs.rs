@@ -33,8 +33,8 @@ use baml_syntax::{
         AwaitExpr, BinaryExpr, BreakExpr, CallExpr, ContinueExpr, EnvAccessExpr, FieldAccessExpr,
         FileTree, GenericApplyExpr, IndexExpr, IsExpr, LiteralExpr, MapEntry, MapLiteral,
         ObjectField, ObjectLiteral, OptionalCallExpr, OptionalFieldAccessExpr, OptionalIndexExpr,
-        ParenExpr, PathExpr, ReturnExpr, SpecExpr, SpreadElement, StringLit, TaggedTemplateExpr,
-        ThrowExpr, TupleExpr, TupleFieldExpr, UnaryExpr, UpcastExpr,
+        ParenExpr, PathExpr, ReturnExpr, SiteTokenExpr, SpreadElement, StringLit,
+        TaggedTemplateExpr, ThrowExpr, TupleExpr, TupleFieldExpr, UnaryExpr, UpcastExpr,
     },
     ops::{BinaryOp, BinaryOpTok},
     token::{Token, TokenIdx, TokenKind, punct},
@@ -97,7 +97,6 @@ fn binds_as_postfix_operand(f: &Formatter<'_>, expr: AnyExpr) -> bool {
         | AnyExpr::TupleField(_)
         | AnyExpr::GenericApply(_)
         | AnyExpr::Upcast(_)
-        | AnyExpr::Spec(_)
         | AnyExpr::TaggedTemplate(_) => {
             !ends_optional_chain(f.tree, expr) && is_atom(spine_base(f.tree, expr))
         }
@@ -111,6 +110,7 @@ fn is_atom(expr: AnyExpr) -> bool {
     matches!(
         expr,
         AnyExpr::Path(_)
+            | AnyExpr::SiteToken(_)
             | AnyExpr::EnvAccess(_)
             | AnyExpr::Array(_)
             | AnyExpr::String(_)
@@ -119,7 +119,7 @@ fn is_atom(expr: AnyExpr) -> bool {
 }
 
 /// What a postfix expression applies to: the receiver of a member access,
-/// call, index, generic application, upcast, `@spec` or tagged template.
+/// call, index, generic application, upcast or tagged template.
 fn postfix_base(tree: &FileTree, expr: AnyExpr) -> Option<AnyExpr> {
     Some(match expr {
         AnyExpr::Call(call) => tree.get(call).callee,
@@ -131,7 +131,6 @@ fn postfix_base(tree: &FileTree, expr: AnyExpr) -> Option<AnyExpr> {
         AnyExpr::TupleField(access) => tree.get(access).base,
         AnyExpr::GenericApply(apply) => tree.get(apply).base,
         AnyExpr::Upcast(upcast) => tree.get(upcast).base,
-        AnyExpr::Spec(spec) => tree.get(spec).base,
         AnyExpr::TaggedTemplate(tagged) => tree.get(tagged).tag,
         _ => return None,
     })
@@ -249,7 +248,8 @@ fn unary_operand(f: &Formatter<'_>, expr: AnyExpr) -> Operand {
         inner = next;
     }
     let bare = !matches!(inner, AnyExpr::Paren(_))
-        && (binds_as_postfix_operand(f, inner) || matches!(inner, AnyExpr::Literal(_)));
+        && (binds_as_postfix_operand(f, inner)
+            || matches!(inner, AnyExpr::Literal(_) | AnyExpr::SiteToken(_)));
     if !bare {
         parens.clear();
         inner = expr;
@@ -331,6 +331,12 @@ impl FormatNode for LiteralExpr {
     }
 }
 
+impl FormatNode for SiteTokenExpr {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        f.token(f.tree.get(id).token)
+    }
+}
+
 impl FormatNode for StringLit {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         f.token(f.tree.get(id).token)
@@ -359,8 +365,8 @@ impl FormatNode for EnvAccessExpr {
 /// nothing (`(a + b) - c`). Operators of different rows nest, as rustfmt
 /// nests them: `a || b && c` keeps `b && c` together on its line. The
 /// comparisons do not chain — `a == b == c` is not written to be read as a
-/// run — and neither do `instanceof` and the parentheses that keep an `<`
-/// from reading as a generic.
+/// run — and neither do the parentheses that keep an `<` from reading
+/// as a generic.
 fn chain_row(op: BinaryOp) -> Option<u8> {
     match op {
         BinaryOp::Add | BinaryOp::Sub => Some(0),
@@ -372,13 +378,9 @@ fn chain_row(op: BinaryOp) -> Option<u8> {
         BinaryOp::Or => Some(6),
         BinaryOp::NullCoalesce => Some(7),
         BinaryOp::Shl | BinaryOp::Shr => Some(8),
-        BinaryOp::Eq
-        | BinaryOp::Ne
-        | BinaryOp::Lt
-        | BinaryOp::Gt
-        | BinaryOp::Le
-        | BinaryOp::Ge
-        | BinaryOp::Instanceof => None,
+        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge => {
+            None
+        }
     }
 }
 
@@ -1197,7 +1199,7 @@ fn index_parts<'a>(f: &Formatter<'a>, l: TokenIdx, index: AnyExpr, r: TokenIdx) 
 
 /// One step of a postfix chain after its receiver.
 enum Link<'a> {
-    /// `.name`, `?.name`, `<T>`, `.upcast<T>()`, `@spec`, a tagged template: glued
+    /// `.name`, `?.name`, `<T>`, `.upcast<T>()`, a tagged template: glued
     /// to what it follows. A `field` is a named access, where the expanded
     /// layout may start a line; a `type_name` is one spelled as a type is
     /// (`Duration` in `baml.time.Duration.from_seconds(…)`), so that a call
@@ -1312,7 +1314,7 @@ fn is_type_name(name: &str) -> bool {
 /// (`Agent.new(…)`, see [`is_type_name`]); then one per call after it, the
 /// plain accesses between calls glued to the call they precede and those
 /// after the last call a line of their own. A line can only start with a
-/// named access (`.name`): a call, an index, a generic application, `@spec`
+/// named access (`.name`): a call, an index, a generic application
 /// or a tagged template after a line break would not parse as part of the
 /// chain, so a run with no named access before its calls joins the line
 /// before it.
@@ -1530,19 +1532,6 @@ impl<'a> Chain<'a> {
                         ]),
                     ),
                     field: true,
-                    type_name: false,
-                });
-            }
-            AnyExpr::Spec(spec) => {
-                let node = tree.get(spec);
-                self.links.push(Link::Plain {
-                    // `@` cannot start a line: it tucks in before a pending comment.
-                    doc: d.concat([
-                        d.text(tree.token_text(node.at.idx)),
-                        f.comments_after(node.at.idx),
-                        f.token(tree.present(node.selector)),
-                    ]),
-                    field: false,
                     type_name: false,
                 });
             }
@@ -1899,7 +1888,6 @@ chain_rules! {
     FieldAccessExpr => FieldAccess,
     OptionalFieldAccessExpr => OptionalFieldAccess,
     UpcastExpr => Upcast,
-    SpecExpr => Spec,
     TaggedTemplateExpr => TaggedTemplate,
     CallExpr => Call,
     OptionalCallExpr => OptionalCall,
@@ -1936,7 +1924,6 @@ mod tests {
                     | BinaryOp::Gt
                     | BinaryOp::Le
                     | BinaryOp::Ge
-                    | BinaryOp::Instanceof
             );
             assert_eq!(chain_row(a).is_none(), comparison, "{a:?}");
         }

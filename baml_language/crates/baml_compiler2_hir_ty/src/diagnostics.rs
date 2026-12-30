@@ -218,6 +218,8 @@ pub enum ReturnContext {
     GlobalInitializer { name: Name },
     /// A parameter default, evaluated when the argument is omitted.
     ParameterDefault,
+    /// A tag argument expression.
+    TagArgument,
     /// A tagged template's interpolation, which runs when the template is
     /// rendered.
     TemplateInterpolation,
@@ -682,20 +684,6 @@ pub enum TirTypeError {
         /// "Did you mean" candidates, each a fully qualified `root.…` path.
         suggestions: Box<[Name]>,
     },
-    /// A spelling that reflection used before it became its own package:
-    /// `baml.reflect.X`, `type.of<T>()`, or a bare `type` annotation. These
-    /// resolve nowhere now, so say what replaces them instead of reporting an
-    /// ordinary unknown name.
-    RemovedReflectSpelling {
-        /// What the source wrote.
-        written: Name,
-        /// What it should say now.
-        replacement: Name,
-        /// Set when the message should add that the `type` keyword itself is
-        /// still around — only the `type.` value prefix and the bare `type`
-        /// annotation went away.
-        mentions_type_keyword: bool,
-    },
     /// An associated-type projection's explicit `as X` qualifier resolved to a
     /// non-interface type (a class, alias, etc.). The qualifier must name an
     /// interface; without one the projection cannot be resolved, so it must not
@@ -1109,6 +1097,9 @@ pub enum TirTypeError {
         class_name: Name,
         method_name: Name,
         sources: Vec<String>,
+        /// True when the receiver's own inherent method is one of the
+        /// conflicting providers (requiring UFCS `Type.method(obj)` to pick it).
+        includes_inherent: bool,
     },
 
     /// BEP-044 interface fields live in per-interface namespaces. A bare
@@ -1383,6 +1374,42 @@ pub enum TirTypeError {
         /// failure; `None` when no local type appears anywhere in the impl's inputs.
         uncovered_param: Option<Name>,
     },
+    /// BEP-104: `default implements` declared outside the interface's owning package (E0139).
+    DefaultImplOrphan {
+        interface: DeclName,
+    },
+    /// BEP-104: `default implements` has an invalid header (must be single unconstrained `<T>`,
+    /// target `for T`, non-generic interface) (E0198).
+    InvalidDefaultImplTarget {
+        interface: DeclName,
+        reason: String,
+    },
+    /// BEP-104: `default implements` for an interface with an abstract associated type (E0198).
+    DefaultImplAbstractAssociatedType {
+        interface: DeclName,
+        name: Name,
+    },
+    /// BEP-104: bare inherent method on a class collides with a directly visible
+    /// `default implements` interface method (E0199).
+    InherentMethodCollidesWithDefaultImpl {
+        class_name: Name,
+        method_name: Name,
+        interface: DeclName,
+    },
+    /// BEP-105: `inline` on an unsupported function declaration (E0200).
+    InvalidInlineTarget {
+        name: Name,
+        reason: String,
+    },
+    /// BEP-105: direct or mutual recursion cycle among `inline function`s (E0201).
+    RecursiveInlineFunction {
+        cycle: Vec<Name>,
+    },
+    /// BEP-105: bare value capture of a call-site-sensitive `inline function` (E0202).
+    CallSiteInlineFunctionValue {
+        name: String,
+        closure_hint: String,
+    },
     /// The left side of a `field as class_field` link does not name a field of the
     /// implemented interface. Field-link well-formedness (E0128).
     UnknownInterfaceFieldLink {
@@ -1493,33 +1520,6 @@ pub enum TirTypeError {
     /// parameters have no generic binder to open an effect parameter on, so they must declare it
     /// explicitly.
     FunctionTypeMissingThrows,
-    /// A global initializer reaches an io sysop. Global initializers are evaluated by the
-    /// synthesized `$init` chainer when the engine is created, on a path that
-    /// cannot suspend — so the io does not fail with a catchable BAML error,
-    /// it kills engine construction with an opaque `InitFailed`. Detected by
-    /// [`crate::init_io`] (E0158).
-    InitIoNotAllowed {
-        /// The declaration's name.
-        declaration: Name,
-        /// Fully-qualified name of the io sysop reached (`baml.env.get`).
-        sysop: Name,
-        /// The first call hop from the initializer toward `sysop`. `None` when
-        /// the initializer calls the sysop directly.
-        via: Option<Name>,
-    },
-    /// A top-level declaration's initializer reaches `spawn` or `await`.
-    /// `$init` runs on a path with no scheduler to launch a task onto or
-    /// suspend into, so either kills engine construction the way io does.
-    /// Detected by [`crate::init_io`].
-    InitSuspendNotAllowed {
-        /// The declaration's name.
-        declaration: Name,
-        /// The suspending operation: `"spawn"` or `"await"`.
-        operation: &'static str,
-        /// The first call hop from the initializer toward the operation.
-        /// `None` when the initializer performs it directly.
-        via: Option<Name>,
-    },
     /// A top-level declaration's initializer can throw `thrown`, and nothing
     /// in it catches the throw. An uncaught throw in `$init` stops the engine
     /// from being created, so it must be handled where the value is made.
@@ -1527,39 +1527,21 @@ pub enum TirTypeError {
         declaration: Name,
         thrown: Ty,
     },
-    /// A member of an LLM function's return type that a model's JSON answer
-    /// can never be (a warning): one with no JSON form, such as `uint8array`,
-    /// or with no values. The runtime drops it from the output schema.
-    LlmOutputMemberDropped {
-        function: Name,
-        member: Ty,
-        /// The member has no values at all, rather than no JSON form.
-        no_values: bool,
-        /// What the function can return instead, or `None` when it can
-        /// return nothing.
-        kept: Option<Ty>,
-    },
-    /// An optional field, in a class an LLM function returns, that a model's
-    /// JSON answer can never fill (a warning): its type has no JSON form
-    /// besides `null`, so the field is always `null`.
-    LlmOutputFieldAlwaysNull {
-        field: Name,
-    },
     /// `@json` attributes on a class that provides `baml.ToJson` or
     /// `baml.FromJson`, which they would not reach.
     JsonAttributesWithOverride {
         name: Name,
         interface: String,
     },
-    /// `@Path` / `@@Path` does not resolve to any type in scope.
+    /// `@Path` does not resolve to any type in scope.
     UnknownTag {
         path: String,
     },
-    /// `@Path` / `@@Path` resolved to a non-class declaration.
+    /// `@Path` resolved to a non-class declaration.
     TagNotAClass {
         path: String,
     },
-    /// `@Path` / `@@Path` resolved to a generic class, which cannot be used as a tag.
+    /// `@Path` resolved to a generic class, which cannot be used as a tag.
     TagGenericClassNotAllowed {
         tag: DeclName,
     },
@@ -1574,50 +1556,8 @@ pub enum TirTypeError {
         tag: DeclName,
         member: Option<Name>,
     },
-    /// Tag class's `build_tag` performs IO effects.
-    TagBuildNotPure {
-        tag: DeclName,
-    },
     /// Tag argument expression is not a compile-time constant.
     TagArgNotConstant,
-    /// Unknown keyword argument on `build_tag`.
-    TagUnknownKeywordArg {
-        tag: DeclName,
-        arg: Name,
-    },
-    /// Duplicate keyword argument on `build_tag`.
-    TagDuplicateKeywordArg {
-        tag: DeclName,
-        arg: Name,
-    },
-    /// Positional argument written after a keyword argument in a tag call.
-    TagPositionalAfterNamed {
-        tag: DeclName,
-    },
-    /// Too many positional arguments in a tag call.
-    TagTooManyArgs {
-        tag: DeclName,
-        expected: usize,
-        got: usize,
-    },
-    /// Missing required argument in a tag call.
-    TagMissingRequiredArg {
-        tag: DeclName,
-        param: Name,
-    },
-    /// Tag argument type does not match `build_tag`'s parameter type.
-    TagArgTypeMismatch {
-        tag: DeclName,
-        param: Name,
-        expected: Ty,
-        found: Ty,
-    },
-    /// Two distinct members of a class or enum serialize to the same key via
-    /// `@sap.Alias` / `@baml.json.Rename`.
-    DuplicateSerializedKey {
-        key: String,
-        is_enum: bool,
-    },
     /// `@json.flatten` or `@json.fallback` on a field that is not
     /// `map<string, json>`.
     JsonRestFieldType {
@@ -2225,31 +2165,6 @@ impl TirTypeError {
                      ({names}); qualify the projection with `(... as Interface).{member}`"
                     )
                 }
-                TirTypeError::RemovedReflectSpelling {
-                    written,
-                    replacement,
-                    mentions_type_keyword,
-                } => {
-                    if *mentions_type_keyword {
-                        if written.as_str() == "type" {
-                            write!(f, "`type` no longer names a runtime type value — ")?;
-                        } else {
-                            write!(f, "`{written}` no longer exists — ")?;
-                        }
-                        write!(
-                            f,
-                            "write `{replacement}` instead. The `type` keyword itself is unchanged: \
-                         it still names aliases (`type UserId = string`) and scoped type \
-                         bindings (`let type T = t;`)"
-                        )
-                    } else {
-                        write!(
-                            f,
-                            "`{written}` no longer exists — reflection is its own package now, so \
-                         write `{replacement}` instead"
-                        )
-                    }
-                }
                 TirTypeError::UnresolvedType { name, suggestions } => {
                     if suggestions.is_empty() {
                         write!(f, "unresolved type: {name}")
@@ -2802,23 +2717,39 @@ impl TirTypeError {
                     class_name,
                     method_name,
                     sources,
+                    includes_inherent,
                 } => {
                     let iface_list = sources
                         .iter()
                         .map(|n| format!("`{n}`"))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    let hint = sources
-                        .iter()
-                        .map(|n| format!("obj.upcast<{n}>().{method_name}()"))
-                        .collect::<Vec<_>>()
-                        .join(" or ");
-                    write!(
-                        f,
-                        "method `{method_name}` on class `{class_name}` is declared by \
-                     multiple interfaces: {iface_list}; unqualified calls will be \
-                    ambiguous — use {hint}"
-                    )
+                    if *includes_inherent {
+                        let mut hints = vec![format!("{class_name}.{method_name}(obj)")];
+                        hints.extend(
+                            sources
+                                .iter()
+                                .map(|n| format!("obj.upcast<{n}>().{method_name}()")),
+                        );
+                        let hint = hints.join(" or ");
+                        write!(
+                            f,
+                            "method `{method_name}` on `{class_name}` is ambiguous between inherent \
+                             method `{class_name}.{method_name}` and interface(s) {iface_list} — use {hint}"
+                        )
+                    } else {
+                        let hint = sources
+                            .iter()
+                            .map(|n| format!("obj.upcast<{n}>().{method_name}()"))
+                            .collect::<Vec<_>>()
+                            .join(" or ");
+                        write!(
+                            f,
+                            "method `{method_name}` on class `{class_name}` is declared by \
+                         multiple interfaces: {iface_list}; unqualified calls will be \
+                        ambiguous — use {hint}"
+                        )
+                    }
                 }
                 TirTypeError::AmbiguousInterfaceField {
                     class_name,
@@ -3185,6 +3116,48 @@ impl TirTypeError {
                         interface.spell(vp)
                     ),
                 },
+                TirTypeError::DefaultImplOrphan { interface } => write!(
+                    f,
+                    "orphan rule: `default implements` for `{}` may only be declared in the package that defines `{}`",
+                    interface.spell(vp),
+                    interface.spell(vp),
+                ),
+                TirTypeError::InvalidDefaultImplTarget { interface, reason } => write!(
+                    f,
+                    "invalid `default implements` for `{}`: {reason}",
+                    interface.spell(vp),
+                ),
+                TirTypeError::DefaultImplAbstractAssociatedType { interface, name } => write!(
+                    f,
+                    "`default implements` is not supported for `{}` because it declares associated type `{name}`",
+                    interface.spell(vp),
+                ),
+                TirTypeError::InherentMethodCollidesWithDefaultImpl {
+                    class_name,
+                    method_name,
+                    interface,
+                } => {
+                    let iface = interface.spell(vp);
+                    write!(
+                        f,
+                        "`{method_name}` cannot be declared as a direct method on `{class_name}` because `{iface}` provides a `default implements`; write `implements {iface} {{ ... }}` instead"
+                    )
+                }
+                TirTypeError::InvalidInlineTarget { name, reason } => {
+                    write!(f, "`inline function` `{name}` is not allowed: {reason}")
+                }
+                TirTypeError::RecursiveInlineFunction { cycle } => {
+                    let chain: Vec<&str> = cycle.iter().map(Name::as_str).collect();
+                    write!(
+                        f,
+                        "`inline function` cannot be recursive: {}",
+                        chain.join(" -> ")
+                    )
+                }
+                TirTypeError::CallSiteInlineFunctionValue { name, closure_hint } => write!(
+                    f,
+                    "`inline function` `{name}` depends on its call site (`__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE_NAME__`, or `reflect.Package.current()`) and cannot be used as a bare function value; wrap it in a closure to make the captured call site explicit: `{closure_hint}`"
+                ),
                 TirTypeError::UnknownInterfaceFieldLink { interface, field } => {
                     write!(
                         f,
@@ -3328,70 +3301,6 @@ impl TirTypeError {
                      if calling it cannot throw"
                     )
                 }
-                TirTypeError::InitIoNotAllowed {
-                    declaration,
-                    sysop,
-                    via,
-                } => {
-                    let reach = match via {
-                        Some(via) => {
-                            format!("reaches `{sysop}`, which performs io, through `{via}`")
-                        }
-                        None => format!("calls `{sysop}`, which performs io"),
-                    };
-                    write!(
-                        f,
-                        "global `{declaration}` {reach} — top-level declarations are evaluated at \
-                     startup (`$init`), where io is unavailable; resolve at request time \
-                     instead — e.g. `env.X`, a late-bound reference read only when the \
-                     request is made"
-                    )
-                }
-                TirTypeError::InitSuspendNotAllowed {
-                    declaration,
-                    operation,
-                    via,
-                } => {
-                    let reach = match via {
-                        Some(via) => format!("reaches `{operation}` through `{via}`"),
-                        None => format!("uses `{operation}`"),
-                    };
-                    write!(
-                        f,
-                        "global `{declaration}` {reach} — top-level declarations are evaluated \
-                     once at startup (`$init`), before anything can be scheduled or waited \
-                     on; compute the value synchronously, or move the concurrent work into \
-                     the function that needs it"
-                    )
-                }
-                TirTypeError::LlmOutputMemberDropped {
-                    function,
-                    member,
-                    no_values,
-                    kept,
-                } => {
-                    let why = if *no_values {
-                        "has no values"
-                    } else {
-                        "has no JSON form"
-                    };
-                    write!(
-                        f,
-                        "`{}` {why}, so the model can never return it",
-                        member.spell(vp)
-                    )?;
-                    match kept {
-                        Some(kept) => {
-                            write!(f, ". `{function}` can only return `{}`", kept.spell(vp))
-                        }
-                        None => write!(f, ", and every call to `{function}` fails"),
-                    }
-                }
-                TirTypeError::LlmOutputFieldAlwaysNull { field } => write!(
-                    f,
-                    "the model can never fill `{field}`, so it is always null. Mark it `@sap.Skip` if \
-                     that is intended"
-                ),
                 TirTypeError::JsonAttributesWithOverride { name, interface } => write!(
                     f,
                     "`{name}` implements `{interface}`, so its `@baml.json` tags would be \
@@ -3432,68 +3341,8 @@ impl TirTypeError {
                     }
                     None => write!(f, "duplicate tag `{}`", tag.spell(vp)),
                 },
-                TirTypeError::TagBuildNotPure { tag } => {
-                    write!(
-                        f,
-                        "`{}.build_tag` must be pure (no IO effects)",
-                        tag.spell(vp)
-                    )
-                }
                 TirTypeError::TagArgNotConstant => {
                     write!(f, "tag arguments must be compile-time constants")
-                }
-                TirTypeError::TagUnknownKeywordArg { tag, arg } => {
-                    write!(
-                        f,
-                        "unknown keyword argument `{arg}` on `{}.build_tag`",
-                        tag.spell(vp)
-                    )
-                }
-                TirTypeError::TagDuplicateKeywordArg { tag, arg } => {
-                    write!(
-                        f,
-                        "duplicate keyword argument `{arg}` on `{}.build_tag`",
-                        tag.spell(vp)
-                    )
-                }
-                TirTypeError::TagPositionalAfterNamed { tag } => {
-                    write!(
-                        f,
-                        "positional argument cannot follow keyword argument on `{}.build_tag`",
-                        tag.spell(vp)
-                    )
-                }
-                TirTypeError::TagTooManyArgs { tag, expected, got } => {
-                    write!(
-                        f,
-                        "`{}.build_tag` expects at most {expected} arguments, got {got}",
-                        tag.spell(vp)
-                    )
-                }
-                TirTypeError::TagMissingRequiredArg { tag, param } => {
-                    write!(
-                        f,
-                        "missing required argument `{param}` on `{}.build_tag`",
-                        tag.spell(vp)
-                    )
-                }
-                TirTypeError::TagArgTypeMismatch {
-                    tag,
-                    param,
-                    expected,
-                    found,
-                } => {
-                    write!(
-                        f,
-                        "type mismatch for `{param}` on `{}.build_tag`: expected `{}`, got `{}`",
-                        tag.spell(vp),
-                        expected.spell(vp),
-                        found.spell(vp)
-                    )
-                }
-                TirTypeError::DuplicateSerializedKey { key, is_enum } => {
-                    let container = if *is_enum { "enum" } else { "class" };
-                    write!(f, "duplicate serialized key `{key}` in {container}")
                 }
                 TirTypeError::JsonAttributeSkipped { field } => write!(
                     f,
@@ -3571,6 +3420,11 @@ impl TirTypeError {
                          expression evaluated when the argument is omitted, not part of the \
                          function body; its value is its last expression"
                     ),
+                    ReturnContext::TagArgument => write!(
+                        f,
+                        "`return` is not allowed in a tag argument — tag arguments must be \
+                         compile-time constant expressions"
+                    ),
                     ReturnContext::TemplateInterpolation => write!(
                         f,
                         "`return` is not allowed in a template interpolation — the \
@@ -3641,36 +3495,6 @@ impl<'db> RelatedNote<'db> {
             message: message.into(),
         }
     }
-}
-
-/// Recognize a path that reflection used to answer to and no longer does.
-///
-/// `reflect` used to sit inside the `baml` stdlib, and runtime type values
-/// used to hang off a bare `type` prefix. Both moved: reflection is a root
-/// package, and the type-value API is `reflect.Type`. Every old spelling now
-/// resolves nowhere, which would otherwise read as an ordinary typo. Returns
-/// the error that names the replacement, or `None` for a genuinely unknown
-/// name.
-///
-/// Only failed lookups reach this: a local, parameter, or field actually named
-/// `type` still resolves normally and never gets here.
-pub fn removed_reflect_spelling(name: &Name) -> Option<TirTypeError> {
-    let written = name.as_str();
-    let (replacement, mentions_type_keyword) = if written == "type" {
-        ("reflect.Type".to_string(), true)
-    } else if let Some(rest) = written.strip_prefix("type.") {
-        (format!("reflect.Type.{rest}"), true)
-    } else if written == "baml.reflect" {
-        ("reflect".to_string(), false)
-    } else {
-        let rest = written.strip_prefix("baml.reflect.")?;
-        (format!("reflect.{rest}"), false)
-    };
-    Some(TirTypeError::RemovedReflectSpelling {
-        written: name.clone(),
-        replacement: Name::new(replacement),
-        mentions_type_keyword,
-    })
 }
 
 /// Primary location for a diagnostic — either an expression, a statement,

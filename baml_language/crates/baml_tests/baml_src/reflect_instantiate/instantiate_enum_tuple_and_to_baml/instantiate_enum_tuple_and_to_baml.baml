@@ -13,7 +13,8 @@ class Holder<T> {
 }
 
 enum Status {
-    Active @sap.Alias("on"),
+    @sap.Alias(name = "on")
+    Active,
     Inactive,
 }
 

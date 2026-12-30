@@ -38,6 +38,7 @@ impl ExprBody {
     pub fn expr_children(&self, id: ExprId, out: &mut Vec<BodyNode>) {
         match &self.exprs[id] {
             Expr::Literal(_)
+            | Expr::SiteToken(_)
             | Expr::ByteStringLiteral(_)
             | Expr::Null
             | Expr::Path(_)
@@ -158,7 +159,7 @@ impl ExprBody {
     /// statement's own expression slots contribute.
     pub fn stmt_children(&self, id: StmtId, out: &mut Vec<BodyNode>) {
         match &self.stmts[id] {
-            Stmt::Break | Stmt::Continue | Stmt::Missing | Stmt::HeaderComment { .. } => {}
+            Stmt::Break | Stmt::Continue | Stmt::Missing => {}
             Stmt::Expr(expr) | Stmt::Throw { value: expr } | Stmt::Defer { body: expr } => {
                 out.push(BodyNode::Expr(*expr));
             }

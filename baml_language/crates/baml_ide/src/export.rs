@@ -22,7 +22,7 @@
 //! Impls are top-level records referenced by id from the items they attach
 //! to — a blanket impl (`implements<T> Concrete for T`) attaches to every
 //! item and must not be duplicated into each. The export set is explicit:
-//! synthetic items (`@`-companions, auto-derived methods) are listed and
+//! synthetic items (auto-derived methods) are listed and
 //! flagged, never silently dropped.
 //!
 //! One document covers one package. References may cross packages — a field
@@ -34,13 +34,10 @@
 //! while the top-level `impls` array is a *declaration set* (this package
 //! only).
 //!
-//! The JSON is a wire contract: `tools/stdlib-matrix` decodes it (its
-//! `models.baml` lists the fields it consumes), and the deployed matrix
-//! ratchets on the document's content hash. This module reproduces the
+//! The JSON is a wire contract for external consumers. This module reproduces the
 //! pre-rework `baml_surface` exporter's output byte for byte; do not change
 //! shapes, id spellings, or ordering without bumping [`FORMAT_VERSION`].
-//! (Adding fields is non-breaking — decoders ignore undeclared fields — but
-//! still moves the content hash, i.e. costs one full matrix re-judge.)
+//! (Adding fields is non-breaking: decoders ignore undeclared fields.)
 //!
 //! Known completeness gaps against the semantic model, deferred to an
 //! additive post-merge pass (ruled 2026-08-20): interface `requires` clauses
@@ -524,7 +521,7 @@ pub struct FunctionExport {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub docstring: Option<String>,
-    /// `true` for compiler-minted companions (`@`-named) and derives.
+    /// `true` for compiler-minted derives.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub synthetic: bool,
     /// `true` when this entry is an interface default the impl inherited
@@ -983,7 +980,7 @@ fn source_export(db: &Db, file: SourceFile, span: TextRange) -> SourceExport {
 /// Whether the compiler minted a function rather than a source declaring it.
 fn is_synthetic_origin(origin: FunctionOrigin) -> bool {
     match origin {
-        FunctionOrigin::Companion | FunctionOrigin::AutoDerive => true,
+        FunctionOrigin::AutoDerive => true,
         FunctionOrigin::UserDefined
         | FunctionOrigin::Internal
         | FunctionOrigin::TestInitializer => false,

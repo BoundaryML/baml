@@ -1,4 +1,4 @@
-import { mutation } from "./_generated/server";
+import { internalMutation } from "./_generated/server";
 
 /**
  * Migration: User Roles to New Format
@@ -11,7 +11,7 @@ import { mutation } from "./_generated/server";
  * Run this migration ONCE after deploying the schema changes:
  *   npx convex run migrations:migrateUserRoles
  */
-export const migrateUserRoles = mutation({
+export const migrateUserRoles = internalMutation({
   args: {},
   handler: async (ctx) => {
     const results = {
@@ -61,7 +61,7 @@ export const migrateUserRoles = mutation({
  * Run this migration ONCE after deploying the schema changes:
  *   npx convex run migrations:migrateToContentModel
  */
-export const migrateToContentModel = mutation({
+export const migrateToContentModel = internalMutation({
   args: {},
   handler: async (ctx) => {
     const results = {
@@ -209,7 +209,7 @@ export const migrateToContentModel = mutation({
  * Run this migration ONCE after deploying the schema changes:
  *   npx convex run migrations:migrateCommentsToVersions
  */
-export const migrateCommentsToVersions = mutation({
+export const migrateCommentsToVersions = internalMutation({
   args: {},
   handler: async (ctx) => {
     const results = {

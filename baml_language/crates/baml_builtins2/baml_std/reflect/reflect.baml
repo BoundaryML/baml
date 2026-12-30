@@ -10,16 +10,6 @@ class Arg {
     type: root.Type,
 }
 
-/// A value paired with schema metadata. For type values this lets metadata be
-/// attached without mutating the minted definition.
-class WithMeta<T> {
-    ty: T,
-    alias: string?,
-    description: string?,
-    docstring: string?,
-    other: map<string, string>,
-}
-
 /// A source range attached to a compiler diagnostic. Compile- and eval-door
 /// diagnostics carry their source range; structured construction diagnostics
 /// report `span = null`, including constructors invoked from BAML.
@@ -114,22 +104,6 @@ interface TypeView {
         self.as_type().kind()
     }
 
-    /// Pair this type value with schema metadata without changing its identity.
-    function meta(
-        self,
-        alias: string? = null,
-        description: string? = null,
-        docstring: string? = null,
-        other: map<string, string>? = null,
-    ) -> root.WithMeta<root.Type> throws never {
-        self.as_type().meta(
-            alias = alias,
-            description = description,
-            docstring = docstring,
-            other = other,
-        )
-    }
-
     /// True iff this type nominally implements the interface `other`. Any
     /// concrete type can: a class, an enum, a primitive, a list, a map, ...
     /// `other` pins the interface's associated types (an omitted one takes
@@ -170,47 +144,30 @@ function _as_types(types: root.TypeView[]) -> root.Type[] throws never {
 }
 
 /// (internal) Class field rows with each view replaced by the `type` value it
-/// views, and each `WithMeta` row kept as is; see `_as_types`.
-function _as_field_rows(
-    fields: map<string, root.TypeView | root.WithMeta<root.Type>>,
-) -> map<string, root.Type | root.WithMeta<root.Type>> throws never {
-    let rows: map<string, root.Type | root.WithMeta<root.Type>> = {};
+/// views; see `_as_types`.
+function _as_type_map(fields: map<string, root.TypeView>) -> map<string, root.Type> throws never {
+    let rows: map<string, root.Type> = {};
     // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
     for (let i = 0; i < fields.length(); i += 1) {
-        let pair: (string, root.TypeView | root.WithMeta<root.Type>) = fields._entry_at(i) else {
+        let pair: (string, root.TypeView) = fields._entry_at(i) else {
             continue;
         };
-        rows[pair.0] = match (pair.1) {
-            let view: root.TypeView => view.as_type(),
-            let row => row,
-        };
+        rows[pair.0] = pair.1.as_type();
     }
     rows
 }
 
-/// (internal) Shallow copy of an optional `map<string, string>`, defaulting to `{}`.
-function _copy_string_map(other: map<string, string>?) -> map<string, string> throws never {
-    let copied: map<string, string> = {};
-    if let src: map<string, string> = other {
-        // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
-        for (let i = 0; i < src.length(); i += 1) {
-            let pair: (string, string) = src._entry_at(i) else {
-                continue;
-            };
-            copied[pair.0] = pair.1;
-        }
-    }
-    copied
-}
-
 /// The closed set of reflection views for a runtime `type` value.
 type TypeKind = root.Class
+    | root.GenericClass
     | root.Enum
+    | root.EnumVariant
     | root.Union
     | root.Literal
     | root.Array
     | root.Map
     | root.Interface
+    | root.GenericInterface
     | root.Primitive
     | root.Function
     | root.Tuple
@@ -466,7 +423,15 @@ class Package {
     _inner: unknown,
 
     /// The package lexically enclosing this call site.
-    builtin function current() -> Package throws never
+    //baml:trust_me_bro
+    inline function current() -> Package throws never {
+        `
+            bb0: {
+                _0 = site_package();
+                return;
+            }
+        `
+    }
 
     /// The program's root package: the one the host loaded, whichever
     /// package the call is written in.
@@ -494,14 +459,12 @@ class Package {
         Package._finish(artifact, packages)
     }
 
-    //baml:effects none
     //rust:async
     rust function _compile(
         files: map<string, string>,
         packages: map<string, Package>,
     ) -> CompileArtifact throws root.errors.CompilationError
 
-    //baml:dispatches none
     //rust:allow_object_writes
     //rust:async
     rust function _finish(artifact: CompileArtifact, packages: map<string, Package>) -> Package
@@ -515,8 +478,10 @@ class Package {
     ///
     /// - `reflect.errors.NotFound` if the package exports no class called
     ///   `name`.
-    function get_class(self, name: string) -> root.Class throws root.errors.NotFound {
-        let found: root.Class = self.find_class(name) else {
+    function get_class(self, name: string) -> root.Class | root.GenericClass
+        throws root.errors.NotFound
+    {
+        let found: root.Class | root.GenericClass = self.find_class(name) else {
             throw root.errors.NotFound {
                 message: "no class named " + name + " in this package",
             };
@@ -527,7 +492,7 @@ class Package {
     /// The exported class called `name`, or `null` if the package exports
     /// none.
     //rust:allow_object_writes
-    rust function find_class(self, name: string) -> root.Class? throws never
+    rust function find_class(self, name: string) -> (root.Class | root.GenericClass)? throws never
 
     /// The exported enum called `name`. A name the package exports as some
     /// other kind of declaration is a miss. `find_enum` returns `null` instead
@@ -558,8 +523,10 @@ class Package {
     ///
     /// - `reflect.errors.NotFound` if the package exports no interface called
     ///   `name`.
-    function get_interface(self, name: string) -> root.Interface throws root.errors.NotFound {
-        let found: root.Interface = self.find_interface(name) else {
+    function get_interface(self, name: string) -> root.Interface | root.GenericInterface
+        throws root.errors.NotFound
+    {
+        let found: root.Interface | root.GenericInterface = self.find_interface(name) else {
             throw root.errors.NotFound {
                 message: "no interface named " + name + " in this package",
             };
@@ -570,7 +537,8 @@ class Package {
     /// The exported interface called `name`, or `null` if the package exports
     /// none.
     //rust:allow_object_writes
-    rust function find_interface(self, name: string) -> root.Interface? throws never
+    rust function find_interface(self, name: string) -> (root.Interface | root.GenericInterface)?
+        throws never
 
     /// A package that exports everything this one does, plus `types` under
     /// the given names, for a later `Package.compile` to mount: a bare class,
@@ -635,7 +603,7 @@ class Package {
 
     /// Exported class types, keyed by package-local name.
     //rust:allow_object_writes
-    rust function classes(self) -> map<string, root.Class> throws never
+    rust function classes(self) -> map<string, root.Class | root.GenericClass> throws never
 
     /// Exported enum types, keyed by package-local name.
     //rust:allow_object_writes
@@ -643,7 +611,8 @@ class Package {
 
     /// Exported interface types, keyed by package-local name.
     //rust:allow_object_writes
-    rust function interfaces(self) -> map<string, root.Interface> throws never
+    rust function interfaces(self) -> map<string, root.Interface | root.GenericInterface>
+        throws never
 
     /// Exported free-function signatures, keyed by package-local name.
     //rust:allow_object_writes
@@ -709,7 +678,6 @@ class Package {
 /// (internal) Structural error rendering that keeps `reflect` a root
 /// package. This is the dependency-free counterpart of `string.from`: its VM
 /// implementation shares the same renderer without importing `baml`.
-//baml:dispatches to_string
 //rust:allow_object_writes
 //rust:async
 rust function _render_cause(value: unknown) -> string throws never
@@ -733,7 +701,6 @@ rust function signature(f: AnyFunction) -> Signature throws never
 /// results and an exhaustive catch; a bare `AnyFunction` returns `unknown`
 /// and throws `unknown` (which covers `InvalidArgumentError` and
 /// `reflect.errors.CompilationError`).
-//baml:dispatches none
 //rust:allow_object_writes
 //rust:async
 rust function call_any<R, E>(

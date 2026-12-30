@@ -4,11 +4,10 @@
 // `TypeView` methods. None of these need `.as_type()`.
 
 /// An item of a tag list.
+@sap.Alias(name = "Entry")
+@sap.Description(text = "One item")
 class Item {
     label: string,
-
-    @@sap.Alias("Entry")
-    @@sap.Description("One item")
 }
 
 class Note {
@@ -66,7 +65,7 @@ test "a class kind and an array of it are field types" {
         "Tags",
         {
             "items": item.array(),
-            "first": item.meta(description = "the first item"),
+            "first": item,
             "mood": mood_enum().optional(),
         },
     );

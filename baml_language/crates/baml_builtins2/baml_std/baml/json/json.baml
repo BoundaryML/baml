@@ -9,7 +9,7 @@
 /// Reach an arm with `match`, or hand the value to `to<T>`.
 ///
 /// A class's own JSON shape is set with the `@json` attributes: `@json.rename`,
-/// `@json.flatten`, `@json.fallback` and `@@json.omit_nulls`.
+/// `@json.flatten`, `@json.fallback` and `@json.omit_nulls`.
 type json = null | bool | int | bigint | float | string | json[] | map<string, json>;
 
 /// Which names a class's fields and an enum's variants go by in JSON.
@@ -143,7 +143,6 @@ function decode<T>(s: string, naming: Naming = Naming.Declared) -> T
 
 /// (internal) `decode<T>`, with `naming` as a flag: aliased names when
 /// `aliased` holds.
-//baml:dispatches from_json
 //baml:trust_me_bro
 function _decode<T>(s: string, aliased: bool) -> T throws ParseError | DecodeError {
     `
@@ -201,7 +200,6 @@ function stringify(
 
 /// (internal) `stringify`, with `naming` as a flag: aliased names when
 /// `aliased` holds.
-//baml:dispatches to_json
 //baml:trust_me_bro
 function _stringify(value: unknown, aliased: bool, indent: int | string, omit_nulls: bool) -> string
     throws SerializationError
@@ -259,7 +257,6 @@ function from(value: unknown, naming: Naming = Naming.Declared, omit_nulls: bool
 
 /// (internal) `from`, with `naming` as a flag: aliased names when `aliased`
 /// holds.
-//baml:dispatches to_json
 //baml:trust_me_bro
 function _from(value: unknown, aliased: bool, omit_nulls: bool) -> json throws SerializationError {
     `
@@ -347,7 +344,6 @@ function to<T>(j: json, naming: Naming = Naming.Declared) -> T throws DecodeErro
 
 /// (internal) `to<T>`, with `naming` as a flag: aliased names when `aliased`
 /// holds.
-//baml:dispatches from_json
 //baml:trust_me_bro
 function _to<T>(j: json, aliased: bool) -> T throws DecodeError {
     `
@@ -601,7 +597,7 @@ function path_or<T>(j: json, selector: string, default: T) -> T throws never {
 /// of `t` would take.
 ///
 /// The schema describes what a model writes. A type that implements
-/// `sap.FromLlmOutput` is described as its `Shape`, with its `@@description`
+/// `sap.FromLlmOutput` is described as its `Shape`, with its `@description`
 /// as the `description`; its fields and its `///` docs are left out. So a
 /// `baml.time.Instant` field is a string, the form `sap.coerce` reads.
 /// The schema does not describe what `baml.json.from` writes when a type
@@ -672,11 +668,5 @@ function path_or<T>(j: json, selector: string, default: T) -> T throws never {
 function schema(t: reflect.Type, naming: Naming = Naming.Declared) -> json
     throws root.errors.Unsupported
 {
-    _schema(t, _aliased(naming))
+    _build_schema(t, naming)
 }
-
-/// `schema`, with `naming` as a flag: aliased names when `aliased` holds.
-//baml:effects none
-//rust:async
-rust "std_json" function _schema(t: reflect.Type, aliased: bool) -> json
-    throws root.errors.Unsupported

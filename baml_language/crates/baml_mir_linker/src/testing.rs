@@ -450,7 +450,8 @@ pub fn interface(
                 default,
             })
             .collect(),
-        structural_default: None,
+        tuple_compare_default: None,
+        default_impl: None,
     })
 }
 
@@ -496,6 +497,7 @@ pub fn meta(name: &str) -> BcuMeta {
         compiler_version: COMPILER_VERSION.to_owned(),
         dependencies: Dependencies::default(),
         rows: PackageInterface::default(),
+        inline_mir: baml_bcu::InlineMirSection::default(),
     }
 }
 
@@ -602,6 +604,7 @@ pub fn linked_program(
                 compiler_version: String::new(),
                 dependencies: Dependencies::default(),
                 rows: PackageInterface::default(),
+                inline_mir: baml_bcu::InlineMirSection::default(),
             },
             file_range: 0..0,
             type_def_range: len(type_defs.len()),
@@ -619,6 +622,7 @@ pub fn linked_program(
         funcs: funcs.into_iter().map(|f| (pkg, f)).collect(),
         impl_rules: Vec::new(),
         well_known_types: Vec::new(),
+        has_stub_packages: false,
     }
 }
 

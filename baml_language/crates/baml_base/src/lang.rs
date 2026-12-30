@@ -3,8 +3,8 @@
 //! Every package is an anonymous [`SourceRoot`]; names live on dependency
 //! edges. The stdlib's packages are nevertheless known to the compiler itself
 //! — `baml` declares the builtin companions and the panic classes, `reflect`
-//! the sealed reflection views, `ai` what an LLM function lowers to, a
-//! provider package the client a `"provider/model"` shorthand constructs —
+//! the sealed reflection views, `ai` what a prompt template lowers to, a
+//! provider package the client a `"provider/model"` string resolves to —
 //! the way rustc knows `core` and `std`. The compiler refers to them by
 //! [`LangPackage`], and the database records which root each one was
 //! installed at in a [`LangRoots`]. The manifest name is consulted at
@@ -46,8 +46,8 @@ pub enum LangPackage {
     /// Reflection: `reflect.Type`, `reflect.AnyFunction`, `reflect.AnyClass`
     /// and the sealed `reflect.<Kind>` views.
     Reflect,
-    /// LLM functions and clients; the `client:` desugar and prompt lowering
-    /// name its declarations.
+    /// LLM specs, clients and agents; prompt template lowering names its
+    /// declarations.
     Ai,
     /// The `log` package, whose `info`/`debug`/`warn`/`error` are the
     /// compiler intrinsics MIR lowers to log statements.
@@ -168,6 +168,38 @@ impl LangPackage {
             | Self::Vercel
             | Self::ClaudeCode
             | Self::Codex => false,
+        }
+    }
+
+    /// Default BEP-092 Rust crate name for a bare `rust function` or
+    /// `rust class` in this language package when no explicit `"..."` crate
+    /// string is written.
+    ///
+    /// - `baml` is split across many `std_*` crates, so every `rust` item
+    ///   there names its crate explicitly (`None`).
+    /// - `reflect`, `ai`, and `trace` declare bare runtime intrinsics and
+    ///   untagged builtins (`None`).
+    /// - Single-crate language packages backed by a `std_<pkg>` crate
+    ///   (currently `sap` -> `"std_sap"`) default to their own crate so their
+    ///   sources can write plain `rust function` / `rust class`.
+    pub const fn default_rust_crate(self) -> Option<&'static str> {
+        match self {
+            Self::Sap => Some("std_sap"),
+            Self::Baml
+            | Self::Reflect
+            | Self::Ai
+            | Self::Log
+            | Self::Trace
+            | Self::Testing
+            | Self::Assert
+            | Self::Openai
+            | Self::Anthropic
+            | Self::Typesafeai
+            | Self::Google
+            | Self::Aws
+            | Self::Vercel
+            | Self::ClaudeCode
+            | Self::Codex => None,
         }
     }
 }
@@ -456,5 +488,19 @@ mod tests {
             );
         }
         assert_eq!(LangPackage::from_manifest_name("user"), None);
+    }
+
+    #[test]
+    fn default_rust_crate_only_applies_to_single_crate_lang_packages() {
+        assert_eq!(LangPackage::Sap.default_rust_crate(), Some("std_sap"));
+        for package in [
+            LangPackage::Baml,
+            LangPackage::Reflect,
+            LangPackage::Ai,
+            LangPackage::Trace,
+            LangPackage::Log,
+        ] {
+            assert_eq!(package.default_rust_crate(), None, "{package:?}");
+        }
     }
 }

@@ -794,23 +794,6 @@ fn render_describe_function_with_docstring() {
     insta::assert_snapshot!(output);
 }
 
-#[test]
-fn describe_shows_what_calling_a_function_can_do() {
-    let db = make_db(&[(
-        "io.baml",
-        "function load(p: string) -> string {\n    baml.fs.read(p)\n}\n\nfunction apply(cb: () -> int) -> int {\n    cb()\n}\n",
-    )]);
-    let files = baml_compiler2_hir::compiler2_all_files(&db);
-    for (name, effects) in [
-        ("load", "effects: FsRead"),
-        ("apply", "effects: whatever `cb` does"),
-    ] {
-        let descs = baml_ide::describe(&db, package(&db), &files, name);
-        let output = capture_description(&db, &descs[0], 30);
-        assert_eq!(output.lines().nth(1), Some(effects), "{output}");
-    }
-}
-
 // ── Dot-notation describe_by_definition tests ───────────────────────────────
 
 #[test]
@@ -1713,12 +1696,6 @@ fn render_keyword_cleanup() {
 }
 
 #[test]
-fn render_keyword_playground() {
-    let output = capture_keyword("playground");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
 fn render_keyword_baml_sdk() {
     let output = capture_keyword("baml_sdk");
     insta::assert_snapshot!(output);
@@ -1763,14 +1740,7 @@ fn dispatch_language_topic_resolves_to_keyword() {
     // Language/SDK + pattern topics and CLI-command topics route to keyword
     // docs, not package resolution.
     let db = simple_project();
-    for name in [
-        "python",
-        "typescript",
-        "baml_sdk",
-        "patterns",
-        "pattern",
-        "playground",
-    ] {
+    for name in ["python", "typescript", "baml_sdk", "patterns", "pattern"] {
         assert!(
             matches!(
                 dispatch(&db, package(&db), name),
@@ -1798,9 +1768,8 @@ fn dispatch_schema_attributes_and_intrinsic_types_resolve_to_topics() {
 #[test]
 fn render_schema_attribute_topic() {
     let output = capture_keyword("alias");
-    assert!(output.contains("Overrides the serialized and parsed name"));
-    assert!(output.contains(r#"@alias("name")"#));
-    assert!(output.contains(r#"@@alias("name")"#));
+    assert!(output.contains("Overrides the prompt and parsed name"));
+    assert!(output.contains(r#"@sap.Alias(name = "...")"#));
 }
 
 #[test]

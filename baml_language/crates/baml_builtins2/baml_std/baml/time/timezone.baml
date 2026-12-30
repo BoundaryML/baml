@@ -218,7 +218,6 @@ class TimeZoneOffset {
 /// - `baml.panics.HostUnavailable` if the host provides no timezone database at
 ///   all. Nothing the caller could have done differently, so it takes the panic
 ///   channel rather than the error one.
-//baml:effects Clock
 //rust:async
 rust "std_time" function system_timezone() -> string throws root.errors.Io
 
@@ -244,7 +243,6 @@ rust "std_time" function system_timezone() -> string throws root.errors.Io
 ///
 /// - `baml.panics.HostUnavailable` if timezone data is unavailable. `throws
 ///   never` still holds: this is the panic channel, not the error one.
-//baml:effects Clock
 //rust:async
 rust "std_time" function _tz_offset_at(timezone: string, at_ns: bigint) -> int? throws never
 
@@ -276,7 +274,6 @@ rust "std_time" function _tz_offset_at(timezone: string, at_ns: bigint) -> int? 
 /// # Panics
 ///
 /// - `baml.panics.HostUnavailable` if timezone data is unavailable.
-//baml:effects Clock
 //rust:async
 rust "std_time" function _tz_to_instant(
     timezone: string,

@@ -1,5 +1,6 @@
 import { query, mutation } from "./_generated/server";
 import { v } from "convex/values";
+import { requireServerSecret } from "./serverSecret";
 import { userStance } from "./schema";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -164,6 +165,7 @@ export const getHistoricalStances = query({
 
 export const setStance = mutation({
   args: {
+    secret: v.string(),
     bepId: v.id("beps"),
     versionId: v.id("bepVersions"),
     userId: v.id("users"),
@@ -171,6 +173,7 @@ export const setStance = mutation({
     comment: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const now = Date.now();
 
     // Check if stance already exists for this user/version combination
@@ -206,9 +209,11 @@ export const setStance = mutation({
 
 export const removeStance = mutation({
   args: {
+    secret: v.string(),
     stanceId: v.id("userStances"),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     await ctx.db.delete(args.stanceId);
   },
 });

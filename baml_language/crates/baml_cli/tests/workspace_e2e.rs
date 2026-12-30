@@ -3,8 +3,6 @@
 mod common;
 use std::{path::Path, process::Command};
 
-use common::git;
-
 fn write(dir: &Path, path: &str, text: &str) {
     let path = dir.join(path);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -84,6 +82,7 @@ fn run(dir: &Path, from: &str, args: &[&str]) -> (i32, String, String) {
 }
 
 /// The tests `baml test --list` prints, as `package id`.
+#[cfg(not(windows))]
 fn listed(dir: &Path, from: &str, args: &[&str]) -> Vec<String> {
     let mut command = vec!["test", "--list"];
     command.extend(args);
@@ -101,6 +100,7 @@ fn listed(dir: &Path, from: &str, args: &[&str]) -> Vec<String> {
     tests
 }
 
+#[cfg(not(windows))]
 #[test]
 fn test_runs_the_packages_it_is_pointed_at() {
     let tmp = tempfile::tempdir().unwrap();
@@ -126,6 +126,7 @@ fn test_runs_the_packages_it_is_pointed_at() {
     assert!(stderr.contains("3 passed, 0 failed, 3 total"), "{stderr}");
 }
 
+#[cfg(not(windows))]
 #[test]
 fn a_profile_applies_where_it_exists() {
     let tmp = tempfile::tempdir().unwrap();
@@ -155,6 +156,7 @@ fn a_profile_applies_where_it_exists() {
     assert!(stderr.contains("[test.profiles.nope]"), "{stderr}");
 }
 
+#[cfg(not(windows))]
 #[test]
 fn json_results_name_the_package() {
     let tmp = tempfile::tempdir().unwrap();
@@ -184,6 +186,7 @@ fn json_results_name_the_package() {
     assert_eq!(names, ["desk", "search"]);
 }
 
+#[cfg(not(windows))]
 #[test]
 fn a_failure_in_one_package_fails_the_run() {
     let tmp = tempfile::tempdir().unwrap();
@@ -201,31 +204,6 @@ fn a_failure_in_one_package_fails_the_run() {
 }
 
 #[test]
-fn since_covers_the_packages_a_package_uses() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
-    create_workspace(dir);
-    git(dir, &["init", "--quiet", "--initial-branch=main"]);
-    git(dir, &["add", "."]);
-    git(dir, &["commit", "--quiet", "-m", "base"]);
-    let since = ["--since", "HEAD", "--incremental"];
-    // The tests of a package that uses others are never narrowed.
-    assert_eq!(listed(dir, "", &since), ["desk root::same"]);
-
-    write(
-        dir,
-        "packages/auth/baml_src/oauth/greet.baml",
-        "function greet(name: string) -> string {\n    \"hello \" + name\n}\n",
-    );
-    assert_eq!(listed(dir, "", &since), ["desk root::same"]);
-    let (_, _, stderr) = run(dir, "", &[&["test", "--list"][..], &since].concat());
-    assert!(
-        stderr.contains("greet.baml` changed, in a package this one uses"),
-        "{stderr}"
-    );
-}
-
-#[test]
 fn run_acts_on_one_package() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -236,7 +214,7 @@ fn run_acts_on_one_package() {
         ("apps/desk", &["run", "main"]),
     ] {
         let (code, stdout, stderr) = run(dir, from, args);
-        assert_eq!((code, stdout.trim()), (0, "\"hi ada\""), "{stderr}");
+        assert_eq!((code, stdout.trim()), (0, "hi ada"), "{stderr}");
     }
     for args in [
         &["run", "main"][..],
@@ -361,6 +339,7 @@ fn generate_does_not_offer_to_delete_the_client_of_another_package() {
     assert!(!stderr.contains("clients/baml_sdk"), "{stderr}");
 }
 
+#[cfg(not(windows))]
 fn json_summary(dir: &Path, args: &[&str]) -> serde_json::Value {
     let args = [&["test", "--output-format", "json"], args].concat();
     let (code, stdout, stderr) = run(dir, "", &args);
@@ -370,6 +349,7 @@ fn json_summary(dir: &Path, args: &[&str]) -> serde_json::Value {
 }
 
 /// A package that doesn't compile fails the run, in the summary as well.
+#[cfg(not(windows))]
 #[test]
 fn the_summary_says_that_a_package_could_not_be_tested() {
     let tmp = tempfile::tempdir().unwrap();
@@ -391,6 +371,7 @@ fn the_summary_says_that_a_package_could_not_be_tested() {
 
 /// Stopping at the first failure leaves the tests of later packages out, and
 /// the summary doesn't claim to know how many there are.
+#[cfg(not(windows))]
 #[test]
 fn stopping_early_says_that_tests_were_skipped() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1166,6 +1147,7 @@ fn a_package_inside_a_package_is_created_next_to_it_instead() {
     assert!(dir.join("packages/inner/baml.toml").is_file());
 }
 
+#[cfg(not(windows))]
 #[test]
 fn files_that_are_not_read_are_warned_about_once() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1186,21 +1168,15 @@ fn files_that_are_not_read_are_warned_about_once() {
     }
 }
 
-/// What every test run of a workspace would say is left out, and an error in a
-/// package that others use is printed once.
+/// An error in a package that others use is printed once.
+#[cfg(not(windows))]
 #[test]
 fn test_output_has_no_repetition() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     create_workspace(dir);
-    git(dir, &["init", "-q"]);
-    git(dir, &["add", "."]);
-    git(dir, &["commit", "-qm", "base"]);
     let (code, _, stderr) = run(dir, "", &["test"]);
     assert_eq!(code, 0, "{stderr}");
-    assert!(!stderr.contains("cannot be narrowed"), "{stderr}");
-    let (_, _, stderr) = run(dir, "", &["test", "--since", "HEAD"]);
-    assert_eq!(stderr.matches("cannot be narrowed").count(), 1, "{stderr}");
 
     // `search` has a `greet.baml` too, so both need their folders.
     write(dir, "packages/search/baml_src/oauth/greet.baml", "");

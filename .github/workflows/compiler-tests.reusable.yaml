@@ -39,12 +39,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
+          # A Trunk runner starts from a warm checkout of main with a built
           # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
+      # baml_artifact's build script tracks HEAD and refs/heads/main. The
       # checkout rewrites both, which makes cargo rebuild every crate that
       # depends on baml_artifact. Backdate the refs so the warm target/ tree
       # stays fresh, and stamp the SHA that the warm tree was built from.
@@ -55,14 +55,12 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          for ref in refs/heads/canary refs/heads/main; do
-            if ! git show-ref --verify --quiet "${ref}"; then
-              b="${basis:-$(git rev-parse HEAD)}"
-              git update-ref "${ref}" "${b}"
-              echo "recreated ${ref} at ${b}"
-            fi
-            p+=("$(git rev-parse --git-path "${ref}")")
-          done
+          if ! git show-ref --verify --quiet refs/heads/main; then
+            b="${basis:-$(git rev-parse HEAD)}"
+            git update-ref refs/heads/main "${b}"
+            echo "recreated refs/heads/main at ${b}"
+          fi
+          p+=("$(git rev-parse --git-path refs/heads/main)")
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -118,16 +116,17 @@ jobs:
       # Skips the ~68 legacy VM integration binaries in `baml_tests`, legacy
       # VM/pack-host CLI tests (`baml_corpus`, `pack_e2e`, `embedded_telemetry_e2e`,
       # `boundary_telemetry_e2e`, `telemetry_recording_e2e`, `signal_e2e`,
-      # `signal_forwarding_e2e`, `wrapper_command_context_e2e`), and WASM suites
+      # `signal_forwarding_e2e`, `wrapper_command_context_e2e`), WASM suites
       # (`wasm_e2e`, `pack_wasm_e2e`, `wasm_differential_e2e`, which run in
-      # `wasm-backend-e2e`).
+      # `wasm-backend-e2e`), and live native SDK E2E suites (`native_sdk_e2e`,
+      # `native_go_e2e`, `native_sdk_run`, which run in `native-sdk-e2e`).
       - name: "Run compiler, CLI, and snapshot tests"
         if: inputs.run-compiler-tests
         env:
           INSTA_UPDATE: "no"
         run: >-
           cargo nextest run --all-features -p baml_tests -p baml_cli
-          -E '(package(=baml_tests) & (kind(lib) | binary(=artifact_determinism) | binary(=backtick_fmt_value_preservation) | binary(=baml_src) | binary(=bcu_e2e) | binary(=cranelift_e2e) | binary(=graft_gates) | binary(=hir_ty_package_interface) | binary(=incremental_typing_repro) | binary(=interface_row_gates) | binary(=native_codegen_e2e) | binary(=switch_tables) | binary(=uncalled_function_condition))) | (package(=baml_cli) & not (binary(=baml_corpus) | binary(=pack_e2e) | binary(=embedded_telemetry_e2e) | binary(=boundary_telemetry_e2e) | binary(=telemetry_recording_e2e) | binary(=signal_e2e) | binary(=signal_forwarding_e2e) | binary(=wrapper_command_context_e2e) | binary(=pack_wasm_e2e) | binary(=wasm_differential_e2e)))'
+          -E '(package(=baml_tests) & (kind(lib) | binary(=artifact_determinism) | binary(=backtick_fmt_value_preservation) | binary(=cranelift_e2e) | binary(=hir_ty_package_interface) | binary(=incremental_typing_repro) | binary(=interface_row_gates) | binary(=native_codegen_e2e) | binary(=uncalled_function_condition))) | (package(=baml_cli) & not (binary(=baml_corpus) | binary(=boundary_telemetry_e2e) | binary(=telemetry_recording_e2e) | binary(=signal_e2e) | binary(=signal_forwarding_e2e) | binary(=wrapper_command_context_e2e) | binary(=pack_wasm_e2e) | binary(=wasm_differential_e2e) | binary(=native_sdk_e2e) | binary(=native_go_e2e) | binary(=native_sdk_run)))'
         working-directory: baml_language
 
       - name: "Check for snapshot changes"

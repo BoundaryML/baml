@@ -361,7 +361,7 @@ fn recursive_functions_tracked<'db>(
     let Ok(resolver) = BcuResolver::new(db, root, module) else {
         return FxHashMap::default();
     };
-    let functions = baml_compiler2_hir::package::package_functions(db, root);
+    let functions = crate::bcu::bcu_declared_functions(db, root);
     let mut index: FxHashMap<FunctionLoc<'db>, usize> =
         FxHashMap::with_capacity_and_hasher(functions.len(), FxBuildHasher);
     for (i, &function) in functions.iter().enumerate() {
@@ -440,7 +440,7 @@ pub(crate) fn can_summarize(
     // A hot swap can replace any user function with another body (one that
     // leaks its arguments, say), so with swapping on only the stdlib, which
     // cannot be swapped, is safe to look through.
-    if baml_env::hotswap_enabled() {
+    if db.compiler_flags().hot_swap {
         return root.kind(db) == SourceRootKind::Stdlib;
     }
     root == caller || root.kind(db) == SourceRootKind::Stdlib
@@ -782,9 +782,9 @@ fn describe<'db>(
     if let Some(statement) = statement {
         return match &block.statements[statement].kind {
             StatementKind::Intrinsic {
-                op: IntrinsicOp::Log(_),
+                op: IntrinsicOp::KeepAlive,
                 ..
-            } => "logged".into(),
+            } => "keep_alive".into(),
             StatementKind::Intrinsic { .. } => "trace hook".into(),
             StatementKind::FreshCell { .. } => "captured by a closure".into(),
             StatementKind::Assign {
@@ -1439,13 +1439,14 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
                 self.mark_shared(node);
             }
             StatementKind::Intrinsic { op, args } => match op {
-                // Logged data goes to the runtime.
-                IntrinsicOp::Log(_) | IntrinsicOp::ApplyTraceHook => {
+                IntrinsicOp::ApplyTraceHook => {
                     for arg in args {
                         self.leak(arg);
                     }
                 }
-                IntrinsicOp::BindType { .. } | IntrinsicOp::BuiltinTraceHook(_) => {}
+                IntrinsicOp::BindType { .. }
+                | IntrinsicOp::BuiltinTraceHook(_)
+                | IntrinsicOp::KeepAlive => {}
             },
             StatementKind::VirtualFieldStore {
                 receiver, value, ..
@@ -1528,7 +1529,8 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
             | Rvalue::MakeVirtualFunction { .. }
             | Rvalue::MakeGenericFunction { .. }
             | Rvalue::LoadType { .. }
-            | Rvalue::CurrentPackage
+            | Rvalue::Site(_)
+            | Rvalue::PackageConst(_)
             | Rvalue::TraceHookSettings { .. } => Some(self.shared()),
             // Scalars, or a fresh immutable string or bigint, which no access
             // site synchronizes on.

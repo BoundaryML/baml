@@ -15,6 +15,7 @@
 //!   `SourceRoot`, `SourceFile`, `baml_base::Span`, `DeclName`, `ClassRef`,
 //!   `EnumRef`, `InterfaceRef`, `AliasRef`, `GlobalRef`, and `FunctionRef`.
 
+mod expand_inline;
 mod intern;
 mod lookup;
 mod lower;
@@ -34,10 +35,12 @@ use baml_compiler2_hir_ty::{
     impls::{ResolvedImplFacts, impl_facts},
 };
 use baml_type::DeclName;
+pub use expand_inline::export_inline_mir_for_bmeta;
 pub use intern::ModuleInterner;
 pub use lookup::{BcuLookup, ResolvedFunc};
+pub(crate) use lower::bcu_declared_functions;
 pub use lower::{func_id_for_function, lower_package, lower_package_local};
-pub(crate) use remap::remap_mir_body;
+pub(crate) use remap::{remap_inline_scopes, remap_mir_body};
 pub use resolve::{BcuResolveError, BcuResolver};
 use rustc_hash::FxHashSet;
 
@@ -45,14 +48,16 @@ use crate::{RuntimeLowering, bound_sort_key_decl, tir2_to_template};
 
 pub(super) fn bcu_function_origin(
     is_builtin: bool,
+    is_language_internal: bool,
     origin: baml_compiler2_ast::FunctionOrigin,
 ) -> bcu_mir::FunctionOrigin {
-    if is_builtin {
+    if is_language_internal {
+        bcu_mir::FunctionOrigin::Internal
+    } else if is_builtin {
         bcu_mir::FunctionOrigin::Builtin
     } else {
         match origin {
             baml_compiler2_ast::FunctionOrigin::UserDefined => bcu_mir::FunctionOrigin::UserDefined,
-            baml_compiler2_ast::FunctionOrigin::Companion => bcu_mir::FunctionOrigin::Companion,
             baml_compiler2_ast::FunctionOrigin::Internal
             | baml_compiler2_ast::FunctionOrigin::TestInitializer => {
                 bcu_mir::FunctionOrigin::Internal

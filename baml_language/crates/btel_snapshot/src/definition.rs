@@ -36,7 +36,7 @@
 //!
 //! After the root tag: a u32 member count, then each member: its kind (0
 //! class, 1 enum), its name, its metadata, then for a class a u32 generic
-//! parameter count, a `@@stream.done` byte and its fields, for an enum its
+//! parameter count, a `@stream.done` byte and its fields, for an enum its
 //! variants, each sequence with a u32 count. Metadata is an optional string
 //! each for the description, alias and docstring, then a u32 count of
 //! `(key, value)` attribute strings. A field is its name, its type, its
@@ -93,7 +93,7 @@ pub struct Class<T, S = String, N = DeclarationName> {
     pub name: N,
     pub type_params: u32,
     pub meta: Meta<S>,
-    /// `@@stream.done`.
+    /// `@stream.done`.
     pub stream_done: bool,
     pub fields: Vec<Field<T, S>>,
 }

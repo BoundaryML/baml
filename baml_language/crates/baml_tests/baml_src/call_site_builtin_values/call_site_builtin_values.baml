@@ -1,53 +1,58 @@
-// First-class values for compiler-lowered builtins (`log.*`,
-// `reflect.Package.current`, `baml.spawn.__spawn`) via synthesized MIR thunks,
-// and demoted native builtins (`reflect.Type.of`, `baml.future.__await_any`).
+// First-class values for builtins: call-site-sensitive `inline function`s
+// (`log.*`, `reflect.Package.current`) require explicit closures to name the
+// captured call site (BEP-105), while non-call-site builtins (`reflect.Type.of`,
+// `baml.spawn.__spawn`, `baml.future.__await_any`) can be used directly.
 
 function apply_log(f: (unknown) -> void throws never) -> void {
     f("value");
 }
 
 function returned_log() -> (unknown) -> void throws never {
-    log.info
+    (data: unknown) -> void { log.info(data) }
 }
 
-function default_log(f: (unknown) -> void throws never = log.warn) -> void {
+function default_log(
+    f: (unknown) -> void throws never = (data: unknown) -> void { log.warn(data) },
+) -> void {
     f("from_default");
 }
 
 test "log_builtins_as_first_class_values" {
-    let info_fn = log.info;
+    let info_fn = (data: unknown) -> void { log.info(data) };
     info_fn("bound");
-    info_fn("named", event_name = "evt");
-    info_fn(data = "kw", event_name = "kw_evt");
+    let info_named_fn = (data: unknown, event_name: string?) -> void {
+        log.info(data, event_name = event_name)
+    };
+    info_named_fn("named", "evt");
+    info_named_fn("kw", "kw_evt");
 
-    let debug_fn = log.debug;
+    let debug_fn = (data: unknown) -> void { log.debug(data) };
     debug_fn("dbg");
 
-    let warn_fn = log.warn;
+    let warn_fn = (data: unknown) -> void { log.warn(data) };
     warn_fn("wrn");
 
-    let err_fn = log.error;
+    let err_fn = (data: unknown) -> void { log.error(data) };
     err_fn("err");
 
-    apply_log(log.info);
+    apply_log((data: unknown) -> void { log.info(data) });
     let r = returned_log();
     r("returned");
     default_log();
 
     let g = () -> void {
-        let l = log.debug;
+        let l = (data: unknown) -> void { log.debug(data) };
         l("inside_lambda");
     };
     g();
 
-    let maybe_log: ((unknown) -> void throws never)? = log.info;
+    let maybe_log: ((unknown) -> void throws never)? = (data: unknown) -> void { log.info(data) };
     maybe_log?.("optional_call");
-    (log.info)("parenthesized");
     assert.is_true(true)
 }
 
 test "reflect_package_current_as_first_class_value" {
-    let current = reflect.Package.current;
+    let current = () -> reflect.Package { reflect.Package.current() };
     assert.equal(current(), reflect.Package.current())
 }
 

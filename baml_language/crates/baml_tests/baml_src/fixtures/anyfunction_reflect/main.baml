@@ -75,25 +75,43 @@ function typed_dispatch(name: string, args: map<string, unknown>) -> Doc[] | str
 }
 
 // A runtime enum, bound as a scoped type, is a legal type argument for the
-// offline LLM companions. This compile model pins the public surface while the
+// parsing and prompt helpers of a spec. This compile model pins the public surface while the
 // executable scenarios in `reflect_call_any.rs` prove rendering and SAP landing.
 const RuntimeEnumClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
 );
 
-function RuntimeClassify<T>(input: string) -> T {
-    client: RuntimeEnumClient
-    prompt: `Choose a category for ${input}.\n${ctx.output_format()}`
+function RuntimeClassify_spec<T>(input: string) -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "RuntimeClassify",
+        target_function: RuntimeClassify<T>,
+        args: { "input": input },
+        default_client: ai.clients.resolve(RuntimeEnumClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Choose a category for ${input}.\n${ctx.output_format()}`,
+    }
 }
 
-function runtime_enum_llm_companions_compile() -> string {
+function RuntimeClassify<T>(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    RuntimeClassify_spec<T>(input = input).call(client = client, on_event = on_event)
+}
+
+function RuntimeClassify_parse<T>(json: string) -> T {
+    sap.parse<T>(json)
+}
+
+function RuntimeClassify_render_prompt<T>(input: string) -> ai.Prompt {
+    RuntimeClassify_spec<T>(input = input).prompt()
+}
+
+function runtime_enum_spec_helpers_compile() -> string {
     let category = reflect.Enum.new("Category", [
-        reflect.Enum.value("RED", alias = "k7", description = "warm"),
+        reflect.Enum.value("RED"),
         "BLUE",
     ])
     let type Category = category;
-    let prompt = RuntimeClassify@render_prompt<Category>("sample").text()
-    let parsed = RuntimeClassify@parse<Category>(`"k7"`)
+    let prompt = RuntimeClassify_render_prompt<Category>("sample").text()
+    let parsed = RuntimeClassify_parse<Category>(`"RED"`)
     return prompt + reflect.Enum.get_value(parsed)
 }

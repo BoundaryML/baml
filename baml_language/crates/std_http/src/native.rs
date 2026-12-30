@@ -148,10 +148,17 @@ pub struct Natives;
 
 pub(crate) enum ResponseBodyState {
     Live(Incoming),
+    /// A response body streamed from a native host sysop override (`HostDelegated`).
+    Host(crate::fetch::BodyState),
     Buffered(Vec<u8>),
     /// A server response built with `Response.new_streaming`.
     Streaming(StreamingBody),
     Consumed,
+}
+
+pub(crate) enum SseBackend {
+    Native(Arc<Mutex<SseInner>>),
+    Host(Arc<Mutex<crate::fetch::SseInner>>),
 }
 
 /// Backs a [`ResponseBodyState::Streaming`] body, as `StreamingBody` backs
@@ -181,13 +188,27 @@ pub mod http {
     pub struct _ResponseBody {
         pub(crate) state: Arc<Mutex<ResponseBodyState>>,
         pub(crate) deadline: Option<Instant>,
+        pub(crate) total_timeout: Option<std::time::Duration>,
     }
 
     impl _ResponseBody {
-        pub(crate) fn from_live(body: Incoming, deadline: Option<Instant>) -> Self {
+        pub(crate) fn from_live(
+            body: Incoming,
+            deadline: Option<Instant>,
+            total_timeout: Option<std::time::Duration>,
+        ) -> Self {
             Self {
                 state: Arc::new(Mutex::new(ResponseBodyState::Live(body))),
                 deadline,
+                total_timeout,
+            }
+        }
+
+        pub(crate) fn from_host(body: crate::fetch::BodyState) -> Self {
+            Self {
+                state: Arc::new(Mutex::new(ResponseBodyState::Host(body))),
+                deadline: None,
+                total_timeout: None,
             }
         }
 
@@ -195,12 +216,13 @@ pub mod http {
             Self {
                 state: Arc::new(Mutex::new(ResponseBodyState::Buffered(bytes))),
                 deadline: None,
+                total_timeout: None,
             }
         }
     }
 
     pub struct _SseState {
-        pub(crate) inner: Arc<Mutex<super::SseInner>>,
+        pub(crate) inner: super::SseBackend,
     }
 
     pub struct _ServerState {
@@ -226,6 +248,7 @@ pub mod http {
                     },
                 ))),
                 deadline: None,
+                total_timeout: None,
             }
         }
     }
@@ -245,6 +268,21 @@ enum HttpRequestError {
         duration: Option<Duration>,
         timeout_type: &'static str,
     },
+}
+
+fn from_fetch_error(err: crate::fetch::HttpRequestError) -> HttpRequestError {
+    match err {
+        crate::fetch::HttpRequestError::Io(message) => HttpRequestError::Io(message),
+        crate::fetch::HttpRequestError::Timeout {
+            message,
+            duration,
+            timeout_type,
+        } => HttpRequestError::Timeout {
+            message,
+            duration,
+            timeout_type,
+        },
+    }
 }
 
 fn origin_key(u: &url::Url) -> (String, Option<String>, Option<u16>) {
@@ -972,6 +1010,32 @@ async fn execute_http_request_with_options(
     connect_timeout: Option<Duration>,
     transport: &RequestTransportOptions,
 ) -> Result<CompletedHttpResponse, HttpRequestError> {
+    match baml_native_rt::sysop::policy(baml_native_rt::sysop::HTTP) {
+        baml_native_rt::sysop::Policy::Native => {}
+        baml_native_rt::sysop::Policy::HostDelegated => {
+            let resp = crate::fetch::execute_http_request(
+                method.as_str(),
+                url_str,
+                headers,
+                body,
+                total_timeout,
+                connect_timeout,
+            )
+            .await
+            .map_err(from_fetch_error)?;
+            return Ok(CompletedHttpResponse {
+                status_code: resp.status_code,
+                headers: resp.headers,
+                url: resp.url,
+                body: crate::http::_ResponseBody::from_host(resp.body),
+            });
+        }
+        baml_native_rt::sysop::Policy::Denied => {
+            return Err(HttpRequestError::Io(
+                "sysop 'http' is disabled by host policy".to_string(),
+            ));
+        }
+    }
     let mut current_url = validate_http_url(&url_str).map_err(HttpRequestError::Io)?;
     let requested = without_credentials(&current_url);
 
@@ -1087,7 +1151,8 @@ async fn execute_http_request_with_options(
                     .iter()
                     .map(|(n, v)| (n.as_str(), v.to_str().unwrap_or(""))),
             );
-            let body_handle = crate::http::_ResponseBody::from_live(resp.into_body(), deadline);
+            let body_handle =
+                crate::http::_ResponseBody::from_live(resp.into_body(), deadline, total_timeout);
 
             return Ok(CompletedHttpResponse {
                 status_code,
@@ -1132,6 +1197,7 @@ fn alloc_http_response<'s>(
 async fn consume_response_bytes(
     state_arc: Arc<Mutex<ResponseBodyState>>,
     deadline: Option<Instant>,
+    total_timeout: Option<Duration>,
 ) -> Result<(Vec<u8>, bool), HttpRequestError> {
     let state = {
         let mut guard = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1152,6 +1218,11 @@ async fn consume_response_bytes(
         ResponseBodyState::Consumed | ResponseBodyState::Streaming(_) => Err(HttpRequestError::Io(
             crate::messages::BODY_CONSUMED.to_string(),
         )),
+        ResponseBodyState::Host(body_state) => {
+            crate::fetch::consume_response_bytes(Arc::new(Mutex::new(body_state)))
+                .await
+                .map_err(from_fetch_error)
+        }
         ResponseBodyState::Live(incoming) => {
             let collect_fut = incoming.collect();
             let collected = if let Some(deadline) = deadline {
@@ -1159,7 +1230,7 @@ async fn consume_response_bytes(
                 if remaining.is_zero() {
                     return Err(HttpRequestError::Timeout {
                         message: "HTTP response body read timed out".to_string(),
-                        duration: None,
+                        duration: total_timeout,
                         timeout_type: "timeout",
                     });
                 }
@@ -1173,7 +1244,7 @@ async fn consume_response_bytes(
                     Err(_) => {
                         return Err(HttpRequestError::Timeout {
                             message: "HTTP response body read timed out".to_string(),
-                            duration: None,
+                            duration: total_timeout,
                             timeout_type: "timeout",
                         });
                     }
@@ -1440,21 +1511,21 @@ impl crate::bindings::http::_ResponseBody::Rust for crate::http::_ResponseBody {
     async fn text(&self) -> Result<String, TextError> {
         let state_arc = Arc::clone(&self.state);
         let deadline = self.deadline;
-        let (bytes, is_buffered) =
-            consume_response_bytes(state_arc, deadline)
-                .await
-                .map_err(|err| match err {
-                    HttpRequestError::Io(message) => TextError::Io(Io::Owned { message }),
-                    HttpRequestError::Timeout {
-                        message,
-                        duration,
-                        timeout_type,
-                    } => TextError::Timeout(Timeout::Owned {
-                        message,
-                        duration: duration.map(duration_to_owned),
-                        timeout_type: timeout_type.to_string(),
-                    }),
-                })?;
+        let total_timeout = self.total_timeout;
+        let (bytes, is_buffered) = consume_response_bytes(state_arc, deadline, total_timeout)
+            .await
+            .map_err(|err| match err {
+                HttpRequestError::Io(message) => TextError::Io(Io::Owned { message }),
+                HttpRequestError::Timeout {
+                    message,
+                    duration,
+                    timeout_type,
+                } => TextError::Timeout(Timeout::Owned {
+                    message,
+                    duration: duration.map(duration_to_owned),
+                    timeout_type: timeout_type.to_string(),
+                }),
+            })?;
 
         if is_buffered {
             String::from_utf8(bytes).map_err(|e| {
@@ -1471,21 +1542,21 @@ impl crate::bindings::http::_ResponseBody::Rust for crate::http::_ResponseBody {
     async fn bytes(&self) -> Result<Vec<u8>, BytesError> {
         let state_arc = Arc::clone(&self.state);
         let deadline = self.deadline;
-        let (bytes, _) =
-            consume_response_bytes(state_arc, deadline)
-                .await
-                .map_err(|err| match err {
-                    HttpRequestError::Io(message) => BytesError::Io(Io::Owned { message }),
-                    HttpRequestError::Timeout {
-                        message,
-                        duration,
-                        timeout_type,
-                    } => BytesError::Timeout(Timeout::Owned {
-                        message,
-                        duration: duration.map(duration_to_owned),
-                        timeout_type: timeout_type.to_string(),
-                    }),
-                })?;
+        let total_timeout = self.total_timeout;
+        let (bytes, _) = consume_response_bytes(state_arc, deadline, total_timeout)
+            .await
+            .map_err(|err| match err {
+                HttpRequestError::Io(message) => BytesError::Io(Io::Owned { message }),
+                HttpRequestError::Timeout {
+                    message,
+                    duration,
+                    timeout_type,
+                } => BytesError::Timeout(Timeout::Owned {
+                    message,
+                    duration: duration.map(duration_to_owned),
+                    timeout_type: timeout_type.to_string(),
+                }),
+            })?;
         Ok(bytes)
     }
 
@@ -1529,7 +1600,13 @@ impl crate::bindings::http::_ResponseBody::Rust for crate::http::_ResponseBody {
 
 impl crate::bindings::http::_SseState::Rust for crate::http::_SseState {
     async fn next(&self) -> Result<Option<String>, NextError> {
-        next_sse_batch(&self.inner).await.map_err(|err| match err {
+        let res = match &self.inner {
+            SseBackend::Native(inner) => next_sse_batch(inner).await,
+            SseBackend::Host(inner) => crate::fetch::next_sse_batch(inner)
+                .await
+                .map_err(from_fetch_error),
+        };
+        res.map_err(|err| match err {
             HttpRequestError::Io(message) => NextError::Io(Io::Owned { message }),
             HttpRequestError::Timeout {
                 message,
@@ -1544,13 +1621,20 @@ impl crate::bindings::http::_SseState::Rust for crate::http::_SseState {
     }
 
     async fn close(&self) {
-        let closed = {
-            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            inner.close();
-            inner.closed.clone()
-        };
-        // Dropping the body is not guaranteed to wake a `next` parked on it.
-        closed.cancel();
+        match &self.inner {
+            SseBackend::Native(inner) => {
+                let closed = {
+                    let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.close();
+                    guard.closed.clone()
+                };
+                // Dropping the body is not guaranteed to wake a `next` parked on it.
+                closed.cancel();
+            }
+            SseBackend::Host(inner) => {
+                inner.lock().unwrap_or_else(PoisonError::into_inner).close();
+            }
+        }
     }
 }
 
@@ -1803,8 +1887,14 @@ async fn read_body_preview(
         &mut *body.state.lock().unwrap_or_else(PoisonError::into_inner),
         ResponseBodyState::Consumed,
     );
-    let ResponseBodyState::Live(mut incoming) = state else {
-        return Ok((Vec::new(), false));
+    let mut incoming = match state {
+        ResponseBodyState::Live(incoming) => incoming,
+        ResponseBodyState::Host(body_state) => {
+            return crate::fetch::consume_response_preview(body_state, limit)
+                .await
+                .map_err(from_fetch_error);
+        }
+        _ => return Ok((Vec::new(), false)),
     };
     let read = async {
         let mut out = Vec::new();
@@ -1835,7 +1925,7 @@ async fn read_body_preview(
             timeout(remaining, read).await.unwrap_or_else(|_| {
                 Err(HttpRequestError::Timeout {
                     message: "HTTP response body read timed out".to_string(),
-                    duration: None,
+                    duration: body.total_timeout,
                     timeout_type: "timeout",
                 })
             })
@@ -1860,22 +1950,24 @@ fn alloc_sse_stream<'s>(
     let r_headers = builder.finish();
     let r_url = gc.alloc_str(&resp.url);
     let deadline = resp.body.deadline;
-    let incoming = match std::mem::replace(
+    let body_state = std::mem::replace(
         &mut *resp
             .body
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner),
         ResponseBodyState::Consumed,
-    ) {
-        ResponseBodyState::Live(incoming) => Some(incoming),
-        _ => None,
-    };
+    );
     let content_type = crate::sse::content_type_header(&resp.headers);
-    let inner = match incoming {
-        Some(incoming) => SseInner::new(incoming, content_type, deadline, total_timeout),
-        // `open_sse` only returns live bodies; an empty stream otherwise.
-        None => SseInner {
+    let inner = match body_state {
+        ResponseBodyState::Live(incoming) => SseBackend::Native(Arc::new(Mutex::new(
+            SseInner::new(incoming, content_type, deadline, total_timeout),
+        ))),
+        ResponseBodyState::Host(host_body) => SseBackend::Host(Arc::new(Mutex::new(
+            crate::fetch::SseInner::new(host_body, content_type),
+        ))),
+        // `open_sse` only returns live or host bodies; an empty stream otherwise.
+        _ => SseBackend::Native(Arc::new(Mutex::new(SseInner {
             body: None,
             deadline: None,
             total_timeout: None,
@@ -1885,11 +1977,9 @@ fn alloc_sse_stream<'s>(
             error: None,
             reader: Arc::default(),
             closed: CancellationToken::new(),
-        },
+        }))),
     };
-    let state = crate::http::_SseState {
-        inner: Arc::new(Mutex::new(inner)),
-    };
+    let state = crate::http::_SseState { inner };
     let r_state = SseStateBindings::instance(gc, state);
     let local = SseStream::alloc(gc, r_url, resp.status_code, r_headers, r_state);
     gc.promote(local)
@@ -1901,6 +1991,7 @@ mod tests {
     extern crate bex2_runtime;
 
     use std::{
+        collections::HashSet,
         future::Future,
         net::Shutdown,
         ptr,
@@ -2643,26 +2734,28 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         );
     }
 
-    /// Requests with the same connect limit share one keep-alive connection
+    /// Requests with the same connect limit share keep-alive connections
     /// whatever their total limits; a different connect limit gets its own;
     /// a response body dropped unread does not wedge the pool.
+    ///
+    /// Not that sequential requests use ONE connection: the pool takes a
+    /// connection back in a task of its own, and a request that starts before
+    /// that task runs opens another.
     #[test]
     fn pooled_connections_are_shared_per_connect_limit() {
-        let (accepted_same, accepted_other, accepted_after_drop) = run_on_bex_scheduler(2, async {
+        let (first_limit, other_limit, after_drop) = run_on_bex_scheduler(2, async {
             let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let accepted = Arc::new(AtomicUsize::new(0));
-            let accepted_bg = Arc::clone(&accepted);
+            // Answers every request with the number of the connection it came on.
             let server = spawn_native(async move {
-                loop {
+                for connection in 0usize.. {
                     let Ok((stream, _)) = listener.accept().await else {
                         return;
                     };
-                    accepted_bg.fetch_add(1, Ordering::AcqRel);
                     let conn = spawn_native(async move {
-                        let service = hyper::service::service_fn(|_req| async {
+                        let service = hyper::service::service_fn(|_req| async move {
                             Ok::<_, std::convert::Infallible>(HttpResponse::new(Full::new(
-                                HyperBytes::from_static(b"ok"),
+                                HyperBytes::from(connection.to_string()),
                             )))
                         });
                         let _ = hyper::server::conn::http1::Builder::new()
@@ -2686,38 +2779,45 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                     &transport,
                 )
             };
-            let text = |resp: Result<CompletedHttpResponse, HttpRequestError>| async move {
-                let resp = resp.unwrap_or_else(|_| panic!("pooled request failed"));
-                resp.body.text().await.unwrap()
+            // The connections that served requests with this connect limit, each
+            // with a total limit of its own, up to the first one used again.
+            let until_reused = |connect: u64| {
+                let send = &send;
+                async move {
+                    let mut used = HashSet::new();
+                    for total in 5..105 {
+                        let resp = send(total, connect)
+                            .await
+                            .unwrap_or_else(|_| panic!("pooled request failed"));
+                        if !used.insert(resp.body.text().await.unwrap()) {
+                            return Some(used);
+                        }
+                    }
+                    None
+                }
             };
 
-            for total in [5, 7, 9] {
-                assert_eq!(text(send(total, 2).await).await, "ok");
-            }
-            let accepted_same = accepted.load(Ordering::Acquire);
-            for total in [5, 7] {
-                assert_eq!(text(send(total, 3).await).await, "ok");
-            }
-            let accepted_other = accepted.load(Ordering::Acquire);
+            let first_limit = until_reused(2).await;
+            let other_limit = until_reused(3).await;
 
-            // Drop a live body unread, then the pool still serves requests.
+            // Drop a live body unread, then the pool still reuses connections.
             drop(
                 send(5, 2)
                     .await
                     .unwrap_or_else(|_| panic!("request failed")),
             );
-            assert_eq!(text(send(5, 2).await).await, "ok");
-            let accepted_after_drop = accepted.load(Ordering::Acquire);
+            let after_drop = until_reused(2).await;
 
             server.cancel();
-            (accepted_same, accepted_other, accepted_after_drop)
+            (first_limit, other_limit, after_drop)
         });
-        assert_eq!(accepted_same, 1, "one connect limit, one connection");
-        assert_eq!(
-            accepted_other, 2,
-            "a new connect limit, one more connection"
+        let first_limit = first_limit.expect("one connect limit shares connections");
+        let other_limit = other_limit.expect("another connect limit shares connections");
+        assert!(
+            first_limit.is_disjoint(&other_limit),
+            "a connect limit has connections of its own: {first_limit:?}, {other_limit:?}"
         );
-        assert!(accepted_after_drop <= 3, "{accepted_after_drop}");
+        assert!(after_drop.is_some(), "an unread body wedged the pool");
     }
 
     #[test]
@@ -3102,7 +3202,11 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             bex2_async_io::sleep(Duration::from_millis(100)).await;
             assert!(results.lock().unwrap().is_empty());
 
-            crate::http::_SseState { inner }.close().await;
+            crate::http::_SseState {
+                inner: SseBackend::Native(inner),
+            }
+            .close()
+            .await;
             let seen = wait_for_results(&results, 3).await;
             release.store(true, Ordering::Release);
             seen

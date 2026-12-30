@@ -1001,12 +1001,19 @@ impl FnCx<'_, '_> {
                 let recv = self.lower_operand(receiver)?;
                 let v = self.lower_operand(value)?;
                 let ip = self.interface_ptr_operand(iface.name)?;
+                let mut ia = Vec::new();
+                for t in &iface.generics {
+                    ia.push(self.eval_ty_template_val(t, "StatementKind::VirtualFieldStore")?);
+                }
+                let s1 = self.val_slice(&ia);
                 self.rt_check(
                     RtImport::VirtualFieldSet,
                     &[
                         A::W,
                         A::V(recv),
                         A::P(ip),
+                        A::P(s1),
+                        A::P(Operand::I32(i32::try_from(ia.len()).unwrap_or(i32::MAX))),
                         A::I32(Operand::I32(
                             i32::try_from(*field_index).unwrap_or(i32::MAX),
                         )),
@@ -1016,12 +1023,6 @@ impl FnCx<'_, '_> {
             }
             StatementKind::Drop(_) | StatementKind::Nop => {}
             StatementKind::Intrinsic { op, args } => match op {
-                IntrinsicOp::Log(_) => {
-                    if let Some(first) = args.first() {
-                        let v = self.lower_operand(first)?;
-                        let _ = self.resumable_op(RtImport::Eprintln, &[A::W, A::V(v)])?;
-                    }
-                }
                 IntrinsicOp::BindType { slot, .. } => {
                     let Some(first) = args.first() else {
                         return Err(self.unsupported(
@@ -1042,6 +1043,13 @@ impl FnCx<'_, '_> {
                     let v = self.lower_operand(first)?;
                     let dst = self.type_args[slot];
                     self.assign_val(dst, v);
+                }
+                IntrinsicOp::KeepAlive => {
+                    for arg in args {
+                        if let Val::Boxed(v) = self.lower_operand_val(arg)? {
+                            self.inst(Inst::KeepAlive(v.header, v.payload));
+                        }
+                    }
                 }
                 IntrinsicOp::ApplyTraceHook | IntrinsicOp::BuiltinTraceHook(_) => {}
             },

@@ -84,9 +84,10 @@ class WrapperCli {
             )
             .arg(WrapperCli.output_format_arg())
             .arg(
-                root.clap.Arg.new("version").long("version").short("V").action(
-                    root.clap.ArgAction.SetTrue,
-                ),
+                root.clap.Arg.new("version")
+                    .long("version")
+                    .short("V")
+                    .action(root.clap.ArgAction.SetTrue),
             )
             .subcommand(WrapperCli.toolchain())
             .subcommand(WrapperCli.self_update_command("self-update"))
@@ -110,19 +111,20 @@ class WrapperCli {
     function toolchain() -> root.clap.Command {
         root.clap.Command.new("toolchain")
             .about("Manage BAML toolchains")
-            .after_help(
-                `
-                    Selectors: canary, nightly, exact release version, or a local baml-cli path
-                    Wrapper updates: baml self update
-                `,
-            )
+            .after_help(`
+                Selectors: canary, nightly, exact release version, or a local baml-cli path
+                Wrapper updates: baml self update
+            `)
             .subcommand(
                 root.clap.Command.new("use")
                     .about("Install if needed and select for this project or workspace")
                     .arg(
-                        root.clap.Arg.new("selector").value_name("SELECTOR").required(true).help(
-                            "canary, nightly, an exact release version, or a local baml-cli path",
-                        ),
+                        root.clap.Arg.new("selector")
+                            .value_name("SELECTOR")
+                            .required(true)
+                            .help(
+                                "canary, nightly, an exact release version, or a local baml-cli path",
+                            ),
                     )
                     .arg(
                         root.clap.Arg.new("global")
@@ -134,11 +136,13 @@ class WrapperCli {
             )
             .subcommand(
                 root.clap.Command.new("install")
-                    .about("Download a managed toolchain without changing the selection")
+                    .about(
+                        "Download a managed toolchain without changing the selection",
+                    )
                     .arg(
-                        root.clap.Arg.new("selector").value_name("SELECTOR").help(
-                            "Defaults to the active selection",
-                        ),
+                        root.clap.Arg.new("selector")
+                            .value_name("SELECTOR")
+                            .help("Defaults to the active selection"),
                     )
                     .arg(
                         root.clap.Arg.new("force")
@@ -165,24 +169,29 @@ class WrapperCli {
             )
             .subcommand(
                 root.clap.Command.new("uninstall")
-                    .about("Remove a concrete version, preserving selectors and channel mappings")
+                    .about(
+                        "Remove a concrete version, preserving selectors and channel mappings",
+                    )
                     .arg(
-                        root.clap.Arg.new("version").value_name("VERSION").required(true).help(
-                            "An exact release version",
-                        ),
+                        root.clap.Arg.new("version")
+                            .value_name("VERSION")
+                            .required(true)
+                            .help("An exact release version"),
                     ),
             )
     }
 
     function self_command() -> root.clap.Command {
-        root.clap.Command.new("self").about("Manage the wrapper executable").subcommand(
-            WrapperCli.self_update_command("update"),
-        )
+        root.clap.Command.new("self")
+            .about("Manage the wrapper executable")
+            .subcommand(WrapperCli.self_update_command("update"))
     }
 
     function self_update_command(name: string) -> root.clap.Command {
         root.clap.Command.new(name)
-            .about("Update the wrapper executable independently of language toolchains")
+            .about(
+                "Update the wrapper executable independently of language toolchains",
+            )
             .after_help("Use baml toolchain status to check language updates.")
     }
 
@@ -199,7 +208,7 @@ class WrapperCli {
                     command,
                     WrapperCli.output_format_arg().value_parser(["text", "json"]),
                     other,
-                )
+                );
             },
         }
     }
@@ -207,7 +216,9 @@ class WrapperCli {
     // Help for one of the wrapper's own commands, as `baml help
     // <command>...` asks for it: the same as `<command>... --help`.
     function help_for(names: string[]) -> string throws root.clap.Error {
-        let shown = WrapperCli.command().try_get_matches_from(names.concat(["--help"])) catch (display) {
+        let shown = WrapperCli.command().try_get_matches_from(
+            names.concat(["--help"]),
+        ) catch (display) {
             root.clap.Error => {
                 if (display.use_stderr()) {
                     throw display;

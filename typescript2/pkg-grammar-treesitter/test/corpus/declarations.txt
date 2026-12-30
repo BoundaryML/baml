@@ -2,24 +2,26 @@
 class with fields, both colon forms, attributes
 ==================
 
+@dynamic
 class Resume {
-  name string @description("Candidate name") @alias("full_name")
+  @description("Candidate name")
+  @alias("full_name")
+  name string
   email string?
   level: Level,
   score: int;
-  @@dynamic
 }
 
 ---
 
 (source_file
   (class_declaration
+    (attribute
+      (attribute_name
+        (identifier)))
     (identifier)
     (class_body
       (field_declaration
-        (identifier)
-        (type_path
-          (identifier))
         (attribute
           (attribute_name
             (identifier))
@@ -29,7 +31,10 @@ class Resume {
           (attribute_name
             (identifier))
           (attribute_arguments
-            (string))))
+            (string)))
+        (identifier)
+        (type_path
+          (identifier)))
       (field_declaration
         (identifier)
         (optional_type
@@ -42,9 +47,6 @@ class Resume {
       (field_declaration
         (identifier)
         (type_path
-          (identifier)))
-      (block_attribute
-        (attribute_name
           (identifier))))))
 
 ==================
@@ -89,32 +91,33 @@ class Box<T> {
 enum with variants and attributes
 ==================
 
+@description("Seniority ladder")
 enum Level {
   Junior
-  Senior @description("Five or more years"),
-  @@description("Seniority ladder")
+  @description("Five or more years")
+  Senior,
 }
 
 ---
 
 (source_file
   (enum_declaration
+    (attribute
+      (attribute_name
+        (identifier))
+      (attribute_arguments
+        (string)))
     (identifier)
     (enum_body
       (enum_variant
         (identifier))
       (enum_variant
-        (identifier)
         (attribute
           (attribute_name
             (identifier))
           (attribute_arguments
-            (string))))
-      (block_attribute
-        (attribute_name
-          (identifier))
-        (attribute_arguments
-          (string))))))
+            (string)))
+        (identifier)))))
 
 ==================
 interface with requires, fields, method signatures and defaults
@@ -312,273 +315,6 @@ implements<T> OutOfBodyValue<T> for OutOfBodyBox<T> {
               (property_identifier))))))))
 
 ==================
-llm function with client and prompt
-==================
-
-function ExtractResume(text: string) -> Resume {
-  client GPT4
-  prompt #"
-    Extract from: {{ text }}
-  "#
-}
-
----
-
-(source_file
-  (function_declaration
-    (identifier)
-    (parameter_list
-      (parameter
-        (identifier)
-        (type_path
-          (identifier))))
-    (type_path
-      (identifier))
-    (function_body
-      (client_field
-        (config_value_path
-          (identifier)))
-      (prompt_field
-        (property_identifier)
-        (raw_string
-          (raw_string_content))))))
-
-==================
-llm function with quoted and slash-path clients
-==================
-
-function A(x: string) -> string {
-  client "openai/gpt-4o"
-  prompt #"hi"#
-}
-
-function B(x: string) -> string {
-  client openai/gpt-4o-mini
-  prompt #"hi"#
-}
-
-function C(x: string) -> string {
-  client: Brain
-  prompt: #"hi"#
-}
-
----
-
-(source_file
-  (function_declaration
-    (identifier)
-    (parameter_list
-      (parameter
-        (identifier)
-        (type_path
-          (identifier))))
-    (type_path
-      (identifier))
-    (function_body
-      (client_field
-        (string))
-      (prompt_field
-        (property_identifier)
-        (raw_string
-          (raw_string_content)))))
-  (function_declaration
-    (identifier)
-    (parameter_list
-      (parameter
-        (identifier)
-        (type_path
-          (identifier))))
-    (type_path
-      (identifier))
-    (function_body
-      (client_field
-        (config_value_path
-          (identifier)
-          (identifier)))
-      (prompt_field
-        (property_identifier)
-        (raw_string
-          (raw_string_content)))))
-  (function_declaration
-    (identifier)
-    (parameter_list
-      (parameter
-        (identifier)
-        (type_path
-          (identifier))))
-    (type_path
-      (identifier))
-    (function_body
-      (client_field
-        (config_value_path
-          (identifier)))
-      (prompt_field
-        (property_identifier)
-        (raw_string
-          (raw_string_content))))))
-
-==================
-client declaration with unquoted values and nested options
-==================
-
-client<llm> GPT4 {
-  provider openai
-  retry_policy SafeRetry
-  options {
-    model "gpt-4o"
-    api_key env.OPENAI_API_KEY
-    http {
-      request_timeout_ms 30000
-    }
-  }
-}
-
----
-
-(source_file
-  (client_declaration
-    (client_type
-      (identifier))
-    (identifier)
-    (config_block
-      (config_entry
-        (identifier)
-        (config_value_path
-          (identifier)))
-      (config_entry
-        (identifier)
-        (config_value_path
-          (identifier)))
-      (config_entry
-        (identifier)
-        (config_block
-          (config_entry
-            (identifier)
-            (string))
-          (config_entry
-            (identifier)
-            (config_value_path
-              (identifier)
-              (identifier)))
-          (config_entry
-            (identifier)
-            (config_block
-              (config_entry
-                (identifier)
-                (number)))))))))
-
-==================
-client declaration with colon-comma config style
-==================
-
-client<llm> Fast {
-  provider: round-robin,
-  options: {
-    strategy: [Mini, Haiku],
-  },
-}
-
----
-
-(source_file
-  (client_declaration
-    (client_type
-      (identifier))
-    (identifier)
-    (config_block
-      (config_entry
-        (identifier)
-        (config_value_path
-          (identifier)))
-      (config_entry
-        (identifier)
-        (config_block
-          (config_entry
-            (identifier)
-            (config_array
-              (config_value_path
-                (identifier))
-              (config_value_path
-                (identifier)))))))))
-
-==================
-generator and retry_policy declarations
-==================
-
-generator ts_target {
-  output_type: "typescript/node",
-  output_dir: "typescript_demo",
-}
-
-retry_policy Exponential {
-  max_retries: 2,
-  strategy: {
-    type: exponential_backoff,
-    delay_ms: 300,
-    multiplier: 1.5,
-  },
-}
-
----
-
-(source_file
-  (generator_declaration
-    (identifier)
-    (config_block
-      (config_entry
-        (identifier)
-        (string))
-      (config_entry
-        (identifier)
-        (string))))
-  (retry_policy_declaration
-    (identifier)
-    (config_block
-      (config_entry
-        (identifier)
-        (number))
-      (config_entry
-        (identifier)
-        (config_block
-          (config_entry
-            (identifier)
-            (config_value_path
-              (identifier)))
-          (config_entry
-            (identifier)
-            (number))
-          (config_entry
-            (identifier)
-            (number)))))))
-
-==================
-template_string declaration
-==================
-
-template_string Persona(role: string) #"
-  You are a {{ role }}.
-"#
-
-template_string NoParams #"static"#
-
----
-
-(source_file
-  (template_string_declaration
-    (identifier)
-    (parameter_list
-      (parameter
-        (identifier)
-        (type_path
-          (identifier))))
-    (raw_string
-      (raw_string_content)))
-  (template_string_declaration
-    (identifier)
-    (raw_string
-      (raw_string_content))))
-
-==================
 function with generic params, default arg, throws clause
 ==================
 
@@ -693,81 +429,6 @@ type PatternCallback = (int) -> int;
             (identifier))))
       (type_path
         (identifier)))))
-
-==================
-test with config body: functions, args, type_builder
-==================
-
-test ReturnDynamicClassTest {
-  functions [ExtractResume]
-  type_builder {
-    class Experience {
-      title string
-    }
-    dynamic class Resume {
-      experience Experience[]
-    }
-    dynamic enum Job {
-      ProductManager
-    }
-  }
-  args {
-    from_text #"
-      John Doe
-    "#
-    input {
-      text "Hello world"
-    }
-  }
-}
-
----
-
-(source_file
-  (test_declaration
-    (identifier)
-    (test_body
-      (config_entry
-        (identifier)
-        (config_array
-          (config_value_path
-            (identifier))))
-      (type_builder_block
-        (class_declaration
-          (identifier)
-          (class_body
-            (field_declaration
-              (identifier)
-              (type_path
-                (identifier)))))
-        (dynamic_type_declaration
-          (class_declaration
-            (identifier)
-            (class_body
-              (field_declaration
-                (identifier)
-                (array_type
-                  (type_path
-                    (identifier)))))))
-        (dynamic_type_declaration
-          (enum_declaration
-            (identifier)
-            (enum_body
-              (enum_variant
-                (identifier))))))
-      (config_entry
-        (identifier)
-        (config_block
-          (config_entry
-            (identifier)
-            (raw_string
-              (raw_string_content)))
-          (config_entry
-            (identifier)
-            (config_block
-              (config_entry
-                (identifier)
-                (string)))))))))
 
 ==================
 test with expression body and string name
@@ -929,43 +590,3 @@ const Smart = anthropic.Client.new(model = "claude-sonnet-5-5");
           (identifier)
           (string))))))
 
-==================
-llm function with backtick prompt
-==================
-
-function Extract(raw: string) -> Invoice {
-  client: Reliable
-  prompt: `Extract the invoice. ${ctx.output_format()}\n${raw}`
-}
-
----
-
-(source_file
-  (function_declaration
-    (identifier)
-    (parameter_list
-      (parameter
-        (identifier)
-        (type_path
-          (identifier))))
-    (type_path
-      (identifier))
-    (function_body
-      (client_field
-        (config_value_path
-          (identifier)))
-      (prompt_field
-        (property_identifier)
-        (backtick_string
-          (string_content)
-          (interpolation
-            (expression_statement
-              (call_expression
-                (member_expression
-                  (identifier)
-                  (property_identifier))
-                (arguments))))
-          (escape_sequence)
-          (interpolation
-            (expression_statement
-              (identifier))))))))

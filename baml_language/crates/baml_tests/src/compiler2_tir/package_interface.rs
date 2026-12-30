@@ -51,7 +51,9 @@ interface Swapped<A, B> requires Pair<B, A> {
 }
 
 class Card {
-    title string @sap.Alias("t") @sap.Description("card title")
+    @sap.Alias(name = "t")
+    @sap.Description(text = "card title")
+    title string
 
     implements Anchor {
         function id(self) -> string throws never {
@@ -367,8 +369,7 @@ fn class_export_carries_attrs_bounds_and_interface_targets() {
     };
     let (field_name, _, attrs) = &body.fields()[0];
     assert_eq!(field_name.as_str(), "title");
-    assert_eq!(attrs.alias.as_deref(), Some("t"));
-    assert_eq!(attrs.description.as_deref(), Some("card title"));
+    assert_eq!(attrs.docstring, None);
 
     let id = method(methods, "id");
     let target = id
@@ -1446,30 +1447,5 @@ implement app.Taggable for Mine {
         );
         assert_error_containing(&db, "overlapping interface implementations");
         assert_error_containing(&db, "mounted dependency");
-    }
-
-    #[test]
-    fn llm_companions_of_mounted_return_type_resolve_in_consumer_expansion() {
-        // A consumer-side declarative LLM function's companions (`@spec`,
-        // `@stream`, ...) name the mounted return type, which must resolve
-        // with no dependency source.
-        let db = consumer_db(
-            lib_blob(),
-            &[(
-                "main.baml",
-                r##"
-const Dummy = openai.ResponsesClient.new(
-    model = "gpt-4o",
-    api_key = "test",
-);
-
-function Ask() -> app.Widget {
-    client Dummy
-    prompt `Return a widget`
-}
-"##,
-            )],
-        );
-        assert_clean(&db);
     }
 }

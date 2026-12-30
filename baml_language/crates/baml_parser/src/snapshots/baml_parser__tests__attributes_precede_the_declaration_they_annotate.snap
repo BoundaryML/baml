@@ -1,0 +1,114 @@
+---
+source: crates/baml_parser/src/tests.rs
+expression: "tree(\"/// doc\\n@a.b(1)\\n/// more\\n@c\\nclass C { @d x: int, @e @f y: int }\\n@g\\nenum E {\\n  @h\\n  A\\n  @i B\\n}\\n@j\\ninterface I {\\n  @k\\n  x: int\\n}\\n\")"
+---
+SourceFile@0..126
+  items: ClassDef@0..63
+    docs: DocLine@0..7
+      token: DocComment "/// doc" @0..7
+    docs: Attribute@8..15
+      at: At "@" @8..9
+      path: DottedName@9..12
+        head: Name@9..10
+          token: Word "a" @9..10
+        dot: Dot "." @10..11
+        name: Name@11..12
+          token: Word "b" @11..12
+      args: ArgList@12..15
+        l: LParen "(" @12..13
+        args: Arg@13..14
+          value: LiteralExpr@13..14
+            token: Integer "1" @13..14
+        r: RParen ")" @14..15
+    docs: DocLine@16..24
+      token: DocComment "/// more" @16..24
+    docs: Attribute@25..27
+      at: At "@" @25..26
+      path: DottedName@26..27
+        head: Name@26..27
+          token: Word "c" @26..27
+    kw: Class "class" @28..33
+    name: Name@34..35
+      token: Word "C" @34..35
+    l: LBrace "{" @36..37
+    members: Field@38..48
+      docs: Attribute@38..40
+        at: At "@" @38..39
+        path: DottedName@39..40
+          head: Name@39..40
+            token: Word "d" @39..40
+      name: Name@41..42
+        token: Word "x" @41..42
+      colon: Colon ":" @42..43
+      ty: PathType@44..47
+        head: Name@44..47
+          token: Word "int" @44..47
+      sep: Comma "," @47..48
+    members: Field@49..61
+      docs: Attribute@49..51
+        at: At "@" @49..50
+        path: DottedName@50..51
+          head: Name@50..51
+            token: Word "e" @50..51
+      docs: Attribute@52..54
+        at: At "@" @52..53
+        path: DottedName@53..54
+          head: Name@53..54
+            token: Word "f" @53..54
+      name: Name@55..56
+        token: Word "y" @55..56
+      colon: Colon ":" @56..57
+      ty: PathType@58..61
+        head: Name@58..61
+          token: Word "int" @58..61
+    r: RBrace "}" @62..63
+  items: EnumDef@64..93
+    docs: Attribute@64..66
+      at: At "@" @64..65
+      path: DottedName@65..66
+        head: Name@65..66
+          token: Word "g" @65..66
+    kw: Enum "enum" @67..71
+    name: Name@72..73
+      token: Word "E" @72..73
+    l: LBrace "{" @74..75
+    members: EnumVariant@78..84
+      docs: Attribute@78..80
+        at: At "@" @78..79
+        path: DottedName@79..80
+          head: Name@79..80
+            token: Word "h" @79..80
+      name: Name@83..84
+        token: Word "A" @83..84
+    members: EnumVariant@87..91
+      docs: Attribute@87..89
+        at: At "@" @87..88
+        path: DottedName@88..89
+          head: Name@88..89
+            token: Word "i" @88..89
+      name: Name@90..91
+        token: Word "B" @90..91
+    r: RBrace "}" @92..93
+  items: InterfaceDef@94..126
+    docs: Attribute@94..96
+      at: At "@" @94..95
+      path: DottedName@95..96
+        head: Name@95..96
+          token: Word "j" @95..96
+    kw: Interface "interface" @97..106
+    name: Name@107..108
+      token: Word "I" @107..108
+    l: LBrace "{" @109..110
+    members: Field@113..124
+      docs: Attribute@113..115
+        at: At "@" @113..114
+        path: DottedName@114..115
+          head: Name@114..115
+            token: Word "k" @114..115
+      name: Name@118..119
+        token: Word "x" @118..119
+      colon: Colon ":" @119..120
+      ty: PathType@121..124
+        head: Name@121..124
+          token: Word "int" @121..124
+    r: RBrace "}" @125..126

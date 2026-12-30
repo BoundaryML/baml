@@ -43,6 +43,6 @@ class Square {
 }
 
 // The attribute that `rust class` replaced is no longer recognized.
+@rust_type
 class OldSpelling {
-    @@rust_type
 }

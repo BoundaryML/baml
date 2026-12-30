@@ -9,8 +9,7 @@
 use std::borrow::Cow;
 
 use baml_type::{
-    FunctionParamMode, Interface, Literal, Name, ParamTy, RealizedTy, StructuralInterface, Ty,
-    TyTemplate,
+    FunctionParamMode, Interface, Literal, Name, ParamTy, RealizedTy, Ty, TyTemplate,
     normalize::{ProjectionStep, TypeContext, WellKnownHead},
 };
 use bex2_heap_types::{
@@ -185,22 +184,20 @@ impl<'a> RuntimeTypeContext<'a> {
             }
         }
 
-        // Structural default fallback (no generic args, no assoc bindings).
+        // BEP-104 `default implements<T> I for T` fallback (unconditional, non-generic).
         if requested_args.is_empty()
             && requested_assoc.is_empty()
-            && let Some(kind) = iface_ref.structural_default().get()
+            && *iface_ref.has_default_impl() != 0
         {
-            return match kind {
-                StructuralInterface::Compare => {
-                    self.tuple_compare_eligible(concrete_ty, iface, stack)
-                }
-                StructuralInterface::ToString
-                | StructuralInterface::Equals
-                | StructuralInterface::ToJson
-                | StructuralInterface::FromJson => {
-                    !matches!(concrete_ty, RealizedTy::Interface(..) | RealizedTy::Unknown)
-                }
-            };
+            return !matches!(concrete_ty, RealizedTy::Interface(..) | RealizedTy::Unknown);
+        }
+
+        // Conditional tuple `baml.ops.Compare` derivation (no generic args, no assoc bindings).
+        if requested_args.is_empty()
+            && requested_assoc.is_empty()
+            && *iface_ref.is_tuple_compare() != 0
+        {
+            return self.tuple_compare_eligible(concrete_ty, iface, stack);
         }
 
         false
@@ -245,14 +242,24 @@ impl<'a> RuntimeTypeContext<'a> {
             return None;
         }
 
-        if let Some(kind) = iface_ref.structural_default().get()
+        // BEP-104 `default implements<T> I for T` fallback (frame = [Self]).
+        if iface_args.is_empty()
+            && *iface_ref.has_default_impl() != 0
+            && let Some(default_fn) =
+                unsafe { iface_ref.default_impl_methods().as_slice_unchecked() }
+                    .get(idx)
+                    .copied()
+                    .flatten()
+        {
+            return Some((default_fn, vec![self_ty.clone()]));
+        }
+
+        if *iface_ref.is_tuple_compare() != 0
             && self.type_implements(self_ty, iface_head, iface_args, &[])
             && let Some(method_meta) = iface_ref.methods().get(idx)
             && let Some(default_fn) = method_meta.default_fn
         {
-            let is_zero_arg_native = kind.native_function_for(&method_meta.name).is_some()
-                && kind.native_type_arg_count() == 0;
-            let frame = if is_zero_arg_native {
+            let frame = if &*method_meta.name == "cmp" {
                 Vec::new()
             } else {
                 let mut f = Vec::with_capacity(1 + iface_args.len());
@@ -419,9 +426,15 @@ impl<'a> RuntimeTypeContext<'a> {
         if rule_iface_args.len() != requested_args.len() {
             return None;
         }
-        for (pat, arg) in rule_iface_args.iter().zip(requested_args.iter()) {
-            if !self.match_template(pat, arg, &mut bindings) {
-                return None;
+        // Only unify `rule.interface_args` when `for_ty_pattern` left type parameters
+        // unbound (`implements<T, E> Modifier<T, E> for Limit`). When every slot is
+        // already bound, `interface_request_matches` checks semantic equivalence after
+        // substituting (handling collapsed unions like `never | never == never`).
+        if bindings.slots.iter().any(Option::is_none) && !requested_args.is_empty() {
+            for (pat, arg) in rule_iface_args.iter().zip(requested_args.iter()) {
+                if !self.match_template(pat, arg, &mut bindings) {
+                    return None;
+                }
             }
         }
 
@@ -434,18 +447,27 @@ impl<'a> RuntimeTypeContext<'a> {
             let bounds = unsafe { bounds_list.as_slice_unchecked() };
             for bound in bounds {
                 let bound_iface_ref = unsafe { bound.interface.as_ref() };
+                let b_args_tmpls = unsafe { bound.args.as_slice_unchecked() };
+                let b_assoc_tmpls = unsafe { bound.assoc.as_slice_unchecked() };
+                // BEP-104: a non-generic interface with `default implements<T> I for T`
+                // is unconditionally satisfied by every type argument (including
+                // `unknown` and existential interfaces), matching `hir_ty`.
+                if b_args_tmpls.is_empty()
+                    && b_assoc_tmpls.is_empty()
+                    && *bound_iface_ref.has_default_impl() != 0
+                {
+                    continue;
+                }
                 let bound_head = unsafe {
                     TypeHead::new(
                         *bound_iface_ref.type_tag(),
                         bound.interface.cast::<Object>(),
                     )
                 };
-                let b_args_tmpls = unsafe { bound.args.as_slice_unchecked() };
                 let mut b_args = Vec::with_capacity(b_args_tmpls.len());
                 for t in b_args_tmpls {
                     b_args.push(t.substitute(&realized, &self).ok()?);
                 }
-                let b_assoc_tmpls = unsafe { bound.assoc.as_slice_unchecked() };
                 let mut b_assoc = Vec::with_capacity(b_assoc_tmpls.len());
                 for binding in b_assoc_tmpls {
                     let name = self.assoc_name(bound.interface, binding.member.raw())?;
@@ -805,6 +827,13 @@ impl TypeContext<TypeHead> for RuntimeTypeContext<'_> {
     fn alias_def(&self, head: &TypeHead) -> Option<Ty<TypeHead>> {
         let alias = as_type_alias_ref(*head)?;
         Some(Ty::from(&alias.definition))
+    }
+
+    fn interface_has_unconditional_default(&self, interface: &Interface<TypeHead>) -> bool {
+        interface.generics.is_empty()
+            && interface.associated_types.is_empty()
+            && as_interface_ptr(interface.name)
+                .is_some_and(|iface| *unsafe { iface.as_ref() }.has_default_impl() != 0)
     }
 
     fn implements_interface(

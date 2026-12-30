@@ -17,13 +17,13 @@ pub enum AnyExpr {
     Path(Id<PathExpr>),
     GenericApply(Id<GenericApplyExpr>),
     Literal(Id<LiteralExpr>),
+    SiteToken(Id<SiteTokenExpr>),
     String(Id<StringLit>),
     Backtick(Id<BacktickString>),
     FieldAccess(Id<FieldAccessExpr>),
     OptionalFieldAccess(Id<OptionalFieldAccessExpr>),
     Upcast(Id<UpcastExpr>),
     QualifiedPath(Id<QualifiedPath>),
-    Spec(Id<SpecExpr>),
     EnvAccess(Id<EnvAccessExpr>),
     Call(Id<CallExpr>),
     OptionalCall(Id<OptionalCallExpr>),
@@ -91,7 +91,13 @@ pub struct LiteralExpr {
     pub token: Token![LiteralExprToken],
 }
 
-/// `"…"`, `r"…"`, `b"…"`, or the removed `#"…"#`; one token each.
+/// `__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE_NAME__`.
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SiteTokenExpr {
+    pub token: Token![SiteToken],
+}
+
+/// `"…"`, `r"…"` or `b"…"`; one token each.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StringLit {
     pub token: Token![StringToken],
@@ -117,26 +123,16 @@ pub struct OptionalFieldAccessExpr {
 /// written like a call and is not one: the parentheses are part of the
 /// expression and hold nothing.
 ///
-/// Two rejected spellings are the same node, so that their base and target
-/// stay in the tree: `expr.upcast<T>` without the parentheses, and the
-/// removed `expr.as<T>` (E0098). The parser reports each, and reports
-/// arguments written between the parentheses; `call` is `None` only beside
-/// one of those reports.
+/// `expr.upcast<T>` without the parentheses is the same node, so that its base
+/// and target stay in the tree. The parser reports it, and reports arguments
+/// written between the parentheses; `call` is `None` only beside the former.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct UpcastExpr {
     pub base: AnyExpr,
     pub dot: Token!["."],
-    pub upcast_kw: Token![UpcastKw],
+    pub upcast_kw: Token!["upcast"],
     pub args: Result<Id<GenericArgs>, Missing>,
     pub call: Option<Id<ArgList>>,
-}
-
-/// `F@spec`, `F@stream`, …
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SpecExpr {
-    pub base: AnyExpr,
-    pub at: Token!["@"],
-    pub selector: Result<Token![SpecSelector], Missing>,
 }
 
 /// `env.NAME`

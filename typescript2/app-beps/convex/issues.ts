@@ -1,5 +1,6 @@
 import { query, mutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
+import { requireServerSecret } from "./serverSecret";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // QUERIES
@@ -104,6 +105,7 @@ export const get = query({
 
 export const create = mutation({
   args: {
+    secret: v.string(),
     bepId: v.id("beps"),
     title: v.string(),
     description: v.optional(v.string()),
@@ -112,6 +114,7 @@ export const create = mutation({
     sourceCommentId: v.optional(v.id("comments")),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const issueId = await ctx.db.insert("openIssues", {
       bepId: args.bepId,
       title: args.title,
@@ -129,11 +132,13 @@ export const create = mutation({
 
 export const createFromComment = mutation({
   args: {
+    secret: v.string(),
     commentId: v.id("comments"),
     title: v.string(),
     userId: v.id("users"),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const comment = await ctx.db.get(args.commentId);
     if (!comment) throw new Error("Comment not found");
 
@@ -154,12 +159,14 @@ export const createFromComment = mutation({
 
 export const update = mutation({
   args: {
+    secret: v.string(),
     id: v.id("openIssues"),
     title: v.optional(v.string()),
     description: v.optional(v.string()),
     assignedTo: v.optional(v.id("users")),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const updates: Record<string, unknown> = {};
     if (args.title !== undefined) updates.title = args.title;
     if (args.description !== undefined) updates.description = args.description;
@@ -171,10 +178,12 @@ export const update = mutation({
 
 export const resolve = mutation({
   args: {
+    secret: v.string(),
     id: v.id("openIssues"),
     resolution: v.string(),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     await ctx.db.patch(args.id, {
       resolved: true,
       resolution: args.resolution,
@@ -184,8 +193,9 @@ export const resolve = mutation({
 });
 
 export const reopen = mutation({
-  args: { id: v.id("openIssues") },
+  args: { secret: v.string(), id: v.id("openIssues") },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     await ctx.db.patch(args.id, {
       resolved: false,
       resolution: undefined,
@@ -195,18 +205,21 @@ export const reopen = mutation({
 });
 
 export const remove = mutation({
-  args: { id: v.id("openIssues") },
+  args: { secret: v.string(), id: v.id("openIssues") },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     await ctx.db.delete(args.id);
   },
 });
 
 export const attachComment = mutation({
   args: {
+    secret: v.string(),
     id: v.id("openIssues"),
     commentId: v.id("comments"),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const issue = await ctx.db.get(args.id);
     if (!issue) throw new Error("Issue not found");
 
@@ -221,10 +234,12 @@ export const attachComment = mutation({
 
 export const detachComment = mutation({
   args: {
+    secret: v.string(),
     id: v.id("openIssues"),
     commentId: v.id("comments"),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const issue = await ctx.db.get(args.id);
     if (!issue) throw new Error("Issue not found");
 

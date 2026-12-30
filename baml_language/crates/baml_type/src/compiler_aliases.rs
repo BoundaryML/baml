@@ -25,6 +25,8 @@ pub enum AliasTarget {
     Media(MediaKind),
     List,
     Map,
+    /// `set<T>`: the `baml.Set<T>` class.
+    Set,
     Future,
     Type,
     Json,
@@ -213,6 +215,7 @@ impl CompilerAlias {
             AliasTarget::Future => InferTy::Future(args[0].clone(), args[1].clone()),
             AliasTarget::Type => InferTy::Type,
             AliasTarget::Media(_)
+            | AliasTarget::Set
             | AliasTarget::Json
             | AliasTarget::Void
             | AliasTarget::Never
@@ -348,6 +351,16 @@ pub const ALL: &[CompilerAlias] = &[
             origin: "map literals",
             carries_methods: true,
         },
+    },
+    CompilerAlias {
+        target: AliasTarget::Set,
+        spelling: Spelling::Named("set"),
+        arity: 1,
+        definition: Some(Definition {
+            package: LangPackage::Baml,
+            spelled: static_path!(baml.Set),
+        }),
+        construction: Construction::Class,
     },
     CompilerAlias {
         target: AliasTarget::Future,
@@ -645,7 +658,17 @@ mod tests {
                 .lower_class(&[])
                 .is_none()
         );
+        // `set<T>` names `baml.Set<T>`, which stays a nominal class.
+        let set_alias = by_spelling("set").expect("`set` compiler alias");
+        assert_eq!(set_alias.target, AliasTarget::Set);
+        assert_eq!(set_alias.arity, 1);
+        assert_eq!(set_alias.construction, Construction::Class);
         let image = Ty::intern(InferTy::String);
+        assert!(
+            set_alias
+                .lower_class(std::slice::from_ref(&image))
+                .is_none()
+        );
         let list = by_target(AliasTarget::List)
             .lower_class(std::slice::from_ref(&image))
             .unwrap();

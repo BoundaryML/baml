@@ -332,6 +332,7 @@ pub fn extern_class_row<'db>(
             generic_params,
             generic_param_bounds,
             is_panic,
+            ..
         }) => ClassRow {
             body: match body {
                 ExportedClassBody::Fields(fields) => ClassRowBody::Fields(fields),
@@ -358,7 +359,9 @@ pub fn extern_enum_row<'db>(
 ) -> EnumRow<'db> {
     let head = enum_loc.head(db);
     match type_row_at(db, head) {
-        Some(ExportedType::Enum { qtn: _, variants }) => EnumRow { variants },
+        Some(ExportedType::Enum {
+            qtn: _, variants, ..
+        }) => EnumRow { variants },
         Some(
             ExportedType::Class { .. }
             | ExportedType::Interface { .. }
@@ -386,6 +389,7 @@ pub fn extern_interface_row<'db>(
             required_methods,
             default_methods,
             in_class_only,
+            ..
         }) => InterfaceRow {
             self_param,
             generic_params,
@@ -690,6 +694,9 @@ pub enum ExternRowAddr {
         identity: ImplIdentity,
         method: Name,
     },
+    /// A row an interface's `default implements<T> I for T` PROVIDES (BEP-104):
+    /// addressed by its owning interface's head and method name.
+    DefaultImplProvided { interface: DeclName, method: Name },
 }
 
 /// The identity of an exported function row.
@@ -710,6 +717,7 @@ impl<'db> ExternFunctionLoc<'db> {
                 interface.root()
             }
             ExternRowAddr::ImplProvided { package, .. } => *package,
+            ExternRowAddr::DefaultImplProvided { interface, .. } => interface.root(),
         }
     }
 
@@ -728,6 +736,12 @@ impl<'db> ExternFunctionLoc<'db> {
                 interface: identity.interface.clone(),
                 method: method.clone(),
             },
+            ExternRowAddr::DefaultImplProvided { interface, method } => {
+                ExternalCallTarget::Interface {
+                    interface: interface.clone(),
+                    method: method.clone(),
+                }
+            }
         }
     }
 
@@ -735,7 +749,7 @@ impl<'db> ExternFunctionLoc<'db> {
     /// `None` IS the answer for a declared row.
     pub fn impl_block(self, db: &'db dyn baml_compiler2_hir::Db) -> Option<ExternImplLoc<'db>> {
         match self.addr(db) {
-            ExternRowAddr::Declared(_) => None,
+            ExternRowAddr::Declared(_) | ExternRowAddr::DefaultImplProvided { .. } => None,
             ExternRowAddr::ImplProvided {
                 package, identity, ..
             } => Some(
@@ -814,6 +828,16 @@ fn extern_row_at<'db>(
             .methods
             .iter()
             .find(|row| row.name == *method),
+        ExternRowAddr::DefaultImplProvided { interface, method } => {
+            let ExportedType::Interface {
+                default_impl: Some(default_impl),
+                ..
+            } = type_row_at(db, interface)?
+            else {
+                return None;
+            };
+            default_impl.methods.iter().find(|row| row.name == *method)
+        }
     }
 }
 
@@ -855,6 +879,10 @@ fn spell_addr(db: &dyn baml_compiler2_hir::Db, addr: &ExternRowAddr) -> String {
         } => format!(
             "method `{method}` of {}",
             spell_impl(db, *package, identity)
+        ),
+        ExternRowAddr::DefaultImplProvided { interface, method } => format!(
+            "default impl method `{}.{method}`",
+            interface.spell(&viewpoint)
         ),
     }
 }
@@ -1056,6 +1084,20 @@ pub fn extern_owner_generics<'db>(
                     .collect(),
             ),
         ),
+        ExternRowAddr::DefaultImplProvided { interface, .. } => match type_row_at(db, interface) {
+            Some(ExportedType::Interface {
+                default_impl: Some(default_impl),
+                ..
+            }) => (
+                Cow::Borrowed(default_impl.generic_params.as_slice()),
+                Cow::Borrowed(default_impl.param_bounds.as_slice()),
+            ),
+            _ => panic!(
+                "internal error: the default_impl row of {} is gone from the interface that \
+                     minted the method row",
+                spell_addr(db, function.addr(db))
+            ),
+        },
         ExternRowAddr::Declared(ExternalCallTarget::Free { .. }) => {
             (Cow::Borrowed(&[]), Cow::Borrowed(&[]))
         }
@@ -1201,6 +1243,20 @@ pub fn extern_impl_method<'db>(
     let addr = ExternRowAddr::ImplProvided {
         package: block.package(db),
         identity: block.identity(db).clone(),
+        method: method.clone(),
+    };
+    extern_row_at(db, &addr)?;
+    Some(ExternFunctionLoc::new(db, addr))
+}
+
+/// The method `method` the exported `default implements<T> I for T` provides, if any.
+pub fn extern_default_impl_method<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: &DeclName,
+    method: &Name,
+) -> Option<ExternFunctionLoc<'db>> {
+    let addr = ExternRowAddr::DefaultImplProvided {
+        interface: interface.clone(),
         method: method.clone(),
     };
     extern_row_at(db, &addr)?;

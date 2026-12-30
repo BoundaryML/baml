@@ -27,6 +27,12 @@ interface ToString {
     }
 }
 
+default implements<T> ToString for T {
+    function to_string(self) -> string throws never {
+        root._to_string_default(self)
+    }
+}
+
 /// Renders a reflected type's name.
 ///
 /// Declared here beside the interface it implements rather than in the
@@ -46,8 +52,22 @@ implement root.ToString for reflect.Class {
     }
 }
 
+/// Renders a `reflect.GenericClass` as the type it wraps, like `reflect.Type`.
+implement root.ToString for reflect.GenericClass {
+    function to_string(self) -> string throws never {
+        self.as_type()._to_string_impl()
+    }
+}
+
 /// Renders a `reflect.Enum` as the type it wraps, like `reflect.Type`.
 implement root.ToString for reflect.Enum {
+    function to_string(self) -> string throws never {
+        self.as_type()._to_string_impl()
+    }
+}
+
+/// Renders a `reflect.EnumVariant` as the type it wraps, like `reflect.Type`.
+implement root.ToString for reflect.EnumVariant {
     function to_string(self) -> string throws never {
         self.as_type()._to_string_impl()
     }
@@ -88,6 +108,13 @@ implement root.ToString for reflect.Interface {
     }
 }
 
+/// Renders a `reflect.GenericInterface` as the type it wraps, like `reflect.Type`.
+implement root.ToString for reflect.GenericInterface {
+    function to_string(self) -> string throws never {
+        self.as_type()._to_string_impl()
+    }
+}
+
 /// Renders a `reflect.Primitive` as the type it wraps, like `reflect.Type`.
 implement root.ToString for reflect.Primitive {
     function to_string(self) -> string throws never {
@@ -122,7 +149,6 @@ implement root.ToString for reflect.TypeAlias {
 /// value whose runtime class *does* implement `baml.ToString` renders through
 /// that override, so the default honors overrides at every depth, just as
 /// `string.from` does. Never throws.
-//baml:dispatches to_string
 //baml:trust_me_bro
 function _to_string_default<T>(value: T) -> string throws never {
     `
@@ -201,9 +227,15 @@ function _cleanup_begin(value: unknown) -> bool throws never {
 ///
 /// To rename a key, keep unlisted keys or leave out nulls, use the `@json`
 /// attributes instead: `@json.rename`, `@json.flatten`, `@json.fallback` and
-/// `@@json.omit_nulls`. They need no override, and generated `serde` impls
+/// `@json.omit_nulls`. They need no override, and generated `serde` impls
 /// follow them, which an override can't offer. A class can't have both.
 interface ToJson {
+    function to_json(self) -> root.json.json throws root.json.SerializationError {
+        root._to_json_default(self)
+    }
+}
+
+default implements<T> ToJson for T {
     function to_json(self) -> root.json.json throws root.json.SerializationError {
         root._to_json_default(self)
     }
@@ -217,7 +249,6 @@ interface ToJson {
 /// implement `baml.ToJson` renders through that override, so the default honors
 /// overrides at every depth, just as `baml.json.from` does. Throws
 /// `baml.json.SerializationError` for non-representable values.
-//baml:dispatches to_json
 //baml:trust_me_bro
 function _to_json_default<T>(value: T) -> root.json.json throws root.json.SerializationError {
     `
@@ -261,8 +292,13 @@ interface FromJson {
     function from_json(j: root.json.json) -> Self throws root.json.DecodeError;
 }
 
+default implements<T> FromJson for T {
+    function from_json(j: root.json.json) -> Self throws root.json.DecodeError {
+        root._from_json_structural_default<Self>(j)
+    }
+}
+
 /// Decode the root structurally while honoring nested FromJson implementations.
-//baml:dispatches from_json
 //baml:trust_me_bro
 function _from_json_structural_default<T>(j: root.json.json) -> T throws root.json.DecodeError {
     `
@@ -278,7 +314,6 @@ function _from_json_structural_default<T>(j: root.json.json) -> T throws root.js
 }
 
 /// Compare structurally in one cycle-aware walk, honoring nested Equals overrides.
-//baml:dispatches eq neq
 //baml:trust_me_bro
 function _equals_structural_default(a: unknown, b: unknown) -> bool throws never {
     `
@@ -291,7 +326,6 @@ function _equals_structural_default(a: unknown, b: unknown) -> bool throws never
     `
 }
 
-//baml:dispatches cmp
 //baml:trust_me_bro
 function _compare_structural_default(a: unknown, b: unknown) -> root.ops.Ordering throws never {
     `

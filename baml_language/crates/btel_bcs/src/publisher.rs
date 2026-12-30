@@ -1545,7 +1545,9 @@ mod tests {
         let texts = ["a", "b", "c"].map(|letter| btel_snapshot::BexStr::from(letter.repeat(200)));
         let backing = texts.each_ref().map(|text| match text {
             btel_snapshot::BexStr::Flat(flat) => Arc::downgrade(flat),
-            other => panic!("expected a heap-backed string, got {other:?}"),
+            other @ btel_snapshot::BexStr::Inline { .. } => {
+                panic!("expected a heap-backed string, got {other:?}")
+            }
         });
         let mut b = pool.try_acquire().unwrap();
         let element_type = b.leaves().ty(btel_snapshot::OwnedType::string());

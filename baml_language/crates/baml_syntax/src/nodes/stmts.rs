@@ -23,7 +23,6 @@ pub enum AnyStmt {
     For(Id<ForStmt>),
     /// A `test`/`testset` nested in a testset.
     Test(Id<TestDef>),
-    Header(Id<HeaderStmt>),
     Bogus(Id<Bogus>),
 }
 
@@ -168,13 +167,4 @@ pub enum AnyForStep {
     Assign(Id<AssignStmt>),
     Expr(AnyExpr),
     Bogus(Id<Bogus>),
-}
-
-/// A `//#` header line inside a block: a section heading in the body, and a
-/// statement. Directly above a function it is the function's title
-/// (`HeaderLine`); anywhere else — between the arms of a `match` included —
-/// it is an error.
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct HeaderStmt {
-    pub token: Token![HeaderComment],
 }

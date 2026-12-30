@@ -22,12 +22,11 @@ pub const BAML_STD_PREFIX: &str = "baml.";
 /// recursion for output-format rendering, SAP streaming, and Python codegen.
 pub const BAML_JSON_JSON: &str = "baml.json.json";
 
-/// Canonical host-facing typed AI stream. Compiler synthesis, engine handle
-/// lifting, and SDK generators must share this identity rather than carrying
-/// independent string literals.
+/// Canonical host-facing typed AI stream. SDK generators share this identity
+/// rather than carrying independent string literals.
 pub const AI_STREAM_STREAM: &str = "ai.stream.Stream";
 
-/// Canonical bound LLM function specification capability.
+/// Canonical bound LLM call specification capability.
 pub const AI_FUNCTION_SPEC: &str = "ai.FunctionSpec";
 
 /// Canonical nominal end-of-stream marker used by AI streams.

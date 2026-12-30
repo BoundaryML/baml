@@ -163,12 +163,12 @@ pub fn members_for_receiver<'db>(
 /// The members a TYPE qualifier reaches: `int.parse`, `Range.new`,
 /// `baml.ops.Compare.cmp`.
 ///
-/// No param env is needed — a declaration's members do not depend on where
-/// the reader is standing, which is exactly what makes this the type-side
-/// question rather than the value-side one.
+/// Takes `viewer` so BEP-104 `default implements` visibility matches the
+/// calling package's direct dependency graph.
 pub fn members_for_type<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
+    viewer: baml_base::SourceRoot,
     definition: baml_compiler2_hir::contributions::Definition<'db>,
 ) -> Vec<crate::method_resolution::MemberCandidate<'db>> {
-    crate::method_resolution::type_member_candidates(db, definition)
+    crate::method_resolution::type_member_candidates(db, viewer, definition)
 }

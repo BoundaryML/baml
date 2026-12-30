@@ -49,8 +49,12 @@ pub enum FixupValue<Target, Text> {
     /// `baml_rt_eval_type_template` when instantiating a non-ground `TyTemplate`.
     OwnTypeIndex(ImageTypeId),
     /// The runtime `u32` `package_id` allocated for this grafted scion (passed
-    /// to `baml_rt_current_package` for `Rvalue::CurrentPackage`).
+    /// to `baml_rt_current_package` for `Rvalue::PackageConst(SELF)`).
     OwnPackageId,
+    /// The runtime `u32` `package_id` of mounted dependency `dep_idx`
+    /// (`ImageDependencyId.0`), passed to `baml_rt_current_package` for
+    /// non-root `Rvalue::PackageConst` in grafted scions.
+    DependencyPackageId(u32),
 }
 
 impl<Target, Text> FixupValue<Target, Text> {
@@ -65,7 +69,8 @@ impl<Target, Text> FixupValue<Target, Text> {
             Self::OwnGlobal { .. }
             | Self::ForeignGlobal(_)
             | Self::OwnTypeIndex(_)
-            | Self::OwnPackageId => size_of::<u32>(),
+            | Self::OwnPackageId
+            | Self::DependencyPackageId(_) => size_of::<u32>(),
         }
     }
 
@@ -90,6 +95,7 @@ impl<Target, Text> FixupValue<Target, Text> {
             Self::ForeignGlobal(target) => FixupValue::ForeignGlobal(rename(target)?),
             Self::OwnTypeIndex(id) => FixupValue::OwnTypeIndex(id),
             Self::OwnPackageId => FixupValue::OwnPackageId,
+            Self::DependencyPackageId(dep) => FixupValue::DependencyPackageId(dep),
         })
     }
 }

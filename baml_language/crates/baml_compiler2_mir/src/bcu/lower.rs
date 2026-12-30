@@ -13,7 +13,7 @@ use baml_bcu::{
 };
 use baml_compiler2_hir::{
     contributions::Definition,
-    item_data::{function_data, function_llm_meta, let_source_map},
+    item_data::{function_data, let_source_map},
     loc::{FunctionLoc, LetLoc},
     package::{is_served_from_interface, lang_roots, package_functions, visible_packages},
 };
@@ -231,9 +231,26 @@ fn lower_package_o2_tracked(
     Ok(module)
 }
 
+/// Declared functions of `root` that own a local `.bcu` slot after Step-1
+/// inline compaction (excludes call-site-sensitive `inline` functions, which
+/// have `uses_call_site == true`).
+#[salsa::tracked(returns(ref))]
+pub(crate) fn bcu_declared_functions(db: &dyn crate::Db, root: SourceRoot) -> Vec<FunctionLoc<'_>> {
+    package_functions(db, root)
+        .iter()
+        .copied()
+        .filter(|&func| {
+            !baml_compiler2_hir_ty::inline_analysis::function_uses_call_site(
+                db,
+                baml_compiler2_hir::loc::DeclRef::Source(func),
+            )
+        })
+        .collect()
+}
+
 #[salsa::tracked(returns(ref))]
 fn package_func_id_map(db: &dyn crate::Db, root: SourceRoot) -> FxHashMap<FunctionLoc<'_>, u32> {
-    let funcs = package_functions(db, root);
+    let funcs = bcu_declared_functions(db, root);
     let mut map = FxHashMap::with_capacity_and_hasher(funcs.len(), FxBuildHasher);
     for (idx, &func) in funcs.iter().enumerate() {
         map.insert(func, u32::try_from(idx).expect("funcs fit u32"));
@@ -350,13 +367,23 @@ fn build_package_local_inner(
         });
     }
 
-    // 3. Lower every local function directly into `baml_bcu::mir::MirFunction`.
+    // 3. Lower every local function directly into `baml_bcu::mir::MirFunction`
+    //    at `OptLevel::Zero` so Step-1 mandatory `inline` expansion runs BEFORE
+    //    O1/O2 per-function optimization (and so expanded bodies & folded
+    //    default-param branches receive full O1/O2 optimization afterwards).
     let local_func_count = interner.local_func_specs.len();
     let is_stdlib_root = lang_roots(db).package_of(root).is_some();
-    let local_funcs = if fans_out(db, local_func_count, force_parallel) {
-        lower_local_funcs_parallel(db, root, &mut interner, worker_base, is_stdlib_root, opt)?
+    let mut local_funcs = if fans_out(db, local_func_count, force_parallel) {
+        lower_local_funcs_parallel(
+            db,
+            root,
+            &mut interner,
+            worker_base,
+            is_stdlib_root,
+            OptLevel::Zero,
+        )?
     } else {
-        lower_local_funcs_serial(db, root, &mut interner, is_stdlib_root, opt)?
+        lower_local_funcs_serial(db, root, &mut interner, is_stdlib_root, OptLevel::Zero)?
     };
 
     // 4. Package-local `implements` rules, in the exact canonical order used by
@@ -368,6 +395,21 @@ fn build_package_local_inner(
             impl_rules.push(rule);
         }
     }
+
+    // 4b. BEP-105 Mandatory Step-1 `inline function` expansion (runs at O0, O1,
+    //     and O2 before any heuristic optimizer inlining), followed by
+    //     per-function optimization at `opt` and compacting out
+    //     call-site-sensitive `inline` functions (`uses_call_site == true`).
+    super::expand_inline::expand_package_inline_calls(
+        db,
+        root,
+        &mut interner,
+        &mut local_funcs,
+        &mut local_type_defs,
+        &mut impl_rules,
+        opt,
+        force_parallel,
+    );
 
     let meta_digest = interface_digest(db, root);
     let dependencies =
@@ -492,10 +534,12 @@ fn lower_one_local_func<'db>(
             mir.signature = Some(crate::signature::build_runtime_signature(
                 db, func_loc, interner,
             ));
-            mir.origin = bcu_function_origin(is_stdlib_root, func_data.metadata.origin);
-            mir.body_meta = if function_llm_meta(db, func_loc).is_some() {
-                Some(bcu_mir::FunctionMeta::Llm)
-            } else if is_model_invoke(db, func_loc) {
+            mir.origin = bcu_function_origin(
+                is_stdlib_root,
+                func_data.metadata.is_language_internal,
+                func_data.metadata.origin,
+            );
+            mir.body_meta = if is_model_invoke(db, func_loc) {
                 Some(bcu_mir::FunctionMeta::ModelInvoke)
             } else {
                 None
@@ -578,7 +622,7 @@ fn lower_one_local_func<'db>(
                     }
                 }
             };
-            let mir = crate::lower::lower_tag_thunk_direct(db, interner, func_id, root, resolved);
+            let mir = crate::lower::lower_tag_thunk_direct(db, interner, func_id, resolved, opt)?;
             let src_file = match owner_decl {
                 super::intern::TagOwnerDecl::Class(c) => c.file(db),
                 super::intern::TagOwnerDecl::Enum(e) => e.file(db),
@@ -773,7 +817,7 @@ fn inline_package_inner(
     opt: OptLevel,
     force_parallel: Option<bool>,
 ) -> Result<Arc<BcuModule>, MirInternalError> {
-    let declared_count = package_functions(db, root).len();
+    let declared_count = bcu_declared_functions(db, root).len();
     if fans_out(db, declared_count, force_parallel) {
         inline_package_parallel(db, root, local_module, declared_count, opt)
     } else {
@@ -837,7 +881,7 @@ fn inline_package_serial<'db>(
     let mut local_funcs = local_module.funcs.locals().to_vec();
     let mut any_changed = false;
 
-    for (idx, &func_loc) in package_functions(db, root).iter().enumerate() {
+    for (idx, &func_loc) in bcu_declared_functions(db, root).iter().enumerate() {
         if inline_one_func(
             &mut interner,
             local_module,
@@ -907,7 +951,7 @@ fn inline_package_parallel(
                         SourceRoot,
                         (&BcuModule, BcuResolver<'_, '_>),
                     > = FxHashMap::default();
-                    let funcs = package_functions(worker_db, root);
+                    let funcs = bcu_declared_functions(worker_db, root);
                     let local_funcs_slice = local_module_ref.funcs.locals();
                     let mut idx = first_idx;
                     loop {

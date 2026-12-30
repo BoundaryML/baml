@@ -61,7 +61,7 @@ pub fn completions(
             kind,
             qualifier: Some(target),
         } => {
-            members::complete(db, target, *kind, &mut out);
+            members::complete(db, file, target, *kind, &mut out);
         }
         CompletionAnalysis::Path {
             kind: PathKind::Expr,
@@ -87,8 +87,8 @@ pub fn completions(
         CompletionAnalysis::Item { container } => {
             declarations::complete_items(*container, &mut out);
         }
-        CompletionAnalysis::Attribute { position } => {
-            declarations::complete_attributes(*position, &mut out);
+        CompletionAnalysis::Attribute { positions } => {
+            declarations::complete_attributes(db, file, positions, &mut out);
         }
         CompletionAnalysis::Unsupported => {}
     }
@@ -296,40 +296,6 @@ function f(seed: int) -> int throws never {
     }
 
     #[test]
-    fn a_synthesized_companion_is_never_offered() {
-        // `summarize@stream` and friends resolve, but no reader can write an
-        // `@` in a name, so an enumeration of what to WRITE drops them.
-        let test = CursorTest::new(
-            r#"function summarize(input: string) -> string {
-    client: "openai/gpt-4o"
-    prompt: `Summarize ${input}`
-}
-
-function f() -> int throws never {
-    <[CURSOR]
-    0
-}
-"#,
-        );
-        let labels = labels(&complete(&test))
-            .into_iter()
-            .map(str::to_string)
-            .collect::<Vec<_>>();
-        assert!(
-            labels.iter().any(|label| label == "summarize"),
-            "the function itself completes: {labels:?}"
-        );
-        assert!(
-            !labels.iter().any(|label| label.contains('@')),
-            "no companion spelling is offerable: {:?}",
-            labels
-                .iter()
-                .filter(|label| label.contains('@'))
-                .collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
     fn a_shadowed_name_is_offered_once_as_the_binding_that_wins() {
         let test = CursorTest::new(
             r#"function f(x: int) -> int throws never {
@@ -513,10 +479,6 @@ function f() -> int throws never {
         );
         let http = items.iter().find(|item| item.label == "http").unwrap();
         assert_eq!(http.kind, CompletionKind::Package);
-        assert!(
-            !labels.iter().any(|label| label.contains('$')),
-            "no companion spellings"
-        );
     }
 
     #[test]
@@ -603,7 +565,7 @@ function f() -> int throws never {
             ),
             (
                 "backtick prose",
-                "function chat(msg: string) -> string {\n    client: \"openai/gpt-4o\"\n                     prompt: `hello <[CURSOR] world`\n}\n",
+                "function chat(msg: string) -> string {\n    `hello <[CURSOR] world`\n}\n",
             ),
         ] {
             let test = CursorTest::new(source);
@@ -619,16 +581,15 @@ function f() -> int throws never {
     fn a_prompt_interpolation_is_code() {
         // The other half of the same rule: `${…}` inside a template IS an
         // expression, and completes like one — including its members.
-        let values = CursorTest::new(
-            "function chat(msg: string) -> string {\n    client: \"openai/gpt-4o\"\n                 prompt: `hi ${<[CURSOR]}`\n}\n",
-        );
+        let values =
+            CursorTest::new("function chat(msg: string) -> string {\n    `hi ${<[CURSOR]}`\n}\n");
         assert!(
             labels(&complete(&values)).contains(&"msg"),
             "the prompt's own parameter completes inside the hole"
         );
 
         let members = CursorTest::new(
-            "function chat(msg: string) -> string {\n    client: \"openai/gpt-4o\"\n                 prompt: `hi ${msg.<[CURSOR]}`\n}\n",
+            "function chat(msg: string) -> string {\n    `hi ${msg.<[CURSOR]}`\n}\n",
         );
         assert!(
             labels(&complete(&members)).contains(&"to_upper_case"),
@@ -1350,7 +1311,7 @@ function f() -> int throws <[CURSOR]
 
     #[test]
     fn attribute_position_offers_the_compilers_names() {
-        let test = CursorTest::new("class C {\n    x: int @<[CURSOR]\n}\n");
+        let test = CursorTest::new("class C {\n    @<[CURSOR]\n    x: int\n}\n");
         let items = complete(&test);
         let labels = labels(&items);
         for name in [
@@ -1380,7 +1341,7 @@ function f() -> int throws <[CURSOR]
         // members, and an interface, its fields, and a function take none.
         let cases: [(&str, &[&str]); 6] = [
             (
-                "enum E {\n    A @<[CURSOR]\n}\n",
+                "enum E {\n    @<[CURSOR]\n    A\n}\n",
                 &[
                     "baml.json.Rename",
                     "sap.Alias",
@@ -1389,7 +1350,7 @@ function f() -> int throws <[CURSOR]
                 ],
             ),
             (
-                "class C {\n    x: int\n    @@<[CURSOR]\n}\n",
+                "@<[CURSOR]\nclass C {\n    x: int\n}\n",
                 &[
                     "baml.json.OmitNulls",
                     "sap.Alias",
@@ -1399,12 +1360,12 @@ function f() -> int throws <[CURSOR]
                 ],
             ),
             (
-                "enum E {\n    A\n    @@<[CURSOR]\n}\n",
+                "@<[CURSOR]\nenum E {\n    A\n}\n",
                 &["sap.Alias", "sap.Description"],
             ),
-            ("interface I {\n    x: int @<[CURSOR]\n}\n", &[]),
-            ("interface I {\n    @@<[CURSOR]\n}\n", &[]),
-            ("@@<[CURSOR]\nfunction f() -> int {\n    1\n}\n", &[]),
+            ("interface I {\n    @<[CURSOR]\n    x: int\n}\n", &[]),
+            ("@<[CURSOR]\ninterface I {\n}\n", &[]),
+            ("@<[CURSOR]\nfunction f() -> int {\n    1\n}\n", &[]),
         ];
         for (source, expected) in cases {
             let test = CursorTest::new(source);
@@ -1416,10 +1377,112 @@ function f() -> int throws <[CURSOR]
     }
 
     #[test]
+    fn an_attribute_before_nothing_yet_is_completed_too() {
+        // Attributes are written first: the member or class comes next.
+        let labels_in = |source: &str| {
+            let test = CursorTest::new(source);
+            let mut labels: Vec<String> = complete(&test)
+                .iter()
+                .map(|item| item.label.clone())
+                .collect();
+            labels.sort_unstable();
+            labels
+        };
+        let field = labels_in("class C {\n    @<[CURSOR]\n    x: int\n}\n");
+        assert!(!field.is_empty());
+        assert_eq!(
+            labels_in("class C {\n    x: int\n    @<[CURSOR]\n}\n"),
+            field
+        );
+        assert_eq!(
+            labels_in("class C {\n    x: int\n    @sap.<[CURSOR]\n}\n"),
+            field
+        );
+        // At the top level that may be a class or an enum, so a tag for either
+        // is offered, once.
+        let tags = r#"
+class ForClass {
+    implements reflect.Tag {}
+    implements reflect.ClassTag {
+        function build_tag() -> Self throws never { ForClass {} }
+    }
+}
+class ForEnum {
+    implements reflect.Tag {}
+    implements reflect.EnumTag {
+        function build_tag() -> Self throws never { ForEnum {} }
+    }
+}
+"#;
+        let mut either = labels_in(&format!("{tags}@<[CURSOR]\nclass C {{}}\n"));
+        assert!(either.contains(&"ForClass".to_string()));
+        either.extend(labels_in(&format!("{tags}@<[CURSOR]\nenum E {{ A }}\n")));
+        assert!(either.contains(&"ForEnum".to_string()));
+        either.sort_unstable();
+        either.dedup();
+        assert_eq!(labels_in(&format!("{tags}@<[CURSOR]\n")), either);
+    }
+
+    #[test]
+    fn only_an_attributes_name_is_completed_with_tags() {
+        let offers_tags = |source: &str| {
+            complete(&CursorTest::new(source))
+                .iter()
+                .any(|item| item.kind == CompletionKind::Attribute)
+        };
+        // An attribute's arguments are completed as expressions.
+        for source in [
+            "class C {\n    @sap.Alias(<[CURSOR])\n    x: int\n}\n",
+            "class C {\n    @sap.Alias(na<[CURSOR])\n    x: int\n}\n",
+            "class C {\n    @sap.Alias(name = <[CURSOR])\n    x: int\n}\n",
+            "@tag(na<[CURSOR])\nclass C {}\n",
+            // The attribute annotates nothing yet.
+            "@tag(na<[CURSOR])\n",
+            "@tag(<[CURSOR])\n",
+            "@a.b(1, [f(2), na<[CURSOR]])\n",
+            "class C {\n    x: int\n    @tag(na<[CURSOR])\n}\n",
+            "enum E {\n    A\n    @tag(na<[CURSOR])\n}\n",
+        ] {
+            // Before it, so that the attribute stays on nothing.
+            let source = format!("function nameless() -> int {{ 1 }}\n{source}");
+            assert!(!offers_tags(&source), "in {source:?}");
+            let items = complete(&CursorTest::new(&source));
+            assert!(
+                items.iter().any(|item| item.label == "nameless"),
+                "in {source:?}: {:?}",
+                labels(&items)
+            );
+        }
+        for source in [
+            // Arguments with nothing to complete.
+            "class C {\n    @tag(C { x: na<[CURSOR] })\n    x: int\n}\n",
+            "class C {\n    @tag(a.<[CURSOR])\n    x: int\n}\n",
+            "@tag(C { x: na<[CURSOR] })\n",
+            // A tag after its field, which must come before it.
+            "class C { x: int @<[CURSOR] }\n",
+            "class C { x: int @sap.<[CURSOR] }\n",
+            "class C { x: int @sap.stream.<[CURSOR] }\n",
+            "enum E { A @sap.<[CURSOR] }\n",
+            "@.<[CURSOR]\n",
+        ] {
+            let items = complete(&CursorTest::new(source));
+            assert!(items.is_empty(), "in {source:?}: {:?}", labels(&items));
+        }
+        for source in [
+            "@sa<[CURSOR]\n",
+            "@sap.Skip @<[CURSOR]\nclass C {}\n",
+            "class C {\n    @sa<[CURSOR](name = \"y\")\n    x: int\n}\n",
+            "class C {\n    @sap.Skip @<[CURSOR] x: int\n}\n",
+        ] {
+            assert!(offers_tags(source), "in {source:?}");
+        }
+    }
+
+    #[test]
     fn a_dotted_attribute_fragment_replaces_the_whole_name() {
         // `@sap.stream.⎸` is ONE dotted attribute name: accepting `sap.stream.Done`
         // must replace `sap.stream.` too, not splice `sap.stream.sap.stream.Done`.
-        let test = CursorTest::new("class C {\n    x: int @sap.stream.<[CURSOR]\n}\n");
+        let test = CursorTest::new("class C {\n    @sap.stream.<[CURSOR]\n    x: int\n}\n");
         let items = complete(&test);
         let done = items
             .iter()
@@ -1427,6 +1490,91 @@ function f() -> int throws <[CURSOR]
             .unwrap_or_else(|| unreachable!("the dotted names are offered"));
         let text = test.cursor.file.text(&test.db);
         assert_eq!(&text[done.source_range], "sap.stream.");
+    }
+
+    #[test]
+    fn user_defined_tag_classes_complete_by_position_interface() {
+        let field_test = CursorTest::new(
+            r#"
+class MyFieldTag {
+    implements reflect.Tag {}
+    implements reflect.FieldTag {
+        function build_tag() -> Self throws never {
+            MyFieldTag {}
+        }
+    }
+}
+
+class MyClassTag {
+    implements reflect.Tag {}
+    implements reflect.ClassTag {
+        function build_tag() -> Self throws never {
+            MyClassTag {}
+        }
+    }
+}
+
+class PlainClass {
+    x: int,
+}
+
+class User {
+    @<[CURSOR]
+    name: string
+}
+"#,
+        );
+        let field_items = complete(&field_test);
+        let field_labels = labels(&field_items);
+        assert!(
+            field_labels.contains(&"MyFieldTag"),
+            "user-defined FieldTag should appear in `@` completions: {field_labels:?}"
+        );
+        assert!(
+            !field_labels.contains(&"MyClassTag"),
+            "ClassTag must not appear in field `@` completions: {field_labels:?}"
+        );
+        assert!(
+            !field_labels.contains(&"PlainClass"),
+            "non-tag class must not appear in `@` completions: {field_labels:?}"
+        );
+
+        let class_test = CursorTest::new(
+            r#"
+class MyFieldTag {
+    implements reflect.Tag {}
+    implements reflect.FieldTag {
+        function build_tag() -> Self throws never {
+            MyFieldTag {}
+        }
+    }
+}
+
+class MyClassTag {
+    implements reflect.Tag {}
+    implements reflect.ClassTag {
+        function build_tag() -> Self throws never {
+            MyClassTag {}
+        }
+    }
+}
+
+@<[CURSOR]
+class User {
+    name: string,
+}
+"#,
+        );
+        let class_items = complete(&class_test);
+        let class_labels = labels(&class_items);
+        assert!(
+            class_labels.contains(&"MyClassTag"),
+            "user-defined ClassTag should appear in class `@` completions: {class_labels:?}"
+        );
+        assert!(
+            !class_labels.contains(&"MyFieldTag"),
+            "FieldTag must not appear in class `@` completions: {class_labels:?}"
+        );
     }
 
     #[test]

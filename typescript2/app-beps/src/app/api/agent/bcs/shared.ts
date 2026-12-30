@@ -30,6 +30,7 @@ const FAILURE_STATUS: Record<BcsFailure["kind"], number> = {
   stale: 409,
   missing: 404,
   invalid: 400,
+  forbidden: 403,
 };
 
 /** A refused BCS call, answered with its reason and the matching HTTP status. */

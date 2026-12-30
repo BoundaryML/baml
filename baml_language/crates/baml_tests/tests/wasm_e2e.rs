@@ -256,7 +256,7 @@ fn run_wasm_baml_test_suite_from_root(
         r#"
 function __wasm_run_tests() -> string {{
     let excludes: string[] = [{excludes_literal}];
-    let report = testing.registry().run_filtered([], [], [], excludes, 1, 30000, [], [], "off", 1.0);
+    let report = testing.registry().run_filtered([], [], [], excludes, 1, 30000, "off");
     let summary = "passed=" + report.passed.to_string()
         + " failed=" + report.failed.to_string()
         + " total=" + report.total.to_string();
@@ -809,4 +809,396 @@ function run_unreachable() -> string throws never {
             .any(|w| w == b"baml_rt_trap"),
         "expected Wasm lowering of Terminator::Unreachable to import `baml_rt_trap`"
     );
+}
+
+/// BEP-104 multi-package runtime E2E on WebAssembly: mirrors
+/// `cranelift_e2e::e2e_default_impls_multipackage`.
+#[test]
+fn e2e_default_impls_multipackage() {
+    if !wasm_e2e_ready("e2e_default_impls_multipackage") {
+        return;
+    }
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+
+    let add_pkg = |db: &mut ProjectDatabase,
+                   name: &str,
+                   kind: baml_base::SourceRootKind,
+                   deps: Vec<(&str, baml_base::SourceRoot)>,
+                   src: &str|
+     -> baml_base::SourceRoot {
+        let dir = std::path::PathBuf::from(format!("/bep104-wasm-e2e/{name}"));
+        let root = db
+            .add_source_root(
+                baml_db::SourceRootSpec::new(&dir, kind)
+                    .named(baml_base::Name::new(name))
+                    .depending_on(
+                        deps.into_iter()
+                            .map(|(n, r)| baml_base::Dependency {
+                                name: baml_base::Name::new(n),
+                                root: r,
+                            })
+                            .collect(),
+                    ),
+            )
+            .expect("add_source_root");
+        db.add_or_update_file_in(root, &dir.join("main.baml"), src)
+            .expect("add_or_update_file_in");
+        root
+    };
+
+    let validate = add_pkg(
+        &mut db,
+        "validate",
+        baml_base::SourceRootKind::Dependency,
+        vec![],
+        r#"
+class ValidationError { message: string }
+interface Check {
+    function check(self) -> ValidationError[] throws never;
+}
+default implements<T> Check for T {
+    function check(self) -> ValidationError[] throws never {
+        [ValidationError { message: "validate-default" }]
+    }
+}
+function check_all<T>(v: T) -> ValidationError[] throws never {
+    v.upcast<Check>().check()
+}
+"#,
+    );
+
+    let lint = add_pkg(
+        &mut db,
+        "lint",
+        baml_base::SourceRootKind::Dependency,
+        vec![],
+        r#"
+class Warning { text: string }
+interface Check {
+    function check(self) -> Warning[] throws never;
+}
+default implements<T> Check for T {
+    function check(self) -> Warning[] throws never {
+        [Warning { text: "lint-default" }]
+    }
+}
+"#,
+    );
+
+    let audit = add_pkg(
+        &mut db,
+        "audit",
+        baml_base::SourceRootKind::Dependency,
+        vec![],
+        r#"
+interface MyCheck {
+    function check(self) -> bool throws never;
+}
+"#,
+    );
+
+    let orders = add_pkg(
+        &mut db,
+        "orders",
+        baml_base::SourceRootKind::Dependency,
+        vec![("audit", audit)],
+        r#"
+class Order { id: string }
+class CustomOrder {
+    id: string,
+    function check(self) -> bool throws never { self.id == "ok" }
+}
+class Invoice {
+    id: string,
+    implements audit.MyCheck {
+        function check(self) -> bool throws never { self.id == "inv" }
+    }
+}
+"#,
+    );
+
+    let billing = add_pkg(
+        &mut db,
+        "billing",
+        baml_base::SourceRootKind::Dependency,
+        vec![("validate", validate)],
+        r#"
+class Money {
+    cents: int,
+    implements validate.Check {
+        function check(self) -> validate.ValidationError[] throws never {
+            [validate.ValidationError { message: `money-explicit:${self.cents}` }]
+        }
+    }
+}
+"#,
+    );
+
+    let app = add_pkg(
+        &mut db,
+        "app",
+        baml_base::SourceRootKind::Workspace,
+        vec![
+            ("orders", orders),
+            ("billing", billing),
+            ("validate", validate),
+            ("lint", lint),
+            ("audit", audit),
+        ],
+        r#"
+function erased_validate(u: unknown) -> string throws never {
+    u.upcast<validate.Check>().check()[0].message
+}
+function erased_lint(u: unknown) -> string throws never {
+    u.upcast<lint.Check>().check()[0].text
+}
+function main_test() -> string throws never {
+    let order = orders.Order { id: "o1" };
+    let money = billing.Money { cents: 42 };
+    let custom = orders.CustomOrder { id: "ok" };
+    let inv = orders.Invoice { id: "inv" };
+
+    let r1 = order.upcast<validate.Check>().check()[0].message;
+    let r2 = order.upcast<lint.Check>().check()[0].text;
+    let r3 = money.upcast<validate.Check>().check()[0].message;
+    let r4 = validate.check_all(order)[0].message;
+    let r5 = validate.check_all(money)[0].message;
+    let r6 = orders.CustomOrder.check(custom);
+    let r7 = custom.upcast<validate.Check>().check()[0].message;
+    let r8 = inv.upcast<audit.MyCheck>().check();
+    let r9 = inv.upcast<validate.Check>().check()[0].message;
+    let r10 = erased_validate(order);
+    let r11 = erased_validate(money);
+    let r12 = erased_lint(money);
+    `${r1}|${r2}|${r3}|${r4}|${r5}|${r6}|${r7}|${r8}|${r9}|${r10}|${r11}|${r12}`
+}
+"#,
+    );
+
+    let serialized = serialize_world_and_drop_db(db, app);
+    let program = serialized
+        .decode_and_link(OptLevel::Two, false)
+        .expect("MIR link succeeds");
+    let stdout =
+        compile_link_and_run_wasm("default_impls_multipackage", &program, "main_test", &[]);
+    assert_eq!(
+        stdout.trim(),
+        "validate-default|lint-default|money-explicit:42|validate-default|money-explicit:42|true|validate-default|true|validate-default|validate-default|money-explicit:42|lint-default"
+    );
+}
+
+/// Multi-package WASM parity test for BEP-105: cross-package `inline -> inline`
+/// chains, private helper calls from exported `inline` functions, and `-O0` vs
+/// `-O2` equivalence (regular helper stays pinned to `lib_a`; `inline` expands
+/// to `app` even at `-O0`).
+#[test]
+fn e2e_inline_functions_multipackage_o0_vs_o2() {
+    if !wasm_e2e_ready("e2e_inline_functions_multipackage_o0_vs_o2") {
+        return;
+    }
+    use std::path::Path;
+
+    let mut db = baml_db::ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let add_pkg = |db: &mut baml_db::ProjectDatabase,
+                   name: &str,
+                   kind: baml_base::SourceRootKind,
+                   deps: Vec<(&str, baml_base::SourceRoot)>,
+                   src: &str|
+     -> baml_base::SourceRoot {
+        let dir = Path::new("/bep105-wasm-pkgs").join(name);
+        let root = db
+            .add_source_root(
+                baml_db::SourceRootSpec::new(&dir, kind)
+                    .named(baml_base::Name::new(name))
+                    .depending_on(
+                        deps.into_iter()
+                            .map(|(n, r)| baml_base::Dependency {
+                                name: baml_base::Name::new(n),
+                                root: r,
+                            })
+                            .collect(),
+                    ),
+            )
+            .expect("add_source_root");
+        db.add_or_update_file_in(root, &dir.join(format!("{name}.baml")), src)
+            .expect("add_or_update_file_in");
+        root
+    };
+
+    let lib_a = add_pkg(
+        &mut db,
+        "lib_a",
+        baml_base::SourceRootKind::Dependency,
+        vec![],
+        r#"
+function regular_origin() -> (string, string, reflect.Package) throws never {
+    (`${__FILE__}:${__LINE__}:${__FUNCTION__}`, __PACKAGE_NAME__, reflect.Package.current())
+}
+
+function lib_a_pkg() -> reflect.Package throws never {
+    reflect.Package.current()
+}
+
+function _format_site(tag: string, file: string, line: int, func: string, pkg_name: string, pkg: reflect.Package) -> (string, string, reflect.Package) throws never {
+    (`${tag}|${file}:${line}|${func}`, pkg_name, pkg)
+}
+
+inline function leaf_site(tag: string) -> (string, string, reflect.Package) throws never {
+    _format_site(tag, __FILE__, __LINE__, __FUNCTION__, __PACKAGE_NAME__, reflect.Package.current())
+}
+"#,
+    );
+
+    let lib_b = add_pkg(
+        &mut db,
+        "lib_b",
+        baml_base::SourceRootKind::Dependency,
+        vec![("lib_a", lib_a)],
+        r#"
+inline function mid_site(tag: string) -> (string, string, reflect.Package) throws never {
+    lib_a.leaf_site(tag)
+}
+"#,
+    );
+
+    let app = add_pkg(
+        &mut db,
+        "app",
+        baml_base::SourceRootKind::Workspace,
+        vec![("lib_a", lib_a), ("lib_b", lib_b)],
+        r#"
+function main_test() -> string throws never {
+    let reg = lib_a.regular_origin();
+    let expected_inline_line = __LINE__ + 1;
+    let inl = lib_b.mid_site("HOP");
+    let expected_inl = `HOP|app.baml:${expected_inline_line}|main_test`;
+    assert.equal(inl.0, expected_inl);
+    assert.equal(inl.1, "app");
+    assert.equal(inl.1, __PACKAGE_NAME__);
+    assert.equal(inl.2, reflect.Package.current());
+    assert.equal(reg.0, "lib_a.baml:3:regular_origin");
+    assert.equal(reg.1, "lib_a");
+    assert.equal(reg.2, lib_a.lib_a_pkg());
+    assert.is_true(reg.2 != reflect.Package.current());
+    `${reg.0}@${reg.1}::${inl.0}@${inl.1}`
+}
+"#,
+    );
+
+    let serialized = serialize_world_and_drop_db(db, app);
+    let mut outputs = Vec::new();
+    for (opt, suffix) in [(OptLevel::Zero, "o0"), (OptLevel::Two, "o2")] {
+        let program = serialized
+            .decode_and_link(opt, false)
+            .expect("MIR link succeeds");
+        let name = format!("inline_multipackage_{suffix}");
+        let stdout = compile_link_and_run_wasm(&name, &program, "main_test", &[]);
+        outputs.push(stdout.trim().to_owned());
+    }
+    assert_eq!(
+        outputs[0], outputs[1],
+        "-O0 and -O2 must produce identical output on WASM"
+    );
+    assert_eq!(
+        outputs[0],
+        "lib_a.baml:3:regular_origin@lib_a::HOP|app.baml:5|main_test@app"
+    );
+}
+
+/// True 3-hop transitive WASM parity test (`app -> lib_b -> lib_a`) where `app`
+/// does NOT directly depend on `lib_a`.
+#[test]
+fn e2e_inline_functions_three_hop_transitive_no_direct_dep() {
+    if !wasm_e2e_ready("e2e_inline_functions_three_hop_transitive_no_direct_dep") {
+        return;
+    }
+    use std::path::Path;
+
+    let mut db = baml_db::ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let add_pkg = |db: &mut baml_db::ProjectDatabase,
+                   name: &str,
+                   kind: baml_base::SourceRootKind,
+                   deps: Vec<(&str, baml_base::SourceRoot)>,
+                   src: &str|
+     -> baml_base::SourceRoot {
+        let dir = Path::new("/bep105-wasm-3hop").join(name);
+        let root = db
+            .add_source_root(
+                baml_db::SourceRootSpec::new(&dir, kind)
+                    .named(baml_base::Name::new(name))
+                    .depending_on(
+                        deps.into_iter()
+                            .map(|(n, r)| baml_base::Dependency {
+                                name: baml_base::Name::new(n),
+                                root: r,
+                            })
+                            .collect(),
+                    ),
+            )
+            .expect("add_source_root");
+        db.add_or_update_file_in(root, &dir.join(format!("{name}.baml")), src)
+            .expect("add_or_update_file_in");
+        root
+    };
+
+    let lib_a = add_pkg(
+        &mut db,
+        "lib_a",
+        baml_base::SourceRootKind::Dependency,
+        vec![],
+        r#"
+function _priv_tag(tag: string, file: string, line: int, func: string) -> string throws never {
+    `${tag}@${file}:${line}#${func}`
+}
+
+inline function leaf_tag(tag: string) -> (string, string, reflect.Package) throws never {
+    (_priv_tag(tag, __FILE__, __LINE__, __FUNCTION__), __PACKAGE_NAME__, reflect.Package.current())
+}
+"#,
+    );
+
+    let lib_b = add_pkg(
+        &mut db,
+        "lib_b",
+        baml_base::SourceRootKind::Dependency,
+        vec![("lib_a", lib_a)],
+        r#"
+inline function mid_tag(tag: string) -> (string, string, reflect.Package) throws never {
+    lib_a.leaf_tag(tag)
+}
+"#,
+    );
+
+    let app = add_pkg(
+        &mut db,
+        "app",
+        baml_base::SourceRootKind::Workspace,
+        vec![("lib_b", lib_b)],
+        r#"
+function main_test() -> string throws never {
+    let expected_line = __LINE__ + 1;
+    let res = lib_b.mid_tag("TRANSITIVE");
+    assert.equal(res.0, `TRANSITIVE@app.baml:${expected_line}#main_test`);
+    assert.equal(res.1, "app");
+    assert.equal(res.2, reflect.Package.current());
+    res.0
+}
+"#,
+    );
+
+    let serialized = serialize_world_and_drop_db(db, app);
+    let mut outputs = Vec::new();
+    for (opt, suffix) in [(OptLevel::Zero, "o0"), (OptLevel::Two, "o2")] {
+        let program = serialized
+            .decode_and_link(opt, false)
+            .expect("MIR link succeeds");
+        let name = format!("inline_wasm_3hop_{suffix}");
+        let stdout = compile_link_and_run_wasm(&name, &program, "main_test", &[]);
+        outputs.push(stdout.trim().to_owned());
+    }
+    assert_eq!(outputs[0], outputs[1]);
+    assert_eq!(outputs[0], "TRANSITIVE@app.baml:4#main_test");
 }

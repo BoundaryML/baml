@@ -286,14 +286,14 @@ macro_rules! with_runtime_imports {
             SpecializeCallable / specialize_callable : Anchored "baml_rt_specialize_callable" (Ptr, Value, Ptr, Usize, Ptr) -> () [Out], GC_THROW, Always;
             SatisfiesBound / satisfies_bound : Leaf "baml_rt_satisfies_bound" (Ptr, Value, Value) -> (I8) [Bool], NONE, Always;
             VirtualResolve / virtual_resolve : Anchored "baml_rt_virtual_resolve" (Ptr, Value, Ptr, Ptr, Usize, I32, Ptr, Usize, Ptr) -> (Ptr) [Int], GC_THROW, Always;
-            VirtualFieldGet / virtual_field_get : Anchored "baml_rt_virtual_field_get" (Ptr, Value, Ptr, I32, Ptr) -> () [Out], GC_THROW, Always;
-            VirtualFieldSet / virtual_field_set : Anchored "baml_rt_virtual_field_set" (Ptr, Value, Ptr, I32, Value) -> () [Void], GC_THROW, Always;
+            VirtualFieldGet / virtual_field_get : Anchored "baml_rt_virtual_field_get" (Ptr, Value, Ptr, Ptr, Usize, I32, Ptr) -> () [Out], GC_THROW, Always;
+            VirtualFieldSet / virtual_field_set : Anchored "baml_rt_virtual_field_set" (Ptr, Value, Ptr, Ptr, Usize, I32, Value) -> () [Void], GC_THROW, Always;
 
             Throw / throw : Anchored "baml_rt_throw" (Ptr, Value) -> () [Void], GC_THROW, Always;
             Rethrow / rethrow : Anchored "baml_rt_rethrow" (Ptr, Value, Value) -> () [Void], GC_THROW, Always;
             PreserveErrorContext / preserve_error_context : Leaf "baml_rt_preserve_error_context" (Ptr, Value, Value) -> () [Void], NONE, Always;
             Trap / trap : Anchored "baml_rt_trap" (Ptr, I8, I64, I64) -> () [Void], GC_THROW, Always;
-            Eprintln / eprintln : Anchored "baml_rt_eprintln_start" (Ptr, Value, Ptr) -> (I8) [Resumable], RESUMABLE, Always;
+            LogEmit / log_emit : Anchored "baml_rt_log_emit_start" (Ptr, Ptr, Usize, Ptr) -> (I8) [Resumable], RESUMABLE, Always;
 
             Fmod / fmod : Leaf "baml_rt_fmod" (F64, F64) -> (F64) [Float], NONE, Always;
 

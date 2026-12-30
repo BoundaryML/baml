@@ -11,6 +11,18 @@ use std::{
     fmt,
 };
 
+pub(crate) use baml_bcu::mir::passes::{rewrite_locals_in_statement, rewrite_locals_in_terminator};
+use baml_bcu::mir::{
+    memory::ClobberModel,
+    passes::{
+        apply_subst_to_statement, apply_subst_to_terminator, count_in_statement,
+        count_in_terminator, count_local_uses, effects, for_each_place_in_statement,
+        for_each_place_in_terminator, keep_alive::simplify_keep_alives, redundancy,
+        rewrite_block_ids_in_terminator, rewrite_block_ids_in_terminator_with_map, values,
+    },
+};
+use rustc_hash::FxHashMap;
+
 use crate::{
     BasicBlock, BcuLookup, BlockId, CellId, DeclRuntimeTy, InlineCallee, Local, MirFunction,
     MirFunctionBody, MirFunctionKind, ModuleInterner, Operand, Place, ResolvedFunc, Terminator,
@@ -19,13 +31,9 @@ use crate::{
 
 pub(crate) mod contract;
 mod devirtualize;
-mod effects;
 pub(crate) mod inline;
-mod loops;
 mod narrowing;
-mod redundancy;
 mod scalar_replace;
-mod values;
 
 /// Run all optimization passes on a MIR function.
 pub(crate) fn optimize_function(
@@ -101,7 +109,7 @@ pub fn resolve_dispatches(
 
 /// [`verify`], as every compile runs it on every function it produces. MIR
 /// that breaks a rule can run as a wrong answer or a crash, so the compile
-/// stops there, unless [`baml_env::unsafe_compilation`].
+/// stops there, unless [`crate::CompilerFlags::unsafe_compilation`].
 pub(crate) fn verify_compiled<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     subject: contract::Subject<'_>,
@@ -126,7 +134,7 @@ pub(crate) fn verify_compiled<'db>(
     {
         eprintln!("{}", wrong_mir_report(lookup, subject, broken));
     }
-    if !baml_env::unsafe_compilation() {
+    if !lookup.db().compiler_flags().unsafe_compilation {
         std::panic::resume_unwind(panic);
     }
 }
@@ -142,7 +150,10 @@ fn wrong_mir_report<'db>(
     let db = lookup.db();
     let contract::Subject::Function { callee, function } = subject;
     // A lambda is part of the function it is in.
-    let name = lookup.func_display_name(callee.root_func());
+    let name = callee.root_func().map_or_else(
+        || lookup.inline_callee_display_name(callee),
+        |fid| lookup.func_display_name(fid),
+    );
     let file = lookup.inline_callee_file(callee);
     let declared = file
         .zip(enclosing_function(lookup, callee))
@@ -165,7 +176,7 @@ fn wrong_mir_report<'db>(
         ),
         (None, _) => String::new(),
     };
-    if baml_env::unsafe_compilation() {
+    if db.compiler_flags().unsafe_compilation {
         return format!(
             "warning: internal compiler error in `{name}`{at}: {broken}\n  \
              It is compiled anyway, and can return a wrong result or crash. Please report it: \
@@ -231,7 +242,7 @@ pub fn verify<'db>(lookup: &(impl BcuLookup<'db> + ?Sized), subject: contract::S
                     .map(|param| param.ty.clone()),
                 _ => None,
             },
-            InlineCallee::Synthetic { .. } => None,
+            InlineCallee::Inline { .. } | InlineCallee::Synthetic { .. } => None,
         };
         let display_name = lookup.inline_callee_display_name(callee);
         verify_mir(
@@ -544,9 +555,10 @@ fn optimize_body(
                 scalar_replace::run(interner, body, arity);
             }
         }
-        effects::remove_trivial_drops(body);
-        values::eliminate_dead_stores(body, arity, opt);
+        effects::remove_trivial_drops(body, ClobberModel::for_body(body));
+        values::eliminate_dead_stores(body, arity, opt, ClobberModel::for_body(body));
         propagate_copies(body, arity);
+        simplify_keep_alives(body, arity);
         eliminate_dead_locals(body, arity);
         merge_passthrough_blocks(body);
         if before == size(body) {
@@ -554,7 +566,30 @@ fn optimize_body(
         }
     }
     if opt >= crate::OptLevel::Two {
-        redundancy::optimize(body, arity, interner.as_deref());
+        // Callee summaries are off limits here: they read lowered MIR, and
+        // this body is still being lowered. A call is opaque, so whatever it
+        // is handed counts as shared. The facts are per local, and hoisting
+        // adds none. Without an interner, no heap read is hoisted.
+        let lookup = interner.as_deref();
+        let mut facts: Option<crate::escape::EscapeFacts> = None;
+        redundancy::optimize(
+            body,
+            arity,
+            ClobberModel::for_body,
+            |body| {
+                eliminate_dead_blocks(body);
+                eliminate_dead_locals(body, arity);
+            },
+            &mut |body, place| {
+                lookup.is_some_and(|lookup| {
+                    facts
+                        .get_or_insert_with(|| {
+                            crate::escape::analyze_local(lookup, body, arity, opt)
+                        })
+                        .object_is_thread_local(place)
+                })
+            },
+        );
     }
     if opt >= crate::OptLevel::One {
         values::materialize_operand_prefixes(body);
@@ -621,52 +656,6 @@ fn eliminate_dead_blocks(body: &mut MirFunctionBody) {
     body.blocks = new_blocks;
 }
 
-/// Rewrite all `BlockId` references in a terminator using old->new mapping.
-fn rewrite_block_ids_in_terminator(term: &mut Terminator, map: &[Option<BlockId>]) {
-    let remap = |id: &mut BlockId| {
-        *id = map[id.0].expect("successor block must be reachable");
-    };
-
-    match term {
-        Terminator::Goto { target } => remap(target),
-        Terminator::Branch {
-            then_block,
-            else_block,
-            ..
-        }
-        | Terminator::NarrowBind {
-            then_block,
-            else_block,
-            ..
-        } => {
-            remap(then_block);
-            remap(else_block);
-        }
-        Terminator::Switch {
-            arms, otherwise, ..
-        } => {
-            for (_, target) in arms {
-                remap(target);
-            }
-            remap(otherwise);
-        }
-        Terminator::Return => {}
-        Terminator::Unreachable => {}
-        Terminator::Spawn { resume, .. } => remap(resume),
-        Terminator::Call { target, unwind, .. }
-        | Terminator::CallValue { target, unwind, .. }
-        | Terminator::VirtualCall { target, unwind, .. }
-        | Terminator::Await { target, unwind, .. }
-        | Terminator::HeapCall { target, unwind, .. } => {
-            remap(target);
-            if let Some(u) = unwind {
-                remap(u);
-            }
-        }
-        Terminator::Throw { .. } | Terminator::Rethrow { .. } => {}
-    }
-}
-
 /// Rewrite a block's handler edges using an old->new mapping. A handler some
 /// kept block unwinds to, or is handling, is reachable from that block, so it
 /// is kept too.
@@ -683,57 +672,6 @@ fn rewrite_handler_refs(block: &mut BasicBlock, map: &[Option<BlockId>]) {
 // ============================================================================
 // Phase 1b: Passthrough block merging
 // ============================================================================
-
-/// Rewrite all `BlockId` references in a terminator using a `HashMap` redirect map.
-fn rewrite_block_ids_in_terminator_with_map(
-    term: &mut Terminator,
-    map: &HashMap<BlockId, BlockId>,
-) {
-    let remap = |id: &mut BlockId| {
-        if let Some(&new_id) = map.get(id) {
-            *id = new_id;
-        }
-    };
-
-    match term {
-        Terminator::Goto { target } => remap(target),
-        Terminator::Branch {
-            then_block,
-            else_block,
-            ..
-        }
-        | Terminator::NarrowBind {
-            then_block,
-            else_block,
-            ..
-        } => {
-            remap(then_block);
-            remap(else_block);
-        }
-        Terminator::Switch {
-            arms, otherwise, ..
-        } => {
-            for (_, target) in arms {
-                remap(target);
-            }
-            remap(otherwise);
-        }
-        Terminator::Return => {}
-        Terminator::Unreachable => {}
-        Terminator::Spawn { resume, .. } => remap(resume),
-        Terminator::Call { target, unwind, .. }
-        | Terminator::CallValue { target, unwind, .. }
-        | Terminator::VirtualCall { target, unwind, .. }
-        | Terminator::Await { target, unwind, .. }
-        | Terminator::HeapCall { target, unwind, .. } => {
-            remap(target);
-            if let Some(u) = unwind {
-                remap(u);
-            }
-        }
-        Terminator::Throw { .. } | Terminator::Rethrow { .. } => {}
-    }
-}
 
 /// Merge passthrough blocks: blocks with no statements and a single Goto terminator
 /// are eliminated by redirecting all references to them to their target.
@@ -759,7 +697,7 @@ fn merge_passthrough_blocks(body: &mut MirFunctionBody) {
     }
 
     // Step 2: resolve chains (A→B→C becomes A→C)
-    let mut resolved: HashMap<BlockId, BlockId> = HashMap::new();
+    let mut resolved: FxHashMap<BlockId, BlockId> = FxHashMap::default();
     for &src in redirect.keys() {
         let mut target = redirect[&src];
         let mut visited = HashSet::new();
@@ -906,7 +844,8 @@ fn collect_place_bound_locals(body: &MirFunctionBody) -> HashSet<Local> {
             }
             crate::Rvalue::LoadType { .. }
             | crate::Rvalue::TraceHookSettings { .. }
-            | crate::Rvalue::CurrentPackage
+            | crate::Rvalue::Site(_)
+            | crate::Rvalue::PackageConst(_)
             | crate::Rvalue::MakeGenericFunction { .. } => {
                 // LoadType takes no local operands.
             }
@@ -1076,253 +1015,6 @@ fn count_local_defs(body: &MirFunctionBody) -> Vec<usize> {
     defs
 }
 
-fn count_local_uses(body: &MirFunctionBody) -> Vec<usize> {
-    let mut uses = vec![0usize; body.locals.len()];
-
-    for block in &body.blocks {
-        for stmt in &block.statements {
-            count_in_statement(stmt, &mut uses);
-        }
-        if let Some(term) = &block.terminator {
-            count_in_terminator(term, &mut uses);
-        }
-    }
-
-    // Count uses in handler landings' error locals (VM writes into these slots).
-    for (_, local) in body.unwind_error_locals() {
-        uses[local.0] += 1;
-    }
-
-    // The VM also writes the caught error's `baml.errors.Context` into the
-    // context slot, and the BEP-042 cause-chain pre-walk reads it from an
-    // *enclosing* handler — a use the static analysis can't see. Keep it alive
-    // even when no binding or rethrow reads it.
-    for (_, landing) in body.handlers() {
-        uses[landing.context_local.0] += 1;
-    }
-
-    uses
-}
-
-fn count_in_place(p: &Place, uses: &mut [usize]) {
-    let mut cur = p;
-    loop {
-        match cur {
-            Place::Local(l) => {
-                uses[l.0] += 1;
-                break;
-            }
-            Place::Capture(_) => {
-                // Captures have no local base — nothing to count.
-                break;
-            }
-            Place::Deref(cell) => {
-                if let Some(local) = cell.local() {
-                    uses[local.0] += 1;
-                }
-                break;
-            }
-            Place::Field { base, .. } => cur = base,
-            Place::Index { base, index, .. } => {
-                uses[index.0] += 1;
-                cur = base;
-            }
-        }
-    }
-}
-
-fn count_in_operand(op: &Operand, uses: &mut [usize]) {
-    match op {
-        Operand::Copy(p) | Operand::Move(p) => count_in_place(p, uses),
-        Operand::Constant(_) => {}
-    }
-}
-
-fn count_in_rvalue(rv: &crate::Rvalue, uses: &mut [usize]) {
-    match rv {
-        crate::Rvalue::Use(op) | crate::Rvalue::Narrow(op) | crate::Rvalue::Widen(op) => {
-            count_in_operand(op, uses);
-        }
-        crate::Rvalue::BinaryOp { left, right, .. } => {
-            count_in_operand(left, uses);
-            count_in_operand(right, uses);
-        }
-        crate::Rvalue::UnaryOp { operand, .. } | crate::Rvalue::Convert { operand, .. } => {
-            count_in_operand(operand, uses);
-        }
-        crate::Rvalue::Uint8Array(_) => {}
-        crate::Rvalue::Array(_, elems) | crate::Rvalue::ConcatStrings(elems) => {
-            for e in elems {
-                count_in_operand(e, uses);
-            }
-        }
-        crate::Rvalue::Map(_, _, entries) => {
-            for (k, v) in entries {
-                count_in_operand(k, uses);
-                count_in_operand(v, uses);
-            }
-        }
-        crate::Rvalue::Aggregate { fields, .. } => {
-            for f in fields {
-                count_in_operand(f, uses);
-            }
-        }
-        crate::Rvalue::Discriminant(p) => count_in_place(p, uses),
-        crate::Rvalue::TypeTag(p) => count_in_place(p, uses),
-        crate::Rvalue::Len(p) => count_in_place(p, uses),
-        crate::Rvalue::IsOmitted(p) | crate::Rvalue::Take(p) => count_in_place(p, uses),
-        crate::Rvalue::IsType { operand, .. }
-        | crate::Rvalue::IsTypeTag { operand, .. }
-        | crate::Rvalue::SatisfiesBound { ty: operand, .. } => {
-            count_in_operand(operand, uses);
-        }
-        crate::Rvalue::MakeClosure { captures, .. } => {
-            for cap in captures {
-                count_in_operand(cap, uses);
-            }
-        }
-        crate::Rvalue::MakeVirtualFunction { type_args, .. } => {
-            for arg in type_args {
-                count_in_operand(arg, uses);
-            }
-        }
-        crate::Rvalue::Heap { args, .. } => {
-            for arg in args {
-                count_in_operand(arg, uses);
-            }
-        }
-        crate::Rvalue::MakeBoundMethod { receiver, .. }
-        | crate::Rvalue::MakeVirtualBoundMethod { receiver, .. }
-        | crate::Rvalue::VirtualFieldAccess { receiver, .. } => {
-            count_in_operand(receiver, uses);
-        }
-        crate::Rvalue::MakeGenericFunctionFromValue { value, .. } => {
-            count_in_operand(value, uses);
-        }
-        crate::Rvalue::LoadType { .. }
-        | crate::Rvalue::TraceHookSettings { .. }
-        | crate::Rvalue::CurrentPackage
-        | crate::Rvalue::MakeGenericFunction { .. } => {
-            // No local operands.
-        }
-    }
-}
-
-fn count_in_statement(stmt: &crate::Statement, uses: &mut [usize]) {
-    match &stmt.kind {
-        crate::StatementKind::Assign { destination, value } => {
-            // Count the destination place (for field/index projections)
-            // but NOT for plain Local — that's a def, not a use.
-            // Place::Capture is a store through a cell — the capture index is
-            // not a local, so no local use to count here.
-            if !matches!(destination, Place::Local(_) | Place::Capture(_)) {
-                count_in_place(destination, uses);
-            }
-            count_in_rvalue(value, uses);
-        }
-        crate::StatementKind::VirtualFieldStore {
-            receiver, value, ..
-        } => {
-            count_in_operand(receiver, uses);
-            count_in_operand(value, uses);
-        }
-        crate::StatementKind::StoreGlobal { value, .. } => count_in_operand(value, uses),
-        crate::StatementKind::Drop(p) => count_in_place(p, uses),
-        crate::StatementKind::FreshCell { local, .. } => {
-            uses[local.0] += 1;
-        }
-        crate::StatementKind::Nop => {}
-        crate::StatementKind::Intrinsic { args, .. } => {
-            for arg in args {
-                count_in_operand(arg, uses);
-            }
-        }
-    }
-}
-
-fn count_in_terminator(term: &Terminator, uses: &mut [usize]) {
-    // For terminator destination places (Call::destination, Await::destination):
-    // these are writes, so don't count plain Local destinations. But if the
-    // destination is a projection (Field/Index), the base local IS being read
-    // (partial update), so count it.
-    let count_dest_place = |p: &Place, uses: &mut [usize]| {
-        if !matches!(p, Place::Local(_) | Place::Capture(_)) {
-            count_in_place(p, uses);
-        }
-    };
-
-    match term {
-        Terminator::Branch { condition, .. } => count_in_operand(condition, uses),
-        Terminator::NarrowBind { source, .. } => count_in_operand(source, uses),
-        Terminator::Switch { discriminant, .. } => count_in_operand(discriminant, uses),
-        Terminator::Call {
-            callee,
-            args,
-            destination,
-            ..
-        }
-        | Terminator::CallValue {
-            callee,
-            args,
-            destination,
-            ..
-        } => {
-            count_in_operand(callee, uses);
-            for arg in args {
-                count_in_operand(arg, uses);
-            }
-
-            count_dest_place(destination, uses);
-        }
-        Terminator::VirtualCall {
-            args, destination, ..
-        } => {
-            // No callee operand — the method is resolved at runtime from `iface`.
-            for arg in args {
-                count_in_operand(arg, uses);
-            }
-
-            count_dest_place(destination, uses);
-        }
-        Terminator::HeapCall {
-            type_args,
-            args,
-            destination,
-            ..
-        } => {
-            for ta in type_args {
-                count_in_operand(ta, uses);
-            }
-            for arg in args {
-                count_in_operand(arg, uses);
-            }
-            count_dest_place(destination, uses);
-        }
-        Terminator::Spawn { plan, future, .. } => {
-            count_in_operand(plan, uses);
-            count_dest_place(future, uses);
-        }
-        Terminator::Await {
-            future,
-            destination,
-            ..
-        } => {
-            // future is a READ — the future handle being consumed
-            count_in_place(future, uses);
-            // destination is a write
-            count_dest_place(destination, uses);
-        }
-        Terminator::Throw { value } => {
-            count_in_operand(value, uses);
-        }
-        Terminator::Rethrow { value, context } => {
-            count_in_operand(value, uses);
-            count_in_operand(context, uses);
-        }
-        Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
-    }
-}
-
 /// Phase 2a: Propagate trivial copies and single-use constants.
 fn propagate_copies(body: &mut MirFunctionBody, arity: usize) {
     propagate_block_param_copies(body, arity);
@@ -1330,7 +1022,7 @@ fn propagate_copies(body: &mut MirFunctionBody, arity: usize) {
     let uses = count_local_uses(body);
     let defs = count_local_defs(body);
     let place_bound = collect_place_bound_locals(body);
-    let mut subst: HashMap<Local, Operand> = HashMap::new();
+    let mut subst: FxHashMap<Local, Operand> = FxHashMap::default();
 
     // Scan for copy-of-param: `_X = copy _Y` where Y is a param (1..=arity)
     // and single-use constants: `_X = const V` where X is used exactly once.
@@ -1465,7 +1157,7 @@ fn propagate_block_param_copies(body: &mut MirFunctionBody, arity: usize) {
         })
         .collect();
     for block in &mut body.blocks {
-        let mut copies = HashMap::new();
+        let mut copies = FxHashMap::default();
         for statement in &mut block.statements {
             apply_subst_to_statement(statement, &copies);
             let destination = match &statement.kind {
@@ -1505,215 +1197,13 @@ fn propagate_block_param_copies(body: &mut MirFunctionBody, arity: usize) {
     }
 }
 
-fn apply_subst_to_operand(op: &mut Operand, subst: &HashMap<Local, Operand>) {
-    match op {
-        Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => {
-            // Plain local — replace the entire operand if in subst
-            if let Some(new_op) = subst.get(l).cloned() {
-                *op = new_op;
-            }
-        }
-        Operand::Copy(p) | Operand::Move(p) => {
-            // Projection (Field/Index) — substitute locals within the place.
-            // e.g. `copy _5.0` where `_5 -> copy _1` becomes `copy _1.0`.
-            apply_subst_to_place_locals(p, subst);
-        }
-        Operand::Constant(_) => {}
-    }
-}
-
-/// Substitute all Local references within a place using the subst map.
-/// Only substitutes when the substitution maps to a plain-local operand
-/// (i.e., `copy _Y`), since projecting through a constant is not meaningful.
-fn apply_subst_to_place_locals(p: &mut Place, subst: &HashMap<Local, Operand>) {
-    match p {
-        Place::Local(l) => {
-            // Substitute bare local if it maps to another local
-            if let Some(Operand::Copy(Place::Local(new_l)) | Operand::Move(Place::Local(new_l))) =
-                subst.get(l)
-            {
-                *l = *new_l;
-            }
-        }
-        Place::Capture(_) => {
-            // Captures are indexed into the closure's capture array — no local to substitute.
-        }
-        Place::Deref(cell) => {
-            // A cell's local is a captured local's pointer, never substituted:
-            // copy propagation only ever maps uncaptured temps.
-            if let Some(local) = cell.local() {
-                debug_assert!(!subst.contains_key(&local), "substituting captured {local}");
-            }
-        }
-        Place::Field { base, .. } => {
-            apply_subst_to_place_locals(base, subst);
-        }
-        Place::Index { base, index, .. } => {
-            // Substitute the index local if it maps to a plain local
-            if let Some(Operand::Copy(Place::Local(new_l)) | Operand::Move(Place::Local(new_l))) =
-                subst.get(index).cloned()
-            {
-                *index = new_l;
-            }
-            apply_subst_to_place_locals(base, subst);
-        }
-    }
-}
-
-fn apply_subst_to_rvalue(rv: &mut crate::Rvalue, subst: &HashMap<Local, Operand>) {
-    match rv {
-        crate::Rvalue::Use(op) | crate::Rvalue::Narrow(op) | crate::Rvalue::Widen(op) => {
-            apply_subst_to_operand(op, subst);
-        }
-        crate::Rvalue::BinaryOp { left, right, .. } => {
-            apply_subst_to_operand(left, subst);
-            apply_subst_to_operand(right, subst);
-        }
-        crate::Rvalue::UnaryOp { operand, .. } | crate::Rvalue::Convert { operand, .. } => {
-            apply_subst_to_operand(operand, subst);
-        }
-        crate::Rvalue::Uint8Array(_) => {}
-        crate::Rvalue::Array(_, elems) | crate::Rvalue::ConcatStrings(elems) => {
-            for e in elems {
-                apply_subst_to_operand(e, subst);
-            }
-        }
-        crate::Rvalue::Map(_, _, entries) => {
-            for (k, v) in entries {
-                apply_subst_to_operand(k, subst);
-                apply_subst_to_operand(v, subst);
-            }
-        }
-        crate::Rvalue::Aggregate { fields, .. } => {
-            for f in fields {
-                apply_subst_to_operand(f, subst);
-            }
-        }
-        crate::Rvalue::Discriminant(p)
-        | crate::Rvalue::TypeTag(p)
-        | crate::Rvalue::Len(p)
-        | crate::Rvalue::IsOmitted(p)
-        | crate::Rvalue::Take(p) => {
-            apply_subst_to_place_locals(p, subst);
-        }
-        crate::Rvalue::IsType { operand, .. }
-        | crate::Rvalue::IsTypeTag { operand, .. }
-        | crate::Rvalue::SatisfiesBound { ty: operand, .. } => {
-            apply_subst_to_operand(operand, subst);
-        }
-        crate::Rvalue::MakeClosure { captures, .. } => {
-            for cap in captures {
-                apply_subst_to_operand(cap, subst);
-            }
-        }
-        crate::Rvalue::MakeVirtualFunction { type_args, .. } => {
-            for arg in type_args {
-                apply_subst_to_operand(arg, subst);
-            }
-        }
-        crate::Rvalue::Heap { args, .. } => {
-            for arg in args {
-                apply_subst_to_operand(arg, subst);
-            }
-        }
-        crate::Rvalue::MakeBoundMethod { receiver, .. }
-        | crate::Rvalue::MakeVirtualBoundMethod { receiver, .. }
-        | crate::Rvalue::VirtualFieldAccess { receiver, .. } => {
-            apply_subst_to_operand(receiver, subst);
-        }
-        crate::Rvalue::MakeGenericFunctionFromValue { value, .. } => {
-            apply_subst_to_operand(value, subst);
-        }
-        crate::Rvalue::LoadType { .. }
-        | crate::Rvalue::TraceHookSettings { .. }
-        | crate::Rvalue::CurrentPackage
-        | crate::Rvalue::MakeGenericFunction { .. } => {
-            // No local operands — nothing to substitute.
-        }
-    }
-}
-
-fn apply_subst_to_statement(stmt: &mut crate::Statement, subst: &HashMap<Local, Operand>) {
-    match &mut stmt.kind {
-        crate::StatementKind::Assign { value, .. } => {
-            apply_subst_to_rvalue(value, subst);
-        }
-        crate::StatementKind::Intrinsic { args, .. } => {
-            for arg in args {
-                apply_subst_to_operand(arg, subst);
-            }
-        }
-        crate::StatementKind::VirtualFieldStore {
-            receiver, value, ..
-        } => {
-            apply_subst_to_operand(receiver, subst);
-            apply_subst_to_operand(value, subst);
-        }
-        crate::StatementKind::StoreGlobal { value, .. } => apply_subst_to_operand(value, subst),
-        // Deliberately exhaustive over operand-carrying kinds: a statement whose
-        // operands are missed here keeps referring to a local that copy
-        // propagation has already retired, and the emitter then loads a slot
-        // nothing ever stored to.
-        crate::StatementKind::Drop(_)
-        | crate::StatementKind::FreshCell { .. }
-        | crate::StatementKind::Nop => {}
-    }
-}
-
-fn apply_subst_to_terminator(term: &mut Terminator, subst: &HashMap<Local, Operand>) {
-    match term {
-        Terminator::Branch { condition, .. } => apply_subst_to_operand(condition, subst),
-        Terminator::NarrowBind { source, .. } => apply_subst_to_operand(source, subst),
-        Terminator::Switch { discriminant, .. } => apply_subst_to_operand(discriminant, subst),
-        Terminator::Call { callee, args, .. } | Terminator::CallValue { callee, args, .. } => {
-            apply_subst_to_operand(callee, subst);
-            for arg in args {
-                apply_subst_to_operand(arg, subst);
-            }
-        }
-        Terminator::VirtualCall { args, .. } => {
-            // No callee operand — only the value args are substituted.
-            for arg in args {
-                apply_subst_to_operand(arg, subst);
-            }
-        }
-        Terminator::HeapCall {
-            type_args, args, ..
-        } => {
-            for ta in type_args {
-                apply_subst_to_operand(ta, subst);
-            }
-            for arg in args {
-                apply_subst_to_operand(arg, subst);
-            }
-        }
-        Terminator::Spawn { plan, .. } => apply_subst_to_operand(plan, subst),
-        Terminator::Throw { value } => {
-            apply_subst_to_operand(value, subst);
-        }
-        Terminator::Rethrow { value, context } => {
-            apply_subst_to_operand(value, subst);
-            apply_subst_to_operand(context, subst);
-        }
-        // `future` is the awaited operand (a `Place::Local`); it must be
-        // substituted like any other read so a propagated copy-of-param
-        // (`_tmp = copy param; await _tmp`) doesn't leave the await pointing at
-        // a local whose defining copy was just dead-eliminated. `destination`
-        // is a write target and is intentionally left untouched.
-        Terminator::Await { future, .. } => {
-            apply_subst_to_place_locals(future, subst);
-        }
-        Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
-    }
-}
-
 // ============================================================================
 // Phase 2b: Dead local elimination with renumbering
 // ============================================================================
 
 /// Phase 2b: Remove dead locals and renumber densely.
 fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
-    let effects = effects::Analysis::new(body);
+    let effects = effects::Analysis::new(body, ClobberModel::for_body(body));
     let mut uses = count_local_uses(body);
 
     for block in &mut body.blocks {
@@ -1828,373 +1318,6 @@ fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
     }
 
     body.locals = new_locals;
-}
-
-fn remap_local(l: &mut Local, map: &[Option<Local>]) {
-    *l = map[l.0].expect("local must have been kept");
-}
-
-fn remap_place(p: &mut Place, map: &[Option<Local>]) {
-    match p {
-        Place::Local(l) => remap_local(l, map),
-        Place::Capture(_) => {
-            // Capture indices index into the closure's captures array — no local to remap.
-        }
-        Place::Deref(cell) => {
-            if let CellId::Local(local) = cell {
-                remap_local(local, map);
-            }
-        }
-        Place::Field { base, .. } => remap_place(base, map),
-        Place::Index { base, index, .. } => {
-            remap_local(index, map);
-            remap_place(base, map);
-        }
-    }
-}
-
-fn remap_operand(op: &mut Operand, map: &[Option<Local>]) {
-    match op {
-        Operand::Copy(p) | Operand::Move(p) => remap_place(p, map),
-        Operand::Constant(_) => {}
-    }
-}
-
-fn remap_rvalue(rv: &mut crate::Rvalue, map: &[Option<Local>]) {
-    match rv {
-        crate::Rvalue::Use(op) | crate::Rvalue::Narrow(op) | crate::Rvalue::Widen(op) => {
-            remap_operand(op, map);
-        }
-        crate::Rvalue::BinaryOp { left, right, .. } => {
-            remap_operand(left, map);
-            remap_operand(right, map);
-        }
-        crate::Rvalue::UnaryOp { operand, .. } | crate::Rvalue::Convert { operand, .. } => {
-            remap_operand(operand, map);
-        }
-        crate::Rvalue::Uint8Array(_) => {}
-        crate::Rvalue::Array(_, elems) | crate::Rvalue::ConcatStrings(elems) => {
-            for e in elems {
-                remap_operand(e, map);
-            }
-        }
-        crate::Rvalue::Map(_, _, entries) => {
-            for (k, v) in entries {
-                remap_operand(k, map);
-                remap_operand(v, map);
-            }
-        }
-        crate::Rvalue::Aggregate { fields, .. } => {
-            for f in fields {
-                remap_operand(f, map);
-            }
-        }
-        crate::Rvalue::Discriminant(p)
-        | crate::Rvalue::TypeTag(p)
-        | crate::Rvalue::Len(p)
-        | crate::Rvalue::IsOmitted(p)
-        | crate::Rvalue::Take(p) => {
-            remap_place(p, map);
-        }
-        crate::Rvalue::IsType { operand, .. }
-        | crate::Rvalue::IsTypeTag { operand, .. }
-        | crate::Rvalue::SatisfiesBound { ty: operand, .. } => {
-            remap_operand(operand, map);
-        }
-        crate::Rvalue::MakeClosure { captures, .. } => {
-            for cap in captures {
-                remap_operand(cap, map);
-            }
-        }
-        crate::Rvalue::MakeVirtualFunction { type_args, .. } => {
-            for arg in type_args {
-                remap_operand(arg, map);
-            }
-        }
-        crate::Rvalue::Heap { args, .. } => {
-            for arg in args {
-                remap_operand(arg, map);
-            }
-        }
-        crate::Rvalue::MakeBoundMethod { receiver, .. }
-        | crate::Rvalue::MakeVirtualBoundMethod { receiver, .. }
-        | crate::Rvalue::VirtualFieldAccess { receiver, .. } => {
-            remap_operand(receiver, map);
-        }
-        crate::Rvalue::MakeGenericFunctionFromValue { value, .. } => {
-            remap_operand(value, map);
-        }
-        crate::Rvalue::LoadType { .. }
-        | crate::Rvalue::TraceHookSettings { .. }
-        | crate::Rvalue::CurrentPackage
-        | crate::Rvalue::MakeGenericFunction { .. } => {
-            // No local operands — nothing to remap.
-        }
-    }
-}
-
-fn rewrite_locals_in_statement(stmt: &mut crate::Statement, map: &[Option<Local>]) {
-    match &mut stmt.kind {
-        crate::StatementKind::Assign { destination, value } => {
-            remap_place(destination, map);
-            remap_rvalue(value, map);
-        }
-        crate::StatementKind::VirtualFieldStore {
-            receiver, value, ..
-        } => {
-            remap_operand(receiver, map);
-            remap_operand(value, map);
-        }
-        crate::StatementKind::StoreGlobal { value, .. } => remap_operand(value, map),
-        crate::StatementKind::Drop(p) => remap_place(p, map),
-        crate::StatementKind::FreshCell { local, .. } => remap_local(local, map),
-        crate::StatementKind::Nop => {}
-        crate::StatementKind::Intrinsic { args, .. } => {
-            for arg in args {
-                remap_operand(arg, map);
-            }
-        }
-    }
-}
-
-fn rewrite_locals_in_terminator(term: &mut Terminator, map: &[Option<Local>]) {
-    match term {
-        Terminator::Branch { condition, .. } => remap_operand(condition, map),
-        Terminator::NarrowBind {
-            source,
-            destination,
-            ..
-        } => {
-            remap_operand(source, map);
-            remap_local(destination, map);
-        }
-        Terminator::Switch { discriminant, .. } => remap_operand(discriminant, map),
-        Terminator::Call {
-            callee,
-            args,
-            destination,
-            ..
-        }
-        | Terminator::CallValue {
-            callee,
-            args,
-            destination,
-            ..
-        } => {
-            remap_operand(callee, map);
-            for arg in args {
-                remap_operand(arg, map);
-            }
-
-            remap_place(destination, map);
-        }
-        Terminator::VirtualCall {
-            args, destination, ..
-        } => {
-            // No callee operand — the method is resolved at runtime from `iface`.
-            for arg in args {
-                remap_operand(arg, map);
-            }
-
-            remap_place(destination, map);
-        }
-        Terminator::HeapCall {
-            type_args,
-            args,
-            destination,
-            ..
-        } => {
-            for ta in type_args {
-                remap_operand(ta, map);
-            }
-            for arg in args {
-                remap_operand(arg, map);
-            }
-            remap_place(destination, map);
-        }
-        Terminator::Spawn { plan, future, .. } => {
-            remap_operand(plan, map);
-            remap_place(future, map);
-        }
-        Terminator::Await {
-            future,
-            destination,
-            ..
-        } => {
-            remap_place(future, map);
-            remap_place(destination, map);
-        }
-        Terminator::Throw { value } => {
-            remap_operand(value, map);
-        }
-        Terminator::Rethrow { value, context } => {
-            remap_operand(value, map);
-            remap_operand(context, map);
-        }
-        Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
-    }
-}
-
-/// Call `f` on every place a statement reads or writes, whole: a projection
-/// is visited once, as the place it is. The mutable sibling of the local
-/// rewriting above, for a rewrite that is not a renumbering.
-pub(crate) fn for_each_place_in_statement(
-    stmt: &mut crate::Statement,
-    f: &mut impl FnMut(&mut Place),
-) {
-    let operand = |op: &mut Operand, f: &mut dyn FnMut(&mut Place)| {
-        if let Operand::Copy(place) | Operand::Move(place) = op {
-            f(place);
-        }
-    };
-    match &mut stmt.kind {
-        crate::StatementKind::Assign { destination, value } => {
-            f(destination);
-            match value {
-                crate::Rvalue::Use(op)
-                | crate::Rvalue::Narrow(op)
-                | crate::Rvalue::Widen(op)
-                | crate::Rvalue::UnaryOp { operand: op, .. }
-                | crate::Rvalue::Convert { operand: op, .. }
-                | crate::Rvalue::IsType { operand: op, .. }
-                | crate::Rvalue::IsTypeTag { operand: op, .. }
-                | crate::Rvalue::SatisfiesBound { ty: op, .. }
-                | crate::Rvalue::MakeBoundMethod { receiver: op, .. }
-                | crate::Rvalue::MakeVirtualBoundMethod { receiver: op, .. }
-                | crate::Rvalue::VirtualFieldAccess { receiver: op, .. }
-                | crate::Rvalue::MakeGenericFunctionFromValue { value: op, .. } => operand(op, f),
-                crate::Rvalue::BinaryOp { left, right, .. } => {
-                    operand(left, f);
-                    operand(right, f);
-                }
-                crate::Rvalue::Array(_, operands)
-                | crate::Rvalue::ConcatStrings(operands)
-                | crate::Rvalue::Aggregate {
-                    fields: operands, ..
-                }
-                | crate::Rvalue::MakeClosure {
-                    captures: operands, ..
-                }
-                | crate::Rvalue::MakeVirtualFunction {
-                    type_args: operands,
-                    ..
-                } => {
-                    for op in operands {
-                        operand(op, f);
-                    }
-                }
-                crate::Rvalue::Map(_, _, entries) => {
-                    for (key, value) in entries {
-                        operand(key, f);
-                        operand(value, f);
-                    }
-                }
-                crate::Rvalue::Heap { args, .. } => {
-                    for arg in args {
-                        operand(arg, f);
-                    }
-                }
-                crate::Rvalue::Discriminant(place)
-                | crate::Rvalue::TypeTag(place)
-                | crate::Rvalue::Len(place)
-                | crate::Rvalue::IsOmitted(place)
-                | crate::Rvalue::Take(place) => f(place),
-                crate::Rvalue::Uint8Array(_)
-                | crate::Rvalue::LoadType { .. }
-                | crate::Rvalue::TraceHookSettings { .. }
-                | crate::Rvalue::CurrentPackage
-                | crate::Rvalue::MakeGenericFunction { .. } => {}
-            }
-        }
-        crate::StatementKind::VirtualFieldStore {
-            receiver, value, ..
-        } => {
-            operand(receiver, f);
-            operand(value, f);
-        }
-        crate::StatementKind::StoreGlobal { value, .. } => operand(value, f),
-        crate::StatementKind::Drop(place) => f(place),
-        crate::StatementKind::Intrinsic { args, .. } => {
-            for arg in args {
-                operand(arg, f);
-            }
-        }
-        crate::StatementKind::FreshCell { .. } | crate::StatementKind::Nop => {}
-    }
-}
-
-/// [`for_each_place_in_statement`] for a terminator.
-pub(crate) fn for_each_place_in_terminator(term: &mut Terminator, f: &mut impl FnMut(&mut Place)) {
-    let operand = |op: &mut Operand, f: &mut dyn FnMut(&mut Place)| {
-        if let Operand::Copy(place) | Operand::Move(place) = op {
-            f(place);
-        }
-    };
-    match term {
-        Terminator::Branch { condition: op, .. }
-        | Terminator::Switch {
-            discriminant: op, ..
-        }
-        | Terminator::NarrowBind { source: op, .. }
-        | Terminator::Throw { value: op } => operand(op, f),
-        Terminator::Call {
-            callee,
-            args,
-            destination,
-            ..
-        }
-        | Terminator::CallValue {
-            callee,
-            args,
-            destination,
-            ..
-        } => {
-            operand(callee, f);
-            for arg in args {
-                operand(arg, f);
-            }
-            f(destination);
-        }
-        Terminator::VirtualCall {
-            args, destination, ..
-        } => {
-            for arg in args {
-                operand(arg, f);
-            }
-            f(destination);
-        }
-        Terminator::HeapCall {
-            type_args,
-            args,
-            destination,
-            ..
-        } => {
-            for ta in type_args {
-                operand(ta, f);
-            }
-            for arg in args {
-                operand(arg, f);
-            }
-            f(destination);
-        }
-        Terminator::Spawn { plan, future, .. } => {
-            operand(plan, f);
-            f(future);
-        }
-        Terminator::Await {
-            future,
-            destination,
-            ..
-        } => {
-            f(future);
-            f(destination);
-        }
-        Terminator::Rethrow { value, context } => {
-            operand(value, f);
-            operand(context, f);
-        }
-        Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
-    }
 }
 
 // ============================================================================
@@ -2375,7 +1498,8 @@ fn verify_mir<'db>(
                         }
                         crate::Rvalue::LoadType { .. }
                         | crate::Rvalue::TraceHookSettings { .. }
-                        | crate::Rvalue::CurrentPackage
+                        | crate::Rvalue::Site(_)
+                        | crate::Rvalue::PackageConst(_)
                         | crate::Rvalue::MakeGenericFunction { .. } => {
                             // LoadType takes no local operands — nothing to check.
                         }
@@ -2619,7 +1743,7 @@ fn verify_mir<'db>(
         let returned = block
             .terminator
             .as_ref()
-            .and_then(scalar_replace::terminator_destination);
+            .and_then(baml_bcu::mir::passes::call_destination);
         for destination in assigned.chain(returned) {
             let is_slot = matches!(destination, Place::Field { base, .. } if matches!(
                 crate::dispatch::place_ty(lookup, body.declared(), base),
@@ -3574,7 +2698,10 @@ fn reorder_blocks_rpo(body: &mut MirFunctionBody) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Constant, LocalDecl, Rvalue, Statement, StatementKind};
+    use crate::{
+        BinOp, Constant, LocalDecl, OperandKind, OptLevel, RuntimeTy, Rvalue, Statement,
+        StatementKind,
+    };
 
     /// A body whose only local (the return place) is declared `ty`.
     fn body_of(ty: crate::RuntimeTy) -> MirFunctionBody {
@@ -3790,5 +2917,137 @@ function scalar_replaced_alias() -> int {
                 );
             }
         }
+    }
+
+    #[test]
+    fn dead_stores_preserve_named_definitions_at_o0_but_optimize_temporaries() {
+        let mut block = BasicBlock::new(BlockId(0));
+        for (local, value) in [(1, 1), (2, 1), (1, 2), (2, 2)] {
+            block.statements.push(Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(Local(local)),
+                    value: Rvalue::Use(Operand::Constant(Constant::Int(value))),
+                },
+                span: None,
+            });
+        }
+        block.statements.push(Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(Local(0)),
+                value: Rvalue::BinaryOp {
+                    op: BinOp::Add,
+                    kind: OperandKind::Int,
+                    left: Operand::copy_local(Local(1)),
+                    right: Operand::copy_local(Local(2)),
+                },
+            },
+            span: None,
+        });
+        block.terminator = Some(Terminator::Return);
+        let original = MirFunctionBody {
+            blocks: vec![block],
+            entry: BlockId(0),
+            captures: Vec::new(),
+            locals: [None, Some("named"), None]
+                .into_iter()
+                .map(|name| LocalDecl {
+                    name: name.map(baml_base::Name::new),
+                    ty: RuntimeTy::int(),
+                    span: None,
+                    scope_span: None,
+                    is_captured: false,
+                    maybe_omitted: false,
+                    checked_unknown: false,
+                })
+                .collect(),
+        };
+        for opt in [OptLevel::Zero, OptLevel::One, OptLevel::Two] {
+            let mut body = original.clone();
+            values::eliminate_dead_stores(&mut body, 0, opt, ClobberModel::for_body(&original));
+            let defs = count_local_defs(&body);
+            assert_eq!(
+                defs[1],
+                if opt == OptLevel::Zero { 2 } else { 1 },
+                "{opt:?}"
+            );
+            assert_eq!(defs[2], 1, "unnamed temporary at {opt:?}");
+            if opt == OptLevel::Zero {
+                optimize_body(&mut body, 0, opt, None);
+                let named = body
+                    .locals
+                    .iter()
+                    .position(|local| local.name.is_some())
+                    .unwrap();
+                assert_eq!(count_local_defs(&body)[named], 2);
+            }
+        }
+    }
+
+    /// `i = 0; while i < n { i = i + 1 }; return i`, with `n` in `_1`, `i` in
+    /// `_2`, and the test in `_3`.
+    fn counting_loop() -> MirFunctionBody {
+        let set = |destination, value| Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(Local(destination)),
+                value,
+            },
+            span: None,
+        };
+        let int = |value| Operand::Constant(Constant::Int(value));
+        let binary = |op, right| Rvalue::BinaryOp {
+            op,
+            kind: OperandKind::Int,
+            left: Operand::copy_local(Local(2)),
+            right,
+        };
+        let goto = Terminator::Goto { target: BlockId(1) };
+        let branch = Terminator::Branch {
+            condition: Operand::copy_local(Local(3)),
+            then_block: BlockId(2),
+            else_block: BlockId(3),
+        };
+        let mut body = body_of(crate::RuntimeTy::int());
+        body.locals = vec![body.locals[0].clone(); 4];
+        body.blocks = [
+            (set(2, Rvalue::Use(int(0))), goto.clone()),
+            (
+                set(3, binary(BinOp::Lt, Operand::copy_local(Local(1)))),
+                branch,
+            ),
+            (set(2, binary(BinOp::Add, int(1))), goto),
+            (
+                set(0, Rvalue::Use(Operand::copy_local(Local(2)))),
+                Terminator::Return,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(id, (statement, terminator))| {
+            let mut block = BasicBlock::new(BlockId(id));
+            block.statements.push(statement);
+            block.terminator = Some(terminator);
+            block
+        })
+        .collect();
+        body
+    }
+
+    /// A body the inliner changed goes through the whole cleanup again, and
+    /// a copied callee has been through it once already.
+    #[test]
+    fn cleaning_up_a_cleaned_up_body_changes_nothing() {
+        let mut body = counting_loop();
+        optimize_body(&mut body, 1, crate::OptLevel::Two, None);
+        let once = format!("{body:?}");
+        assert_eq!(
+            body.blocks
+                .iter()
+                .filter(|block| matches!(block.terminator, Some(Terminator::Branch { .. })))
+                .count(),
+            2,
+            "the loop is rotated: {once}"
+        );
+        optimize_body(&mut body, 1, crate::OptLevel::Two, None);
+        assert_eq!(once, format!("{body:?}"));
     }
 }

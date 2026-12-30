@@ -1,30 +1,42 @@
+@sap.Description(text = "Which team should handle this ticket?")
 enum Team {
-    Billing @sap.Description("Payments and refunds"),
-    Technical @sap.Alias("tech") @sap.Description("Bugs and outages"),
+    @sap.Description(text = "Payments and refunds")
+    Billing,
+    @sap.Alias(name = "tech")
+    @sap.Description(text = "Bugs and outages")
+    Technical,
     Account,
-    Hidden @sap.Skip,
-    @@sap.Description("Which team should handle this ticket?")
+    @sap.Skip
+    Hidden,
 }
 
 class Sentiment {
-    angry: bool @sap.Description("Is the customer angry?"),
-    churn: float @sap.Description("How likely is cancellation?"),
+    @sap.Description(text = "Is the customer angry?")
+    angry: bool,
+    @sap.Description(text = "How likely is cancellation?")
+    churn: float,
 }
 
 class Report {
-    route: Team @sap.Alias("department"),
-    customer: Sentiment @sap.Alias("the customer"),
-    agent: Sentiment @sap.Alias("the agent"),
-    mood: "calm" | "angry" @sap.Description("What is the mood?"),
+    @sap.Alias(name = "department")
+    route: Team,
+    @sap.Alias(name = "the customer")
+    customer: Sentiment,
+    @sap.Alias(name = "the agent")
+    agent: Sentiment,
+    @sap.Description(text = "What is the mood?")
+    mood: "calm" | "angry",
 }
 
 class Judged<T> {
     value: T,
-    confident: bool @sap.Description("Is the judgment clear?"),
+    @sap.Description(text = "Is the judgment clear?")
+    confident: bool,
 }
 
 class Override {
-    route: Team @sap.Description("Who owns the escalation?"),
+    @sap.Description(text = "Who owns the escalation?")
+    route: Team,
 }
 
 class Node {
@@ -45,29 +57,49 @@ class Empty {
 
 class WithSkipped {
     route: Team,
-    notes: string? @sap.Skip,
-    internal: unknown @sap.Skip,
-    flag: bool? @sap.Skip,
-    media: image? @sap.Skip,
+    @sap.Skip
+    notes: string?,
+    @sap.Skip
+    internal: unknown,
+    @sap.Skip
+    flag: bool?,
+    @sap.Skip
+    media: image?,
 }
 
 class InvalidSkipped {
     route: Team,
-    notes: string @sap.Skip,
+    @sap.Skip
+    notes: string,
 }
 
-function SkipFields(message: string) -> WithSkipped {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function SkipFields_spec(message: string) -> ai.FunctionSpec<WithSkipped> {
+    ai.FunctionSpec<WithSkipped> {
+        spec_name: "SkipFields",
+        target_function: SkipFields,
+        args: { "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${message}
-    `
+    `,
+    }
+}
+
+function SkipFields(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> WithSkipped {
+    SkipFields_spec(message = message).call(client = client, on_event = on_event)
 }
 
 type Tree = Tree[] | Team;
 
-function Urgent(message: string) -> bool {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function Urgent_spec(message: string) -> ai.FunctionSpec<bool> {
+    ai.FunctionSpec<bool> {
+        spec_name: "Urgent",
+        target_function: Urgent,
+        args: { "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
 
         Does this ticket require immediate attention?
@@ -75,12 +107,22 @@ function Urgent(message: string) -> bool {
         ${role("user")}
 
         ${message}
-    `
+    `,
+    }
 }
 
-function Probability(message: string) -> float {
-    client: typesafeai.Client.new()
-    prompt: `
+function Urgent(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> bool {
+    Urgent_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function Probability_spec(message: string) -> ai.FunctionSpec<float> {
+    ai.FunctionSpec<float> {
+        spec_name: "Probability",
+        target_function: Probability,
+        args: { "message": message },
+        default_client: ai.clients.resolve(typesafeai.Client.new()),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
 
         How likely is urgency?
@@ -88,19 +130,39 @@ function Probability(message: string) -> float {
         ${role("user")}
 
         ${message}
-    `
+    `,
+    }
 }
 
-function Route(message: string) -> Team {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function Probability(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> float {
+    Probability_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function Route_spec(message: string) -> ai.FunctionSpec<Team> {
+    ai.FunctionSpec<Team> {
+        spec_name: "Route",
+        target_function: Route,
+        args: { "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${message}
-    `
+    `,
+    }
 }
 
-function Assess(message: string) -> Report {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function Route(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Team {
+    Route_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function Assess_spec(message: string) -> ai.FunctionSpec<Report> {
+    ai.FunctionSpec<Report> {
+        spec_name: "Assess",
+        target_function: Assess,
+        args: { "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
 
         You are triaging support tickets.
@@ -108,19 +170,39 @@ function Assess(message: string) -> Report {
         ${role("user")}
 
         ${message}
-    `
+    `,
+    }
 }
 
-function Generic(message: string) -> Judged<Team> {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function Assess(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Report {
+    Assess_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function Generic_spec(message: string) -> ai.FunctionSpec<Judged<Team>> {
+    ai.FunctionSpec<Judged<Team>> {
+        spec_name: "Generic",
+        target_function: Generic,
+        args: { "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${message}
-    `
+    `,
+    }
 }
 
-function Optional(message: string) -> Team? {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function Generic(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Judged<Team> {
+    Generic_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function Optional_spec(message: string) -> ai.FunctionSpec<Team?> {
+    ai.FunctionSpec<Team?> {
+        spec_name: "Optional",
+        target_function: Optional,
+        args: { "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
 
         Pick a team, if any.
@@ -128,12 +210,22 @@ function Optional(message: string) -> Team? {
         ${role("user")}
 
         ${message}
-    `
+    `,
+    }
 }
 
-function Collide(message: string) -> Team | "tech" {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function Optional(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Team? {
+    Optional_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function Collide_spec(message: string) -> ai.FunctionSpec<Team | "tech"> {
+    ai.FunctionSpec<Team | "tech"> {
+        spec_name: "Collide",
+        target_function: Collide,
+        args: { "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
 
         Pick an option.
@@ -141,12 +233,26 @@ function Collide(message: string) -> Team | "tech" {
         ${role("user")}
 
         ${message}
-    `
+    `,
+    }
 }
 
-function CollideReversed(message: string) -> "tech" | Team {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function Collide(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Team | "tech" {
+    Collide_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function Collide_build_request(message: string, client: ai.Client? = null) -> baml.http.Request {
+    Collide_spec(message = message).build_request(client = client)
+}
+
+function CollideReversed_spec(message: string) -> ai.FunctionSpec<"tech" | Team> {
+    ai.FunctionSpec<"tech" | Team> {
+        spec_name: "CollideReversed",
+        target_function: CollideReversed,
+        args: { "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
 
         Pick an option.
@@ -154,15 +260,24 @@ function CollideReversed(message: string) -> "tech" | Team {
         ${role("user")}
 
         ${message}
-    `
+    `,
+    }
+}
+
+function CollideReversed(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> "tech" | Team {
+    CollideReversed_spec(message = message).call(client = client, on_event = on_event)
+}
+
+function CollideReversed_build_request(message: string, client: ai.Client? = null) -> baml.http.Request {
+    CollideReversed_spec(message = message).build_request(client = client)
 }
 
 function input(ty: reflect.Type, instructions: bool = true) -> ai.ModelTurnInput {
     let spec = if (instructions) {
-        Urgent@spec("Production is down.")
+        Urgent_spec("Production is down.")
     } else {
         // Use the same closure type with a prompt lacking instructions.
-        Bare@spec("Production is down.")
+        Bare_spec("Production is down.")
     };
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
@@ -172,11 +287,21 @@ function input(ty: reflect.Type, instructions: bool = true) -> ai.ModelTurnInput
     }
 }
 
-function Bare(message: string) -> bool {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function Bare_spec(message: string) -> ai.FunctionSpec<bool> {
+    ai.FunctionSpec<bool> {
+        spec_name: "Bare",
+        target_function: Bare,
+        args: { "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${message}
-    `
+    `,
+    }
+}
+
+function Bare(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> bool {
+    Bare_spec(message = message).call(client = client, on_event = on_event)
 }
 
 function noul_body(n: float) -> string {
@@ -209,7 +334,7 @@ function noun_thresholds() -> bool {
         mock: root.llm_mock.MockJsonServer,
     ) -> {
         let cl = typesafeai.Client.new(api_key = "test-key", base_url = mock.base_url());
-        let result = ai.Agent.new(client = cl).run(Urgent@spec("Production is down."));
+        let result = ai.Agent.new(client = cl).run(Urgent_spec("Production is down."));
         assert.is_true(result.value);
         let usage = ai.events.usage_for(
             result.usage,
@@ -227,7 +352,7 @@ function noun_thresholds() -> bool {
             baml.json.path<string>(sent.json(), ".questions.result.instructions"),
             "Does this ticket require immediate attention?",
         );
-        let p = ai.Agent.new(client = cl).run(Probability@spec("Production is down."));
+        let p = ai.Agent.new(client = cl).run(Probability_spec("Production is down."));
         assert.equal(p.value, 0.5);
         true
     })
@@ -242,7 +367,7 @@ function below_threshold(n: float) -> bool {
         mock: root.llm_mock.MockJsonServer,
     ) -> {
         ai.Agent.new(client = typesafeai.Client.new(api_key = "k", base_url = mock.base_url()))
-            .run(Urgent@spec("ticket"))
+            .run(Urgent_spec("ticket"))
             .value
     })
 }
@@ -264,7 +389,7 @@ function enum_and_collisions() -> bool {
         mock: root.llm_mock.MockJsonServer,
     ) -> {
         let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
-        assert.equal(ai.Agent.new(client = cl).run(Route@spec("outage")).value, Team.Technical);
+        assert.equal(ai.Agent.new(client = cl).run(Route_spec("outage")).value, Team.Technical);
         let body = mock.last_request().json();
         assert.equal(
             baml.json.path<string>(body, ".questions.result.instructions"),
@@ -277,8 +402,8 @@ function enum_and_collisions() -> bool {
         assert.equal(criteria.has("Hidden"), false);
         // Reflection canonicalizes both spellings to the same order.
         // The first reflected member owns a collided key.
-        assert.equal(ai.Agent.new(client = cl).run(Collide@spec("outage")).value, "tech");
-        assert.equal(ai.Agent.new(client = cl).run(CollideReversed@spec("outage")).value, "tech");
+        assert.equal(ai.Agent.new(client = cl).run(Collide_spec("outage")).value, "tech");
+        assert.equal(ai.Agent.new(client = cl).run(CollideReversed_spec("outage")).value, "tech");
         true
     })
 }
@@ -292,7 +417,7 @@ function optional_null() -> bool {
         mock: root.llm_mock.MockJsonServer,
     ) -> {
         let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
-        let value = ai.Agent.new(client = cl).run(Optional@spec("nothing to route")).value;
+        let value = ai.Agent.new(client = cl).run(Optional_spec("nothing to route")).value;
         assert.equal(value, null);
         assert.equal(
             baml.json.path<string>(mock.last_request().json(), ".questions.result.instructions"),
@@ -356,7 +481,7 @@ function sends_long_context() -> bool {
             long_context = true,
             headers = { "authorization": "Bearer proxy", "content-type": "application/json; charset=utf-8" },
         );
-        assert.is_true(ai.Agent.new(client = cl).run(Urgent@spec("Production is down.")).value);
+        assert.is_true(ai.Agent.new(client = cl).run(Urgent_spec("Production is down.")).value);
         let sent = mock.last_request();
         assert.equal(sent.header("typesafe-danger-zone-long-context"), "true");
         assert.equal(sent.header("authorization"), "Bearer proxy");
@@ -414,14 +539,25 @@ class ExactChoice {
     // The enum's wire key is "tech"; the literal's is "Technical".
     // JSON serializes both values as "Technical", so assembling the class
     // through JSON would lose which one was chosen.
-    route: Team | "Technical" @sap.Description("Choose a team or the literal label"),
+    @sap.Description(text = "Choose a team or the literal label")
+    route: Team | "Technical",
 }
 
-function ExactChoiceResult(message: string) -> ExactChoice {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function ExactChoiceResult_spec(message: string) -> ai.FunctionSpec<ExactChoice> {
+    ai.FunctionSpec<ExactChoice> {
+        spec_name: "ExactChoiceResult",
+        target_function: ExactChoiceResult,
+        args: { "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${message}
-    `
+    `,
+    }
+}
+
+function ExactChoiceResult(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> ExactChoice {
+    ExactChoiceResult_spec(message = message).call(client = client, on_event = on_event)
 }
 
 function exact_class_choice(key: string) -> Team | "Technical" {
@@ -430,7 +566,7 @@ function exact_class_choice(key: string) -> Team | "Technical" {
         mock: root.llm_mock.MockJsonServer,
     ) -> {
         let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
-        ai.Agent.new(client = cl).run(ExactChoiceResult@spec("outage")).value.route
+        ai.Agent.new(client = cl).run(ExactChoiceResult_spec("outage")).value.route
     })
 }
 
@@ -443,9 +579,14 @@ test "class assembly keeps a chosen enum apart from an equal string literal" {
     assert.equal(chosen, Team.Technical)
 }
 
-function MediaInput(media: image | audio | video | pdf) -> bool {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function MediaInput_spec(media: image | audio | video | pdf) -> ai.FunctionSpec<bool> {
+    ai.FunctionSpec<bool> {
+        spec_name: "MediaInput",
+        target_function: MediaInput,
+        args: { "media": media },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
 
         Is it urgent?
@@ -453,7 +594,12 @@ function MediaInput(media: image | audio | video | pdf) -> bool {
         ${role("user")}
 
         ${media}
-    `
+    `,
+    }
+}
+
+function MediaInput(media: image | audio | video | pdf, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> bool {
+    MediaInput_spec(media = media).call(client = client, on_event = on_event)
 }
 
 function rejects_media(media: image | audio | video | pdf) -> bool {
@@ -461,7 +607,7 @@ function rejects_media(media: image | audio | video | pdf) -> bool {
         mock: root.llm_mock.MockJsonServer,
     ) -> {
         let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
-        let result = ai.Agent.new(client = cl).run(MediaInput@spec(media)).value catch_all (e) {
+        let result = ai.Agent.new(client = cl).run(MediaInput_spec(media)).value catch_all (e) {
             let invalid: ai.errors.InvalidRequest => {
                 assert.equal(mock.request_count(), 0);
                 return true;
@@ -562,7 +708,7 @@ function nested_report() -> bool {
         mock: root.llm_mock.MockJsonServer,
     ) -> {
         let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
-        let report = ai.Agent.new(client = cl).run(Assess@spec("outage")).value;
+        let report = ai.Agent.new(client = cl).run(Assess_spec("outage")).value;
         assert.equal(report.route, Team.Technical);
         assert.is_true(report.customer.angry);
         assert.equal(report.customer.churn, 0.42);
@@ -594,7 +740,7 @@ function generic_class() -> bool {
         mock: root.llm_mock.MockJsonServer,
     ) -> {
         let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
-        let value = ai.Agent.new(client = cl).run(Generic@spec("outage")).value;
+        let value = ai.Agent.new(client = cl).run(Generic_spec("outage")).value;
         value.value == Team.Technical && value.confident
     })
 }
@@ -609,9 +755,14 @@ class BigintReport {
     selected: Judged<BigintChoice>,
 }
 
-function BigintClassResult(message: string) -> BigintReport {
-    client: "typesafeai/jev-latest"
-    prompt: `
+function BigintClassResult_spec(message: string) -> ai.FunctionSpec<BigintReport> {
+    ai.FunctionSpec<BigintReport> {
+        spec_name: "BigintClassResult",
+        target_function: BigintClassResult,
+        args: { "message": message },
+        default_client: typesafeai.Client.new(model = "jev-latest"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("instructions")}
 
         Choose the matching identifier.
@@ -619,7 +770,12 @@ function BigintClassResult(message: string) -> BigintReport {
         ${role("user")}
 
         ${message}
-    `
+    `,
+    }
+}
+
+function BigintClassResult(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> BigintReport {
+    BigintClassResult_spec(message = message).call(client = client, on_event = on_event)
 }
 
 function bigint_class_choice(key: string) -> BigintChoice {
@@ -635,7 +791,7 @@ function bigint_class_choice(key: string) -> BigintChoice {
         mock: root.llm_mock.MockJsonServer,
     ) -> {
         let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
-        let result = ai.Agent.new(client = cl).run(BigintClassResult@spec(key)).value;
+        let result = ai.Agent.new(client = cl).run(BigintClassResult_spec(key)).value;
         assert.is_true(result.selected.confident);
         result.selected.value
     })
@@ -815,7 +971,7 @@ function preview_metadata() -> bool {
         baml.json.path<string>(baml.json.parse(req.body), ".questions.route.instructions"),
         "Who owns the escalation?",
     );
-    assert.equal(Urgent@spec("x").requested_model(), "jev-latest");
+    assert.equal(Urgent_spec("x").requested_model(), "jev-latest");
     true
 }
 
@@ -855,7 +1011,7 @@ function skipped_fields() -> bool {
         mock: root.llm_mock.MockJsonServer,
     ) -> {
         let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
-        let value = ai.Agent.new(client = cl).run(SkipFields@spec("outage")).value;
+        let value = ai.Agent.new(client = cl).run(SkipFields_spec("outage")).value;
         assert.equal(value.route, Team.Technical);
         assert.equal(value.notes, null);
         assert.equal(value.internal, null);

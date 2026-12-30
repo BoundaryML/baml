@@ -122,6 +122,11 @@ pub struct LinkedMirProgram {
     /// Relocated global [`TypeDefId`]s for well-known `baml.*` builtin types
     /// carried from `BcuModule::well_known_types`.
     pub well_known_types: Vec<(WellKnownType, TypeDefId)>,
+    /// True when this program was assembled via [`crate::link_dynamic`] with
+    /// source-less mounted dependency stubs whose explicit `impl_rules` are not
+    /// present in `impl_rules`. Optimizers must not assume absence of an
+    /// explicit rule implies `default implements` fallback when this is true.
+    pub has_stub_packages: bool,
 }
 
 impl LinkedMirProgram {

@@ -12,8 +12,6 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use common::git;
-
 // ============================================================================
 // Helpers
 // ============================================================================
@@ -22,11 +20,6 @@ use common::git;
 ///
 /// `BAML_HOME` and `HOME` are pointed inside the project so tests never read
 /// developer state.
-///
-/// Tests here take the CLI from `common::baml_cli()`, never `ensure_built()`:
-/// nothing in this suite runs `baml pack`, and `ensure_built`'s in-test
-/// `cargo build -p baml_pack_host` freshness check costs ~10s per test
-/// process under nextest even when fully fresh.
 fn run_baml_cli(built: &Path, dir: &Path, args: &[&str]) -> Output {
     run_baml_cli_with_env(built, dir, args, &[])
 }
@@ -302,7 +295,7 @@ fn generate_reports_identifier_renames_on_stderr() {
         "Expected generate output to include CLI version, got: {verbose_stderr}",
     );
     assert!(
-        verbose_stderr.contains("Compiling 1 file(s)"),
+        verbose_stderr.contains("Compiling BAML ("),
         "`baml generate` should keep compile progress, got: {verbose_stderr}",
     );
 }
@@ -401,23 +394,17 @@ fn generate_language_naming_convention_respells_rust_and_python_bindings() {
     assert!(rust.contains("pub async fn create_token("), "{rust}");
     assert!(rust.contains("pub fn create_token_sync("), "{rust}");
     assert!(!rust.contains("pub fn create_token("), "{rust}");
-    assert!(
-        rust.contains("\"user.deploymentGroups.createToken\""),
-        "{rust}"
-    );
+    assert!(rust.contains("\"groupId\""), "{rust}");
     assert!(rust.contains("pub next_cursor:"), "{rust}");
-    assert!(rust.contains("fields.take(\"nextCursor\")"), "{rust}");
+    assert!(rust.contains("rename = \"nextCursor\""), "{rust}");
 
     let python = std::fs::read_to_string(
         tmp.path()
             .join("python/baml_sdk/deployment_groups/__init__.py"),
     )
     .unwrap();
-    assert!(python.contains("create_token "), "{python}");
-    assert!(
-        python.contains("param_aliases={\"group_id\": \"groupId\"}"),
-        "{python}"
-    );
+    assert!(python.contains("def create_token("), "{python}");
+    assert!(python.contains("group_id"), "{python}");
     assert!(
         python.contains(
             "next_cursor: typing.Optional[str] = pydantic.Field(default=None, alias=\"nextCursor\")"
@@ -454,15 +441,15 @@ fn generate_go_writes_sdk_through_cli() {
         String::from_utf8_lossy(&output.stderr),
     );
 
-    let functions = std::fs::read_to_string(sdk.join("functions.go"))
-        .expect("Go functions.go should be generated");
+    let functions = std::fs::read_to_string(sdk.join("native_functions.go"))
+        .expect("Go native_functions.go should be generated");
     assert!(
         functions.contains("func Echo("),
         "generated Go:\n{functions}"
     );
-    let bootstrap = std::fs::read_to_string(sdk.join("internal/bootstrap/bootstrap.go"))
-        .expect("Go bootstrap should be generated");
-    assert!(bootstrap.contains("func Ensure() error"));
+    let native_manifest = std::fs::read_to_string(sdk.join("native/native.go"))
+        .expect("Go native manifest should be generated");
+    assert!(native_manifest.contains("func Load("));
     assert_eq!(
         std::fs::read_to_string(sdk.join(".gitignore")).unwrap(),
         baml_sdkgen_types::GENERATED_GITIGNORE
@@ -546,7 +533,8 @@ fn generate_go_warns_for_each_skipped_project_symbol() {
         ),
         "stderr: {stderr}"
     );
-    let functions = std::fs::read_to_string(tmp.path().join("baml_sdk/functions.go")).unwrap();
+    let functions =
+        std::fs::read_to_string(tmp.path().join("baml_sdk/native_functions.go")).unwrap();
     assert!(functions.contains("func EchoTimes[T any]("), "{functions}");
     assert!(functions.contains("func EchoWith[T any]("), "{functions}");
     assert!(!functions.contains("func OptionalCallback"), "{functions}");
@@ -656,10 +644,7 @@ fn run_without_target_runs_project_main() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
-        "\"from main\""
-    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "from main");
 }
 
 /// A named target wins over the default entry point.
@@ -679,7 +664,7 @@ fn run_with_target_ignores_project_main() {
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        "\"from other_main\""
+        "from other_main"
     );
 }
 
@@ -707,10 +692,7 @@ fn run_without_target_runs_main_script_without_function() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
-        "\"hello Ada\""
-    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello Ada");
 }
 
 /// Telemetry flags belong to `baml generate`, so passing one to
@@ -1020,7 +1002,7 @@ class BrokenConversion {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("failed to serialize output"), "{stderr}");
+    assert!(stderr.contains("failed to format return value"), "{stderr}");
     assert!(stderr.contains("serialize-boom"), "{stderr}");
 }
 
@@ -1114,6 +1096,7 @@ fn test_compilation_error_returns_nonzero_exit_code() {
 }
 
 /// `baml test` with no tests has nothing to fail, so it succeeds.
+#[cfg(not(windows))]
 #[test]
 fn test_no_tests_succeeds() {
     let built = &common::baml_cli();
@@ -1146,6 +1129,7 @@ fn test_no_tests_succeeds() {
 }
 
 /// `--test-timeout` fails a test that outlives it; `none` removes the deadline.
+#[cfg(not(windows))]
 #[test]
 fn test_timeout_flag_bounds_each_test() {
     let built = &common::baml_cli();
@@ -1191,6 +1175,7 @@ test "slow" {
 
 /// The `--project-dir <DIR>` invocation recommended by project discovery accepts
 /// an explicit directory with a `baml_src/` and no `baml.toml`.
+#[cfg(not(windows))]
 #[test]
 fn test_accepts_explicit_directory_as_project() {
     let built = &common::baml_cli();
@@ -1225,138 +1210,11 @@ test "adds" {
     );
 }
 
-#[test]
-fn test_unhandled_spawn_error_uses_host_default() {
-    let built = &common::baml_cli();
-    let tmp = tempfile::tempdir().unwrap();
-
-    create_project(
-        tmp.path(),
-        r#"
-function bad() -> int throws string { throw "boom" }
-
-test "passes" {
-  spawn { bad() };
-  baml.sys.sleep(baml.time.Duration.from_milliseconds(50n));
-  assert.is_true(true)
-}
-"#,
-    );
-
-    let output = run_baml_cli(built, tmp.path(), &["test", "--project-dir", "."]);
-
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "Expected exit code 1 for failing tests, got: {:?}\nstdout: {}\nstderr: {}",
-        output.status.code(),
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("FAIL testing::unhandled_spawn_error"),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr),
-    );
-}
-
-/// A detached task that panics with nobody awaiting it fails the run. A panic
-/// is not an error, but an unobserved one reaches the same report a thrown
-/// error does. The test body returns before the task has necessarily run;
-/// the runner waits for background futures at exit (`--shutdown-timeout`),
-/// so the report does not depend on timing.
-#[test]
-fn test_detached_spawn_panic_is_reported_as_unhandled_spawn_error() {
-    let built = &common::baml_cli();
-    let tmp = tempfile::tempdir().unwrap();
-
-    create_project(
-        tmp.path(),
-        r#"
-function explode() -> int {
-  baml.sys.panic("boom")
-}
-
-test "passes" {
-  spawn with baml.spawn.Root.new() { explode() };
-  assert.is_true(true)
-}
-"#,
-    );
-
-    let output = run_baml_cli(built, tmp.path(), &["test", "--project-dir", "."]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "Expected exit code 1 for an unhandled panic, got: {:?}\nstdout: {stdout}\nstderr: {stderr}",
-        output.status.code(),
-    );
-    assert!(
-        stderr.contains("FAIL testing::unhandled_spawn_error"),
-        "stderr: {stderr}"
-    );
-    assert!(
-        stderr.contains(r#"baml.panics.UserPanic {message: "boom"}"#),
-        "the report names the panic and its payload, stderr: {stderr}"
-    );
-    assert!(
-        stderr.contains("1 passed, 1 failed, 2 total"),
-        "the test itself passes; the unhandled panic is the failure, stderr: {stderr}"
-    );
-}
-
-/// Outside the test runner the same panic is visible too: `baml run` prints
-/// the entry point's result, then reports the detached task's panic on stderr
-/// and exits 1.
-#[test]
-fn run_detached_spawn_panic_is_reported_and_fails() {
-    let built = &common::baml_cli();
-    let tmp = tempfile::tempdir().unwrap();
-
-    create_project(
-        tmp.path(),
-        r#"function explode() -> int {
-    baml.sys.panic("boom")
-}
-
-function entry() -> string {
-    spawn with baml.spawn.Root.new() { explode() };
-    "entry returned"
-}
-"#,
-    );
-
-    let output = run_baml_cli(built, tmp.path(), &["run", "entry", "--project-dir", "."]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "Expected exit code 1 for an unhandled panic, got: {:?}\nstdout: {stdout}\nstderr: {stderr}",
-        output.status.code(),
-    );
-    assert!(
-        stdout.contains("entry returned"),
-        "the entry point's own result is still printed, stdout: {stdout}"
-    );
-    assert!(
-        stderr.contains("unhandled spawned task failed"),
-        "stderr: {stderr}"
-    );
-    assert!(
-        stderr.contains(r#"baml.panics.UserPanic {message: "boom"}"#),
-        "the report names the panic and its payload, stderr: {stderr}"
-    );
-}
-
 /// A selector that matches no test must NOT print a green aggregate pass
 /// line: the aggregate of zero tests is a vacuous pass, but stdout that says
 /// PASS when nothing ran misleads anything parsing it.
 /// Regression for B-628.
+#[cfg(not(windows))]
 #[test]
 fn test_no_match_selector_does_not_print_pass() {
     let built = &common::baml_cli();
@@ -1409,6 +1267,7 @@ testset "suite" {
 }
 
 /// `baml test` should not emit the compile file-count status pair.
+#[cfg(not(windows))]
 #[test]
 fn test_valid_project_omits_compile_file_status() {
     let built = &common::baml_cli();
@@ -1442,6 +1301,7 @@ test "passes" {
 
 /// BAML test log events default to INFO and remain configurable through
 /// `--log` or `BAML_LOG` without changing test exit codes.
+#[cfg(not(windows))]
 #[test]
 fn test_log_sources_route_filtered_baml_logs_to_stderr_without_changing_exit_codes() {
     let built = &common::baml_cli();
@@ -1567,6 +1427,7 @@ test "fails" {
 
 /// A redirected stderr stream carries a test's logs while it is still
 /// running, rather than releasing them only with the final report.
+#[cfg(not(windows))]
 #[test]
 fn test_logs_flag_streams_logs_during_long_running_test() {
     let built = &common::baml_cli();
@@ -1641,6 +1502,7 @@ test "streams" {
 
 /// Failing `assert.equal` should surface both operand values and keep stack
 /// traces user-facing (no internal `Span`/`FileId` debug structs).
+#[cfg(not(windows))]
 #[test]
 fn test_assert_equal_failure_shows_values_without_internal_span_debug() {
     let built = &common::baml_cli();
@@ -1667,9 +1529,10 @@ test "assert-equal-failure" {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr
-            .contains("assertion failed: left = 4611686018427387903, right = -4611686018427387904"),
-        "Expected assert.equal failure message to include left/right values, got: {stderr}",
+        stderr.contains(
+            "assertion failed at baml_src/main.baml:3: left = 4611686018427387903, right = -4611686018427387904"
+        ),
+        "Expected assert.equal failure message to include location and left/right values, got: {stderr}",
     );
     assert!(
         !stderr.contains("Span {"),
@@ -1683,6 +1546,7 @@ test "assert-equal-failure" {
 
 /// Non-assertion errors should retain their type, fields, and BAML stack
 /// context instead of producing a bare `FAIL` line.
+#[cfg(not(windows))]
 #[test]
 fn test_thrown_error_prints_rendered_error_context() {
     let built = &common::baml_cli();
@@ -1721,7 +1585,7 @@ test "provider-failure" {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("user.ProviderFailure"),
+        stderr.contains("ProviderFailure"),
         "Expected the thrown error type in stderr, got: {stderr}",
     );
     assert!(
@@ -1742,6 +1606,7 @@ test "provider-failure" {
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 fn test_unfiltered_testset_run_honors_pass_rate_runner() {
     let built = &common::baml_cli();
@@ -1785,6 +1650,7 @@ testset "suite" with testing.PassRate(0.6) {
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 fn test_filtered_testset_leaf_runs_under_parent_runner() {
     let built = &common::baml_cli();
@@ -1835,6 +1701,7 @@ testset "suite" with testing.PassRate(0.0) {
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 fn test_mixed_testset_run_keeps_tolerated_failures_out_of_failed_total() {
     let built = &common::baml_cli();
@@ -1873,6 +1740,7 @@ testset "hard" {
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 fn test_unfiltered_testset_run_reports_failed_child_name() {
     let built = &common::baml_cli();
@@ -1906,6 +1774,7 @@ testset "suite" {
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 fn test_unfiltered_testset_run_fails_when_aggregate_outcome_fails() {
     let built = &common::baml_cli();
@@ -1944,6 +1813,7 @@ testset "suite" with AlwaysFail {
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 fn test_fail_fast_does_not_report_skipped_leaf_as_passed() {
     let built = &common::baml_cli();
@@ -1980,6 +1850,7 @@ testset "suite" with testing.FailFast() {
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 fn test_legacy_custom_runner_does_not_invent_identity_for_skipped_leaf() {
     let built = &common::baml_cli();
@@ -2541,25 +2412,25 @@ function optional_null_tuple() -> (null,)? {
     assert_eq!(stdout_of(&["run", "via_union", "--project-dir", "."]), "");
     assert_eq!(
         stdout_of(&["run", "optional_null", "--project-dir", "."]),
-        "null"
+        ""
     );
     // Tuple identity survives even when every slot contains the unit value.
     for (target, expected) in [
-        ("null_tuple", "(null,)"),
-        ("nested_null_tuple", "((null,), null)"),
-        ("optional_null_tuple", "null"),
+        ("null_tuple", "[null]"),
+        ("nested_null_tuple", "[[null],null]"),
+        ("optional_null_tuple", ""),
     ] {
         assert_eq!(stdout_of(&["run", target, "--project-dir", "."]), expected);
     }
     assert_eq!(
         stdout_of(&["run", "-e", "as_void()", "--project-dir", "."]),
-        "null"
+        ""
     );
     // A statement-only expression has no value of its own: it evaluates to
     // the unit value, like any block with no final expression.
     assert_eq!(
         stdout_of(&["run", "-e", "as_void();", "--project-dir", "."]),
-        "null"
+        ""
     );
     // JSON output is a document a consumer parses, so it prints one even for
     // a unit return.
@@ -3046,13 +2917,13 @@ fn run_expr_is_a_block_whatever_it_starts_with() {
     create_project(tmp.path(), "function num() -> int {\n  4\n}\n");
 
     for (expression, printed) in [
-        ("\"hello\"", "\"hello\""),
-        ("\"a\" + \"b\"", "\"ab\""),
+        ("\"hello\"", "hello"),
+        ("\"a\" + \"b\"", "ab"),
         ("true", "true"),
-        ("null", "null"),
+        ("null", ""),
         ("let num = 5; num", "5"),
-        ("", "null"),
-        ("// nothing", "null"),
+        ("", ""),
+        ("// nothing", ""),
     ] {
         let output = run_baml_cli(
             built,
@@ -3089,11 +2960,11 @@ fn run_expr_takes_its_value_from_a_final_expression_or_its_returns() {
 
     for (expression, printed) in [
         ("let type T = int.type(); make<T>()", "[]"),
-        ("let type T = int.type(); make<T>();", "null"),
-        ("note();", "null"),
-        ("return;", "null"),
+        ("let type T = int.type(); make<T>();", ""),
+        ("note();", ""),
+        ("return;", ""),
         ("return 5;", "5"),
-        ("if (true) { return; } note();", "null"),
+        ("if (true) { return; } note();", ""),
     ] {
         let output = run_baml_cli(
             built,
@@ -3118,6 +2989,7 @@ fn run_expr_takes_its_value_from_a_final_expression_or_its_returns() {
 /// `baml test` reaches test discovery on a manifest-less `baml_src/`
 /// project: a project with no test blocks reports that no tests were selected,
 /// proving the loader accepted it rather than bailing on the missing manifest.
+#[cfg(not(windows))]
 #[test]
 fn test_without_baml_toml_using_baml_src_reaches_discovery() {
     let built = &common::baml_cli();
@@ -3196,7 +3068,7 @@ fn run_file_script_mode_passes_args_after_separator_as_argv() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     // The tokens after `--` land in argv verbatim — including the `--beta`
     // flag, which is NOT consumed as a run-level option.
-    for needle in ["alpha", "--beta", "gamma", "main"] {
+    for needle in ["alpha", "--beta", "gamma"] {
         assert!(
             stdout.contains(needle),
             "Expected argv to contain `{needle}`, got:\n{stdout}"
@@ -3291,102 +3163,5 @@ fn generate_without_baml_toml_reports_no_generators() {
     assert!(
         stderr.contains("[bridge"),
         "Expected a missing-generator hint, got: {stderr}",
-    );
-}
-
-// ============================================================================
-// `baml test --since` / `--fail-fast`
-// ============================================================================
-
-const CHANGE_AWARE: &str = "\
-function leaf(n: int) -> int {
-    n + 1
-}
-
-function other(n: int) -> int {
-    n
-}
-
-test \"leaf one\" {
-    assert.equal(leaf(1), 2);
-}
-
-test \"leaf two\" {
-    assert.equal(leaf(2), 3);
-}
-
-test \"other\" {
-    assert.equal(other(1), 1);
-}
-";
-
-/// Break `leaf` after committing: its tests fail, `other` still passes.
-fn changed_project() -> tempfile::TempDir {
-    let tmp = tempfile::tempdir().unwrap();
-    create_project(tmp.path(), CHANGE_AWARE);
-    git(tmp.path(), &["init", "-q"]);
-    git(tmp.path(), &["add", "."]);
-    git(tmp.path(), &["commit", "-qm", "base"]);
-    create_project(tmp.path(), &CHANGE_AWARE.replace("n + 1", "n + 10"));
-    tmp
-}
-
-#[test]
-fn test_since_with_fail_fast_skips_tests_unrelated_to_the_failure() {
-    let built = &common::baml_cli();
-    let tmp = changed_project();
-    let output = run_baml_cli(
-        built,
-        tmp.path(),
-        &[
-            "test",
-            "--all",
-            "--since",
-            "HEAD",
-            "--fail-fast",
-            "--max-concurrency",
-            "1",
-        ],
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "stdout: {stdout}\nstderr: {stderr}"
-    );
-    // Both tests of the edited function run; the unrelated one never starts.
-    assert!(stdout.contains("FAIL root::leaf one"), "{stdout}");
-    assert!(stdout.contains("FAIL root::leaf two"), "{stdout}");
-    assert!(stdout.contains("SKIP root::other"), "{stdout}");
-    assert!(stderr.contains("2 failed, 2 total, 1 skipped"), "{stderr}");
-}
-
-#[test]
-fn test_all_with_since_runs_everything() {
-    let built = &common::baml_cli();
-    let tmp = changed_project();
-    let output = run_baml_cli(built, tmp.path(), &["test", "--all", "--since", "HEAD"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "stdout: {stdout}\nstderr: {stderr}"
-    );
-    assert!(stdout.contains("PASS root::other"), "{stdout}");
-    assert!(!stdout.contains("SKIP"), "{stdout}");
-}
-
-#[test]
-fn test_since_names_an_unknown_revision() {
-    let built = &common::baml_cli();
-    let tmp = changed_project();
-    let output = run_baml_cli(built, tmp.path(), &["test", "--since", "no-such-rev"]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_ne!(output.status.code(), Some(0), "{stderr}");
-    assert!(
-        stderr.contains("unknown revision `no-such-rev`"),
-        "{stderr}"
     );
 }

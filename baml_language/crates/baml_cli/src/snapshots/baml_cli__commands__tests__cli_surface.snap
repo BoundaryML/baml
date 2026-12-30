@@ -36,25 +36,17 @@ baml fmt
   -p, --package <NAME>
   <paths>
 baml test
-  --all [default: false]
   --fail-fast <MODE>
-  --fail-fast-ratio <FAIL_FAST_RATIO> (hidden)
-  --incremental [default: false] (hidden)
   --list [default: false]
   --locked [default: false]
   --log <LEVEL> [default: info] [env: BAML_LOG]
   --max-concurrency <N>
-  --native [default: false]
-  --no-cache [default: false]
-  --no-prioritization [default: false] (hidden)
   --no-profile [default: false]
   --offline [default: false]
   --opt <LEVEL>
   --profile <NAME>
   --recipe <RECIPE>
   --runtime-lib <PATH> (hidden)
-  --shutdown-timeout <DURATION> [default: 15s]
-  --since <REV>
   --std-lib-dir <DIR> (hidden)
   --strict [default: false]
   --test-timeout <DURATION> [default: 5m]
@@ -64,18 +56,14 @@ baml test
   -p, --package <NAME>
   -x, --exclude <EXCLUDE>
 baml run
-  --context <SOURCE> [env: BAML_CONTEXT]
   --file <PATH>
-  --hot [default: false]
   --include-generated [default: false]
   --list [default: false]
   --locked [default: false]
   --log <LEVEL> [default: info] [env: BAML_LOG]
-  --native [default: false]
   --offline [default: false]
   --recipe <RECIPE>
   --runtime-lib <PATH> (hidden)
-  --shutdown-timeout <DURATION> [default: 15s]
   --std-lib-dir <DIR> (hidden)
   --strict [default: false]
   --wasm [default: false]
@@ -86,11 +74,11 @@ baml run
   <target>
   <target_args>
 baml build
+  --boundary-lib <PATH> (hidden)
   --embed-telemetry [default: false]
+  --export-packages <SPEC>
   --file <PATH>
-  --host-binary <PATH>
   --locked [default: false]
-  --native [default: false]
   --offline [default: false]
   --recipe <RECIPE>
   --runtime-lib <PATH> (hidden)
@@ -98,7 +86,6 @@ baml build
   --std-lib-dir <DIR> (hidden)
   --strict [default: false]
   --target <TRIPLE>
-  --vm [default: false]
   --wasm [default: false]
   --wasm-embed [default: false]
   --wasm-opt [default: false]
@@ -110,10 +97,12 @@ baml build
   <target>
 baml bridge
 baml bridge build
+  --backend <BACKEND>
   --destination <PATH>
   --embed-telemetry [default: false]
   --language <LANGUAGE>
   --sdk-import-path <IMPORT_PATH>
+  --sdk-only [default: false]
   --show-all-skips [default: false]
   -F, --features <FEATURES>
   -p, --package <NAME>
@@ -139,11 +128,6 @@ baml codequality
   --metrics <LIST>
   -p, --package <NAME>
   <paths>
-baml playground
-  --file <PATH>
-  --no-open [default: false]
-  --port <PORT>
-  -F, --features <FEATURES>
 baml local
 baml local recordings
 baml local recordings query
@@ -261,3 +245,6 @@ baml mir (hidden)
   -e, --expression <EXPRESSION>
   <path>
 baml __flush-telemetry (hidden)
+baml __compile-unit (hidden)
+  --out <DIR>
+  <input>

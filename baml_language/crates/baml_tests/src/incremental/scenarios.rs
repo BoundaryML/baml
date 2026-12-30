@@ -56,7 +56,7 @@ implement Marker for Subject {}
 /// Test that editing a function body doesn't invalidate the item tree.
 ///
 /// The ItemTree only contains function names, not bodies. So changing a
-/// function's prompt should NOT cause file_lowering to re-execute.
+/// function's body should NOT cause file_lowering to re-execute.
 #[test]
 fn editing_function_body_preserves_item_tree() {
     let mut test_db = IncrementalTestDb::new();
@@ -65,8 +65,7 @@ fn editing_function_body_preserves_item_tree() {
         "test.baml",
         r##"
 function Greet(name: string) -> string {
-    client: GPT4
-    prompt: `Hello ${name}`
+    `Hello ${name}`
 }
 "##,
     );
@@ -79,11 +78,10 @@ function Greet(name: string) -> string {
         &[("parse_typed", 1)],
     );
 
-    // Modify only the prompt (body change)
+    // Modify only the body
     file.set_text(test_db.db_mut()).to(r##"
 function Greet(name: string) -> string {
-    client: GPT4
-    prompt: `Hi there ${name}!`
+    `Hi there ${name}!`
 }
 "##
     .to_string());
@@ -108,8 +106,7 @@ fn renaming_function_invalidates_item_tree() {
         "test.baml",
         r##"
 function OldName(x: string) -> string {
-    client: GPT4
-    prompt: `test`
+    `test`
 }
 "##,
     );
@@ -125,8 +122,7 @@ function OldName(x: string) -> string {
     // Rename the function
     file.set_text(test_db.db_mut()).to(r##"
 function NewName(x: string) -> string {
-    client: GPT4
-    prompt: `test`
+    `test`
 }
 "##
     .to_string());
@@ -301,8 +297,7 @@ fn type_inference_cached_on_no_change() {
         "test.baml",
         r##"
 function Greet(name: string) -> string {
-    client: GPT4
-    prompt: `Hello ${name}`
+    `Hello ${name}`
 }
 "##,
     );
@@ -322,8 +317,7 @@ fn type_inference_cached_on_whitespace_change() {
     let file = test_db.db_mut().file(
         "test.baml",
         r##"function Greet(name: string) -> string {
-    client: GPT4
-    prompt: `Hello ${name}`
+    `Hello ${name}`
 }"##,
     );
 
@@ -333,8 +327,7 @@ fn type_inference_cached_on_whitespace_change() {
     // Add whitespace (blank lines at end)
     file.set_text(test_db.db_mut())
         .to(r##"function Greet(name: string) -> string {
-    client: GPT4
-    prompt: `Hello ${name}`
+    `Hello ${name}`
 }
 
 
@@ -359,8 +352,7 @@ fn type_inference_invalidated_on_signature_change() {
         "test.baml",
         r##"
 function Greet(name: string) -> string {
-    client: GPT4
-    prompt: `Hello ${name}`
+    `Hello ${name}`
 }
 "##,
     );
@@ -371,8 +363,7 @@ function Greet(name: string) -> string {
     // Change the return type
     file.set_text(test_db.db_mut()).to(r##"
 function Greet(name: string) -> int {
-    client: GPT4
-    prompt: `Hello ${name}`
+    `Hello ${name}`
 }
 "##
     .to_string());
@@ -574,14 +565,15 @@ fn moving_an_attribute_preserves_class_data() {
 
     let file = test_db.db_mut().file(
         "test.baml",
-        "class Person {\n  name string @sap.Description(\"who\")\n}\n",
+        "class Person {\n  @sap.Description(text = \"who\")\n  name string\n}\n",
     );
 
     let before = class_fingerprint(test_db.db(), file, "Person");
 
     // Push the class down. The attribute's span moves with it.
     file.set_text(test_db.db_mut()).to(
-        "// a comment\nclass Person {\n  name string @sap.Description(\"who\")\n}\n".to_string(),
+        "// a comment\nclass Person {\n  @sap.Description(text = \"who\")\n  name string\n}\n"
+            .to_string(),
     );
 
     let after = class_fingerprint(test_db.db(), file, "Person");
@@ -686,41 +678,16 @@ fn moving_a_function_refreshes_its_signature_type_spans() {
 fn function_scope_index_agrees_with_the_span_join_it_replaces() {
     let mut test_db = IncrementalTestDb::new();
 
-    // Includes a declarative LLM function: those synthesize companion functions,
-    // and `scope_at_offset`'s own docs note companions "share the same span as
-    // their parent" — so the span-join was ambiguous exactly there. If the index
-    // and the scan disagree for any of these, migrating the call sites is a
-    // behavior change and needs to be handled deliberately.
     let file = test_db.db_mut().file(
         "test.baml",
         "function Add(x: int, y: int) -> int {\n  x + y\n}\n\n\
          function Sub(x: int, y: int) -> int {\n  x - y\n}\n\n\
-         class Holder {\n  n int\n\n  function get(self) -> int {\n    self.n\n  }\n}\n\n\
-         function Greet(name: string) -> string {\n  \
-         client: \"openai/gpt-4o-mini\"\n  prompt: `Hello ${name}`\n}\n",
+         class Holder {\n  n int\n\n  function get(self) -> int {\n    self.n\n  }\n}\n",
     );
 
     let db = test_db.db();
     let index = baml_compiler2_hir::file_semantic_index(db, file);
-    // Guard against a vacuous test: the declarative `Greet` must actually have
-    // synthesized companions, or the ambiguous case is not being exercised.
     let functions = baml_compiler2_hir::item_data::file_functions(db, file);
-    let companions = functions
-        .iter()
-        .filter(|&&loc| {
-            !matches!(
-                baml_compiler2_hir::item_data::function_data(db, loc)
-                    .metadata
-                    .origin,
-                baml_compiler2_ast::FunctionOrigin::UserDefined
-            )
-        })
-        .count();
-    assert!(
-        companions > 0,
-        "fixture should synthesize companions; got {} functions, none synthetic",
-        functions.len()
-    );
 
     for &loc in functions {
         let func = baml_compiler2_hir::item_data::function_data(db, loc);
@@ -1000,46 +967,6 @@ fn elaborated_function_data_cuts_off_and_still_elaborates() {
     );
 }
 
-/// `function_llm_meta` is a *projection*: it exposes only whether a function is an
-/// LLM function and its client, deliberately excluding the prompt template (which
-/// carries spans and changes constantly). Editing the prompt must therefore leave
-/// the projection equal, so consumers that only care about `is_llm`/client cut off
-/// even though the underlying `declarative_meta` changed.
-#[test]
-fn editing_a_function_prompt_preserves_its_llm_meta() {
-    let mut test_db = IncrementalTestDb::new();
-
-    let file = test_db.db_mut().file(
-        "test.baml",
-        "function Greet(name: string) -> string {\n  client: GPT4\n  prompt: `Hi ${name}`\n}\n",
-    );
-
-    let before = {
-        let db = test_db.db();
-        baml_compiler2_hir::item_data::function_llm_meta(db, function_loc(db, file, "Greet"))
-            .clone()
-    };
-
-    // Rewrite only the prompt — the client (the one fact the projection keeps) is
-    // untouched.
-    file.set_text(test_db.db_mut()).to(
-        "function Greet(name: string) -> string {\n  client: GPT4\n  prompt: `Hello there ${name}!`\n}\n"
-            .to_string(),
-    );
-
-    let after = {
-        let db = test_db.db();
-        baml_compiler2_hir::item_data::function_llm_meta(db, function_loc(db, file, "Greet"))
-            .clone()
-    };
-
-    assert!(before.is_some(), "`Greet` is an LLM function");
-    assert_eq!(
-        before, after,
-        "a prompt-only edit must not change is_llm/client — the projection exists to exclude the prompt"
-    );
-}
-
 // ── hir_ty inference firewall (S2/S3) ────────────────────────────────────────
 
 /// Run hir_ty inference for every body owner in `file`.
@@ -1145,47 +1072,5 @@ fn hir_ty_body_edit_with_stable_signature_does_not_reinfer_callers() {
             query_hir_ty_inference(db, file_b);
         },
         &[("infer_function_body", 1)],
-    );
-}
-
-/// Every function's effects in each of `files`.
-fn query_effects(db: &baml_db::ProjectDatabase, files: &[SourceFile]) {
-    for &file in files {
-        for &function in baml_compiler2_hir::item_data::file_functions(db, file) {
-            let _ = baml_compiler2_hir_ty::effects::function_effects(db, function);
-        }
-    }
-}
-
-/// Editing a function outside any cycle re-analyzes that function alone: the
-/// cycle `a`/`b` is not solved again, and `top`, which calls the edited
-/// function, keeps its analysis because the callee's did not change (effects
-/// are solved per function and per cycle, not per package). The edited
-/// function sits in a file of its own because an analysis reads its whole
-/// file's semantic index, so any edit re-analyzes every function of a file.
-#[test]
-fn editing_a_function_outside_a_cycle_does_not_resolve_the_cycle() {
-    let mut test_db = IncrementalTestDb::new();
-    let cycle = test_db.db_mut().file(
-        "cycle.baml",
-        r#"
-function a(n: int) -> int { if (n > 0) { b(n - 1) } else { 0 } }
-function b(n: int) -> int { baml.io.println("b"); a(n) }
-function top() -> int { a(1) + other() }
-"#,
-    );
-    let leaf = test_db
-        .db_mut()
-        .file("leaf.baml", "function other() -> int { 2 }\n");
-    let files = [cycle, leaf];
-
-    // The first run also analyzes the standard library functions called.
-    test_db.assert_executed(|db| query_effects(db, &files), &[("cycle_analysis", 1)]);
-
-    leaf.set_text(test_db.db_mut())
-        .to("function other() -> int { 3 }\n".to_string());
-    test_db.assert_executed(
-        |db| query_effects(db, &files),
-        &[("function_analysis", 1), ("cycle_analysis", 0)],
     );
 }

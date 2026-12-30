@@ -23,6 +23,7 @@
 use std::borrow::Cow;
 
 use baml_base::SourceRoot;
+use baml_bcu::mir::passes::defines;
 use baml_compiler2_hir::{
     item_data::{function_data, function_trace_hook},
     loc::{DeclRef, FunctionLoc},
@@ -528,6 +529,9 @@ impl<'db> PendingIdentity<'db> {
 struct Callee<'a, 'db> {
     identity: PendingIdentity<'db>,
     body: CalleeBody<'a, 'db>,
+    /// Any inline scopes already present in `body` (e.g. from BEP-105 Step-1
+    /// mandatory `inline function` expansion).
+    inline_scopes: &'a [InlineScope],
     arity: usize,
     /// The value slots the callee's parameters read.
     declared: baml_type::CallLayout,
@@ -811,7 +815,9 @@ fn declared_callee<'a, 'db>(
         return None;
     }
 
-    let (body, arity, declared, cost, reads_frame_types) = if callee_package == package {
+    let (body, callee_inline_scopes, arity, declared, cost, reads_frame_types) = if callee_package
+        == package
+    {
         let func_id = interner.local_func_id(function)?;
         let mir = &local_module.funcs.get_local(func_id)?.body;
         let MirFunctionKind::Bytecode(body) = &mir.kind else {
@@ -828,6 +834,7 @@ fn declared_callee<'a, 'db>(
         }
         (
             CalleeBody::Local(body),
+            mir.inline_scopes.as_slice(),
             mir.arity,
             mir.layout.clone(),
             size,
@@ -869,6 +876,7 @@ fn declared_callee<'a, 'db>(
                 body: foreign_body,
                 resolver,
             },
+            foreign_mir.inline_scopes.as_slice(),
             foreign_mir.arity,
             foreign_mir.layout.clone(),
             size,
@@ -879,6 +887,7 @@ fn declared_callee<'a, 'db>(
     Some(Callee {
         identity: PendingIdentity::Declared(function),
         body,
+        inline_scopes: callee_inline_scopes,
         arity,
         declared,
         type_params: Some(crate::dispatch::frame_params(db, Some(function))),
@@ -930,6 +939,7 @@ fn closure_callee<'a, 'db>(
             ordinal,
         )),
         body: CalleeBody::Local(body),
+        inline_scopes: &lambda.inline_scopes,
         arity: lambda.arity,
         declared: lambda.layout.clone(),
         frame: Vec::new(),
@@ -1379,7 +1389,6 @@ pub(crate) fn traced<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) ->
 /// Whether tracing needs `function`'s own frame whatever its declared hook.
 fn keeps_frame_for_trace<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> bool {
     function_data(db, function).metadata.trace_passthrough
-        || baml_compiler2_hir::item_data::function_llm_meta(db, function).is_some()
         || crate::lower::is_model_invoke(db, function)
 }
 
@@ -1406,13 +1415,18 @@ fn body_cost<'db>(
         for statement in &block.statements {
             match &statement.kind {
                 kind if kind.is_hidden_trace_hook() => {}
+                // `KeepAlive` is an inlining-safe GC liveness barrier.
+                StatementKind::Intrinsic {
+                    op: crate::IntrinsicOp::KeepAlive,
+                    ..
+                } => {}
                 // Logging, trace hooks and `BindType` act on the running frame.
                 StatementKind::Intrinsic { .. } | StatementKind::FreshCell { .. } => return None,
                 StatementKind::Assign { value, .. } => {
                     if matches!(
                         value,
                         Rvalue::TraceHookSettings { .. }
-                            | Rvalue::CurrentPackage
+                            | Rvalue::Site(_)
                             | Rvalue::MakeClosure { .. }
                     ) {
                         return None;
@@ -1485,6 +1499,9 @@ fn body_cost<'db>(
                         statement.kind,
                         StatementKind::Assign {
                             value: Rvalue::Narrow(_) | Rvalue::Widen(_),
+                            ..
+                        } | StatementKind::Intrinsic {
+                            op: crate::IntrinsicOp::KeepAlive,
                             ..
                         }
                     ) || statement.kind.is_hidden_trace_hook()
@@ -1677,12 +1694,18 @@ fn splice<'db>(
 
     // Point of no return: the inline is committed, so remap any foreign body
     // and materialize the callee identity into the caller's `ModuleInterner`.
-    let callee_body: Cow<'_, MirFunctionBody> = match &callee.body {
-        CalleeBody::Local(cb) => Cow::Borrowed(cb),
-        CalleeBody::Foreign { body: cb, resolver } => {
-            Cow::Owned(crate::bcu::remap_mir_body(cb, resolver, interner))
-        }
-    };
+    let (callee_body, remapped_nested_scopes): (Cow<'_, MirFunctionBody>, Cow<'_, [InlineScope]>) =
+        match &callee.body {
+            CalleeBody::Local(cb) => (Cow::Borrowed(cb), Cow::Borrowed(callee.inline_scopes)),
+            CalleeBody::Foreign { body: cb, resolver } => (
+                Cow::Owned(crate::bcu::remap_mir_body(cb, resolver, interner)),
+                Cow::Owned(crate::bcu::remap_inline_scopes(
+                    callee.inline_scopes,
+                    resolver,
+                    interner,
+                )),
+            ),
+        };
     let callee_identity = callee.identity.materialize(interner);
 
     let local_types: Vec<RuntimeTy> = local_decl_types
@@ -1697,6 +1720,17 @@ fn splice<'db>(
         call_span,
         parent: parent_inline,
     });
+    let nested_scope_offset = u32::try_from(inline_scopes.len()).expect("inline_scopes fit u32");
+    for nested in remapped_nested_scopes.iter() {
+        inline_scopes.push(InlineScope {
+            callee: nested.callee.clone(),
+            call_span: nested.call_span,
+            parent: Some(match nested.parent {
+                Some(p) => InlineScopeId::new(nested_scope_offset + p.0),
+                None => scope_id,
+            }),
+        });
+    }
 
     let mut local_map: Vec<Option<Local>> = Vec::with_capacity(callee_body.locals.len());
     let mut binds: Vec<Statement> = Vec::new();
@@ -1799,17 +1833,16 @@ fn splice<'db>(
         .map(|index| Some(BlockId(base + index)))
         .collect();
     for source in &callee_body.blocks {
-        debug_assert!(
-            source.inline.is_none(),
-            "inlined callee comes from pre-inlining MIR and must have no inline scopes"
-        );
         let mut block = source.clone();
         block.id = BlockId(base + source.id.0);
         // A throw or panic in the copy unwinds as one in the call did.
         block.unwind = unwind;
         block.handling = handling;
         block.shielded = shielded;
-        block.inline = Some(scope_id);
+        block.inline = Some(match source.inline {
+            Some(nested) => InlineScopeId::new(nested_scope_offset + nested.0),
+            None => scope_id,
+        });
         block
             .statements
             .retain(|statement| !statement.kind.is_hidden_trace_hook());
@@ -2149,42 +2182,6 @@ fn argument_local(body: &MirFunctionBody, site: BlockId, operand: &Operand) -> O
         local = *source;
     }
     (!body.locals[local.0].is_captured).then_some(local)
-}
-
-/// Whether the statement writes `local` or a place inside it.
-pub(super) fn defines(kind: &StatementKind, local: Local) -> bool {
-    match kind {
-        StatementKind::Assign { destination, .. } => destination.base_local() == Some(local),
-        StatementKind::FreshCell { local: cell, .. } => *cell == local,
-        StatementKind::Drop(_)
-        | StatementKind::Intrinsic { .. }
-        | StatementKind::VirtualFieldStore { .. }
-        | StatementKind::StoreGlobal { .. }
-        | StatementKind::Nop => false,
-    }
-}
-
-/// Whether the terminator writes `local` or a place inside it.
-pub(super) fn terminator_defines(terminator: &Terminator, local: Local) -> bool {
-    match terminator {
-        Terminator::NarrowBind { destination, .. } => *destination == local,
-        Terminator::Call { destination, .. }
-        | Terminator::CallValue { destination, .. }
-        | Terminator::VirtualCall { destination, .. }
-        | Terminator::Await { destination, .. }
-        | Terminator::HeapCall { destination, .. }
-        | Terminator::Spawn {
-            future: destination,
-            ..
-        } => destination.base_local() == Some(local),
-        Terminator::Goto { .. }
-        | Terminator::Branch { .. }
-        | Terminator::Switch { .. }
-        | Terminator::Return
-        | Terminator::Unreachable
-        | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. } => false,
-    }
 }
 
 #[cfg(test)]

@@ -118,12 +118,6 @@ pub(crate) fn generic_args_close(cur: Cursor<'_>, open: usize) -> Option<usize> 
     loop {
         let kind = cur.kind_at_sig(i)?;
         match kind {
-            // The removed `unreflect(expr)` occupies one argument slot; its
-            // operand is an expression, skipped balanced.
-            TokenKind::Unreflect if cur.kind_at_sig(i + 1) == Some(TokenKind::LParen) => {
-                i = matching_close(cur, i + 1)? + 1;
-                continue;
-            }
             // A bracket group is one unit; a closer with no opener inside
             // the list means the `<` was a comparison inside that group.
             TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
@@ -252,11 +246,17 @@ pub(crate) fn looks_like_paren_type_suffix(cur: Cursor<'_>) -> bool {
 }
 
 /// A word that no grammar rule reads as a keyword at the start of a name:
-/// `Word`, and `upcast`, which is a keyword only in `.upcast<T>()`. The
-/// positions that take a plain word and not every contextual keyword
-/// (`env.NAME`, a bare `test` name) take this set, so `upcast` reads there
-/// as it did before it had a token kind of its own.
-pub(crate) const PLAIN_WORD: KindSet = KindSet::new(&[TokenKind::Word, TokenKind::Upcast]);
+/// `Word`, `upcast` (a keyword only in `.upcast<T>()`), and `default` (a
+/// contextual keyword only before `implements`). The positions that take a
+/// plain word and not every contextual keyword (`env.NAME`, a bare `test` name)
+/// take this set, so `upcast` and `default` read there as they did before they
+/// had token kinds of their own.
+pub(crate) const PLAIN_WORD: KindSet = KindSet::new(&[
+    TokenKind::Word,
+    TokenKind::Upcast,
+    TokenKind::Default,
+    TokenKind::Inline,
+]);
 
 /// Tokens that may end the `Self` type of a qualified projection, so that an
 /// `as` after one of them is the projection's and not a name.
@@ -315,27 +315,23 @@ pub(crate) fn looks_like_qualified_projection(cur: Cursor<'_>) -> bool {
 }
 
 /// `. upcast < … >` at the cursor: the `.upcast<T>()` interface view, with or
-/// without its parentheses. `. as < … >`, its removed spelling, has the same
-/// shape so that it is reported as one. The `<` is read as it is after any
+/// without its parentheses. The `<` is read as it is after any
 /// other name ([`looks_like_generic_args`]): `x.upcast < y` and
 /// `f(x.upcast < a, b > c)` compare a member named `upcast`.
 pub(crate) fn looks_like_upcast(cur: Cursor<'_>) -> bool {
     cur.at(TokenKind::Dot)
-        && (cur.nth_is(1, TokenKind::Upcast) || cur.nth_is(1, TokenKind::As))
+        && cur.nth_is(1, TokenKind::Upcast)
         && cur.nth_is(2, TokenKind::Less)
         && looks_like_generic_args(at_sig(cur, cur.pos() + 2))
 }
 
 /// Whether the `{` at the cursor opens a map literal rather than a block: a
 /// top-level `:` before any `,`/`;`/statement keyword says map; `{}` is an
-/// empty map; a `//#` header right inside says block. A `...` right inside
+/// empty map. A `...` right inside
 /// says map too (`{ ...base }`): no statement or expression begins with one,
 /// so a block could never have continued there.
 pub(crate) fn looks_like_map(cur: Cursor<'_>) -> bool {
     debug_assert!(cur.at(TokenKind::LBrace));
-    if cur.nth_is(1, TokenKind::HeaderComment) {
-        return false;
-    }
     if cur.nth_is(1, TokenKind::RBrace) || cur.nth_is(1, TokenKind::DotDotDot) {
         return true;
     }

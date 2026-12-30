@@ -483,19 +483,19 @@ test "default_method_dispatch_through_interface_var" {
 
 // interface_default_method_calls_self_param_method
 interface IdmcEquatable {
-    function eq(self, other: Self) -> bool throws never
-    function neq(self, other: Self) -> bool throws never {
-        return !self.eq(other)
+    function same(self, other: Self) -> bool throws never
+    function differs(self, other: Self) -> bool throws never {
+        return !self.same(other)
     }
 }
 class IdmcPair {
     a: int
     implements IdmcEquatable {
-        function eq(self, other: Self) -> bool { return self.a == other.a }
+        function same(self, other: Self) -> bool { return self.a == other.a }
     }
 }
 function idmc_differ<T extends IdmcEquatable>(x: T, y: T) -> bool {
-    return x.neq(y)
+    return x.differs(y)
 }
 function idmc_main() -> bool {
     return idmc_differ<IdmcPair>(IdmcPair { a: 1 }, IdmcPair { a: 2 })
@@ -506,16 +506,16 @@ test "interface_default_method_calls_self_param_method" {
 
 // generic_bound_self_param_method_call
 interface GbspEquatable {
-    function eq(self, other: Self) -> bool throws never
+    function same(self, other: Self) -> bool throws never
 }
 class GbspPair {
     a: int
     implements GbspEquatable {
-        function eq(self, other: Self) -> bool { return self.a == other.a }
+        function same(self, other: Self) -> bool { return self.a == other.a }
     }
 }
 function gbsp_same<T extends GbspEquatable>(x: T, y: T) -> bool {
-    return x.eq(y)
+    return x.same(y)
 }
 function gbsp_main() -> bool {
     return gbsp_same<GbspPair>(GbspPair { a: 7 }, GbspPair { a: 7 })
@@ -1201,19 +1201,19 @@ test "multi_self_method_accepts_concrete_receiver" {
 
 // concrete_receiver_inherited_default_self_param_method
 interface CridEquals {
-    function eq(self, other: Self) -> bool throws never
-    function neq(self, other: Self) -> bool  throws never {
-        return !self.eq(other)
+    function same(self, other: Self) -> bool throws never
+    function differs(self, other: Self) -> bool  throws never {
+        return !self.same(other)
     }
 }
 class CridNum {
     v: int
     implements CridEquals {
-        function eq(self, other: Self) -> bool { return self.v == other.v }
+        function same(self, other: Self) -> bool { return self.v == other.v }
     }
 }
 function crid_main() -> bool {
-    return CridNum { v: 1 }.neq(CridNum { v: 2 })
+    return CridNum { v: 1 }.differs(CridNum { v: 2 })
 }
 test "concrete_receiver_inherited_default_self_param_method" {
     assert.is_true(crid_main())
@@ -1221,16 +1221,16 @@ test "concrete_receiver_inherited_default_self_param_method" {
 
 // bounded_generic_forwarded_to_bounded_call_is_accepted
 interface BgfbEquatable {
-    function eq(self, other: Self) -> bool throws never
+    function same(self, other: Self) -> bool throws never
 }
 class BgfbPair {
     a: int
     implements BgfbEquatable {
-        function eq(self, other: Self) -> bool { return self.a == other.a }
+        function same(self, other: Self) -> bool { return self.a == other.a }
     }
 }
 function bgfb_same<T extends BgfbEquatable>(x: T) -> bool {
-    return x.eq(x)
+    return x.same(x)
 }
 function bgfb_forward<V extends BgfbEquatable>(x: V) -> bool {
     return bgfb_same(x)

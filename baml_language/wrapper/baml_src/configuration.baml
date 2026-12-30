@@ -3,7 +3,10 @@ class ProjectConfiguration {
     text: string,
 
     function new(path: string, text: string) -> Self {
-        let config = ProjectConfiguration { path: path, text: text };
+        let config = ProjectConfiguration {
+            path: path,
+            text: text,
+        };
         config.validate();
         config
     }
@@ -24,7 +27,10 @@ class ProjectConfiguration {
                 if let producer: baml.toml.Table = table_at(telemetry, section, self.path) {
                     validate_strings(
                         producer,
-                        ["embed_telemetry_api_key_from_env_var", "embed_telemetry_env"],
+                        [
+                            "embed_telemetry_api_key_from_env_var",
+                            "embed_telemetry_env",
+                        ],
                         self.path,
                     );
                 }
@@ -63,7 +69,10 @@ class ProjectConfiguration {
                         validate_string_items(tokens, self.path);
                     },
                     _ => {
-                        ensure(false, `${self.path}: scripts.${key} must be a string or string array`);
+                        ensure(
+                            false,
+                            `${self.path}: scripts.${key} must be a string or string array`,
+                        );
                     },
                 }
             }
@@ -79,7 +88,10 @@ class ProjectConfiguration {
                                 validate_string_items(tokens, self.path);
                             },
                             _ => {
-                                ensure(false, `${self.path}: test profile args must be a string array`);
+                                ensure(
+                                    false,
+                                    `${self.path}: test profile args must be a string array`,
+                                );
                             },
                         }
                     }
@@ -134,7 +146,10 @@ class UserConfiguration {
             match (update.items.get("auto_check")) {
                 null | bool => {},
                 _ => {
-                    ensure(false, `${config_path()}: update.auto_check must be a boolean`);
+                    ensure(
+                        false,
+                        `${config_path()}: update.auto_check must be a boolean`,
+                    );
                 },
             }
         }
@@ -176,7 +191,10 @@ class ChannelState {
                     `${self.path}: channel ${name} was selected from a different manifest source`,
                 );
                 let active = string_at(entry, "active_version", self.path)
-                    ?? throw MissingConfigurationField { path: self.path, fields: ["channels", name, "active_version"] };
+                    ?? throw MissingConfigurationField {
+                        path: self.path,
+                        fields: ["channels", name, "active_version"],
+                    };
                 version(active);
                 return active;
             }

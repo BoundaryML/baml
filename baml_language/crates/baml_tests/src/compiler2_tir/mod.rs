@@ -167,6 +167,7 @@ pub(crate) mod support {
                 Literal::Bool(b) => b.to_string(),
             },
             Expr::Null => "null".into(),
+            Expr::SiteToken(site) => site.as_str().into(),
             Expr::Path(segments) => segments
                 .iter()
                 .map(|n| n.as_str())
@@ -778,7 +779,7 @@ pub(crate) mod support {
             Stmt::Continue => {
                 writeln!(output, "{pad}continue").ok();
             }
-            Stmt::Missing | Stmt::HeaderComment { .. } => {}
+            Stmt::Missing => {}
         }
     }
 
@@ -960,9 +961,6 @@ pub(crate) mod support {
             Stmt::Continue => {
                 writeln!(output, "{pad}continue").ok();
             }
-            Stmt::HeaderComment { name, level } => {
-                writeln!(output, "{pad}// [{level}] {name}").ok();
-            }
             Stmt::Missing => {
                 writeln!(output, "{pad}<missing stmt>").ok();
             }
@@ -1068,11 +1066,13 @@ pub(crate) mod support {
                                         .unwrap_or_default();
                                     let mut field_attr_strs: Vec<String> = Vec::new();
                                     if let Some(description) = &fattrs.description {
-                                        field_attr_strs
-                                            .push(format!("@sap.Description({description:?})"));
+                                        field_attr_strs.push(format!(
+                                            "@sap.Description(text = {description:?})"
+                                        ));
                                     }
                                     if let Some(alias) = &fattrs.alias {
-                                        field_attr_strs.push(format!("@sap.Alias({alias:?})"));
+                                        field_attr_strs
+                                            .push(format!("@sap.Alias(name = {alias:?})"));
                                     }
                                     if fattrs.skip {
                                         field_attr_strs.push("@sap.Skip".to_string());
@@ -1756,6 +1756,7 @@ pub(crate) mod support {
                     Literal::Bool(b) => b.to_string(),
                 },
                 Expr::Null => "null".into(),
+                Expr::SiteToken(site) => site.as_str().into(),
                 Expr::Path(segments) => segments
                     .iter()
                     .map(|n| n.as_str())
@@ -2124,7 +2125,6 @@ pub(crate) mod support {
                 ),
                 Stmt::Break => "break".into(),
                 Stmt::Continue => "continue".into(),
-                Stmt::HeaderComment { name, level } => format!("// [{level}] {name}"),
                 Stmt::Missing => "<missing stmt>".into(),
             }
         }
@@ -2150,7 +2150,7 @@ pub(crate) mod support {
 
         use baml_compiler2_hir::item_data::{
             class_data, enum_data, file_classes, file_enums, file_functions, file_type_aliases,
-            function_data, function_llm_meta, type_alias_data,
+            function_data, type_alias_data,
         };
 
         let mut local_type_names = std::collections::HashSet::new();
@@ -2232,14 +2232,10 @@ pub(crate) mod support {
                 .map(|id| type_ref_to_string(&func.type_refs, id, &prefix, &local_type_names))
                 .unwrap_or_else(|| "?".into());
             let func_body = baml_compiler2_hir::body::function_body(db, loc);
-            let body_kind = if function_llm_meta(db, loc).is_some() {
-                "llm"
-            } else {
-                match func_body.as_ref() {
-                    baml_compiler2_hir::body::FunctionBody::Expr(_) => "expr",
-                    baml_compiler2_hir::body::FunctionBody::Builtin(_) => "builtin",
-                    baml_compiler2_hir::body::FunctionBody::Missing => "missing",
-                }
+            let body_kind = match func_body.as_ref() {
+                baml_compiler2_hir::body::FunctionBody::Expr(_) => "expr",
+                baml_compiler2_hir::body::FunctionBody::Builtin(_) => "builtin",
+                baml_compiler2_hir::body::FunctionBody::Missing => "missing",
             };
             write!(
                 output,

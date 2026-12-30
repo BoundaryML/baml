@@ -10,7 +10,7 @@
 //!   its children, and every item of a separated list but the last has its
 //!   separator.
 //!
-//! Tokens inside a `Bogus` or `RemovedItem` head/body count
+//! Tokens inside a `Bogus` or `RemovedItem` body count
 //! as owned by that node (its `Walk` reports them as one range). In a parse
 //! with errors, recovery may skip tokens no node owns, and a node's span then
 //! covers them: the stored span is checked against the children only when
@@ -30,11 +30,10 @@ use baml_syntax::{
 };
 
 /// Every tree of `.baml` sources this repo owns, relative to this crate.
-const ROOTS: [&str; 5] = [
+const ROOTS: [&str; 4] = [
     "../baml_tests/baml_src",
     "../baml_tests/projects",
     "../baml_builtins2/baml_std",
-    "../../tools/type_quiz",
     "../baml_fmt/tests/cases",
 ];
 

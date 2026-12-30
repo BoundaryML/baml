@@ -14,12 +14,15 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TypeKind {
     Class,
+    GenericClass,
     Enum,
+    EnumVariant,
     Union,
     Literal,
     Array,
     Map,
     Interface,
+    GenericInterface,
     Primitive,
     Function,
     Tuple,
@@ -27,14 +30,17 @@ pub enum TypeKind {
 }
 
 impl TypeKind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 14] = [
         Self::Class,
+        Self::GenericClass,
         Self::Enum,
+        Self::EnumVariant,
         Self::Union,
         Self::Literal,
         Self::Array,
         Self::Map,
         Self::Interface,
+        Self::GenericInterface,
         Self::Primitive,
         Self::Function,
         Self::Tuple,
@@ -45,12 +51,15 @@ impl TypeKind {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Class => "class",
+            Self::GenericClass => "generic-class",
             Self::Enum => "enum",
+            Self::EnumVariant => "enum-variant",
             Self::Union => "union",
             Self::Literal => "literal",
             Self::Array => "array",
             Self::Map => "map",
             Self::Interface => "interface",
+            Self::GenericInterface => "generic-interface",
             Self::Primitive => "primitive",
             Self::Function => "function",
             Self::Tuple => "tuple",
@@ -64,12 +73,15 @@ impl TypeKind {
     pub const fn class(self) -> LangItem {
         match self {
             Self::Class => lang_item!(Reflect: Class),
+            Self::GenericClass => lang_item!(Reflect: GenericClass),
             Self::Enum => lang_item!(Reflect: Enum),
+            Self::EnumVariant => lang_item!(Reflect: EnumVariant),
             Self::Union => lang_item!(Reflect: Union),
             Self::Literal => lang_item!(Reflect: Literal),
             Self::Array => lang_item!(Reflect: Array),
             Self::Map => lang_item!(Reflect: Map),
             Self::Interface => lang_item!(Reflect: Interface),
+            Self::GenericInterface => lang_item!(Reflect: GenericInterface),
             Self::Primitive => lang_item!(Reflect: Primitive),
             Self::Function => lang_item!(Reflect: Function),
             Self::Tuple => lang_item!(Reflect: Tuple),
@@ -90,18 +102,37 @@ impl TypeKind {
     }
 }
 
-/// Classify every realized runtime type into exactly one reflection kind.
-///
-/// Shape only — no head is inspected — so this answers the same at either head.
-pub fn classify_type<N: Clone>(ty: &RealizedTy<N>) -> TypeKind {
+/// Classify every realized runtime type into exactly one reflection kind,
+/// consulting declaration arities to distinguish instantiated `Class` /
+/// `Interface` views from uninstantiated `GenericClass` / `GenericInterface`
+/// declarations.
+pub fn classify_type_with<N: Clone>(
+    ty: &RealizedTy<N>,
+    class_type_params: impl FnOnce(&N) -> usize,
+    interface_arities: impl FnOnce(&N) -> (usize, usize),
+) -> TypeKind {
     match ty {
-        RealizedTy::Class(..) => TypeKind::Class,
+        RealizedTy::Class(head, args) => {
+            if args.len() < class_type_params(head) {
+                TypeKind::GenericClass
+            } else {
+                TypeKind::Class
+            }
+        }
         RealizedTy::Enum(..) => TypeKind::Enum,
+        RealizedTy::EnumVariant(..) => TypeKind::EnumVariant,
         RealizedTy::Union(..) => TypeKind::Union,
-        RealizedTy::Literal(..) | RealizedTy::EnumVariant(..) => TypeKind::Literal,
+        RealizedTy::Literal(..) => TypeKind::Literal,
         RealizedTy::List(..) => TypeKind::Array,
         RealizedTy::Map { .. } => TypeKind::Map,
-        RealizedTy::Interface(..) => TypeKind::Interface,
+        RealizedTy::Interface(head, args, assoc) => {
+            let (param_count, assoc_count) = interface_arities(head);
+            if args.len() < param_count || assoc.len() < assoc_count {
+                TypeKind::GenericInterface
+            } else {
+                TypeKind::Interface
+            }
+        }
         RealizedTy::Function { .. } => TypeKind::Function,
         RealizedTy::Tuple(..) => TypeKind::Tuple,
         RealizedTy::TypeAlias(..) => TypeKind::TypeAlias,
@@ -119,6 +150,13 @@ pub fn classify_type<N: Clone>(ty: &RealizedTy<N>) -> TypeKind {
         | RealizedTy::Unknown
         | RealizedTy::Never => TypeKind::Primitive,
     }
+}
+
+/// Shape-only classification assuming zero unbound generic or associated
+/// parameters. Runtimes that can hold uninstantiated generic declarations
+/// should call [`classify_type_with`].
+pub fn classify_type<N: Clone>(ty: &RealizedTy<N>) -> TypeKind {
+    classify_type_with(ty, |_| 0, |_| (0, 0))
 }
 
 /// by wire name.
@@ -245,6 +283,36 @@ mod tests {
                 "user.JsonValue"
             ))),
             TypeKind::TypeAlias
+        );
+        assert_eq!(
+            classify_type(&RealizedTy::EnumVariant(
+                QualifiedTypeName::from_dotted_path("user.Color"),
+                Name::new("Red"),
+            )),
+            TypeKind::EnumVariant
+        );
+        assert_eq!(
+            classify_type_with(
+                &RealizedTy::Class(
+                    QualifiedTypeName::from_dotted_path("user.Box"),
+                    Box::new([]),
+                ),
+                |_| 1,
+                |_| (0, 0),
+            ),
+            TypeKind::GenericClass
+        );
+        assert_eq!(
+            classify_type_with(
+                &RealizedTy::Interface(
+                    QualifiedTypeName::from_dotted_path("user.HasShape"),
+                    Box::new([]),
+                    Box::new([]),
+                ),
+                |_| 0,
+                |_| (0, 1),
+            ),
+            TypeKind::GenericInterface
         );
     }
 

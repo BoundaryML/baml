@@ -97,22 +97,6 @@ impl Heuristics {
     }
 }
 
-/// `comments`, a run between two tokens, split into the ones on the first
-/// token's line and the ones on lines of their own after it, before the
-/// second. A run of comments on one line goes together, so the split is
-/// before the first comment with a line break before it — not a partition
-/// by that gap, which the second comment of a run on a line of its own
-/// lacks.
-pub(crate) fn split_at_line_break(
-    comments: &[SourceComment],
-) -> (&[SourceComment], &[SourceComment]) {
-    let own_line = comments
-        .iter()
-        .position(|comment| comment.before.is_line_break())
-        .unwrap_or(comments.len());
-    comments.split_at(own_line)
-}
-
 /// The layout of one node type.
 pub trait FormatNode: NodeKindOf + Sized {
     /// The document for the node's own tokens and children. Its leading and
@@ -297,18 +281,6 @@ impl<'a> Formatter<'a> {
         docs::trailing(self.docs, self.tree, self.comments.trailing(id))
     }
 
-    /// The trailing comments of node `id` in two documents: those on its
-    /// line, and those on lines of their own after it. A rule that prints
-    /// the node somewhere other than where it was written keeps the first
-    /// with it and leaves the second where the node was.
-    pub fn trailing_split(&self, id: AnyNodeId) -> (Doc<'a>, Doc<'a>) {
-        let (on_line, own_line) = split_at_line_break(self.comments.trailing(id));
-        (
-            docs::trailing(self.docs, self.tree, on_line),
-            docs::trailing(self.docs, self.tree, own_line),
-        )
-    }
-
     /// `doc`, which follows node `before` in its construct, one level in
     /// when `before`'s trailing comments end its line: a `requires` clause
     /// or a `-> R` tail that cannot follow a line comment on its line then
@@ -380,7 +352,6 @@ impl<'a> Formatter<'a> {
                 TokenKind::String
                 | TokenKind::RawString
                 | TokenKind::ByteString
-                | TokenKind::LegacyHashString
                 | TokenKind::BlockComment
                     if tree.token_text(token).contains('\n') =>
                 {

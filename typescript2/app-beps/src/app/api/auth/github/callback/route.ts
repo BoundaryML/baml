@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { api } from "../../../../../../convex/_generated/api";
 import { BCS_COOKIE, isBcsOrgMember, sessionCookie, signSession } from "@/lib/bcs-auth";
-import { USER_COOKIE, signUser, userCookie } from "@/lib/beps-user";
+import { USER_COOKIE, isTokenGuest, signUser, userCookie } from "@/lib/beps-user";
 import { bcsCall } from "@/lib/bcs-convex";
 
 const PRODUCTION_URL = "https://beps.boundaryml.com";
@@ -129,6 +129,18 @@ export async function GET(request: NextRequest) {
 
     const githubUser: GitHubUser = await userResponse.json();
 
+    // The server knows who this is here, so here it decides who may sign in: active members of the
+    // BoundaryML organization, who may also read BCS proposals, and invited guests. Anyone else
+    // gets no user record, and signing in on a browser a member used ends that member's session.
+    const githubId = githubUser.id.toString();
+    const member = await isBcsOrgMember(tokenData.access_token);
+    if (!member && !isTokenGuest(githubUser.login)) {
+      const response = NextResponse.redirect(new URL("/login?error=not_a_collaborator", baseUrl));
+      response.cookies.set(BCS_COOKIE, "", { ...sessionCookie, maxAge: 0 });
+      response.cookies.set(USER_COOKIE, "", { ...userCookie, maxAge: 0 });
+      return response;
+    }
+
     // Fetch all emails to check for @boundaryml.com (special account)
     let boundaryEmail: string | undefined;
     try {
@@ -153,11 +165,11 @@ export async function GET(request: NextRequest) {
     }
 
     // Record the sign-in with what GitHub verified, so a team email (and the Slack link it brings)
-    // never comes from the browser, which only learns its user ID below.
+    // never comes from the browser.
     const recorded = await bcsCall((convex, secret) =>
       convex.mutation(api.users.recordGitHubSignIn, {
         secret,
-        githubId: githubUser.id.toString(),
+        githubId,
         name: githubUser.name || githubUser.login,
         avatarUrl: githubUser.avatar_url,
         boundaryEmail,
@@ -170,23 +182,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.redirect(new URL("/login?error=sign_in_not_recorded", baseUrl));
     }
 
-    const userData = {
-      githubId: githubUser.id.toString(),
-      name: githubUser.name || githubUser.login,
-      avatarUrl: githubUser.avatar_url,
-      boundaryEmail,
-    };
-
-    const encodedUser = encodeURIComponent(JSON.stringify(userData));
-
-    const response = NextResponse.redirect(
-      new URL(`/login?github_user=${encodedUser}`, baseUrl)
-    );
-    // The server knows who this is here, so here it decides who may read BCS proposals: active
-    // members of the BoundaryML organization. A non-member signing in on a browser a member used
-    // ends that member's BCS session.
-    const githubId = githubUser.id.toString();
-    const member = await isBcsOrgMember(tokenData.access_token);
+    const response = NextResponse.redirect(new URL("/", baseUrl));
     const token =
       member &&
       signSession({
@@ -200,7 +196,7 @@ export async function GET(request: NextRequest) {
     } else {
       response.cookies.set(BCS_COOKIE, "", { ...sessionCookie, maxAge: 0 });
     }
-    // Who signed in, member or not, for BEP API tokens (src/lib/beps-user.ts).
+    // Who signed in, member or guest, for BEP writes and API tokens (src/lib/beps-user.ts).
     const user = signUser({ githubId, login: githubUser.login });
     if (user) response.cookies.set(USER_COOKIE, user, userCookie);
     return response;

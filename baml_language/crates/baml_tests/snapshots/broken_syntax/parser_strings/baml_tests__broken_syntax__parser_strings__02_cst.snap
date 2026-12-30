@@ -2,539 +2,468 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === nested_quotes.baml ===
-SourceFile@41..547
-  items: ClassDef@41..345
+SourceFile@41..534
+  items: ClassDef@41..355
     kw: Class "class" @41..46
     name: Name@47..59
       token: Word "NestedQuotes" @47..59
     l: LBrace "{" @60..61
-    members: Field@64..113
-      name: Name@64..80
-        token: Word "single_in_double" @64..80
-      ty: PathType@81..87
-        head: Name@81..87
-          token: Word "string" @81..87
-      attrs: Attribute@88..113
-        at: At "@" @88..89
-        path: DottedName@89..94
-          head: Name@89..94
-            token: Word "alias" @89..94
-        args: ArgList@94..113
-          l: LParen "(" @94..95
-          args: Arg@95..112
-            value: StringLit@95..112
-              token: String "\"He said 'hello'\"" @95..112
-          r: RParen ")" @112..113
-    members: Field@116..166
-      name: Name@116..132
-        token: Word "double_in_single" @116..132
-      ty: PathType@133..139
-        head: Name@133..139
-          token: Word "string" @133..139
-      attrs: Attribute@140..166
-        at: At "@" @140..141
-        path: DottedName@141..146
-          head: Name@141..146
-            token: Word "alias" @141..146
-        args: ArgList@146..166
-          l: LParen "(" @146..147
-          r: RParen ")" @165..166
-    members: Field@169..226
-      name: Name@169..187
-        token: Word "escaped_in_escaped" @169..187
-      ty: PathType@188..194
-        head: Name@188..194
-          token: Word "string" @188..194
-      attrs: Attribute@195..226
-        at: At "@" @195..196
-        path: DottedName@196..201
-          head: Name@196..201
-            token: Word "alias" @196..201
-        args: ArgList@201..226
-          l: LParen "(" @201..202
-          args: Arg@202..225
-            value: StringLit@202..225
-              token: String "\"The \\\"quote\\\" is here\"" @202..225
-          r: RParen ")" @225..226
-    members: Field@229..293
-      name: Name@229..244
-        token: Word "complex_nesting" @229..244
-      ty: PathType@245..251
-        head: Name@245..251
-          token: Word "string" @245..251
-      attrs: Attribute@252..293
-        at: At "@" @252..253
-        path: DottedName@253..264
-          head: Name@253..264
-            token: Word "description" @253..264
-        args: ArgList@264..293
-          l: LParen "(" @264..265
-          args: Arg@265..292
-            value: StringLit@265..292
-              token: String "\"It's \\\"really\\\" 'complex'\"" @265..292
-          r: RParen ")" @292..293
-    members: Field@296..343
-      name: Name@296..305
-        token: Word "json_like" @296..305
-      ty: PathType@306..312
-        head: Name@306..312
-          token: Word "string" @306..312
-      attrs: Attribute@313..343
-        at: At "@" @313..314
-        path: DottedName@314..319
-          head: Name@314..319
-            token: Word "alias" @314..319
-        args: ArgList@319..343
-          l: LParen "(" @319..320
-          args: Arg@320..342
-            value: StringLit@320..342
-              token: String "\"{\\\"key\\\": \\\"value\\\"}\"" @320..342
-          r: RParen ")" @342..343
-    r: RBrace "}" @344..345
-  items: FunctionDef@382..547
-    kw: Function "function" @382..390
-    name: Name@391..404
-      token: Word "FormatMessage" @391..404
-    params: ParamList@404..418
-      l: LParen "(" @404..405
-      params: Param@405..417
-        name: Name@405..409
-          token: Word "name" @405..409
-        ascription: TypeAscription@409..417
-          colon: Colon ":" @409..410
-          ty: PathType@411..417
-            head: Name@411..417
-              token: Word "string" @411..417
-      r: RParen ")" @417..418
-    ret: ReturnType@419..428
-      arrow: Arrow "->" @419..421
-      ty: PathType@422..428
-        head: Name@422..428
-          token: Word "string" @422..428
-    body: LlmBody@429..547
-      l: LBrace "{" @429..430
-      fields: ClientField@433..445
-        kw: Client "client" @433..439
-        colon: Colon ":" @439..440
-        value: PathExpr@441..445
-          head: Name@441..445
-            token: Word "GPT4" @441..445
-      fields: PromptField@448..545
-        kw: Prompt "prompt" @448..454
-        colon: Colon ":" @454..455
-        value: BacktickString@456..545
-          open: BacktickStart "`" @456..457
-          parts: TemplateChunk "\n    Generate a message for \"" @457..486
-          parts: TemplateInterp@486..493
-            open: DollarLBrace "${" @486..488
-            tail: PathExpr@488..492
-              head: Name@488..492
-                token: Word "name" @488..492
-            close: RBrace "}" @492..493
-          parts: TemplateChunk "\"\n    Include quotes like: \"Welcome, '" @493..531
-          parts: TemplateInterp@531..538
-            open: DollarLBrace "${" @531..533
-            tail: PathExpr@533..537
-              head: Name@533..537
-                token: Word "name" @533..537
-            close: RBrace "}" @537..538
-          parts: TemplateChunk "'!\"\n  " @538..544
-          close: BacktickEnd "`" @544..545
-      r: RBrace "}" @546..547
-error @147..148: expected expression, found error
+    members: Field@64..115
+      docs: Attribute@64..89
+        at: At "@" @64..65
+        path: DottedName@65..70
+          head: Name@65..70
+            token: Word "alias" @65..70
+        args: ArgList@70..89
+          l: LParen "(" @70..71
+          args: Arg@71..88
+            value: StringLit@71..88
+              token: String "\"He said 'hello'\"" @71..88
+          r: RParen ")" @88..89
+      name: Name@92..108
+        token: Word "single_in_double" @92..108
+      ty: PathType@109..115
+        head: Name@109..115
+          token: Word "string" @109..115
+    members: Field@118..170
+      docs: Attribute@118..144
+        at: At "@" @118..119
+        path: DottedName@119..124
+          head: Name@119..124
+            token: Word "alias" @119..124
+        args: ArgList@124..144
+          l: LParen "(" @124..125
+          r: RParen ")" @143..144
+      name: Name@147..163
+        token: Word "double_in_single" @147..163
+      ty: PathType@164..170
+        head: Name@164..170
+          token: Word "string" @164..170
+    members: Field@173..232
+      docs: Attribute@173..204
+        at: At "@" @173..174
+        path: DottedName@174..179
+          head: Name@174..179
+            token: Word "alias" @174..179
+        args: ArgList@179..204
+          l: LParen "(" @179..180
+          args: Arg@180..203
+            value: StringLit@180..203
+              token: String "\"The \\\"quote\\\" is here\"" @180..203
+          r: RParen ")" @203..204
+      name: Name@207..225
+        token: Word "escaped_in_escaped" @207..225
+      ty: PathType@226..232
+        head: Name@226..232
+          token: Word "string" @226..232
+    members: Field@235..301
+      docs: Attribute@235..276
+        at: At "@" @235..236
+        path: DottedName@236..247
+          head: Name@236..247
+            token: Word "description" @236..247
+        args: ArgList@247..276
+          l: LParen "(" @247..248
+          args: Arg@248..275
+            value: StringLit@248..275
+              token: String "\"It's \\\"really\\\" 'complex'\"" @248..275
+          r: RParen ")" @275..276
+      name: Name@279..294
+        token: Word "complex_nesting" @279..294
+      ty: PathType@295..301
+        head: Name@295..301
+          token: Word "string" @295..301
+    members: Field@304..353
+      docs: Attribute@304..334
+        at: At "@" @304..305
+        path: DottedName@305..310
+          head: Name@305..310
+            token: Word "alias" @305..310
+        args: ArgList@310..334
+          l: LParen "(" @310..311
+          args: Arg@311..333
+            value: StringLit@311..333
+              token: String "\"{\\\"key\\\": \\\"value\\\"}\"" @311..333
+          r: RParen ")" @333..334
+      name: Name@337..346
+        token: Word "json_like" @337..346
+      ty: PathType@347..353
+        head: Name@347..353
+          token: Word "string" @347..353
+    r: RBrace "}" @354..355
+  items: FunctionDef@392..534
+    kw: Function "function" @392..400
+    name: Name@401..414
+      token: Word "FormatMessage" @401..414
+    params: ParamList@414..428
+      l: LParen "(" @414..415
+      params: Param@415..427
+        name: Name@415..419
+          token: Word "name" @415..419
+        ascription: TypeAscription@419..427
+          colon: Colon ":" @419..420
+          ty: PathType@421..427
+            head: Name@421..427
+              token: Word "string" @421..427
+      r: RParen ")" @427..428
+    ret: ReturnType@429..438
+      arrow: Arrow "->" @429..431
+      ty: PathType@432..438
+        head: Name@432..438
+          token: Word "string" @432..438
+    body: Block@439..534
+      l: LBrace "{" @439..440
+      tail: BacktickString@443..532
+        open: BacktickStart "`" @443..444
+        parts: TemplateChunk "\n    Generate a message for \"" @444..473
+        parts: TemplateInterp@473..480
+          open: DollarLBrace "${" @473..475
+          tail: PathExpr@475..479
+            head: Name@475..479
+              token: Word "name" @475..479
+          close: RBrace "}" @479..480
+        parts: TemplateChunk "\"\n    Include quotes like: \"Welcome, '" @480..518
+        parts: TemplateInterp@518..525
+          open: DollarLBrace "${" @518..520
+          tail: PathExpr@520..524
+            head: Name@520..524
+              token: Word "name" @520..524
+          close: RBrace "}" @524..525
+        parts: TemplateChunk "'!\"\n  " @525..531
+        close: BacktickEnd "`" @531..532
+      r: RBrace "}" @533..534
+error @125..126: expected expression, found error
 === raw_strings.baml ===
-SourceFile@55..529
-  items: ClassDef@55..364
-    kw: Class "class" @55..60
-    name: Name@61..71
-      token: Word "RawStrings" @61..71
-    l: LBrace "{" @72..73
-    members: Field@76..118
-      name: Name@76..82
-        token: Word "simple" @76..82
-      ty: PathType@83..89
-        head: Name@83..89
-          token: Word "string" @83..89
-      attrs: Attribute@90..118
-        at: At "@" @90..91
-        path: DottedName@91..102
-          head: Name@91..102
-            token: Word "description" @91..102
-        args: ArgList@102..118
-          l: LParen "(" @102..103
-          args: Arg@103..117
-            value: StringLit@103..117
-              token: LegacyHashString "#\"raw string\"#" @103..117
-          r: RParen ")" @117..118
-    members: Field@121..182
-      name: Name@121..132
-        token: Word "with_quotes" @121..132
-      ty: PathType@133..139
-        head: Name@133..139
-          token: Word "string" @133..139
-      attrs: Attribute@140..182
-        at: At "@" @140..141
-        path: DottedName@141..152
-          head: Name@141..152
-            token: Word "description" @141..152
-        args: ArgList@152..182
-          l: LParen "(" @152..153
-          args: Arg@153..181
-            value: StringLit@153..181
-              token: LegacyHashString "#\"contains \"quotes\" easily\"#" @153..181
-          r: RParen ")" @181..182
-    members: Field@185..247
-      name: Name@185..195
-        token: Word "multi_hash" @185..195
-      ty: PathType@196..202
-        head: Name@196..202
-          token: Word "string" @196..202
-      attrs: Attribute@203..247
-        at: At "@" @203..204
-        path: DottedName@204..215
-          head: Name@204..215
-            token: Word "description" @204..215
-        args: ArgList@215..247
-          l: LParen "(" @215..216
-          args: Arg@216..246
-            value: StringLit@216..246
-              token: LegacyHashString "##\"contains #\"hash\"# inside\"##" @216..246
-          r: RParen ")" @246..247
-    members: Field@250..362
-      name: Name@250..259
-        token: Word "multiline" @250..259
-      ty: PathType@260..266
-        head: Name@260..266
-          token: Word "string" @260..266
-      attrs: Attribute@267..362
-        at: At "@" @267..268
-        path: DottedName@268..279
-          head: Name@268..279
-            token: Word "description" @268..279
-        args: ArgList@279..362
-          l: LParen "(" @279..280
-          args: Arg@280..361
-            value: StringLit@280..361
-              token: LegacyHashString "###\"\n    This is a multiline\n    raw string with \"quotes\"\n    and #hashes#\n  \"###" @280..361
-          r: RParen ")" @361..362
-    r: RBrace "}" @363..364
-  items: FunctionDef@366..529
-    kw: Function "function" @366..374
-    name: Name@375..386
-      token: Word "ProcessText" @375..386
-    params: ParamList@386..401
-      l: LParen "(" @386..387
-      params: Param@387..400
-        name: Name@387..392
-          token: Word "input" @387..392
-        ascription: TypeAscription@392..400
-          colon: Colon ":" @392..393
-          ty: PathType@394..400
-            head: Name@394..400
-              token: Word "string" @394..400
-      r: RParen ")" @400..401
-    ret: ReturnType@402..411
-      arrow: Arrow "->" @402..404
-      ty: PathType@405..411
-        head: Name@405..411
-          token: Word "string" @405..411
-    body: LlmBody@412..529
-      l: LBrace "{" @412..413
-      fields: ClientField@416..428
-        kw: Client "client" @416..422
-        colon: Colon ":" @422..423
-        value: PathExpr@424..428
-          head: Name@424..428
-            token: Word "GPT4" @424..428
-      fields: PromptField@431..527
-        kw: Prompt "prompt" @431..437
-        colon: Colon ":" @437..438
-        value: BacktickString@439..527
-          open: BacktickStart "`" @439..440
-          parts: TemplateChunk "\n    Process the following text:\n    " @440..477
-          parts: TemplateInterp@477..485
-            open: DollarLBrace "${" @477..479
-            tail: PathExpr@479..484
-              head: Name@479..484
-                token: Word "input" @479..484
-            close: RBrace "}" @484..485
-          parts: TemplateChunk "\n    \n    Return the processed result.\n  " @485..526
-          close: BacktickEnd "`" @526..527
-      r: RBrace "}" @528..529
-error @103..117: Hash string literals like `#"..."#` are no longer supported. Use quoted strings or backtick strings instead.
-error @153..181: Hash string literals like `#"..."#` are no longer supported. Use quoted strings or backtick strings instead.
-error @216..246: Hash string literals like `#"..."#` are no longer supported. Use quoted strings or backtick strings instead.
-error @280..361: Hash string literals like `#"..."#` are no longer supported. Use quoted strings or backtick strings instead.
+SourceFile@42..335
+  items: FunctionDef@42..193
+    kw: Function "function" @42..50
+    name: Name@51..61
+      token: Word "RawStrings" @51..61
+    params: ParamList@61..63
+      l: LParen "(" @61..62
+      r: RParen ")" @62..63
+    ret: ReturnType@64..75
+      arrow: Arrow "->" @64..66
+      ty: ArrayType@67..75
+        inner: PathType@67..73
+          head: Name@67..73
+            token: Word "string" @67..73
+        l: LBracket "[" @73..74
+        r: RBracket "]" @74..75
+    body: Block@76..193
+      l: LBrace "{" @76..77
+      tail: ArrayLiteral@80..191
+        l: LBracket "[" @80..81
+        value: StringLit@86..99
+          token: RawString "r\"raw string\"" @86..99
+        comma: Comma "," @99..100
+        value: StringLit@105..121
+          token: RawString "r\"no \\d escapes\"" @105..121
+        comma: Comma "," @121..122
+        value: StringLit@127..186
+          token: RawString "r\"\n    This is a multiline\n    raw string with #hashes#\n  \"" @127..186
+        comma: Comma "," @186..187
+        r: RBracket "]" @190..191
+      r: RBrace "}" @192..193
+  items: FunctionDef@195..335
+    kw: Function "function" @195..203
+    name: Name@204..215
+      token: Word "ProcessText" @204..215
+    params: ParamList@215..230
+      l: LParen "(" @215..216
+      params: Param@216..229
+        name: Name@216..221
+          token: Word "input" @216..221
+        ascription: TypeAscription@221..229
+          colon: Colon ":" @221..222
+          ty: PathType@223..229
+            head: Name@223..229
+              token: Word "string" @223..229
+      r: RParen ")" @229..230
+    ret: ReturnType@231..240
+      arrow: Arrow "->" @231..233
+      ty: PathType@234..240
+        head: Name@234..240
+          token: Word "string" @234..240
+    body: Block@241..335
+      l: LBrace "{" @241..242
+      tail: BacktickString@245..333
+        open: BacktickStart "`" @245..246
+        parts: TemplateChunk "\n    Process the following text:\n    " @246..283
+        parts: TemplateInterp@283..291
+          open: DollarLBrace "${" @283..285
+          tail: PathExpr@285..290
+            head: Name@285..290
+              token: Word "input" @285..290
+          close: RBrace "}" @290..291
+        parts: TemplateChunk "\n    \n    Return the processed result.\n  " @291..332
+        close: BacktickEnd "`" @332..333
+      r: RBrace "}" @334..335
 === simple_strings.baml ===
-SourceFile@53..387
-  items: ClassDef@53..286
+SourceFile@53..397
+  items: ClassDef@53..296
     kw: Class "class" @53..58
     name: Name@59..67
       token: Word "Messages" @59..67
     l: LBrace "{" @68..69
-    members: Field@72..103
-      name: Name@72..80
-        token: Word "greeting" @72..80
-      ty: PathType@81..87
-        head: Name@81..87
-          token: Word "string" @81..87
-      attrs: Attribute@88..103
-        at: At "@" @88..89
-        path: DottedName@89..94
-          head: Name@89..94
-            token: Word "alias" @89..94
-        args: ArgList@94..103
-          l: LParen "(" @94..95
-          args: Arg@95..102
-            value: StringLit@95..102
-              token: String "\"hello\"" @95..102
-          r: RParen ")" @102..103
-    members: Field@106..135
-      name: Name@106..111
-        token: Word "empty" @106..111
-      ty: PathType@112..118
-        head: Name@112..118
-          token: Word "string" @112..118
-      attrs: Attribute@119..135
-        at: At "@" @119..120
-        path: DottedName@120..131
-          head: Name@120..131
-            token: Word "description" @120..131
-        args: ArgList@131..135
-          l: LParen "(" @131..132
-          args: Arg@132..134
-            value: StringLit@132..134
-              token: String "\"\"" @132..134
-          r: RParen ")" @134..135
-    members: Field@138..178
-      name: Name@138..149
-        token: Word "with_spaces" @138..149
-      ty: PathType@150..156
-        head: Name@150..156
-          token: Word "string" @150..156
-      attrs: Attribute@157..178
-        at: At "@" @157..158
-        path: DottedName@158..163
-          head: Name@158..163
-            token: Word "alias" @158..163
-        args: ArgList@163..178
-          l: LParen "(" @163..164
-          args: Arg@164..177
-            value: StringLit@164..177
-              token: String "\"hello world\"" @164..177
-          r: RParen ")" @177..178
-    members: Field@181..234
-      name: Name@181..193
-        token: Word "with_escapes" @181..193
-      ty: PathType@194..200
-        head: Name@194..200
-          token: Word "string" @194..200
-      attrs: Attribute@201..234
-        at: At "@" @201..202
-        path: DottedName@202..213
-          head: Name@202..213
-            token: Word "description" @202..213
-        args: ArgList@213..234
-          l: LParen "(" @213..214
-          args: Arg@214..233
-            value: StringLit@214..233
-              token: String "\"line1\\nline2\\ttab\"" @214..233
-          r: RParen ")" @233..234
-    members: Field@237..284
-      name: Name@237..248
-        token: Word "with_quotes" @237..248
-      ty: PathType@249..255
-        head: Name@249..255
-          token: Word "string" @249..255
-      attrs: Attribute@256..284
-        at: At "@" @256..257
-        path: DottedName@257..262
-          head: Name@257..262
-            token: Word "alias" @257..262
-        args: ArgList@262..284
-          l: LParen "(" @262..263
-          args: Arg@263..283
-            value: StringLit@263..283
-              token: String "\"She said \\\"hello\\\"\"" @263..283
-          r: RParen ")" @283..284
-    r: RBrace "}" @285..286
-  items: FunctionDef@318..387
-    kw: Function "function" @318..326
-    name: Name@327..334
-      token: Word "GetRole" @327..334
-    params: ParamList@334..336
-      l: LParen "(" @334..335
-      r: RParen ")" @335..336
-    ret: ReturnType@337..366
-      arrow: Arrow "->" @337..339
-      ty: UnionType@340..366
-        first: LiteralType@340..347
-          value: String "\"admin\"" @340..347
-        pipe: Pipe "|" @348..349
-        ty: LiteralType@350..356
-          value: String "\"user\"" @350..356
-        pipe: Pipe "|" @357..358
-        ty: LiteralType@359..366
-          value: String "\"guest\"" @359..366
-    body: Block@367..387
-      l: LBrace "{" @367..368
-      stmts: ExprStmt@371..385
-        expr: ReturnExpr@371..384
-          kw: Return "return" @371..377
-          value: StringLit@378..384
-            token: String "\"user\"" @378..384
-        semi: Semicolon ";" @384..385
-      r: RBrace "}" @386..387
+    members: Field@72..105
+      docs: Attribute@72..87
+        at: At "@" @72..73
+        path: DottedName@73..78
+          head: Name@73..78
+            token: Word "alias" @73..78
+        args: ArgList@78..87
+          l: LParen "(" @78..79
+          args: Arg@79..86
+            value: StringLit@79..86
+              token: String "\"hello\"" @79..86
+          r: RParen ")" @86..87
+      name: Name@90..98
+        token: Word "greeting" @90..98
+      ty: PathType@99..105
+        head: Name@99..105
+          token: Word "string" @99..105
+    members: Field@108..139
+      docs: Attribute@108..124
+        at: At "@" @108..109
+        path: DottedName@109..120
+          head: Name@109..120
+            token: Word "description" @109..120
+        args: ArgList@120..124
+          l: LParen "(" @120..121
+          args: Arg@121..123
+            value: StringLit@121..123
+              token: String "\"\"" @121..123
+          r: RParen ")" @123..124
+      name: Name@127..132
+        token: Word "empty" @127..132
+      ty: PathType@133..139
+        head: Name@133..139
+          token: Word "string" @133..139
+    members: Field@142..184
+      docs: Attribute@142..163
+        at: At "@" @142..143
+        path: DottedName@143..148
+          head: Name@143..148
+            token: Word "alias" @143..148
+        args: ArgList@148..163
+          l: LParen "(" @148..149
+          args: Arg@149..162
+            value: StringLit@149..162
+              token: String "\"hello world\"" @149..162
+          r: RParen ")" @162..163
+      name: Name@166..177
+        token: Word "with_spaces" @166..177
+      ty: PathType@178..184
+        head: Name@178..184
+          token: Word "string" @178..184
+    members: Field@187..242
+      docs: Attribute@187..220
+        at: At "@" @187..188
+        path: DottedName@188..199
+          head: Name@188..199
+            token: Word "description" @188..199
+        args: ArgList@199..220
+          l: LParen "(" @199..200
+          args: Arg@200..219
+            value: StringLit@200..219
+              token: String "\"line1\\nline2\\ttab\"" @200..219
+          r: RParen ")" @219..220
+      name: Name@223..235
+        token: Word "with_escapes" @223..235
+      ty: PathType@236..242
+        head: Name@236..242
+          token: Word "string" @236..242
+    members: Field@245..294
+      docs: Attribute@245..273
+        at: At "@" @245..246
+        path: DottedName@246..251
+          head: Name@246..251
+            token: Word "alias" @246..251
+        args: ArgList@251..273
+          l: LParen "(" @251..252
+          args: Arg@252..272
+            value: StringLit@252..272
+              token: String "\"She said \\\"hello\\\"\"" @252..272
+          r: RParen ")" @272..273
+      name: Name@276..287
+        token: Word "with_quotes" @276..287
+      ty: PathType@288..294
+        head: Name@288..294
+          token: Word "string" @288..294
+    r: RBrace "}" @295..296
+  items: FunctionDef@328..397
+    kw: Function "function" @328..336
+    name: Name@337..344
+      token: Word "GetRole" @337..344
+    params: ParamList@344..346
+      l: LParen "(" @344..345
+      r: RParen ")" @345..346
+    ret: ReturnType@347..376
+      arrow: Arrow "->" @347..349
+      ty: UnionType@350..376
+        first: LiteralType@350..357
+          value: String "\"admin\"" @350..357
+        pipe: Pipe "|" @358..359
+        ty: LiteralType@360..366
+          value: String "\"user\"" @360..366
+        pipe: Pipe "|" @367..368
+        ty: LiteralType@369..376
+          value: String "\"guest\"" @369..376
+    body: Block@377..397
+      l: LBrace "{" @377..378
+      stmts: ExprStmt@381..395
+        expr: ReturnExpr@381..394
+          kw: Return "return" @381..387
+          value: StringLit@388..394
+            token: String "\"user\"" @388..394
+        semi: Semicolon ";" @394..395
+      r: RBrace "}" @396..397
 === unicode_strings.baml ===
-SourceFile@47..1038
-  items: ClassDef@47..834
+SourceFile@47..1039
+  items: ClassDef@47..858
     kw: Class "class" @47..52
     name: Name@53..67
       token: Word "UnicodeStrings" @53..67
     l: LBrace "{" @68..69
-    members: Field@91..124
-      name: Name@91..102
-        token: Word "emoji_basic" @91..102
-      ty: PathType@103..109
-        head: Name@103..109
-          token: Word "string" @103..109
-      attrs: Attribute@110..124
-        at: At "@" @110..111
-        path: DottedName@111..116
-          head: Name@111..116
-            token: Word "alias" @111..116
-        args: ArgList@116..124
-          l: LParen "(" @116..117
-          args: Arg@117..123
-            value: StringLit@117..123
-              token: String "\"🎉\"" @117..123
-          r: RParen ")" @123..124
-    members: Field@127..171
-      name: Name@127..141
-        token: Word "emoji_multiple" @127..141
-      ty: PathType@142..148
-        head: Name@142..148
-          token: Word "string" @142..148
-      attrs: Attribute@149..171
-        at: At "@" @149..150
-        path: DottedName@150..155
-          head: Name@150..155
-            token: Word "alias" @150..155
-        args: ArgList@155..171
-          l: LParen "(" @155..156
-          args: Arg@156..170
-            value: StringLit@156..170
-              token: String "\"🎉🎊🎈\"" @156..170
-          r: RParen ")" @170..171
-    members: Field@174..232
-      name: Name@174..187
-        token: Word "emoji_in_text" @174..187
-      ty: PathType@188..194
-        head: Name@188..194
-          token: Word "string" @188..194
-      attrs: Attribute@195..232
-        at: At "@" @195..196
-        path: DottedName@196..207
-          head: Name@196..207
-            token: Word "description" @196..207
-        args: ArgList@207..232
-          l: LParen "(" @207..208
-          args: Arg@208..231
-            value: StringLit@208..231
-              token: String "\"Hello 👋 World 🌍\"" @208..231
-          r: RParen ")" @231..232
-    members: Field@263..300
-      name: Name@263..270
-        token: Word "chinese" @263..270
-      ty: PathType@271..277
-        head: Name@271..277
-          token: Word "string" @271..277
-      attrs: Attribute@278..300
-        at: At "@" @278..279
-        path: DottedName@279..284
-          head: Name@279..284
-            token: Word "alias" @279..284
-        args: ArgList@284..300
-          l: LParen "(" @284..285
-          args: Arg@285..299
-            value: StringLit@285..299
-              token: String "\"你好世界\"" @285..299
-          r: RParen ")" @299..300
-    members: Field@303..352
-      name: Name@303..309
-        token: Word "arabic" @303..309
-      ty: PathType@310..316
-        head: Name@310..316
-          token: Word "string" @310..316
-      attrs: Attribute@317..352
-        at: At "@" @317..318
-        path: DottedName@318..323
-          head: Name@318..323
-            token: Word "alias" @318..323
-        args: ArgList@323..352
-          l: LParen "(" @323..324
-          args: Arg@324..351
-            value: StringLit@324..351
-              token: String "\"مرحبا بالعالم\"" @324..351
-          r: RParen ")" @351..352
-    members: Field@355..402
-      name: Name@355..363
-        token: Word "japanese" @355..363
-      ty: PathType@364..370
-        head: Name@364..370
-          token: Word "string" @364..370
-      attrs: Attribute@371..402
-        at: At "@" @371..372
-        path: DottedName@372..377
-          head: Name@372..377
-            token: Word "alias" @372..377
-        args: ArgList@377..402
-          l: LParen "(" @377..378
-          args: Arg@378..401
-            value: StringLit@378..401
-              token: String "\"こんにちは世界\"" @378..401
-          r: RParen ")" @401..402
-    members: Field@405..449
-      name: Name@405..412
-        token: Word "russian" @405..412
-      ty: PathType@413..419
-        head: Name@413..419
-          token: Word "string" @413..419
-      attrs: Attribute@420..449
-        at: At "@" @420..421
-        path: DottedName@421..426
-          head: Name@421..426
-            token: Word "alias" @421..426
-        args: ArgList@426..449
-          l: LParen "(" @426..427
-          args: Arg@427..448
-            value: StringLit@427..448
-              token: String "\"Привет мир\"" @427..448
-          r: RParen ")" @448..449
-    members: Field@479..527
-      name: Name@479..491
-        token: Word "math_symbols" @479..491
-      ty: PathType@492..498
-        head: Name@492..498
-          token: Word "string" @492..498
-      attrs: Attribute@499..527
-        at: At "@" @499..500
-        path: DottedName@500..511
-          head: Name@500..511
-            token: Word "description" @500..511
-        args: ArgList@511..527
-          l: LParen "(" @511..512
-          args: Arg@512..526
-            value: StringLit@512..526
-              token: String "\"α + β = γ\"" @512..526
-          r: RParen ")" @526..527
-    members: Field@530..587
-      name: Name@530..538
-        token: Word "currency" @530..538
-      ty: PathType@539..545
-        head: Name@539..545
-          token: Word "string" @539..545
-      attrs: Attribute@546..587
+    members: Field@91..126
+      docs: Attribute@91..105
+        at: At "@" @91..92
+        path: DottedName@92..97
+          head: Name@92..97
+            token: Word "alias" @92..97
+        args: ArgList@97..105
+          l: LParen "(" @97..98
+          args: Arg@98..104
+            value: StringLit@98..104
+              token: String "\"🎉\"" @98..104
+          r: RParen ")" @104..105
+      name: Name@108..119
+        token: Word "emoji_basic" @108..119
+      ty: PathType@120..126
+        head: Name@120..126
+          token: Word "string" @120..126
+    members: Field@129..175
+      docs: Attribute@129..151
+        at: At "@" @129..130
+        path: DottedName@130..135
+          head: Name@130..135
+            token: Word "alias" @130..135
+        args: ArgList@135..151
+          l: LParen "(" @135..136
+          args: Arg@136..150
+            value: StringLit@136..150
+              token: String "\"🎉🎊🎈\"" @136..150
+          r: RParen ")" @150..151
+      name: Name@154..168
+        token: Word "emoji_multiple" @154..168
+      ty: PathType@169..175
+        head: Name@169..175
+          token: Word "string" @169..175
+    members: Field@178..238
+      docs: Attribute@178..215
+        at: At "@" @178..179
+        path: DottedName@179..190
+          head: Name@179..190
+            token: Word "description" @179..190
+        args: ArgList@190..215
+          l: LParen "(" @190..191
+          args: Arg@191..214
+            value: StringLit@191..214
+              token: String "\"Hello 👋 World 🌍\"" @191..214
+          r: RParen ")" @214..215
+      name: Name@218..231
+        token: Word "emoji_in_text" @218..231
+      ty: PathType@232..238
+        head: Name@232..238
+          token: Word "string" @232..238
+    members: Field@269..308
+      docs: Attribute@269..291
+        at: At "@" @269..270
+        path: DottedName@270..275
+          head: Name@270..275
+            token: Word "alias" @270..275
+        args: ArgList@275..291
+          l: LParen "(" @275..276
+          args: Arg@276..290
+            value: StringLit@276..290
+              token: String "\"你好世界\"" @276..290
+          r: RParen ")" @290..291
+      name: Name@294..301
+        token: Word "chinese" @294..301
+      ty: PathType@302..308
+        head: Name@302..308
+          token: Word "string" @302..308
+    members: Field@311..362
+      docs: Attribute@311..346
+        at: At "@" @311..312
+        path: DottedName@312..317
+          head: Name@312..317
+            token: Word "alias" @312..317
+        args: ArgList@317..346
+          l: LParen "(" @317..318
+          args: Arg@318..345
+            value: StringLit@318..345
+              token: String "\"مرحبا بالعالم\"" @318..345
+          r: RParen ")" @345..346
+      name: Name@349..355
+        token: Word "arabic" @349..355
+      ty: PathType@356..362
+        head: Name@356..362
+          token: Word "string" @356..362
+    members: Field@365..414
+      docs: Attribute@365..396
+        at: At "@" @365..366
+        path: DottedName@366..371
+          head: Name@366..371
+            token: Word "alias" @366..371
+        args: ArgList@371..396
+          l: LParen "(" @371..372
+          args: Arg@372..395
+            value: StringLit@372..395
+              token: String "\"こんにちは世界\"" @372..395
+          r: RParen ")" @395..396
+      name: Name@399..407
+        token: Word "japanese" @399..407
+      ty: PathType@408..414
+        head: Name@408..414
+          token: Word "string" @408..414
+    members: Field@417..463
+      docs: Attribute@417..446
+        at: At "@" @417..418
+        path: DottedName@418..423
+          head: Name@418..423
+            token: Word "alias" @418..423
+        args: ArgList@423..446
+          l: LParen "(" @423..424
+          args: Arg@424..445
+            value: StringLit@424..445
+              token: String "\"Привет мир\"" @424..445
+          r: RParen ")" @445..446
+      name: Name@449..456
+        token: Word "russian" @449..456
+      ty: PathType@457..463
+        head: Name@457..463
+          token: Word "string" @457..463
+    members: Field@493..543
+      docs: Attribute@493..521
+        at: At "@" @493..494
+        path: DottedName@494..505
+          head: Name@494..505
+            token: Word "description" @494..505
+        args: ArgList@505..521
+          l: LParen "(" @505..506
+          args: Arg@506..520
+            value: StringLit@506..520
+              token: String "\"α + β = γ\"" @506..520
+          r: RParen ")" @520..521
+      name: Name@524..536
+        token: Word "math_symbols" @524..536
+      ty: PathType@537..543
+        head: Name@537..543
+          token: Word "string" @537..543
+    members: Field@546..605
+      docs: Attribute@546..587
         at: At "@" @546..547
         path: DottedName@547..552
           head: Name@547..552
@@ -545,94 +474,90 @@ SourceFile@47..1038
             value: StringLit@553..586
               token: String "\"Price: €100 or $120 or ¥1000\"" @553..586
           r: RParen ")" @586..587
-    members: Field@590..643
-      name: Name@590..596
-        token: Word "arrows" @590..596
-      ty: PathType@597..603
-        head: Name@597..603
-          token: Word "string" @597..603
-      attrs: Attribute@604..643
-        at: At "@" @604..605
-        path: DottedName@605..616
-          head: Name@605..616
-            token: Word "description" @605..616
-        args: ArgList@616..643
-          l: LParen "(" @616..617
-          args: Arg@617..642
-            value: StringLit@617..642
-              token: String "\"→ ← ↑ ↓ ⇒ ⇐\"" @617..642
-          r: RParen ")" @642..643
-    members: Field@685..726
-      name: Name@685..695
-        token: Word "zero_width" @685..695
-      ty: PathType@696..702
-        head: Name@696..702
-          token: Word "string" @696..702
-      attrs: Attribute@703..726
-        at: At "@" @703..704
-        path: DottedName@704..709
-          head: Name@704..709
-            token: Word "alias" @704..709
-        args: ArgList@709..726
-          l: LParen "(" @709..710
-          args: Arg@710..725
-            value: StringLit@710..725
-              token: String "\"Hello\u{200b}World\"" @710..725
-          r: RParen ")" @725..726
-    members: Field@758..805
-      name: Name@758..770
-        token: Word "rtl_override" @758..770
-      ty: PathType@771..777
-        head: Name@771..777
-          token: Word "string" @771..777
-      attrs: Attribute@778..805
-        at: At "@" @778..779
-        path: DottedName@779..784
-          head: Name@779..784
-            token: Word "alias" @779..784
-        args: ArgList@784..805
-          l: LParen "(" @784..785
-          args: Arg@785..804
-            value: StringLit@785..804
-              token: String "\"\u{200f}Hello World\u{200f}\"" @785..804
-          r: RParen ")" @804..805
-    r: RBrace "}" @833..834
-  items: FunctionDef@882..1038
-    kw: Function "function" @882..890
-    name: <missing @891>
-    params: ParamList@903..919
-      l: LParen "(" @903..904
-      r: RParen ")" @918..919
-    ret: ReturnType@920..929
-      arrow: Arrow "->" @920..922
-      ty: PathType@923..929
-        head: Name@923..929
-          token: Word "string" @923..929
-    body: LlmBody@930..1038
-      l: LBrace "{" @930..931
-      fields: ClientField@934..946
-        kw: Client "client" @934..940
-        colon: Colon ":" @940..941
-        value: PathExpr@942..946
-          head: Name@942..946
-            token: Word "GPT4" @942..946
-      fields: PromptField@949..1036
-        kw: Prompt "prompt" @949..955
-        colon: Colon ":" @955..956
-        value: BacktickString@957..1036
-          open: BacktickStart "`" @957..958
-          parts: TemplateChunk "\n    Process the text: " @958..981
-          parts: TemplateInterp@981..990
-            open: DollarLBrace "${" @981..983
-            stmts: Bogus@983..986
-              tokens: Error "输" @983..986
-            stmts: Bogus@986..989
-              tokens: Error "入" @986..989
-            close: RBrace "}" @989..990
-          parts: TemplateChunk "\n    Return result with emojis: ✅ or ❌\n  " @990..1035
-          close: BacktickEnd "`" @1035..1036
-      r: RBrace "}" @1037..1038
-error @891..894: expected function name, found error
-error @904..907: expected parameter name, found error
-error @983..986: expected expression, found error
-error @986..989: expected expression, found error
+      name: Name@590..598
+        token: Word "currency" @590..598
+      ty: PathType@599..605
+        head: Name@599..605
+          token: Word "string" @599..605
+    members: Field@608..663
+      docs: Attribute@608..647
+        at: At "@" @608..609
+        path: DottedName@609..620
+          head: Name@609..620
+            token: Word "description" @609..620
+        args: ArgList@620..647
+          l: LParen "(" @620..621
+          args: Arg@621..646
+            value: StringLit@621..646
+              token: String "\"→ ← ↑ ↓ ⇒ ⇐\"" @621..646
+          r: RParen ")" @646..647
+      name: Name@650..656
+        token: Word "arrows" @650..656
+      ty: PathType@657..663
+        head: Name@657..663
+          token: Word "string" @657..663
+    members: Field@705..748
+      docs: Attribute@705..728
+        at: At "@" @705..706
+        path: DottedName@706..711
+          head: Name@706..711
+            token: Word "alias" @706..711
+        args: ArgList@711..728
+          l: LParen "(" @711..712
+          args: Arg@712..727
+            value: StringLit@712..727
+              token: String "\"Hello\u{200b}World\"" @712..727
+          r: RParen ")" @727..728
+      name: Name@731..741
+        token: Word "zero_width" @731..741
+      ty: PathType@742..748
+        head: Name@742..748
+          token: Word "string" @742..748
+    members: Field@780..829
+      docs: Attribute@780..807
+        at: At "@" @780..781
+        path: DottedName@781..786
+          head: Name@781..786
+            token: Word "alias" @781..786
+        args: ArgList@786..807
+          l: LParen "(" @786..787
+          args: Arg@787..806
+            value: StringLit@787..806
+              token: String "\"\u{200f}Hello World\u{200f}\"" @787..806
+          r: RParen ")" @806..807
+      name: Name@810..822
+        token: Word "rtl_override" @810..822
+      ty: PathType@823..829
+        head: Name@823..829
+          token: Word "string" @823..829
+    r: RBrace "}" @857..858
+  items: FunctionDef@906..1039
+    kw: Function "function" @906..914
+    name: <missing @915>
+    params: ParamList@927..943
+      l: LParen "(" @927..928
+      r: RParen ")" @942..943
+    ret: ReturnType@944..953
+      arrow: Arrow "->" @944..946
+      ty: PathType@947..953
+        head: Name@947..953
+          token: Word "string" @947..953
+    body: Block@954..1039
+      l: LBrace "{" @954..955
+      tail: BacktickString@958..1037
+        open: BacktickStart "`" @958..959
+        parts: TemplateChunk "\n    Process the text: " @959..982
+        parts: TemplateInterp@982..991
+          open: DollarLBrace "${" @982..984
+          stmts: Bogus@984..987
+            tokens: Error "输" @984..987
+          stmts: Bogus@987..990
+            tokens: Error "入" @987..990
+          close: RBrace "}" @990..991
+        parts: TemplateChunk "\n    Return result with emojis: ✅ or ❌\n  " @991..1036
+        close: BacktickEnd "`" @1036..1037
+      r: RBrace "}" @1038..1039
+error @915..918: expected function name, found error
+error @928..931: expected parameter name, found error
+error @984..987: expected expression, found error
+error @987..990: expected expression, found error

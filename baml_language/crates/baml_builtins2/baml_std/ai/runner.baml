@@ -30,8 +30,8 @@ class _Delivered {
 /// does not parse the same text a second time.
 type _AcceptedTurn = (ModelTurn, ParsedOutput?);
 
-/// The default runner. A spec-mode LLM function's direct call runs
-/// `Agent.new(client = client).run(Fn@spec(...)).value`; construct it
+/// The default runner. `FunctionSpec.call` runs
+/// `Agent.new(client = client).run(spec).value`; construct it
 /// yourself to set the other fields (`$` call-site parameters are a future
 /// phase).
 ///

@@ -227,6 +227,10 @@ impl baml_compiler2_hir::Db for BridgeTestDb {
     fn lang_roots_input(&self) -> Option<baml_compiler2_hir::inputs::LangRootsInput> {
         self.lang_roots
     }
+
+    fn export_inline_mir_bytes(&self, root: SourceRoot) -> Option<(Vec<SourceRoot>, Vec<u8>)> {
+        crate::export_inline_mir_for_bmeta(self, root)
+    }
 }
 
 #[salsa::db]
@@ -432,6 +436,7 @@ fn verify_bcu_module(
             FuncKey::Free(_)
             | FuncKey::Method { .. }
             | FuncKey::InterfaceDefault { .. }
+            | FuncKey::DefaultImplMethod { .. }
             | FuncKey::ImplMethod { .. } => {
                 assert!(
                     matches!(resolved, ResolvedFunc::Function(_)),
@@ -546,7 +551,8 @@ fn round_trip_rich_multi_file_multi_package_fixture_o0_and_o2() {
         "core.baml",
         r#"
 class Tag {
-  label string @sap.Description("A core tag")
+  @sap.Description(text = "A core tag")
+  label string
 }
 
 function make_tag(s: string) -> Tag {
@@ -596,8 +602,12 @@ function wrap_tag(s: string) -> Tagged {
         r#"
 /// A documented resource class.
 class Resource<T> {
-  id int @sap.Description("Numeric ID") @sap.Alias("resource_id") @baml.json.Rename("resourceId")
-  secret string @trace.Redact
+  @sap.Description(text = "Numeric ID")
+  @sap.Alias(name = "resource_id")
+  @baml.json.Rename(key = "resourceId")
+  id int
+  @trace.Redact
+  secret string
   payload T
   note string?
 
@@ -613,8 +623,11 @@ class Resource<T> {
 }
 
 enum Status {
-  Active @sap.Description("Currently active") @sap.Alias("active")
-  Paused @sap.Skip
+  @sap.Description(text = "Currently active")
+  @sap.Alias(name = "active")
+  Active
+  @sap.Skip
+  Paused
   Done
 }
 

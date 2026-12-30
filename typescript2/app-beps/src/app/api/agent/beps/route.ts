@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
+import { serverSecret } from "@/lib/bcs-convex";
 import type { FunctionReturnType } from "convex/server";
 import type { Id } from "../../../../../convex/_generated/dataModel";
 import { api, internal } from "../../../../../convex/_generated/api";
@@ -342,6 +343,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   // Create the BEP
   try {
     const result = await convex.mutation(api.beps.create, {
+      secret: serverSecret(),
       number: nextNumber,
       title: body.title,
       content: body.content,
@@ -480,6 +482,7 @@ export async function PUT(request: NextRequest): Promise<Response> {
   // Use importVersion for updating (it handles pages correctly)
   try {
     const result = await convex.mutation(api.beps.importVersion, {
+      secret: serverSecret(),
       bepId: targetBep._id as Id<"beps">,
       title: body.title,
       // Omitted fields keep their current values (importVersion treats

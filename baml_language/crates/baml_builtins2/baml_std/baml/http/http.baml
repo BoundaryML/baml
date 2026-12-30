@@ -120,7 +120,6 @@ class Response {
     ///
     /// `body` is sent verbatim as the response body. `headers` should include a
     /// `Content-Type` if the client needs one; `Content-Length` is set for you.
-    //baml:effects none
     //rust:async
     rust "std_http" function new(
         status_code: int,
@@ -148,7 +147,6 @@ class Response {
     /// };
     /// resp
     /// ```
-    //baml:effects Net
     //rust:async
     rust "std_http" function new_streaming(
         status_code: int,
@@ -175,19 +173,15 @@ class Response {
 /// (internal) The body of a `Response`: a client response's, read at most
 /// once, or a server response's, buffered or written incrementally.
 rust "std_http" class _ResponseBody {
-    //baml:effects Net
     //rust:async
     rust function text(self) -> string throws root.errors.Io | root.errors.Timeout
 
-    //baml:effects Net
     //rust:async
     rust function bytes(self) -> uint8array throws root.errors.Io | root.errors.Timeout
 
-    //baml:effects Net
     //rust:async
     rust function write(self, data: uint8array) -> null throws root.errors.Io
 
-    //baml:effects Net
     //rust:async
     rust function end(self) -> null throws root.errors.Io
 }
@@ -217,11 +211,9 @@ class SseStream {
 
 /// (internal) The open event stream behind an `SseStream`.
 rust "std_http" class _SseState {
-    //baml:effects Net
     //rust:async
     rust function next(self) -> string? throws root.errors.Io | root.errors.Timeout
 
-    //baml:effects Net
     //rust:async
     rust function close(self) -> null throws never
 }
@@ -248,11 +240,7 @@ function _default_connect_timeout() -> root.time.Duration throws never {
 
 /// (internal) Renders `string | baml.url.Url` to its canonical string via
 /// `array_join([url], "")` (which dispatches `baml.ToString`) without
-/// referencing `baml.url.Url` in MIR instructions. Its parameter type is
-/// restricted to `string | root.url.Url`, so `//baml:dispatches none` is sound
-/// at this function's own boundary (both `string` and `baml.url.Url` have pure
-/// `ToString` implementations).
-//baml:dispatches none
+/// referencing `baml.url.Url` in MIR instructions.
 //baml:trust_me_bro
 function _render_url_single(url: string | root.url.Url) -> string throws never {
     `
@@ -299,7 +287,6 @@ function fetch(url: string | root.url.Url, timeout: root.time.Duration? = null) 
     )
 }
 
-//baml:effects Net
 //rust:async
 rust "std_http" function _fetch(
     url: string,
@@ -330,7 +317,6 @@ function send(request: Request, timeout: root.time.Duration? = null) -> Response
     )
 }
 
-//baml:effects Net
 //rust:async
 rust "std_http" function _send(
     request: Request,
@@ -362,7 +348,6 @@ function send_sse(request: Request, timeout: root.time.Duration? = null) -> SseS
     )
 }
 
-//baml:effects Net
 //rust:async
 rust "std_http" function _send_sse(
     request: Request,

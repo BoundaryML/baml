@@ -46,6 +46,10 @@ pub(crate) struct ImplIndex<'a> {
     /// Each function's call layout, copied before `program.funcs` is
     /// mutated in parallel.
     func_layouts: Vec<CallLayout>,
+    /// True for dynamically linked programs with source-less mounted dependency
+    /// stubs: explicit `impl_rules` from mounted packages are omitted, so a
+    /// miss in `by_interface` cannot prove absence of an explicit override.
+    has_stub_packages: bool,
 }
 
 /// Concrete class a receiver is statically known to hold.
@@ -62,11 +66,31 @@ pub(crate) struct ResolvedMethod {
     pub(crate) owner_frame: Vec<TyTemplate>,
 }
 
+/// Outcome of matching an explicit `implements` rule in [`ImplIndex`].
+///
+/// Three-valued so BEP-104 `default implements` fallback ONLY triggers when
+/// every explicit rule for the interface is provably [`RuleMatch::Refuted`],
+/// never when bound discharge is [`RuleMatch::Indeterminate`] (e.g. conditional
+/// tuple `Compare`, compiler-derived `AnyClass`/`AnyFunction`, existential
+/// `requires`, or depth cutoff).
+pub(crate) enum RuleMatch<'a> {
+    Matched(&'a ImplRule, Vec<RealizedTy>),
+    Refuted,
+    Indeterminate,
+}
+
+enum BoundVerdict {
+    Satisfied,
+    Refuted,
+    Indeterminate,
+}
+
 impl<'a> ImplIndex<'a> {
     pub(crate) fn new(
         impl_rules: &'a [(PackageIdx, ImplRule)],
         type_defs: &'a [(PackageIdx, LocalTypeDef)],
         func_layouts: Vec<CallLayout>,
+        has_stub_packages: bool,
     ) -> Self {
         let mut by_interface: FxHashMap<TypeDefId, Vec<&'a ImplRule>> = FxHashMap::default();
         for (_, rule) in impl_rules {
@@ -76,6 +100,7 @@ impl<'a> ImplIndex<'a> {
             by_interface,
             type_defs,
             func_layouts,
+            has_stub_packages,
         }
     }
 
@@ -89,17 +114,23 @@ impl<'a> ImplIndex<'a> {
         &self,
         concrete: &RealizedTy,
         iface: &TyTemplateInterface,
-    ) -> Option<(&'a ImplRule, Vec<RealizedTy>)> {
-        let req_args: Vec<RealizedTy> = iface
+    ) -> RuleMatch<'a> {
+        let Some(req_args): Option<Vec<RealizedTy>> = iface
             .generics
             .iter()
             .map(|t| RealizedTy::try_from(t.clone()).ok())
-            .collect::<Option<_>>()?;
-        let req_assoc: Vec<(Name, RealizedTy)> = iface
+            .collect()
+        else {
+            return RuleMatch::Indeterminate;
+        };
+        let Some(req_assoc): Option<Vec<(Name, RealizedTy)>> = iface
             .associated_types
             .iter()
             .map(|(n, t)| Some((n.clone(), RealizedTy::try_from(t.clone()).ok()?)))
-            .collect::<Option<_>>()?;
+            .collect()
+        else {
+            return RuleMatch::Indeterminate;
+        };
         self.resolve_rule_realized(concrete, iface.name, &req_args, &req_assoc, 0)
     }
 
@@ -110,11 +141,18 @@ impl<'a> ImplIndex<'a> {
         req_args: &[RealizedTy],
         req_assoc: &[(Name, RealizedTy)],
         depth: usize,
-    ) -> Option<(&'a ImplRule, Vec<RealizedTy>)> {
+    ) -> RuleMatch<'a> {
         if depth >= MAX_BOUND_DEPTH {
-            return None;
+            return RuleMatch::Indeterminate;
         }
-        let candidates = self.by_interface.get(&iface_id)?;
+        let Some(candidates) = self.by_interface.get(&iface_id) else {
+            return if self.has_stub_packages {
+                RuleMatch::Indeterminate
+            } else {
+                RuleMatch::Refuted
+            };
+        };
+        let mut saw_indeterminate = false;
         for &rule in candidates {
             let slot_count = rule.generic_arity.max(rule.generic_param_bounds.len());
             let mut bindings: Vec<Option<RealizedTy>> = vec![None; slot_count];
@@ -137,54 +175,152 @@ impl<'a> ImplIndex<'a> {
                 }
             }
             let Some(bound_args): Option<Vec<RealizedTy>> = bindings.into_iter().collect() else {
+                saw_indeterminate = true;
                 continue;
             };
 
             // Verify requested interface generic args match the instantiated rule.
             if !req_args.is_empty() {
-                let args_match = rule.interface_args.iter().zip(req_args).all(|(pat, req)| {
-                    substitute_template_realized(pat, &bound_args).is_some_and(|r| r == *req)
-                });
-                if !args_match {
+                let mut args_mismatch = false;
+                let mut args_indeterminate = false;
+                for (pat, req) in rule.interface_args.iter().zip(req_args) {
+                    match substitute_template_realized(pat, &bound_args) {
+                        Some(r) if r == *req => {}
+                        Some(_) => {
+                            args_mismatch = true;
+                            break;
+                        }
+                        None => args_indeterminate = true,
+                    }
+                }
+                if args_mismatch {
+                    continue;
+                }
+                if args_indeterminate {
+                    saw_indeterminate = true;
                     continue;
                 }
             }
 
             // Verify requested associated-type bindings match.
-            let assoc_match = req_assoc.iter().all(|(req_name, req_ty)| {
-                rule.interface_assoc
+            let mut assoc_mismatch = false;
+            let mut assoc_indeterminate = false;
+            for (req_name, req_ty) in req_assoc {
+                match rule
+                    .interface_assoc
                     .iter()
                     .find(|(n, _)| n == req_name)
-                    .and_then(|(_, pat)| substitute_template_realized(pat, &bound_args))
-                    .is_some_and(|r| r == *req_ty)
-            });
-            if !assoc_match {
+                    .map(|(_, pat)| substitute_template_realized(pat, &bound_args))
+                {
+                    Some(Some(r)) if r == *req_ty => {}
+                    Some(Some(_)) => {
+                        assoc_mismatch = true;
+                        break;
+                    }
+                    None | Some(None) => assoc_indeterminate = true,
+                }
+            }
+            if assoc_mismatch {
+                continue;
+            }
+            if assoc_indeterminate {
+                saw_indeterminate = true;
                 continue;
             }
 
             // Discharge all generic parameter bounds on the rule.
-            if !self.discharge_bounds(rule, &bound_args, depth) {
-                continue;
+            match self.discharge_bounds(rule, &bound_args, depth) {
+                BoundVerdict::Satisfied => return RuleMatch::Matched(rule, bound_args),
+                BoundVerdict::Refuted => continue,
+                BoundVerdict::Indeterminate => {
+                    saw_indeterminate = true;
+                    continue;
+                }
             }
-
-            return Some((rule, bound_args));
         }
-        None
+        if saw_indeterminate || self.has_stub_packages {
+            RuleMatch::Indeterminate
+        } else {
+            RuleMatch::Refuted
+        }
     }
 
-    fn discharge_bounds(&self, rule: &ImplRule, bound_args: &[RealizedTy], depth: usize) -> bool {
+    /// Whether `param_ty` may satisfy `bound_iface` through a non-`impl_rules`
+    /// mechanism that `ImplIndex` does not evaluate (conditional tuple
+    /// `Compare`, compiler-derived `AnyClass`/`AnyFunction`, existential
+    /// `requires` chains, unions, aliases, or `unknown`/`never`).
+    fn bound_could_hold_outside_rules(
+        &self,
+        param_ty: &RealizedTy,
+        bound_iface: TypeDefId,
+    ) -> bool {
+        if matches!(
+            param_ty,
+            RealizedTy::Tuple(_)
+                | RealizedTy::Function { .. }
+                | RealizedTy::Interface(..)
+                | RealizedTy::Union(_)
+                | RealizedTy::Unknown
+                | RealizedTy::Never
+                | RealizedTy::TypeAlias(_)
+        ) {
+            return true;
+        }
+        // `reflect.AnyClass` is satisfied by every class without an explicit
+        // `ImplRule`; `reflect.AnyFunction` is handled above.
+        if matches!(param_ty, RealizedTy::Class(..))
+            && self
+                .type_defs
+                .get(bound_iface.as_usize())
+                .is_some_and(|(_, td)| {
+                    matches!(&td.decl, LocalTypeDecl::Interface(_))
+                        && (td.name.as_str() == "AnyClass" || td.name.as_str() == "AnyFunction")
+                })
+        {
+            return true;
+        }
+        false
+    }
+
+    fn discharge_bounds(
+        &self,
+        rule: &ImplRule,
+        bound_args: &[RealizedTy],
+        depth: usize,
+    ) -> BoundVerdict {
+        let mut saw_indeterminate = false;
         for (param_idx, bounds) in rule.generic_param_bounds.iter().enumerate() {
             let Some(param_ty) = bound_args.get(param_idx) else {
-                return false;
+                saw_indeterminate = true;
+                continue;
             };
             for bound in bounds {
+                // BEP-104: a non-generic interface with `default implements<T> I for T`
+                // unconditionally satisfies any generic bound (including `unknown` or
+                // existential type arguments), matching `hir_ty` and `bex2_runtime`.
+                let has_default = bound.args.is_empty()
+                    && bound.assoc.is_empty()
+                    && self
+                        .type_defs
+                        .get(bound.interface.as_usize())
+                        .is_some_and(|(_, td)| {
+                            matches!(
+                                &td.decl,
+                                LocalTypeDecl::Interface(decl) if decl.default_impl.is_some()
+                            )
+                        });
+                if has_default {
+                    continue;
+                }
+
                 let Some(req_args): Option<Vec<RealizedTy>> = bound
                     .args
                     .iter()
                     .map(|t| substitute_template_realized(t, bound_args))
                     .collect()
                 else {
-                    return false;
+                    saw_indeterminate = true;
+                    continue;
                 };
                 let Some(req_assoc): Option<Vec<(Name, RealizedTy)>> = bound
                     .assoc
@@ -192,7 +328,8 @@ impl<'a> ImplIndex<'a> {
                     .map(|(n, t)| Some((n.clone(), substitute_template_realized(t, bound_args)?)))
                     .collect()
                 else {
-                    return false;
+                    saw_indeterminate = true;
+                    continue;
                 };
 
                 // An interface existential directly matching the bound interface
@@ -211,21 +348,33 @@ impl<'a> ImplIndex<'a> {
                     continue;
                 }
 
-                if self
-                    .resolve_rule_realized(
-                        param_ty,
-                        bound.interface,
-                        &req_args,
-                        &req_assoc,
-                        depth + 1,
-                    )
-                    .is_none()
-                {
-                    return false;
+                match self.resolve_rule_realized(
+                    param_ty,
+                    bound.interface,
+                    &req_args,
+                    &req_assoc,
+                    depth + 1,
+                ) {
+                    RuleMatch::Matched(..) => continue,
+                    RuleMatch::Indeterminate => {
+                        saw_indeterminate = true;
+                        continue;
+                    }
+                    RuleMatch::Refuted => {
+                        if self.bound_could_hold_outside_rules(param_ty, bound.interface) {
+                            saw_indeterminate = true;
+                            continue;
+                        }
+                        return BoundVerdict::Refuted;
+                    }
                 }
             }
         }
-        true
+        if saw_indeterminate {
+            BoundVerdict::Indeterminate
+        } else {
+            BoundVerdict::Satisfied
+        }
     }
 
     /// Attempt to reduce a ground associated-type projection
@@ -238,15 +387,19 @@ impl<'a> ImplIndex<'a> {
         iface_assoc: &[(Name, RealizedTy)],
         member: &Name,
     ) -> Option<RealizedTy> {
-        let (rule, bound_args) =
-            self.resolve_rule_realized(base, iface_id, iface_args, iface_assoc, 0)?;
+        let RuleMatch::Matched(rule, bound_args) =
+            self.resolve_rule_realized(base, iface_id, iface_args, iface_assoc, 0)
+        else {
+            return None;
+        };
         let (_, assoc_tmpl) = rule.interface_assoc.iter().find(|(n, _)| n == member)?;
         substitute_template_realized(assoc_tmpl, &bound_args)
     }
 
     /// Resolve a concrete class's implementation of `method` on `iface`,
     /// checking `rule.methods` first and falling back to the interface's
-    /// declared default method.
+    /// declared default method or (only when every explicit rule is provably
+    /// refuted) `default implements<T> I for T`.
     pub(crate) fn resolve_method(
         &self,
         class: &KnownClass,
@@ -254,38 +407,63 @@ impl<'a> ImplIndex<'a> {
         method: &str,
     ) -> Option<ResolvedMethod> {
         let concrete = RealizedTy::Class(class.class, class.args.clone().into_boxed_slice());
-        let (rule, bound_args) = self.resolve_rule(&concrete, iface)?;
+        match self.resolve_rule(&concrete, iface) {
+            RuleMatch::Matched(rule, bound_args) => {
+                if let Some(&(_, func_id)) = rule.methods.iter().find(|(n, _)| n.as_str() == method)
+                {
+                    let owner_frame = bound_args.into_iter().map(TyTemplate::from).collect();
+                    return Some(ResolvedMethod {
+                        func_id,
+                        owner_frame,
+                    });
+                }
 
-        if let Some(&(_, func_id)) = rule.methods.iter().find(|(n, _)| n.as_str() == method) {
-            let owner_frame = bound_args.into_iter().map(TyTemplate::from).collect();
-            return Some(ResolvedMethod {
-                func_id,
-                owner_frame,
-            });
+                // Fall back to interface default method (`[Self, interface_args..]`).
+                let (_, td) = self.type_defs.get(iface.name.as_usize())?;
+                let LocalTypeDecl::Interface(iface_decl) = &td.decl else {
+                    return None;
+                };
+                let default_fn = iface_decl
+                    .methods
+                    .iter()
+                    .find(|m| m.name.as_str() == method)
+                    .and_then(|m| m.default)?;
+
+                let mut owner_frame = Vec::with_capacity(1 + rule.interface_args.len());
+                owner_frame.push(TyTemplate::from(concrete));
+                for arg in &rule.interface_args {
+                    let realized = substitute_template_realized(arg, &bound_args)?;
+                    owner_frame.push(TyTemplate::from(realized));
+                }
+
+                Some(ResolvedMethod {
+                    func_id: default_fn,
+                    owner_frame,
+                })
+            }
+            RuleMatch::Refuted => {
+                // BEP-104: every explicit impl rule for `iface` was provably
+                // refuted — safe to fall back to `default implements<T> I for T`
+                // with `frame = [Self]`.
+                if iface.generics.is_empty()
+                    && iface.associated_types.is_empty()
+                    && let Some((_, td)) = self.type_defs.get(iface.name.as_usize())
+                    && let LocalTypeDecl::Interface(iface_decl) = &td.decl
+                    && let Some(func_id) = iface_decl
+                        .methods
+                        .iter()
+                        .find(|m| m.name.as_str() == method)
+                        .and_then(|m| iface_decl.default_impl_method(m))
+                {
+                    return Some(ResolvedMethod {
+                        func_id,
+                        owner_frame: vec![TyTemplate::from(concrete)],
+                    });
+                }
+                None
+            }
+            RuleMatch::Indeterminate => None,
         }
-
-        // Fall back to interface default method (`[Self, interface_args..]`).
-        let (_, td) = self.type_defs.get(iface.name.as_usize())?;
-        let LocalTypeDecl::Interface(iface_decl) = &td.decl else {
-            return None;
-        };
-        let default_fn = iface_decl
-            .methods
-            .iter()
-            .find(|m| m.name.as_str() == method)
-            .and_then(|m| m.default)?;
-
-        let mut owner_frame = Vec::with_capacity(1 + rule.interface_args.len());
-        owner_frame.push(TyTemplate::from(concrete));
-        for arg in &rule.interface_args {
-            let realized = substitute_template_realized(arg, &bound_args)?;
-            owner_frame.push(TyTemplate::from(realized));
-        }
-
-        Some(ResolvedMethod {
-            func_id: default_fn,
-            owner_frame,
-        })
     }
 
     /// Resolve the physical class field slot for an interface field access.
@@ -297,7 +475,9 @@ impl<'a> ImplIndex<'a> {
         field: &Name,
     ) -> Option<usize> {
         let concrete = RealizedTy::Class(class.class, class.args.clone().into_boxed_slice());
-        let (rule, _) = self.resolve_rule(&concrete, iface)?;
+        let RuleMatch::Matched(rule, _) = self.resolve_rule(&concrete, iface) else {
+            return None;
+        };
 
         // Verify the interface declaration's field_index matches `field` when present.
         if let Some((_, td)) = self.type_defs.get(iface.name.as_usize())
@@ -572,6 +752,23 @@ pub(crate) fn trace_concrete_class(
     only_class(body, arity, *start_local)
 }
 
+fn concrete_class_from_local_ty(decl: &LocalDecl) -> Option<KnownClass> {
+    if decl.maybe_omitted {
+        return None;
+    }
+    let RuntimeTy::Class(class, args) = &decl.ty else {
+        return None;
+    };
+    let realized_args: Vec<RealizedTy> = args
+        .iter()
+        .map(|arg| RealizedTy::try_from(arg).ok())
+        .collect::<Option<_>>()?;
+    Some(KnownClass {
+        class: *class,
+        args: realized_args,
+    })
+}
+
 fn concrete_class_from_rvalue(value: &Rvalue) -> Option<KnownClass> {
     let Rvalue::Aggregate {
         kind:
@@ -603,6 +800,13 @@ fn trace_along_chain(
 ) -> Option<KnownClass> {
     let mut visited = vec![block];
     for _ in 0..MAX_TRACE {
+        if let Some(known) = body
+            .locals
+            .get(local.0)
+            .and_then(concrete_class_from_local_ty)
+        {
+            return Some(known);
+        }
         let statements = &body.blocks[block.0].statements[..end];
         if let Some(index) = statements
             .iter()
@@ -814,7 +1018,9 @@ fn match_template(
             };
             pp.len() == cp.len()
                 && pp.iter().zip(cp.iter()).all(|(p, c)| {
-                    p.name == c.name && p.mode == c.mode && match_template(&p.ty, &c.ty, bindings)
+                    p.mode == c.mode
+                        && (p.mode == baml_type::FunctionParamMode::Required || p.name == c.name)
+                        && match_template(&p.ty, &c.ty, bindings)
                 })
                 && match_template(pr, cr, bindings)
                 && match_template(pt, ct, bindings)

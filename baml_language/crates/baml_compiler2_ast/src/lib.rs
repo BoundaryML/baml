@@ -8,7 +8,6 @@
 //! can be constructed directly in tests without parsing.
 
 pub mod ast;
-pub(crate) mod companions;
 pub(crate) mod lower_cst;
 pub(crate) mod lower_expr_body;
 pub mod lower_tree;
@@ -22,7 +21,6 @@ pub use ast::*;
 /// Re-exported from [`baml_base::escape::unescape_string_literal`] so existing
 /// callers don't need to change their import path.
 pub use baml_base::escape::unescape_string_literal;
-pub use companions::is_injected_llm_param;
 pub use lower_cst::{
     SHORTHAND_PROVIDERS, init_test_key_from_path, is_init_test_function, synthesize_test_list_let,
     test_file_global_name, test_site_key,
@@ -277,27 +275,6 @@ mod tests {
         (items, diags)
     }
 
-    /// Lower source written in a removed spelling: the parser's E0098 reports
-    /// are the only parse errors allowed, and lowering must add nothing.
-    fn lower_removed_syntax(source: &str) -> Vec<Item> {
-        let parsed = baml_parser::parse(source);
-        assert!(
-            !parsed.errors.is_empty()
-                && parsed
-                    .errors
-                    .iter()
-                    .all(|error| matches!(error, baml_parser::ParseError::RemovedFeature { .. })),
-            "expected only removed-feature parse errors, got: {:#?}",
-            parsed.errors
-        );
-        let (items, diags, _env_var_refs) = lower_file(&parsed.tree, None, None);
-        assert!(
-            diags.is_empty(),
-            "unexpected lowering diagnostics: {diags:#?}"
-        );
-        items
-    }
-
     /// Generic parameters rendered back to source form (`T extends A & B`), so
     /// one assertion covers both the names and the full conjunction of bounds.
     fn rendered_generic_params(params: &[crate::ast::GenericParam]) -> Vec<String> {
@@ -377,87 +354,6 @@ mod tests {
             else_branch.map(|id| &body.exprs[id]),
             Some(Expr::Block { .. })
         ));
-    }
-
-    #[test]
-    fn removed_type_statement_binds_nothing() {
-        // The parser reports the removed statement (E0098) and lowering
-        // leaves it a `Stmt::Missing`: `T` is not bound, so its later uses
-        // cascade — the accepted price of not keeping removed syntax alive.
-        for source in [
-            "function main(t: reflect.Type) -> reflect.Type { type T = unreflect(t); return reflect.Type.of<T>() }",
-            "function main() -> int { type T = int[]; 0 }",
-        ] {
-            let items = lower_removed_syntax(source);
-            let Some(crate::ast::FunctionBodyDef::Expr(body, _)) = first_function(&items).body
-            else {
-                panic!("expected expression body")
-            };
-            assert!(
-                !body
-                    .stmts
-                    .iter()
-                    .any(|(_, stmt)| matches!(stmt, Stmt::TypeBinding { .. })),
-                "a removed `type` statement binds nothing: {source}"
-            );
-            assert!(
-                body.stmts
-                    .iter()
-                    .any(|(_, stmt)| matches!(stmt, Stmt::Missing)),
-                "the removed statement lowers to `Stmt::Missing`: {source}"
-            );
-        }
-    }
-
-    #[test]
-    fn removed_unreflect_lowers_to_the_error_type_without_a_second_diagnostic() {
-        // The parser reports every `unreflect` (E0098); lowering only turns
-        // each position into the error sentinel.
-        let source = "function main(t: reflect.Type, v: int) -> int {\n  \
-             let a = identity<unreflect(t)>(v)\n  \
-             let b: unreflect(t)? = null\n  \
-             let c = v is unreflect(t)\n  \
-             0\n\
-             }";
-        lower_removed_syntax(source);
-    }
-
-    #[test]
-    fn llm_function_user_client_param_is_reserved() {
-        let source = r##"
-function Extract(client: string, text: string) -> string {
-  client: "openai/gpt-4o"
-  prompt: `${text} ${ctx.output_format()}`
-}
-"##;
-
-        let (items, diags) = parse_and_lower_with_diagnostics(source);
-        assert!(
-            diags.iter().any(|diag| matches!(
-                diag,
-                crate::LoweringDiagnostic::ReservedLlmParam {
-                    function_name,
-                    param_name,
-                    ..
-                } if function_name == "Extract" && param_name == "client"
-            )),
-            "expected reserved LLM client param diagnostic, got: {diags:#?}"
-        );
-
-        let function = item!(items, Function, "Extract");
-        let param_names: Vec<&str> = function.params.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(param_names, vec!["text", "client", "on_event"]);
-        for injected in [&function.params[1], &function.params[2]] {
-            let default_id = injected
-                .default
-                .unwrap_or_else(|| panic!("expected {} default", injected.name.as_str()));
-            let default_expr = &function.defaults.exprs.exprs[default_id.expr()];
-            assert!(
-                matches!(default_expr, Expr::Null),
-                "the injected {} override defaults to null, got {default_expr:#?}",
-                injected.name.as_str()
-            );
-        }
     }
 
     #[test]
@@ -918,38 +814,6 @@ function Broken() -> int {
     }
 
     #[test]
-    fn removed_hash_string_does_not_lower_to_a_string_literal() {
-        let source = r##"
-function legacy() -> string {
-  #"value"#
-}
-"##;
-        let parsed = baml_parser::parse(source);
-        assert!(
-            !parsed.errors.is_empty(),
-            "removed hash strings must fail parsing"
-        );
-        let (items, _diags, _env_var_refs) = lower_file(&parsed.tree, None, None);
-        let function = first_function(&items);
-        let Some(FunctionBodyDef::Expr(body, _)) = function.body else {
-            panic!("expected expression body")
-        };
-
-        assert!(
-            body.exprs
-                .iter()
-                .any(|(_, expr)| matches!(expr, Expr::Missing)),
-            "removed hash strings must lower only to Expr::Missing"
-        );
-        assert!(
-            !body.exprs.iter().any(
-                |(_, expr)| matches!(expr, Expr::Literal(crate::ast::Literal::String(value)) if value == "value")
-            ),
-            "removed hash strings must never become semantic string literals"
-        );
-    }
-
-    #[test]
     fn ast_default_indices_skip_missing_name_slots() {
         let source = r#"
 function Broken(: int, b: string = "x") -> string {
@@ -986,13 +850,11 @@ function Broken(: int, b: string = "x") -> string {
     }
 
     #[test]
-    fn a_block_attribute_in_a_class_body_is_the_class_s() {
-        // A `@@` attribute is written inside the body of the declaration it
-        // describes, wherever among the members it sits; a method takes none.
+    fn an_attribute_before_a_class_is_the_class_s() {
+        // An attribute precedes the declaration it annotates.
         let source = r#"
+@internal.uses(engine_ctx)
 class Response {
-  @@internal.uses(engine_ctx)
-  //baml:effects Net
   //rust:async
   rust function text(self) -> string throws baml.errors.Io
 }
@@ -1168,173 +1030,8 @@ class Array<T> {
     }
 
     #[test]
-    fn rust_io_function_effects_are_declared_or_rejected() {
-        use crate::ast::{EffectTag, EffectTags};
-        let source = r#"
-//baml:effects FsRead Net
-//rust:async
-rust function tagged() -> string
-
-//baml:effects none
-//rust:async
-rust function pure() -> string
-
-//rust:async
-rust function untagged() -> string
-"#;
-        let read_net = EffectTags::NONE
-            .with(EffectTag::FsRead)
-            .with(EffectTag::Net);
-
-        // Stdlib files require explicit `//baml:effects` on `//rust:async` functions.
-        let (stdlib_items, stdlib_diags) = parse_and_lower_stdlib_with_diagnostics(source);
-        let stdlib_effects: Vec<_> = stdlib_items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Function(f) => Some((f.name.as_str().to_string(), f.effects)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            stdlib_effects,
-            [
-                ("tagged".to_string(), Some(read_net)),
-                ("pure".to_string(), Some(EffectTags::NONE)),
-                ("untagged".to_string(), None),
-            ]
-        );
-        assert!(
-            matches!(
-                stdlib_diags.as_slice(),
-                [crate::LoweringDiagnostic::IoBuiltinWithoutEffects { .. }]
-            ),
-            "{stdlib_diags:#?}"
-        );
-
-        // A user's function without the directive is assumed to do all I/O,
-        // which is decided where its effects are read.
-        let (user_items, user_diags) = parse_and_lower_with_diagnostics(source);
-        let user_effects: Vec<_> = user_items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Function(f) => Some((f.name.as_str().to_string(), f.effects)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            user_effects,
-            [
-                ("tagged".to_string(), Some(read_net)),
-                ("pure".to_string(), Some(EffectTags::NONE)),
-                ("untagged".to_string(), None),
-            ]
-        );
-        assert!(user_diags.is_empty(), "{user_diags:#?}");
-    }
-
-    #[test]
-    fn a_repeated_payload_directive_is_an_error() {
-        let (_, diags) = parse_and_lower_with_diagnostics(
-            r#"
-//baml:effects FsRead
-//baml:effects Net
-//rust:async
-rust function twice(path: string) -> string
-"#,
-        );
-        assert!(
-            diags.iter().any(|d| matches!(
-                d,
-                crate::LoweringDiagnostic::DuplicateDirective {
-                    directive: "effects",
-                    ..
-                }
-            )),
-            "{diags:#?}"
-        );
-    }
-
-    #[test]
-    fn a_native_that_can_call_back_declares_what_it_dispatches() {
-        let source = r#"
-//rust:allow_object_writes
-//rust:async
-//baml:dispatches hash eq
-rust function declared(x: int) -> int
-
-//rust:allow_object_writes
-//rust:async
-rust function undeclared(x: int) -> int
-
-//baml:dispatches to_string
-rust function cannot_call_back(x: int) -> string
-"#;
-
-        // Stdlib files require explicit `//baml:dispatches` on `//rust:allow_object_writes` + `//rust:async`.
-        let (items, diags) = parse_and_lower_stdlib_with_diagnostics(source);
-        let declared = item!(items, Function, "declared");
-        let methods: Vec<&str> = declared.dispatches.expect("declared").iter().collect();
-        assert_eq!(methods, ["eq", "hash"]);
-        let flagged: Vec<bool> = diags
-            .iter()
-            .filter_map(|d| match d {
-                crate::LoweringDiagnostic::MayYieldWithoutDispatches { may_yield, .. } => {
-                    Some(*may_yield)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(flagged, [true, false], "{diags:#?}");
-
-        // Non-stdlib files default omitted `//baml:dispatches` on `//rust:allow_object_writes` + `//rust:async`
-        // to all `DispatchMethods::NAMES`, while still rejecting `//baml:dispatches` on
-        // functions that cannot yield.
-        let (user_items, user_diags) = parse_and_lower_with_diagnostics(source);
-        let undeclared = item!(user_items, Function, "undeclared");
-        let all_methods: Vec<&str> = undeclared.dispatches.expect("defaulted").iter().collect();
-        assert_eq!(all_methods, crate::ast::DispatchMethods::NAMES);
-        let user_flagged: Vec<bool> = user_diags
-            .iter()
-            .filter_map(|d| match d {
-                crate::LoweringDiagnostic::MayYieldWithoutDispatches { may_yield, .. } => {
-                    Some(*may_yield)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(user_flagged, [false], "{user_diags:#?}");
-
-        assert_eq!(crate::ast::DispatchMethods::parse("hash hash"), None);
-        assert_eq!(crate::ast::DispatchMethods::parse("frobnicate"), None);
-        assert_eq!(
-            crate::ast::DispatchMethods::parse("none"),
-            Some(crate::ast::DispatchMethods::NONE)
-        );
-    }
-
-    #[test]
-    fn effect_directives_parse_known_tags_once() {
-        use crate::ast::{EffectTag, EffectTags};
-        assert_eq!(EffectTags::parse("none"), Some(EffectTags::NONE));
-        assert_eq!(
-            EffectTags::parse(" Clock  Random "),
-            Some(
-                EffectTags::NONE
-                    .with(EffectTag::Clock)
-                    .with(EffectTag::Random)
-            )
-        );
-        assert_eq!(EffectTags::parse(""), None);
-        assert_eq!(EffectTags::parse("Clock Clock"), None);
-        assert_eq!(EffectTags::parse("Disk"), None);
-        assert!(!EffectTags::IO.has(EffectTag::Suspend));
-        assert!(EffectTags::IO.has(EffectTag::Console));
-    }
-
-    #[test]
     fn function_body_rust_io_function_produces_builtin_io() {
         let source = r#"
-//baml:effects Env
 //rust:async
 rust function get(key: string) -> string?
 "#;
@@ -1363,11 +1060,9 @@ rust function get(key: string) -> string?
         let source = r#"
 //rust:allow_object_writes
 //rust:async
-//baml:dispatches none
 rust function f(a: int) -> int throws never
 
 class C {
-  //baml:effects none
   //rust:async
   rust function g(self) -> int
 }
@@ -1391,13 +1086,11 @@ class C {
         ));
         assert_eq!(func.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Vm)));
         assert!(func.directives.has(crate::ast::RustDirective::ObjectWrites));
-        assert!(func.dispatches.is_some());
     }
 
     #[test]
     fn rust_crate_syntax_lowers_crate_name_and_directives() {
         let source = r#"
-//baml:effects none
 //rust:async
 rust "http" function get(url: string) -> string
 
@@ -1524,14 +1217,12 @@ rust class BareClass {}
     }
 
     #[test]
-    fn old_rust_function_marker_is_an_ordinary_path() {
-        let func = first_function(&parse_and_lower(
-            "function f() -> int {\n  $rust_function\n}\n",
-        ));
-        assert!(
-            matches!(func.body, Some(FunctionBodyDef::Expr(..))),
-            "{:?}",
-            func.body
+    fn old_rust_function_marker_is_no_longer_a_name() {
+        let parsed = baml_parser::parse("function f() -> int {\n  $rust_function\n}\n");
+        assert_eq!(parsed.errors.len(), 1, "{:?}", parsed.errors);
+        assert_eq!(
+            parsed.errors[0].to_string(),
+            "`$rust_function` is not a valid name: a name cannot contain `$`"
         );
     }
 
@@ -1839,26 +1530,6 @@ function f() -> int {
         );
     }
 
-    #[test]
-    fn retry_policy_block_lowers_to_a_removal_diagnostic() {
-        // `retry_policy` blocks are removed; retry composes at the client
-        // boundary (ai.Retry).
-        let source = r#"
-retry_policy MyRetry {
-  max_retries 3
-}
-"#;
-        let (items, diags) = parse_and_lower_with_diagnostics(source);
-        assert!(items.is_empty(), "retry_policy lowers to no items");
-        assert!(
-            diags.iter().any(|diag| matches!(
-                diag,
-                crate::LoweringDiagnostic::RetryPolicyRemoved { name, .. } if name == "MyRetry"
-            )),
-            "expected RetryPolicyRemoved, got: {diags:#?}"
-        );
-    }
-
     /// The source text each `InvalidStringEscape` diagnostic points at.
     fn escape_diagnostic_spans(source: &str) -> Vec<&str> {
         baml_parser::parse(source)
@@ -1903,7 +1574,8 @@ function main() -> string {
     fn raw_string_hint_only_where_raw_strings_parse() {
         let source = r#"
 class C {
-  a string @description("\d")
+  @description("\d")
+  a string
 }
 
 type T = "\d" | "ok"
@@ -2010,10 +1682,13 @@ function main() -> string {
     fn class_field_attributes_lower_onto_the_field() {
         let source = r#"
 class Foo {
-  a Fizz @alias("bar") @stream.done
-  b A | B @custom("read-back")
+  @alias("bar")
+  @stream.done
+  a Fizz
+  @custom("read-back")
+  b A | B
+  @description("next line")
   c string?
-    @description("next line")
   d string
 }
 "#;
@@ -2049,7 +1724,8 @@ class Foo {
     fn interface_field_attributes_lower_onto_the_field() {
         let source = r#"
 interface Named {
-  name string @alias("label")
+  @alias("label")
+  name string
 }
 "#;
         let items = parse_and_lower(source);

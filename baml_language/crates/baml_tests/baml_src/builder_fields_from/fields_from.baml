@@ -6,12 +6,15 @@ interface Named {
 }
 
 /// An agent step.
+@sap.Description(text = "One step")
 class Action {
     /// Which tool runs.
-    tool: string @sap.Alias("tool_name") @sap.Description("The tool to call."),
+    @sap.Alias(name = "tool_name")
+    @sap.Description(text = "The tool to call.")
+    tool: string,
     args: map<string, string>,
-    trace_id: string? @sap.Skip,
-    @@sap.Description("One step")
+    @sap.Skip
+    trace_id: string?,
 }
 
 class Person {
@@ -57,12 +60,7 @@ test "fields_from_copy_renders_like_the_source_fields" {
     let source = reflect.Class.new(
         "Tagged",
         {
-            "tag": string.type().meta(
-                alias = "wire_tag",
-                description = "dispatch key",
-                docstring = "source docs",
-                other = { "owner": "slice3" },
-            ),
+            "tag": string.type(),
             "count": reflect.Type.of<int?>(),
         },
     );
@@ -116,12 +114,14 @@ test "fields_from_a_colliding_class_throws_and_appends_nothing" {
 }
 
 class FlatOne {
-    one: map<string, json> @baml.json.Flatten,
+    @baml.json.Flatten
+    one: map<string, json>,
 }
 
 class FlatTwo {
     kind: "UNKNOWN",
-    two: map<string, json> @baml.json.Fallback,
+    @baml.json.Fallback
+    two: map<string, json>,
 }
 
 test "fields_from_two_classes_that_claim_the_rest_throws" {
@@ -159,7 +159,7 @@ test "fields_from_inside_a_recursive_builder_group" {
     let step = reflect.Class.builder("Step");
     let plan = reflect.Class.builder("Plan");
     step.fields_from(action)
-        .field("next", step.type().optional().meta(description = "The step after this one."))
+        .field("next", step.type().optional())
         .field("plan", plan.type());
     plan.field("steps", step.type().array());
 

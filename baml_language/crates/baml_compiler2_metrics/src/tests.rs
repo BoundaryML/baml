@@ -302,24 +302,19 @@ class A {
     assert!(project(source).functions.iter().any(|f| f.name == "A.m"));
 }
 
-/// An LLM function is measured by its prompt alone: the runner code its
-/// `@spec` body wraps the prompt in, and the injected `client` / `on_event`
-/// parameters, are not the author's. Calls in the prompt are its fan-out.
+/// A template's `if` and `for` blocks count like the statements they read as,
+/// and the calls in it are the function's fan-out.
 #[test]
-fn llm_function_measures_prompt() {
+fn template_blocks_are_measured() {
     let source = r#"
-const GPT4 = openai.ResponsesClient.new(model = "gpt-4o", api_key = "test");
-
 function shout(x: string) -> string { x }
 
 function Plain(x: string) -> string {
-    client: GPT4
-    prompt: `Say ${x}`
+    `Say ${x}`
 }
 
 function Branchy(xs: string[], flag: bool) -> string {
-    client: GPT4
-    prompt: `
+    `
         ${if (flag)} yes ${else} no ${endif}
         ${for (let x in xs)} ${shout(x)} ${endfor}
     `
@@ -335,21 +330,19 @@ function Branchy(xs: string[], flag: bool) -> string {
         (2, 3, 3)
     );
     assert_eq!(branchy.npath, 4u32.into());
-    assert_eq!(branchy.fan_out, 1);
+    // `shout`, and the `String.from` that renders an interpolation.
+    assert_eq!(branchy.fan_out, 2);
     assert_eq!(function(&metrics, "shout").fan_in, 1);
 }
 
-/// Calls inside a lambda in a prompt count, as they do in a function body.
+/// Calls inside a lambda in a template count, as they do in a function body.
 #[test]
-fn prompt_lambda_calls_count() {
+fn template_lambda_calls_count() {
     let source = r#"
-const GPT4 = openai.ResponsesClient.new(model = "gpt-4o", api_key = "test");
-
 function shout(x: string) -> string { x }
 
 function Mapped(xs: string[]) -> string {
-    client: GPT4
-    prompt: `${xs.map((x) -> { shout(x) }).join(", ")}`
+    `${xs.map((x) -> { shout(x) }).join(", ")}`
 }
 "#;
     let metrics = project(source);

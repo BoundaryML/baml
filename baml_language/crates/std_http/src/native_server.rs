@@ -663,7 +663,7 @@ fn build_response(
                 .receiver
                 .take()
                 .map(|chunks| ReplyBody::Ready(streaming_body(chunks))),
-            ResponseBodyState::Live(_) => Some(ReplyBody::Fetched {
+            ResponseBodyState::Live(_) | ResponseBodyState::Host(_) => Some(ReplyBody::Fetched {
                 state: Arc::clone(&body.state),
                 deadline: body.deadline,
             }),
@@ -1094,7 +1094,7 @@ async fn handle_request(
         ReplyBody::Ready(body) => body,
         // A body that cannot be read in time, or was read already, is a 500.
         ReplyBody::Fetched { state, deadline } => {
-            match super::consume_response_bytes(state, deadline).await {
+            match super::consume_response_bytes(state, deadline, None).await {
                 Ok((bytes, _)) => full_body(bytes),
                 Err(_) => return internal_error(),
             }

@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { useQuery, useMutation } from "convex/react";
+import { useQuery } from "convex/react";
+import { useBepMutation } from "@/hooks/use-bep-mutation";
 import { api } from "../../../convex/_generated/api";
 import { Id } from "../../../convex/_generated/dataModel";
 import { useUser } from "@/components/providers/user-provider";
@@ -93,7 +94,7 @@ export function BepUserStance({
     bepId,
   });
 
-  const setStance = useMutation(api.userStances.setStance);
+  const setStance = useBepMutation(api.userStances.setStance);
 
   const handleSetStance = async (stance: UserStance) => {
     if (!userId || isSubmitting) return;

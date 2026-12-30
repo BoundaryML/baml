@@ -7,7 +7,7 @@ use baml_compiler2_hir::{
 };
 use baml_compiler2_hir_ty::infer::{self, checked_body};
 pub(crate) use baml_compiler2_hir_ty::infer::{
-    GlobalRoot, ParamBinding, Receiver, ScopedTypeBinding,
+    ParamBinding, PathBase, Receiver, ScopedTypeBinding,
 };
 
 use crate::ir::{DeclRuntimeTy, MirInternalError};
@@ -68,6 +68,30 @@ impl<'db> InferenceTables<'db> {
         };
         Ok(InferenceTables {
             body: checked(db, BodyOwnerId::Let(let_binding), &owner)?,
+            defaults: None,
+        })
+    }
+
+    /// The checked result of a class or enum's typed-tag argument arena.
+    pub(crate) fn for_tag_owner(
+        db: &'db dyn crate::Db,
+        tag_owner: BodyOwnerId<'db>,
+    ) -> Result<Self, MirInternalError> {
+        let owner = || match tag_owner {
+            BodyOwnerId::ClassTags(class) => format!(
+                "tags on `class {}` in {}",
+                baml_compiler2_hir::item_data::class_data(db, class).name,
+                class.file(db).path(db)
+            ),
+            BodyOwnerId::EnumTags(enm) => format!(
+                "tags on `enum {}` in {}",
+                baml_compiler2_hir::item_data::enum_data(db, enm).name,
+                enm.file(db).path(db)
+            ),
+            _ => unreachable!("for_tag_owner only accepts ClassTags or EnumTags"),
+        };
+        Ok(InferenceTables {
+            body: checked(db, tag_owner, &owner)?,
             defaults: None,
         })
     }

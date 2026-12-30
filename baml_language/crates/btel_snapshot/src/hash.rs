@@ -11,8 +11,8 @@
 //! types are replaced by their digests; field and declaration names are
 //! hashed in place; a reference is its blob-local number, or the slot of the
 //! child blob it names. A blob's identity therefore depends on its reachable
-//! content and never on capture discovery order, heap addresses, arena
-//! capacities or string rope shape. Map and argument order matter. Cycles
+//! content and never on capture discovery order, heap addresses or arena
+//! capacities. Map and argument order matter. Cycles
 //! need no recursive Merkle dependencies. Every hashed input is either a byte
 //! of the blob or a digest recomputed from its bytes, so a blob verifies
 //! without its children. A type's digest is of its description as

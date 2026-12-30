@@ -192,6 +192,8 @@ impl ProgramDescriptor {
                     resolves_to: alias.resolves_to.clone(),
                     recursive: alias.recursive,
                 }),
+                // A host calls no interface: it is a table for generators.
+                Symbol::Interface(_) => {}
             }
         }
 
@@ -344,7 +346,6 @@ mod tests {
             docstring: None,
             ty,
             default,
-            injected: false,
         }
     }
 

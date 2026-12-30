@@ -6,7 +6,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
 // A field attribute on a class with an inline `ToJson` override.
 class FieldRenameWithToJson {
-    a: string @baml.json.Rename("b"),
+    @baml.json.Rename(key = "b")
+    a: string,
     implements baml.ToJson {
         function to_json(self) -> baml.json.json throws baml.json.SerializationError {
             baml.json.from(self.a)
@@ -15,6 +16,7 @@ class FieldRenameWithToJson {
 }
 
 // A class attribute on a class with an inline `ToJson` override.
+@baml.json.OmitNulls
 class OmitNullsWithToJson {
     a: string,
     implements baml.ToJson {
@@ -22,12 +24,12 @@ class OmitNullsWithToJson {
             baml.json.from(self.a)
         }
     }
-    @@baml.json.OmitNulls
 }
 
 // A `FromJson` override in a separate implements block.
 class FieldRenameWithFromJson {
-    a: string @baml.json.Rename("b"),
+    @baml.json.Rename(key = "b")
+    a: string,
 }
 
 implement baml.FromJson for FieldRenameWithFromJson {
@@ -38,7 +40,8 @@ implement baml.FromJson for FieldRenameWithFromJson {
 
 // An override of one instantiation counts.
 class OverriddenBox<T> {
-    a: T @baml.json.Rename("b"),
+    @baml.json.Rename(key = "b")
+    a: T,
 }
 
 implement baml.ToJson for OverriddenBox<string> {
@@ -49,7 +52,8 @@ implement baml.ToJson for OverriddenBox<string> {
 
 // An enum with an override cannot rename its variants.
 enum OverriddenMode {
-    Fast @baml.json.Rename("fast"),
+    @baml.json.Rename(key = "fast")
+    Fast,
 }
 
 implement baml.ToJson for OverriddenMode {

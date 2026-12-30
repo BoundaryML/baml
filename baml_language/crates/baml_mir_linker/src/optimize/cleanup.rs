@@ -457,7 +457,7 @@ pub(crate) fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
         return;
     }
 
-    let effects = effects::Analysis::new(body);
+    let effects = effects::Analysis::new(body, super::clobber_model(body));
 
     for block in &mut body.blocks {
         let mut statements = Vec::with_capacity(block.statements.len());

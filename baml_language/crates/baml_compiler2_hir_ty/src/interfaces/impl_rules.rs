@@ -560,8 +560,19 @@ pub fn impl_data<'db>(
             }
         }
         // Missing: an associated type with no default and no binding.
+        // BEP-104: `default implements` forbids associated types outright in v1
+        // (both abstract and defaulted, since projection/default-impl tables do
+        // not synthesize associated-type bindings for universal defaults).
         for assoc in &iface_data.associated_types {
-            if assoc.default.is_none()
+            if block.is_default {
+                conformance_diags.push((
+                    TirTypeError::DefaultImplAbstractAssociatedType {
+                        interface: iface_qtn.clone(),
+                        name: assoc.name.clone(),
+                    },
+                    ImplDiagnosticLocation::InterfaceTarget,
+                ));
+            } else if assoc.default.is_none()
                 && !block
                     .associated_type_bindings
                     .iter()
@@ -1094,12 +1105,23 @@ pub fn validate_impl_signatures<'db>(
                 return diags;
             };
             if out_of_body {
-                diags.extend(orphan_violation(
-                    current_package,
-                    &interface.name,
-                    &for_ty,
-                    &interface.generics,
-                ));
+                if block.is_default {
+                    if interface.name.root() != current_package {
+                        diags.push((
+                            TirTypeError::DefaultImplOrphan {
+                                interface: interface.name.clone(),
+                            },
+                            ImplDiagnosticLocation::InterfaceTarget,
+                        ));
+                    }
+                } else {
+                    diags.extend(orphan_violation(
+                        current_package,
+                        &interface.name,
+                        &for_ty,
+                        &interface.generics,
+                    ));
+                }
             }
 
             let bounds: TypeVarBoundsMap = facts
@@ -1380,13 +1402,67 @@ pub fn validate_impl_signatures<'db>(
             }
             _ => {}
         }
-        // E0139: orphan rule (RFC-2451 covered).
-        diags.extend(orphan_violation(
-            current_package,
-            &iface_qtn,
-            &data.for_ty_pattern,
-            &data.interface_args,
-        ));
+        if block.is_default {
+            // BEP-104 Rule 1: owner-only (orphan rule).
+            if iface_qtn.root() != current_package {
+                diags.push((
+                    TirTypeError::DefaultImplOrphan {
+                        interface: iface_qtn.clone(),
+                    },
+                    ImplDiagnosticLocation::InterfaceTarget,
+                ));
+            }
+            // BEP-104 Rule 3: unconditional universal target (`<T> I for T`).
+            if !data.interface_args.is_empty() {
+                diags.push((
+                    TirTypeError::InvalidDefaultImplTarget {
+                        interface: iface_qtn.clone(),
+                        reason: "generic interfaces cannot have a `default implements`".to_string(),
+                    },
+                    ImplDiagnosticLocation::InterfaceTarget,
+                ));
+            } else if data.generic_params.len() != 1 {
+                diags.push((
+                    TirTypeError::InvalidDefaultImplTarget {
+                        interface: iface_qtn.clone(),
+                        reason: "`default implements` must declare a single type parameter `<T>`"
+                            .to_string(),
+                    },
+                    ImplDiagnosticLocation::ForTarget,
+                ));
+            } else if !data.generic_params[0].1.is_empty() {
+                diags.push((
+                    TirTypeError::InvalidDefaultImplTarget {
+                        interface: iface_qtn.clone(),
+                        reason:
+                            "type parameter on `default implements` cannot have `extends` bounds"
+                                .to_string(),
+                    },
+                    ImplDiagnosticLocation::Bound,
+                ));
+            } else if !matches!(
+                &data.for_ty_pattern,
+                Ty::TypeVar(p) if *p == data.generic_params[0].0
+            ) {
+                diags.push((
+                    TirTypeError::InvalidDefaultImplTarget {
+                        interface: iface_qtn.clone(),
+                        reason:
+                            "`default implements` target must be the bare type parameter `for T`"
+                                .to_string(),
+                    },
+                    ImplDiagnosticLocation::ForTarget,
+                ));
+            }
+        } else {
+            // E0139: orphan rule (RFC-2451 covered).
+            diags.extend(orphan_violation(
+                current_package,
+                &iface_qtn,
+                &data.for_ty_pattern,
+                &data.interface_args,
+            ));
+        }
     }
 
     // ── E0120: method-signature conformance. An override conforms iff its
@@ -1904,7 +1980,10 @@ pub fn implements_interface(
     if interface
         .name
         .is_lang_root_type(lang_roots(db), baml_base::LangPackage::Reflect, "AnyClass")
-        || crate::impls::structural_interface(db, &interface.name).is_some()
+        || crate::impls::is_compare_interface(db, &interface.name)
+        || (interface.generics.is_empty()
+            && interface.associated_types.is_empty()
+            && crate::impls::interface_default_impl(db, &interface.name).is_some())
     {
         return is_subtype(concrete, &interface.to_ty());
     }

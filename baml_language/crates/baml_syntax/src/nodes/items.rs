@@ -1,13 +1,12 @@
 //! Items, declarations, parameters, generics and attributes.
 
 use super::{
-    AnyExpr, AnyType, ArgList, BacktickString, Block, LetStmt, Name, PathSegment, StringLit,
-    TypeBindingStmt,
+    AnyExpr, AnyType, ArgList, Block, LetStmt, Name, PathSegment, StringLit, TypeBindingStmt,
 };
 use crate::{
     AnyNode, Node, Walk,
     token::punct,
-    tree::{Bogus, Id, List, Missing, Sep, Sep1, TokenRange},
+    tree::{Bogus, Id, List, Missing, Sep, Sep1},
 };
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -28,7 +27,6 @@ pub enum AnyItem {
     /// A top-level `let type` parses here and is rejected by lowering.
     TypeBinding(Id<TypeBindingStmt>),
     Test(Id<TestDef>),
-    Removed(Id<RemovedItem>),
     Bogus(Id<Bogus>),
 }
 
@@ -54,6 +52,7 @@ pub struct LetItem {
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionDef {
     pub docs: List<AnyDoc>,
+    pub inline_kw: Option<Token!["inline"]>,
     pub modifier: Option<Token![FunctionModifier]>,
     pub rust_crate: Option<Id<StringLit>>,
     pub kw: Token!["function"],
@@ -81,52 +80,6 @@ pub struct ThrowsClause {
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyFunctionBody {
     Expr(Id<Block>),
-    Llm(Id<LlmBody>),
-    Bogus(Id<Bogus>),
-}
-
-/// `{ client: …  prompt: …  tools: … }`, in any order (duplicates are a
-/// lowering diagnostic).
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct LlmBody {
-    pub l: Token!["{"],
-    pub fields: List<AnyLlmField>,
-    pub r: Result<Token!["}"], Missing>,
-}
-
-#[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AnyLlmField {
-    Client(Id<ClientField>),
-    Prompt(Id<PromptField>),
-    Tools(Id<ToolsField>),
-    Bogus(Id<Bogus>),
-}
-
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ClientField {
-    pub kw: Token!["client"],
-    pub colon: Result<Token![":"], Missing>,
-    pub value: Result<AnyExpr, Missing>,
-}
-
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PromptField {
-    pub kw: Token!["prompt"],
-    pub colon: Result<Token![":"], Missing>,
-    pub value: Result<AnyStringLike, Missing>,
-}
-
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ToolsField {
-    pub kw: Token!["tools"],
-    pub colon: Result<Token![":"], Missing>,
-    pub value: Result<AnyExpr, Missing>,
-}
-
-#[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AnyStringLike {
-    String(Id<StringLit>),
-    Backtick(Id<BacktickString>),
     Bogus(Id<Bogus>),
 }
 
@@ -155,11 +108,10 @@ pub enum AnyClassMember {
     Field(Id<Field>),
     Method(Id<FunctionDef>),
     Implements(Id<ImplementsBlock>),
-    BlockAttr(Id<BlockAttr>),
     Bogus(Id<Bogus>),
 }
 
-/// `name: T @attr…,` — the colon may be omitted (`name T`), and the member
+/// `name: T,` — the colon may be omitted (`name T`), and the member
 /// owns its separator.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Field {
@@ -167,7 +119,6 @@ pub struct Field {
     pub name: Id<Name>,
     pub colon: Option<Token![":"]>,
     pub ty: Result<AnyType, Missing>,
-    pub attrs: List<Id<Attribute>>,
     pub sep: Option<Token![MemberSep]>,
 }
 
@@ -184,7 +135,6 @@ pub struct EnumDef {
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyEnumMember {
     Variant(Id<EnumVariant>),
-    BlockAttr(Id<BlockAttr>),
     Bogus(Id<Bogus>),
 }
 
@@ -192,7 +142,6 @@ pub enum AnyEnumMember {
 pub struct EnumVariant {
     pub docs: List<AnyDoc>,
     pub name: Id<Name>,
-    pub attrs: List<Id<Attribute>>,
     pub sep: Option<Token![MemberSep]>,
 }
 
@@ -220,7 +169,6 @@ pub enum AnyInterfaceMember {
     Method(Id<FunctionDef>),
     Field(Id<Field>),
     AssocType(Id<AssocTypeDecl>),
-    BlockAttr(Id<BlockAttr>),
     Bogus(Id<Bogus>),
 }
 
@@ -228,6 +176,7 @@ pub enum AnyInterfaceMember {
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MethodSig {
     pub docs: List<AnyDoc>,
+    pub inline_kw: Option<Token!["inline"]>,
     pub kw: Token!["function"],
     pub name: Result<Id<Name>, Missing>,
     pub generics: Option<Id<GenericParamList>>,
@@ -283,10 +232,11 @@ pub struct ImplementsBlock {
     pub r: Result<Token!["}"], Missing>,
 }
 
-/// `implements<G> I for T { … }` at the top level.
+/// `[default] implements<G> I for T { … }` at the top level.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImplementsFor {
     pub docs: List<AnyDoc>,
+    pub default_kw: Option<Token!["default"]>,
     pub kw: Token![ImplementsKw],
     pub generics: Option<Id<GenericParamList>>,
     pub target: Result<AnyType, Missing>,
@@ -343,20 +293,6 @@ pub struct TestDef {
 pub struct WithClause {
     pub kw: Token!["with"],
     pub items: Sep<AnyExpr, punct::Comma>,
-}
-
-/// A removed item form (`retry_policy`,
-/// `template_string`, `generator`, `type_builder`, `dynamic class`, a legacy
-/// `test X { functions … }`). Kept as token ranges so its diagnostic can point
-/// at it and name it; it lowers to nothing. `head` is what sits between the
-/// keyword and the name (the `class` of `dynamic class`), usually
-/// empty; `body` is everything after the name.
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct RemovedItem {
-    pub kw: Token![RemovedKw],
-    pub head: TokenRange,
-    pub name: Option<Id<Name>>,
-    pub body: TokenRange,
 }
 
 // ---------------------------------------------------------------------------
@@ -457,7 +393,9 @@ pub struct DefaultValue {
 // Attributes
 // ---------------------------------------------------------------------------
 
-/// `@name(args)` on a field or variant.
+/// `@name(args)`, written before the declaration it annotates: a class, an
+/// enum, an interface, a field or a variant. It is one of the declaration's
+/// [`AnyDoc`]s.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Attribute {
     pub at: Token!["@"],
@@ -465,36 +403,16 @@ pub struct Attribute {
     pub args: Option<Id<ArgList>>,
 }
 
-/// `@@name(args)` on a declaration — before it, or inside its body as a
-/// member (the two spellings are the same attribute).
-/// `@@name(args)`: an attribute of the declaration whose body it is written
-/// in — a class, enum or interface. There is no other position for one.
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct BlockAttr {
-    pub at: Token!["@@"],
-    pub path: Result<Id<DottedName>, Missing>,
-    pub args: Option<Id<ArgList>>,
-}
-
-/// What precedes a declaration that takes `@@attrs`, in source order: its
-/// attributes, its `///` doc lines and its `//baml:` directives. A `///` or
+/// What precedes a declaration, in source order: its
+/// `@name(args)` attributes, its `///` doc lines and its `//baml:` directives. A `///` or
 /// `//baml:` line is syntax the declaration owns, as in Rust, where `///` is
 /// an attribute; one that precedes no declaration is an error.
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyDoc {
     Doc(Id<DocLine>),
     Directive(Id<Directive>),
-    Header(Id<HeaderLine>),
+    Attribute(Id<Attribute>),
     Bogus(Id<Bogus>),
-}
-
-/// A `//#` header line directly above a function: the function's title,
-/// which the control-flow visualizer labels its node with. A function takes
-/// one; above any other declaration, or twice, it is an error (in a block it
-/// is a statement instead, see `HeaderStmt`).
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct HeaderLine {
-    pub token: Token![HeaderComment],
 }
 
 /// One `///` line of a declaration's documentation. Its text is the token's
@@ -523,17 +441,13 @@ pub enum DirectiveKind {
     TracePassthrough,
     /// `//baml:in_class_only`
     InClassOnly,
-    /// `//baml:effects Tag Tag…` or `//baml:effects none`: what an IO
-    /// `rust function` does outside the engine (BEP-91).
-    Effects(EffectTags),
-    /// `//baml:dispatches method…` or `//baml:dispatches none`: the interface
-    /// methods an async GC `rust function` calls on the values it is handed
-    /// (BEP-91).
-    Dispatches(DispatchMethods),
     /// `//baml:trust_me_bro`: inline MIR body function (non-suspending).
     TrustMeBro,
     /// `//baml:trust_me_bro(suspend)`: inline MIR body function invoking a suspending op.
     TrustMeBroSuspend,
+    /// `//baml:internal`: language-internal stdlib helper (callable inside its own
+    /// defining package, hidden from external callers and public docs).
+    Internal,
     /// `//rust:async`: the Rust method of a rust function is async and may
     /// suspend the task.
     RustAsync,
@@ -563,13 +477,8 @@ impl DirectiveKind {
             "in_class_only" => Self::InClassOnly,
             "trust_me_bro" => Self::TrustMeBro,
             "trust_me_bro(suspend)" => Self::TrustMeBroSuspend,
-            name => {
-                if let Some(methods) = name.strip_prefix("dispatches ") {
-                    Self::Dispatches(DispatchMethods::parse(methods)?)
-                } else {
-                    Self::Effects(EffectTags::parse(name.strip_prefix("effects ")?)?)
-                }
-            }
+            "internal" => Self::Internal,
+            _ => return None,
         })
     }
 
@@ -600,198 +509,6 @@ impl DirectiveKind {
                 && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
         };
         (!path.is_empty() && path.split('.').all(is_identifier)).then_some(path)
-    }
-}
-
-/// What a builtin does outside the engine (BEP-91). A tag records what a
-/// call does, not why a consumer cares; each consumer maps tags to its own
-/// question.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EffectTag {
-    /// Reads files or directory listings.
-    FsRead,
-    /// Creates, changes, or removes files.
-    FsWrite,
-    /// Takes a named lock other tasks or processes can see.
-    Lock,
-    /// Sends or receives over the network, including LLM calls.
-    Net,
-    /// Starts, signals, or exits a process, or calls into the host.
-    Process,
-    /// Reads input that can change with no source change: environment
-    /// variables, argv, standard input.
-    Env,
-    /// Reads the current time or time zone.
-    Clock,
-    /// Reads randomness.
-    Random,
-    /// Writes to standard output or standard error.
-    Console,
-    /// Yields to the scheduler.
-    Suspend,
-    /// Calls a `$rust_io_function`, which yields a sysop to the host. A fact
-    /// of how a builtin is implemented, not of what it does: the compiler adds
-    /// it to every IO builtin, and it cannot be written. It is what makes a
-    /// call fatal in `$init` (E0163), where there is no host turn to yield to.
-    RustIo,
-}
-
-impl EffectTag {
-    pub const ALL: [EffectTag; 11] = [
-        Self::FsRead,
-        Self::FsWrite,
-        Self::Lock,
-        Self::Net,
-        Self::Process,
-        Self::Env,
-        Self::Clock,
-        Self::Random,
-        Self::Console,
-        Self::Suspend,
-        Self::RustIo,
-    ];
-
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::FsRead => "FsRead",
-            Self::FsWrite => "FsWrite",
-            Self::Lock => "Lock",
-            Self::Net => "Net",
-            Self::Process => "Process",
-            Self::Env => "Env",
-            Self::Clock => "Clock",
-            Self::Random => "Random",
-            Self::Console => "Console",
-            Self::Suspend => "Suspend",
-            Self::RustIo => "RustIo",
-        }
-    }
-
-    const fn bit(self) -> u16 {
-        1 << (self as u16)
-    }
-}
-
-/// A set of [`EffectTag`]s.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct EffectTags(u16);
-
-impl EffectTags {
-    pub const NONE: Self = Self(0);
-    /// Everything that reaches outside the engine: every tag but `Suspend`
-    /// and `RustIo`, which say how a call runs, not what it touches.
-    pub const IO: Self = Self(
-        ((1 << EffectTag::ALL.len()) - 1) & !EffectTag::Suspend.bit() & !EffectTag::RustIo.bit(),
-    );
-    #[must_use]
-    pub const fn with(self, tag: EffectTag) -> Self {
-        Self(self.0 | tag.bit())
-    }
-
-    pub const fn has(self, tag: EffectTag) -> bool {
-        self.0 & tag.bit() != 0
-    }
-
-    #[must_use]
-    pub const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    /// Raw bitmask representation for compact wire serialization (`.bmeta`).
-    pub const fn bits(self) -> u16 {
-        self.0
-    }
-
-    /// Reconstruct from a raw wire bitmask, masking out any unknown bits.
-    pub const fn from_bits_truncate(bits: u16) -> Self {
-        const ALL_MASK: u16 = (1 << EffectTag::ALL.len()) - 1;
-        Self(bits & ALL_MASK)
-    }
-
-    pub fn iter(self) -> impl Iterator<Item = EffectTag> {
-        EffectTag::ALL.into_iter().filter(move |t| self.has(*t))
-    }
-
-    /// `none`, or tag names separated by spaces, each once. `RustIo` is the
-    /// compiler's to add, so it is not a name here.
-    pub fn parse(text: &str) -> Option<Self> {
-        let text = text.trim();
-        if text == "none" {
-            return Some(Self::NONE);
-        }
-        let mut tags = Self::NONE;
-        for word in text.split_whitespace() {
-            let tag = EffectTag::ALL
-                .into_iter()
-                .find(|t| *t != EffectTag::RustIo && t.name() == word)?;
-            if tags.has(tag) {
-                return None;
-            }
-            tags = tags.with(tag);
-        }
-        (!tags.is_empty()).then_some(tags)
-    }
-}
-
-/// The interface methods a native function can call back into BAML for, on
-/// the values it is handed: structural dispatch (hashing a map key, sorting,
-/// serializing) and the operator drivers.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct DispatchMethods(u32);
-
-impl DispatchMethods {
-    pub const NAMES: [&'static str; 19] = [
-        "to_string",
-        "to_json",
-        "from_json",
-        "from_llm_output",
-        "eq",
-        "neq",
-        "hash",
-        "cmp",
-        "add",
-        "sub",
-        "mul",
-        "div",
-        "rem",
-        "neg",
-        "bit_and",
-        "bit_or",
-        "bit_xor",
-        "shl",
-        "shr",
-    ];
-
-    pub const NONE: Self = Self(0);
-
-    /// The methods, by name.
-    pub fn iter(self) -> impl Iterator<Item = &'static str> {
-        Self::NAMES
-            .into_iter()
-            .enumerate()
-            .filter(move |(i, _)| self.0 & (1 << i) != 0)
-            .map(|(_, name)| name)
-    }
-
-    /// `none`, or method names separated by spaces, each once.
-    pub fn parse(text: &str) -> Option<Self> {
-        let text = text.trim();
-        if text == "none" {
-            return Some(Self::NONE);
-        }
-        let mut bits = 0u32;
-        for word in text.split_whitespace() {
-            let i = Self::NAMES.iter().position(|name| *name == word)?;
-            if bits & (1 << i) != 0 {
-                return None;
-            }
-            bits |= 1 << i;
-        }
-        (bits != 0).then_some(Self(bits))
     }
 }
 

@@ -82,7 +82,6 @@ function _is_primitive_array<T extends root.ops.Compare>(arr: T[]) -> bool throw
 /// would be deconstructed to a slice and re-allocated on return. The
 /// `may_yield` directive is likewise glue-shaping only (raw receiver + error
 /// channel); the comparator is pure Rust and never yields to BAML.
-//baml:dispatches cmp
 //baml:trust_me_bro
 function _rust_sort<A>(arr: A) -> A throws never {
     `

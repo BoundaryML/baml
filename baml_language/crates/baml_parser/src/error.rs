@@ -27,8 +27,6 @@ pub enum ParseError {
         /// this pipe differently; empty when none could be derived.
         groupings: Vec<String>,
     },
-    /// Use of a removed language feature (E0098).
-    RemovedFeature { message: String, range: TextRange },
     /// An escape sequence in a string literal that does not decode (E0109).
     /// `range` covers the sequence; the literal is read with it verbatim.
     InvalidStringEscape {
@@ -49,9 +47,9 @@ impl fmt::Display for ParseError {
                 expected, found, ..
             } => write!(f, "expected {expected}, found {found}"),
             Self::UnexpectedEof { expected, .. } => write!(f, "expected {expected}, found EOF"),
-            Self::InvalidSyntax { message, .. }
-            | Self::RemovedFeature { message, .. }
-            | Self::InvalidDirective { message, .. } => f.write_str(message),
+            Self::InvalidSyntax { message, .. } | Self::InvalidDirective { message, .. } => {
+                f.write_str(message)
+            }
             Self::InvalidStringEscape { issue, .. } => write!(f, "{issue}"),
             Self::AmbiguousUnion { groupings, .. } => {
                 f.write_str("ambiguous union")?;
@@ -90,7 +88,6 @@ impl ParseError {
             | Self::UnexpectedEof { range, .. }
             | Self::InvalidSyntax { range, .. }
             | Self::AmbiguousUnion { range, .. }
-            | Self::RemovedFeature { range, .. }
             | Self::InvalidStringEscape { range, .. }
             | Self::InvalidDirective { range, .. } => *range,
         }

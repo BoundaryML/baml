@@ -2,8 +2,9 @@
 source: crates/baml_fmt/tests/cases.rs
 ---
 class Foo {
-    bar: string @description(`
+    @description(`
         some desc
         more
-    `),
+    `)
+    bar: string,
 }

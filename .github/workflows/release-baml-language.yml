@@ -6,10 +6,10 @@ run-name: "${{ inputs.channel }} release${{ inputs.dry_run && ' (dry run)' || ''
 # Packaging verification runs after release completion; the full suite runs in CI.
 
 # Dispatch-only, with exactly one production dispatcher per channel:
-#   - `CI - BAML Language` cuts the CANARY channel after a green push to canary
+#   - `CI - BAML Language` cuts the CANARY channel after a green push to main
 #     that bumps [release].canary_version in baml_language/release.toml;
 #   - `Nightly BAML Language Release` cuts the NIGHTLY channel once a night, at
-#     midnight America/Los_Angeles, when canary moved since the last nightly.
+#     midnight America/Los_Angeles, when main moved since the last nightly.
 # Both pin the run to the immutable `baml-language-source-<sha>` tag CI created
 # for the commit, which the attestation below re-checks.
 #
@@ -54,7 +54,7 @@ on:
         default: ""
         required: false
       source_ci_run_id:
-        description: "Successful canary CI run that attests source_sha (required for production)"
+        description: "Successful main CI run that attests source_sha (required for production)"
         type: string
         default: ""
         required: false
@@ -64,7 +64,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: ${{ inputs.dry_run == true && 'baml-language-release-dryrun' || 'baml-language-release-canary' }}
+  group: ${{ inputs.dry_run == true && 'baml-language-release-dryrun' || 'baml-language-release-main' }}
   cancel-in-progress: false
 
 defaults:
@@ -128,7 +128,6 @@ jobs:
           WORKFLOW_SOURCE_SHA: ${{ github.sha }}
           WORKFLOW_REF_NAME: ${{ github.ref_name }}
           WORKFLOW_REF_TYPE: ${{ github.ref_type }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           if [[ "$INPUT_DRY_RUN" != "false" ]]; then
@@ -183,10 +182,9 @@ jobs:
             if [[ "$workflow_name" != "CI - BAML Language" ||
                   "$workflow_path" != ".github/workflows/ci.yaml" ||
                   "$event" != "push" ||
-                  "$branch" != "$DEFAULT_BRANCH" ||
-                  ( "$branch" != "canary" && "$branch" != "main" ) ||
+                  "$branch" != "main" ||
                   "$head_sha" != "$INPUT_SOURCE_SHA" ]]; then
-              echo "::error::source CI run does not attest this default-branch commit (expected $DEFAULT_BRANCH)"
+              echo "::error::source CI run does not attest this main commit"
               echo "workflow=$workflow_name path=$workflow_path event=$event branch=$branch head_sha=$head_sha"
               exit 1
             fi
@@ -358,16 +356,6 @@ jobs:
           name: release-plan
       - run: scripts/baml-language-version stamp --plan release-plan.json
       - uses: ./.github/actions/setup-node2
-      - name: Setup Rust for VSIX WASM build
-        uses: ./.github/actions/setup-rust
-        with:
-          targets: wasm32-unknown-unknown
-          workspace: baml_language
-          prefix-key: v5-rust-baml-vsix-wasm
-          cache-on-failure: true
-          enable-wasm: true
-          enable-cross: false
-          skip-protoc: true
       - run: pnpm --dir typescript2 run vscode:package
       - name: Normalize VSIX asset name
         run: |
@@ -399,10 +387,6 @@ jobs:
         with:
           name: baml-vscode-vsix
           path: typescript2/app-vscode-ext/*.vsix
-      - uses: actions/upload-artifact@v7
-        with:
-          name: baml-playground-dist
-          path: typescript2/app-vscode-webview/dist
 
   # Every channel packs and tests the canonical BAML wrapper before publishing.
   build-baml-wrapper:
@@ -509,7 +493,7 @@ jobs:
         run: scripts/baml-language-version stamp --plan release-plan.json
       - uses: actions/setup-go@v7
         with:
-          go-version-file: baml_language/sdks/go/baml_go/go.mod
+          go-version-file: baml_language/sdks/go/baml_go/bamllib/go.mod
           cache-dependency-path: baml_language/sdks/go/baml_go/go.sum
       - name: Assemble and test public module
         env:
@@ -523,6 +507,9 @@ jobs:
             --go-version "$GO_VERSION"
           cd "$RUNNER_TEMP/go-sdk-mirror"
           test "$(go list -m)" = "github.com/boundaryml/baml-go"
+          test "$(sed -n '1p' bamllib/go.mod)" = "module github.com/boundaryml/baml-go/bamllib"
+          grep -qF "github.com/boundaryml/baml-go $GO_VERSION" bamllib/go.mod
+          ! grep -q '^replace ' bamllib/go.mod
           go test ./...
           go vet ./...
       - uses: actions/upload-artifact@v7
@@ -662,7 +649,7 @@ jobs:
   publish-pypi:
     name: Publish Python PyPI
     needs: [plan, all-builds]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
     # Registry OIDC jobs stay in this top-level workflow because PyPI trusted
     # publishing is bound to the workflow identity that performs the upload.
     runs-on: ubuntu-latest
@@ -697,7 +684,7 @@ jobs:
   publish-nodejs-sdk:
     name: Publish Node.js npm
     needs: [plan, build-nodejs-sdk, all-builds]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
     # npm OIDC is pinned to release-baml-language.yml
     uses: ./.github/workflows/publish2-nodejs-sdk.yaml
     permissions:
@@ -711,7 +698,7 @@ jobs:
   publish-web-sdk:
     name: Publish Web npm
     needs: [plan, build-web-sdk, all-builds]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
     # npm OIDC is pinned to release-baml-language.yml
     uses: ./.github/workflows/publish2-web-sdk.yaml
     permissions:
@@ -725,7 +712,7 @@ jobs:
   publish-csharp-sdk:
     name: Publish C# NuGet
     needs: [plan, all-builds]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
     uses: ./.github/workflows/publish2-csharp-sdk.yaml
     permissions:
       id-token: write
@@ -737,7 +724,7 @@ jobs:
   publish-maven:
     name: Publish Java Maven Central
     needs: [plan, build-java-sdk, all-builds]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
     # Maven Central is its own registry (like PyPI/npm/crates.io): a leaf
     # publisher that does not feed the pkg.boundaryml.com manifest, so it is not
     # in that aggregator's needs. It gates on all-builds like every sibling
@@ -981,7 +968,7 @@ jobs:
     # future stable channel while excluding nightly. Nightlies still reach Gradle
     # consumers — they ride Maven Central via the publish-maven bundle above (add
     # mavenCentral() to pluginManagement to resolve the plugin from there).
-    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) && needs.plan.outputs.channel != 'nightly' }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' && needs.plan.outputs.channel != 'nightly' }}
     runs-on: ubuntu-latest
     # GRADLE_PUBLISH_KEY / GRADLE_PUBLISH_SECRET are Infisical-synced Environment
     # secrets (see publish-maven), not repository secrets.
@@ -1038,7 +1025,7 @@ jobs:
   publish-toolchain-release:
     name: Publish toolchain release assets
     needs: [plan, all-builds]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
     runs-on: ubuntu-latest
     env:
       GH_REPO: ${{ github.repository }}
@@ -1074,9 +1061,9 @@ jobs:
           else
             # `--target` is load-bearing, not cosmetic: without it GitHub tags
             # the default branch's head at publish time, which is not the commit
-            # these artifacts were built from once canary advances during the
+            # these artifacts were built from once main advances during the
             # build. The nightly scheduler reads this tag to decide whether
-            # canary moved since the last nightly, so a tag pointing at unbuilt
+            # main moved since the last nightly, so a tag pointing at unbuilt
             # commits would silently retire them.
             gh release create "$TAG" dist/toolchain/* dist/vsix/* \
               --target "$SOURCE_SHA" \
@@ -1087,7 +1074,7 @@ jobs:
   publish-wrapper-release:
     name: Publish wrapper release assets
     needs: [plan, all-builds]
-    if: ${{ needs.plan.outputs.wrapper_changed == 'true' && needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
+    if: ${{ needs.plan.outputs.wrapper_changed == 'true' && needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
     runs-on: ubuntu-latest
     env:
       GH_REPO: ${{ github.repository }}
@@ -1158,7 +1145,7 @@ jobs:
     # After the toolchain publisher so the shared `baml-language-<version>`
     # release already exists (both add assets to the same tag).
     needs: [plan, all-builds, publish-toolchain-release]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
     runs-on: ubuntu-latest
     env:
       GH_REPO: ${{ github.repository }}
@@ -1229,7 +1216,7 @@ jobs:
         needs.all-builds.result == 'success' &&
         needs.publish-pkg-boundaryml-com.result == 'success' &&
         needs.plan.outputs.dry_run == 'false' &&
-        (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main'))
+        needs.plan.outputs.source_branch == 'main'
       }}
     runs-on: ubuntu-latest
     environment: infisical-github-baml-language-release
@@ -1258,6 +1245,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="$GO_VERSION"
+          bamllib_tag="bamllib/$GO_VERSION"
           manifest_url="https://pkg.boundaryml.com/manifest/v1/version/$CANONICAL_VERSION.json"
 
           # Do not expose an immutable Go module tag until the exact-version
@@ -1303,6 +1291,12 @@ jobs:
 
           cd /tmp/baml-go
           test "$(sed -n '1p' go.mod)" = "module github.com/boundaryml/baml-go"
+          test "$(sed -n '1p' bamllib/go.mod)" = "module github.com/boundaryml/baml-go/bamllib"
+          grep -qF "github.com/boundaryml/baml-go $GO_VERSION" bamllib/go.mod
+          if grep -q '^replace ' bamllib/go.mod; then
+            echo "::error::bamllib/go.mod must not contain replace directives"
+            exit 1
+          fi
           if ! grep -qxF "const ToolchainVersion = \"$CANONICAL_VERSION\"" version.go ||
              ! grep -qxF "const BridgeRuntimeVersion = \"$GO_VERSION\"" version.go; then
             echo "::error::version.go is not stamped for $CANONICAL_VERSION / $GO_VERSION"
@@ -1311,13 +1305,25 @@ jobs:
           fi
           git add -A
 
+          root_exists=false
+          bamllib_exists=false
           if git rev-parse --verify "refs/tags/$tag" >/dev/null 2>&1; then
-            if git diff --cached --quiet "$tag" --; then
-              echo "$tag already exists with identical module content"
-              exit 0
+            if ! git diff --cached --quiet "$tag" --; then
+              echo "::error::$tag already exists with different module content"
+              exit 1
             fi
-            echo "::error::$tag already exists with different module content"
-            exit 1
+            root_exists=true
+          fi
+          if git rev-parse --verify "refs/tags/$bamllib_tag" >/dev/null 2>&1; then
+            if ! git diff --cached --quiet "$bamllib_tag" --; then
+              echo "::error::$bamllib_tag already exists with different module content"
+              exit 1
+            fi
+            bamllib_exists=true
+          fi
+          if [[ "$root_exists" == "true" && "$bamllib_exists" == "true" ]]; then
+            echo "$tag and $bamllib_tag already exist with identical module content"
+            exit 0
           fi
 
           if ! git diff --cached --quiet; then
@@ -1325,10 +1331,20 @@ jobs:
                 -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
                 commit -m "Sync BoundaryML/baml@$SOURCE_SHA for $GO_VERSION"
           fi
-          git -c user.name="github-actions[bot]" \
-              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              tag -a "$tag" -m "$tag"
-          git push --atomic origin main "$tag"
+          push_refs=(main)
+          if [[ "$root_exists" != "true" ]]; then
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                tag -a "$tag" -m "$tag"
+            push_refs+=("$tag")
+          fi
+          if [[ "$bamllib_exists" != "true" ]]; then
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                tag -a "$bamllib_tag" -m "$bamllib_tag"
+            push_refs+=("$bamllib_tag")
+          fi
+          git push --atomic origin "${push_refs[@]}"
 
   publish-swift-sdk:
     name: Publish Swift SDK (release asset + mirror)
@@ -1336,7 +1352,7 @@ jobs:
     # release exists (we add the XCFramework asset to that tag), then push
     # the passive baml-swift mirror pinned at that asset.
     needs: [plan, build-swift-sdk, all-builds, publish-toolchain-release]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
     runs-on: ubuntu-latest
     environment: infisical-github-baml-language-release
     env:
@@ -1418,8 +1434,8 @@ jobs:
     # from the `baml-language-<version>` GitHub release on first call, so those
     # assets must be live before the crate that fetches them lands on crates.io.
     needs: [plan, all-builds, build-rust-sdk, publish-bridge-cffi-release]
-    # Publishes on every real canary release, like PyPI/npm above.
-    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
+    # Publishes on every real release from main, like PyPI/npm above.
+    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
     # crates.io trusted publishing is bound to this top-level workflow identity,
     # like PyPI/npm above. Match the builder's runner + toolchain so the
     # repackaged `.crate` is byte-reproducible.
@@ -1446,71 +1462,88 @@ jobs:
         with:
           name: rust-sdk-crate
           path: dist/rust
-      - name: Repackage and prove bytes match the verified crate
+      - name: Repackage and prove bytes match verified crates
         id: crate
         working-directory: baml_language
         run: |
           set -euo pipefail
-          verified="$(find "$GITHUB_WORKSPACE/dist/rust" -name 'baml_bridge-*.crate' | head -n1)"
-          if [[ -z "$verified" ]]; then
-            echo "::error::verified crate not found under dist/rust"
-            find "$GITHUB_WORKSPACE/dist/rust" -type f || true
-            exit 1
-          fi
-          # Repackage from the stamped source (no rebuild: --no-verify) and prove
-          # the bytes are identical to the crate the verifier already smoked.
-          # crates.io forces repackaging, so this is the contract's "prove the
-          # package inputs match the verified artifact" step; if cargo ever stops
-          # producing a reproducible `.crate` here it fails closed rather than
-          # publishing unverified bytes.
-          rm -f target/package/baml_bridge-*.crate
-          cargo package -p baml_bridge --no-verify --allow-dirty
-          repacked="$(find target/package -name 'baml_bridge-*.crate' | head -n1)"
-          have="$(sha256sum "$repacked" | cut -d' ' -f1)"
-          want="$(sha256sum "$verified" | cut -d' ' -f1)"
-          if [[ "$have" != "$want" ]]; then
-            echo "::error::repackaged crate ($have) != verified crate ($want)"
-            exit 1
-          fi
-          echo "sha256=$have" >> "$GITHUB_OUTPUT"
-          echo "crate matches verified artifact ($have)"
-      - name: Skip if this exact version is already on crates.io
+          for pkg in baml_bridge baml_native; do
+            verified="$(find "$GITHUB_WORKSPACE/dist/rust" -name "${pkg}-*.crate" | head -n1)"
+            if [[ -z "$verified" ]]; then
+              echo "::error::verified ${pkg} crate not found under dist/rust"
+              find "$GITHUB_WORKSPACE/dist/rust" -type f || true
+              exit 1
+            fi
+            # Repackage from the stamped source (no rebuild: --no-verify) and prove
+            # the bytes are identical to the crate the verifier already smoked.
+            # crates.io forces repackaging, so this is the contract's "prove the
+            # package inputs match the verified artifact" step; if cargo ever stops
+            # producing a reproducible `.crate` here it fails closed rather than
+            # publishing unverified bytes.
+            rm -f target/package/${pkg}-*.crate
+            cargo package -p "$pkg" --no-verify --allow-dirty
+            repacked="$(find target/package -name "${pkg}-*.crate" | head -n1)"
+            have="$(sha256sum "$repacked" | cut -d' ' -f1)"
+            want="$(sha256sum "$verified" | cut -d' ' -f1)"
+            if [[ "$have" != "$want" ]]; then
+              echo "::error::repackaged ${pkg} crate ($have) != verified crate ($want)"
+              exit 1
+            fi
+            echo "${pkg}_sha256=$have" >> "$GITHUB_OUTPUT"
+            echo "${pkg} crate matches verified artifact ($have)"
+          done
+      - name: Skip crates whose exact version is already on crates.io
         id: exists
         env:
           VERSION: ${{ needs.plan.outputs.crates_io_version }}
-          WANT_CKSUM: ${{ steps.crate.outputs.sha256 }}
+          BRIDGE_CKSUM: ${{ steps.crate.outputs.baml_bridge_sha256 }}
+          NATIVE_CKSUM: ${{ steps.crate.outputs.baml_native_sha256 }}
         run: |
           set -euo pipefail
-          # Sparse-index path for a 4+ char name is <first2>/<next2>/<name>.
-          index="$(curl -fsSL "https://index.crates.io/ba/ml/baml_bridge" || true)"
-          entry="$(printf '%s\n' "$index" | jq -c "select(.vers == \"$VERSION\")" 2>/dev/null || true)"
-          if [[ -z "$entry" ]]; then
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            echo "baml_bridge $VERSION not yet on crates.io; will publish"
-          else
-            have="$(printf '%s' "$entry" | jq -r .cksum)"
-            if [[ "$have" == "$WANT_CKSUM" ]]; then
-              echo "publish=false" >> "$GITHUB_OUTPUT"
-              echo "baml_bridge $VERSION already published with identical bytes; skipping"
+          check_crate() {
+            local pkg="$1"
+            local want_cksum="$2"
+            # Sparse-index path for a 4+ char name is <first2>/<next2>/<name>.
+            local index entry have
+            index="$(curl -fsSL "https://index.crates.io/ba/ml/${pkg}" || true)"
+            entry="$(printf '%s\n' "$index" | jq -c "select(.vers == \"$VERSION\")" 2>/dev/null || true)"
+            if [[ -z "$entry" ]]; then
+              echo "publish_${pkg}=true" >> "$GITHUB_OUTPUT"
+              echo "${pkg} $VERSION not yet on crates.io; will publish"
             else
-              echo "::error::baml_bridge $VERSION exists on crates.io with different content"
-              exit 1
+              have="$(printf '%s' "$entry" | jq -r .cksum)"
+              if [[ "$have" == "$want_cksum" ]]; then
+                echo "publish_${pkg}=false" >> "$GITHUB_OUTPUT"
+                echo "${pkg} $VERSION already published with identical bytes; skipping"
+              else
+                echo "::error::${pkg} $VERSION exists on crates.io with different content"
+                exit 1
+              fi
             fi
-          fi
+          }
+          check_crate baml_bridge "$BRIDGE_CKSUM"
+          check_crate baml_native "$NATIVE_CKSUM"
       - name: Mint crates.io trusted-publishing token
-        if: ${{ steps.exists.outputs.publish == 'true' }}
+        if: ${{ steps.exists.outputs.publish_baml_bridge == 'true' || steps.exists.outputs.publish_baml_native == 'true' }}
         id: auth
         uses: rust-lang/crates-io-auth-action@v1
-      - name: Publish baml_bridge to crates.io
-        if: ${{ steps.exists.outputs.publish == 'true' }}
+      - name: Publish Rust SDK crates to crates.io
+        if: ${{ steps.exists.outputs.publish_baml_bridge == 'true' || steps.exists.outputs.publish_baml_native == 'true' }}
         working-directory: baml_language
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          PUBLISH_BRIDGE: ${{ steps.exists.outputs.publish_baml_bridge }}
+          PUBLISH_NATIVE: ${{ steps.exists.outputs.publish_baml_native }}
         run: |
           set -euo pipefail
-          # Publish the already-verified crate; --no-verify skips a rebuild (the
-          # verifier already smoked it). No cargo-release, no git tags.
-          cargo publish -p baml_bridge --no-verify --allow-dirty
+          # Publish the already-verified crates; --no-verify skips a rebuild (the
+          # verifier already smoked them). No cargo-release, no git tags.
+          if [[ "$PUBLISH_BRIDGE" == "true" ]]; then
+            cargo publish -p baml_bridge --no-verify --allow-dirty
+          fi
+          if [[ "$PUBLISH_NATIVE" == "true" ]]; then
+            cargo publish -p baml_native --no-verify --allow-dirty
+          fi
 
   release-prerequisites-complete:
     name: All pre-manifest publishers complete
@@ -1530,7 +1563,7 @@ jobs:
       - publish-crates-io
       - publish-homebrew
       - publish-aur
-    if: ${{ always() && needs.all-builds.result == 'success' && needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
+    if: ${{ always() && needs.all-builds.result == 'success' && needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
     runs-on: ubuntu-latest
     steps:
       - name: Require every enabled immutable publisher
@@ -1610,7 +1643,7 @@ jobs:
         needs.plan.result == 'success' &&
         needs.release-prerequisites-complete.result == 'success' &&
         needs.plan.outputs.dry_run == 'false' &&
-        (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main'))
+        needs.plan.outputs.source_branch == 'main'
       }}
     runs-on: ubuntu-latest
     permissions:
@@ -1769,7 +1802,7 @@ jobs:
         needs.publish-go-sdk.result == 'success' &&
         needs.publish-pkg-boundaryml-com.result == 'success' &&
         needs.plan.outputs.dry_run == 'false' &&
-        (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main'))
+        needs.plan.outputs.source_branch == 'main'
       }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -1786,7 +1819,7 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-go@v7
         with:
-          go-version-file: baml_language/sdks/go/baml_go/go.mod
+          go-version-file: baml_language/sdks/go/baml_go/bamllib/go.mod
           cache: false
       - name: Prove installation and runtime call outside the repository
         run: |
@@ -1800,7 +1833,7 @@ jobs:
     # URL + checksum, mirror sources at the v<version> tag) from a clean
     # project — proves the whole publish chain, not just the built artifact.
     needs: [plan, publish-swift-sdk]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
     runs-on: macos-15
     steps:
       - name: Resolve, link, and run the published package
@@ -1841,7 +1874,7 @@ jobs:
   release-complete:
     name: All enabled publishers complete
     needs: [plan, release-prerequisites-complete, publish-go-sdk]
-    if: ${{ always() && needs.release-prerequisites-complete.result == 'success' && needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
+    if: ${{ always() && needs.release-prerequisites-complete.result == 'success' && needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
     runs-on: ubuntu-latest
     steps:
       - name: Require pre-manifest publishers and Go
@@ -1877,7 +1910,7 @@ jobs:
         needs.smoke-swift-release.result == 'success' &&
         needs.publish-developer-docs.result == 'success' &&
         needs.plan.outputs.dry_run == 'false' &&
-        (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main'))
+        needs.plan.outputs.source_branch == 'main'
       }}
     runs-on: ubuntu-latest
     permissions:
@@ -1919,7 +1952,7 @@ jobs:
         needs.smoke-go-release.result == 'success' &&
         needs.smoke-swift-release.result == 'success' &&
         needs.plan.outputs.dry_run == 'false' &&
-        (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main'))
+        needs.plan.outputs.source_branch == 'main'
       }}
     runs-on: ubuntu-latest
     environment: infisical-github-baml-language-release
@@ -2032,7 +2065,7 @@ jobs:
   publish-homebrew:
     name: Publish Homebrew wrapper formula
     needs: [plan, all-builds, publish-wrapper-release]
-    if: ${{ needs.plan.outputs.wrapper_changed == 'true' && needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
+    if: ${{ needs.plan.outputs.wrapper_changed == 'true' && needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
     runs-on: macos-15
     environment: infisical-github-baml-language-release
     steps:
@@ -2088,7 +2121,7 @@ jobs:
   publish-aur:
     name: Publish AUR wrapper packages
     needs: [plan, all-builds, publish-wrapper-release]
-    if: ${{ needs.plan.outputs.wrapper_changed == 'true' && needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
+    if: ${{ needs.plan.outputs.wrapper_changed == 'true' && needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
     runs-on: ubuntu-latest
     environment: infisical-github-baml-language-release
     steps:
@@ -2153,7 +2186,7 @@ jobs:
   publish-winget:
     name: Submit winget manifest update
     needs: [plan, all-builds, publish-wrapper-release]
-    if: ${{ needs.plan.outputs.wrapper_changed == 'true' && needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
+    if: ${{ needs.plan.outputs.wrapper_changed == 'true' && needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
     runs-on: ubuntu-latest
     environment: infisical-github-baml-language-release
     env:
@@ -2291,13 +2324,13 @@ jobs:
           path: dry-run
           include-hidden-files: true # AUR metadata is named .SRCINFO.
       - uses: aws-actions/configure-aws-credentials@v6
-        if: ${{ (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
+        if: ${{ needs.plan.outputs.source_branch == 'main' }}
         with:
           role-to-assume: ${{ env.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: baml-language-dry-run-${{ github.run_id }}
       - name: Upload public dry-run manifests
-        if: ${{ (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
+        if: ${{ needs.plan.outputs.source_branch == 'main' }}
         run: |
           set -euo pipefail
           aws s3 sync dry-run/manifest/v1 "s3://$PKG_BUCKET/dryrun/${{ github.run_id }}/manifest/v1" \
@@ -2433,7 +2466,7 @@ jobs:
       - run: |
           base="https://pkg.boundaryml.com/dryrun/${{ github.run_id }}/manifest/v1"
           {
-            if [[ "${{ github.ref }}" == "refs/heads/${{ github.event.repository.default_branch }}" && ( "${{ github.ref }}" == "refs/heads/canary" || "${{ github.ref }}" == "refs/heads/main" ) ]]; then
+            if [[ "${{ github.ref }}" == "refs/heads/main" ]]; then
               echo "Dry-run manifest base: $base"
             else
               echo "Dry-run files were uploaded as the dry-run-release-files workflow artifact."
@@ -2502,7 +2535,7 @@ jobs:
       - verify-release
     # Use the dispatch input so a failure in plan itself is still reportable.
     # This job must run after failed dependencies. Every production release result notifies Slack, including successful nightlies.
-    if: ${{ always() && inputs.dry_run == false && ((needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) || (needs.plan.result == 'failure' && github.ref_type == 'tag' && github.ref_name == format('baml-language-source-{0}', inputs.source_sha))) }}
+    if: ${{ always() && inputs.dry_run == false && (needs.plan.outputs.source_branch == 'main' || (needs.plan.result == 'failure' && github.ref_type == 'tag' && github.ref_name == format('baml-language-source-{0}', inputs.source_sha))) }}
     runs-on: ubuntu-latest
     environment: infisical-github-baml-language-release
     permissions:

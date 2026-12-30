@@ -715,17 +715,17 @@ function outer_caller(rounds: int) -> string throws never {
 }
 
 // ============================================================================
-// 6. Generic `baml.json.decode<T>`, `@@json.omit_nulls`, & custom JSON hooks
+// 6. Generic `baml.json.decode<T>`, `@baml.json.OmitNulls`, & custom JSON hooks
 // ============================================================================
 
 #[test]
 fn e2e_json_decode_generic_omit_nulls_and_structural_hooks() {
     let src = r#"
+@baml.json.OmitNulls
 class Inner {
     n: int,
     note: string?,
 
-    @@baml.json.OmitNulls
 }
 
 class Wrapper {
@@ -735,7 +735,7 @@ class Wrapper {
     implements baml.ToJson {
         function to_json(self) -> baml.json.json throws baml.json.SerializationError {
             // Exercises `baml._to_json_default` without infinite recursion while
-            // still honoring nested fields (and `Inner`'s `@@json.omit_nulls`).
+            // still honoring nested fields (and `Inner`'s `@baml.json.OmitNulls`).
             let base = baml._to_json_default(self);
             base
         }
@@ -1965,19 +1965,25 @@ function test_crypto_random_sap() -> string throws never {
     };
 
     let sap_parse = {
-        let _ = sap.parse<int>("42");
-        "missed"
+        let v = sap.parse<int>("42");
+        `${v}`
     } catch (_) {
         baml.errors.ParseError => "sap_parse_err",
     };
     let sap_coerce = {
-        let _ = sap.coerce<int>(42);
-        "missed"
+        let v = sap.coerce<int>(42);
+        `${v}`
     } catch (_) {
         baml.errors.ParseError => "sap_coerce_err",
     };
+    let sap_parse_err = {
+        let _ = sap.parse<int>("not_a_number");
+        "missed"
+    } catch (_) {
+        baml.errors.ParseError => "sap_parse_err",
+    };
 
-    `${digest}|${x_det},${c_det},${sys_len}|${a256_ok},${a128_ok},${cc_ok},${xcc_ok},${tamper}|${sap_parse},${sap_coerce}`
+    `${digest}|${x_det},${c_det},${sys_len}|${a256_ok},${a128_ok},${cc_ok},${xcc_ok},${tamper}|${sap_parse},${sap_coerce},${sap_parse_err}`
 }
 
 function main_test() -> string throws never {
@@ -2027,7 +2033,7 @@ function main_test() -> string throws never {
     );
     assert_eq!(
         lines[4],
-        "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824|true,true,16|true,true,true,true,dec_fail|sap_parse_err,sap_coerce_err"
+        "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824|true,true,16|true,true,true,true,dec_fail|42,42,sap_parse_err"
     );
 }
 
@@ -3318,7 +3324,7 @@ function main_test() -> CliResult {
 fn e2e_static_metadata_fidelity_from_real_baml() {
     use std::ffi::c_void;
 
-    use baml_type::{HeadDisplay, StructuralInterface, TyTemplate};
+    use baml_type::{HeadDisplay, TyTemplate};
     use bex2_abi::{StaticProgramMetadata, StaticRuntimeTables};
     use bex2_heap_types::{Object, TypeHead, Value};
 
@@ -3537,10 +3543,8 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     let eq_iface = unsafe { eq_ptr.as_ref() };
     let eq_head = unsafe { TypeHead::new(*eq_iface.type_tag(), eq_ptr.cast::<Object>()) };
     assert_eq!(eq_head.head_display_name(), "baml.ops.Equals");
-    assert_eq!(
-        *eq_iface.structural_default(),
-        Some(StructuralInterface::Equals).into()
-    );
+    assert_eq!(*eq_iface.has_default_impl(), 1);
+    assert_eq!(*eq_iface.is_tuple_compare(), 0);
 
     // 3. Recursive type alias `Tree` materialized as `TypeAliasObject`.
     let tree_ptr = program
@@ -3712,7 +3716,7 @@ fn run_baml_test_suite_from_root(
         r#"
 function __cranelift_run_tests() -> string {{
     let excludes: string[] = [{excludes_literal}];
-    let report = testing.registry().run_filtered([], [], [], excludes, 1, 30000, [], [], "off", 1.0);
+    let report = testing.registry().run_filtered([], [], [], excludes, 1, 30000, "off");
     let summary = "passed=" + report.passed.to_string()
         + " failed=" + report.failed.to_string()
         + " total=" + report.total.to_string();
@@ -3804,6 +3808,67 @@ emit_cranelift_corpus_suites! {
         cranelift_excludes = [],
         wasm_excludes = [],
         cranelift_envs = [];
+}
+
+/// Runs `baml_src/cleanup/cleanup.baml` at both `-O0` and `-O2` (with
+/// `BAML_GC_STRESS=1`) to verify lexical `baml.Cleanup` keep-alive behavior
+/// across optimization and inlining tiers.
+#[test]
+fn e2e_cleanup_keep_alive_o0_and_o2() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("baml_src");
+    let src = std::fs::read_to_string(root.join("cleanup/cleanup.baml"))
+        .expect("read cleanup/cleanup.baml");
+    let serialized = {
+        let mut db = ProjectDatabase::new();
+        let app = db.workspace(Path::new("/cranelift-cleanup-o0-o2"));
+        db.file("cleanup/cleanup.baml", &src);
+        let driver = r#"
+function __cleanup_o0_o2_driver() -> string {
+    let excludes: string[] = [];
+    let report = testing.registry().run_filtered([], [], [], excludes, 8, 30000, "off");
+    let summary = "passed=" + report.passed.to_string()
+        + " failed=" + report.failed.to_string()
+        + " total=" + report.total.to_string();
+    if (report.total == 0) {
+        throw ("NO TESTS DISCOVERED: " + summary);
+    }
+    if (report.failed > 0) {
+        let details = "";
+        for (let name in report.failed_names) {
+            details = details + "\nFAILED: " + name;
+        }
+        for (let msg in report.messages) {
+            details = details + "\n" + msg;
+        }
+        throw (summary + details);
+    }
+    summary
+}
+"#;
+        db.file("__cleanup_o0_o2_driver.baml", driver);
+        serialize_world_and_drop_db(db, app)
+    };
+
+    for (label, opts) in [("o0", O0_CHECKED), ("o2", O2)] {
+        let program = decode_and_link(&serialized, opts.opt_level);
+        let obj = compile_root(
+            &program,
+            Some(&single(
+                &program,
+                "__cleanup_o0_o2_driver",
+                "__cleanup_o0_o2_driver",
+            )),
+            &opts,
+        );
+        let exe = Exe::link(&format!("cleanup_keep_alive_{label}"), &obj);
+        let output = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
+        assert!(
+            output.status.success(),
+            "cleanup suite failed at {label}:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
 }
 
 // ============================================================================
@@ -4387,4 +4452,594 @@ function main_test() -> int {{
         "{released:?}"
     );
     assert_eq!(releases("Sink.items = xs;", "5000050000"), []);
+}
+
+#[test]
+fn e2e_typed_wildcard_match_patterns() {
+    let src = r#"
+interface Named {
+    name: string,
+}
+
+class Dog {
+    name: string,
+    bark: int,
+    implements Named {}
+}
+
+class Cat {
+    name: string,
+    lives: int,
+    implements Named {}
+}
+
+class Box {
+    value: int | string,
+}
+
+function classify_prim(v: int | string) -> int {
+    match (v) {
+        let _: int => v + 10,
+        let _: string => v.length(),
+    }
+}
+
+function classify_pet(p: Dog | Cat) -> int {
+    match (p) {
+        let _: Dog => p.bark,
+        let _: Cat => p.lives,
+    }
+}
+
+function classify_iface(x: Named | int) -> int {
+    match (x) {
+        let _: Named => x.name.length(),
+        let _: int => x,
+    }
+}
+
+function classify_nested(xs: (int | string)[], b: Box) -> int {
+    let a = match (xs) {
+        [let _: int, ..] => 100,
+        _ => 0,
+    };
+    let c = match (b) {
+        Box { value: let _: string } => 200,
+        _ => 0,
+    };
+    a + c
+}
+
+function main_test() -> string {
+    let _: int = 999;
+    let p1 = classify_prim(5);
+    let p2 = classify_prim("abc");
+    let pet1 = classify_pet(Dog { name: "Rex", bark: 7 });
+    let pet2 = classify_pet(Cat { name: "Milo", lives: 9 });
+    let if1 = classify_iface(Dog { name: "Spot", bark: 1 });
+    let if2 = classify_iface(2);
+    let n1 = classify_nested([1, "x"], Box { value: "hi" });
+    let n2 = classify_nested(["x", 1], Box { value: 42 });
+    `${p1}|${p2}|${pet1}|${pet2}|${if1}|${if2}|${n1}|${n2}`
+}
+"#;
+    let program = link_single_package(src, OptLevel::Two);
+    let pack = single(&program, "main_test", "typed_wildcard");
+    let obj = compile_root(&program, Some(&pack), &O2);
+    let exe = Exe::link("typed_wildcard", &obj);
+    assert_eq!(exe.run_ok(&[], &[]), "15|3|7|9|4|2|300|0");
+}
+
+/// Built-in pure-BAML `set<T>` (`baml.Set<T>`) and `Array.is_empty()` work
+/// end-to-end through the Cranelift AOT compiler without breaking `map.set` or
+/// `let set = ...`.
+#[test]
+fn e2e_builtin_set_and_array_is_empty() {
+    let src = r#"
+function main_test() -> string {
+    let empty_arr: int[] = [];
+    let full_arr: int[] = [1, 2];
+    let arr_ok = empty_arr.is_empty() && !full_arr.is_empty();
+
+    let a: set<int> = set.new();
+    let init_empty = a.is_empty();
+    let add1 = a.add(1);
+    let add2 = a.add(2);
+    let add1_dup = a.add(1);
+    let add3 = a.add(3);
+    let b = set.from([3, 2, 1]);
+    let eq_ok = a == b;
+
+    let c = set.from([2, 3, 4]);
+    let u = a.union(c);
+    let inter = a.intersection(c);
+    let diff = a.difference(c);
+
+    let sum = 0;
+    for (let x in u) {
+        sum += x;
+    }
+
+    let ts: set<reflect.Type> = set.new();
+    ts.add(reflect.Type.of<int>());
+    ts.add(reflect.Type.of<string>());
+    ts.add(reflect.Type.of<int>());
+
+    let m: map<string, int> = {};
+    m.set("ok", 7);
+    let set = 5;
+
+    `${arr_ok}|${init_empty}|${add1}|${add2}|${add1_dup}|${add3}|${eq_ok}|${sum}|${inter.length()}|${diff.values().join(",")}|${ts.length()}|${m.get("ok") ?? 0}|${set}|${string.from(diff)}`
+}
+"#;
+    let program = link_single_package(src, OptLevel::Two);
+    let pack = single(&program, "main_test", "main_test");
+    let exe = Exe::link(
+        "builtin_set_and_array_is_empty",
+        &compile_root(&program, Some(&pack), &O2),
+    );
+    assert_eq!(
+        exe.run_ok(&[], &[]),
+        "true|true|true|true|false|true|true|10|2|1|2|7|5|set {1}"
+    );
+}
+
+/// BEP-104 multi-package runtime E2E on Native: exercises `validate`, `lint`,
+/// `audit`, `orders`, `billing`, and `app` with default impls, explicit
+/// overrides, UFCS upstream inherent vs `.upcast<I>()`, unrelated explicit vs
+/// default `.upcast<I>()`, two default impls `.upcast<I>()`, unconstrained
+/// cross-package `<T>`, and erased `unknown`.
+#[test]
+fn e2e_default_impls_multipackage() {
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+
+    let add_pkg = |db: &mut ProjectDatabase,
+                   name: &str,
+                   kind: SourceRootKind,
+                   deps: Vec<(&str, SourceRoot)>,
+                   src: &str|
+     -> SourceRoot {
+        let dir = PathBuf::from(format!("/bep104-native-e2e/{name}"));
+        let root = db
+            .add_source_root(
+                SourceRootSpec::new(&dir, kind)
+                    .named(Name::new(name))
+                    .depending_on(
+                        deps.into_iter()
+                            .map(|(n, r)| Dependency {
+                                name: Name::new(n),
+                                root: r,
+                            })
+                            .collect(),
+                    ),
+            )
+            .expect("add_source_root");
+        db.add_or_update_file_in(root, &dir.join("main.baml"), src)
+            .expect("add_or_update_file_in");
+        root
+    };
+
+    let validate = add_pkg(
+        &mut db,
+        "validate",
+        SourceRootKind::Dependency,
+        vec![],
+        r#"
+class ValidationError { message: string }
+interface Check {
+    function check(self) -> ValidationError[] throws never;
+}
+default implements<T> Check for T {
+    function check(self) -> ValidationError[] throws never {
+        [ValidationError { message: "validate-default" }]
+    }
+}
+function check_all<T>(v: T) -> ValidationError[] throws never {
+    v.upcast<Check>().check()
+}
+"#,
+    );
+
+    let lint = add_pkg(
+        &mut db,
+        "lint",
+        SourceRootKind::Dependency,
+        vec![],
+        r#"
+class Warning { text: string }
+interface Check {
+    function check(self) -> Warning[] throws never;
+}
+default implements<T> Check for T {
+    function check(self) -> Warning[] throws never {
+        [Warning { text: "lint-default" }]
+    }
+}
+"#,
+    );
+
+    let audit = add_pkg(
+        &mut db,
+        "audit",
+        SourceRootKind::Dependency,
+        vec![],
+        r#"
+interface MyCheck {
+    function check(self) -> bool throws never;
+}
+"#,
+    );
+
+    let orders = add_pkg(
+        &mut db,
+        "orders",
+        SourceRootKind::Dependency,
+        vec![("audit", audit)],
+        r#"
+class Order { id: string }
+class CustomOrder {
+    id: string,
+    function check(self) -> bool throws never { self.id == "ok" }
+}
+class Invoice {
+    id: string,
+    implements audit.MyCheck {
+        function check(self) -> bool throws never { self.id == "inv" }
+    }
+}
+"#,
+    );
+
+    let billing = add_pkg(
+        &mut db,
+        "billing",
+        SourceRootKind::Dependency,
+        vec![("validate", validate)],
+        r#"
+class Money {
+    cents: int,
+    implements validate.Check {
+        function check(self) -> validate.ValidationError[] throws never {
+            [validate.ValidationError { message: `money-explicit:${self.cents}` }]
+        }
+    }
+}
+"#,
+    );
+
+    let app = add_pkg(
+        &mut db,
+        "app",
+        SourceRootKind::Workspace,
+        vec![
+            ("orders", orders),
+            ("billing", billing),
+            ("validate", validate),
+            ("lint", lint),
+            ("audit", audit),
+        ],
+        r#"
+function erased_validate(u: unknown) -> string throws never {
+    u.upcast<validate.Check>().check()[0].message
+}
+function erased_lint(u: unknown) -> string throws never {
+    u.upcast<lint.Check>().check()[0].text
+}
+function main_test() -> string throws never {
+    let order = orders.Order { id: "o1" };
+    let money = billing.Money { cents: 42 };
+    let custom = orders.CustomOrder { id: "ok" };
+    let inv = orders.Invoice { id: "inv" };
+
+    let r1 = order.upcast<validate.Check>().check()[0].message;
+    let r2 = order.upcast<lint.Check>().check()[0].text;
+    let r3 = money.upcast<validate.Check>().check()[0].message;
+    let r4 = validate.check_all(order)[0].message;
+    let r5 = validate.check_all(money)[0].message;
+    let r6 = orders.CustomOrder.check(custom);
+    let r7 = custom.upcast<validate.Check>().check()[0].message;
+    let r8 = inv.upcast<audit.MyCheck>().check();
+    let r9 = inv.upcast<validate.Check>().check()[0].message;
+    let r10 = erased_validate(order);
+    let r11 = erased_validate(money);
+    let r12 = erased_lint(money);
+    `${r1}|${r2}|${r3}|${r4}|${r5}|${r6}|${r7}|${r8}|${r9}|${r10}|${r11}|${r12}`
+}
+"#,
+    );
+
+    let serialized = serialize_world_and_drop_db(db, app);
+    let program = decode_and_link(&serialized, OptLevel::Two);
+    let pack = single(&program, "main_test", "default_impls_multipackage");
+    let exe = Exe::link(
+        "default_impls_multipackage",
+        &compile_root(&program, Some(&pack), &O2),
+    );
+    assert_eq!(
+        exe.run_ok(&[], &[]),
+        "validate-default|lint-default|money-explicit:42|validate-default|money-explicit:42|true|validate-default|true|validate-default|validate-default|money-explicit:42|lint-default"
+    );
+}
+
+#[test]
+fn e2e_default_impl_generic_bound_on_unknown_and_int() {
+    let source = r#"
+interface Marker {
+    function mark(self) -> string throws never;
+}
+
+default implements<T> Marker for T {
+    function mark(self) -> string throws never {
+        "marked"
+    }
+}
+
+interface Check {
+    function check(self) -> string throws never;
+}
+
+class Box<T> {
+    value: T,
+}
+
+implements<T extends Marker> Check for Box<T> {
+    function check(self) -> string throws never {
+        `box:${self.value.upcast<Marker>().mark()}`
+    }
+}
+
+function run_check(c: Check) -> string throws never {
+    c.check()
+}
+
+function main_test() -> string throws never {
+    let u: unknown = 42;
+    let b_unknown = Box<unknown> { value: u };
+    let b_int = Box<int> { value: 7 };
+    let r1 = run_check(b_unknown);
+    let r2 = run_check(b_int);
+    let impl_u = reflect.Type.of<Box<unknown>>().implements(reflect.Type.of<Check>());
+    let impl_i = reflect.Type.of<Box<int>>().implements(reflect.Type.of<Check>());
+    `${r1}|${r2}|${impl_u}|${impl_i}`
+}
+"#;
+
+    let mut db = ProjectDatabase::new();
+    let root = db.workspace(Path::new("/default-impl-generic-bound"));
+    db.file("main.baml", source);
+    let serialized = serialize_world_and_drop_db(db, root);
+
+    // Run at O0 (forces runtime `RuntimeTypeContext::rule_applies` virtual dispatch)
+    // and O2 (exercises devirtualize + inlining).
+    for (label, opt, cc_opts) in [
+        ("default_impl_bound_o0", OptLevel::Zero, &O0_CHECKED),
+        ("default_impl_bound_o2", OptLevel::Two, &O2),
+    ] {
+        let program = decode_and_link(&serialized, opt);
+        let pack = single(&program, "main_test", label);
+        let exe = Exe::link(label, &compile_root(&program, Some(&pack), cc_opts));
+        assert_eq!(
+            exe.run_ok(&[], &[]),
+            "box:marked|box:marked|true|true",
+            "mismatch at {label}"
+        );
+    }
+}
+
+#[test]
+fn e2e_inline_functions_multipackage_o0_vs_o2() {
+    use std::path::Path;
+
+    use baml_base::{Dependency, Name, SourceRoot, SourceRootKind};
+    use baml_db::{ProjectDatabase, SourceRootSpec};
+
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let add_pkg = |db: &mut ProjectDatabase,
+                   name: &str,
+                   kind: SourceRootKind,
+                   deps: Vec<(&str, SourceRoot)>,
+                   src: &str|
+     -> SourceRoot {
+        let dir = Path::new("/bep105-pkgs").join(name);
+        let root = db
+            .add_source_root(
+                SourceRootSpec::new(&dir, kind)
+                    .named(Name::new(name))
+                    .depending_on(
+                        deps.into_iter()
+                            .map(|(n, r)| Dependency {
+                                name: Name::new(n),
+                                root: r,
+                            })
+                            .collect(),
+                    ),
+            )
+            .expect("add_source_root");
+        db.add_or_update_file_in(root, &dir.join(format!("{name}.baml")), src)
+            .expect("add_or_update_file_in");
+        root
+    };
+
+    let lib_a = add_pkg(
+        &mut db,
+        "lib_a",
+        SourceRootKind::Dependency,
+        vec![],
+        r#"
+// Regular helper containing site tokens: MUST stay pinned to `lib_a` at BOTH -O0 and -O2!
+function regular_origin() -> (string, string, reflect.Package) throws never {
+    (`${__FILE__}:${__LINE__}:${__FUNCTION__}`, __PACKAGE_NAME__, reflect.Package.current())
+}
+
+function lib_a_pkg() -> reflect.Package throws never {
+    reflect.Package.current()
+}
+
+// Private helper called by an exported `inline function`: works across packages.
+function _format_site(tag: string, file: string, line: int, func: string, pkg_name: string, pkg: reflect.Package) -> (string, string, reflect.Package) throws never {
+    (`${tag}|${file}:${line}|${func}`, pkg_name, pkg)
+}
+
+inline function leaf_site(tag: string) -> (string, string, reflect.Package) throws never {
+    _format_site(tag, __FILE__, __LINE__, __FUNCTION__, __PACKAGE_NAME__, reflect.Package.current())
+}
+"#,
+    );
+
+    let lib_b = add_pkg(
+        &mut db,
+        "lib_b",
+        SourceRootKind::Dependency,
+        vec![("lib_a", lib_a)],
+        r#"
+// Cross-package `inline -> inline` wrapper: pre-flattened into `lib_b`'s `.bmeta`
+// while keeping site tokens deferred until `app`'s call site!
+inline function mid_site(tag: string) -> (string, string, reflect.Package) throws never {
+    lib_a.leaf_site(tag)
+}
+"#,
+    );
+
+    let app = add_pkg(
+        &mut db,
+        "app",
+        SourceRootKind::Workspace,
+        vec![("lib_a", lib_a), ("lib_b", lib_b)],
+        r#"
+function main_test() -> string throws never {
+    let reg = lib_a.regular_origin();
+    let expected_inline_line = __LINE__ + 1;
+    let inl = lib_b.mid_site("HOP");
+    let expected_inl = `HOP|app.baml:${expected_inline_line}|main_test`;
+    assert.equal(inl.0, expected_inl);
+    assert.equal(inl.1, "app");
+    assert.equal(inl.1, __PACKAGE_NAME__);
+    assert.equal(inl.2, reflect.Package.current());
+    assert.equal(reg.0, "lib_a.baml:4:regular_origin");
+    assert.equal(reg.1, "lib_a");
+    assert.equal(reg.2, lib_a.lib_a_pkg());
+    assert.is_true(reg.2 != reflect.Package.current());
+    `${reg.0}@${reg.1}::${inl.0}@${inl.1}`
+}
+"#,
+    );
+
+    let serialized = serialize_world_and_drop_db(db, app);
+    let mut outputs = Vec::new();
+    let o0_opts = options(OptLevel::Zero, RuntimeProfile::Release, false);
+    for (opt, cl_opt, suffix) in [(OptLevel::Zero, &o0_opts, "o0"), (OptLevel::Two, &O2, "o2")] {
+        let program = decode_and_link(&serialized, opt);
+        let name = format!("inline_multipackage_{suffix}");
+        let pack = single(&program, "main_test", &name);
+        let exe = Exe::link(&name, &compile_root(&program, Some(&pack), cl_opt));
+        outputs.push(exe.run_ok(&[], &[]));
+    }
+    assert_eq!(
+        outputs[0], outputs[1],
+        "-O0 and -O2 must produce identical output"
+    );
+    assert_eq!(
+        outputs[0],
+        "lib_a.baml:4:regular_origin@lib_a::HOP|app.baml:5|main_test@app"
+    );
+}
+
+/// True 3-hop transitive inline chain (`app -> lib_b -> lib_a`) where `app`
+/// does NOT directly depend on `lib_a`, verifying single-hop pre-flattening in
+/// `lib_b`'s `.bmeta` and private helper calls into `lib_a` at `-O0` and `-O2`.
+#[test]
+fn e2e_inline_functions_three_hop_transitive_no_direct_dep() {
+    use std::path::Path;
+
+    use baml_base::{Dependency, Name, SourceRoot, SourceRootKind};
+    use baml_db::{ProjectDatabase, SourceRootSpec};
+
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let add_pkg = |db: &mut ProjectDatabase,
+                   name: &str,
+                   kind: SourceRootKind,
+                   deps: Vec<(&str, SourceRoot)>,
+                   src: &str|
+     -> SourceRoot {
+        let dir = Path::new("/bep105-3hop").join(name);
+        let root = db
+            .add_source_root(
+                SourceRootSpec::new(&dir, kind)
+                    .named(Name::new(name))
+                    .depending_on(
+                        deps.into_iter()
+                            .map(|(n, r)| Dependency {
+                                name: Name::new(n),
+                                root: r,
+                            })
+                            .collect(),
+                    ),
+            )
+            .expect("add_source_root");
+        db.add_or_update_file_in(root, &dir.join(format!("{name}.baml")), src)
+            .expect("add_or_update_file_in");
+        root
+    };
+
+    let lib_a = add_pkg(
+        &mut db,
+        "lib_a",
+        SourceRootKind::Dependency,
+        vec![],
+        r#"
+function _priv_tag(tag: string, file: string, line: int, func: string) -> string throws never {
+    `${tag}@${file}:${line}#${func}`
+}
+
+inline function leaf_tag(tag: string) -> (string, string, reflect.Package) throws never {
+    (_priv_tag(tag, __FILE__, __LINE__, __FUNCTION__), __PACKAGE_NAME__, reflect.Package.current())
+}
+"#,
+    );
+
+    let lib_b = add_pkg(
+        &mut db,
+        "lib_b",
+        SourceRootKind::Dependency,
+        vec![("lib_a", lib_a)],
+        r#"
+inline function mid_tag(tag: string) -> (string, string, reflect.Package) throws never {
+    lib_a.leaf_tag(tag)
+}
+"#,
+    );
+
+    // `app` depends ONLY on `lib_b` — NOT `lib_a`!
+    let app = add_pkg(
+        &mut db,
+        "app",
+        SourceRootKind::Workspace,
+        vec![("lib_b", lib_b)],
+        r#"
+function main_test() -> string throws never {
+    let expected_line = __LINE__ + 1;
+    let res = lib_b.mid_tag("TRANSITIVE");
+    assert.equal(res.0, `TRANSITIVE@app.baml:${expected_line}#main_test`);
+    assert.equal(res.1, "app");
+    assert.equal(res.2, reflect.Package.current());
+    res.0
+}
+"#,
+    );
+
+    let serialized = serialize_world_and_drop_db(db, app);
+    let mut outputs = Vec::new();
+    let o0_opts = options(OptLevel::Zero, RuntimeProfile::Release, false);
+    for (opt, cl_opt, suffix) in [(OptLevel::Zero, &o0_opts, "o0"), (OptLevel::Two, &O2, "o2")] {
+        let program = decode_and_link(&serialized, opt);
+        let name = format!("inline_3hop_{suffix}");
+        let pack = single(&program, "main_test", &name);
+        let exe = Exe::link(&name, &compile_root(&program, Some(&pack), cl_opt));
+        outputs.push(exe.run_ok(&[], &[]));
+    }
+    assert_eq!(outputs[0], outputs[1]);
+    assert_eq!(outputs[0], "TRANSITIVE@app.baml:4#main_test");
 }

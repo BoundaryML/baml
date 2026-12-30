@@ -22,10 +22,7 @@ use std::{
 use baml_compiler2_hir_ty::{facts::Facts, layout};
 use baml_type::{DeclName, Freshness, Literal, ParamTy, Ty, normalize::TypeContext as _, typetag};
 
-use super::{
-    contract::{Site, constant_ty},
-    scalar_replace::terminator_destination,
-};
+use super::contract::{Site, constant_ty};
 use crate::{
     BcuLookup, BinOp, BlockId, Constant, DeclRuntimeTy, IntrinsicOp, Local, MirFunctionBody,
     Operand, Place, Rvalue, StatementKind, SwitchKey, Terminator, TypeTest, UnaryOp,
@@ -180,6 +177,18 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
                 Member::All(parts) => parts.iter().any(|part| self.reads_at(*part, ty)),
                 own => slots.iter().all(unknown) && self.length(own) == Some(slots.len()),
             },
+            DeclRuntimeTy::Interface(name, args, assoc) => {
+                use baml_type::normalize::TypeContext as _;
+                let iface = baml_type::Interface {
+                    name: name.clone(),
+                    generics: args.iter().map(Ty::from).collect(),
+                    associated_types: assoc
+                        .iter()
+                        .map(|(n, t)| (n.clone(), Ty::from(t)))
+                        .collect(),
+                };
+                self.facts.interface_has_unconditional_default(&iface)
+            }
             _ => false,
         }
     }
@@ -1304,7 +1313,9 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                 ..
             } => self.switch(&known, discriminant, arms, *otherwise),
             _ => {
-                if let Some(Place::Local(destination)) = terminator_destination(terminator) {
+                if let Some(Place::Local(destination)) =
+                    baml_bcu::mir::passes::call_destination(terminator)
+                {
                     known.write(&self.numbered, *destination);
                 }
                 terminator

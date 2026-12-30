@@ -62,7 +62,7 @@ export const bcsPageOutline = v.object({
 
 export default defineSchema({
   // ─────────────────────────────────────────────────────────────────────────
-  // USERS (GitHub OAuth or passkey auth)
+  // USERS (GitHub sign-in)
   // ─────────────────────────────────────────────────────────────────────────
   users: defineTable({
     name: v.string(),

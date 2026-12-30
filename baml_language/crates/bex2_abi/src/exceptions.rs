@@ -1026,14 +1026,18 @@ impl OSWorker {
         self.set_exception_with_context(live_val, ctx);
     }
 
-    /// Rethrows `value` with its existing `context` (synthesizing a fresh
-    /// `Context` only if `context` is unexpectedly null).
+    /// Rethrows `value` with its existing `context` when `context` still describes
+    /// `value` (matching BEP-042: a reassigned catch binding is a new throw).
     pub fn rethrow_exception(&mut self, value: Value, context: Value) {
         if !context.is_null() {
-            self.set_exception_with_context(value, context);
-        } else {
-            self.raise_exception(value);
+            let matches_ctx = unsafe { read_instance_field(context, 0) }
+                .is_none_or(|ctx_err| ctx_err.to_words() == value.to_words());
+            if matches_ctx {
+                self.set_exception_with_context(value, context);
+                return;
+            }
         }
+        self.raise_exception(value);
     }
 
     /// Allocates a typed `baml.panics.*` instance and raises it with context.

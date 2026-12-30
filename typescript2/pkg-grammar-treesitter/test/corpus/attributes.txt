@@ -3,11 +3,17 @@ field attributes: plain, dotted, argumentless
 ==================
 
 class AttributeVariety {
-  a string @skip
-  b string @description("desc") @alias("alt")
-  c string @stream.done
-  d string @stream.not_null
-  e string @stream.with_state
+  @skip
+  a string
+  @description("desc")
+  @alias("alt")
+  b string
+  @stream.done
+  c string
+  @stream.not_null
+  d string
+  @stream.with_state
+  e string
 }
 
 ---
@@ -17,16 +23,13 @@ class AttributeVariety {
     (identifier)
     (class_body
       (field_declaration
-        (identifier)
-        (type_path
-          (identifier))
         (attribute
           (attribute_name
-            (identifier))))
-      (field_declaration
+            (identifier)))
         (identifier)
         (type_path
-          (identifier))
+          (identifier)))
+      (field_declaration
         (attribute
           (attribute_name
             (identifier))
@@ -36,78 +39,81 @@ class AttributeVariety {
           (attribute_name
             (identifier))
           (attribute_arguments
-            (string))))
-      (field_declaration
+            (string)))
         (identifier)
         (type_path
-          (identifier))
+          (identifier)))
+      (field_declaration
         (attribute
           (attribute_name
             (identifier)
-            (identifier))))
-      (field_declaration
+            (identifier)))
         (identifier)
         (type_path
-          (identifier))
+          (identifier)))
+      (field_declaration
         (attribute
           (attribute_name
             (identifier)
-            (identifier))))
-      (field_declaration
+            (identifier)))
         (identifier)
         (type_path
-          (identifier))
+          (identifier)))
+      (field_declaration
         (attribute
           (attribute_name
             (identifier)
-            (identifier)))))))
+            (identifier)))
+        (identifier)
+        (type_path
+          (identifier))))))
 
 ==================
-block attributes on class and enum
+attributes on class and enum
 ==================
 
+@stream.done
+@dynamic
+@alias("AKA")
 class Foo2 {
   something int
-  @@stream.done
-  @@dynamic
-  @@alias("AKA")
 }
 
+@dynamic
 enum Job {
   SoftwareEngineer
-  @@dynamic
 }
 
 ---
 
 (source_file
   (class_declaration
+    (attribute
+      (attribute_name
+        (identifier)
+        (identifier)))
+    (attribute
+      (attribute_name
+        (identifier)))
+    (attribute
+      (attribute_name
+        (identifier))
+      (attribute_arguments
+        (string)))
     (identifier)
     (class_body
       (field_declaration
         (identifier)
         (type_path
-          (identifier)))
-      (block_attribute
-        (attribute_name
-          (identifier)
-          (identifier)))
-      (block_attribute
-        (attribute_name
-          (identifier)))
-      (block_attribute
-        (attribute_name
-          (identifier))
-        (attribute_arguments
-          (string)))))
+          (identifier)))))
   (enum_declaration
+    (attribute
+      (attribute_name
+        (identifier)))
     (identifier)
     (enum_body
       (enum_variant
-        (identifier))
-      (block_attribute
-        (attribute_name
-          (identifier))))))
+        (identifier)))))
 
 ==================
 comments: line, block, header, doc

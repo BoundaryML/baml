@@ -4,14 +4,11 @@
 //! The traits are in the same modules as the types. A class with a trait gets a
 //! module of its own for it, with the items of the class in the same place.
 
-use std::collections::BTreeSet;
-
 use proc_macro2::{Ident, TokenStream};
-use quote::{format_ident, quote};
+use quote::quote;
 
 use super::{
     Module,
-    common::runtime_reexports,
     plan::{CallMode, Plan, RustFn, StdCrate, Throws, TraitOwner},
     types::{owned_ty, rooted_ty, signature},
 };
@@ -19,61 +16,54 @@ use crate::ident::rust_ident;
 
 #[derive(Default)]
 struct Content<'a> {
-    /// The types that are directly in this module.
-    types: BTreeSet<&'a str>,
+    /// Whether `std_common_bindings` has this module.
+    is_common: bool,
     functions: Option<(&'a TraitOwner, &'a [RustFn])>,
 }
 
 pub(super) fn emit(plan: &Plan, std_crate: &StdCrate) -> TokenStream {
     let mut root: Module<Content<'_>> = Module::default();
-    for path in plan.types.keys() {
-        root.at(&path.modules).types.insert(&path.name);
-    }
     for (owner, functions) in &std_crate.traits {
         let mut module = owner.modules().to_vec();
         if let TraitOwner::Class { path, .. } = owner {
             module.push(path.name.clone());
         }
+        for end in 0..=module.len() {
+            root.at(&module[..end]).is_common = is_common(plan, &module[..end]);
+        }
         root.at(&module).functions = Some((owner, functions));
     }
-
-    let reexports = runtime_reexports(plan);
-    let modules = root.emit(&quote! { ::std_common_bindings }, &emit_module);
-    quote! {
-        #[doc(hidden)]
-        pub use ::std_common_bindings::__rt;
-
-        pub use ::std_common_bindings::{
-            #(#reexports,)*
-            AsyncGcThrow, AsyncPanic, GcThrow, OwnedPanic, OwnedThrow, Panic
-        };
-
-        #modules
-    }
+    root.emit(&quote! { ::std_common_bindings }, &emit_module)
 }
 
+/// Whether there is a type in `module`, or a class that is the module.
+fn is_common(plan: &Plan, module: &[String]) -> bool {
+    plan.types.keys().any(|path| {
+        path.modules.starts_with(module)
+            || module
+                .split_last()
+                .is_some_and(|(name, parents)| *name == path.name && parents == path.modules)
+    })
+}
+
+/// A module that is here hides the one that the glob import has, so it gets
+/// everything of that one too.
 fn emit_module(module: &Module<Content<'_>>, common: &TokenStream) -> TokenStream {
-    let types = module
+    let reexport = module
         .content
-        .types
-        .iter()
-        .filter(|name| !module.modules.contains_key(**name))
-        .map(|name| rust_ident(name));
-    let functions = module.content.functions.map(|(owner, functions)| {
-        let class = matches!(owner, TraitOwner::Class { .. }).then(|| {
-            quote! { pub use #common::*; }
-        });
+        .is_common
+        .then(|| quote! { pub use #common::*; });
+    let items = module.content.functions.map(|(owner, functions)| {
         let errors = functions.iter().filter_map(error_enum);
         let trait_def = trait_def(owner, functions);
         quote! {
-            #class
             #(#errors)*
             #trait_def
         }
     });
     quote! {
-        #(pub use #common::#types;)*
-        #functions
+        #reexport
+        #items
     }
 }
 
@@ -119,57 +109,17 @@ fn error_enum(function: &RustFn) -> Option<TokenStream> {
         _ => quote! { #root::OwnedPanic },
     };
 
-    // Only a task that works with BAML objects also needs the operation.
-    let is_async = mode == CallMode::GcAsync;
-    let prefix = if is_async { "Async" } else { "" };
-    let to_raw_trait = format_ident!("__{}ToRawVal", prefix);
-    let throw_trait = format_ident!("__{}IntoThrownRawVal", prefix);
-    let prefix = if is_async { "async_" } else { "" };
-    let to_raw = format_ident!("{}to_raw", prefix);
-    let into_thrown_raw = format_ident!("{}into_thrown_raw", prefix);
-    let op_param = is_async.then(|| quote! { , op_ptr: *mut ::core::ffi::c_void });
-    let op_arg = is_async.then(|| quote! { , op_ptr });
-    let hidden_lifetime = mode.is_gc().then(|| quote! { <'_> });
-
+    let is_async = (mode == CallMode::GcAsync).then(|| quote! { async });
     Some(quote! {
         #[derive(Debug)]
         pub enum #ident #lifetime {
-            #(#names(#types),)*
             Panic(#panic),
+            #(#names(#types),)*
         }
-
-        #(
-            impl #lifetime ::core::convert::From<#types> for #ident #lifetime {
-                fn from(err: #types) -> Self {
-                    Self::#names(err)
-                }
-            }
-        )*
-        impl #lifetime ::core::convert::From<#panic> for #ident #lifetime {
-            fn from(panic: #panic) -> Self {
-                Self::Panic(panic)
-            }
-        }
-
-        unsafe impl ::baml_native_rt::__glue::#throw_trait for #ident #hidden_lifetime {
-            unsafe fn #into_thrown_raw(
-                self,
-                ctx: *mut ::baml_native_rt::BamlCtx
-                #op_param
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                match self {
-                    #(
-                        Self::#names(err) => (
-                            unsafe { ::baml_native_rt::__glue::#to_raw_trait::#to_raw(err, ctx #op_arg) },
-                            false,
-                        ),
-                    )*
-                    Self::Panic(panic) => unsafe {
-                        ::baml_native_rt::__glue::#throw_trait::#into_thrown_raw(panic, ctx #op_arg)
-                    }
-                }
-            }
-        }
+        ::baml_native_rt::__std_errors!(
+            #is_async #ident #lifetime,
+            [Panic as #panic, #(#names as #types),*]
+        );
     })
 }
 

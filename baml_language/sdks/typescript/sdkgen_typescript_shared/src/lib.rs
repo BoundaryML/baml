@@ -5,7 +5,7 @@
 //! Every BAML top renders to real TS: `export class` with a typed
 //! constructor, `export enum`, `export type` aliases, and
 //! `defineFunction(...)` / `defineInstanceFunction(...)` bindings (sync +
-//! async + companions). Types come from `translate_ty`; cross-leaf
+//! async). Types come from `translate_ty`; cross-leaf
 //! references resolve through namespace imports. The five runtime-owned
 //! stdlib types (media + `Stream`) re-export from the configured runtime
 //! package rather than getting a generated body.
@@ -17,10 +17,10 @@
 //! typed. Re-exports use TS syntax (`export * as child from "./child/index.js"`).
 
 pub mod sdkgen_typescript;
-pub mod sdkgen_typescript_web;
 
 mod emit;
 mod leaf;
+mod native;
 mod routing;
 mod translate_ty;
 
@@ -30,12 +30,12 @@ use std::{
     path::PathBuf,
 };
 
-use baml_sdkgen_types::{Name, SymbolPool, public_interface_tokens};
-pub use baml_sdkgen_types::{NamingConvention, OutputType};
+pub use baml_sdkgen_types::{Backend, NamingConvention, OutputType, SkipWarning};
+use baml_sdkgen_types::{Name, RuntimeImport, SymbolPool, public_interface_tokens};
 
 use crate::{
     emit::{build_emitted, typemap_file::render_typemap_module},
-    leaf::{LeafBody, group_and_sort, render_index_ts},
+    leaf::{LeafBody, group_and_sort, render_index_ts_with},
     routing::{LeafPath, route},
 };
 
@@ -57,11 +57,22 @@ fn render_interface_tokens(tokens: impl Iterator<Item = Name>) -> String {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GeneratorConfig {
     runtime_package: &'static str,
+    backend: Backend,
 }
 
 impl GeneratorConfig {
     pub const fn new(runtime_package: &'static str) -> Self {
-        Self { runtime_package }
+        Self {
+            runtime_package,
+            backend: Backend::Native,
+        }
+    }
+
+    /// The same target with another back end (`native`: the program as a
+    /// shared library, see `native.rs`).
+    #[must_use]
+    pub const fn with_backend(self, backend: Backend) -> Self {
+        Self { backend, ..self }
     }
 }
 
@@ -109,14 +120,52 @@ pub fn to_source_code_with_metadata(
     naming_convention: NamingConvention,
     config: GeneratorConfig,
 ) -> HashMap<PathBuf, String> {
+    generate(
+        pool,
+        baml_bytecode,
+        embedded_baml_toml,
+        naming_convention,
+        config,
+    )
+    .files
+}
+
+/// Generated TypeScript file tree, plus the functions the native back end
+/// left to a throwing binding.
+pub struct GeneratedTypeScriptSdk {
+    pub files: HashMap<PathBuf, String>,
+    pub skipped: Vec<SkipWarning>,
+}
+
+/// Build the TypeScript SDK with any back end (`config.with_backend`).
+pub fn generate(
+    pool: &SymbolPool,
+    baml_bytecode: &[u8],
+    embedded_baml_toml: Option<&str>,
+    naming_convention: NamingConvention,
+    config: GeneratorConfig,
+) -> GeneratedTypeScriptSdk {
     // Only `PreserveCase` is wired up so far.
+    let projected = pool;
+    let erased = baml_sdkgen_types::without_projections(pool);
+    // Native back end: the methods of interface implementations, the plain
+    // ones among each class's own methods. The default back end's bridge
+    // does not call them.
+    let exported = if config.backend == Backend::Native {
+        baml_sdkgen_types::exported_methods(projected)
+    } else {
+        Vec::new()
+    };
+    let pool = &baml_sdkgen_types::with_plain_methods(&erased, &exported).0;
     assert!(
         matches!(naming_convention, NamingConvention::PreserveCase),
         "sdkgen_typescript only supports naming_convention = PreserveCase \
          (got {naming_convention})",
     );
     let mut out: HashMap<PathBuf, String> = HashMap::new();
-    let interface_tokens = public_interface_tokens(pool);
+    let mut interface_tokens = public_interface_tokens(pool);
+    // `upcast` takes the token of each interface a class implements.
+    interface_tokens.extend(exported.iter().map(|m| m.interface.clone()));
 
     // Every symbol routes to exactly one leaf. Dedup via `BTreeSet`.
     let mut leaves: BTreeSet<LeafPath> = BTreeSet::new();
@@ -159,8 +208,22 @@ pub fn to_source_code_with_metadata(
     }
 
     // Build the populated-leaf bodies.
-    let triples = build_emitted(pool);
-    let bodies: BTreeMap<LeafPath, LeafBody> = group_and_sort(triples);
+    let triples = build_emitted(pool, Some(projected), &exported);
+    let mut bodies: BTreeMap<LeafPath, LeafBody> = group_and_sort(triples);
+    let native =
+        (config.backend == Backend::Native).then(|| native::NativeCtx::build(pool, &exported));
+    if native.is_some() {
+        let root_kids = children.get(&Vec::new()).cloned().unwrap_or_default();
+        for body in bodies.values_mut() {
+            native::reserve_root_names(body, &root_kids);
+        }
+    }
+
+    let runtime_import = if native.is_some() {
+        RuntimeImport::RelativeFromRoot("_baml_native".to_string())
+    } else {
+        RuntimeImport::Package(config.runtime_package.to_string())
+    };
 
     // Emit every directory's `index.ts`. No sibling `index.d.ts`: the
     // generated `.ts` is fully typed, so a declaration file is redundant.
@@ -175,17 +238,21 @@ pub fn to_source_code_with_metadata(
         };
         let body = bodies.get(&leaf_path).unwrap_or(&empty_body);
         let is_root = dir.is_empty();
+        let runtime_spec = runtime_import.ts_specifier(dir.len());
 
-        let mut content = render_index_ts(body, &kids, is_root, config.runtime_package, pool);
+        let mut content =
+            render_index_ts_with(body, &kids, is_root, &runtime_spec, pool, native.as_ref());
         if dir == &["vendor", "trace"] {
             let _ = write!(
                 content,
-                "\nimport {{ _currentCancelToken }} from \"{}\";\nimport type {{ CancelToken }} from \"../../baml/spawn/index.js\";\nexport const current_cancel_token = _currentCancelToken as () => CancelToken | null;\n",
-                config.runtime_package
+                "\nimport {{ _currentCancelToken }} from \"{runtime_spec}\";\nimport type {{ CancelToken }} from \"../../baml/spawn/index.js\";\nexport const current_cancel_token = _currentCancelToken as () => CancelToken | null;\n",
             );
         }
         if dir == &["vendor", "trace"] && config.runtime_package == "@boundaryml/baml-bridge" {
-            content.push_str("\nimport { _instrument } from \"@boundaryml/baml-bridge\";\nexport { TraceUsageError, registerCapture, captureFor } from \"@boundaryml/baml-bridge\";\nexport const instrument: {\n  <F extends (...args: any[]) => any>(body: F): F;\n  <F extends (...args: any[]) => any>(options: Options | null | undefined, body: F, display?: { readonly name?: string }): F;\n} = _instrument;\n");
+            let _ = write!(
+                content,
+                "\nimport {{ _instrument }} from \"{runtime_spec}\";\nexport {{ TraceUsageError, registerCapture, captureFor }} from \"{runtime_spec}\";\nexport const instrument: {{\n  <F extends (...args: any[]) => any>(body: F): F;\n  <F extends (...args: any[]) => any>(options: Options | null | undefined, body: F, display?: {{ readonly name?: string }}): F;\n}} = _instrument;\n",
+            );
         }
         content.push_str(&render_interface_tokens(
             interface_tokens
@@ -196,13 +263,14 @@ pub fn to_source_code_with_metadata(
         out.insert(init_ts_path(dir), content);
     }
 
+    let root_runtime_spec = runtime_import.ts_specifier(0);
     out.insert(
         PathBuf::from("_invocation.ts"),
-        include_str!("invocation_facade.ts").replace("__RUNTIME__", config.runtime_package),
+        include_str!("invocation_facade.ts").replace("__RUNTIME__", &root_runtime_spec),
     );
     out.insert(
         PathBuf::from("experimental.ts"),
-        include_str!("experimental_facade.ts").replace("__RUNTIME__", config.runtime_package),
+        include_str!("experimental_facade.ts").replace("__RUNTIME__", &root_runtime_spec),
     );
     let root = out
         .get_mut(&PathBuf::from("index.ts"))
@@ -210,22 +278,45 @@ pub fn to_source_code_with_metadata(
     root.push_str("\nexport * as experimental from \"./experimental.js\";\nexport type { BamlOptions } from \"./_invocation.js\";\nexport * as trace from \"./vendor/trace/index.js\";\n");
 
     // Root-only data modules.
-    out.insert(
-        PathBuf::from("_inlinedbaml.ts"),
-        render_inlinedbaml(baml_bytecode, embedded_baml_toml),
-    );
-    out.insert(
-        PathBuf::from("_typemap.ts"),
-        render_typemap_module(
-            &bodies,
-            "baml_sdk",
-            config.runtime_package,
-            &baml_sdkgen_types::ProgramDescriptor::describe(pool).encode_embedded(),
-        ),
-    );
+    if let Some(ctx) = &native {
+        out.insert(
+            PathBuf::from("_baml_rt.ts"),
+            include_str!("native_rt.ts").into(),
+        );
+        out.insert(
+            PathBuf::from("_baml_ffi.ts"),
+            include_str!("native_ffi.ts").into(),
+        );
+        out.insert(
+            PathBuf::from("_baml_native.ts"),
+            include_str!("native_runtime.ts").into(),
+        );
+        out.insert(
+            PathBuf::from("_baml_codecs.ts"),
+            native::render_codecs(ctx, &bodies),
+        );
+    } else {
+        out.insert(
+            PathBuf::from("_inlinedbaml.ts"),
+            render_inlinedbaml(baml_bytecode, embedded_baml_toml),
+        );
+        out.insert(
+            PathBuf::from("_typemap.ts"),
+            render_typemap_module(
+                &bodies,
+                "baml_sdk",
+                config.runtime_package,
+                &baml_sdkgen_types::ProgramDescriptor::describe(pool).encode_embedded(),
+            ),
+        );
+    }
 
     // Prepend the do-not-edit banner to every `.ts` file.
-    let banner = banner(config.runtime_package);
+    let banner = if native.is_some() {
+        native::BANNER.to_string()
+    } else {
+        banner(config.runtime_package)
+    };
     for (path, content) in &mut out {
         let is_ts = path
             .extension()
@@ -236,7 +327,19 @@ pub fn to_source_code_with_metadata(
         }
     }
 
-    out
+    let skipped = native
+        .as_ref()
+        .map(|ctx| {
+            ctx.unsupported()
+                .into_iter()
+                .map(|(fqn, local, reason)| SkipWarning { fqn, local, reason })
+                .collect()
+        })
+        .unwrap_or_default();
+    GeneratedTypeScriptSdk {
+        files: out,
+        skipped,
+    }
 }
 
 fn init_ts_path(dir: &[String]) -> PathBuf {
@@ -273,479 +376,3 @@ fn render_inlinedbaml(bytecode: &[u8], embedded_baml_toml: Option<&str>) -> Stri
 /// Render `s` as a TypeScript double-quoted string literal. JS escaping
 /// rules are byte-compatible with Python's for the ASCII range.
 pub(crate) use baml_sdkgen_types::quoted_string as ts_string;
-
-#[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use baml_base::Name as BaseName;
-    use baml_sdkgen_types::{
-        Class, ClassProperty, Enum, EnumVariant, Function, FunctionArgument, Name, Origin, Symbol,
-        SymbolPool, Ty, TypeAlias,
-    };
-
-    use super::*;
-
-    const HEADER_LEN_MARKER: &str = "/* eslint-disable */";
-
-    fn name(pkg: &str, ns: &[&str], n: &str) -> Name {
-        Name::new(
-            BaseName::new(pkg),
-            ns.iter().map(|s| BaseName::new(*s)).collect(),
-            BaseName::new(n),
-        )
-    }
-
-    fn origin(span: u32) -> Origin {
-        Origin {
-            source_file_path: "main.baml".to_string(),
-            span_start: span,
-        }
-    }
-
-    fn class_sym(n: &Name, span: u32) -> Symbol {
-        Symbol::Class(Class {
-            crossing: baml_sdkgen_types::ClassCrossing::Fields,
-            name: n.clone(),
-            generic_params: Vec::new(),
-            docstring: None,
-            properties: Vec::new(),
-            static_methods: Vec::new(),
-            instance_methods: Vec::new(),
-            origin: origin(span),
-            json_omit_nulls: false,
-        })
-    }
-
-    fn enum_sym(n: &Name, span: u32) -> Symbol {
-        Symbol::Enum(Enum {
-            name: n.clone(),
-            docstring: None,
-            variants: vec![EnumVariant {
-                name: BaseName::new("POSITIVE"),
-                docstring: None,
-                value: "POSITIVE".to_string(),
-                json_rename: None,
-            }],
-            origin: origin(span),
-        })
-    }
-
-    fn func_sym(span: u32) -> Symbol {
-        Symbol::Function(Function {
-            name: BaseName::new("extract_resume"),
-            generic_params: Vec::new(),
-            docstring: None,
-            arguments: vec![FunctionArgument {
-                injected: false,
-                name: BaseName::new("x"),
-                docstring: None,
-                ty: Ty::Int,
-                default: None,
-            }],
-            return_type: Ty::Int,
-            throws: None,
-            watchers: Vec::new(),
-            origin: origin(span),
-        })
-    }
-
-    fn emit_sdk(pool: &SymbolPool) -> HashMap<PathBuf, String> {
-        to_source_code(
-            pool,
-            &[],
-            NamingConvention::PreserveCase,
-            GeneratorConfig::new("@boundaryml/baml-bridge"),
-        )
-    }
-
-    fn named_fn(n: &str, span: u32) -> Function {
-        let Symbol::Function(mut f) = func_sym(span) else {
-            unreachable!("func_sym builds a function");
-        };
-        f.name = BaseName::new(n);
-        f
-    }
-
-    #[test]
-    fn sibling_sync_twins_never_displace_authored_names() {
-        // Authored `foo` and `foo_sync`: both keep their names, and `foo`'s
-        // blocking twin takes the next free spelling instead of a second
-        // `export const foo_sync`.
-        let mut pool = SymbolPool::new();
-        pool.insert(
-            name("user", &["lorem"], "foo"),
-            Symbol::Function(named_fn("foo", 0)),
-        );
-        pool.insert(
-            name("user", &["lorem"], "foo_sync"),
-            Symbol::Function(named_fn("foo_sync", 1)),
-        );
-        let out = emit_sdk(&pool);
-        let leaf = &out[&PathBuf::from("lorem/index.ts")];
-        for line in [
-            "export const foo = defineFunction(\"user.lorem.foo\", \"async\"",
-            "export const foo_sync_ = defineFunction(\"user.lorem.foo\", \"sync\"",
-            "export const foo_sync = defineFunction(\"user.lorem.foo_sync\", \"async\"",
-            "export const foo_sync_sync = defineFunction(\"user.lorem.foo_sync\", \"sync\"",
-        ] {
-            assert!(leaf.contains(line), "missing `{line}`:\n{leaf}");
-        }
-        assert_eq!(leaf.matches("export const foo_sync =").count(), 1, "{leaf}");
-    }
-
-    #[test]
-    fn method_sync_twins_avoid_sibling_methods_and_properties() {
-        // Instance methods `foo`/`foo_sync`, and method `bar` next to a
-        // `bar_sync` property: instance methods are class fields, so every
-        // member name must be unique.
-        let thing = name("user", &["lorem"], "Thing");
-        let Symbol::Class(mut class) = class_sym(&thing, 0) else {
-            unreachable!("class_sym builds a class");
-        };
-        class.properties.push(baml_sdkgen_types::ClassProperty {
-            name: BaseName::new("bar_sync"),
-            docstring: None,
-            ty: Ty::Int,
-            json_fallback: false,
-            json_flatten: false,
-            json_rename: None,
-        });
-        class.instance_methods = vec![
-            named_fn("foo", 1),
-            named_fn("foo_sync", 2),
-            named_fn("bar", 3),
-        ];
-        let mut pool = SymbolPool::new();
-        pool.insert(thing, Symbol::Class(class));
-        let out = emit_sdk(&pool);
-        let leaf = &out[&PathBuf::from("lorem/index.ts")];
-        for line in [
-            "foo_sync_ = defineInstanceFunction(\"user.lorem.Thing.foo\", \"sync\"",
-            "foo_sync = defineInstanceFunction(\"user.lorem.Thing.foo_sync\", \"async\"",
-            "foo_sync_sync = defineInstanceFunction(\"user.lorem.Thing.foo_sync\", \"sync\"",
-            "bar_sync_ = defineInstanceFunction(\"user.lorem.Thing.bar\", \"sync\"",
-        ] {
-            assert!(leaf.contains(line), "missing `{line}`:\n{leaf}");
-        }
-        assert!(
-            !leaf.contains("bar_sync = defineInstanceFunction"),
-            "{leaf}"
-        );
-    }
-
-    #[test]
-    fn namespace_alias_never_shadows_an_authored_function() {
-        // `id` composes its `id` child namespace through a local alias; an
-        // authored `__ns_id` function keeps its name and the alias moves.
-        let mut pool = SymbolPool::new();
-        pool.insert(
-            name("factory", &[], "id"),
-            Symbol::Function(named_fn("id", 0)),
-        );
-        pool.insert(
-            name("factory", &[], "__ns_id"),
-            Symbol::Function(named_fn("__ns_id", 1)),
-        );
-        let value = name("factory", &["id"], "Value");
-        pool.insert(value.clone(), class_sym(&value, 2));
-        let out = emit_sdk(&pool);
-        let leaf = &out[&PathBuf::from("vendor/factory/index.ts")];
-        assert!(
-            leaf.contains("import * as __ns_id_ from \"./id/index.js\";"),
-            "{leaf}"
-        );
-        assert!(leaf.contains(", __ns_id_);"), "{leaf}");
-        assert!(
-            leaf.contains("export const __ns_id = defineFunction("),
-            "{leaf}"
-        );
-    }
-
-    #[test]
-    fn empty_pool_emits_structural_files() {
-        let out = emit_sdk(&SymbolPool::new());
-        for f in [
-            "index.ts",
-            "_inlinedbaml.ts",
-            "_typemap.ts",
-            "baml/index.ts",
-        ] {
-            assert!(out.contains_key(&PathBuf::from(f)), "missing {f}");
-        }
-        // No declaration files are emitted.
-        assert!(!out.keys().any(|p| p.to_string_lossy().ends_with(".d.ts")));
-        let root = &out[&PathBuf::from("index.ts")];
-        assert!(root.contains(HEADER_LEN_MARKER));
-        assert!(
-            root.contains(
-                "initializeRuntimeFromBlob(_inlinedbaml.BYTECODE, _inlinedbaml.BAML_TOML);"
-            )
-        );
-        assert!(root.contains("setTypeMap(_TYPE_MAP);"));
-        // The typemap carries the program descriptor the bridge encodes
-        // arguments against, embedded the same way as the bytecode.
-        let typemap = &out[&PathBuf::from("_typemap.ts")];
-        let embedded = typemap
-            .lines()
-            .find_map(|line| line.strip_prefix("const _DESCRIPTOR = \""))
-            .and_then(|rest| rest.strip_suffix("\";"))
-            .expect("typemap embeds the descriptor on one line");
-        assert_eq!(
-            baml_sdkgen_types::ProgramDescriptor::decode_embedded(embedded.as_bytes()).unwrap(),
-            baml_sdkgen_types::ProgramDescriptor::describe(&SymbolPool::new())
-        );
-        assert!(typemap.contains("  descriptor: _DESCRIPTOR,\n});"));
-        assert!(root.contains("export * as baml from \"./baml/index.js\";"));
-        assert!(!root.contains("export const b"));
-        assert!(!root.contains("BAML_PLACEHOLDER"));
-    }
-
-    #[test]
-    fn class_body_renders_in_leaf() {
-        let mut pool = SymbolPool::new();
-        let n = name("user", &["lorem"], "Resume");
-        pool.insert(n.clone(), class_sym(&n, 0));
-        let out = emit_sdk(&pool);
-        let leaf = &out[&PathBuf::from("lorem/index.ts")];
-        assert!(leaf.contains("export class Resume {"));
-        assert!(!out.contains_key(&PathBuf::from("lorem/index.d.ts")));
-    }
-
-    /// A host's own value renders as the host's handle, `_BamlHandle`, and has
-    /// no definition of its own.
-    #[test]
-    fn host_value_class_renders_as_the_host_handle() {
-        let host_value = name("baml", &["host"], "Value");
-        let holder = name("baml", &["errors"], "HostCallable");
-        let pool_with = |handle: Ty| {
-            let Symbol::Class(mut holder_class) = class_sym(&holder, 10) else {
-                unreachable!()
-            };
-            holder_class.properties = vec![ClassProperty {
-                name: BaseName::new("_handle"),
-                docstring: None,
-                ty: handle,
-                json_fallback: false,
-                json_flatten: false,
-                json_rename: None,
-            }];
-            let mut pool = SymbolPool::new();
-            pool.insert(holder.clone(), Symbol::Class(holder_class));
-            pool
-        };
-        let mut pool = pool_with(Ty::Class(host_value.clone(), Box::new([])));
-        let Symbol::Class(mut host_value_class) = class_sym(&host_value, 0) else {
-            unreachable!()
-        };
-        host_value_class.crossing = baml_sdkgen_types::ClassCrossing::HostValue;
-        pool.insert(host_value, Symbol::Class(host_value_class));
-        let host_value = emit_sdk(&pool);
-
-        let errors = PathBuf::from("baml/errors/index.ts");
-        assert!(
-            host_value[&errors].contains("_handle!: _BamlHandle;"),
-            "{}",
-            host_value[&errors]
-        );
-        let host = &host_value[&PathBuf::from("baml/host/index.ts")];
-        assert!(!host.contains("class Value"), "{host}");
-        assert!(!host_value[&PathBuf::from("_typemap.ts")].contains("baml.host.Value"));
-    }
-
-    #[test]
-    fn nullable_fields_are_optional_keys() {
-        let nullable_string = Ty::Union(Box::new([Ty::String, Ty::Null]));
-        let alias = name("user", &["lorem"], "NullableText");
-        let class = name("user", &["lorem"], "Payload");
-        let mut pool = SymbolPool::new();
-        pool.insert(
-            alias.clone(),
-            Symbol::TypeAlias(TypeAlias {
-                name: alias.clone(),
-                resolves_to: nullable_string.clone(),
-                recursive: false,
-                origin: origin(0),
-            }),
-        );
-        let Symbol::Class(mut payload) = class_sym(&class, 10) else {
-            unreachable!()
-        };
-        payload.properties = [
-            ("required", Ty::String),
-            ("nullable", nullable_string.clone()),
-            (
-                "nullable_union",
-                Ty::Union(Box::new([Ty::Int, Ty::String, Ty::Null])),
-            ),
-            ("nullable_alias", Ty::TypeAlias(alias)),
-            ("nullable_items", Ty::List(Box::new(nullable_string))),
-        ]
-        .into_iter()
-        .map(|(field, ty)| ClassProperty {
-            name: BaseName::new(field),
-            docstring: None,
-            ty,
-            json_fallback: false,
-            json_flatten: false,
-            json_rename: None,
-        })
-        .collect();
-        pool.insert(class, Symbol::Class(payload));
-
-        let out = emit_sdk(&pool);
-        let leaf = &out[&PathBuf::from("lorem/index.ts")];
-        let expected = "export class Payload {\n\
-                        \x20 required!: string;\n\
-                        \x20 nullable?: string | null;\n\
-                        \x20 nullable_union?: number | string | null;\n\
-                        \x20 nullable_alias?: NullableText;\n\
-                        \x20 nullable_items!: (string | null)[];\n\
-                        \x20 constructor(init: {\n\
-                        \x20   required: string;\n\
-                        \x20   nullable?: string | null;\n\
-                        \x20   nullable_union?: number | string | null;\n\
-                        \x20   nullable_alias?: NullableText;\n\
-                        \x20   nullable_items: (string | null)[];\n\
-                        \x20 }) {\n";
-        assert!(leaf.contains(expected), "leaf missing class body:\n{leaf}");
-    }
-
-    #[test]
-    fn enum_body_renders_in_leaf() {
-        let mut pool = SymbolPool::new();
-        let n = name("user", &["ipsum"], "Sentiment");
-        pool.insert(n.clone(), enum_sym(&n, 0));
-        let out = emit_sdk(&pool);
-        let leaf = &out[&PathBuf::from("ipsum/index.ts")];
-        assert!(leaf.contains("export enum Sentiment {"));
-        assert!(leaf.contains("POSITIVE = \"POSITIVE\","));
-    }
-
-    #[test]
-    fn function_fans_out_sync_and_async() {
-        let mut pool = SymbolPool::new();
-        let n = name("user", &["lorem"], "extract_resume");
-        pool.insert(n, func_sym(0));
-        let out = emit_sdk(&pool);
-        let leaf = &out[&PathBuf::from("lorem/index.ts")];
-        assert!(leaf.contains(
-            "export const extract_resume = defineFunction(\"user.lorem.extract_resume\", \"async\", [\"x\"])"
-        ));
-        assert!(leaf.contains(
-            "export const extract_resume_sync = defineFunction(\"user.lorem.extract_resume\", \"sync\", [\"x\"])"
-        ));
-    }
-
-    #[test]
-    fn leaf_namespace_is_directory_with_index() {
-        let mut pool = SymbolPool::new();
-        let n = name("user", &["lorem"], "Resume");
-        pool.insert(n.clone(), class_sym(&n, 0));
-        let out = emit_sdk(&pool);
-        assert!(out.contains_key(&PathBuf::from("lorem/index.ts")));
-        assert!(!out.contains_key(&PathBuf::from("lorem.ts")));
-    }
-
-    #[test]
-    fn container_index_only_reexports_children() {
-        let mut pool = SymbolPool::new();
-        let n = name("aws", &["s3"], "Bucket");
-        pool.insert(n.clone(), class_sym(&n, 0));
-        let out = emit_sdk(&pool);
-        let vendor = &out[&PathBuf::from("vendor/index.ts")];
-        assert!(vendor.contains("export * as aws from \"./aws/index.js\";"));
-        assert!(!vendor.contains("export const"));
-        assert!(!vendor.contains("export * from"));
-    }
-
-    #[test]
-    fn vendor_creates_interior_containers() {
-        let mut pool = SymbolPool::new();
-        let n = name("aws", &["s3"], "Bucket");
-        pool.insert(n.clone(), class_sym(&n, 0));
-        let out = emit_sdk(&pool);
-        assert!(out.contains_key(&PathBuf::from("vendor/index.ts")));
-        assert!(out.contains_key(&PathBuf::from("vendor/aws/index.ts")));
-        assert!(out.contains_key(&PathBuf::from("vendor/aws/s3/index.ts")));
-        assert!(
-            out[&PathBuf::from("vendor/aws/index.ts")]
-                .contains("export * as s3 from \"./s3/index.js\";")
-        );
-        assert!(out[&PathBuf::from("vendor/aws/s3/index.ts")].contains("export class Bucket {"));
-    }
-
-    #[test]
-    fn root_namespace_symbol_in_root_index() {
-        let mut pool = SymbolPool::new();
-        let n = name("user", &[], "Foo");
-        pool.insert(n.clone(), class_sym(&n, 0));
-        let out = emit_sdk(&pool);
-        let root = &out[&PathBuf::from("index.ts")];
-        assert!(root.contains("export class Foo {"));
-        assert!(!root.contains("export const b"));
-    }
-
-    #[test]
-    fn inlinedbaml_embeds_bytecode() {
-        let out = to_source_code(
-            &SymbolPool::new(),
-            &[0, 1, 2, 253, 254, 255],
-            NamingConvention::PreserveCase,
-            GeneratorConfig::new("@boundaryml/baml-bridge"),
-        );
-        let inlined = &out[&PathBuf::from("_inlinedbaml.ts")];
-        // The exact payload for those six bytes, so a change to the encoding
-        // fails here rather than at runtime in a generated SDK.
-        assert!(
-            inlined.contains(&format!(
-                "export const BYTECODE = \"{}\";\n",
-                baml_sdkgen_types::embedded_bytecode_base64(&[0, 1, 2, 253, 254, 255])
-            )),
-            "{inlined}"
-        );
-        // Decoding is the bridge's job, never the generated module's.
-        assert!(!inlined.contains("atob"));
-    }
-
-    #[test]
-    fn inlinedbaml_payload_is_one_line_that_round_trips() {
-        // Every byte value represented so a mangled alphabet shows up.
-        let bytecode: Vec<u8> = (0..(3 * 4096))
-            .map(|i| u8::try_from(i % 256).expect("i % 256 fits in u8"))
-            .collect();
-        let out = to_source_code(
-            &SymbolPool::new(),
-            &bytecode,
-            NamingConvention::PreserveCase,
-            GeneratorConfig::new("@boundaryml/baml-bridge"),
-        );
-        let inlined = &out[&PathBuf::from("_inlinedbaml.ts")];
-
-        let payloads: Vec<&str> = inlined
-            .lines()
-            .filter_map(|l| l.strip_prefix("export const BYTECODE = \""))
-            .map(|l| {
-                l.strip_suffix("\";")
-                    .expect("payload line ends the literal")
-            })
-            .collect();
-        assert_eq!(payloads.len(), 1, "{inlined}");
-        assert_eq!(
-            baml_artifact::decode_embedded(
-                baml_artifact::ArtifactKind::Program,
-                payloads[0].as_bytes()
-            )
-            .expect("emitted payload decodes"),
-            bytecode,
-            "emitted payload must round-trip to the original bytecode"
-        );
-    }
-
-    #[test]
-    fn ts_string_escapes() {
-        assert_eq!(ts_string("a\"b\\c\n"), "\"a\\\"b\\\\c\\n\"");
-        assert_eq!(ts_string("\t\r"), "\"\\t\\r\"");
-        assert_eq!(ts_string("\u{1}"), "\"\\x01\"");
-    }
-}

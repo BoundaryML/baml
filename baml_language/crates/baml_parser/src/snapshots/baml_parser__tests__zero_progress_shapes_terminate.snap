@@ -1,8 +1,8 @@
 ---
 source: crates/baml_parser/src/tests.rs
-expression: "tree(\"function f() -> int {\\n  let m = map { < };\\n  let o = Foo { catch_all_panics a: 1 };\\n  x catch (e) { - => 1 }\\n}\\nclass A { x: int, implements I { @@dynamic } }\\nimplements I for A { @@ }\\n\")"
+expression: "tree(\"function f() -> int {\\n  let m = map { < };\\n  let o = Foo { catch_all_panics a: 1 };\\n  x catch (e) { - => 1 }\\n}\\nclass A { x: int, implements I { @ } }\\nimplements I for A { @ }\\n\")"
 ---
-SourceFile@0..183
+SourceFile@0..174
   items: FunctionDef@0..110
     kw: Function "function" @0..8
     name: Name@9..10
@@ -72,7 +72,7 @@ SourceFile@0..183
             body: <missing @107>
           rbrace: RBrace "}" @107..108
       r: RBrace "}" @109..110
-  items: ClassDef@111..157
+  items: ClassDef@111..149
     kw: Class "class" @111..116
     name: Name@117..118
       token: Word "A" @117..118
@@ -85,33 +85,29 @@ SourceFile@0..183
         head: Name@124..127
           token: Word "int" @124..127
       sep: Comma "," @127..128
-    members: ImplementsBlock@129..155
+    members: ImplementsBlock@129..147
       kw: Implements "implements" @129..139
       target: PathType@140..141
         head: Name@140..141
           token: Word "I" @140..141
       l: LBrace "{" @142..143
-      members: Bogus@144..146
-        tokens: AtAt "@@" @144..146
-      members: Field@146..153
-        name: Name@146..153
-          token: Dynamic "dynamic" @146..153
-        ty: <missing @146>
-      r: RBrace "}" @154..155
-    r: RBrace "}" @156..157
-  items: ImplementsFor@158..183
-    kw: Implements "implements" @158..168
-    target: PathType@169..170
-      head: Name@169..170
-        token: Word "I" @169..170
-    for_kw: For "for" @171..174
-    self_ty: PathType@175..176
-      head: Name@175..176
-        token: Word "A" @175..176
-    l: LBrace "{" @177..178
-    members: Bogus@179..181
-      tokens: AtAt "@@" @179..181
-    r: RBrace "}" @182..183
+      members: Bogus@144..145
+        tokens: At "@" @144..145
+      r: RBrace "}" @146..147
+    r: RBrace "}" @148..149
+  items: ImplementsFor@150..174
+    kw: Implements "implements" @150..160
+    target: PathType@161..162
+      head: Name@161..162
+        token: Word "I" @161..162
+    for_kw: For "for" @163..166
+    self_ty: PathType@167..168
+      head: Name@167..168
+        token: Word "A" @167..168
+    l: LBrace "{" @169..170
+    members: Bogus@171..172
+      tokens: At "@" @171..172
+    r: RBrace "}" @173..174
 ---
 UnexpectedToken { expected: "map key or '}'", found: "'<'", range: 38..39 }
 UnexpectedToken { expected: "map key or '}'", found: "identifier", range: 59..75 }
@@ -119,6 +115,5 @@ UnexpectedToken { expected: "type", found: "'-'", range: 100..101 }
 UnexpectedToken { expected: "'=>' after catch pattern", found: "'-'", range: 100..101 }
 UnexpectedToken { expected: "pattern", found: "'=>'", range: 102..104 }
 UnexpectedToken { expected: "'=>' after catch pattern", found: "'}'", range: 107..108 }
-UnexpectedToken { expected: "field or method definition expected in `implements` block", found: "'@@'", range: 144..146 }
-InvalidSyntax { message: "field 'dynamic' is missing a type annotation", range: 146..153 }
-UnexpectedToken { expected: "field or method definition expected in `implements` block", found: "'@@'", range: 179..181 }
+InvalidSyntax { message: "attributes must directly precede the class, enum, field or variant they annotate", range: 144..145 }
+InvalidSyntax { message: "attributes must directly precede the class, enum, field or variant they annotate", range: 171..172 }

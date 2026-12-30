@@ -20,11 +20,10 @@ use baml_compiler2_ast::{EnvVarRef, ast::Item};
 
 /// Every tree of `.baml` sources this repo owns, as `(label, dir)`; the label
 /// prefixes each file so a rendering reads the same on every machine.
-const ROOTS: [(&str, &str); 4] = [
+const ROOTS: [(&str, &str); 3] = [
     ("corpus", "baml_src"),
     ("projects", "projects"),
     ("stdlib", "../baml_builtins2/baml_std"),
-    ("type_quiz", "../../tools/type_quiz"),
 ];
 
 /// Item kinds in rendering order. [`kind`] is an exhaustive match over

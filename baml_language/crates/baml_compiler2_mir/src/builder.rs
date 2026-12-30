@@ -750,7 +750,7 @@ impl MirBuilder {
         }
 
         let synthetic = match self.callee {
-            InlineCallee::Func(_) => None,
+            InlineCallee::Func(_) | InlineCallee::Inline { .. } => None,
             InlineCallee::Synthetic { kind, ordinal, .. } => Some((kind, ordinal)),
         };
 

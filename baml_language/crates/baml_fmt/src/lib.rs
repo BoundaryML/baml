@@ -278,52 +278,82 @@ mod rejection_tests {
         }
     }
 
-    /// A `//#` line directly above a function is its title and stays there.
+    /// A `//#` comment directly above a function formats as a normal line comment.
     #[test]
-    fn function_titles_are_kept() {
-        let source = "//# generated text\nfunction generate() -> string {\n    client: \"openai/gpt-4o\"\n    prompt: `hello`\n}\n";
-        let formatted =
-            format(source, &FormatOptions::default()).expect("a titled function formats");
+    fn hash_comment_above_function_is_kept() {
+        let source = "//# generated text\nfunction generate() -> string {\n    `hello`\n}\n";
+        let formatted = format(source, &FormatOptions::default())
+            .expect("a function with a leading `//#` comment formats");
         assert_eq!(formatted, source);
     }
 
-    /// `//#` header comments are statement-level syntax, or a function's
-    /// title; anywhere else they are a parse error the formatter surfaces
-    /// instead of moving them.
+    /// `//#` comments are plain line comments and format cleanly anywhere.
     #[test]
-    fn header_comments_in_declarations_are_rejected() {
+    fn hash_line_comments_in_declarations_format() {
         for source in [
-            "interface Animal {\n    //# methods\n    function name(self) -> string\n}\n",
+            "interface Animal {\n    //# methods\n    function name(self) -> string;\n}\n",
             "//# generated text\nclass Generated {\n    text: string,\n}\n",
         ] {
-            let error = format(source, &FormatOptions::default())
-                .expect_err("formatter should reject headers outside blocks");
-            // A header outside a block is a parse error, so the formatter
-            // refuses the file as it refuses any other.
-            assert!(
-                matches!(&error, FormatterError::ParseErrors(errors)
-                    if errors.iter().any(|error| error.to_string().contains("`//#` header"))),
-                "{error:?}"
-            );
+            let formatted = format(source, &FormatOptions::default())
+                .expect("formatter should accept `//#` as a regular line comment");
+            assert_eq!(formatted, source);
         }
     }
 
-    /// The removed `type T = …` / `unreflect` spellings are parse errors
-    /// (E0098), and the formatter leaves a file with parse errors alone.
+    /// `let _: Type => ...` formats cleanly and round-trips idempotently in
+    /// match arms, nested patterns, and statements.
     #[test]
-    fn removed_type_binding_syntax_does_not_format() {
-        for source in [
-            "function f(t: reflect.Type) -> int {\n    type T = unreflect(t)\n    1\n}\n",
-            "function f() -> int {\n    type T = int[]\n    1\n}\n",
-            "function f(t: reflect.Type) -> int {\n    g<unreflect(t)>()\n}\n",
-        ] {
-            assert!(
-                matches!(
-                    format(source, &FormatOptions::default()),
-                    Err(FormatterError::ParseErrors(_))
-                ),
-                "expected a parse error for:\n{source}"
-            );
-        }
+    fn typed_wildcard_patterns_format_and_round_trip() {
+        let source = "\
+class Box {
+    value: int | string,
+}
+
+function classify(v: int | string, xs: (int | string)[], b: Box) -> int {
+    let _ : int = 1;
+    let a = match (v) {
+        let _ : int => 1,
+        let _ : string => 2,
+    };
+    let c = match (xs) {
+        [let _ : int, ..] => 3,
+        let _ => 4,
+    };
+    let d = match (b) {
+        Box { value: let _ : string } => 5,
+        _ => 6,
+    };
+    a + c + d
+}
+";
+        let expected = "\
+class Box {
+    value: int | string,
+}
+
+function classify(v: int | string, xs: (int | string)[], b: Box) -> int {
+    let _: int = 1;
+    let a = match (v) {
+        let _: int => 1,
+        let _: string => 2,
+    };
+    let c = match (xs) {
+        [let _: int, ..] => 3,
+        let _ => 4,
+    };
+    let d = match (b) {
+        Box {
+            value: let _: string,
+        } => 5,
+        _ => 6,
+    };
+    a + c + d
+}
+";
+        let options = FormatOptions::default();
+        let once = format(source, &options).expect("typed wildcard patterns must format");
+        assert_eq!(once, expected);
+        let twice = format(&once, &options).expect("formatted output must round-trip");
+        assert_eq!(twice, once);
     }
 }

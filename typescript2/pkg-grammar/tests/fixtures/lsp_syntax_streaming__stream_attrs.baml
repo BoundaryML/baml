@@ -1,11 +1,14 @@
 class Foo {
-    bar int @stream.not_null
-    baz string | int @stream.done
-    quux bool @stream.with_state
+    @stream.not_null
+    bar int
+    @stream.done
+    baz string | int
+    @stream.with_state
+    quux bool
 }
 
+@stream.done
 class Foo2 {
     something int
     tomething_else bool
-    @@stream.done
 }

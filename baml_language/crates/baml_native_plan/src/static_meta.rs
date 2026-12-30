@@ -382,13 +382,17 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                     }
                 }
                 if Some(tid) == reach.lang.well_known(WellKnownType::DefaultHasher) {
+                    // Store the raw 3-arg BEP-092 C-ABI handles under internal
+                    // `$hasher.*` names so step 3b can attach the uniform 6-arg
+                    // `TrampolineFn` entries under `"new"`, `"_write"`, `"_finish"`
+                    // for reflection and grafted scion calls.
                     for (method_name, fid_opt) in
                         HASHER_FNS.into_iter().zip(reach.lang.hasher_fns())
                     {
                         if let Some(fid) = fid_opt
                             && let Some(&handle) = bep092_rust_fn_handles.get(&fid)
                         {
-                            push_method(method_name, handle);
+                            push_method(&format!("$hasher.{method_name}"), handle);
                         }
                     }
                 }
@@ -544,6 +548,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
             ),
             FuncKey::Method { name, .. }
             | FuncKey::InterfaceDefault { name, .. }
+            | FuncKey::DefaultImplMethod { name, .. }
             | FuncKey::ImplMethod { name, .. } => (name.as_str().to_owned(), None, false),
             _ => (
                 format_func_display_name(program, *pkg_idx, &lf.key),
@@ -672,6 +677,19 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
             .iter()
             .map(|m| iface.method_default(m).and_then(&mut intern_static_func))
             .collect();
+
+        let default_impl_fn_indices: Option<Vec<Option<u32>>> =
+            iface.default_impl.as_ref().map(|_| {
+                iface
+                    .methods
+                    .iter()
+                    .map(|m| {
+                        iface
+                            .default_impl_method(m)
+                            .and_then(&mut intern_static_func)
+                    })
+                    .collect()
+            });
 
         let mut rule_indices: Vec<usize> = reach
             .interface_rules
@@ -815,7 +833,8 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
             assoc_count: u16::try_from(assoc_names.len()).expect("interface assoc_count fits u16"),
             assoc_names,
             requires,
-            structural_default: iface.structural_default.as_ref().map(|(kind, _)| *kind),
+            is_tuple_compare: iface.tuple_compare_default.is_some(),
+            default_impl_fn_indices,
             method_names,
             default_fn_indices,
             impl_rules,

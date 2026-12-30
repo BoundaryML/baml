@@ -844,6 +844,10 @@ fn compute_liveness(f: &Function, reachable: &[bool]) -> (Vec<BitSet>, Vec<BitSe
                 Inst::Wasm(Instruction::LocalSet(l) | Instruction::LocalTee(l)) => {
                     d.insert(*l as usize);
                 }
+                Inst::KeepAlive(header, payload) => {
+                    note_use(*header, u, d);
+                    note_use(*payload, u, d);
+                }
                 _ => {}
             }
         }
@@ -959,6 +963,10 @@ fn validate_ir(f: &Function, reachable: &[bool]) -> Result<(), EmitError> {
                 Inst::Wasm(
                     Instruction::LocalGet(l) | Instruction::LocalSet(l) | Instruction::LocalTee(l),
                 ) => check_local(bi, LocalId(*l))?,
+                Inst::KeepAlive(h, p) => {
+                    check_local(bi, *h)?;
+                    check_local(bi, *p)?;
+                }
                 Inst::FrameAddr(off) => {
                     if !(*off == 0
                         || (f.has_scratch() && (FRAME_HEADER_SIZE..=f.scratch_end).contains(off)))
@@ -1337,6 +1345,10 @@ impl Expander<'_, '_> {
         let mut out = Vec::with_capacity(insts.len());
         let mut i = 0;
         while i < insts.len() {
+            if matches!(insts[i], Inst::KeepAlive(..)) {
+                i += 1;
+                continue;
+            }
             if let Inst::FrameAddr(off) = insts[i] {
                 if let Some(Inst::Wasm(next_w)) = insts.get(i + 1)
                     && let Some(folded) = fold_load_offset(next_w, u64::from(off))
@@ -1782,4 +1794,59 @@ pub(crate) fn thunk_body(
         }
     }
     (locals, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{Callee, Effects, FuncId, FunctionAbi, ResumeDelivery, SafepointCall};
+
+    #[test]
+    fn keep_alive_keeps_boxed_pair_live_across_safepoint() {
+        let make_func = |with_keep_alive: bool| {
+            let mut func = Function::new("keep_alive_test", FunctionAbi::Baml, &[], &[]);
+            let val = func.new_value_local();
+            let b0 = func.entry;
+            let b1 = func.new_block();
+
+            func.push(b0, Inst::Wasm(Instruction::I64Const(0)));
+            func.push(b0, Inst::Wasm(Instruction::LocalSet(val.header.0)));
+            func.push(b0, Inst::Wasm(Instruction::I64Const(0)));
+            func.push(b0, Inst::Wasm(Instruction::LocalSet(val.payload.0)));
+            func.terminate(
+                b0,
+                Terminator::Safepoint(Box::new(SafepointCall {
+                    callee: Callee::Direct(FuncId(1)),
+                    args: vec![],
+                    results: vec![],
+                    effects: Effects::ALL,
+                    resume: ResumeDelivery::None,
+                    next: b1,
+                    on_exception: None,
+                })),
+            );
+
+            if with_keep_alive {
+                func.push(b1, Inst::KeepAlive(val.header, val.payload));
+            }
+            func.terminate(b1, Terminator::Return(vec![]));
+            (func, val)
+        };
+
+        let (without_fn, val_no) = make_func(false);
+        let (_, live_out_no) = compute_liveness(&without_fn, &[true, true]);
+        assert!(
+            !live_out_no[0].contains(val_no.header.0 as usize)
+                && !live_out_no[0].contains(val_no.payload.0 as usize),
+            "without KeepAlive, dead boxed locals must not be live across the safepoint"
+        );
+
+        let (with_fn, val_yes) = make_func(true);
+        let (_, live_out_yes) = compute_liveness(&with_fn, &[true, true]);
+        assert!(
+            live_out_yes[0].contains(val_yes.header.0 as usize)
+                && live_out_yes[0].contains(val_yes.payload.0 as usize),
+            "KeepAlive must keep boxed (header, payload) live across the preceding safepoint"
+        );
+    }
 }

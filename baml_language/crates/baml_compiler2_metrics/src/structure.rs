@@ -27,16 +27,6 @@ pub(crate) fn walk_expr(body: &ExprBody, root: ExprId) -> Structure {
     walker.out
 }
 
-pub(crate) fn walk_template(body: &ExprBody, segments: &[TemplateSegment]) -> Structure {
-    let mut walker = Walker {
-        body,
-        lambda_depth: 0,
-        out: Structure::default(),
-    };
-    walker.segments(segments, 0);
-    walker.out
-}
-
 struct Walker<'a> {
     body: &'a ExprBody,
     lambda_depth: u32,

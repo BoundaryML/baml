@@ -24,20 +24,32 @@ class ColonFields {
 
 // ===== Field with single attribute =====
 class SingleAttrField {
-    name string @sap.Description("The user's name")
+    @sap.Description(text = "The user's name")
+    name string
 }
 
 // ===== Field with multiple attributes =====
 class MultiAttrField {
-    name: string @sap.Description("The user's name") @sap.Alias("user_name")
-    summary string? @sap.Description("A summary") @sap.Alias("sum") @sap.stream.Done @stream.not_null
+    @sap.Description(text = "The user's name")
+    @sap.Alias(name = "user_name")
+    name: string
+    @sap.Description(text = "A summary")
+    @sap.Alias(name = "sum")
+    @sap.stream.Done
+    @stream.not_null
+    summary string?
 }
 
 // ===== Field type + attr exceeding limit =====
 class LongAttrField {
-    name string @sap.Description("This is an extremely long description attribute value that should push the field definition well past the default line width limit of one hundred columns")
-    data map<string, int | string | bool> @sap.Description("complex data") @sap.Alias("payload") @sap.stream.Done
-    config map<string, map<string, int | string | bool | null>> @sap.Description("deeply nested config structure for testing wrapping")
+    @sap.Description(text = "This is an extremely long description attribute value that should push the field definition well past the default line width limit of one hundred columns")
+    name string
+    @sap.Description(text = "complex data")
+    @sap.Alias(name = "payload")
+    @sap.stream.Done
+    data map<string, int | string | bool>
+    @sap.Description(text = "deeply nested config structure for testing wrapping")
+    config map<string, map<string, int | string | bool | null>>
 }
 
 // ===== Field name + long union type exceeding limit =====
@@ -68,16 +80,16 @@ class TypeVariety {
 }
 
 // ===== Block attribute =====
+@streaming
 class BlockAttributedClass {
     name: string
-    @@streaming
 }
 
 // ===== Multiple block attributes =====
+@first
+@streaming
 class MultiBlockAttr {
     name string
-    @@first
-    @@streaming
 }
 
 // ===== Trivia on class declaration (line comments) =====
@@ -119,11 +131,6 @@ TriviaClassBlock /* 4 name trailing */
 // ===== Trivia on field with attributes (line comments) =====
 class TriviaFieldAttrs {
     // 1 field leading
-    name // 2 field name trailing
-    // 3 colon leading
-    :  // 4 colon trailing
-    // 5 type leading
-    string // 6 type trailing
     // 7 attr leading
     @description // 8 attr name trailing
     // 9 open paren leading
@@ -132,16 +139,16 @@ class TriviaFieldAttrs {
     "the name" // 12 arg trailing
     // 13 close paren leading
     ) // 14 close paren trailing
+    name // 2 field name trailing
+    // 3 colon leading
+    :  // 4 colon trailing
+    // 5 type leading
+    string // 6 type trailing
 }
 
 // ===== Trivia on field with attributes (block comments) =====
 class TriviaFieldAttrsBlock {
     /* 1 field leading */
-    name /* 2 field name trailing */
-    /* 3 colon leading */
-    :  /* 4 colon trailing */
-    /* 5 type leading */
-    string /* 6 type trailing */
     /* 7 attr leading */
     @description /* 8 attr name trailing */
     /* 9 open paren leading */
@@ -150,11 +157,22 @@ class TriviaFieldAttrsBlock {
     "the name" /* 12 arg trailing */
     /* 13 close paren leading */
     ) /* 14 close paren trailing */
+    name /* 2 field name trailing */
+    /* 3 colon leading */
+    :  /* 4 colon trailing */
+    /* 5 type leading */
+    string /* 6 type trailing */
 }
 
 // ===== Trivia on field with long wrapping type (line comments) =====
 class TriviaLongFieldType {
     // 1 field leading
+    // 26 attr leading
+    @description // 27 attr name trailing
+    ( // 28 attr open trailing
+    // 29 attr arg leading
+    "a long description" // 30 attr arg trailing
+    ) // 31 attr close trailing
     data // 2 field name trailing
     // 3 colon leading
     :  // 4 colon trailing
@@ -179,17 +197,17 @@ class TriviaLongFieldType {
     // 23 fifth leading
     null // 24 fifth trailing
     > // 25 close angle trailing
-    // 26 attr leading
-    @description // 27 attr name trailing
-    ( // 28 attr open trailing
-    // 29 attr arg leading
-    "a long description" // 30 attr arg trailing
-    ) // 31 attr close trailing
 }
 
 // ===== Trivia on field with long wrapping type (block comments) =====
 class TriviaLongFieldTypeBlock {
     /* 1 field leading */
+    /* 26 attr leading */
+    @description /* 27 attr name trailing */
+    ( /* 28 attr open trailing */
+    /* 29 attr arg leading */
+    "a long description" /* 30 attr arg trailing */
+    ) /* 31 attr close trailing */
     data /* 2 field name trailing */
     /* 3 colon leading */
     :  /* 4 colon trailing */
@@ -214,22 +232,11 @@ class TriviaLongFieldTypeBlock {
     /* 23 fifth leading */
     null /* 24 fifth trailing */
     > /* 25 close angle trailing */
-    /* 26 attr leading */
-    @description /* 27 attr name trailing */
-    ( /* 28 attr open trailing */
-    /* 29 attr arg leading */
-    "a long description" /* 30 attr arg trailing */
-    ) /* 31 attr close trailing */
 }
 
 // ===== Trivia on field with multiple attributes (line comments) =====
 class TriviaMultiAttr {
     // 1 field leading
-    name // 2 name trailing
-    // 3 colon leading
-    :  // 4 colon trailing
-    // 5 type leading
-    string // 6 type trailing
     // 7 first attr leading
     @description // 8 first attr name trailing
     ( // 9 first attr open trailing
@@ -244,16 +251,16 @@ class TriviaMultiAttr {
     ) // 18 second attr close trailing
     // 19 third attr leading    
     @sap.stream.Done // 20 third attr trailing
+    name // 2 name trailing
+    // 3 colon leading
+    :  // 4 colon trailing
+    // 5 type leading
+    string // 6 type trailing
 }
 
 // ===== Trivia on field with multiple attributes (block comments) =====
 class TriviaMultiAttrBlock {
     /* 1 field leading */
-    name /* 2 name trailing */
-    /* 3 colon leading */
-    :  /* 4 colon trailing */
-    /* 5 type leading */
-    string /* 6 type trailing */
     /* 7 first attr leading */
     @description /* 8 first attr name trailing */
     ( /* 9 first attr open trailing */
@@ -268,6 +275,11 @@ class TriviaMultiAttrBlock {
     ) /* 18 second attr close trailing */
     /* 19 third attr leading */
     @sap.stream.Done /* 20 third attr trailing */
+    name /* 2 name trailing */
+    /* 3 colon leading */
+    :  /* 4 colon trailing */
+    /* 5 type leading */
+    string /* 6 type trailing */
 }
 
 // ===== Short class name =====
@@ -282,19 +294,26 @@ class ThisIsAnExtremelyLongClassNameThatDefinitelyExceedsTheOneHundredCharacterL
 
 // ===== Fields with various attribute types =====
 class AttributeVariety {
-    a string @sap.Skip
+    @sap.Skip
+    a string
+    @sap.Alias(name = "alt_name")
     b: string
     
-    @sap.Alias("alt_name")
-    c string @sap.Description("desc")
-    d string @sap.stream.Done
-    e string @stream.not_null
-    f string @stream.with_state
+    @sap.Description(text = "desc")
+    c string
+    @sap.stream.Done
+    d string
+    @stream.not_null
+    e string
+    @stream.with_state
+    f string
 }
 
 // ===== Extraneous whitespace =====
 class    ExtraWhitespace    {
-    name     string     @sap.Description(  "name"  )     @sap.Alias(  "n"  )
+    @sap.Description(  text = "name"  )
+    @sap.Alias(  name = "n"  )
+    name     string
     age     int
 }
 
@@ -416,9 +435,12 @@ class NoColonDelimiters {
 
 // ===== Fields with attributes and delimiters =====
 class AttrsWithDelimiters {
-    name: string @sap.Description("name"),
-    age: int @sap.Alias("user_age");
-    active bool @sap.stream.Done
+    @sap.Description(text = "name")
+    name: string,
+    @sap.Alias(name = "user_age")
+    age: int;
+    @sap.stream.Done
+    active bool
 }
 
 // ===== Semicolon delimiter with trailing comment (trivia preservation) =====

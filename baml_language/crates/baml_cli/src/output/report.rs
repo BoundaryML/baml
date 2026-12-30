@@ -29,15 +29,6 @@ pub(crate) enum OutputFormat {
     Jsonl,
 }
 
-impl From<baml_exec::OutputFormat> for OutputFormat {
-    fn from(format: baml_exec::OutputFormat) -> Self {
-        match format {
-            baml_exec::OutputFormat::Text => Self::Text,
-            baml_exec::OutputFormat::Json => Self::Json,
-        }
-    }
-}
-
 /// How text output is styled. Only color and hyperlinks, so stdout reads the
 /// same for humans and agents.
 pub(crate) type Style = crate::paint::Painter;

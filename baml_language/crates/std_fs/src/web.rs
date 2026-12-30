@@ -298,26 +298,26 @@ fn decode_handle(data: &[u8], op_name: &str) -> Result<FsHandle, FsErr> {
     Ok(h)
 }
 
-impl crate::bindings::fs::Rust for Natives {
-    async fn open(path: String, mode: Mode) -> Result<crate::fs::File, OpenError> {
+impl Natives {
+    pub(crate) async fn open(path: String, mode: Mode) -> Result<self::fs::File, OpenError> {
         let (flags, access) = match mode {
             Mode::R => (
                 fs_proto::OPEN_READ,
-                crate::fs::FileAccess {
+                self::fs::FileAccess {
                     can_read: true,
                     can_write: false,
                 },
             ),
             Mode::RPlus => (
                 fs_proto::OPEN_READ | fs_proto::OPEN_WRITE,
-                crate::fs::FileAccess {
+                self::fs::FileAccess {
                     can_read: true,
                     can_write: true,
                 },
             ),
             Mode::W => (
                 fs_proto::OPEN_WRITE | fs_proto::OPEN_CREATE | fs_proto::OPEN_TRUNCATE,
-                crate::fs::FileAccess {
+                self::fs::FileAccess {
                     can_read: false,
                     can_write: true,
                 },
@@ -327,21 +327,21 @@ impl crate::bindings::fs::Rust for Natives {
                     | fs_proto::OPEN_WRITE
                     | fs_proto::OPEN_CREATE
                     | fs_proto::OPEN_TRUNCATE,
-                crate::fs::FileAccess {
+                self::fs::FileAccess {
                     can_read: true,
                     can_write: true,
                 },
             ),
             Mode::A => (
                 fs_proto::OPEN_APPEND | fs_proto::OPEN_CREATE,
-                crate::fs::FileAccess {
+                self::fs::FileAccess {
                     can_read: false,
                     can_write: true,
                 },
             ),
             Mode::APlus => (
                 fs_proto::OPEN_READ | fs_proto::OPEN_APPEND | fs_proto::OPEN_CREATE,
-                crate::fs::FileAccess {
+                self::fs::FileAccess {
                     can_read: true,
                     can_write: true,
                 },
@@ -357,23 +357,23 @@ impl crate::bindings::fs::Rust for Natives {
                     message: format!("Failed to open '{path}': {msg}"),
                 }),
             })?;
-        Ok(crate::fs::File::new(handle, access))
+        Ok(self::fs::File::new(handle, access))
     }
 
-    async fn exists(path: String) -> Result<bool, OwnedThrow<Io::Owned>> {
+    pub(crate) async fn exists(path: String) -> Result<bool, OwnedThrow<Io::Owned>> {
         let req = encode_path(&path);
         let data = call_fs("baml.fs.exists", fs_proto::EXISTS, &req).await?;
         Ok(data.first().copied().unwrap_or(0) != 0)
     }
 
-    async fn remove(path: String) -> Result<(), OwnedThrow<Io::Owned>> {
+    pub(crate) async fn remove(path: String) -> Result<(), OwnedThrow<Io::Owned>> {
         let mut req = encode_path(&path);
         req.push(fs_proto::REMOVE_FILE);
         call_fs("baml.fs.remove", fs_proto::REMOVE, &req).await?;
         Ok(())
     }
 
-    async fn size(path: String) -> Result<i64, OwnedThrow<Io::Owned>> {
+    pub(crate) async fn size(path: String) -> Result<i64, OwnedThrow<Io::Owned>> {
         let mut req = encode_path(&path);
         req.push(1); // follow symlinks
         let data = call_fs("baml.fs.size", fs_proto::STAT, &req).await?;
@@ -381,7 +381,7 @@ impl crate::bindings::fs::Rust for Natives {
         Ok(i64::try_from(size).unwrap_or(i64::MAX))
     }
 
-    async fn read(path: String) -> Result<String, ReadError> {
+    pub(crate) async fn read(path: String) -> Result<String, ReadError> {
         let req = encode_path(&path);
         let bytes = call_fs("baml.fs.read", fs_proto::READ_FILE, &req)
             .await
@@ -398,7 +398,10 @@ impl crate::bindings::fs::Rust for Natives {
         })
     }
 
-    async fn write_bytes(path: String, content: Vec<u8>) -> Result<i64, OwnedThrow<Io::Owned>> {
+    pub(crate) async fn write_bytes(
+        path: String,
+        content: Vec<u8>,
+    ) -> Result<i64, OwnedThrow<Io::Owned>> {
         let n = i64::try_from(content.len()).unwrap_or(i64::MAX);
         let mut req = encode_path(&path);
         fs_proto::push_bytes(&mut req, &content);
@@ -406,7 +409,9 @@ impl crate::bindings::fs::Rust for Natives {
         Ok(n)
     }
 
-    async fn read_dir(path: String) -> Result<Vec<DirEntry::Owned>, OwnedThrow<Io::Owned>> {
+    pub(crate) async fn read_dir(
+        path: String,
+    ) -> Result<Vec<DirEntry::Owned>, OwnedThrow<Io::Owned>> {
         let req = encode_path(&path);
         let data = call_fs("baml.fs.read_dir", fs_proto::READ_DIR, &req).await?;
         let mut cur = data.as_slice();
@@ -429,7 +434,7 @@ impl crate::bindings::fs::Rust for Natives {
         Ok(entries)
     }
 
-    async fn mkdir(
+    pub(crate) async fn mkdir(
         path: String,
         options: MkdirOptions::Owned,
     ) -> Result<(), OwnedThrow<Io::Owned>> {
@@ -439,21 +444,21 @@ impl crate::bindings::fs::Rust for Natives {
         Ok(())
     }
 
-    async fn remove_dir(path: String) -> Result<(), OwnedThrow<Io::Owned>> {
+    pub(crate) async fn remove_dir(path: String) -> Result<(), OwnedThrow<Io::Owned>> {
         let mut req = encode_path(&path);
         req.push(fs_proto::REMOVE_DIR);
         call_fs("baml.fs.remove_dir", fs_proto::REMOVE, &req).await?;
         Ok(())
     }
 
-    async fn remove_dir_all(path: String) -> Result<(), OwnedThrow<Io::Owned>> {
+    pub(crate) async fn remove_dir_all(path: String) -> Result<(), OwnedThrow<Io::Owned>> {
         let mut req = encode_path(&path);
         req.push(fs_proto::REMOVE_DIR_ALL);
         call_fs("baml.fs.remove_dir_all", fs_proto::REMOVE, &req).await?;
         Ok(())
     }
 
-    async fn chmod(path: String, mode: i64) -> Result<(), ChmodError> {
+    pub(crate) async fn chmod(path: String, mode: i64) -> Result<(), ChmodError> {
         if !(0..=0o7777).contains(&mode) {
             return Err(ChmodError::InvalidArgument(InvalidArgument::Owned {
                 message: format!("baml.fs.chmod: mode {mode} out of range 0..=0o7777"),
@@ -472,14 +477,14 @@ impl crate::bindings::fs::Rust for Natives {
         Ok(())
     }
 
-    async fn symlink(target: String, path: String) -> Result<(), OwnedThrow<Io::Owned>> {
+    pub(crate) async fn symlink(target: String, path: String) -> Result<(), OwnedThrow<Io::Owned>> {
         let mut req = encode_path(&target);
         fs_proto::push_str(&mut req, &path);
         call_fs("baml.fs.symlink", fs_proto::SYMLINK, &req).await?;
         Ok(())
     }
 
-    async fn metadata(path: String) -> Result<Metadata::Owned, OwnedThrow<Io::Owned>> {
+    pub(crate) async fn metadata(path: String) -> Result<Metadata::Owned, OwnedThrow<Io::Owned>> {
         let mut req = encode_path(&path);
         req.push(1); // follow symlinks
         let data = call_fs("baml.fs.metadata", fs_proto::STAT, &req).await?;
@@ -492,27 +497,33 @@ impl crate::bindings::fs::Rust for Natives {
         })
     }
 
-    async fn rename(source: String, destination: String) -> Result<(), OwnedThrow<Io::Owned>> {
+    pub(crate) async fn rename(
+        source: String,
+        destination: String,
+    ) -> Result<(), OwnedThrow<Io::Owned>> {
         let mut req = encode_path(&source);
         fs_proto::push_str(&mut req, &destination);
         call_fs("baml.fs.rename", fs_proto::RENAME, &req).await?;
         Ok(())
     }
 
-    async fn canonicalize(path: String) -> Result<String, OwnedThrow<Io::Owned>> {
+    pub(crate) async fn canonicalize(path: String) -> Result<String, OwnedThrow<Io::Owned>> {
         let req = encode_path(&path);
         let data = call_fs("baml.fs.canonicalize", fs_proto::CANONICALIZE, &req).await?;
         Ok(String::from_utf8_lossy(&data).into_owned())
     }
 
-    async fn write_atomic(path: String, content: Vec<u8>) -> Result<(), OwnedThrow<Io::Owned>> {
+    pub(crate) async fn write_atomic(
+        path: String,
+        content: Vec<u8>,
+    ) -> Result<(), OwnedThrow<Io::Owned>> {
         let mut req = encode_path(&path);
         fs_proto::push_bytes(&mut req, &content);
         call_fs("baml.fs.write_atomic", fs_proto::WRITE_ATOMIC, &req).await?;
         Ok(())
     }
 
-    async fn make_temp_dir(prefix: String) -> Result<String, MakeTempDirError> {
+    pub(crate) async fn make_temp_dir(prefix: String) -> Result<String, MakeTempDirError> {
         if prefix.contains(['/', '\\']) {
             return Err(MakeTempDirError::InvalidArgument(InvalidArgument::Owned {
                 message: format!("Temporary directory prefix '{prefix}' contains a path separator"),
@@ -534,16 +545,22 @@ impl crate::bindings::fs::Rust for Natives {
         })
     }
 
-    async fn lock(path: String, timeout_ms: i64) -> Result<crate::fs::Lock, OwnedThrow<Io::Owned>> {
+    pub(crate) async fn lock(
+        path: String,
+        timeout_ms: i64,
+    ) -> Result<self::fs::Lock, OwnedThrow<Io::Owned>> {
         let mut req = encode_path(&path);
         req.extend_from_slice(&timeout_ms.to_le_bytes());
         let handle = call_fs_handle("baml.fs.lock", fs_proto::LOCK, &req).await?;
-        Ok(crate::fs::Lock::new(handle))
+        Ok(self::fs::Lock::new(handle))
     }
 }
 
-impl crate::bindings::fs::File::Rust for crate::fs::File {
-    async fn _read(&self, limit: i64) -> Result<Option<Vec<u8>>, OwnedThrow<Io::Owned>> {
+impl self::fs::File {
+    pub(crate) async fn read_chunk(
+        &self,
+        limit: i64,
+    ) -> Result<Option<Vec<u8>>, OwnedThrow<Io::Owned>> {
         let Some(handle) = self.raw() else {
             return Err(io_owned("File handle is closed".to_string()));
         };
@@ -569,7 +586,7 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
         }
     }
 
-    async fn _bytes(&self) -> Result<Vec<u8>, OwnedThrow<Io::Owned>> {
+    pub(crate) async fn read_all_bytes(&self) -> Result<Vec<u8>, OwnedThrow<Io::Owned>> {
         let Some(handle) = self.raw() else {
             return Err(io_owned("File handle is closed".to_string()));
         };
@@ -585,13 +602,13 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
         Ok(data)
     }
 
-    async fn close(&self) -> Result<(), OwnedThrow<Io::Owned>> {
+    pub(crate) async fn close_handle(&self) -> Result<(), OwnedThrow<Io::Owned>> {
         use std::sync::{Arc, Mutex, PoisonError};
 
-        use crate::fs::{CloseProgress, CloseResult, CloseTransition};
+        use self::fs::{CloseProgress, CloseResult, CloseTransition};
 
         struct CloseGuard<'a> {
-            file: &'a crate::fs::File,
+            file: &'a crate::web::fs::File,
             handle: Option<FsHandle>,
             progress: Arc<Mutex<CloseProgress>>,
             finished: bool,
@@ -695,7 +712,7 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
         }
     }
 
-    async fn seek_from(
+    pub(crate) async fn seek_from_pos(
         &self,
         whence: Whence,
         offset: i64,
@@ -742,7 +759,7 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
         Ok(i64::try_from(pos).unwrap_or(i64::MAX))
     }
 
-    async fn _write_some(&self, data: Vec<u8>) -> Result<i64, OwnedThrow<Io::Owned>> {
+    pub(crate) async fn write_some(&self, data: Vec<u8>) -> Result<i64, OwnedThrow<Io::Owned>> {
         let Some(handle) = self.raw() else {
             return Err(io_owned("File handle is closed".to_string()));
         };
@@ -761,7 +778,7 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
         Ok(i64::try_from(n).unwrap_or(i64::MAX))
     }
 
-    async fn _flush(&self) -> Result<(), OwnedThrow<Io::Owned>> {
+    pub(crate) async fn flush_handle(&self) -> Result<(), OwnedThrow<Io::Owned>> {
         let Some(handle) = self.raw() else {
             return Err(io_owned("File handle is closed".to_string()));
         };
@@ -778,11 +795,105 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
     }
 }
 
-impl crate::bindings::fs::Lock::Rust for crate::fs::Lock {
-    #[allow(clippy::unused_async_trait_impl)]
-    async fn close(&self) {
+impl self::fs::Lock {
+    pub(crate) fn close_lock(&self) {
         if let Some(handle) = self.take() {
             host::fs_close_handle(handle);
         }
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl crate::bindings::fs::Rust for Natives {
+    async fn open(path: String, mode: Mode) -> Result<crate::fs::File, OpenError> {
+        Self::open(path, mode).await
+    }
+    async fn exists(path: String) -> Result<bool, OwnedThrow<Io::Owned>> {
+        Self::exists(path).await
+    }
+    async fn remove(path: String) -> Result<(), OwnedThrow<Io::Owned>> {
+        Self::remove(path).await
+    }
+    async fn size(path: String) -> Result<i64, OwnedThrow<Io::Owned>> {
+        Self::size(path).await
+    }
+    async fn read(path: String) -> Result<String, ReadError> {
+        Self::read(path).await
+    }
+    async fn write_bytes(path: String, content: Vec<u8>) -> Result<i64, OwnedThrow<Io::Owned>> {
+        Self::write_bytes(path, content).await
+    }
+    async fn read_dir(path: String) -> Result<Vec<DirEntry::Owned>, OwnedThrow<Io::Owned>> {
+        Self::read_dir(path).await
+    }
+    async fn mkdir(
+        path: String,
+        options: MkdirOptions::Owned,
+    ) -> Result<(), OwnedThrow<Io::Owned>> {
+        Self::mkdir(path, options).await
+    }
+    async fn remove_dir(path: String) -> Result<(), OwnedThrow<Io::Owned>> {
+        Self::remove_dir(path).await
+    }
+    async fn remove_dir_all(path: String) -> Result<(), OwnedThrow<Io::Owned>> {
+        Self::remove_dir_all(path).await
+    }
+    async fn chmod(path: String, mode: i64) -> Result<(), ChmodError> {
+        Self::chmod(path, mode).await
+    }
+    async fn symlink(target: String, path: String) -> Result<(), OwnedThrow<Io::Owned>> {
+        Self::symlink(target, path).await
+    }
+    async fn metadata(path: String) -> Result<Metadata::Owned, OwnedThrow<Io::Owned>> {
+        Self::metadata(path).await
+    }
+    async fn rename(source: String, destination: String) -> Result<(), OwnedThrow<Io::Owned>> {
+        Self::rename(source, destination).await
+    }
+    async fn canonicalize(path: String) -> Result<String, OwnedThrow<Io::Owned>> {
+        Self::canonicalize(path).await
+    }
+    async fn write_atomic(path: String, content: Vec<u8>) -> Result<(), OwnedThrow<Io::Owned>> {
+        Self::write_atomic(path, content).await
+    }
+    async fn make_temp_dir(prefix: String) -> Result<String, MakeTempDirError> {
+        Self::make_temp_dir(prefix).await
+    }
+    async fn lock(path: String, timeout_ms: i64) -> Result<crate::fs::Lock, OwnedThrow<Io::Owned>> {
+        Self::lock(path, timeout_ms).await
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl crate::bindings::fs::File::Rust for crate::fs::File {
+    async fn _read(&self, limit: i64) -> Result<Option<Vec<u8>>, OwnedThrow<Io::Owned>> {
+        self.read_chunk(limit).await
+    }
+    async fn _bytes(&self) -> Result<Vec<u8>, OwnedThrow<Io::Owned>> {
+        self.read_all_bytes().await
+    }
+    async fn close(&self) -> Result<(), OwnedThrow<Io::Owned>> {
+        self.close_handle().await
+    }
+    async fn seek_from(
+        &self,
+        whence: Whence,
+        offset: i64,
+    ) -> Result<i64, crate::bindings::fs::File::SeekFromError> {
+        self.seek_from_pos(whence, offset).await
+    }
+    async fn _write_some(&self, data: Vec<u8>) -> Result<i64, OwnedThrow<Io::Owned>> {
+        self.write_some(data).await
+    }
+    async fn _flush(&self) -> Result<(), OwnedThrow<Io::Owned>> {
+        self.flush_handle().await
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl crate::bindings::fs::Lock::Rust for crate::fs::Lock {
+    #[allow(clippy::unused_async_trait_impl)]
+    async fn close(&self) {
+        self.close_lock();
     }
 }

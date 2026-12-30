@@ -13,6 +13,7 @@
 /// can hand back a `PlainDate` whose `year`, `month`, `day` and `to_string`
 /// then fail.
 /// TODO: tighten that check so those accessors cannot throw.
+@sap.Description(text = "An ISO 8601 date, for example 1979-05-27")
 class PlainDate {
     /// (internal) Days since 1970-01-01 on the proleptic Gregorian calendar;
     /// negative before it.
@@ -204,8 +205,6 @@ class PlainDate {
             }
         }
     }
-
-    @@sap.Description("An ISO 8601 date, for example 1979-05-27")
 }
 
 // ─── Internal proleptic Gregorian calendar helpers ────────────────────────────

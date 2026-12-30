@@ -1,7 +1,0 @@
-[package]
-name = "csharp_primitive_edges"
-
-[bridge.csharp]
-language = "csharp"
-destination = "."
-naming_convention = "language"

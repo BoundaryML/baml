@@ -31,21 +31,18 @@ class WrapperTelemetryConfig {
             enabled: true,
             notified_at: 0,
         };
-        write_atomic(
-            path,
-            `
-                enabled = true
-                notified_at = 0
-                anonymous_id = ${baml.json.stringify(config.anonymous_id)}
-                salt = ${baml.json.stringify(config.salt)}\n
-            `,
-        );
+        write_atomic(path, `
+            enabled = true
+            notified_at = 0
+            anonymous_id = ${baml.json.stringify(config.anonymous_id)}
+            salt = ${baml.json.stringify(config.salt)}\n
+        `);
         config
     }
 
     function preference(path: string) -> bool {
         WrapperTelemetryConfig.preference_impl(path) catch (error) {
-            baml.errors.Io | baml.toml.ParseError => false
+            baml.errors.Io | baml.toml.ParseError => false,
         }
     }
 
@@ -63,17 +60,14 @@ class WrapperTelemetryConfig {
 
     function opted_out() -> bool {
         let raw = baml.env.get("DO_NOT_TRACK") catch (error) {
-            baml.errors.Io | baml.errors.ParseError => "true"
+            baml.errors.Io | baml.errors.ParseError => "true",
         };
-        (
-            match (raw) {
-                null => false,
-                let value: string => {
-                    !TELEMETRY_DISABLED_VALUES.includes(value.trim().to_lower_case())
-                },
-            }
-        )
-            || !WrapperTelemetryConfig.preference(`${baml_home()}/${TELEMETRY_CONFIG_FILE}`)
+        (match (raw) {
+            null => false,
+            let value: string => {
+                !TELEMETRY_DISABLED_VALUES.includes(value.trim().to_lower_case())
+            },
+        }) || !WrapperTelemetryConfig.preference(`${baml_home()}/${TELEMETRY_CONFIG_FILE}`)
             || !WrapperTelemetryConfig.preference(`${baml_home()}/telemetry.toml`)
     }
 
@@ -129,34 +123,32 @@ class WrapperTelemetry {
             "$process_person_profile": false,
             "$session_id": self.session_id,
             "project_id": self.project_id,
-            "wrapper_version": trace.current_context().metadata["baml.ctx.app_version"],
+            "wrapper_version": wrapper_version(),
             "client": "baml-in-baml",
             "command": self.command_name,
             "system_platform": self.host.platform,
             "system_architecture": self.host.architecture,
             "cpu_count": self.host.cpu_count,
             "is_ci": self.is_ci,
-            "robot": if (self.is_ci) {
-                1
-            } else {
-                0
-            },
+            "robot": if (self.is_ci) { 1 } else { 0 },
         };
         // Gap: maps do not yet provide a merge operation.
         for (let key in fields.keys()) {
             properties[key] = fields[key];
         }
-        let body = baml.json.stringify(
-            {
-                "api_key": telemetry_api_key(),
-                "event": event,
-                "distinct_id": self.config.anonymous_id,
-                "properties": properties,
-            },
-        );
-        baml.fs.mkdir(parent(self.live_path), baml.fs.MkdirOptions { recursive: true });
+        let body = baml.json.stringify({
+            "api_key": telemetry_api_key(),
+            "event": event,
+            "distinct_id": self.config.anonymous_id,
+            "properties": properties,
+        });
+        baml.fs.mkdir(parent(self.live_path), baml.fs.MkdirOptions {
+            recursive: true,
+        });
         let file = baml.fs.open(self.live_path, "a");
-        defer { file.close(); }
+        defer {
+            file.close();
+        }
         file.upcast<baml.io.Write>().write(`${body}\n`.to_utf8());
         self.flushed = false;
         null
@@ -164,7 +156,7 @@ class WrapperTelemetry {
 
     function begin(args: string[], directory: string) -> WrapperTelemetry? {
         WrapperTelemetry.begin_impl(args, directory) catch (error) {
-            _ => null
+            _ => null,
         }
     }
 
@@ -175,7 +167,9 @@ class WrapperTelemetry {
         baml.fs.mkdir(baml_home(), baml.fs.MkdirOptions { recursive: true });
         let lock = try_lock(`${baml_home()}/.wrapper-telemetry.lock`);
         if let lock: baml.fs.Lock = lock {
-            defer { lock.close(); }
+            defer {
+                lock.close();
+            }
             let config = WrapperTelemetryConfig.load();
             if (!config.enabled || !config.anonymous_id || !config.salt) {
                 return null;
@@ -183,17 +177,19 @@ class WrapperTelemetry {
             let host = baml.sys.host_info();
             let ci = telemetry_truthy("CI");
             if (host.stderr_is_terminal && !ci && config.notified_at == 0) {
-                baml.io.eprintln(
-                    `
-                        \nAttention: BAML collects anonymous wrapper usage telemetry.
-                        Learn more, including how to opt out, at:
-                        https://boundaryml.com/telemetry\n
-                    `,
-                );
+                baml.io.eprintln(`
+                    \nAttention: BAML collects anonymous wrapper usage telemetry.
+                    Learn more, including how to opt out, at:
+                    https://boundaryml.com/telemetry\n
+                `);
                 let path = `${baml_home()}/${TELEMETRY_CONFIG_FILE}`;
                 write_atomic(
                     path,
-                    edit_config(read_text(path), ["notified_at"], int.parse(telemetry_now().to_string())),
+                    edit_config(
+                        read_text(path),
+                        ["notified_at"],
+                        int.parse(telemetry_now().to_string()),
+                    ),
                 );
             }
             let session = WrapperTelemetry {
@@ -206,7 +202,9 @@ class WrapperTelemetry {
                 project_id: config.project_id(directory),
                 command_name: WrapperCli.command_name(args),
             };
-            telemetry_event(session, session.command_name, fields = { "event_kind": "invocation" });
+            telemetry_event(session, session.command_name, fields = {
+                "event_kind": "invocation",
+            });
             return session;
         }
         null
@@ -214,7 +212,7 @@ class WrapperTelemetry {
 
     function finish(session: WrapperTelemetry?, executable: string? = null) -> null {
         WrapperTelemetry.finish_impl(session, executable) catch (error) {
-            _ => null
+            _ => null,
         }
     }
 
@@ -235,7 +233,9 @@ class WrapperTelemetry {
         if (baml.fs.exists(dir)) {
             for (let entry in baml.fs.read_dir(dir)) {
                 if (entry.name.starts_with("sealed_")) {
-                    start_detached(executable ?? baml.sys.current_exe(), [FLUSH_TELEMETRY_COMMAND]);
+                    start_detached(executable ?? baml.sys.current_exe(), [
+                        FLUSH_TELEMETRY_COMMAND,
+                    ]);
                     break;
                 }
             }
@@ -250,7 +250,9 @@ function telemetry_truthy(name: string) -> bool {
 }
 
 function telemetry_random(bytes: int) -> string {
-    baml.random.SystemRandom.get().upcast<baml.random.Rng>().random(bytes).to_hex()
+    baml.random.SystemRandom.get()
+        .upcast<baml.random.Rng>().random(bytes)
+        .to_hex()
 }
 
 function telemetry_now() -> bigint {
@@ -264,7 +266,7 @@ function telemetry_event(
 ) -> null {
     if let session: WrapperTelemetry = session {
         session.record(event, fields) catch (error) {
-            _ => null
+            _ => null,
         };
     }
     null

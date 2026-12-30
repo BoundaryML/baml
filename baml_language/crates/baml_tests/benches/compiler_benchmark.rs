@@ -18,7 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
-use baml_compiler2_emit::OptLevel;
+use baml_compiler2_mir::OptLevel;
 use baml_db::{CheckedWorld, ProjectDatabase, discover_baml_files};
 use baml_tests::engine::TestDbExt;
 use divan::{Bencher, black_box};
@@ -75,7 +75,7 @@ fn compile(db: &ProjectDatabase) {
         .unwrap_or_else(|| unreachable!("`build_db` adds one workspace root"));
     let program = CheckedWorld::collect(db, package)
         .expect("the world checks")
-        .compile(OptLevel::Two)
+        .compile_linked_mir(OptLevel::Two)
         .expect("benchmark compilation failed");
     black_box(program);
 }

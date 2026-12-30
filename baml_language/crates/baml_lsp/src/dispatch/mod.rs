@@ -24,10 +24,7 @@ mod notifications;
 mod proto;
 mod requests;
 
-pub use requests::{
-    MIN_SUPPORTED_CLIENT_PLAYGROUND_PROTOCOL, OPEN_PANEL_COMMAND, OpenPanelArgs, OpenPanelRequest,
-    PLAYGROUND_PROTOCOL, initialize_result, server_capabilities,
-};
+pub use requests::{initialize_result, server_capabilities};
 
 use crate::{
     error::LspError,
@@ -250,8 +247,6 @@ define_request_tables! {
     owner {
         "initialize" => initialize,
         "shutdown" => shutdown,
-        "workspace/executeCommand" => execute_command,
-        "codeLens/resolve" => code_lens_resolve,
     }
     snapshot {
         "baml/stdlibSource" => stdlib_source,
@@ -266,7 +261,6 @@ define_request_tables! {
         "workspace/symbol" => workspace_symbol,
         "textDocument/semanticTokens/range" => semantic_tokens_range,
         "textDocument/inlayHint" => inlay_hint,
-        "textDocument/codeLens" => code_lens,
     }
     snapshot_commit {
         "textDocument/semanticTokens/full" => semantic_tokens_full,

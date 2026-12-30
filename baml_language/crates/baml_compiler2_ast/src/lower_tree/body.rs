@@ -9,8 +9,8 @@ use baml_syntax::{
         AnyArrayElement, AnyArrayPatternElement, AnyElse, AnyExpr, AnyForHeader, AnyForInit,
         AnyForStep, AnyMapMember, AnyMatchScrutinee, AnyObjectCtor, AnyObjectKey, AnyObjectMember,
         AnyPattern, AnyStmt, AnyTypeArg, ArgList, ArrayPattern, AssignStmt, BindingPattern, Block,
-        DestructurePattern, FileTree, GenericArgs, HeaderStmt, IfExpr, IfLetExpr, LambdaExpr,
-        LetStmt, ObjectLiteral, ParamList, PathExpr, StringLit, TestDef, UnaryExpr, WithClause,
+        DestructurePattern, FileTree, GenericArgs, IfExpr, IfLetExpr, LambdaExpr, LetStmt,
+        ObjectLiteral, ParamList, PathExpr, StringLit, TestDef, UnaryExpr, WithClause,
     },
     ops,
     token::TokenKind,
@@ -160,7 +160,6 @@ fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<St
             )
         }
         AnyStmt::For(id) => for_stmt(ctx, v, id),
-        AnyStmt::Header(id) => header_stmt(ctx, v, id),
         AnyStmt::TypeBinding(id) => {
             let node = *v.node(id);
             let span = v.range_of(id);
@@ -543,16 +542,6 @@ pub(super) fn step_stmt(ctx: &mut LoweringContext, v: View<'_>, step: AnyForStep
     }
 }
 
-/// `//# Title`: the level is the number of `#`s, the name the rest.
-fn header_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<HeaderStmt>) -> StmtId {
-    let text = v.text(v.node(id).token.idx);
-    let after_slashes = text.strip_prefix("//").unwrap_or(text);
-    let level = after_slashes.chars().take_while(|c| *c == '#').count();
-    let title = after_slashes[level..].trim();
-    let name = Name::new(if title.is_empty() { "_" } else { title });
-    ctx.alloc_stmt(Stmt::HeaderComment { name, level }, v.range_of(id))
-}
-
 // ── Expressions ──────────────────────────────────────────────────────────────
 
 /// An expression; one holding an unwrapped `?.` chain is wrapped here.
@@ -604,6 +593,18 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
             let token = v.node(id).token;
             let expr = literal_token(ctx, v, token.idx);
             ctx.alloc_expr(expr, span)
+        }
+        AnyExpr::SiteToken(id) => {
+            let token = v.node(id).token;
+            let site = match v.tree.tokens().kind(token.idx) {
+                TokenKind::SiteFile => crate::ast::SiteToken::File,
+                TokenKind::SiteLine => crate::ast::SiteToken::Line,
+                TokenKind::SiteColumn => crate::ast::SiteToken::Column,
+                TokenKind::SiteFunction => crate::ast::SiteToken::Function,
+                TokenKind::SitePackageName => crate::ast::SiteToken::PackageName,
+                other => unreachable!("non-site token in SiteTokenExpr: {other:?}"),
+            };
+            ctx.alloc_expr(Expr::SiteToken(site), span)
         }
         AnyExpr::Tuple(id) => {
             let elements = v
@@ -819,27 +820,6 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
                 span,
             )
         }
-        // `F@spec`: the companion's own name, `F@spec`, as a path.
-        AnyExpr::Spec(id) => {
-            let node = *v.node(id);
-            let (AnyExpr::Path(base), Ok(selector)) = (node.base, node.selector) else {
-                ctx.diags
-                    .push(LoweringDiagnostic::SpecTargetNotFunctionName { span });
-                return ctx.alloc_expr(Expr::Missing, span);
-            };
-            let base = *v.node(base);
-            let mut segments = vec![v.name(base.head)];
-            for segment in v.tree.list(base.segments) {
-                let Ok(name) = segment.name else { break };
-                segments.push(v.name(name));
-            }
-            let last = segments
-                .pop()
-                .unwrap_or_else(|| unreachable!("a path has a head"));
-            let suffix = v.text(selector.idx);
-            segments.push(Name::new(format!("{}@{suffix}", last.as_str())));
-            ctx.alloc_expr(Expr::Path(baml_base::Path::new(segments)), span)
-        }
         AnyExpr::Lambda(id) => lambda_expr(ctx, v, id),
         AnyExpr::Object(id) => object_literal(ctx, v, id),
         AnyExpr::Catch(id) => catch_expr(ctx, v, id),
@@ -886,7 +866,7 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
 /// One element of a list literal: a value, lowered by `value`, or a
 /// `...operand`, whose operand is always an ordinary expression. A spread
 /// with no operand was reported by the parser and is no element.
-pub(super) fn array_element(
+fn array_element(
     ctx: &mut LoweringContext,
     v: View<'_>,
     element: AnyArrayElement,
@@ -1010,8 +990,6 @@ fn string_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<StringLit>) -> 
                 .unwrap_or("");
             Expr::ByteStringLiteral(baml_base::escape::unescape_byte_string_literal(content))
         }
-        // Removed syntax, reported by the parser: no value.
-        TokenKind::LegacyHashString | TokenKind::UnclosedHashString => Expr::Missing,
         // `String` and `UnclosedString`, the rest of `StringToken`.
         _ => Expr::Literal(Literal::String(strip_string_delimiters(text))),
     };
@@ -1561,28 +1539,6 @@ fn binary_expr(
         ops::BinaryOp::Shl => BinaryOp::Shl,
         ops::BinaryOp::Shr => BinaryOp::Shr,
         ops::BinaryOp::NullCoalesce => BinaryOp::NullCoalesce,
-        ops::BinaryOp::Instanceof => {
-            let op_span = v
-                .tree
-                .tokens()
-                .text_range(baml_syntax::tree::TokenRange::new(
-                    node.op
-                        .tokens()
-                        .next()
-                        .unwrap_or_else(|| unreachable!("an operator has a token")),
-                    baml_syntax::token::TokenIdx(
-                        node.op
-                            .tokens()
-                            .last()
-                            .unwrap_or_else(|| unreachable!("an operator has a token"))
-                            .0
-                            + 1,
-                    ),
-                ));
-            ctx.diags
-                .push(LoweringDiagnostic::InstanceofRemoved { span: op_span });
-            return ctx.alloc_expr(Expr::Missing, span);
-        }
     };
     let rhs = expr_or_missing(ctx, v, node.rhs, span);
     ctx.alloc_expr(Expr::Binary { op, lhs, rhs }, span)
@@ -1780,7 +1736,20 @@ pub(super) fn pattern(ctx: &mut LoweringContext, v: View<'_>, pattern: AnyPatter
             if let Some(introducer) = node.introducer {
                 warn_const_introducer(ctx, v, introducer);
             }
-            ctx.alloc_pattern(Pattern::Wildcard, span)
+            if let Some(introducer) = node.introducer
+                && let Some(sub) = node
+                    .ascription
+                    .and_then(|ascription| ascription.pattern.ok())
+            {
+                check_const_pattern(ctx, v, sub, introducer);
+            }
+            match node
+                .ascription
+                .and_then(|ascription| ascription.pattern.ok())
+            {
+                Some(sub) => self::pattern(ctx, v, sub),
+                None => ctx.alloc_pattern(Pattern::Wildcard, span),
+            }
         }
         AnyPattern::Destructure(id) => destructure_pattern(ctx, v, id),
         AnyPattern::Tuple(id) => {

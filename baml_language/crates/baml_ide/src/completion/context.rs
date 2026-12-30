@@ -28,13 +28,13 @@ use baml_compiler2_hir::{
 use baml_syntax::{
     index::TreeIndex,
     nodes::{
-        Arg, ArgList, ArrayType, Attribute, BacktickString, Block, BlockAttr, ClassDef, EnumDef,
-        EnumVariant, Field, FileTree, FunctionType, ImplementsBlock, ImplementsFor, InterfaceDef,
-        LiteralType, Name, ObjectLiteral, OptionalType, ParenType, PathType, QualifiedPath,
+        Arg, ArgList, ArrayType, Attribute, BacktickString, Block, ClassDef, EnumDef, EnumVariant,
+        Field, FileTree, FunctionType, ImplementsBlock, ImplementsFor, InterfaceDef, LiteralType,
+        Name, ObjectLiteral, OptionalType, ParenType, PathType, QualifiedPath,
         SourceFile as SourceFileNode, TemplateElif, TemplateForOpen, TemplateIfOpen,
         TemplateInterp, UnionType,
     },
-    token::{TokenAtOffset, TokenIdx, TokenKind, TokenSet as _, sets::StringToken},
+    token::{TokenAtOffset, TokenIdx, TokenKind, TokenSet as _, Tokens, sets::StringToken},
     tree::{AnyNodeId, Bogus},
 };
 use text_size::{TextRange, TextSize};
@@ -76,8 +76,8 @@ pub(crate) enum CompletionAnalysis<'db> {
     /// class/interface/implements body — the declaration keywords the
     /// grammar accepts there.
     Item { container: ItemContainer },
-    /// An `@attribute` name at a declaration position.
-    Attribute { position: AttributePosition },
+    /// An `@attribute` name, and the positions it may turn out to be at.
+    Attribute { positions: Vec<AttributePosition> },
     /// A position no provider knows yet. Additive by construction: an
     /// unclassified position offers nothing rather than guessing.
     Unsupported,
@@ -207,7 +207,7 @@ impl<'db> CompletionContext<'db> {
                 qualifier: None,
             },
             Position::Item { container } => CompletionAnalysis::Item { container },
-            Position::Attribute { position, .. } => CompletionAnalysis::Attribute { position },
+            Position::Attribute { positions, .. } => CompletionAnalysis::Attribute { positions },
             Position::Unsupported => CompletionAnalysis::Unsupported,
         };
 
@@ -297,10 +297,10 @@ enum Position {
         container: ItemContainer,
     },
     /// An `@attribute` name; `name_start` is where the name begins (after
-    /// the `@`/`@@`), so accepting a dotted name replaces the whole fragment.
+    /// the `@`), so accepting a dotted name replaces the whole fragment.
     Attribute {
         name_start: TextSize,
-        position: AttributePosition,
+        positions: Vec<AttributePosition>,
     },
     Expression,
     Unsupported,
@@ -308,45 +308,125 @@ enum Position {
 
 /// The declaration an attribute annotates, or `None` where the grammar
 /// accepts an attribute the schema table has no position for.
-fn attribute_position(
-    spec: &Speculative,
-    attribute: AnyNodeId,
-    block: bool,
-) -> Option<AttributePosition> {
-    let mut owners = spec.index.ancestors(attribute).skip(1);
-    if block {
-        // A `@@` is a member of the declaration it describes.
-        return owners.find_map(|owner| {
-            if owner.cast::<ClassDef>().is_some() {
-                Some(AttributePosition::Class)
-            } else if owner.cast::<EnumDef>().is_some() {
-                Some(AttributePosition::Enum)
-            } else if owner.cast::<InterfaceDef>().is_some() {
-                Some(AttributePosition::Interface)
+fn attribute_position(spec: &Speculative, attribute: AnyNodeId) -> Option<AttributePosition> {
+    let owner = spec.index.parent(attribute)?;
+    if owner.cast::<ClassDef>().is_some() {
+        Some(AttributePosition::Class)
+    } else if owner.cast::<EnumDef>().is_some() {
+        Some(AttributePosition::Enum)
+    } else if owner.cast::<InterfaceDef>().is_some() {
+        Some(AttributePosition::Interface)
+    } else if owner.cast::<Field>().is_some() {
+        // A field is a class's or an interface's.
+        member_attribute_position(spec.index.parent(owner)?)
+    } else if owner.cast::<EnumVariant>().is_some() {
+        Some(AttributePosition::EnumVariant)
+    } else {
+        None
+    }
+}
+
+/// What an attribute on a member of `body` annotates.
+fn member_attribute_position(body: AnyNodeId) -> Option<AttributePosition> {
+    if body.cast::<ClassDef>().is_some() {
+        Some(AttributePosition::ClassField)
+    } else if body.cast::<InterfaceDef>().is_some() {
+        Some(AttributePosition::InterfaceField)
+    } else if body.cast::<EnumDef>().is_some() {
+        Some(AttributePosition::EnumVariant)
+    } else {
+        None
+    }
+}
+
+/// The `@` whose dotted name `token` ends: `token` in `@a.b.token`.
+fn attribute_at(tokens: &Tokens, token: TokenIdx) -> Option<TokenIdx> {
+    let mut name = token;
+    loop {
+        let previous = tokens.prev_significant(name)?;
+        match tokens.kind(previous) {
+            TokenKind::At => return Some(previous),
+            TokenKind::Dot => name = tokens.prev_significant(previous)?,
+            _ => return None,
+        }
+        // `@.`, a name with its first segment missing.
+        if tokens.kind(name) == TokenKind::At {
+            return Some(name);
+        }
+    }
+}
+
+/// The name of an attribute no declaration owns. One written before what it
+/// will annotate is in a `Bogus`: in a body it will be a member's, and at the
+/// top level it may be a class's or an enum's. Any other names nothing to
+/// offer: one after the member it was meant for.
+fn unowned_attribute(spec: &Speculative, token: TokenIdx) -> Option<Position> {
+    let tokens = spec.tree.tokens();
+    let at = attribute_at(tokens, token)?;
+    let starts_with_dot = tokens
+        .next_significant(at)
+        .is_some_and(|next| tokens.kind(next) == TokenKind::Dot);
+    if starts_with_dot {
+        return Some(Position::Unsupported);
+    }
+    let positions = spec
+        .ancestors_of(token)
+        .find(|id| id.cast::<Bogus>().is_some())
+        .and_then(|bogus| spec.index.parent(bogus))
+        .and_then(|body| {
+            if body.cast::<SourceFileNode>().is_some() {
+                Some(vec![AttributePosition::Class, AttributePosition::Enum])
             } else {
-                None
+                Some(vec![member_attribute_position(body)?])
             }
         });
-    }
-    owners.find_map(|owner| {
-        if owner.cast::<Field>().is_some() {
-            // A field is a class's or an interface's; the enclosing
-            // declaration says which.
-            spec.index.ancestors(owner).skip(1).find_map(|declaration| {
-                if declaration.cast::<ClassDef>().is_some() {
-                    Some(AttributePosition::ClassField)
-                } else if declaration.cast::<InterfaceDef>().is_some() {
-                    Some(AttributePosition::InterfaceField)
-                } else {
-                    None
+    Some(
+        positions.map_or(Position::Unsupported, |positions| Position::Attribute {
+            name_start: tokens.range(at).end(),
+            positions,
+        }),
+    )
+}
+
+/// An argument of an attribute no declaration owns, whose tokens are all its
+/// `Bogus`'s: an expression, unless a brace says it is part of something the
+/// tokens alone don't tell.
+fn unowned_attribute_argument(spec: &Speculative, token: TokenIdx) -> Option<Position> {
+    let tokens = spec.tree.tokens();
+    let bogus = spec
+        .ancestors_of(token)
+        .find(|id| id.cast::<Bogus>().is_some())?;
+    let start = spec.node_range(bogus).start();
+    let mut closed = 0usize;
+    let mut in_braces = false;
+    let mut current = token;
+    while let Some(previous) = tokens
+        .prev_significant(current)
+        .filter(|&previous| tokens.range(previous).start() >= start)
+    {
+        current = previous;
+        match tokens.kind(current) {
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => closed += 1,
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace if closed > 0 => {
+                closed -= 1;
+            }
+            TokenKind::LBrace => in_braces = true,
+            TokenKind::LParen => {
+                let at = tokens
+                    .prev_significant(current)
+                    .and_then(|name| attribute_at(tokens, name));
+                if at.is_some() {
+                    return Some(if in_braces {
+                        Position::Unsupported
+                    } else {
+                        Position::Expression
+                    });
                 }
-            })
-        } else if owner.cast::<EnumVariant>().is_some() {
-            Some(AttributePosition::EnumVariant)
-        } else {
-            None
+            }
+            _ => {}
         }
-    })
+    }
+    None
 }
 
 /// Whether `id` is a type expression node.
@@ -377,38 +457,28 @@ fn classify(spec: &Speculative, token: TokenIdx) -> Position {
     // DotTarget and filters to types. BEFORE the type check: an `@name`
     // sits on the annotated member, and before the dot check: `@stream.⎸`
     // is one attribute name, not a qualified path. An attribute at a
-    // position the schema table does not know offers nothing.
-    let attribute = spec.ancestors_of(token).find_map(|id| {
-        if id.cast::<Attribute>().is_some() {
-            Some((id, false))
-        } else if id.cast::<BlockAttr>().is_some() {
-            Some((id, true))
-        } else {
-            None
-        }
-    });
-    if let Some((attribute, block)) = attribute {
-        let Some(position) = attribute_position(spec, attribute, block) else {
+    // position the schema table does not know offers nothing. Its arguments
+    // are ordinary ones, classified below.
+    let attribute = spec
+        .ancestors_of(token)
+        .find_map(AnyNodeId::cast::<Attribute>)
+        .filter(|&attribute| {
+            spec.tree
+                .get(attribute)
+                .args
+                .is_none_or(|args| spec.ancestors_of(token).all(|id| id != AnyNodeId::of(args)))
+        });
+    if let Some(attribute) = attribute {
+        let Some(position) = attribute_position(spec, AnyNodeId::of(attribute)) else {
             return Position::Unsupported;
         };
-        let range = spec.node_range(attribute);
-        let ats = spec.tree.text()[range]
-            .bytes()
-            .take_while(|b| *b == b'@')
-            .count();
-        // At most two `@`s can lead an attribute; the cast cannot truncate.
         return Position::Attribute {
-            name_start: range.start() + TextSize::from(u32::try_from(ats).unwrap_or(u32::MAX)),
-            position,
+            name_start: tokens.range(spec.tree.get(attribute).at.idx).end(),
+            positions: vec![position],
         };
     }
-    // An `@`/`@@` the grammar gave no attribute node — a `@@` before a
-    // declaration, which takes none — names nothing to offer.
-    if tokens
-        .prev_significant(token)
-        .is_some_and(|previous| matches!(tokens.kind(previous), TokenKind::At | TokenKind::AtAt))
-    {
-        return Position::Unsupported;
+    if let Some(position) = unowned_attribute(spec, token) {
+        return position;
     }
     let in_type = spec.ancestors_of(token).any(is_type_node);
     if let Some(dot) = preceding_dot(spec, token) {
@@ -451,6 +521,9 @@ fn classify(spec: &Speculative, token: TokenIdx) -> Position {
         {
             return Position::Expression;
         }
+    }
+    if let Some(position) = unowned_attribute_argument(spec, token) {
+        return position;
     }
     // Item slots: a bare word the parser could only read as the start of a
     // declaration (top level: a `Bogus` item) or as a field name (class-like
@@ -547,7 +620,6 @@ fn in_prose(spec: &Speculative, token: TokenIdx) -> bool {
             | TokenKind::UnclosedBlockComment
             | TokenKind::DocComment
             | TokenKind::DirectiveComment
-            | TokenKind::HeaderComment
             | TokenKind::TemplateChunk
     ) || StringToken::KINDS.contains(kind)
     {

@@ -9,6 +9,9 @@
 /// `+ Duration` does not, and is what walks a value out of range. Past the
 /// boundary every component accessor below throws
 /// `baml.errors.InvalidArgument`, and `to_string` panics.
+@sap.Description(
+    text = "An ISO 8601 date and time with no timezone, for example 1979-05-27T07:32:00",
+)
 class PlainDateTime {
     /// (internal) The wall-clock reading encoded as nanoseconds since
     /// 1970-01-01T00:00:00, interpreting the reading as if it were UTC.
@@ -415,10 +418,6 @@ class PlainDateTime {
             }
         }
     }
-
-    @@sap.Description(
-        "An ISO 8601 date and time with no timezone, for example 1979-05-27T07:32:00",
-    )
 }
 
 implement root.ops.Add<Duration> for PlainDateTime {

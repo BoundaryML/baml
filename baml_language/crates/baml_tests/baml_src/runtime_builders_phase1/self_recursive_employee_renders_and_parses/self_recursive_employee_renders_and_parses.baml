@@ -4,9 +4,27 @@ const TestClient = openai.ResponsesClient.new(
             base_url = "http://localhost:1234",
         );
 
-function Extract<T>() -> T {
-    client: TestClient
-    prompt: `${ctx.output_format()}`
+function Extract_spec<T>() -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "Extract",
+        target_function: Extract<T>,
+        args: {},
+        default_client: ai.clients.resolve(TestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
+    }
+}
+
+function Extract<T>(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    Extract_spec<T>().call(client = client, on_event = on_event)
+}
+
+function Extract_parse<T>(json: string) -> T {
+    sap.parse<T>(json)
+}
+
+function Extract_render_prompt<T>() -> ai.Prompt {
+    Extract_spec<T>().prompt()
 }
 
 class ScenarioResult {
@@ -17,18 +35,12 @@ class ScenarioResult {
 function main() -> ScenarioResult {
     let employee = reflect.Class.builder("Employee");
     let pending = employee.type();
-    employee.field(
-        "name",
-        string.type().meta(
-            alias = "full_name",
-            description = "the employee's display name",
-        ),
-    );
+    employee.field("name", string.type());
     employee.field("manager", pending.optional());
     let employee_t = employee.build();
     let type Employee = employee_t;
-    let prompt = Extract@render_prompt<Employee>().text();
-    let value = Extract@parse<Employee>(`{"full_name":"Ada","manager":{"full_name":"Grace","manager":null}`);
+    let prompt = Extract_render_prompt<Employee>().text();
+    let value = Extract_parse<Employee>(`{"name":"Ada","manager":{"name":"Grace","manager":null}`);
     let manager = reflect.Class.get_field<unknown>(value, "manager");
     let manager_name = reflect.Class.get_field<string>(manager, "name");
     return ScenarioResult {

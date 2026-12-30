@@ -36,7 +36,7 @@ def test_published_wrapper_is_included_in_slack_message(notifier, language_succe
         "GITHUB_REPOSITORY": "BoundaryML/baml",
         "GITHUB_RUN_ID": "123",
         "GITHUB_RUN_ATTEMPT": "1",
-        "GITHUB_WORKFLOW_REF": "BoundaryML/baml/.github/workflows/release-baml-language.yml@refs/heads/canary",
+        "GITHUB_WORKFLOW_REF": "BoundaryML/baml/.github/workflows/release-baml-language.yml@refs/heads/main",
         "GH_TOKEN": "test-github-token",
         "SLACK_CHANNEL": "#test",
         "SLACK_BOT_TOKEN": "test-slack-token",

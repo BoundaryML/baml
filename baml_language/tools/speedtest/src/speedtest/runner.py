@@ -200,7 +200,7 @@ def cmd_run(args):
     repo = _repo_root()
     cli = Path(args.baml or repo / "target" / "release" / "baml-cli").resolve()
     if args.build:
-        cmd = ["cargo", "build", "--release", "-p", "baml_pack_host", "-p", "baml_cli"]
+        cmd = ["cargo", "build", "--release", "-p", "baml_cli"]
         _log(f"$ {' '.join(cmd)}")
         if subprocess.run(cmd, cwd=repo).returncode != 0:
             sys.exit(1)
@@ -219,7 +219,7 @@ def cmd_run(args):
     # A run of reference rows only packs nothing, so it needs no baml-cli.
     want_baml = any(r.is_baml for r in row_list)
     if want_baml and not cli.is_file():
-        sys.exit(f"no baml-cli at {cli}; build it with `cargo build --release -p baml_cli -p baml_pack_host` or pass --build")
+        sys.exit(f"no baml-cli at {cli}; build it with `cargo build --release -p baml_cli` or pass --build")
     versions = {}
     for r in row_list:
         if not r.is_baml and r.kind not in versions:

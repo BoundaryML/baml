@@ -1,7 +1,9 @@
 "use client";
 
 import { useState, useCallback, useRef } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
+import { useUser } from "@/components/providers/user-provider";
+import { useBepMutation } from "@/hooks/use-bep-mutation";
 import { api } from "../../../convex/_generated/api";
 import { Id } from "../../../convex/_generated/dataModel";
 import { Button } from "@/components/ui/button";
@@ -72,7 +74,8 @@ export function BepImportDialog({ bepId, bepNumber }: BepImportDialogProps) {
   } | null>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
 
-  const importVersion = useMutation(api.beps.importVersion);
+  const { userId } = useUser();
+  const importVersion = useBepMutation(api.beps.importVersion);
 
   // Get current BEP data to check which pages exist
   const bepData = useQuery(
@@ -259,8 +262,6 @@ export function BepImportDialog({ bepId, bepNumber }: BepImportDialogProps) {
       (f) => f.type === "page" && !f.error && f.slug
     );
 
-    // Get the current user
-    const userId = localStorage.getItem("bep-user-id");
     if (!userId) {
       setError("You must be logged in to import");
       return;
@@ -280,7 +281,7 @@ export function BepImportDialog({ bepId, bepNumber }: BepImportDialogProps) {
           parentSlug: p.parentSlug,
         })),
         editNote: editNote || undefined,
-        userId: userId as Id<"users">,
+        userId,
         versionMode,
       });
 
@@ -302,7 +303,7 @@ export function BepImportDialog({ bepId, bepNumber }: BepImportDialogProps) {
     } finally {
       setIsImporting(false);
     }
-  }, [parsedFiles, editNote, bepId, importVersion, versionMode]);
+  }, [userId, parsedFiles, editNote, bepId, importVersion, versionMode]);
 
   const handleClose = () => {
     setIsOpen(false);

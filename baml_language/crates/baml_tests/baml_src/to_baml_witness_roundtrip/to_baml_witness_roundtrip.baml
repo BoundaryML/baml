@@ -30,7 +30,8 @@ test "witnessed_to_baml_round_trip_preserves_the_definition_tuple" {
             "person.baml": checked_source,
         },
     );
-    let compiled = compiled_package.get_class("root.Person");
+    let compiled = compiled_package.get_class("root.Person").as_type().as_class()
+        ?? throw "expected Person class";
 
     assert.is_true(original.implements(reflect.Type.of<root.Named<Value = string>>()));
     assert.is_true(original.as_type() != compiled.as_type());

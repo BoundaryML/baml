@@ -51,6 +51,28 @@ pub(crate) const ROOT_TYPE_NAMES: &[&str] = &[
 /// declares itself. Root BAML functions are named around them.
 pub(crate) const ROOT_VALUE_NAMES: &[&str] = &["init"];
 
+/// What the native back end's crate root declares on top of the shared
+/// root names: its loader module and the functions it re-exports. Reserved
+/// on the native back end only, so the bridge back end's names stay as they
+/// were.
+pub(crate) const NATIVE_ROOT_TYPE_NAMES: &[&str] = &["_native"];
+/// Parameter names that do not compile as Rust parameters: the prelude's
+/// variants (a parameter pattern cannot shadow a tuple variant, E0530) and
+/// `gen` (a keyword since edition 2024 that `syn` still accepts bare).
+/// Reserved on the native back end; the bridge back end has the same bug.
+pub(crate) const NATIVE_RESERVED_PARAMS: &[&str] = &["Some", "None", "Ok", "Err", "gen"];
+
+/// Field names that do not compile: `gen` (see [`NATIVE_RESERVED_PARAMS`]).
+pub(crate) const NATIVE_RESERVED_FIELDS: &[&str] = &["gen"];
+
+pub(crate) const NATIVE_ROOT_VALUE_NAMES: &[&str] = &[
+    "init",
+    "init_with_config",
+    "init_with_path",
+    "library_path",
+    "library_handle",
+];
+
 /// Root module names rustc treats specially: `mod lib;` finds both
 /// `src/lib.rs`, the crate root itself, and `src/lib/mod.rs` (E0761), and
 /// `mod main;` trips the `special_module_name` lint. Root BAML namespaces
@@ -76,35 +98,18 @@ fn root_reserved_types(convention: NamingConvention) -> Vec<String> {
 pub(crate) enum Binding {
     Sync,
     Async,
-    /// `@stream` companions only: the sync call taking `CallOptions`.
-    StreamWith,
-    /// `@stream` companions only: the async call taking `CallOptions`.
-    StreamWithAsync,
     SyncWithOptions,
     AsyncWithOptions,
 }
 
 impl Binding {
     /// The bindings of a callable, the direct (async) one first.
-    fn of(raw: &str) -> &'static [Self] {
-        if raw.ends_with("@stream") {
-            &[
-                Self::Async,
-                Self::Sync,
-                Self::StreamWithAsync,
-                Self::StreamWith,
-                Self::AsyncWithOptions,
-                Self::SyncWithOptions,
-            ]
-        } else {
-            &[
-                Self::Async,
-                Self::Sync,
-                Self::AsyncWithOptions,
-                Self::SyncWithOptions,
-            ]
-        }
-    }
+    const ALL: [Self; 4] = [
+        Self::Async,
+        Self::Sync,
+        Self::AsyncWithOptions,
+        Self::SyncWithOptions,
+    ];
 
     /// The plain name is the async binding; each blocking twin carries
     /// `_sync`.
@@ -112,8 +117,6 @@ impl Binding {
         match self {
             Self::Async => "",
             Self::Sync => "_sync",
-            Self::StreamWithAsync => "_with",
-            Self::StreamWith => "_with_sync",
             Self::AsyncWithOptions => "_with_options",
             Self::SyncWithOptions => "_sync_with_options",
         }
@@ -132,8 +135,16 @@ pub(crate) struct RustNames {
     fields: HashMap<(Name, baml_base::Name), String>,
     variants: HashMap<(Name, baml_base::Name), String>,
     params: HashMap<(CallableId, baml_base::Name), String>,
+    /// Whether names are allocated for the native back end.
+    native: bool,
+    /// Naming convention used when allocating names.
+    convention: NamingConvention,
     /// Each class's generated field constructor, named after its methods.
     constructors: HashMap<Name, String>,
+    /// Each interface trait method's `(sync, async)` Rust names, allocated as
+    /// a group per interface so `_sync` twins cannot collide with authored
+    /// methods.
+    interface_methods: HashMap<(Name, String), (String, String)>,
 }
 
 /// The spelling a class's generated field constructor asks for.
@@ -143,11 +154,25 @@ impl RustNames {
     /// Allocate every name in `pool`. `emitted` are the types the SDK
     /// declares: only they claim a spelling a module must avoid, and they
     /// claim theirs before the types that are skipped.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn build(
         pool: &SymbolPool,
         emitted: &HashSet<Name>,
         convention: NamingConvention,
     ) -> Self {
+        Self::build_for(pool, emitted, convention, crate::Backend::Native)
+    }
+
+    /// [`build`](Self::build) for a back end: the native back end reserves
+    /// its own root items too ([`NATIVE_ROOT_TYPE_NAMES`],
+    /// [`NATIVE_ROOT_VALUE_NAMES`]).
+    pub(crate) fn build_for(
+        pool: &SymbolPool,
+        emitted: &HashSet<Name>,
+        convention: NamingConvention,
+        backend: crate::Backend,
+    ) -> Self {
+        let native = backend == crate::Backend::Native;
         let mut names = Self {
             modules: HashMap::new(),
             types: HashMap::new(),
@@ -155,7 +180,10 @@ impl RustNames {
             fields: HashMap::new(),
             variants: HashMap::new(),
             params: HashMap::new(),
+            native,
+            convention,
             constructors: HashMap::new(),
+            interface_methods: HashMap::new(),
         };
         let mut symbols: Vec<(&Name, &Symbol)> = pool.iter().collect();
         symbols.sort_by_key(|(name, _)| *name);
@@ -170,7 +198,10 @@ impl RustNames {
         // Rust puts types and modules in one namespace: the types a module
         // declares are reserved against its child modules.
         let mut emitted_types: HashMap<Vec<String>, HashSet<String>> = HashMap::new();
-        let root_types = root_reserved_types(convention);
+        let mut root_types = root_reserved_types(convention);
+        if native {
+            root_types.extend(NATIVE_ROOT_TYPE_NAMES.iter().map(|n| (*n).to_string()));
+        }
         for (path, members) in &by_path {
             let (declared, skipped): (Vec<_>, Vec<_>) = members
                 .iter()
@@ -202,16 +233,19 @@ impl RustNames {
                     name.name().as_str(),
                     function,
                 )),
-                Symbol::Class(_) | Symbol::Enum(_) | Symbol::TypeAlias(_) => None,
+                Symbol::Class(_)
+                | Symbol::Enum(_)
+                | Symbol::TypeAlias(_)
+                | Symbol::Interface(_) => None,
             });
-            let reserved: &[&str] = if path.is_empty() {
-                ROOT_VALUE_NAMES
-            } else {
-                &[]
+            let reserved: &[&str] = match (path.is_empty(), native) {
+                (true, false) => ROOT_VALUE_NAMES,
+                (true, true) => NATIVE_ROOT_VALUE_NAMES,
+                (false, _) => &[],
             };
             names.allocate_callables(functions, convention, reserved);
         }
-        names.allocate_modules(by_path.keys(), &emitted_types, convention);
+        names.allocate_modules(by_path.keys(), &emitted_types, convention, native);
 
         for (name, symbol) in symbols {
             match symbol {
@@ -225,7 +259,9 @@ impl RustNames {
                             )
                         }),
                         convention,
-                        [],
+                        if native { NATIVE_RESERVED_FIELDS } else { &[] }
+                            .iter()
+                            .copied(),
                     ));
                     let methods = class
                         .static_methods
@@ -256,6 +292,9 @@ impl RustNames {
                     [],
                 )),
                 Symbol::Function(_) | Symbol::TypeAlias(_) => {}
+                Symbol::Interface(interface) => {
+                    names.allocate_interface_methods(name, interface, convention);
+                }
             }
         }
         names
@@ -274,6 +313,13 @@ impl RustNames {
         self.types
             .get(name)
             .unwrap_or_else(|| unreachable!("every pool type has a name: `{name}`"))
+    }
+
+    /// [`binding`](Self::binding), or `None` for a callable with no names.
+    pub(crate) fn binding_if_any(&self, callable: &CallableId, binding: Binding) -> Option<&str> {
+        self.callables
+            .get(&(callable.clone(), binding))
+            .map(String::as_str)
     }
 
     pub(crate) fn binding(&self, callable: &CallableId, binding: Binding) -> &str {
@@ -307,6 +353,69 @@ impl RustNames {
             .unwrap_or_else(|| unreachable!("every class has a constructor name: `{class}`"))
     }
 
+    /// The `(sync, async)` Rust names allocated for interface method
+    /// `interface.method`.
+    pub(crate) fn interface_method(&self, interface: &Name, method: &str) -> (&str, &str) {
+        self.interface_methods
+            .get(&(interface.clone(), method.to_string()))
+            .map(|(sync_name, async_name)| (sync_name.as_str(), async_name.as_str()))
+            .unwrap_or_else(|| {
+                unreachable!("every interface method has allocated names: `{interface}.{method}`")
+            })
+    }
+
+    /// Allocates distinct Rust parameter names for one signature's parameters,
+    /// using the same convention and reserved-parameter rules as ordinary
+    /// callables.
+    pub(crate) fn allocate_params<'a>(
+        &self,
+        params: impl Iterator<Item = &'a baml_base::Name>,
+    ) -> HashMap<baml_base::Name, String> {
+        allocate(
+            params.map(|name| (name.clone(), name.as_str(), Case::Snake)),
+            self.convention,
+            if self.native {
+                NATIVE_RESERVED_PARAMS
+            } else {
+                &[]
+            }
+            .iter()
+            .copied(),
+        )
+    }
+
+    /// Name every method of an interface trait as a group: direct (async)
+    /// bindings first, then `_sync` twins against the shared namespace.
+    fn allocate_interface_methods(
+        &mut self,
+        interface_name: &Name,
+        interface: &baml_sdkgen_types::Interface,
+        convention: NamingConvention,
+    ) {
+        let methods: Vec<&str> = interface
+            .methods
+            .iter()
+            .map(|m| m.function.name.as_str())
+            .filter(|raw| !raw.contains('$'))
+            .collect();
+        let direct = allocate(
+            methods
+                .iter()
+                .map(|raw| ((*raw).to_string(), *raw, Case::Snake)),
+            convention,
+            [],
+        );
+        let mut used: HashSet<String> = direct.values().cloned().collect();
+        for raw in methods {
+            let async_name = direct[raw].clone();
+            let sync_name = allocate_one(&format!("{async_name}_sync"), &mut used);
+            self.interface_methods.insert(
+                (interface_name.clone(), raw.to_string()),
+                (sync_name, async_name),
+            );
+        }
+    }
+
     /// Name the field constructor of `class` after its methods are named.
     /// It shares the class's `impl` namespace with every method binding,
     /// and a BAML method keeps the name it projects to: the constructor is
@@ -322,7 +431,7 @@ impl RustNames {
                     class: name.clone(),
                     method: method.name.clone(),
                 };
-                Binding::of(method.name.as_str())
+                Binding::ALL
                     .iter()
                     .map(move |&binding| (id.clone(), binding))
             })
@@ -342,7 +451,7 @@ impl RustNames {
         convention: NamingConvention,
         reserved: &[&str],
     ) {
-        // `$` companions are never emitted.
+        // `$` functions are never emitted.
         let callables: Vec<_> = callables.filter(|(_, raw, _)| !raw.contains('$')).collect();
         let direct = allocate(
             callables
@@ -356,9 +465,9 @@ impl RustNames {
             .cloned()
             .chain(reserved.iter().map(|name| (*name).to_string()))
             .collect();
-        for (id, raw, function) in &callables {
+        for (id, _, function) in &callables {
             let base = &direct[id];
-            for &binding in Binding::of(raw) {
+            for binding in Binding::ALL {
                 let spelling = match binding {
                     Binding::Async => base.clone(),
                     _ => allocate_one(&format!("{base}{}", binding.suffix()), &mut used),
@@ -374,7 +483,13 @@ impl RustNames {
                     )
                 }),
                 convention,
-                [],
+                if self.native {
+                    NATIVE_RESERVED_PARAMS
+                } else {
+                    &[]
+                }
+                .iter()
+                .copied(),
             ));
         }
     }
@@ -391,7 +506,9 @@ impl RustNames {
         leaves: impl Iterator<Item = &'a Vec<String>>,
         emitted_types: &HashMap<Vec<String>, HashSet<String>>,
         convention: NamingConvention,
+        native: bool,
     ) {
+        let native_root: &[&str] = if native { NATIVE_ROOT_TYPE_NAMES } else { &[] };
         let mut children: BTreeMap<Vec<String>, BTreeSet<String>> = BTreeMap::new();
         for leaf in leaves {
             for depth in 0..leaf.len() {
@@ -409,6 +526,7 @@ impl RustNames {
             let root_items = ROOT_TYPE_NAMES
                 .iter()
                 .chain(ROOT_SPECIAL_MODULES)
+                .chain(native_root)
                 .copied()
                 .filter(|_| parent.is_empty());
             let reserved = emitted_types
@@ -459,8 +577,7 @@ fn allocate<'a, 'r, K: Eq + std::hash::Hash>(
 /// with the keywords no raw identifier can spell (`self`, `crate`, ...)
 /// renamed.
 fn spell(raw: &str, case: Case, convention: NamingConvention) -> String {
-    // A companion's `@` is no identifier character.
-    idents::dir_segment(&convention.spell(raw, case).replace('@', "_"))
+    idents::dir_segment(&convention.spell(raw, case))
 }
 
 #[cfg(test)]
@@ -485,7 +602,6 @@ mod tests {
             arguments: params
                 .iter()
                 .map(|param| FunctionArgument {
-                    injected: false,
                     name: baml_base::Name::new(*param),
                     docstring: None,
                     ty: Ty::String,

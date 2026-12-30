@@ -5,7 +5,6 @@ packages:
 # pnpm 11 promotes un-approved postinstall builds to errors. Approve the
 # transitive build-script dependencies the lockfile currently pulls in.
 allowBuilds:
-  '@bufbuild/buf': true
   '@mongodb-js/zstd': true
   # downloads a prebuilt binary; @posthog/nextjs-config shells out to it
   '@posthog/cli': true
@@ -25,7 +24,7 @@ allowBuilds:
   msw: true
   # native build needs system liblzma headers, which CI/Vercel images lack.
   # Was `pnpm.neverBuiltDependencies` in package.json before pnpm 11 stopped
-  # reading that field; just-bash (app-promptfiddle) works without it.
+  # reading that field.
   node-liblzma: false
   # installs Prisma CLI engine metadata
   prisma: true
@@ -36,9 +35,6 @@ allowBuilds:
   # downloads the prebuilt tree-sitter binary (pkg-grammar-treesitter)
   tree-sitter-cli: true
   unrs-resolver: true
-
-catalog:
-  jotai: ^2.10.0
 
 minimumReleaseAgeExclude:
   - '@prisma/adapter-pg@7.10.0'

@@ -139,15 +139,8 @@ def main():
     toolchains = args.toolchains.resolve()
     cli = toolchains / "toolchain-x86_64-unknown-linux-gnu/unpacked/bin/baml-cli"
     targets = load_wrapper_targets()
-    # Validate all inputs before embedding credentials or producing archives.
-    hosts = {
-        target.triple: toolchains
-        / f"toolchain-{target.triple}/unpacked/bin/baml-pack-host{target.executable_suffix}"
-        for target in targets
-    }
-    for binary in (cli, *hosts.values()):
-        if not binary.is_file():
-            parser.error(f"Missing release toolchain executable: {binary}")
+    if not cli.is_file():
+        parser.error(f"Missing release toolchain executable: {cli}")
 
     args.out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="baml-wrapper-release-") as temporary:
@@ -161,8 +154,6 @@ def main():
                     str(ROOT / "baml_language/wrapper/build"),
                     "--cli",
                     str(cli),
-                    "--pack-host",
-                    str(hosts[target.triple]),
                     "--target",
                     target.triple,
                     "--output",

@@ -747,12 +747,19 @@ impl FnCx<'_, '_> {
             } => {
                 let recv = self.lower_operand(receiver)?;
                 let ip = self.interface_ptr_operand(iface.name)?;
+                let mut ia = Vec::new();
+                for t in &iface.generics {
+                    ia.push(self.eval_ty_template_val(t, "Rvalue::VirtualFieldAccess")?);
+                }
+                let s1 = self.val_slice(&ia);
                 Val::Boxed(self.rt_out_check(
                     RtImport::VirtualFieldGet,
                     &[
                         A::W,
                         A::V(recv),
                         A::P(ip),
+                        A::P(s1),
+                        A::P(Operand::I32(len32(ia.len()))),
                         A::I32(Operand::I32(
                             i32::try_from(*field_index).unwrap_or(i32::MAX),
                         )),
@@ -901,15 +908,32 @@ impl FnCx<'_, '_> {
                     ],
                 )?)
             }
-            Rvalue::CurrentPackage => {
+            Rvalue::Site(token) => {
+                return Err(self.unsupported(
+                    "Rvalue::Site",
+                    format!("unresolved Rvalue::Site({token:?}) reached WASM lowering"),
+                ));
+            }
+            Rvalue::PackageConst(slot) => {
+                let pkg = baml_mir_linker::PackageIdx::new(slot.0);
                 let pkg_arg = if let Some(sc_cell) = &self.m.scion {
-                    let id = sc_cell.borrow().baked.own_package_id_slot;
+                    let id = if pkg == self.m.program.root_package {
+                        sc_cell.borrow().baked.own_package_id_slot
+                    } else if let Some(&dep_slot) =
+                        sc_cell.borrow().baked.dep_package_id_slots.get(&pkg)
+                    {
+                        dep_slot
+                    } else {
+                        return Err(self.unsupported(
+                            "Rvalue::PackageConst",
+                            format!("missing scion dependency package id slot for {pkg:?}"),
+                        ));
+                    };
                     self.inst(Inst::ArenaDataAddr { id, addend: 0 });
                     self.i(I::I32Load(mem(0, 2)));
                     Operand::Local(self.pop_i32())
                 } else {
-                    let (pkg, _) = self.m.program.func(self.spec.key.root());
-                    let idx = self.m.reloc.package(*pkg);
+                    let idx = self.m.reloc.package(pkg);
                     Operand::I32(idx.cast_signed())
                 };
                 Val::Boxed(self.rt_out_check(RtImport::CurrentPackage, &[A::W, A::P(pkg_arg)])?)
@@ -1979,16 +2003,9 @@ impl FnCx<'_, '_> {
         frame: &BoundFrame,
     ) -> R<ValueLocal> {
         let reach = self.m.reach;
-        let Some(cfid) = reach.compiled_func_id(func) else {
-            return Err(self.unsupported(
-                "Rvalue::MakeBoundMethod",
-                format!(
-                    "target method FuncId({}) is not a compiled bytecode function",
-                    func.raw()
-                ),
-            ));
-        };
-        let target = &reach.funcs[cfid.as_usize()];
+        let cfid_opt = reach.compiled_func_id(func);
+        let target_has_type_args =
+            cfid_opt.is_none_or(|cfid| reach.funcs[cfid.as_usize()].type_arity > 0);
         let Some(raw) = self.raw_func_ptr(func) else {
             return Err(self.unsupported(
                 "Rvalue::MakeBoundMethod",
@@ -2015,7 +2032,7 @@ impl FnCx<'_, '_> {
                     ],
                 )
             }
-            BoundFrame::Receiver if target.type_arity > 0 => self.rt_out(
+            BoundFrame::Receiver if target_has_type_args => self.rt_out(
                 RtImport::AllocBoundMethodTyped,
                 &[
                     A::W,
@@ -2027,23 +2044,34 @@ impl FnCx<'_, '_> {
                 ],
             ),
             _ => {
-                let Some(&tramp) = self.m.trampolines.get(&cfid) else {
-                    return Err(
-                        self.unsupported("Rvalue::MakeBoundMethod", "method has no trampoline")
-                    );
-                };
-                self.inst(crate::ir::Inst::FuncTableIndex(tramp));
-                let tidx = self.pop_i32();
-                self.rt_out(
-                    RtImport::AllocBoundMethod,
-                    &[
-                        A::W,
-                        A::P(Operand::Local(tidx)),
-                        A::P(Operand::Local(raw)),
-                        A::I64(Operand::I64(0)),
-                        A::V(recv),
-                    ],
-                )
+                if let Some(cfid) = cfid_opt
+                    && let Some(&tramp) = self.m.trampolines.get(&cfid)
+                {
+                    self.inst(crate::ir::Inst::FuncTableIndex(tramp));
+                    let tidx = self.pop_i32();
+                    self.rt_out(
+                        RtImport::AllocBoundMethod,
+                        &[
+                            A::W,
+                            A::P(Operand::Local(tidx)),
+                            A::P(Operand::Local(raw)),
+                            A::I64(Operand::I64(0)),
+                            A::V(recv),
+                        ],
+                    )
+                } else {
+                    self.rt_out(
+                        RtImport::AllocBoundMethodTyped,
+                        &[
+                            A::W,
+                            A::P(Operand::Local(raw)),
+                            A::V(recv),
+                            A::P(Operand::I32(0)),
+                            A::P(Operand::I32(0)),
+                            A::I32(Operand::I32(0)),
+                        ],
+                    )
+                }
             }
         }
     }

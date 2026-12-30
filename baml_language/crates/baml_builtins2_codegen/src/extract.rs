@@ -335,7 +335,7 @@ fn extract_from_class(
             "{namespace_prefix}.{class_segment}.{}",
             method.name.as_str()
         );
-        let Some((pipeline, vm_usage, may_yield)) = extract_builtin_binding(method, &path) else {
+        let Some((pipeline, vm_usage, may_yield)) = extract_builtin_binding(method) else {
             continue;
         };
 
@@ -525,7 +525,7 @@ fn extract_from_free_function(
     io_builtins: &mut Vec<NativeBuiltin>,
 ) {
     let path = format!("{namespace_prefix}.{}", func_def.name.as_str());
-    let Some((pipeline, vm_usage, may_yield)) = extract_builtin_binding(func_def, &path) else {
+    let Some((pipeline, vm_usage, may_yield)) = extract_builtin_binding(func_def) else {
         return;
     };
 
@@ -581,14 +581,7 @@ fn extract_from_free_function(
 }
 
 /// The pipeline, VM usage, and yield capability of a native stdlib function.
-///
-/// Covers both `rust function` declarations and `//baml:trust_me_bro` stdlib
-/// functions that lower via `HeapOp` on Cranelift while keeping legacy
-/// `bex_vm` / `sys_ops` trait generation byte-for-byte identical.
-fn extract_builtin_binding(
-    func: &FunctionDef,
-    path: &str,
-) -> Option<(BuiltinPipeline, VmUsage, bool)> {
+fn extract_builtin_binding(func: &FunctionDef) -> Option<(BuiltinPipeline, VmUsage, bool)> {
     match &func.body {
         Some(FunctionBodyDef::Builtin(BuiltinKind::Vm)) => {
             let (vm_usage, may_yield) = rust_binding(func);
@@ -598,102 +591,6 @@ fn extract_builtin_binding(
             let (vm_usage, may_yield) = rust_binding(func);
             Some((BuiltinPipeline::Io, vm_usage, may_yield))
         }
-        _ if func.trust_me_bro.is_some() => legacy_trust_me_bro_binding(path),
-        _ => None,
-    }
-}
-
-/// DELETE WHEN `bex_vm` IS REMOVED (along with the rest of `baml_builtins2_codegen`).
-///
-/// Legacy `bex_vm` / `sys_ops` binding metadata for stdlib functions migrated
-/// from `rust function` to `//baml:trust_me_bro` inline MIR heap ops.
-fn legacy_trust_me_bro_binding(path: &str) -> Option<(BuiltinPipeline, VmUsage, bool)> {
-    match path {
-        // Legacy IO sys-ops (`//rust:async` without `//rust:allow_object_writes`).
-        "baml.future._task_report"
-        | "baml.future._task_stack"
-        | "baml.host._call_host_value"
-        | "baml.sync._wait"
-        | "baml.sync._wait_permit"
-        | "baml.sys._sleep"
-        | "baml.sys.collect_garbage" => Some((BuiltinPipeline::Io, VmUsage::None, false)),
-
-        // Legacy VM natives with `//rust:allow_object_writes` + `//rust:async` (`may_yield = true`).
-        "baml.Array.join"
-        | "baml.Map.has"
-        | "baml.Map.set"
-        | "baml.Map.get"
-        | "baml.Map.index"
-        | "baml.Map.delete"
-        | "baml.Map.get_or_insert"
-        | "baml._to_string_default"
-        | "baml._to_json_default"
-        | "baml._from_json_structural_default"
-        | "baml._equals_structural_default"
-        | "baml._compare_structural_default"
-        | "baml._hash_structural_default"
-        | "baml._rust_sort"
-        | "baml.future.__await_any"
-        | "baml.json._decode"
-        | "baml.json._stringify"
-        | "baml.json._from"
-        | "baml.json._to"
-        | "baml.ops.equals_equals"
-        | "baml.ops.__dispatch_binary" => Some((BuiltinPipeline::Vm, VmUsage::MutRef, true)),
-
-        // Legacy VM natives with `//rust:allow_object_writes` (`may_yield = false`).
-        "baml.Array.push"
-        | "baml.Array.pop"
-        | "baml.Array.remove_at"
-        | "baml.Array.clear"
-        | "baml.Array.insert"
-        | "baml.Array.splice"
-        | "baml.Map.clear"
-        | "baml.Uint8Array.sort"
-        | "baml._to_string_primitive"
-        | "baml._cleanup_begin"
-        | "baml.deep_copy"
-        | "baml._is_primitive_array"
-        | "baml.errors.Context._to_string_impl"
-        | "baml.errors.StackTrace._to_string_impl"
-        | "baml.errors.UnknownError._preserve_context"
-        | "baml.future.Future.state"
-        | "baml.spawn.CancelToken.new"
-        | "baml.spawn.CancelToken.any"
-        | "baml.spawn.CancelToken.cancel"
-        | "baml.spawn.CancelToken.is_cancelled"
-        | "baml.sync._held"
-        | "baml.sync._enter"
-        | "baml.sync._exit"
-        | "baml.sync.Semaphore.new"
-        | "baml.sync.Semaphore.capacity"
-        | "baml.sync.Semaphore.active_count"
-        | "baml.sync.Semaphore.queued_count"
-        | "baml.sync.Semaphore._admit"
-        | "baml.sync.Permit.release"
-        | "baml.sync._admitted"
-        | "baml.Map._entries" => Some((BuiltinPipeline::Vm, VmUsage::MutRef, false)),
-
-        // Legacy VM natives without directives (`VmUsage::None`, `may_yield = false`).
-        "baml.Array.at"
-        | "baml.Array.filled"
-        | "baml.Array.concat"
-        | "baml.Array.reverse"
-        | "baml.Array.slice"
-        | "baml.Map._entry_at"
-        | "baml.future.Future.cancel"
-        | "baml.future.Future._id"
-        | "baml.String.length"
-        | "baml.String.byte_length"
-        | "baml.String.chars"
-        | "baml.String.slice"
-        | "baml.String.to_utf8"
-        | "baml.String.from_utf8"
-        | "baml.Uint8Array.concat"
-        | "baml.Uint8Array.slice"
-        | "baml.Uint8Array.zeroes"
-        | "baml.Uint8Array._to_string_impl" => Some((BuiltinPipeline::Vm, VmUsage::None, false)),
-
         _ => None,
     }
 }
@@ -1009,8 +906,8 @@ mod tests {
         // method, url, headers, body, timeout, connect_timeout
         assert_eq!(request.fields().len(), 6);
 
-        // The structural prompt lives in the ai package as a pure-BAML class,
-        // while `ai.OutputFormat` remains a rust class.
+        // Both `ai.Prompt` and `ai.OutputFormat` live in the ai package as
+        // pure-BAML classes.
         let (_ai_vm, _ai_io, ai_class_defs) = extract_native_builtins_for("ai").unwrap();
         let prompt = ai_class_defs
             .iter()
@@ -1025,11 +922,8 @@ mod tests {
             .find(|c| c.name == "OutputFormat")
             .expect("missing ai.OutputFormat");
         assert_eq!(output_format.namespace_prefix, "ai");
-        assert!(output_format.fields().is_empty());
-        assert!(matches!(
-            output_format.body,
-            crate::types::NativeClassBody::RustType(baml_base::RustPayloadKind::OutputFormat)
-        ));
+        assert_eq!(output_format.fields().len(), 1);
+        assert_eq!(output_format.fields()[0].name, "_content");
     }
 
     #[test]
@@ -1077,63 +971,25 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_vm_builtins_unchanged() {
+    fn test_extract_rust_builtins_unchanged() {
         let (vm_builtins, _io, _class_defs) = extract_native_builtins().unwrap();
         assert!(
-            vm_builtins.len() >= 24,
-            "Expected at least 24 VM builtins, got {}",
+            !vm_builtins.is_empty(),
+            "Expected non-empty rust builtins, got {}",
             vm_builtins.len()
         );
 
-        // All VM builtins should have pipeline == Vm. They MAY declare a `throws`
-        // clause (e.g. `Array.map<U, E>(... throws E)` carries `E` through, and
-        // `Uint8Array.from_hex` throws `InvalidArgument`). Codegen consumes the
-        // declared throws to decide whether the trait method returns a `Result`.
         for b in &vm_builtins {
             assert_eq!(b.pipeline, BuiltinPipeline::Vm, "{} should be Vm", b.path);
         }
 
-        let array_reverse = vm_builtins
-            .iter()
-            .find(|b| b.path == "baml.Array.reverse")
-            .expect("missing Array.reverse");
-        assert_eq!(array_reverse.fn_name, "baml_array_reverse");
-        assert!(array_reverse.receiver.is_some());
-        assert_eq!(array_reverse.params.len(), 0);
-        // Infallible builtin declares `throws never` -> `Some([])` (otherwise
-        // codegen would wrap it in a spurious `Result`).
-        assert_eq!(array_reverse.throws, throws(&[]));
-
         // Concrete-error throws: `Uint8Array.from_hex` rejects malformed input
-        // with `InvalidArgument`. Pin this so a regression in throws extraction
-        // (or in the .baml signature) trips this test instead of silently
-        // dropping the `Result` wrapper from the generated trait method.
+        // with `InvalidArgument`.
         let from_hex = vm_builtins
             .iter()
             .find(|b| b.path == "baml.Uint8Array.from_hex")
             .expect("missing Uint8Array.from_hex");
         assert_eq!(from_hex.throws, throws(&["InvalidArgument"]));
-
-        let deep_copy = vm_builtins
-            .iter()
-            .find(|b| b.path == "baml.deep_copy")
-            .expect("missing deep_copy");
-        assert!(deep_copy.receiver.is_none());
-        assert_eq!(deep_copy.generics, vec!["T"]);
-
-        let array_push = vm_builtins
-            .iter()
-            .find(|b| b.path == "baml.Array.push")
-            .expect("missing Array.push");
-        assert_eq!(array_push.vm_usage, VmUsage::MutRef);
-
-        // `String.char_count` is a BAML-bodied alias for `length`; the native
-        // builtin behind both is `length`.
-        let string_length = vm_builtins
-            .iter()
-            .find(|b| b.path == "baml.String.length")
-            .expect("missing String.length");
-        assert_eq!(string_length.fn_name, "baml_string_length");
 
         let regex_escape = vm_builtins
             .iter()
@@ -1142,17 +998,6 @@ mod tests {
         assert!(regex_escape.receiver.is_none());
         assert_eq!(regex_escape.params.len(), 1);
         assert!(matches!(regex_escape.params[0].ty, BamlType::String));
-
-        assert_eq!(deep_copy.vm_usage, VmUsage::MutRef);
-
-        // A free function pins `//rust:allow_object_writes` being read.
-        let to_string_primitive = vm_builtins
-            .iter()
-            .find(|b| b.path == "baml._to_string_primitive")
-            .expect("missing baml._to_string_primitive");
-        assert_eq!(to_string_primitive.vm_usage, VmUsage::MutRef);
-
-        assert_eq!(array_reverse.vm_usage, VmUsage::None);
         assert_eq!(regex_escape.vm_usage, VmUsage::None);
 
         let string_split = vm_builtins
@@ -1187,17 +1032,22 @@ mod tests {
         assert_eq!(http_fetch.throws, throws(&["Io", "Timeout"]));
     }
 
-    /// Schema-aligned parsing does no IO, so its entry points are VM natives.
+    /// Schema-aligned parsing does no IO, so its 2 Rust helpers are sync VM natives.
     #[test]
     fn test_sap_parse_is_a_vm_builtin() {
         let (vm_builtins, io_builtins, _class_defs) = extract_native_builtins_for("sap").unwrap();
 
         assert!(io_builtins.is_empty());
-        let sap_final = vm_builtins
+        let jsonish_parse = vm_builtins
             .iter()
-            .find(|b| b.path == "sap._ParseCache._parse_final")
+            .find(|b| b.path == "sap._jsonish_parse")
             .unwrap();
-        assert_eq!(sap_final.throws, throws(&["LlmClient"]));
+        assert!(jsonish_parse.throws.is_empty());
+        let remove_accents = vm_builtins
+            .iter()
+            .find(|b| b.path == "sap._remove_accents")
+            .unwrap();
+        assert!(remove_accents.throws.is_empty());
     }
 
     /// Keys and glue names derive from the path by `.`/`$` → `_` +

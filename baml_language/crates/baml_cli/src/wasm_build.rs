@@ -11,7 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use baml_bcu::mir::{RealizedTy, StructuralInterface, TyTemplate};
+use baml_bcu::mir::{RealizedTy, TyTemplate};
 use baml_cranelift::{CompileRoots, PackMode as NativePackMode};
 use baml_db::{ProjectDatabase, SourceRoot};
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
@@ -914,24 +914,18 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
     );
 }
 
-/// Matches the planner's structural `ToJson` interface decision
-/// (`baml_native_plan/src/reach.rs`), rejecting unrelated user-defined
-/// interfaces that merely happen to be named `ToJson`.
-fn is_structural_to_json_interface(
-    linked: &LinkedMirProgram,
-    iface_id: baml_bcu::TypeDefId,
-) -> bool {
+/// Matches the built-in `baml.ToJson` interface, rejecting unrelated
+/// user-defined interfaces that merely happen to be named `ToJson`.
+fn is_baml_to_json_interface(linked: &LinkedMirProgram, iface_id: baml_bcu::TypeDefId) -> bool {
     let (pkg_idx, td) = linked.type_def(iface_id);
-    let baml_bcu::LocalTypeDecl::Interface(decl) = &td.decl else {
+    if !matches!(td.decl, baml_bcu::LocalTypeDecl::Interface(_)) {
         return false;
-    };
-    if let Some((kind, _)) = &decl.structural_default {
-        return *kind == StructuralInterface::ToJson;
     }
     matches!(
         linked.package(*pkg_idx).kind,
         PackageKind::Language(lang) if lang.manifest_name() == "baml"
-    ) && td.name.as_str() == "ToJson"
+    ) && td.namespace.is_empty()
+        && td.name.as_str() == "ToJson"
 }
 
 fn class_has_custom_to_json(linked: &LinkedMirProgram, cid: baml_bcu::TypeDefId) -> bool {
@@ -939,16 +933,10 @@ fn class_has_custom_to_json(linked: &LinkedMirProgram, cid: baml_bcu::TypeDefId)
         matches!(
             &rule.for_ty_pattern,
             TyTemplate::Class(target, _) if *target == cid
-        ) && is_structural_to_json_interface(linked, rule.interface)
-            && StructuralInterface::ToJson
-                .native_methods()
-                .iter()
-                .any(|&(method_name, _)| {
-                    rule.methods.iter().any(|(n, fid)| {
-                        n.as_str() == method_name
-                            && !linked.func(*fid).1.body.origin.is_auto_derived()
-                    })
-                })
+        ) && is_baml_to_json_interface(linked, rule.interface)
+            && rule.methods.iter().any(|(n, fid)| {
+                n.as_str() == "to_json" && !linked.func(*fid).1.body.origin.is_auto_derived()
+            })
     })
 }
 
@@ -1351,6 +1339,7 @@ export interface BamlProgramInfo {
   functions: Array<{
     name: string;
     doc: string;
+    has_throws: boolean;
     params: Array<{ name: string; has_default: boolean }>;
   }>;
 }

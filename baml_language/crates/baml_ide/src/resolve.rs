@@ -19,7 +19,10 @@ use baml_compiler2_hir::{
     scope::{FileScopeId, ScopeKind},
     semantic_index::{BindingId, BindingKind, FileSemanticIndex},
 };
-use baml_compiler2_hir_ty::extern_loc::{DefinitionRef, ExternDefinition, extern_definition_named};
+use baml_compiler2_hir_ty::{
+    extern_loc::{DefinitionRef, ExternDefinition, extern_definition_named},
+    infer::{InferenceResult, PathBase, WrittenSegment},
+};
 use baml_syntax::token::{KindSet, TokenIdx, TokenKind};
 use text_size::{TextRange, TextSize};
 
@@ -262,9 +265,8 @@ fn member_position_at(
 ) -> Option<MemberPosition<'_>> {
     let index = baml_compiler2_hir::file_semantic_index(db, file);
 
-    // Desugared expressions (a template's `string.from` concat, an llm
-    // function's `sap.parse` companion body) carry spans ALIASING the
-    // source they were synthesized from — template prose, prompt text. A
+    // Desugared expressions (a template's `string.from` concat)
+    // carry spans ALIASING the source they were synthesized from. A
     // span may claim only when the source at that span actually spells the
     // member's name; anything else is an alias, not an access.
     let text = file.text(db);
@@ -273,8 +275,7 @@ fn member_position_at(
 
     // Innermost claim wins (`a.b(c.d)` — the argument's member span nests
     // inside the call's expression span), searched across EVERY candidate
-    // function: an llm function's companions alias the prompt span, and the
-    // real interpolation expressions may live in any of the family.
+    // function: at a boundary offset two adjacent functions both cover it.
     let mut claim: Option<Claim<'_>> = None;
     let mut seen: Vec<baml_compiler2_hir::body::BodyOwnerId<'_>> = Vec::new();
     for scope_id in scope_candidates_at(db, file, index, offset) {
@@ -358,37 +359,29 @@ fn member_position_at(
         | Expr::QualifiedPath { .. }
         | Expr::Path(_) => {
             let inference = inference?;
-            // The segment that names a global — the last of its (possibly
-            // namespace-qualified) root — is the global itself, as the checker
-            // resolved it; a qualifier before it is a namespace.
+            // A qualifier of a global — a segment before the one that names
+            // it — is a namespace.
             if let Some(idx) = segment_idx
-                && let Some(root) = inference.global_roots.get(&expr_id)
-                && idx < root.segments
+                && let Some(path) = inference.path_resolutions.get(&expr_id)
+                && let PathBase::Global { segments, .. } = path.base
+                && idx + 1 < segments
             {
-                return Some(MemberPosition {
-                    target: match root.binding {
-                        DeclRef::Source(binding) if idx + 1 == root.segments => Some(
-                            SymbolTarget::Item(DeclRef::Source(Definition::Let(binding))),
-                        ),
-                        _ => None,
-                    },
-                });
+                return Some(MemberPosition { target: None });
             }
-            let resolution = match segment_idx {
-                Some(idx) => inference
-                    .path_segment_at_written(expr_id, idx)
-                    .and_then(|step| step.resolution.as_ref())
-                    .or_else(|| inference.member_resolutions.get(&expr_id)),
-                None => inference.member_resolutions.get(&expr_id),
+            let recorded = match (segment_idx, &expr_body.exprs[expr_id]) {
+                (Some(idx), Expr::Path(segments)) => {
+                    path_segment_target(db, inference, expr_id, idx, segments.len())
+                }
+                _ => SegmentTarget::of(db, inference.member_resolutions.get(&expr_id)),
             };
-            match resolution {
-                Some(resolution) => member_resolution_target(db, resolution),
+            match recorded {
+                SegmentTarget::Recorded(target) => target,
                 // No inference record: a package/namespace-qualified NAME
                 // (`baml.http.fetch`) rather than a value's member.
                 // `resolve_path_at` is inert for value-rooted paths (a local
                 // receiver never resolves as a package), so this cannot
                 // reintroduce shadowing.
-                None => {
+                SegmentTarget::Unrecorded => {
                     let (Expr::Path(segments), Some(idx)) =
                         (&expr_body.exprs[expr_id], segment_idx)
                     else {
@@ -499,8 +492,11 @@ pub fn receiver_at_dot<'db>(
                     if !reaches(span.end()) {
                         return None;
                     }
-                    let step = inference.path_segment_at_written(expr_id, segment_idx)?;
-                    Some((step.ty.clone(), span))
+                    let ty = inference
+                        .path_resolutions
+                        .get(&expr_id)?
+                        .ty_at_written(segment_idx)?;
+                    Some((ty.clone(), span))
                 }),
                 _ => None,
             };
@@ -818,8 +814,7 @@ pub fn object_literal_at<'db>(
 }
 
 /// The body a scope belongs to, with everything a position query reads from
-/// it. `seen` keeps a function's family (an llm function and its companions
-/// share spans) from being walked twice.
+/// it. `seen` keeps a function from being walked twice.
 fn body_at<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     index: &'db FileSemanticIndex<'db>,
@@ -904,9 +899,9 @@ fn local_in_scope<'db>(
 
 /// Every scope that can own code at `offset`: the position-derived pick
 /// first (the fast, unambiguous common case), then the body scope of every
-/// function whose span covers the offset. An llm function's companions
-/// alias their parent's span — `scope_at_offset`'s single pick among that
-/// family is arbitrary, so position resolution must try them all.
+/// function whose span covers the offset. At a boundary offset two adjacent
+/// functions both cover it and `scope_at_offset` picks only one, so position
+/// resolution must try them all.
 fn scope_candidates_at(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -949,8 +944,7 @@ pub(crate) fn enclosing_body_scope(
 
 /// The body owner of `owner_scope` (as [`enclosing_body_scope`] returns it):
 /// a function, or a global variable. The recorded item↔scope link, not a
-/// span match — a span cannot tell a function from its companions (they
-/// share one declaration span).
+/// span match.
 pub(crate) fn scope_body_owner<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     index: &FileSemanticIndex<'db>,
@@ -1078,8 +1072,7 @@ pub(crate) fn template_position_at(
     let hit = |span: TextRange| span.contains(offset) || span.end() == offset;
 
     // The innermost template across every function whose span holds the
-    // cursor — scope lookup alone is ambiguous here, because an llm
-    // function's synthesized companions alias the prompt's spans.
+    // cursor.
     let mut innermost: Option<(
         baml_compiler2_hir::loc::FunctionLoc<'_>,
         baml_compiler2_ast::ExprId,
@@ -1110,18 +1103,7 @@ pub(crate) fn template_position_at(
             }
         }
     }
-    // No `Expr::Template` at the cursor: check the SPEC-LOWERED prompt form.
-    // An llm function's `prompt:` never becomes a template expression — the
-    // backtick flattens straight into the `@spec` companion ("both lower
-    // through the same prompt`…` tagged template", lower_cst) — but the
-    // synthesized prompt lambda opens a scope MARKED `is_template_body`
-    // whose range is exactly the literal. Inside it, code regions are the
-    // NON-synthetic nodes (interpolations, `${for}` headers — original
-    // spans); everything else is prompt prose, addressed to the `ai.prompt`
-    // driver the flattening mirrors.
-    let Some((func_loc, template_id, _)) = innermost else {
-        return llm_prompt_position_at(db, file, offset);
-    };
+    let (func_loc, template_id, _) = innermost?;
 
     let body = baml_compiler2_hir::body::function_body(db, func_loc);
     let baml_compiler2_hir::body::FunctionBody::Expr(expr_body) = body.as_ref() else {
@@ -1168,22 +1150,6 @@ pub(crate) fn template_driver_at(
     use baml_compiler2_ast::{Expr, TemplateTag};
 
     let hit = |span: TextRange| span.contains(offset) || span.end() == offset;
-    // The llm `prompt:` form — recorded geometry, driver is `ai.prompt`.
-    if item_data::file_functions(db, file).iter().any(|func| {
-        item_data::llm_prompt_spans(db, *func)
-            .as_ref()
-            .is_some_and(|spans| hit(spans.literal))
-    }) {
-        if let Some(package) =
-            baml_compiler2_hir::package::lang_roots(db).get(baml_base::LangPackage::Ai)
-            && let Some(Definition::Function(func)) =
-                baml_compiler2_hir::package::package_items(db, package)
-                    .lookup_value(&[], &Name::new("prompt"))
-        {
-            return Some(func);
-        }
-        return None;
-    }
     // A tagged template expression: the recorded tag resolution.
     for func in item_data::file_functions(db, file) {
         if !hit(item_data::function_source_map(db, *func).span) {
@@ -1218,42 +1184,6 @@ pub(crate) fn template_driver_at(
         }
     }
     None
-}
-
-/// The spec-lowered llm-prompt arm of [`template_position_at`]: an llm
-/// function's `prompt:` never becomes a template expression (the backtick
-/// flattens straight into the `@spec` companion, whose spans alias the
-/// literal), so prose-vs-code comes from the RECORDED prompt geometry
-/// (`llm_prompt_spans`, captured at CST lowering). Prose addresses the
-/// `ai.prompt` driver — the documented lowering contract ("both lower
-/// through the same prompt`…` tagged template").
-fn llm_prompt_position_at(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    offset: TextSize,
-) -> Option<TemplatePosition<'_>> {
-    let hit = |span: TextRange| span.contains(offset) || span.end() == offset;
-    let spans = item_data::file_functions(db, file)
-        .iter()
-        .find_map(|func| {
-            item_data::llm_prompt_spans(db, *func)
-                .as_ref()
-                .filter(|spans| hit(spans.literal))
-        })?;
-    if spans.code.iter().any(|&span| hit(span)) {
-        // `${…}` interpolations and block tags are code — normal rules.
-        return None;
-    }
-
-    match baml_compiler2_hir::package::lang_roots(db)
-        .get(baml_base::LangPackage::Ai)
-        .and_then(|package| {
-            baml_compiler2_hir::package::package_items(db, package)
-                .lookup_value(&[], &Name::new("prompt"))
-        }) {
-        Some(Definition::Function(func)) => Some(TemplatePosition::Driver(func)),
-        _ => Some(TemplatePosition::DefaultText),
-    }
 }
 
 /// The first token of the adjacency-joined operator `token` is part of
@@ -1573,19 +1503,100 @@ fn member_access_at<'db>(
 
     let (expr_id, _, path_seg_idx) = best?;
 
-    // For multi-segment `Path`s the per-segment resolution ladder is
-    // parallel to `segments` (entry 0 carries no resolution); `MemberAccess`
-    // uses the expression-level resolution.
-    let resolution = if let Some(seg_idx) = path_seg_idx {
-        inference
-            .path_segment_at_written(expr_id, seg_idx)
-            .and_then(|step| step.resolution.as_ref())
-            .or_else(|| inference.member_resolutions.get(&expr_id))
-    } else {
-        inference.member_resolutions.get(&expr_id)
+    // Each segment of a multi-segment `Path` has its own resolution;
+    // `MemberAccess` uses the expression-level one.
+    let recorded = match (path_seg_idx, &expr_body.exprs[expr_id]) {
+        (Some(idx), Expr::Path(segments)) => {
+            path_segment_target(db, inference, expr_id, idx, segments.len())
+        }
+        _ => SegmentTarget::of(db, inference.member_resolutions.get(&expr_id)),
     };
+    match recorded {
+        SegmentTarget::Recorded(target) => target,
+        SegmentTarget::Unrecorded => None,
+    }
+}
 
-    member_resolution_target(db, resolution?)
+/// What the checker recorded for one segment of a path or one member access.
+pub(crate) enum SegmentTarget<'db> {
+    /// Nothing: the segment names a package, a namespace or a type, or did
+    /// not resolve.
+    Unrecorded,
+    /// A resolution, with the symbol it names when that symbol can be
+    /// addressed.
+    Recorded(Option<SymbolTarget<'db>>),
+}
+
+impl<'db> SegmentTarget<'db> {
+    fn of(
+        db: &'db dyn baml_compiler2_hir::Db,
+        resolution: Option<&baml_compiler2_hir_ty::infer::MemberResolution<'db>>,
+    ) -> Self {
+        match resolution {
+            Some(resolution) => SegmentTarget::Recorded(member_resolution_target(db, resolution)),
+            None => SegmentTarget::Unrecorded,
+        }
+    }
+}
+
+/// What WRITTEN segment `idx` of the path `expr`, which has `len` segments,
+/// names, as the checker resolved it.
+pub(crate) fn path_segment_target<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    inference: &InferenceResult<'db>,
+    expr: baml_compiler2_ast::ExprId,
+    idx: usize,
+    len: usize,
+) -> SegmentTarget<'db> {
+    let Some(path) = inference.path_resolutions.get(&expr) else {
+        // A path that does not start with a value resolves as a whole, to
+        // what its last segment names.
+        return if idx + 1 == len {
+            SegmentTarget::of(db, inference.member_resolutions.get(&expr))
+        } else {
+            SegmentTarget::Unrecorded
+        };
+    };
+    match path.segment_at_written(idx) {
+        Some(WrittenSegment::Qualifier) | None => SegmentTarget::Unrecorded,
+        Some(WrittenSegment::Base) => match &path.base {
+            PathBase::Local => SegmentTarget::Unrecorded,
+            PathBase::Global { binding, .. } => SegmentTarget::Recorded(match binding {
+                DeclRef::Source(binding) => Some(SymbolTarget::Item(DeclRef::Source(
+                    Definition::Let(*binding),
+                ))),
+                DeclRef::External(_) => None,
+            }),
+            PathBase::Variant {
+                enum_loc, variant, ..
+            } => SegmentTarget::Recorded(variant_target(db, *enum_loc, variant)),
+        },
+        Some(WrittenSegment::Member(member)) => SegmentTarget::of(db, member.resolution.as_ref()),
+    }
+}
+
+/// The variant `variant` of `enum_loc` as a [`SymbolTarget`].
+pub(crate) fn variant_target<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    enum_loc: baml_compiler2_hir_ty::extern_loc::EnumRef<'db>,
+    variant: &Name,
+) -> Option<SymbolTarget<'db>> {
+    let variant_index = match enum_loc {
+        DeclRef::Source(enum_loc) => item_data::enum_data(db, enum_loc)
+            .variants
+            .iter()
+            .position(|v| v.name == *variant)?,
+        DeclRef::External(enum_loc) => {
+            baml_compiler2_hir_ty::extern_loc::extern_enum_row(db, enum_loc)
+                .variants
+                .iter()
+                .position(|name| name == variant)?
+        }
+    };
+    Some(SymbolTarget::Variant {
+        enum_loc,
+        variant_index,
+    })
 }
 
 /// Map an inference [`MemberResolution`] to a [`SymbolTarget`], whichever
@@ -1597,18 +1608,13 @@ pub(crate) fn member_resolution_target<'db>(
     resolution: &baml_compiler2_hir_ty::infer::MemberResolution<'db>,
 ) -> Option<SymbolTarget<'db>> {
     use baml_compiler2_hir_ty::{
-        extern_loc::{extern_class_row, extern_enum_row, extern_interface_method},
+        extern_loc::{extern_class_row, extern_interface_method},
         infer::{MemberResolution, MethodCallee},
     };
 
     match resolution {
         MemberResolution::Field { class, field } => {
             let field_index = match class {
-                // Read the canonical (PPIR) tree, not the HIR pre-expansion
-                // tree: an inferred `class` can be a synthetic `$stream` class
-                // (the type of a streamed partial), which is absent
-                // pre-expansion. Its field name-spans alias the user-authored
-                // class's, so navigation still lands on real source.
                 DeclRef::Source(class) => item_data::class_data(db, *class)
                     .fields
                     .iter()
@@ -1624,22 +1630,7 @@ pub(crate) fn member_resolution_target<'db>(
                 field_index,
             })
         }
-        MemberResolution::Variant { enum_loc, variant } => {
-            let variant_index = match enum_loc {
-                DeclRef::Source(enum_loc) => item_data::enum_data(db, *enum_loc)
-                    .variants
-                    .iter()
-                    .position(|v| v.name == *variant)?,
-                DeclRef::External(enum_loc) => extern_enum_row(db, *enum_loc)
-                    .variants
-                    .iter()
-                    .position(|name| name == variant)?,
-            };
-            Some(SymbolTarget::Variant {
-                enum_loc: *enum_loc,
-                variant_index,
-            })
-        }
+        MemberResolution::Variant { enum_loc, variant } => variant_target(db, *enum_loc, variant),
         MemberResolution::Free {
             func: DeclRef::Source(func),
         } => Some(SymbolTarget::Item(DeclRef::Source(Definition::Function(

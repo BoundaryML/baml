@@ -230,7 +230,8 @@ impl<'t> Cursor<'t> {
         if !self.at(TokenKind::LBrace) {
             return true;
         }
-        let mut depth = 0u32;
+        self.skip();
+        let mut depth = 1u32;
         while let Some(kind) = self.kind(0) {
             match kind {
                 TokenKind::LBrace | TokenKind::DollarLBrace => depth += 1,
@@ -443,14 +444,4 @@ impl<'t> Cursor<'t> {
     }
 
     // ----- lookahead -----------------------------------------------------------------
-
-    /// Whether the body opening at `open` is an LLM body: its first member is
-    /// `client:`, `prompt:` or `tools:` (scalar LLM fields require the colon,
-    /// so these starts are never expression statements).
-    pub(crate) fn looks_like_llm_function_body_from(&self, open: usize) -> bool {
-        matches!(
-            self.kind_at_sig(open + 1),
-            Some(TokenKind::Client | TokenKind::Prompt | TokenKind::Tools)
-        ) && self.kind_at_sig(open + 2) == Some(TokenKind::Colon)
-    }
 }

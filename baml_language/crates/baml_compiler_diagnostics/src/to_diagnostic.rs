@@ -54,10 +54,6 @@ pub fn typed_parse_error_diagnostic(
             Diagnostic::error(DiagnosticId::AmbiguousUnion, E::AMBIGUOUS_UNION_MESSAGE)
                 .with_primary(span, E::ambiguous_union_label(groupings))
         }
-        E::RemovedFeature { message, .. } => {
-            Diagnostic::error(DiagnosticId::RemovedFeature, "removed language feature")
-                .with_primary(span, message.clone())
-        }
         E::InvalidStringEscape { issue, .. } => {
             Diagnostic::error(DiagnosticId::InvalidStringEscape, issue.to_string())
                 .with_primary(span, issue.kind.label())
@@ -307,12 +303,6 @@ impl<C: ErrorContext> TypeError<C> {
             } => Diagnostic::error(
                 DiagnosticId::InvalidCatchBindingType,
                 format!("type `{type_name}` is not allowed in catch bindings"),
-            )
-            .with_primary_span(loc_fn(location)),
-
-            TypeError::InstanceofRemoved { location } => Diagnostic::error(
-                DiagnosticId::RemovedFeature,
-                "`instanceof` is no longer supported. Use a `match` expression for type checking instead.".to_string(),
             )
             .with_primary_span(loc_fn(location)),
         };

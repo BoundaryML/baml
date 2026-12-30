@@ -9,7 +9,8 @@ class UnionEmpty {
 }
 
 class UnionCount {
-    n: int @sap.Alias("count"),
+    @sap.Alias(name = "count")
+    n: int,
 }
 
 function union_class_tag(v: UnionEmpty | UnionCount) -> string {
@@ -283,7 +284,8 @@ test "a literal comes before its base type" {
 }
 
 enum UnionColor {
-    Red @sap.Alias("rouge"),
+    @sap.Alias(name = "rouge")
+    Red,
     Green,
 }
 

@@ -6,6 +6,14 @@ import { internal } from "./_generated/api";
 
 const SLACK_CHANNEL = "#beps";
 
+/**
+ * What people typed, for Slack's mrkdwn, where &, < and > are markup: unescaped, a title or comment
+ * could mention everyone (`<!channel>`) or disguise a link. Message `text` is mrkdwn too.
+ */
+function escape(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
 interface SlackTextObject {
   type: "plain_text" | "mrkdwn";
   text: string;
@@ -69,6 +77,9 @@ async function postToSlack(
     channel: SLACK_CHANNEL,
     blocks,
     text,
+    // Slack must not fetch links people put in titles and comments.
+    unfurl_links: false,
+    unfurl_media: false,
   };
 
   if (threadTs) {
@@ -218,7 +229,7 @@ function buildOverviewBlocks(overview: BepOverviewData, isNew: boolean): SlackBl
       type: "section",
       text: {
         type: "mrkdwn",
-        text: `*<${bepUrl}|${overview.title}>*`,
+        text: `*<${bepUrl}|${escape(overview.title)}>*`,
       },
     },
     {
@@ -303,7 +314,7 @@ export const notifyBepCreated = internalAction({
 
     const result = await postToSlack(
       blocks,
-      `New BEP Created: BEP-${overview.number} - ${overview.title}`
+      `New BEP Created: BEP-${overview.number} - ${escape(overview.title)}`
     );
 
     if (result.ok && result.ts) {
@@ -335,7 +346,7 @@ export const updateBepThreadOverview = internalAction({
       const blocks = buildOverviewBlocks(overview, false);
       const result = await postToSlack(
         blocks,
-        `BEP-${overview.number} - ${overview.title}`
+        `BEP-${overview.number} - ${escape(overview.title)}`
       );
       if (result.ok && result.ts) {
         await ctx.runMutation(internal.beps.storeSlackThreadTs, {
@@ -351,7 +362,7 @@ export const updateBepThreadOverview = internalAction({
     await updateSlackMessage(
       overview.slackThreadTs,
       blocks,
-      `BEP-${overview.number} - ${overview.title}`
+      `BEP-${overview.number} - ${escape(overview.title)}`
     );
   },
 });
@@ -402,7 +413,7 @@ export const notifyBepVersionCreated = internalAction({
           },
           {
             type: "mrkdwn",
-            text: `*Note:* ${version.editNote || "No description"}`,
+            text: `*Note:* ${escape(version.editNote || "No description")}`,
           },
         ],
       },
@@ -433,7 +444,7 @@ function formatAuthorForSlack(authorName: string, slackUserId?: string): string 
   if (slackUserId) {
     return `<@${slackUserId}>`;
   }
-  return `*${authorName}*`;
+  return `*${escape(authorName)}*`;
 }
 
 /**
@@ -502,7 +513,7 @@ export const notifyCommentAdded = internalAction({
         type: "section",
         text: {
           type: "mrkdwn",
-          text: `${typeInfo.emoji} ${authorDisplay} ${actionText} on <${bepUrl}|*BEP-${bep.number}: ${bep.title}*>`,
+          text: `${typeInfo.emoji} ${authorDisplay} ${actionText} on <${bepUrl}|*BEP-${bep.number}: ${escape(bep.title)}*>`,
         },
       },
       // Comment content in a quote block
@@ -510,7 +521,7 @@ export const notifyCommentAdded = internalAction({
         type: "section",
         text: {
           type: "mrkdwn",
-          text: `>${truncatedContent.split('\n').join('\n>')}`,
+          text: `>${escape(truncatedContent).split('\n').join('\n>')}`,
         },
       },
       // Context line with type badge
@@ -553,7 +564,7 @@ export const notifyCommentAdded = internalAction({
 
     const result = await postToSlack(
       blocks,
-      `${comment.authorName} commented on BEP-${bep.number}: ${truncatedContent.substring(0, 100)}`,
+      `${escape(comment.authorName)} commented on BEP-${bep.number}: ${escape(truncatedContent.substring(0, 100))}`,
       bep.slackThreadTs
     );
 

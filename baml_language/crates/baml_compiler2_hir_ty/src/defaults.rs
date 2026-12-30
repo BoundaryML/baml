@@ -342,6 +342,7 @@ fn collect_default_expr_forward_references(
         // A qualified item reference is built from two TYPES, so it can never
         // forward-reference a later parameter's default.
         Expr::Literal(_)
+        | Expr::SiteToken(_)
         | Expr::ByteStringLiteral(_)
         | Expr::Null
         | Expr::QualifiedPath { .. }
@@ -580,11 +581,7 @@ fn collect_default_stmt_forward_references(
                 refs,
             );
         }
-        Stmt::Return(None)
-        | Stmt::Break
-        | Stmt::Continue
-        | Stmt::Missing
-        | Stmt::HeaderComment { .. } => {}
+        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::Missing => {}
     }
 }
 

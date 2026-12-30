@@ -64,12 +64,6 @@ pub enum TokenKind {
     #[group(doc)]
     #[describe = "`//baml:` or `//rust:` directive"]
     DirectiveComment,
-    /// `//#…`: a section heading — a statement in a block, or the title
-    /// directly above a function. Syntax, not trivia; anywhere else it is an
-    /// error.
-    #[group(doc)]
-    #[describe = "`//#` header comment"]
-    HeaderComment,
     /// Not nested; closes at the first `*/`.
     #[group(trivia)]
     #[describe = "`/* */` comment"]
@@ -106,24 +100,12 @@ pub enum TokenKind {
     #[group(keyword)]
     #[token("function")]
     Function,
-    #[group(contextual)]
-    #[token("client")]
-    Client,
-    #[group(keyword)]
-    #[token("generator")]
-    Generator,
     #[group(keyword)]
     #[token("test")]
     Test,
     #[group(keyword)]
     #[token("testset")]
     Testset,
-    #[group(keyword)]
-    #[token("retry_policy")]
-    RetryPolicy,
-    #[group(keyword)]
-    #[token("template_string")]
-    TemplateString,
     #[group(keyword)]
     #[token("if")]
     If,
@@ -176,11 +158,23 @@ pub enum TokenKind {
     #[token("defer")]
     Defer,
     #[group(keyword)]
-    #[token("instanceof")]
-    Instanceof,
-    #[group(keyword)]
     #[token("is")]
     Is,
+    #[group(keyword)]
+    #[token("__FILE__")]
+    SiteFile,
+    #[group(keyword)]
+    #[token("__LINE__")]
+    SiteLine,
+    #[group(keyword)]
+    #[token("__COLUMN__")]
+    SiteColumn,
+    #[group(keyword)]
+    #[token("__FUNCTION__")]
+    SiteFunction,
+    #[group(keyword)]
+    #[token("__PACKAGE_NAME__")]
+    SitePackageName,
 
     // ----- contextual keywords: a name anywhere the grammar does not give
     // ----- them meaning. Logos prefers a `#[token]` over a regex of the same
@@ -223,12 +217,6 @@ pub enum TokenKind {
     #[token("env")]
     Env,
     #[group(contextual)]
-    #[token("prompt")]
-    Prompt,
-    #[group(contextual)]
-    #[token("tools")]
-    Tools,
-    #[group(contextual)]
     #[token("self")]
     SelfValue,
     /// Spelled by a one-character word, so it needs an explicit edge over
@@ -237,38 +225,20 @@ pub enum TokenKind {
     #[token("_", priority = 3)]
     Underscore,
     #[group(contextual)]
-    #[token("spec")]
-    Spec,
-    #[group(contextual)]
-    #[token("stream")]
-    Stream,
-    #[group(contextual)]
-    #[token("render_prompt")]
-    RenderPrompt,
-    #[group(contextual)]
-    #[token("build_request")]
-    BuildRequest,
-    #[group(contextual)]
-    #[token("parse")]
-    Parse,
-    #[group(contextual)]
     #[token("catch_all_panics")]
     CatchAllPanics,
-    #[group(contextual)]
-    #[token("unreflect")]
-    Unreflect,
-    #[group(contextual)]
-    #[token("type_builder")]
-    TypeBuilder,
-    #[group(contextual)]
-    #[token("dynamic")]
-    Dynamic,
     #[group(contextual)]
     #[token("rust")]
     Rust,
     #[group(contextual)]
     #[token("builtin")]
     Builtin,
+    #[group(contextual)]
+    #[token("default")]
+    Default,
+    #[group(contextual)]
+    #[token("inline")]
+    Inline,
 
     // ----- punctuation. `>>`, `>>=` and `??` are deliberately absent (see
     // ----- `crate::ops`); `${` is only produced inside template text.
@@ -325,9 +295,6 @@ pub enum TokenKind {
     #[group(punct)]
     #[token("=>")]
     FatArrow,
-    #[group(punct)]
-    #[token("@@")]
-    AtAt,
     #[group(punct)]
     #[token("@")]
     At,
@@ -426,7 +393,8 @@ pub enum TokenKind {
     Backslash,
 
     // ----- literals and other variable-text kinds ---------------------------
-    /// `name`, `$name`, `Foo$bar`; never ends in `$`. A `-` is never part
+    /// `name`, `$name`, `Foo$bar`; never ends in `$`. The parser refuses a
+    /// name with a `$` other than `$trace`. A `-` is never part
     /// of a name: `a-b` is a subtraction.
     #[group(literal)]
     #[describe = "identifier"]
@@ -472,12 +440,6 @@ pub enum TokenKind {
     #[describe = "byte string literal"]
     #[token("b\"", quoted_body)]
     ByteString,
-    /// `#"…"#`, closed by a `"` followed by exactly as many `#` as opened
-    /// it; blanks and newlines may separate the hashes. Removed syntax, kept
-    /// so it is diagnosed as such. Produced by the `#` rule.
-    #[group(literal)]
-    #[describe = "`#\"…\"#` string literal"]
-    LegacyHashString,
     /// A run of one or more backticks that opens a template (BEP-049 §8: an
     /// N-tick opener is greedy; with no close ahead, the rest of the text is
     /// its content and the parser reports the missing close).
@@ -493,11 +455,8 @@ pub enum TokenKind {
     BacktickEnd,
 
     // ----- invalid: lexed, but not as anything the grammar has -----------------
-    /// A `#` that opens neither a `#"…"#` string nor a `#!` line: one token,
-    /// so the blanks after it stay trivia and a newline is still seen. The
-    /// `#` rule's callback tells the three apart; a regex for the string
-    /// opener left Logos reporting a failed `#…"` as this kind with the
-    /// failed bytes in its span.
+    /// A `#` that does not open a `#!` line: one token, so the blanks after it
+    /// stay trivia and a newline is still seen.
     #[group(invalid)]
     #[describe = "`#`"]
     #[token("#", hash)]
@@ -512,9 +471,6 @@ pub enum TokenKind {
     #[group(invalid)]
     #[describe = "unclosed byte string literal"]
     UnclosedByteString,
-    #[group(invalid)]
-    #[describe = "unclosed `#\"…\"#` string literal"]
-    UnclosedHashString,
     /// Text no pattern matched.
     #[default]
     #[group(invalid)]
@@ -664,33 +620,28 @@ pub mod sets {
         FunctionModifier = Rust | Builtin;
         TestKw = Test | Testset;
         CatchKw = Catch | CatchAll | CatchAllPanics;
-        /// The keyword of a removed item form, kept only for its diagnostic.
-        RemovedKw = RetryPolicy | TemplateString | Generator | TypeBuilder | Dynamic | Test;
         LiteralExprToken = Integer | Float | Bigint | True | False | Null;
+        /// Compile-time site tokens (`__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE_NAME__`).
+        SiteToken = SiteFile | SiteLine | SiteColumn | SiteFunction | SitePackageName;
         /// A string literal, closed or not: the parser accepts an unclosed one
         /// as the literal it was meant to be and reports the missing closer.
-        StringToken = String | RawString | ByteString | LegacyHashString
-            | UnclosedString | UnclosedRawString | UnclosedByteString | UnclosedHashString;
+        StringToken = String | RawString | ByteString
+            | UnclosedString | UnclosedRawString | UnclosedByteString;
         /// A literal in type position: `"a"`, `1`, `2n`, `true` (floats are
         /// accepted and reported).
         LiteralTypeToken = Integer | Float | Bigint | True | False | String | RawString | ByteString
-            | LegacyHashString | UnclosedString | UnclosedRawString | UnclosedByteString | UnclosedHashString;
+            | UnclosedString | UnclosedRawString | UnclosedByteString;
         /// `.` or the `$` member separator.
         MemberDot = Dot | Dollar;
         TupleDot = Dot | QuestionDot;
-        /// The keyword of `value.upcast<Interface>()`; `as` is its removed
-        /// spelling, kept only for its diagnostic.
-        UpcastKw = Upcast | As;
-        /// The selector of `F@spec`, `F@stream`, ….
-        SpecSelector = Spec | Stream | RenderPrompt | BuildRequest | Parse;
         EndTagKw = Endfor | Endif;
         /// A `///` line or a `//baml:` directive: what a declaration may own
         /// before its attributes and keyword.
         DocToken = DocComment | DirectiveComment;
         /// A comment of any spelling, whichever group the grammar files it
-        /// under (`//#` is a statement, `///` a doc, the rest trivia).
+        /// under (`///` a doc, `//baml:`/`//rust:` a directive, the rest trivia).
         CommentToken = LineComment | BlockComment | UnclosedBlockComment | DocComment
-            | DirectiveComment | HeaderComment;
+            | DirectiveComment;
     }
 
     /// Any token that may name something: a word, a contextual keyword, or a

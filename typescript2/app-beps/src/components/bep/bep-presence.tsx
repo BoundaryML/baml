@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect } from "react";
-import { useQuery, useMutation } from "convex/react";
+import { useQuery } from "convex/react";
+import { useBepMutation } from "@/hooks/use-bep-mutation";
 import { api } from "../../../convex/_generated/api";
 import { Id } from "../../../convex/_generated/dataModel";
 import { cn } from "@/lib/utils";
@@ -52,8 +53,8 @@ function stringToColor(str: string): string {
 
 export function BepPresence({ bepId, userId }: BepPresenceProps) {
   const viewers = useQuery(api.presence.getViewers, { bepId });
-  const heartbeat = useMutation(api.presence.heartbeat);
-  const leave = useMutation(api.presence.leave);
+  const heartbeat = useBepMutation(api.presence.heartbeat);
+  const leave = useBepMutation(api.presence.leave);
 
   // Send heartbeat on mount and periodically
   useEffect(() => {

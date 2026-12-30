@@ -100,8 +100,14 @@ function decode_message<T>(text: string) -> string {
 }
 
 test "a number past float does not parse (B-1818)" {
-    assert.equal(parse_message("1e400"), "number out of range at line 1 column 5");
-    assert.equal(parse_message("[1, -2.5e999]"), "number out of range at line 1 column 12");
+    assert.equal(
+        parse_message("1e400"),
+        "number out of range at line 1 column 5",
+    );
+    assert.equal(
+        parse_message("[1, -2.5e999]"),
+        "number out of range at line 1 column 12",
+    );
     assert.equal(
         decode_message<float>("1e400"),
         "ParseError: number out of range at line 1 column 5",
@@ -147,18 +153,13 @@ test "each value with no JSON form names its reason" {
     assert.equal(from_reason(bytes), "uint8array");
     assert.equal(stringify_reason([bytes]).split(" ").at(0), "uint8array");
     assert.equal(from_reason(returns_one), "function");
-    assert.equal(
-        from_reason((x: int) -> int {
-            x + 1
-        }),
-        "function",
-    );
+    assert.equal(from_reason((x: int) -> int { x + 1 }), "function");
     assert.equal(from_reason({ "f": returns_one }), "function");
     let task = spawn { 1 };
     assert.equal(from_reason(task), "future");
     let _ = await task;
-    let keyed: map<int, string> = {};
-    keyed[1] = "one";
+    let keyed: map<float, string> = {};
+    keyed[1.5] = "one";
     assert.equal(from_reason(keyed), "map_key")
 }
 
@@ -202,19 +203,47 @@ const NonFiniteClient = openai.GenericClient.new(
     base_url = "http://localhost:1234/v1",
 );
 
-function NonFiniteCache(args: json) -> string {
-    client: NonFiniteClient
-    prompt: `Hello.${cache(args)}`
+function NonFiniteCache_spec(args: json) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "NonFiniteCache",
+        target_function: NonFiniteCache,
+        args: { "args": args },
+        default_client: ai.clients.resolve(NonFiniteClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Hello.${cache(args = args)}`,
+    }
 }
 
-function NonFiniteRole(metadata: map<string, json>) -> string {
-    client: NonFiniteClient
-    prompt: `${role("user", metadata = metadata)}Hello.`
+function NonFiniteCache(args: json, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    NonFiniteCache_spec(args = args).call(client = client, on_event = on_event)
+}
+
+function NonFiniteCache_render_prompt(args: json) -> ai.Prompt {
+    NonFiniteCache_spec(args = args).prompt()
+}
+
+function NonFiniteRole_spec(metadata: map<string, json>) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "NonFiniteRole",
+        target_function: NonFiniteRole,
+        args: { "metadata": metadata },
+        default_client: ai.clients.resolve(NonFiniteClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user", metadata = metadata)}Hello.`,
+    }
+}
+
+function NonFiniteRole(metadata: map<string, json>, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    NonFiniteRole_spec(metadata = metadata).call(client = client, on_event = on_event)
+}
+
+function NonFiniteRole_render_prompt(metadata: map<string, json>) -> ai.Prompt {
+    NonFiniteRole_spec(metadata = metadata).prompt()
 }
 
 function cache_render_message(args: json) -> string {
     {
-        let _ = NonFiniteCache@render_prompt(args);
+        let _ = NonFiniteCache_render_prompt(args);
         "rendered"
     } catch_all_panics (e) {
         baml.panics.UserPanic => e.message,
@@ -224,7 +253,7 @@ function cache_render_message(args: json) -> string {
 
 function role_render_message(metadata: map<string, json>) -> string {
     {
-        let _ = NonFiniteRole@render_prompt(metadata);
+        let _ = NonFiniteRole_render_prompt(metadata);
         "rendered"
     } catch_all_panics (e) {
         baml.panics.UserPanic => e.message,

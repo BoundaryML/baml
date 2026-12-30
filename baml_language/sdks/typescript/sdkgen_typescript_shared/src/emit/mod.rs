@@ -2,8 +2,7 @@
 //!
 //! These types describe what the emitter will render to TypeScript, as
 //! opposed to `baml_sdkgen_types` which describes BAML-side input
-//! symbols. The fan-out logic (sync + async per callable, companion
-//! suffix rules) is a verbatim port of `sdkgen_python_pydantic2/src/emit/mod.rs`.
+//! symbols. The fan-out logic (sync + async per callable) is a verbatim port of `sdkgen_python_pydantic2/src/emit/mod.rs`.
 
 pub(crate) mod class;
 pub(crate) mod enum_;
@@ -20,9 +19,9 @@ use baml_sdkgen_types::{
 
 use crate::{
     emit::{
-        class::{TypeScriptClass, TypeScriptClassProperty},
+        class::{TsView, TypeScriptClass, TypeScriptClassProperty},
         enum_::{TypeScriptEnum, TypeScriptEnumVariant},
-        function::{SyncAsync, TypeScriptFunction},
+        function::{SyncAsync, TsProjection, TsProjectionBranch, TypeScriptFunction},
         method::{MethodKind, OptionalArg, RequiredArg, TypeScriptMethodBinding},
         type_alias::TypeScriptTypeAlias,
     },
@@ -45,7 +44,14 @@ pub(crate) type SortKey = (String, u32);
 /// `(LeafPath, EmittedSymbol, SortKey)` triples that drive emission.
 /// Function symbols fan out into sync + async bindings; all other
 /// variants are 1:1.
-pub(crate) fn build_emitted(pool: &SymbolPool) -> Vec<(LeafPath, EmittedSymbol, SortKey)> {
+///
+/// `projected` is the pool as it was before `without_projections`, so a
+/// signature that reads `T.Item` gets its conditional type.
+pub(crate) fn build_emitted(
+    pool: &SymbolPool,
+    projected: Option<&SymbolPool>,
+    exported: &[baml_sdkgen_types::ExportedMethod],
+) -> Vec<(LeafPath, EmittedSymbol, SortKey)> {
     // Determinism: SymbolPool is a HashMap, so iteration order is
     // nondeterministic. Sort pool entries by Name before the walk.
     let mut entries: Vec<(&Name, &Symbol)> = pool.iter().collect();
@@ -107,6 +113,7 @@ pub(crate) fn build_emitted(pool: &SymbolPool) -> Vec<(LeafPath, EmittedSymbol, 
                         properties,
                         static_methods,
                         instance_methods,
+                        views: expand_views(key, exported),
                     }),
                     sort_key,
                 ));
@@ -149,8 +156,20 @@ pub(crate) fn build_emitted(pool: &SymbolPool) -> Vec<(LeafPath, EmittedSymbol, 
             Symbol::Function(f) => {
                 let sort_key = origin_key(&f.origin);
                 let (name, sync_name) = &free_names[&key.to_string()];
-                expand_function(&leaf, key, f, &sort_key, name, sync_name, &mut out);
+                let projection = projected
+                    .and_then(|projected| ts_projection(projected, pool, key))
+                    .map(std::rc::Rc::new);
+                expand_function(
+                    &leaf,
+                    key,
+                    f,
+                    &sort_key,
+                    (name, sync_name),
+                    projection.as_ref(),
+                    &mut out,
+                );
             }
+            Symbol::Interface(_) => {}
         }
     }
 
@@ -158,16 +177,13 @@ pub(crate) fn build_emitted(pool: &SymbolPool) -> Vec<(LeafPath, EmittedSymbol, 
 }
 
 /// Fan out a `Symbol::Function` into its sync and async bindings.
-/// Companions arrive as their own pool entries (keyed on the suffixed
-/// name) and flow through this same path; they share the parent's span
-/// so `group_and_sort` keeps them contiguous within the leaf.
 fn expand_function(
     leaf: &LeafPath,
     key: &Name,
     f: &baml_sdkgen_types::Function,
     sort_key: &SortKey,
-    name: &str,
-    sync_name: &str,
+    (name, sync_name): (&str, &str),
+    projection: Option<&std::rc::Rc<TsProjection>>,
     out: &mut Vec<(LeafPath, EmittedSymbol, SortKey)>,
 ) {
     let fqn_root = key.to_string();
@@ -198,11 +214,123 @@ fn expand_function(
                     generic_params: func_generic_params.clone(),
                     docstring: func_docstring.clone(),
                     raises_names: raises_names.clone(),
+                    projection: projection.cloned(),
                 }),
                 sort_key.clone(),
             ));
         },
     );
+}
+
+/// Replace every whole-word occurrence of `word` in `text` with `with`.
+fn replace_all_words(text: &str, word: &str, with: &str) -> String {
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    let mut out = String::with_capacity(text.len());
+    let mut start = 0;
+    while let Some(found) = text[start..].find(word) {
+        let at = start + found;
+        let end = at + word.len();
+        let before = text[..at].chars().next_back();
+        let after = text[end..].chars().next();
+        if !before.is_some_and(is_ident) && !after.is_some_and(is_ident) {
+            out.push_str(&text[start..at]);
+            out.push_str(with);
+        } else {
+            out.push_str(&text[start..end]);
+        }
+        start = end;
+    }
+    out.push_str(&text[start..]);
+    out
+}
+
+/// The conditional type of each `T.Item` in `key`'s signature, read from
+/// the pool before its projections were erased. TypeScript compares
+/// classes by shape, so branches test the most specific shape first:
+/// non-class implementors, then classes with more fields before fewer.
+/// `None` (the signature keeps `unknown`) when two implementing classes
+/// have the same field names, when distinct implementations translate to
+/// indistinguishable TypeScript patterns (such as `int` and `float`, which
+/// both translate to `number`), or when an implementation's type parameter
+/// shares a name with the function's.
+fn ts_projection(projected: &SymbolPool, pool: &SymbolPool, key: &Name) -> Option<TsProjection> {
+    let Some(Symbol::Function(f)) = projected.get(key) else {
+        return None;
+    };
+    let params = baml_sdkgen_types::projected_params(projected, f)?;
+    let translate_ctx = crate::translate_ty::TranslateCtx {
+        current_leaf: route(key),
+        pool,
+    };
+    let mut branches = std::collections::BTreeMap::new();
+    for (param, (table, members)) in &params {
+        let mut ordered = Vec::new();
+        let mut shapes: HashSet<Vec<String>> = HashSet::new();
+        let mut ts_patterns: HashSet<String> = HashSet::new();
+        for implementation in &table.implementations {
+            if implementation
+                .generic_params
+                .iter()
+                .any(|p| f.generic_params.contains(p))
+            {
+                return None;
+            }
+            let pattern_ty = implementation.for_ty.projections_unknown();
+            let mut pattern_expr =
+                crate::translate_ty::translate_ty(&pattern_ty, &translate_ctx).expr;
+            for (idx, p) in implementation.generic_params.iter().enumerate() {
+                pattern_expr = replace_all_words(&pattern_expr, p.as_str(), &format!("__P{idx}__"));
+            }
+            if !ts_patterns.insert(pattern_expr) {
+                return None;
+            }
+            let rank = match &implementation.for_ty {
+                Ty::Class(name, _) => {
+                    let Some(Symbol::Class(class)) = pool.get(name) else {
+                        return None;
+                    };
+                    let mut fields: Vec<String> = class
+                        .properties
+                        .iter()
+                        .map(|p| p.name.as_str().to_string())
+                        .collect();
+                    fields.sort();
+                    let count = fields.len();
+                    if !shapes.insert(fields) {
+                        return None;
+                    }
+                    (1, usize::MAX - count)
+                }
+                _ => (0, 0),
+            };
+            ordered.push((rank, implementation));
+        }
+        ordered.sort_by_key(|(rank, _)| *rank);
+        for member in members {
+            let mut list = Vec::new();
+            for (_, implementation) in &ordered {
+                let binding = baml_sdkgen_types::binding_of(table, implementation, member)?;
+                list.push(TsProjectionBranch {
+                    pattern: implementation.for_ty.projections_unknown(),
+                    params: implementation
+                        .generic_params
+                        .iter()
+                        .map(|p| p.as_str().to_string())
+                        .collect(),
+                    binding: binding.projections_unknown(),
+                });
+            }
+            branches.insert(
+                (param.as_str().to_string(), member.as_str().to_string()),
+                list,
+            );
+        }
+    }
+    Some(TsProjection {
+        arg_tys: f.arguments.iter().map(|a| a.ty.clone()).collect(),
+        return_ty: f.return_type.clone(),
+        branches,
+    })
 }
 
 /// Collect the unqualified leaf names of the thrown types in a `throws`
@@ -232,9 +360,46 @@ fn collect_raises_names(throws: Option<&baml_sdkgen_types::Ty>) -> Vec<String> {
     out
 }
 
-/// Fan out source-declared methods (parents and companions) into one
+/// Fan out source-declared methods into one
 /// `TypeScriptMethodBinding` per emitted line. Methods are sorted by `(file,
-/// span, name)` so a parent and its companions cluster together.
+/// span, name)`.
+/// The class `key` through each interface it implements, one view per
+/// implementation, in the order of their export keys. Static methods of an
+/// implementation are left out of the view (an instance's view has no use
+/// for them).
+fn expand_views(key: &Name, exported: &[baml_sdkgen_types::ExportedMethod]) -> Vec<TsView> {
+    let mut groups: Vec<(String, Vec<&baml_sdkgen_types::ExportedMethod>)> = Vec::new();
+    for method in exported.iter().filter(|m| &m.class == key && m.is_instance) {
+        let text = method.interface_text();
+        match groups.iter_mut().find(|(t, _)| *t == text) {
+            Some((_, list)) => list.push(method),
+            None => groups.push((text, vec![method])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(text, methods)| {
+            let first = methods[0];
+            let functions: Vec<_> = methods
+                .iter()
+                .map(|m| m.function.projections_unknown())
+                .collect();
+            TsView {
+                interface: first.interface.clone(),
+                interface_key: first.interface.render_dotted(false),
+                args: first.interface_arg_texts(),
+                instance_methods: expand_methods(
+                    &functions,
+                    &format!("{key}.<as {text}>"),
+                    MethodKind::Instance,
+                    &[],
+                ),
+                interface_text: text,
+            }
+        })
+        .collect()
+}
+
 fn expand_methods(
     methods: &[baml_sdkgen_types::Function],
     class_fqn_root: &str,
@@ -371,54 +536,24 @@ fn allocate_free_callable_names(entries: &[(&Name, &Symbol)]) -> HashMap<String,
 
 /// Allocate one scope's callables in a single pass, keyed by BAML name:
 /// `(async name, blocking name)`. Authored names keep their spelling;
-/// synthesized names (`@spec`/`@stream` companions, then every `_sync`
-/// twin) take trailing underscores when they would collide with an
-/// authored name, another synthesized name, or a `reserved` name. Without
-/// this, sibling `foo` and `foo_sync` would both export `foo_sync`.
+/// each `_sync` twin takes trailing underscores when it would collide with an
+/// authored name, another twin, or a `reserved` name. Without this, sibling `foo` and `foo_sync` would both export `foo_sync`.
 pub(crate) fn allocate_callable_pairs<'a>(
     raw_names: impl IntoIterator<Item = &'a str>,
     reserved: impl IntoIterator<Item = String>,
 ) -> HashMap<String, (String, String)> {
     let mut raw_names: Vec<&str> = raw_names.into_iter().collect();
-    raw_names.sort_by_key(|raw| (raw.contains('@'), *raw));
+    raw_names.sort_unstable();
     raw_names.dedup();
     let mut used: HashSet<String> = reserved.into_iter().collect();
-    for raw in raw_names.iter().filter(|raw| !raw.contains('@')) {
-        used.insert(bare_callable_name(raw));
-    }
-    let plain: Vec<(&str, String)> = raw_names
-        .iter()
-        .map(|raw| {
-            let bare = bare_callable_name(raw);
-            let name = if raw.contains('@') {
-                allocate_one(&bare, &mut used)
-            } else {
-                bare
-            };
-            (*raw, name)
-        })
-        .collect();
-    plain
+    used.extend(raw_names.iter().map(|raw| (*raw).to_string()));
+    raw_names
         .into_iter()
-        .map(|(raw, name)| {
-            let sync = allocate_one(&format!("{name}_sync"), &mut used);
-            (raw.to_string(), (name, sync))
+        .map(|raw| {
+            let sync = allocate_one(&format!("{raw}_sync"), &mut used);
+            (raw.to_string(), (raw.to_string(), sync))
         })
         .collect()
-}
-
-/// The TS-side bare identifier for a callable's BAML name, used as the LHS
-/// of the async binding (the blocking sibling appends `_sync`).
-///
-/// A `@stream` companion becomes `$stream` (`$` is a valid TypeScript
-/// identifier character), and every other `@` becomes `_`. Thus `foo` stays
-/// `foo`, `foo@stream` becomes `foo$stream`, and `foo@spec` becomes `foo_spec`.
-fn bare_callable_name(name: &str) -> String {
-    if let Some(base) = name.strip_suffix("@stream") {
-        format!("{base}$stream")
-    } else {
-        name.replace('@', "_")
-    }
 }
 
 /// Shared fan-out for free functions. Calls `emit` twice: once for the async
@@ -471,16 +606,4 @@ fn expand_callable<F>(
 
 fn origin_key(origin: &baml_sdkgen_types::Origin) -> SortKey {
     (origin.source_file_path.clone(), origin.span_start)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::bare_callable_name;
-
-    #[test]
-    fn bare_callable_name_maps_companion_suffixes() {
-        assert_eq!(bare_callable_name("foo"), "foo");
-        assert_eq!(bare_callable_name("foo@stream"), "foo$stream");
-        assert_eq!(bare_callable_name("foo@spec"), "foo_spec");
-    }
 }

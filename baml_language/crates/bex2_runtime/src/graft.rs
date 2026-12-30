@@ -488,6 +488,24 @@ pub unsafe fn prepare_scion(
             FixupValue::OwnPackageId => {
                 unsafe { slot.as_ptr().cast::<u32>().write_unaligned(package_id) };
             }
+            FixupValue::DependencyPackageId(dep_idx) => {
+                let dep_obj = *resolved_deps.get(dep_idx as usize).ok_or(
+                    GraftError::InvalidDependencyIndex {
+                        index: dep_idx,
+                        len: resolved_deps.len(),
+                    },
+                )?;
+                if unsafe { dep_obj.as_ref().header().layout } != ObjectLayout::Package {
+                    return Err(GraftError::DependencyNotAPackage { index: dep_idx });
+                }
+                let dep_pkg_id = host
+                    .runtime_id_of_package(unsafe { dep_obj.cast::<PackageObject>() })
+                    .ok_or(GraftError::InvalidDependencyIndex {
+                        index: dep_idx,
+                        len: resolved_deps.len(),
+                    })?;
+                unsafe { slot.as_ptr().cast::<u32>().write_unaligned(dep_pkg_id) };
+            }
             FixupValue::String(_) | FixupValue::Template(_) | FixupValue::Realized(_) => {}
         }
     }
@@ -570,7 +588,8 @@ pub unsafe fn prepare_scion(
             | FixupValue::OwnGlobal { .. }
             | FixupValue::ForeignGlobal(_)
             | FixupValue::OwnTypeIndex(_)
-            | FixupValue::OwnPackageId => {}
+            | FixupValue::OwnPackageId
+            | FixupValue::DependencyPackageId(_) => {}
         }
     }
 
@@ -1172,6 +1191,34 @@ fn resolve_host_symbol(
                         .and_then(|m| m.default_fn)
                         .ok_or_else(missing)?;
                     if kind == DependencyItemKind::InterfaceDefault {
+                        Ok(ResolvedItem::Address(func.addr().as_ptr().addr() as u64))
+                    } else {
+                        let entry = unsafe { func.as_ref() }.entry.as_ptr().as_ptr().addr() as u64;
+                        Ok(ResolvedItem::Address(entry))
+                    }
+                }
+                DependencyItemKind::DefaultImplMethod
+                | DependencyItemKind::DefaultImplMethodEntry => {
+                    let mname = member_name.ok_or_else(missing)?;
+                    let iface = unsafe { pkg.interfaces.as_slice_unchecked() }
+                        .iter()
+                        .find(|MapEntry { key, .. }| matches_local(key, ns, item_name))
+                        .map(|MapEntry { value, .. }| *value)
+                        .ok_or_else(missing)?;
+                    let iface_ref = unsafe { iface.as_ref() };
+                    let idx = iface_ref
+                        .methods()
+                        .iter()
+                        .position(|m| &*m.name == mname)
+                        .ok_or_else(missing)?;
+                    let default_methods =
+                        unsafe { iface_ref.default_impl_methods().as_slice_unchecked() };
+                    let func = default_methods
+                        .get(idx)
+                        .copied()
+                        .flatten()
+                        .ok_or_else(missing)?;
+                    if kind == DependencyItemKind::DefaultImplMethod {
                         Ok(ResolvedItem::Address(func.addr().as_ptr().addr() as u64))
                     } else {
                         let entry = unsafe { func.as_ref() }.entry.as_ptr().as_ptr().addr() as u64;

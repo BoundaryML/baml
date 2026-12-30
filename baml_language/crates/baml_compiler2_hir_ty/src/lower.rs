@@ -945,7 +945,7 @@ impl<'db> LowerCtx<'db> {
                         })
                 }
                 ResolvedTypeDefinition::Exported(exported) => match *exported {
-                    crate::package_interface::ExportedType::Enum { qtn, variants } => variants
+                    crate::package_interface::ExportedType::Enum { qtn, variants, .. } => variants
                         .iter()
                         .any(|variant| variant == short)
                         .then_some(qtn),
@@ -1634,9 +1634,13 @@ impl<'db> LowerCtx<'db> {
         if let PathHead::Package(package) | PathHead::Lang(package) = head
             && let Some((item, namespace)) = segments[1..].split_last()
         {
+            let cross_package = package != self.package_items.root;
             if is_served_from_interface(self.db, package) {
                 if let Some(function) =
                     crate::extern_loc::mounted_function_named(self.db, package, namespace, item)
+                    && (!cross_package
+                        || !crate::extern_loc::extern_function_row(self.db, function)
+                            .is_language_internal)
                 {
                     return Some(ResolvedValue::External(function));
                 }
@@ -1645,7 +1649,9 @@ impl<'db> LowerCtx<'db> {
                 {
                     return Some(ResolvedValue::ExternalLet(binding));
                 }
-            } else if let Some(def) = self.source_items(package).lookup_value(namespace, item) {
+            } else if let Some(def) = self.source_items(package).lookup_value(namespace, item)
+                && (!cross_package || !def.is_language_internal(self.db))
+            {
                 return Some(ResolvedValue::Source(def));
             }
         }
@@ -1853,9 +1859,10 @@ pub fn class_lowering_ty(lang: LangRoots, qtn: DeclName, mut args: Vec<LoweringT
         }
         Some(AliasTarget::Type) => LoweringTy::Type,
         // Json expands through the alias resolver; intrinsics have no class;
-        // a media class is a class.
+        // media classes and `baml.Set` stay nominal classes.
         Some(
             AliasTarget::Media(_)
+            | AliasTarget::Set
             | AliasTarget::Json
             | AliasTarget::Void
             | AliasTarget::Never
@@ -2600,14 +2607,10 @@ pub fn owner_impl_target<'db>(
 pub fn lowering_diag_error(kind: &LoweringDiagKind) -> crate::diagnostics::TirTypeError {
     use crate::diagnostics::TirTypeError;
     match kind {
-        LoweringDiagKind::Unresolved { name, suggestions } => {
-            crate::diagnostics::removed_reflect_spelling(name).unwrap_or(
-                TirTypeError::UnresolvedType {
-                    name: name.clone(),
-                    suggestions: suggestions.clone(),
-                },
-            )
-        }
+        LoweringDiagKind::Unresolved { name, suggestions } => TirTypeError::UnresolvedType {
+            name: name.clone(),
+            suggestions: suggestions.clone(),
+        },
         LoweringDiagKind::WrongArgCount {
             name,
             expected,
@@ -3590,17 +3593,6 @@ pub fn function_signature<'db>(
     function: FunctionLoc<'db>,
 ) -> &'db FunctionSignature {
     &function_signature_with_diagnostics(db, function).signature
-}
-
-/// The return type of [`function_signature`], without inferring the body as
-/// an omitted `throws` clause there would.
-pub fn function_return_type<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    function: FunctionLoc<'db>,
-) -> baml_type::Ty {
-    lower_function_signature(db, function, ThrowsSource::Seed)
-        .signature
-        .ret
 }
 
 #[salsa::tracked(returns(ref), cycle_initial = function_signature_cycle_initial)]

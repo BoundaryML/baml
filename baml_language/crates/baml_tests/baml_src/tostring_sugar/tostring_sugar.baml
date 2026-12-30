@@ -155,7 +155,7 @@ class Widget {
 
 function widget_to_string_fn() -> string {
     let w = Widget { id: 1 };
-    w.to_string()
+    w.upcast<MyShow>().to_string()
 }
 
 test "user_interface_to_string_is_not_hijacked" {

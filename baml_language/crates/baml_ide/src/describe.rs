@@ -20,7 +20,7 @@ use baml_syntax::{
     index::TreeIndex,
     nodes::{
         ClassDef, EnumDef, EnumVariant, Field, FileTree, FunctionDef, InterfaceDef, LetItem,
-        RemovedItem, TestDef, TypeAliasDef,
+        TestDef, TypeAliasDef,
     },
     token::{TokenAtOffset, TokenKind},
     tree::AnyNodeId,
@@ -70,9 +70,6 @@ pub struct SymbolDescription {
     pub dependencies: Vec<DepRef>,
     /// Sites where this symbol is used.
     pub references: Vec<RefSite>,
-    /// What calling it can do outside the engine (`FsRead`, `whatever `cb`
-    /// does`, `none`, ...), for a function or a concrete type's method.
-    pub effects: Option<String>,
 }
 
 /// A described symbol's kind, carrying exactly the payload that kind of
@@ -728,10 +725,6 @@ fn describe_top_level(
         resolved_type,
         dependencies,
         references,
-        effects: match definition {
-            Some(Definition::Function(func_loc)) => Some(crate::info::effects_text(db, func_loc)),
-            _ => None,
-        },
     })
 }
 
@@ -813,7 +806,6 @@ fn describe_member(
         resolved_type,
         dependencies: Vec::new(),
         references,
-        effects: None,
     })
 }
 
@@ -895,7 +887,6 @@ fn describe_locals(
                     resolved_type: Some(type_str),
                     dependencies: vec![make_function_dep(db, func_loc, &func_name)],
                     references: param_refs,
-                    effects: None,
                 });
             }
 
@@ -1006,7 +997,6 @@ fn describe_locals(
                         resolved_type: Some(type_str),
                         dependencies: vec![make_function_dep(db, func_loc, &func_name)],
                         references: binding_refs,
-                        effects: None,
                     });
                 }
             }
@@ -1092,7 +1082,6 @@ fn is_item_node(id: AnyNodeId) -> bool {
         || id.cast::<TestDef>().is_some()
         || id.cast::<TypeAliasDef>().is_some()
         || id.cast::<LetItem>().is_some()
-        || id.cast::<RemovedItem>().is_some()
 }
 
 /// The node owning the token at the start of `name_span`, with the file's
@@ -1507,7 +1496,6 @@ fn describe_interface_member(
             resolved_type: Some(signature),
             dependencies: Vec::new(),
             references,
-            effects: None,
         });
     }
 
@@ -1557,7 +1545,6 @@ fn describe_interface_member(
             resolved_type: Some(declaration),
             dependencies: Vec::new(),
             references,
-            effects: None,
         });
     }
 
@@ -1738,7 +1725,6 @@ fn describe_type_method_at(
         resolved_type: Some(signature),
         dependencies: Vec::new(),
         references,
-        effects: Some(crate::info::effects_text(db, method_loc)),
     }
 }
 
@@ -2446,7 +2432,7 @@ fn docstring_prefixed_body(docstring: Option<&str>, body: &str) -> String {
 /// The source text over `range` with non-doc comments removed.
 ///
 /// Comment removal is **CST-token based**: only `LINE_COMMENT` (excluding `///`
-/// docs), `BLOCK_COMMENT`, and `HEADER_COMMENT` tokens are dropped. A `//`
+/// docs) and `BLOCK_COMMENT` tokens are dropped. A `//`
 /// sequence inside a string/prompt literal (`#"…"#`) is a string token, not a
 /// comment token, so it is never touched. A whole-line comment is removed with
 /// its indentation and trailing newline; a trailing inline comment is removed
@@ -2484,7 +2470,6 @@ fn clean_body_source(
             TokenKind::LineComment
                 | TokenKind::BlockComment
                 | TokenKind::UnclosedBlockComment
-                | TokenKind::HeaderComment
                 | TokenKind::DirectiveComment
         ) {
             continue;
@@ -3219,5 +3204,28 @@ function lambda_local_describe() -> string {
         assert_eq!(descs.len(), 1);
         assert_eq!(descs[0].shape, "let target: string");
         assert_eq!(descs[0].resolved_type.as_deref(), Some("string"));
+    }
+
+    #[test]
+    fn describe_inline_function_shows_inline_keyword() {
+        let mut builder = ProjectTest::builder();
+        builder.source(
+            "inline.baml",
+            r#"
+inline function fast_add(a: int, b: int) -> int throws never {
+    a + b
+}
+"#,
+        );
+        let project = builder.build();
+
+        let descs = project.describe("fast_add");
+
+        assert_eq!(descs.len(), 1);
+        assert!(
+            descs[0].shape.starts_with("inline function fast_add("),
+            "expected `inline function fast_add(...)`, got: {}",
+            descs[0].shape
+        );
     }
 }

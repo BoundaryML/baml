@@ -5,8 +5,7 @@
 // token itself. A BEP API token does not open BCS proposals.
 import { NextResponse } from "next/server";
 import { api } from "../../../../convex/_generated/api";
-import { currentViewer } from "@/lib/bcs-auth";
-import { currentUser, isTokenGuest } from "@/lib/beps-user";
+import { currentCollaborator } from "@/lib/beps-user";
 import { bcsCall } from "@/lib/bcs-convex";
 
 export const runtime = "nodejs";
@@ -16,16 +15,8 @@ function json(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
 }
 
-/** The GitHub account a token may be issued to: an org member, or a listed guest. */
-async function holder(): Promise<{ githubId: string } | null> {
-  const member = await currentViewer();
-  if (member) return member;
-  const user = await currentUser();
-  return user && isTokenGuest(user.login) ? user : null;
-}
-
 async function token(regenerate: boolean) {
-  const viewer = await holder();
+  const viewer = await currentCollaborator();
   if (!viewer) {
     return json(
       {

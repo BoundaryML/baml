@@ -50,9 +50,7 @@ function toolchains() -> string {
 }
 
 function channel(value: string) -> bool {
-    CHANNEL_NAMES.some((name) -> bool {
-        name == value
-    })
+    CHANNEL_NAMES.some((name) -> bool { name == value })
 }
 
 function is_path(value: string) -> bool {
@@ -80,7 +78,12 @@ function parent(path: string) -> string {
 
 function absolute(raw: string, base: string) -> string {
     let path = baml.path.absolute(raw.trim(), base = base);
-    if (windows() && !baml.fs.exists(path) && !path.ends_with(".exe") && baml.fs.exists(`${path}.exe`)) {
+    if (
+        windows()
+            && !baml.fs.exists(path)
+            && !path.ends_with(".exe")
+            && baml.fs.exists(`${path}.exe`)
+    ) {
         path = `${path}.exe`;
     }
     path
@@ -109,10 +112,9 @@ function document(path: string) -> baml.toml.Table {
 }
 
 // Parses the TOML text of the file at `path`. A syntax error names the file.
-function parse_document(
-    path: string,
-    text: string,
-) -> baml.toml.Table throws baml.errors.InvalidArgument {
+function parse_document(path: string, text: string) -> baml.toml.Table
+    throws baml.errors.InvalidArgument
+{
     baml.toml.Table.parse(text) catch (error) {
         baml.toml.ParseError => fail(`${path}: ${error.message}`),
     }
@@ -122,7 +124,9 @@ function table_at(table: baml.toml.Table, key: string, origin: string) -> baml.t
     match (table.items.get(key)) {
         null => null,
         let value: baml.toml.Table => value,
-        _ => throw baml.errors.InvalidArgument { message: `${origin}: ${key} must be a table` },
+        _ => throw baml.errors.InvalidArgument {
+            message: `${origin}: ${key} must be a table`,
+        },
     }
 }
 
@@ -130,7 +134,9 @@ function string_at(table: baml.toml.Table, key: string, origin: string) -> strin
     match (table.items.get(key)) {
         null => null,
         let value: string => value,
-        _ => throw baml.errors.InvalidArgument { message: `${origin}: ${key} must be a string` },
+        _ => throw baml.errors.InvalidArgument {
+            message: `${origin}: ${key} must be a string`,
+        },
     }
 }
 
@@ -185,7 +191,8 @@ function project_manifests(start: string? = null) -> string[] {
 }
 
 function validate_channel(table: baml.toml.Table, origin: string) -> string {
-    let active = string_at(table, "active_version", origin) ?? fail(`${origin}: active_version is required`);
+    let active =
+        string_at(table, "active_version", origin) ?? fail(`${origin}: active_version is required`);
     version(active);
     ensure(
         string_at(table, "resolved_at", origin) != null
@@ -276,7 +283,11 @@ function selection_document(
         } else {
             "version"
         };
-        edit_config(original, ["toolchain", key], selected, remove = ["version", "channel", "path"])
+        edit_config(original, ["toolchain", key], selected, remove = [
+            "version",
+            "channel",
+            "path",
+        ])
     };
     if (global) {
         UserConfiguration.new(updated);
@@ -287,9 +298,15 @@ function selection_document(
 }
 
 function verify_local(path: string, source: string) -> null {
-    ensure(baml.fs.exists(path), `toolchain binary not found: ${path}\n  set by ${source}`);
+    ensure(
+        baml.fs.exists(path),
+        `toolchain binary not found: ${path}\n  set by ${source}`,
+    );
     let metadata = baml.fs.metadata(path);
-    ensure(!metadata.is_dir, `toolchain path is a directory: ${path}\n  set by ${source}`);
+    ensure(
+        !metadata.is_dir,
+        `toolchain path is a directory: ${path}\n  set by ${source}`,
+    );
     ensure(
         metadata.is_file && metadata.is_executable,
         `toolchain is not executable: ${path}\n  set by ${source}`,
@@ -308,7 +325,10 @@ function verify_managed(value: string) -> null {
     ensure(baml.fs.exists(installation), repair);
     ensure(baml.fs.metadata(installation).is_dir, repair);
     ensure(baml.fs.exists(`${installation}/VERSION`), repair);
-    ensure(baml.fs.read(`${installation}/VERSION`).trim() == value, repair);
+    ensure(
+        baml.fs.read(`${installation}/VERSION`).trim() == value,
+        repair,
+    );
     verify_local(`${installation}/bin/${cli_name()}`, repair);
     null
 }
@@ -317,8 +337,10 @@ class ProjectShape {
     package: PackageShape?,
     dependencies: map<string, DependencyShape>?,
     scripts: map<string, string | string[]>?,
-    bridges: map<string, BridgeShape>? @sap.Alias("bridge"),
-    test_settings: TestShape? @sap.Alias("test"),
+    @sap.Alias(name = "bridge")
+    bridges: map<string, BridgeShape>?,
+    @sap.Alias(name = "test")
+    test_settings: TestShape?,
     build: BuildShape?,
     telemetry: TelemetryShape?,
     boundary: BoundaryShape?,
@@ -409,7 +431,7 @@ function remove_installation_entry(path: string) -> null {
     baml.fs.remove_dir_all(path) catch (error) {
         baml.errors.Io => {
             baml.fs.remove(path);
-        }
+        },
     };
     null
 }

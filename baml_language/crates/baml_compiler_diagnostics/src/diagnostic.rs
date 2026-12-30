@@ -82,8 +82,9 @@ pub enum DiagnosticId {
     DuplicateAttribute,
     UnknownAttribute,
     InvalidAttributeContext,
-    /// A `generator { … }` block was found in `.baml`; code generators are
-    /// now configured in `baml.toml` under `[generator.<name>]`.
+    /// Retired (E0017): a `generator { … }` block in a `.baml` file. Nothing
+    /// produces it since the block is no longer parsed; the variant stays so
+    /// later variants keep their cached discriminants.
     GeneratorBlockUnsupported,
     MissingGeneratorProperty,
     InvalidGeneratorPropertyValue,
@@ -148,8 +149,9 @@ pub enum DiagnosticId {
     // VIR lowering errors (E0089)
     LoweringError,
 
-    // Removed feature errors (E0098) — shared by all removed-syntax
-    // diagnostics (`instanceof`, legacy BEP-066 TypeBuilder syntax, ...).
+    /// Retired (E0098): removed language features. Nothing produces it since
+    /// removed syntax gets ordinary errors; the variant stays so later variants
+    /// keep their cached discriminants.
     RemovedFeature,
 
     // Namespace diagnostics (E0099)
@@ -343,7 +345,10 @@ pub enum DiagnosticId {
     /// Two non-equivalent definitions with the same displayed qualified name
     /// reached one LLM render/parse context.
     ConflictingTypeDefinitionAtRender,
-    /// A top-level declaration ($init) can reach a yielding io sysop.
+    /// Retired (E0163): a top-level declaration (`$init`) could reach a
+    /// yielding io sysop. Nothing produces it since the BEP-091 effect system
+    /// was removed; the variant stays so later variants keep their cached
+    /// discriminants.
     InitIoNotAllowed,
 
     /// A non-data type reached an LLM output schema renderer. These types are
@@ -361,8 +366,7 @@ pub enum DiagnosticId {
     ConditionAlwaysConstant,
     /// Retired (E0168): `unreflect(value)` written anywhere other than as the
     /// whole right-hand side of a body-level `type T = …;` binding. Nothing
-    /// produces it since `let type T = value;` replaced both spellings (their
-    /// removal reports E0098); the variant stays so later variants keep their
+    /// produces it since `let type T = value;` replaced both spellings; the variant stays so later variants keep their
     /// cached discriminants.
     RuntimeTypeMustBeNamed,
     /// `reflect.Function.specialize` was given type arguments the
@@ -424,20 +428,23 @@ pub enum DiagnosticId {
     /// Global variables whose initializers depend on each other, directly or
     /// through the functions they call, so no initialization order exists.
     GlobalInitializationCycle,
-    /// A top-level initializer reaches `spawn` or `await`. `$init` runs while
-    /// the engine is being created, where nothing can be scheduled or waited
-    /// on.
+    /// Retired (E0182): a top-level initializer could reach `spawn` or
+    /// `await`. Nothing produces it since the BEP-091 effect system was
+    /// removed; the variant stays so later variants keep their cached
+    /// discriminants.
     InitSuspendNotAllowed,
     /// A global variable's initializer can throw, and nothing catches it
     /// (a warning). An uncaught throw in `$init` stops the engine from being
     /// created at all.
     InitThrowNotHandled,
-    /// A member of an LLM function's return type that a model's JSON answer
-    /// can never be, such as `uint8array` in `uint8array | string` (a
-    /// warning). The runtime drops it from the output schema.
+    /// Retired (E0184): a member of an AI function's return type could never
+    /// be a model's JSON answer. AI functions were removed. The variant stays
+    /// so later variants keep their cached discriminants.
     LlmOutputMemberDropped,
-    /// An optional field of an LLM output class that a model's JSON answer
-    /// can never fill, so it is always `null` (a warning).
+    /// Retired (E0185): an optional field of an AI function's output class
+    /// could never be filled by a model's JSON answer. AI functions were
+    /// removed. The variant stays so later variants keep their cached
+    /// discriminants.
     LlmOutputFieldAlwaysNull,
     /// `@json` attributes that cannot hold: on a class with a `baml.ToJson` or
     /// `baml.FromJson` override, on the wrong field, or on a union whose
@@ -476,6 +483,21 @@ pub enum DiagnosticId {
     /// A folder holding BAML files has a name that cannot be a namespace
     /// (E0197).
     InvalidFolderName,
+    /// A `default implements<T> I for T` declaration violates BEP-104's
+    /// target, bound, generic, or associated-type constraints (E0198).
+    InvalidDefaultImpl,
+    /// A bare inherent method on a class collides with a directly visible
+    /// `default implements` interface method (E0199, BEP-104).
+    InherentMethodCollidesWithDefaultImpl,
+    /// `inline` was placed on an unsupported function kind (interface method,
+    /// `implements` method, `rust function`, `builtin function`,
+    /// or trace-hooked function) (E0200, BEP-105).
+    InvalidInlineTarget,
+    /// Direct or mutual recursion among `inline function`s (E0201, BEP-105).
+    RecursiveInlineFunction,
+    /// Bare value capture of a call-site-sensitive `inline function`
+    /// (`uses_call_site == true`) (E0202, BEP-105).
+    CallSiteInlineFunctionValue,
 }
 
 impl DiagnosticId {
@@ -691,6 +713,11 @@ impl DiagnosticId {
             DiagnosticId::ExplicitCleanupCall => "E0195",
             DiagnosticId::RustClassImplementsCleanup => "E0196",
             DiagnosticId::InvalidFolderName => "E0197",
+            DiagnosticId::InvalidDefaultImpl => "E0198",
+            DiagnosticId::InherentMethodCollidesWithDefaultImpl => "E0199",
+            DiagnosticId::InvalidInlineTarget => "E0200",
+            DiagnosticId::RecursiveInlineFunction => "E0201",
+            DiagnosticId::CallSiteInlineFunctionValue => "E0202",
         }
     }
 }
@@ -997,6 +1024,11 @@ mod tests {
         assert_eq!(
             borsh::to_vec(&DiagnosticId::ScopedTypeEscapesBlock).unwrap(),
             vec![123]
+        );
+        // After the retired E0184 and E0185.
+        assert_eq!(
+            borsh::to_vec(&DiagnosticId::InvalidJsonAttribute).unwrap(),
+            vec![138]
         );
         assert_eq!(borsh::to_vec(&Severity::Error).unwrap(), vec![0]);
         assert_eq!(borsh::to_vec(&Severity::Warning).unwrap(), vec![1]);

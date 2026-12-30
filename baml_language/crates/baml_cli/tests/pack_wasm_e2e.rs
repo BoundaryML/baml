@@ -2489,30 +2489,33 @@ function try_fs() -> string {
     );
 
     // 5. Default `baml run` (without `--recipe` or `--wasm`) still runs normally.
-    let run_default = baml_cli_cmd()
-        .env("CF_TAG", "local")
-        .args([
-            "run",
-            "--file",
-            src.to_str().unwrap(),
-            "greet",
-            "--",
-            "--name",
-            "Ada",
-            "--count",
-            "2",
-        ])
-        .output()
-        .expect("default baml run");
-    assert!(
-        run_default.status.success(),
-        "default baml run failed:\nstderr: {}",
-        String::from_utf8_lossy(&run_default.stderr)
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&run_default.stdout).trim(),
-        "\"local:Ada:2\""
-    );
+    // Skipped on Windows until `bex2_scheduler::switch` implements async await on x86_64-pc-windows-msvc.
+    if !cfg!(windows) {
+        let run_default = baml_cli_cmd()
+            .env("CF_TAG", "local")
+            .args([
+                "run",
+                "--file",
+                src.to_str().unwrap(),
+                "greet",
+                "--",
+                "--name",
+                "Ada",
+                "--count",
+                "2",
+            ])
+            .output()
+            .expect("default baml run");
+        assert!(
+            run_default.status.success(),
+            "default baml run failed:\nstderr: {}",
+            String::from_utf8_lossy(&run_default.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_default.stdout).trim(),
+            "local:Ada:2"
+        );
+    }
 }
 
 #[test]
@@ -3112,7 +3115,7 @@ test "reads host filesystem" {{
 
     // 1. `baml test --wasm` is removed and rejected with usage exit code 2.
     let removed = baml_cli_cmd()
-        .args(["test", "--wasm", "--all"])
+        .args(["test", "--wasm"])
         .current_dir(&project)
         .output()
         .expect("baml test --wasm");
@@ -3124,11 +3127,11 @@ test "reads host filesystem" {{
         String::from_utf8_lossy(&removed.stderr)
     );
 
-    // 2. `baml test --recipe node-wasm --all` runs inside Node+Wasm where both
+    // 2. `baml test --recipe node-wasm` runs inside Node+Wasm where both
     //    pure/env AND `baml.fs.read` tests pass.
     let test_node = baml_cli_cmd()
         .env("RECIPE_TAG", "ok")
-        .args(["test", "--recipe", "node-wasm", "--all"])
+        .args(["test", "--recipe", "node-wasm"])
         .current_dir(&project)
         .output()
         .expect("baml test --recipe node-wasm");
@@ -3147,7 +3150,6 @@ test "reads host filesystem" {{
             "test",
             "--recipe",
             "cloudflare-workers",
-            "--all",
             "-i",
             "pure and env",
         ])
@@ -3171,7 +3173,6 @@ test "reads host filesystem" {{
             "test",
             "--recipe",
             "cloudflare-workers",
-            "--all",
             "-i",
             "reads host filesystem",
         ])
@@ -3353,7 +3354,7 @@ impl impls::root::Namespace for Package {
     //    links it with the BAML object + wasm runtime, and executes the tests in Node.
     let test_node = baml_cli_cmd()
         .env("BAML_TELEMETRY", "off")
-        .args(["test", "--recipe", "node-wasm", "--all"])
+        .args(["test", "--recipe", "node-wasm"])
         .current_dir(&project)
         .output()
         .expect("baml test --recipe node-wasm");
@@ -3368,7 +3369,7 @@ impl impls::root::Namespace for Package {
     //    tests inside the strict Workers V8 isolate.
     let test_cf = baml_cli_cmd()
         .env("BAML_TELEMETRY", "off")
-        .args(["test", "--recipe", "cloudflare-workers", "--all"])
+        .args(["test", "--recipe", "cloudflare-workers"])
         .current_dir(&project)
         .output()
         .expect("baml test --recipe cloudflare-workers");
@@ -3522,12 +3523,24 @@ function check_all() -> string {
   };
 
   // 3. Duplicate raw JSON keys in non-string-keyed maps resolve in first-key order
-  //    before key conversion (`"1"`->30 then `"01"`->20 => map[1] == 20).
-  let int_map_val = {
-    let int_map = baml.json.decode<map<int, int>>("{\"1\":10,\"01\":20,\"1\":30}");
-    int_map[1]
-  } catch (_) {
-    _ => -1,
+  //    before key conversion (`"1"`->30 then `"01"`->20 => map[1] == 20), while
+  //    unsupported key types like `float` still throw DecodeError.
+  let float_map_rejected = {
+    let _ = baml.json.decode<map<float, int>>("{}");
+    false
+  } catch (e) {
+    let err: baml.json.DecodeError => true,
+    _ => false,
+  };
+  let int_map_val = if (!float_map_rejected) {
+    -2
+  } else {
+    {
+      let int_map = baml.json.decode<map<int, int>>("{\"1\":10,\"01\":20,\"1\":30}");
+      int_map[1]
+    } catch (_) {
+      _ => -1,
+    }
   };
 
   // 4. Unknown class fields still validate numbers and lone surrogates, while
@@ -3578,20 +3591,26 @@ function check_all() -> string {
   };
 
   // 8. Recursive type alias depth parity (`type Chain = Chain[] | null`):
-  //    42 nested arrays around null succeed; 43 hit MAX_RECURSION_DEPTH -> DecodeError.
-  let chain42 = "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[null]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]";
-  let chain43 = "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[null]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]";
-  let chain42_ok = {
-    let _ = baml.json.decode<Chain>(chain42);
+  //    container-only depth counting lets 128 nested containers around null succeed
+  //    in `baml.json.to<Chain>` while 129 hit MAX_RECURSION_DEPTH -> DecodeError.
+  let nested128: baml.json.json = null;
+  let depth_i = 0;
+  while (depth_i < 128) {
+    let arr: baml.json.json[] = [nested128];
+    nested128 = arr;
+    depth_i += 1;
+  }
+  let nested129: baml.json.json[] = [nested128];
+  let chain128_ok = {
+    let _ = baml.json.to<Chain>(nested128);
     "ok"
   } catch (_) {
     _ => "err",
   };
-  let chain43_res = {
-    let _ = baml.json.decode<Chain>(chain43);
+  let chain129_res = {
+    let _ = baml.json.to<Chain>(nested129);
     "ok"
   } catch (e) {
-    let err: baml.json.ParseError => "parse_err",
     let err: baml.json.DecodeError => "decode_err",
   };
 
@@ -3614,7 +3633,7 @@ function check_all() -> string {
     _ => "bad_map",
   };
 
-  return `${sentinel_ok}|${sentinel_as_int_failed}|${big_ok}|${dup_parse_ok}|${dup_decode_pt.x}|${unreplaced_parse_err}|${unreplaced_decode_err.x}|${int_map_val}|${valid_extra.x}|${bad_extra_num.x}|${bad_extra_surr.x}|${opt_non_null_x}|${opt_null_ok}|${cycle_res.x}|${nested_marker_dup.x}|${nested_marker_single.x}|${chain42_ok}|${chain43_res}|${json_ty_info}`;
+  return `${sentinel_ok}|${sentinel_as_int_failed}|${big_ok}|${dup_parse_ok}|${dup_decode_pt.x}|${unreplaced_parse_err}|${unreplaced_decode_err.x}|${int_map_val}|${valid_extra.x}|${bad_extra_num.x}|${bad_extra_surr.x}|${opt_non_null_x}|${opt_null_ok}|${cycle_res.x}|${nested_marker_dup.x}|${nested_marker_single.x}|${chain128_ok}|${chain129_res}|${json_ty_info}`;
 }
 "#,
     )

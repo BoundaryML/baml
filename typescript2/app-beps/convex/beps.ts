@@ -1,5 +1,6 @@
 import { query, mutation, internalQuery, internalMutation } from "./_generated/server";
 import { v } from "convex/values";
+import { requireServerSecret } from "./serverSecret";
 import { bepStatus } from "./schema";
 import { internal } from "./_generated/api";
 
@@ -266,7 +267,9 @@ export const getBepOverview = internalQuery({
 
 export const create = mutation({
   args: {
-    number: v.number(),
+    secret: v.string(),
+    // Ignored: the number is chosen below. Still accepted because the site sends it.
+    number: v.optional(v.number()),
     title: v.string(),
     shepherds: v.array(v.id("users")),
     content: v.optional(v.string()),
@@ -283,6 +286,7 @@ export const create = mutation({
     userId: v.id("users"),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const now = Date.now();
     const content = args.content ?? "";
     const latestBep = await ctx.db
@@ -291,15 +295,8 @@ export const create = mutation({
       .order("desc")
       .first();
 
-    let bepNumber = Math.max(args.number, (latestBep?.number ?? 0) + 1);
-    while (true) {
-      const existing = await ctx.db
-        .query("beps")
-        .withIndex("by_number", (q) => q.eq("number", bepNumber))
-        .unique();
-      if (!existing) break;
-      bepNumber += 1;
-    }
+    // Never taken from the caller: one huge number would push every later BEP past it.
+    const bepNumber = (latestBep?.number ?? 0) + 1;
 
     const bepId = await ctx.db.insert("beps", {
       number: bepNumber,
@@ -366,6 +363,7 @@ export const create = mutation({
 
 export const update = mutation({
   args: {
+    secret: v.string(),
     id: v.id("beps"),
     title: v.optional(v.string()),
     content: v.optional(v.string()),
@@ -386,6 +384,7 @@ export const update = mutation({
     versionMode: v.optional(v.union(v.literal("new"), v.literal("current"))),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const bep = await ctx.db.get(args.id);
     if (!bep) throw new Error("BEP not found");
 
@@ -511,11 +510,13 @@ export const update = mutation({
 
 export const updateStatus = mutation({
   args: {
+    secret: v.string(),
     id: v.id("beps"),
     status: bepStatus,
     implementedBy: v.optional(v.array(v.id("users"))),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const updates: Record<string, unknown> = {
       status: args.status,
       updatedAt: Date.now(),
@@ -538,9 +539,11 @@ export const updateStatus = mutation({
 
 export const toggleGoodReference = mutation({
   args: {
+    secret: v.string(),
     id: v.id("beps"),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const bep = await ctx.db.get(args.id);
     if (!bep) throw new Error("BEP not found");
 
@@ -558,6 +561,7 @@ export const toggleGoodReference = mutation({
 
 export const createPage = mutation({
   args: {
+    secret: v.string(),
     bepId: v.id("beps"),
     slug: v.string(),
     title: v.string(),
@@ -565,6 +569,7 @@ export const createPage = mutation({
     parentSlug: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const now = Date.now();
 
     // Get the highest order for this BEP's pages
@@ -598,6 +603,7 @@ export const createPage = mutation({
 
 export const updatePage = mutation({
   args: {
+    secret: v.string(),
     pageId: v.id("bepPages"),
     title: v.optional(v.string()),
     content: v.optional(v.string()),
@@ -605,6 +611,7 @@ export const updatePage = mutation({
     parentSlug: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const page = await ctx.db.get(args.pageId);
     if (!page) throw new Error("Page not found");
 
@@ -625,9 +632,11 @@ export const updatePage = mutation({
 
 export const deletePage = mutation({
   args: {
+    secret: v.string(),
     pageId: v.id("bepPages"),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const page = await ctx.db.get(args.pageId);
     if (!page) throw new Error("Page not found");
 
@@ -640,10 +649,12 @@ export const deletePage = mutation({
 
 export const reorderPages = mutation({
   args: {
+    secret: v.string(),
     bepId: v.id("beps"),
     pageIds: v.array(v.id("bepPages")),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const now = Date.now();
 
     // Update order for each page based on position in array
@@ -664,6 +675,7 @@ export const reorderPages = mutation({
 
 export const importVersion = mutation({
   args: {
+    secret: v.string(),
     bepId: v.id("beps"),
     title: v.optional(v.string()), // New BEP title (kept unchanged when omitted)
     content: v.optional(v.string()), // Clean main content (kept unchanged when omitted)
@@ -683,6 +695,7 @@ export const importVersion = mutation({
     versionMode: v.optional(v.union(v.literal("new"), v.literal("current"))),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     // 1. Get current BEP
     const bep = await ctx.db.get(args.bepId);
     if (!bep) throw new Error("BEP not found");

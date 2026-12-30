@@ -16,7 +16,7 @@ use text_size::{TextRange, TextSize};
 
 use crate::{
     contributions::{Contribution, Definition, DefinitionKind, FileSymbolContributions},
-    diagnostic::{Hir2Diagnostic, MagicMethod, MemberSite},
+    diagnostic::{Hir2Diagnostic, MemberSite},
     file_package::file_package,
     ids::{ClassMarker, FunctionMarker, LocalItemId},
     item_tree::{ImplBlock, InterfaceFieldLink},
@@ -372,6 +372,26 @@ impl<'db> SemanticIndexBuilder<'db> {
         debug_assert_eq!(popped, Some(metadata_scope));
     }
 
+    /// Walk all tag argument expressions attached to a class/enum and its
+    /// fields/variants, recording expression ownership and path resolutions
+    /// under `ExprMetadataScope::TagArg` at the item's scope.
+    fn walk_tag_exprs<'a>(
+        &mut self,
+        item_tags: &'a [ast::TagAttr],
+        member_tags: impl IntoIterator<Item = &'a [ast::TagAttr]>,
+        tag_exprs: &ast::TagExprs,
+    ) {
+        let metadata_scope = ExprMetadataScope::TagArg(self.current_scope_id());
+        self.expr_metadata_scope_stack.push(metadata_scope);
+        for tag in item_tags.iter().chain(member_tags.into_iter().flatten()) {
+            for arg in &tag.args {
+                self.walk_expr(arg.expr, &tag_exprs.exprs, &tag_exprs.source_map, true);
+            }
+        }
+        let popped = self.expr_metadata_scope_stack.pop();
+        debug_assert_eq!(popped, Some(metadata_scope));
+    }
+
     /// Walk an expression, recording its `FileScopeId` and (for `Block`s)
     /// optionally pushing a `ScopeKind::Block` scope around the contents.
     ///
@@ -566,10 +586,7 @@ impl<'db> SemanticIndexBuilder<'db> {
                 // The block's own push_scope/pop_scope contains inner bindings.
                 self.walk_expr(*defer_body, body, source_map, true);
             }
-            ast::Stmt::Break
-            | ast::Stmt::Continue
-            | ast::Stmt::Missing
-            | ast::Stmt::HeaderComment { .. } => {}
+            ast::Stmt::Break | ast::Stmt::Continue | ast::Stmt::Missing => {}
         }
     }
 
@@ -1309,7 +1326,14 @@ impl<'db> SemanticIndexBuilder<'db> {
                     span: first.name_span,
                 });
             }
-            let class_crate = c.rust_crate.as_deref().unwrap_or("default");
+            let root = file_package(self.db, self.file).root;
+            let default_crate = (root.kind(self.db) == baml_base::SourceRootKind::Stdlib)
+                .then(|| root.self_name(self.db))
+                .flatten()
+                .and_then(|name| baml_base::LangPackage::from_manifest_name(name.as_str()))
+                .and_then(baml_base::LangPackage::default_rust_crate)
+                .unwrap_or("default");
+            let class_crate = c.rust_crate.as_deref().unwrap_or(default_crate);
             for method in &c.methods {
                 let is_self_method = method
                     .params
@@ -1346,21 +1370,12 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.push_scope(ScopeKind::Class, Some(c.name.clone()), c.span);
         let class_scope = self.current_scope_id();
         self.record_scope_owner(class_scope, ItemScopeOwner::Class(local_id));
+        self.walk_tag_exprs(
+            &c.attributes,
+            c.fields.iter().map(|f| f.attributes.as_slice()),
+            &c.tag_exprs,
+        );
 
-        for method in &c.methods {
-            // `to_string` / `to_json` are not magic methods: each must be provided
-            // by implementing `baml.ToString` / `baml.ToJson`, never declared
-            // directly on the class. (Methods inside `implements I { ... }` blocks
-            // are the impl's, not `c.methods`, so an interface impl is fine.)
-            if let Some(method_kind) = MagicMethod::named(method.name.as_str()) {
-                self.diagnostics
-                    .push(Hir2Diagnostic::MagicMethodMustImplementInterface {
-                        method: method_kind,
-                        class_name: c.name.clone(),
-                        span: method.name_span,
-                    });
-            }
-        }
         // Unified per-scope duplicate detection: all members (fields, methods)
         // share one namespace so cross-kind collisions are also caught.
         self.emit_duplicate_diagnostics(
@@ -1426,6 +1441,7 @@ impl<'db> SemanticIndexBuilder<'db> {
             for_target: imp.for_target.clone(),
             generics: imp.generic_params.clone(),
             origin: imp.origin,
+            is_default: imp.is_default,
             owner,
             interface_target: imp.interface_target.clone(),
             field_links: imp
@@ -1552,6 +1568,11 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.push_scope(ScopeKind::Enum, Some(e.name.clone()), e.span);
         let scope = self.current_scope_id();
         self.record_scope_owner(scope, ItemScopeOwner::Enum(local_id));
+        self.walk_tag_exprs(
+            &e.attributes,
+            e.variants.iter().map(|v| v.attributes.as_slice()),
+            &e.tag_exprs,
+        );
 
         self.emit_duplicate_diagnostics(
             e.variants

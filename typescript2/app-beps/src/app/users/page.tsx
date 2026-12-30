@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { useQuery, useMutation } from "convex/react";
+import { useBepMutation } from "@/hooks/use-bep-mutation";
 import { api } from "../../../convex/_generated/api";
 import { Id } from "../../../convex/_generated/dataModel";
 import { useUser } from "@/components/providers/user-provider";
@@ -148,12 +148,19 @@ export default function UsersPage() {
   const { user, userId, isLoading: userLoading, hasManagementPermissions } = useUser();
   const router = useRouter();
 
-  const users = useQuery(
-    api.users.listForManagement,
-    userId && hasManagementPermissions ? { requesterId: userId } : "skip"
-  );
+  const [users, setUsers] = useState<UserRecord[]>();
+  const loadUsers = useCallback(async () => {
+    const response = await fetch("/api/beps/users");
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error);
+    setUsers(body.users);
+  }, []);
+  useEffect(() => {
+    if (!hasManagementPermissions) return;
+    loadUsers().catch((error) => console.error("Failed to load users:", error));
+  }, [hasManagementPermissions, loadUsers]);
 
-  const updateRole = useMutation(api.users.updateRoleWithPermissions);
+  const updateRole = useBepMutation(api.users.updateRoleWithPermissions);
 
   useEffect(() => {
     if (!userLoading && !userId) {
@@ -175,6 +182,7 @@ export default function UsersPage() {
         targetUserId,
         role: newRole,
       });
+      await loadUsers();
     } catch (error) {
       console.error("Failed to update role:", error);
     }

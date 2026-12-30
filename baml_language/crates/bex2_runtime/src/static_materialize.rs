@@ -311,6 +311,40 @@ impl MaterializedProgram {
             .find(|&pkg| unsafe { pkg.as_ref().kind } == PackageKind::Language(lang))
     }
 
+    /// Looks up a class declared in built-in language package `lang` by `(namespace, name)`.
+    pub fn find_lang_class(
+        &self,
+        lang: LangPackage,
+        namespace: &str,
+        name: &str,
+    ) -> Option<ThinPtr<ClassObject>> {
+        let pkg = unsafe { self.lang_package(lang)?.as_ref() };
+        let entries = unsafe { pkg.classes.as_slice_unchecked() };
+        entries
+            .iter()
+            .find(|MapEntry { key: local, .. }| {
+                &*local.namespace == namespace && &*local.name == name
+            })
+            .map(|MapEntry { value: cls, .. }| *cls)
+    }
+
+    /// Looks up an enum declared in built-in language package `lang` by `(namespace, name)`.
+    pub fn find_lang_enum(
+        &self,
+        lang: LangPackage,
+        namespace: &str,
+        name: &str,
+    ) -> Option<ThinPtr<EnumObject>> {
+        let pkg = unsafe { self.lang_package(lang)?.as_ref() };
+        let entries = unsafe { pkg.enums.as_slice_unchecked() };
+        entries
+            .iter()
+            .find(|MapEntry { key: local, .. }| {
+                &*local.namespace == namespace && &*local.name == name
+            })
+            .map(|MapEntry { value: enm, .. }| *enm)
+    }
+
     /// Looks up a class declared in the `reflect` language package by `(namespace, name)`.
     pub fn find_reflect_class(&self, namespace: &str, name: &str) -> Option<ThinPtr<ClassObject>> {
         let pkg = unsafe { self.reflect_package?.as_ref() };
@@ -420,6 +454,12 @@ impl MaterializedProgram {
     /// `$init` for lexical `reflect.Package.current()`).
     pub fn package_by_runtime_id(&self, id: u32) -> Option<ThinPtr<PackageObject>> {
         self.dynamic.package_by_runtime_id(id, &self.packages)
+    }
+
+    /// Inverse of [`Self::package_by_runtime_id`]: returns the runtime id of a
+    /// live `PackageObject` (static host or dynamically grafted).
+    pub fn runtime_id_of_package(&self, pkg: ThinPtr<PackageObject>) -> Option<u32> {
+        self.dynamic.runtime_id_of_package(pkg, &self.packages)
     }
 
     /// The registry of packages loaded at run time.
@@ -934,6 +974,9 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata, binding: &Binding) -> Ar
             continue;
         }
         sizer.alloc_slice::<ImplRuleObject>(new_rules);
+        if let Some(indices) = &iface.default_impl_fn_indices {
+            sizer.alloc_slice::<Option<ThinPtr<RawFunctionObject>>>(indices.len());
+        }
         if const { needs_drop::<InterfaceObject>() } {
             sizer.alloc_drop_node();
         }
@@ -1597,6 +1640,17 @@ pub(crate) unsafe fn materialize_bound(
             continue;
         };
         let static_rules = builder.write_slice(rules_vec.into_iter());
+        let (has_default_impl, default_impl_methods) = match &iface.default_impl_fn_indices {
+            Some(indices) => (
+                1u8,
+                builder.write_slice(
+                    indices
+                        .iter()
+                        .map(|opt| opt.map(|fi| func_ptrs[fi as usize])),
+                ),
+            ),
+            None => (0u8, builder.write_slice(std::iter::empty())),
+        };
 
         let method_count =
             u32::try_from(iface.method_names.len()).expect("interface method count fits in u32");
@@ -1616,7 +1670,9 @@ pub(crate) unsafe fn materialize_bound(
             (&raw mut (*prefix).static_rules).write(static_rules);
             (&raw mut (*prefix).dynamic_rules).write(AtomicOptionThinPtr::none());
             (&raw mut (*prefix).method_count).write(method_count);
-            (&raw mut (*prefix).structural_default).write(iface.structural_default.into());
+            (&raw mut (*prefix).is_tuple_compare).write(u8::from(iface.is_tuple_compare));
+            (&raw mut (*prefix).has_default_impl).write(has_default_impl);
+            (&raw mut (*prefix).default_impl_methods).write(default_impl_methods);
             let methods_ptr = (&raw mut (*prefix).methods).cast::<InterfaceMethod>();
             for (mi, name) in iface.method_names.iter().enumerate() {
                 let default_fn = iface

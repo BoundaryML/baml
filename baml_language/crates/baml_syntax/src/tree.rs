@@ -107,8 +107,7 @@ impl TokenRange {
     }
 }
 
-/// A raw range in a node (`Bogus`, a removed item's head and body, a jinja
-/// body) is reported as one [`Visitor::range`]: the node covers those tokens
+/// A raw range in a node (`Bogus`) is reported as one [`Visitor::range`]: the node covers those tokens
 /// without reading them, trivia included.
 impl<A> Walk<A> for TokenRange {
     fn walk(&self, _arena: &A, field: &'static str, visitor: &mut dyn Visitor) {
@@ -224,8 +223,8 @@ pub trait Visitor {
     /// An item of a separated list with no separator after it: the last
     /// item, in a list that parsed cleanly.
     fn unseparated(&mut self, _field: &'static str) {}
-    /// A run of tokens the node covers without reading them — a `Bogus`, a
-    /// removed item's head and body, a jinja body. Trivia inside it counts.
+    /// A run of tokens the node covers without reading them — a `Bogus`.
+    /// Trivia inside it counts.
     fn range(&mut self, field: &'static str, range: TokenRange);
     fn missing(&mut self, field: &'static str, missing: Missing);
 }

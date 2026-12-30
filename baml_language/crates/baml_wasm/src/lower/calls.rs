@@ -490,13 +490,7 @@ impl<'a> FnCx<'_, 'a> {
                 .methods
                 .iter()
                 .find(|m| m.name.as_str() == method)
-                .and_then(|m| {
-                    m.default.or_else(|| {
-                        idecl.structural_default.as_ref().and_then(|(_, ms)| {
-                            ms.iter().find(|(n, _)| n == &m.name).map(|(_, f)| *f)
-                        })
-                    })
-                }),
+                .and_then(|m| idecl.method_default(m)),
             _ => None,
         };
         let mut out: Vec<(TypeDefId, MirFuncId)> = Vec::new();
@@ -822,7 +816,7 @@ impl<'a> FnCx<'_, 'a> {
         let mut max_frame = 0usize;
         if let LocalTypeDecl::Interface(idecl) = &program.type_def(iface).1.decl
             && let Some(m) = idecl.methods.get(midx as usize)
-            && (m.default.is_some() || idecl.structural_default.is_some())
+            && (m.default.is_some() || idecl.has_fallback_default())
         {
             max_frame = max_frame.max(1 + iface_args.len());
         }
@@ -1177,7 +1171,11 @@ impl<'a> FnCx<'_, 'a> {
         if self.m.is_foreign_func(fid)
             && !matches!(
                 self.m.reach.builtins.get(&fid),
-                Some(BuiltinCallee::NativeIntrinsic | BuiltinCallee::ReflectRenderCause)
+                Some(
+                    BuiltinCallee::NativeIntrinsic
+                        | BuiltinCallee::ReflectRenderCause
+                        | BuiltinCallee::LogEmit
+                )
             )
         {
             let fn_idx = self.foreign_func_entry_idx(fid);
@@ -1258,6 +1256,18 @@ impl<'a> FnCx<'_, 'a> {
                         };
                         self.resumable_op(RtImport::ValueToString, &[A::W, A::V(val)])
                             .map(Some)
+                    }
+                    BuiltinCallee::LogEmit => {
+                        let ptr = if vals.is_empty() {
+                            Operand::I32(0)
+                        } else {
+                            self.val_slice(vals)
+                        };
+                        self.resumable_op(
+                            RtImport::LogEmit,
+                            &[A::W, A::P(ptr), A::P(Operand::I32(len32(vals.len())))],
+                        )
+                        .map(Some)
                     }
                     BuiltinCallee::Rust(spec) => {
                         self.lower_bep092_call(spec, type_args, vals).map(Some)

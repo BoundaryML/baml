@@ -34,18 +34,13 @@ pub struct FunctionData {
     pub throws: Option<TypeRefId>,
     pub metadata: ast::FunctionMetadata,
     pub docstring: Option<String>,
-    /// The `//#` title directly above the declaration, for the visualizer.
-    pub header_title: Option<String>,
+    /// True when declared with `inline function` (BEP-105).
+    pub is_inline: bool,
     /// Set when the fn def had a `//baml:tagged_string` marker.
     pub is_tagged_template_tag: bool,
-    /// The `//baml:effects` declaration of an IO `rust function` or `//baml:trust_me_bro` (BEP-91).
-    pub effects: Option<ast::EffectTags>,
     /// The `//rust:` directives a rust function is declared with:
     /// `//rust:allow_object_writes` + `//rust:async` marks one that can call back into BAML code.
     pub directives: ast::RustDirectives,
-    /// For an async GC native or `//baml:trust_me_bro`: the interface methods it calls
-    /// on the values it is handed.
-    pub dispatches: Option<ast::DispatchMethods>,
     /// Set when the fn def had a `//baml:trust_me_bro` or `//baml:trust_me_bro(suspend)` directive.
     pub trust_me_bro: Option<ast::TrustMeBroKind>,
     /// Effective rust crate name for a `rust function`: the function's own
@@ -85,74 +80,6 @@ pub fn enclosing_type_generic_param_count<'db>(
 }
 
 firewall_queries!("one function signature": FunctionLoc => function_data -> FunctionData, function_source_map -> FunctionSourceMap);
-
-/// The span-free facts a function's `declarative_meta` exposes for an LLM
-/// (`{ client …; prompt … }`) function: its declared client name (itself optional).
-/// [`function_llm_meta`] wraps this in an `Option`, where `None` marks a non-LLM
-/// function — so a client name can never be attached to one.
-///
-/// The full [`ast::LlmBodyDef`] (prompt template, interpolation spans, companion
-/// bodies) carries spans, so it stays behind a body-ish read. Metadata consumers
-/// that only need these facts front the item tree through this projection and get
-/// early cutoff — editing an unrelated function no longer invalidates them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FunctionLlmMeta {
-    pub client_name: Option<Name>,
-}
-
-/// The [`FunctionLlmMeta`] projection for one function, or `None` when it is not an
-/// LLM function. See [`FunctionLlmMeta`] for why the full LLM body is excluded.
-#[salsa::tracked(returns(ref))]
-pub fn function_llm_meta<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> Option<FunctionLlmMeta> {
-    let item_tree = crate::file_item_tree(db, function.file(db));
-    item_tree[function.id(db)]
-        .declarative_meta
-        .as_ref()
-        .map(|ast::DeclarativeMeta::Llm(llm)| FunctionLlmMeta {
-            client_name: llm.client.clone(),
-        })
-}
-
-/// The source geometry of an LLM function's prompt literal (the literal's
-/// range plus every `${…}` construct inside it), or `None` for non-LLM
-/// functions and unusable prompts. Recorded at CST lowering — the desugared
-/// spec body's spans alias the prompt, so consumers classify prose vs code
-/// through this instead.
-#[salsa::tracked(returns(ref))]
-pub fn llm_prompt_spans<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> Option<ast::LlmPromptSpans> {
-    let item_tree = crate::file_item_tree(db, function.file(db));
-    item_tree[function.id(db)]
-        .declarative_meta
-        .as_ref()
-        .and_then(|ast::DeclarativeMeta::Llm(llm)| llm.prompt_spans.clone())
-}
-
-/// An LLM function's prompt template as written, or `None` for non-LLM
-/// functions and unusable prompts (no `@spec` companion was synthesized). Its
-/// `ExprId`s index the body of that companion, which the prompt is flattened
-/// into.
-#[salsa::tracked(returns(ref))]
-pub fn llm_prompt_segments<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> Option<Vec<ast::TemplateSegment>> {
-    let item_tree = crate::file_item_tree(db, function.file(db));
-    item_tree[function.id(db)]
-        .declarative_meta
-        .as_ref()
-        .and_then(|ast::DeclarativeMeta::Llm(llm)| {
-            llm.companion_bodies
-                .iter()
-                .any(|(target, _)| target == "spec")
-                .then(|| llm.prompt_segments.clone())
-        })
-}
 
 /// Span-free semantic data for a function's *elaborated* signature — the
 /// canonical callable view TIR consumes.
@@ -472,11 +399,9 @@ fn lower<'db>(
             throws,
             metadata: data.metadata,
             docstring: data.docstring.clone(),
-            header_title: data.header_title.clone(),
+            is_inline: data.is_inline,
             is_tagged_template_tag: data.is_tagged_template_tag,
-            effects: data.effects,
             directives: data.directives,
-            dispatches: data.dispatches,
             trust_me_bro: data.trust_me_bro,
             rust_crate,
         },

@@ -191,6 +191,10 @@ pub struct ProjectDatabase {
     /// seed map through a **tracked** dependency: mutating via the setter bumps
     /// the revision and correctly invalidates dependents.
     seeded_throw_facts: Option<SeededThrowFacts>,
+    /// The switches this database compiles with. Present from construction
+    /// like `source_roots`, so a query that reads one is recompiled when
+    /// [`Self::set_compiler_flags`] changes it.
+    compiler_flags: Option<baml_compiler2_mir::CompilerFlagsInput>,
 
     /// Where the language packages live (`baml`, `reflect`, ...): the one
     /// place a package is found by its manifest name. `None` until the
@@ -274,27 +278,34 @@ impl baml_compiler2_hir::Db for ProjectDatabase {
     fn lang_roots_input(&self) -> Option<LangRootsInput> {
         self.lang_roots
     }
+
+    fn export_inline_mir_bytes(&self, root: SourceRoot) -> Option<(Vec<SourceRoot>, Vec<u8>)> {
+        baml_compiler2_mir::export_inline_mir_for_bmeta(self, root)
+    }
 }
 
-#[salsa::db]
-impl baml_compiler2_mir::Db for ProjectDatabase {
-    fn parallel_mir_db_handle(&self) -> Option<Box<dyn baml_compiler2_mir::Db + Send>> {
-        // A shared-storage salsa handle (an `Arc` bump — the same handle
-        // cloning `baml_compiler2_emit::Db::parallel_db_handle` relies on):
-        // the clone is MOVED into a MIR worker thread, and all clones share one
-        // memo table.
-        Some(Box::new(self.clone()))
+/// The switches this process was started with: `baml run --hot`, and
+/// `BAML_UNSAFE_COMPILATION` or `baml mir`. What a database compiles with
+/// until it is told otherwise ([`ProjectDatabase::set_compiler_flags`]).
+pub(crate) fn process_compiler_flags() -> baml_compiler2_mir::CompilerFlags {
+    baml_compiler2_mir::CompilerFlags {
+        hot_swap: baml_env::hotswap_enabled(),
+        unsafe_compilation: baml_env::unsafe_compilation(),
     }
 }
 
 #[salsa::db]
-impl baml_compiler2_emit::Db for ProjectDatabase {
-    fn parallel_db_handle(&self) -> Option<Box<dyn baml_compiler2_emit::Db + Send>> {
-        // A shared-storage salsa handle (an `Arc` bump — the same handle
-        // cloning the parallel check in `check.rs` relies on): the clone is
-        // MOVED into an emit worker thread, and all clones share one memo
-        // table. `ProjectDatabase` is `Send` but deliberately not `Sync`, so
-        // handing out owned handles is the only way workers can read salsa.
+impl baml_compiler2_mir::Db for ProjectDatabase {
+    fn compiler_flags(&self) -> baml_compiler2_mir::CompilerFlags {
+        let held = self
+            .compiler_flags
+            .unwrap_or_else(|| unreachable!("the flags are created in ProjectDatabase::new"));
+        *held.flags(self)
+    }
+
+    fn parallel_mir_db_handle(&self) -> Option<Box<dyn baml_compiler2_mir::Db + Send>> {
+        // A shared-storage salsa handle (an `Arc` bump): the clone is MOVED
+        // into a MIR worker thread, and all clones share one memo table.
         Some(Box::new(self.clone()))
     }
 }
@@ -309,7 +320,7 @@ impl baml_compiler2_emit::Db for ProjectDatabase {
 /// codec does. Line numbers therefore match what an editor shows, and a
 /// string literal spanning lines has the same value however the file was
 /// checked out. A real carriage return is written `\r`.
-fn normalize_newlines(text: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn normalize_newlines(text: &str) -> std::borrow::Cow<'_, str> {
     if text.contains('\r') {
         std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
     } else {
@@ -331,6 +342,9 @@ fn normalize_newlines(text: &str) -> std::borrow::Cow<'_, str> {
 /// Exported so path producers (the LSP boundary) apply the identical rule
 /// instead of maintaining a copy that could drift.
 pub fn canonicalize_lossy(path: &Path) -> PathBuf {
+    if is_virtual(path) {
+        return lexically_normalize(path);
+    }
     if let Ok(canonical) = path.canonicalize() {
         return canonical;
     }
@@ -364,6 +378,20 @@ pub fn canonicalize_lossy(path: &Path) -> PathBuf {
         ancestor = parent;
     }
     normalized
+}
+
+/// Whether `path` is one the compiler made up, which is one under a first
+/// component written `<name>` (`<builtin>/baml`, a unit's `<unit>`). No such
+/// path is looked for on disk: a folder that happens to have the name, in
+/// whatever directory the process runs in, is not the package.
+fn is_virtual(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(std::path::Component::Normal(first))
+            if first
+                .to_str()
+                .is_some_and(|first| first.starts_with('<') && first.ends_with('>'))
+    )
 }
 
 /// `path`'s location, spelled from the canonical directory of the outermost
@@ -463,6 +491,7 @@ impl ProjectDatabase {
             next_file_id: Arc::new(AtomicU32::new(0)),
             source_roots: None,
             seeded_throw_facts: None,
+            compiler_flags: None,
             lang_roots: None,
             seeded_stdlib_interface: None,
             seeded_callable_throws: None,
@@ -476,6 +505,10 @@ impl ProjectDatabase {
         };
         db.source_roots = Some(SourceRootTable::new(&db, Vec::new()));
         db.seeded_throw_facts = Some(SeededThrowFacts::new(&db, HashMap::new()));
+        db.compiler_flags = Some(baml_compiler2_mir::CompilerFlagsInput::new(
+            &db,
+            process_compiler_flags(),
+        ));
         db.seeded_stdlib_interface = Some(SeededStdlibInterface::new(&db, BTreeMap::new()));
         db.seeded_callable_throws = Some(SeededCallableThrows::new(&db, HashMap::new()));
         db
@@ -504,7 +537,8 @@ impl ProjectDatabase {
                 .filter(|builtin| builtin.package == package)
                 .map(|builtin| (PathBuf::from(builtin.virtual_path()), builtin.contents))
                 .collect(),
-        });
+        })
+        .unwrap_or_else(|error| unreachable!("a source root has no interface to bind: {error}"));
     }
 
     /// Install one `Stdlib` root per embedded builtin package served from its
@@ -517,14 +551,36 @@ impl ProjectDatabase {
     /// # Panics
     ///
     /// Panics if `interfaces` lacks a stdlib package: a precompiled stdlib is
-    /// all-or-nothing.
+    /// all-or-nothing. Panics if an interface does not bind: one the compiler
+    /// built always does, so [`Self::try_ensure_precompiled_stdlib`] is for
+    /// interfaces that came from elsewhere.
     pub fn ensure_precompiled_stdlib(&mut self, interfaces: &BTreeMap<String, Vec<u8>>) {
+        self.try_ensure_precompiled_stdlib(interfaces)
+            .unwrap_or_else(|error| panic!("{error}"));
+    }
+
+    /// [`Self::ensure_precompiled_stdlib`] for interfaces nothing has checked
+    /// yet.
+    ///
+    /// # Errors
+    ///
+    /// The package whose interface does not decode or bind, and why. The
+    /// database then holds a standard library that is only partly checked, and
+    /// must not compile anything.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `interfaces` lacks a stdlib package.
+    pub fn try_ensure_precompiled_stdlib(
+        &mut self,
+        interfaces: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<(), String> {
         self.install_stdlib(|package| StdlibProvenance::Interface {
             bytes: interfaces
                 .get(package)
                 .unwrap_or_else(|| panic!("precompiled stdlib is missing package `{package}`"))
                 .clone(),
-        });
+        })
     }
 
     /// The one stdlib installer: create (or reuse) the roots of
@@ -537,7 +593,14 @@ impl ProjectDatabase {
     /// first, so its roots are the lowest ids in the database and the root
     /// order the type algebra sorts by agrees with the table order emit
     /// iterates.
-    fn install_stdlib(&mut self, provenance: impl Fn(&str) -> StdlibProvenance) {
+    ///
+    /// # Errors
+    ///
+    /// A precompiled package whose interface does not decode or bind.
+    fn install_stdlib(
+        &mut self,
+        provenance: impl Fn(&str) -> StdlibProvenance,
+    ) -> Result<(), String> {
         // The stdlib is installed before any other root, so the stdlib roots
         // are the lowest ids in the database: the root order the type algebra
         // sorts by (creation order) and the table order emit iterates agree
@@ -591,12 +654,12 @@ impl ProjectDatabase {
                     if let StdlibProvenance::Interface { bytes } = provenance(package.name) {
                         spec = spec.served_from(bytes);
                     }
-                    self.add_source_root(spec).unwrap_or_else(|err| {
-                        panic!(
+                    self.add_source_root(spec).map_err(|err| {
+                        format!(
                             "cannot install the stdlib source root for `{}`: {err}",
                             package.name
                         )
-                    })
+                    })?
                 }
             };
             if let StdlibProvenance::Source { files } = provenance(package.name) {
@@ -640,30 +703,29 @@ impl ProjectDatabase {
         // A precompiled root's blob is validated here, with every language
         // package installed and recorded: its dependency table locates its
         // siblings under their fixed names, which no root's edge table shows
-        // until the layout is complete. A compiler-built blob that does not
-        // bind is a compiler bug, never a stale cache: fail loud.
+        // until the layout is complete.
         for package in &layout.packages {
             let root = roots[package.name];
             let Some(bytes) = root.interface(self) else {
                 continue;
             };
-            let wire =
-                Self::decode_interface(SourceRootKind::Stdlib, bytes).unwrap_or_else(|err| {
-                    panic!(
-                        "cannot install the stdlib source root for `{}`: {err}",
+            let wire = Self::decode_interface(SourceRootKind::Stdlib, bytes).map_err(|err| {
+                format!(
+                    "cannot install the stdlib source root for `{}`: {err}",
+                    package.name
+                )
+            })?;
+            baml_compiler2_hir_ty::package_interface::import_interface(self, root, &wire).map_err(
+                |error| {
+                    format!(
+                        "cannot install the stdlib source root for `{}`: invalid package \
+                         interface: {error}",
                         package.name
                     )
-                });
-            if let Err(error) =
-                baml_compiler2_hir_ty::package_interface::import_interface(self, root, &wire)
-            {
-                panic!(
-                    "cannot install the stdlib source root for `{}`: invalid package interface: \
-                     {error}",
-                    package.name
-                );
-            }
+                },
+            )?;
         }
+        Ok(())
     }
 
     /// The prelude edges every non-`Stdlib` root carries (empty until the
@@ -1393,6 +1455,14 @@ impl ProjectDatabase {
     /// `new`) through its Salsa setter, so it bumps the revision and correctly
     /// invalidates any already-computed `file_throw_facts` memo — it is safe to
     /// call before *or* after queries have run.
+    /// Compile with `flags` from here on.
+    pub fn set_compiler_flags(&mut self, flags: baml_compiler2_mir::CompilerFlags) {
+        let held = self
+            .compiler_flags
+            .unwrap_or_else(|| unreachable!("the flags are created in ProjectDatabase::new"));
+        held.set_flags(self).to(flags);
+    }
+
     pub fn set_seeded_throw_facts(
         &mut self,
         by_file: HashMap<
@@ -1479,21 +1549,6 @@ impl ProjectDatabase {
         let file = self.add_or_update_file_in(root, path, text)?;
         root.set_test_driver(self).to(Some(file));
         Ok(file)
-    }
-
-    /// The compiled bytecode of `root`'s program — the root and its
-    /// dependency closure, never another workspace root that shares this
-    /// database — after the world's check ([`crate::CheckedWorld`]): an
-    /// error-bearing world is a recoverable
-    /// [`crate::CompileProgramError::WorldHasErrors`], never an attempt at
-    /// codegen, whose runtime-conversion boundary refuses an error-recovery
-    /// type loudly.
-    pub fn get_bytecode(
-        &self,
-        root: SourceRoot,
-    ) -> Result<bex_vm_types::Program, crate::program::CompileProgramError> {
-        crate::program::CheckedWorld::collect(self, root)?
-            .compile(baml_compiler2_emit::OptLevel::Two)
     }
 }
 
@@ -2052,6 +2107,7 @@ mod tests {
                     impls: Vec::default(),
                     reexports: indexmap::IndexMap::default(),
                 },
+                inline_mir: baml_bcu::InlineMirSection::default(),
             },
         )
         .unwrap();
@@ -2396,5 +2452,19 @@ mod tests {
         assert_eq!(db.get_file(&at("real/a/new.baml")), Some(file));
         assert_eq!(db.get_file(&at("alias/a/new.baml")), Some(file));
         assert_eq!(db.source_root_for_path(&at("alias/other.baml")), Some(root));
+    }
+    /// Interfaces nothing has checked are refused with an error, not a panic,
+    /// when one is not an interface at all.
+    #[test]
+    fn a_standard_library_that_does_not_decode_is_an_error() {
+        let interfaces: BTreeMap<String, Vec<u8>> = stdlib_layout()
+            .packages
+            .iter()
+            .map(|package| (package.name.to_owned(), b"not an interface".to_vec()))
+            .collect();
+        let error = ProjectDatabase::new()
+            .try_ensure_precompiled_stdlib(&interfaces)
+            .expect_err("the bytes are no interface");
+        assert!(error.contains("cannot install"), "{error}");
     }
 }

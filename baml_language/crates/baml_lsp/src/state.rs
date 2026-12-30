@@ -11,17 +11,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicUsize},
-    time::Duration,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 use baml_base::{Dependency, Name, SourceRoot, SourceRootKind};
 use baml_db::{ProjectDatabase, SourceRootSpec};
 use lsp_types::Url;
-// `std::time::Instant::now()` panics on `wasm32-unknown-unknown`; `web_time`
-// is `std::time` everywhere else and `performance.now()` in a browser, so the
-// debounce deadlines below work in both hosts on one code path.
-use web_time::Instant;
 
 use crate::{
     diagnostics,
@@ -45,7 +41,7 @@ impl std::fmt::Display for SourceRevision {
     }
 }
 
-/// A client connection (stdio, a browser socket, ...). Minted by the host.
+/// A client connection. Minted by the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SessionKey(pub u64);
 
@@ -63,7 +59,7 @@ pub const DIAGNOSTICS_DEBOUNCE: Duration = Duration::from_millis(150);
 pub struct OpenDocument {
     /// The URI as the client spelled it (what publications must echo).
     pub uri: Url,
-    /// `None` for non-editor writers (playground edits).
+    /// Document version from the client, if supplied.
     pub version: Option<i32>,
     pub session: SessionKey,
     /// The buffer's current text.
@@ -381,14 +377,6 @@ pub(crate) struct Found {
     pub(crate) missing: BTreeSet<PathBuf>,
 }
 
-/// A host's callback for applied source mutations (see
-/// [`GlobalState::set_source_observer`]).
-pub type SourceObserver = Arc<dyn Fn(&Applied) + Send + Sync>;
-
-/// A host's implementation of the open-panel command (see
-/// [`GlobalState::set_open_panel_handler`]).
-pub type OpenPanelHandler = Arc<dyn Fn(&crate::dispatch::OpenPanelRequest) + Send + Sync>;
-
 pub struct GlobalState {
     db: ProjectDatabase,
     revision: SourceRevision,
@@ -405,22 +393,12 @@ pub struct GlobalState {
     /// The manifests that show a problem in the editors.
     pub(crate) problem_manifests: BTreeSet<PathBuf>,
     sessions: HashMap<SessionKey, SessionState>,
-    live_snapshots: Arc<AtomicUsize>,
     executors: Executors,
     /// Cancellation tokens of the snapshot reads currently on the pool, so
     /// `$/cancelRequest` (and session teardown) can cut the running query
     /// short instead of letting it burn to completion.
     in_flight_reads: HashMap<(SessionKey, lsp_server::RequestId), salsa::CancellationToken>,
     fs: Arc<dyn ProjectFs>,
-    /// Notified after every batch that advanced the revision, so a host can
-    /// drive work that is not the protocol layer's business (the playground's
-    /// engine rebuilds, its project-list pushes). The observer is called on
-    /// the owner thread with the owner's own `&Applied`: it must only hand the
-    /// facts off (a channel send), never block or re-enter the state.
-    source_observer: Option<SourceObserver>,
-    /// How this host opens the playground. `None` means it has none, which
-    /// is why the capability (and therefore code lenses) is not advertised.
-    open_panel_handler: Option<OpenPanelHandler>,
     handle: OwnerHandle,
     events: crossbeam_channel::Receiver<OwnerEvent>,
 }
@@ -453,12 +431,9 @@ impl GlobalState {
             discoveries: 0,
             problem_manifests: BTreeSet::new(),
             sessions: HashMap::new(),
-            live_snapshots: Arc::new(AtomicUsize::new(0)),
             executors,
             in_flight_reads: HashMap::new(),
             fs,
-            source_observer: None,
-            open_panel_handler: None,
             handle: OwnerHandle { tx },
             events,
         };
@@ -477,22 +452,6 @@ impl GlobalState {
         &self.fs
     }
 
-    /// Install the host's source-change observer (see the field docs). One
-    /// observer per process; installing a second replaces the first.
-    pub fn set_source_observer(&mut self, observer: SourceObserver) {
-        self.source_observer = Some(observer);
-    }
-
-    /// Install the host's playground opener. Advertised capabilities are read
-    /// at `initialize`, so this must be installed before any client connects.
-    pub fn set_open_panel_handler(&mut self, handler: OpenPanelHandler) {
-        self.open_panel_handler = Some(handler);
-    }
-
-    pub fn open_panel_handler(&self) -> Option<&OpenPanelHandler> {
-        self.open_panel_handler.as_ref()
-    }
-
     // ── Read side ─────────────────────────────────────────────────────────
 
     /// Mint a snapshot for a session's request. Hand it straight to
@@ -504,7 +463,6 @@ impl GlobalState {
             Arc::clone(&self.roots),
             Arc::clone(&self.open_documents),
             cx,
-            Arc::clone(&self.live_snapshots),
         )
     }
 
@@ -947,9 +905,7 @@ impl GlobalState {
     /// and clears the publications of removed roots. An empty batch is a
     /// no-op (no revision bump).
     ///
-    /// Salsa's `set_*` blocks until every live [`Snapshot`] unwinds; on
-    /// wasm (single-threaded) a live snapshot here can only be a bug, so it
-    /// is asserted rather than waited on.
+    /// Salsa's `set_*` blocks until every live [`Snapshot`] unwinds.
     pub fn apply(&mut self, batch: Vec<SourceMutation>) -> Applied {
         if batch.is_empty() {
             return Applied {
@@ -957,13 +913,6 @@ impl GlobalState {
                 ..Applied::default()
             };
         }
-        #[cfg(target_arch = "wasm32")]
-        assert_eq!(
-            self.live_snapshots
-                .load(std::sync::atomic::Ordering::SeqCst),
-            0,
-            "a snapshot outlived its task across a mutation (would hang the single-threaded owner)"
-        );
         let started = Instant::now();
         let mut applied = Applied::default();
         let mut touched: HashSet<SourceRoot> = HashSet::new();
@@ -1022,9 +971,6 @@ impl GlobalState {
         }
         // A removed root's markers must not outlive it in any editor.
         diagnostics::publish_cleared(self, &applied.cleared);
-        if let Some(observer) = &self.source_observer {
-            observer(&applied);
-        }
         applied
     }
 

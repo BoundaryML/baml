@@ -54,7 +54,7 @@ use baml_compiler2_hir::{
 use baml_compiler2_hir_ty::{
     extern_loc::{extern_class_row, extern_function_row, extern_interface_row},
     ide::owner_for_scope,
-    infer::{MemberResolution, infer_body},
+    infer::{MemberResolution, PathBase, infer_body},
     lower::function_signature,
 };
 use baml_db::{
@@ -66,7 +66,10 @@ use salsa::{Cancelled, Database};
 use text_size::{TextRange, TextSize};
 
 use crate::{
-    resolve::{Location, SymbolTarget, member_resolution_target, symbol_at, target_definition},
+    resolve::{
+        Location, SymbolTarget, member_resolution_target, symbol_at, target_definition,
+        variant_target,
+    },
     syntax::{dotted_chain_to, find_token_at_offset},
     usages::usages_of,
 };
@@ -386,10 +389,8 @@ fn on_copy<T: Send>(
 
 /// The files a rename can add an error to or change the meaning of.
 ///
-/// A file that spells neither name is affected only where the language matches
-/// names from afar: the names of optional parameters are part of a function's
-/// type, `reflect.call_any` finds parameters by string, and
-/// `@baml.json.Fallback` compares field names. Those check every file.
+/// A file that spells neither name is affected only by the name of an optional
+/// parameter, which is part of the function's type: that checks every file.
 fn affected_files(
     db: &ProjectDatabase,
     target: SymbolTarget<'_>,
@@ -397,30 +398,23 @@ fn affected_files(
     new_name: &str,
 ) -> Vec<SourceFile> {
     let mut files = db.workspace_files();
-    let spells = |file: &SourceFile, name| count_word(file.text(db), name) > 0;
-    let used = |name| files.iter().any(|file| spells(file, name));
-    let quoted = |name| {
-        let literal = format!("\"{name}\"");
-        files.iter().any(|file| file.text(db).contains(&literal))
-    };
     let mut is_parameter = false;
-    let from_afar = match target {
-        SymbolTarget::Local { owner, binding, .. } => match (binding.kind, owner) {
-            (BindingKind::Parameter(at), BodyOwnerId::Function(func)) => {
-                is_parameter = true;
-                let defaults = &function_parameter_defaults(db, func).params;
-                defaults.get(at).is_some_and(Option::is_some)
-                    || (used("call_any") && (quoted(name) || quoted(new_name)))
-            }
-            _ => return vec![owner.file(db)],
-        },
-        SymbolTarget::Field { .. } | SymbolTarget::InterfaceField { .. } => used("Fallback"),
-        _ => false,
-    };
-    if !from_afar {
-        // Outside its own file, a parameter is only ever named as an argument.
-        files.retain(|file| spells(file, name) || (!is_parameter && spells(file, new_name)));
+    if let SymbolTarget::Local { owner, binding, .. } = target {
+        let (BindingKind::Parameter(at), BodyOwnerId::Function(func)) = (binding.kind, owner)
+        else {
+            return vec![owner.file(db)];
+        };
+        let defaults = &function_parameter_defaults(db, func).params;
+        if defaults.get(at).is_some_and(Option::is_some) {
+            return files;
+        }
+        is_parameter = true;
     }
+    files.retain(|file| {
+        let spells = |name| count_word(file.text(db), name) > 0;
+        // Outside its own file, a parameter is only ever named as an argument.
+        spells(name) || (!is_parameter && spells(new_name))
+    });
     files
 }
 
@@ -503,18 +497,28 @@ fn reading(
             }));
         }
     }
-    if let Some(root) = inference.global_roots.get(&key.expr) {
-        targets.push(match root.binding {
-            DeclRef::Source(it) => Some(SymbolTarget::Item(DeclRef::Source(Definition::Let(it)))),
-            DeclRef::External(_) => None,
+    if let Some(path) = inference.path_resolutions.get(&key.expr) {
+        targets.push(match &path.base {
+            PathBase::Global {
+                binding: DeclRef::Source(it),
+                ..
+            } => Some(SymbolTarget::Item(DeclRef::Source(Definition::Let(*it)))),
+            PathBase::Variant {
+                enum_loc, variant, ..
+            } => variant_target(db, *enum_loc, variant),
+            PathBase::Global {
+                binding: DeclRef::External(_),
+                ..
+            }
+            | PathBase::Local => None,
         });
+        targets.extend(
+            path.resolutions()
+                .map(|member| member_resolution_target(db, member)),
+        );
     }
-    let path = inference.path_resolutions.get(&key.expr).into_iter();
-    let members = path
-        .flat_map(|path| &path.segments)
-        .filter_map(|segment| segment.resolution.as_ref())
-        .chain(inference.member_resolutions.get(&key.expr));
-    targets.extend(members.map(|member| member_resolution_target(db, member)));
+    let member = inference.member_resolutions.get(&key.expr);
+    targets.extend(member.map(|member| member_resolution_target(db, member)));
     let declarations = targets.into_iter().map(|target| {
         let Location { file, range } = target_definition(db, target?)?;
         let token = find_token_at_offset(db, file, range.start())?;
@@ -1552,12 +1556,9 @@ class Q<U> {
     u: U
     implements I { function m(self, f: Foo) -> int throws never { f.a } }
 }
-=> K | test.baml:2 | an LLM function's parameter hides an item its prompt reads
-const K: string = "k";
-function Ask(<[CURSOR]q: string) -> string { client: "openai/gpt-4o" prompt: `${q} ${K}` }
-=> role, cache, ctx | test.baml:2 | a prompt has names of its own
+=> role, ctx | test.baml:2 | a prompt has names of its own
 function <[CURSOR]persona(kind: string) -> string { kind }
-function Ask(q: string) -> string { client: "openai/gpt-4o" prompt: `${persona("user")} ${q}` }
+function ask(q: string) -> string { let p = ai.prompt`${persona("user")} ${q}`; q }
 => name | test.baml:2 | the tag's name hides a constant
 const <[CURSOR]greeting: string = "Hi";
 function f() -> string { hello`<${greeting}>` }
@@ -1613,18 +1614,6 @@ type Render = (v: string, prefix?: string) -> string throws never
 function takes(r: Render) -> string { r("a") }
 --- use.baml
 function go() -> string { takes(fmt) }
-=> sort | use.baml:1 | a file with neither name: `Fallback` compares fields
-class A { <[CURSOR]kind: "a", x: int }
---- b.baml
-class B { kind: "other", raw: map<string, json> @baml.json.Fallback }
---- use.baml
-function f(x: (A | B)[]) -> int { x.length() }
-=> x | use.baml:1 | a file with neither name: `call_any` finds a parameter by string
-function io_fn(<[CURSOR]y: int) -> int throws never { let h = baml.env.get("HOME") catch (e) { _ => null }; 1 }
---- inv.baml
-function invoke(cb: (int) -> int throws never) -> int throws never { let r = reflect.call_any(cb, {"x": 1}) catch (e) { _ => 0 }; 1 }
---- use.baml
-const C = invoke(io_fn);
 => string | `string` already | the language reads its own types first
 class <[CURSOR]Foo { a: int }
 function f(x: Foo | int) -> bool { x is Foo }
@@ -1665,14 +1654,9 @@ function f(p: P) -> int { let <[CURSOR]x = 1; x + p.a }
 => T, log | OK | nor does a type parameter hide a function; no path here uses package `log`
 function <[CURSOR]one() -> int { 1 }
 function f<T>(x: T) -> int { let run = one; run() + one() }
-=> role | OK | a prompt's `role` is only a call
-const <[CURSOR]tone: string = "dry";
-function Ask(q: string) -> string { client: "openai/gpt-4o" prompt: `Be ${tone}. ${q}` }
 => voice | OK | a helper a prompt calls
 function <[CURSOR]persona(kind: string) -> string { kind }
-function Ask(q: string) -> string { client: "openai/gpt-4o" prompt: `${persona("user")} ${q}` }
-=> question | OK | an LLM function's parameter
-function Ask(<[CURSOR]q: string) -> string { client: "openai/gpt-4o" prompt: `${q} ${q}` }
+function ask(q: string) -> string { let p = ai.prompt`${persona("user")} ${q}`; q }
 => z | OK | a field spelled like the item is not a use of it
 function <[CURSOR]tags() -> int { 1 }
 class C { tags: int }

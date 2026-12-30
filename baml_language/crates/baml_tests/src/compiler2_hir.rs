@@ -85,10 +85,7 @@ mod tests {
         let mut db = make_db();
 
         let _file_a = db.file("a.baml", "class Foo { name string }");
-        let _file_b = db.file(
-            "b.baml",
-            "function bar(x: string) -> string { client: \"openai/gpt-4o-mini\"\nprompt: `hi` }",
-        );
+        let _file_b = db.file("b.baml", "function bar(x: string) -> string { `hi` }");
 
         let user_pkg_id = db.workspace_root().unwrap();
         let items = package_items(&db, user_pkg_id);
@@ -140,7 +137,7 @@ mod tests {
         let mut db = make_db();
         let _f = db.file(
             "methods.baml",
-            "class MyClass {\n  name string\n  function helper(x: string) -> string { client: \"openai/gpt-4o-mini\"\nprompt: `hi` }\n}",
+            "class MyClass {\n  name string\n  function helper(x: string) -> string { `hi` }\n}",
         );
 
         let pkg_id = db.workspace_root().unwrap();
@@ -239,10 +236,7 @@ mod tests {
     #[test]
     fn item_tree_stores_function_data() {
         let mut db = make_db();
-        let file = db.file(
-            "fn.baml",
-            "function greet(name: string) -> string { client: \"openai/gpt-4o-mini\"\nprompt: `hi` }",
-        );
+        let file = db.file("fn.baml", "function greet(name: string) -> string { `hi` }");
 
         // Find the function via the firewall.
         let greet = *baml_compiler2_hir::item_data::file_functions(&db, file)
@@ -253,25 +247,11 @@ mod tests {
             .expect("function 'greet' should be in item tree");
         let func = baml_compiler2_hir::item_data::function_data(&db, greet);
 
-        assert_eq!(
-            func.params.len(),
-            3,
-            "LLM function should have user params plus injected client and on_event params"
-        );
+        assert_eq!(func.params.len(), 1);
         assert_eq!(
             func.params[0].name,
             Name::new("name"),
             "param name should be 'name'"
-        );
-        assert_eq!(
-            func.params[1].name,
-            Name::new("client"),
-            "LLM function should append default client param"
-        );
-        assert_eq!(
-            func.params[2].name,
-            Name::new("on_event"),
-            "LLM function should append default on_event param"
         );
         assert!(
             func.return_type.is_some(),
@@ -478,7 +458,7 @@ mod tests {
         let mut db = make_db();
         let file = db.file(
             "bindings.baml",
-            "function add(a: int, b: int) -> int { client: \"openai/gpt-4o-mini\"\nprompt: `hi` }",
+            "function add(a: int, b: int) -> int { `hi` }",
         );
 
         let index = file_semantic_index(&db, file);
@@ -493,12 +473,8 @@ mod tests {
         if let Some((i, _)) = func_scope_idx {
             // scope_bindings is directly accessible from the index (parallel vec)
             let bindings = &index.scope_bindings[i];
-            assert_eq!(
-                bindings.params.len(),
-                4,
-                "LLM function 'add' should have 2 user params plus injected client and on_event params"
-            );
-            // params are in order: a=0, b=1, client=2, on_event=3
+            assert_eq!(bindings.params.len(), 2);
+            // params are in order: a=0, b=1
             assert!(
                 bindings
                     .params
@@ -511,23 +487,11 @@ mod tests {
                     .iter()
                     .any(|(n, idx)| n == &Name::new("b") && *idx == 1)
             );
-            assert!(
-                bindings
-                    .params
-                    .iter()
-                    .any(|(n, idx)| n == &Name::new("client") && *idx == 2)
-            );
-            assert!(
-                bindings
-                    .params
-                    .iter()
-                    .any(|(n, idx)| n == &Name::new("on_event") && *idx == 3)
-            );
 
             // scope_bindings_query also works using the pre-interned ScopeId
             let scope_id = index.scope_ids[i];
             let bindings2 = baml_compiler2_hir::scope_bindings_query(&db, scope_id);
-            assert_eq!(bindings2.params.len(), 4);
+            assert_eq!(bindings2.params.len(), 2);
         } else {
             panic!("No Function scope found in index");
         }
@@ -564,18 +528,9 @@ mod tests {
     #[test]
     fn duplicate_value_name_three_files() {
         let mut db = make_db();
-        let _file_a = db.file(
-            "a.baml",
-            "function greet(x: string) -> string { client: \"openai/gpt-4o-mini\"\nprompt: `hi` }",
-        );
-        let _file_b = db.file(
-            "b.baml",
-            "function greet(y: int) -> int { client: \"openai/gpt-4o-mini\"\nprompt: `hey` }",
-        );
-        let _file_c = db.file(
-            "c.baml",
-            "function greet(z: bool) -> bool { client: \"openai/gpt-4o-mini\"\nprompt: `yo` }",
-        );
+        let _file_a = db.file("a.baml", "function greet(x: string) -> string { `hi` }");
+        let _file_b = db.file("b.baml", "function greet(y: int) -> int { `hey` }");
+        let _file_c = db.file("c.baml", "function greet(z: bool) -> bool { `yo` }");
 
         let ns_id = NamespaceId::new(&db, db.workspace_root().unwrap(), vec![]);
         let ns = baml_compiler2_hir::namespace::namespace_items(&db, ns_id);
@@ -583,11 +538,7 @@ mod tests {
         // First wins
         assert!(ns.values.contains_key(&Name::new("greet")));
 
-        // Six conflicts: greet, greet@spec, greet@render_prompt,
-        // greet@build_request, greet@parse, and greet@stream. Each LLM
-        // function expands to AST-level companions, all duplicated across 3
-        // files.
-        assert_eq!(ns.conflicts().len(), 6);
+        assert_eq!(ns.conflicts().len(), 1);
         for conflict in ns.conflicts() {
             assert_eq!(conflict.entries.len(), 3);
         }
@@ -774,7 +725,7 @@ mod tests {
         let mut db = make_db();
         let file = db.file(
             "dup_method.baml",
-            "class Foo {\n  name string\n  function Bar(self) -> string { client: \"openai/gpt-4o-mini\"\nprompt: `hi` }\n  function Bar(self) -> string { client: \"openai/gpt-4o-mini\"\nprompt: `bye` }\n}",
+            "class Foo {\n  name string\n  function Bar(self) -> string { `hi` }\n  function Bar(self) -> string { `bye` }\n}",
         );
 
         let index = file_semantic_index(&db, file);
@@ -821,249 +772,6 @@ mod tests {
         assert_eq!(scope.as_ref().unwrap(), &Name::new("Foo"));
         assert_eq!(sites.len(), 2);
         assert!(sites.iter().all(|s| s.kind == DefinitionKind::Field));
-    }
-
-    /// Two fields sharing the same `@sap.Alias` value serialize to the same JSON
-    /// key — an unsatisfiable schema (B-615). Fires `DuplicateSerializedKey`.
-    #[test]
-    fn duplicate_alias_value_produces_field_alias_diagnostic() {
-        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_class_tags};
-
-        let mut db = make_db();
-        let file = db.file(
-            "dup_alias.baml",
-            "class Foo {\n  a string @sap.Alias(\"x\")\n  b string @sap.Alias(\"x\")\n}",
-        );
-
-        let class_loc = baml_compiler2_hir::item_data::file_classes(&db, file)[0];
-        let checked = checked_class_tags(&db, class_loc);
-
-        let dups: Vec<_> = checked
-            .diagnostics
-            .iter()
-            .filter(|(_, d)| {
-                matches!(d, TirTypeError::DuplicateSerializedKey { key, is_enum: false } if key == "x")
-            })
-            .collect();
-        assert_eq!(dups.len(), 1);
-    }
-
-    /// A plain field name colliding with another field's `@sap.Alias` also fires
-    /// `DuplicateSerializedKey`.
-    #[test]
-    fn field_name_vs_alias_produces_field_alias_diagnostic() {
-        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_class_tags};
-
-        let mut db = make_db();
-        let file = db.file(
-            "name_vs_alias.baml",
-            "class Foo {\n  x string\n  b string @sap.Alias(\"x\")\n}",
-        );
-
-        let class_loc = baml_compiler2_hir::item_data::file_classes(&db, file)[0];
-        let checked = checked_class_tags(&db, class_loc);
-
-        let dups: Vec<_> = checked
-            .diagnostics
-            .iter()
-            .filter(|(_, d)| {
-                matches!(d, TirTypeError::DuplicateSerializedKey { key, is_enum: false } if key == "x")
-            })
-            .collect();
-        assert_eq!(dups.len(), 1);
-    }
-
-    /// A field whose `@sap.Alias` equals its OWN name is the sole occupant of that
-    /// key — no collision.
-    #[test]
-    fn alias_equals_own_name_has_no_field_alias_diagnostic() {
-        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_class_tags};
-
-        let mut db = make_db();
-        let file = db.file(
-            "alias_own_name.baml",
-            "class Foo {\n  a string @sap.Alias(\"a\")\n  b string\n}",
-        );
-
-        let class_loc = baml_compiler2_hir::item_data::file_classes(&db, file)[0];
-        let checked = checked_class_tags(&db, class_loc);
-
-        assert!(
-            !checked
-                .diagnostics
-                .iter()
-                .any(|(_, d)| matches!(d, TirTypeError::DuplicateSerializedKey { .. })),
-            "a field aliased to its own name must not be flagged"
-        );
-    }
-
-    /// A `@sap.Skip`'d field is excluded from the serialized schema, so it cannot
-    /// collide with another field's key.
-    #[test]
-    fn skipped_field_has_no_field_alias_diagnostic() {
-        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_class_tags};
-
-        let mut db = make_db();
-        let file = db.file(
-            "skip_no_collide.baml",
-            "class Foo {\n  a string @sap.Alias(\"x\")\n  b string @sap.Alias(\"x\") @sap.Skip\n}",
-        );
-
-        let class_loc = baml_compiler2_hir::item_data::file_classes(&db, file)[0];
-        let checked = checked_class_tags(&db, class_loc);
-
-        assert!(
-            !checked
-                .diagnostics
-                .iter()
-                .any(|(_, d)| matches!(d, TirTypeError::DuplicateSerializedKey { .. })),
-            "a @sap.Skip'd field must not participate in serialized-key collisions"
-        );
-    }
-
-    /// A plain duplicate field *name* (no aliasing) is left to `DuplicateField`
-    /// (E0012); the new rule must not double-report it.
-    #[test]
-    fn duplicate_field_name_does_not_also_emit_field_alias_diagnostic() {
-        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_class_tags};
-
-        let mut db = make_db();
-        let file = db.file(
-            "dup_name_only.baml",
-            "class Foo {\n  name string\n  name int\n}",
-        );
-
-        let class_loc = baml_compiler2_hir::item_data::file_classes(&db, file)[0];
-        let checked = checked_class_tags(&db, class_loc);
-
-        assert!(
-            !checked
-                .diagnostics
-                .iter()
-                .any(|(_, d)| matches!(d, TirTypeError::DuplicateSerializedKey { .. })),
-            "pure duplicate field names are covered by DuplicateField, not DuplicateSerializedKey"
-        );
-    }
-
-    /// Two enum variants sharing the same `@sap.Alias` value serialize to the same
-    /// label — an unsatisfiable schema (B-649). Fires `DuplicateSerializedKey` with
-    /// `is_enum: true`.
-    #[test]
-    fn duplicate_variant_alias_value_produces_field_alias_diagnostic() {
-        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_enum_tags};
-
-        let mut db = make_db();
-        let file = db.file(
-            "dup_variant_alias.baml",
-            "enum E {\n  A @sap.Alias(\"x\")\n  B @sap.Alias(\"x\")\n}",
-        );
-
-        let enum_loc = baml_compiler2_hir::item_data::file_enums(&db, file)[0];
-        let checked = checked_enum_tags(&db, enum_loc);
-
-        let dups: Vec<_> = checked
-            .diagnostics
-            .iter()
-            .filter(|(_, d)| {
-                matches!(d, TirTypeError::DuplicateSerializedKey { key, is_enum: true } if key == "x")
-            })
-            .collect();
-        assert_eq!(dups.len(), 1);
-    }
-
-    /// A plain variant name colliding with another variant's `@sap.Alias` also fires
-    /// `DuplicateSerializedKey`.
-    #[test]
-    fn variant_name_vs_alias_produces_field_alias_diagnostic() {
-        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_enum_tags};
-
-        let mut db = make_db();
-        let file = db.file(
-            "variant_name_vs_alias.baml",
-            "enum E {\n  Shared\n  B @sap.Alias(\"Shared\")\n}",
-        );
-
-        let enum_loc = baml_compiler2_hir::item_data::file_enums(&db, file)[0];
-        let checked = checked_enum_tags(&db, enum_loc);
-
-        let dups: Vec<_> = checked
-            .diagnostics
-            .iter()
-            .filter(|(_, d)| {
-                matches!(d, TirTypeError::DuplicateSerializedKey { key, is_enum: true } if key == "Shared")
-            })
-            .collect();
-        assert_eq!(dups.len(), 1);
-    }
-
-    /// A variant whose `@sap.Alias` equals its OWN name is the sole occupant of that
-    /// key — no collision.
-    #[test]
-    fn variant_alias_equals_own_name_has_no_field_alias_diagnostic() {
-        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_enum_tags};
-
-        let mut db = make_db();
-        let file = db.file(
-            "variant_alias_own_name.baml",
-            "enum E {\n  A @sap.Alias(\"A\")\n  B\n}",
-        );
-
-        let enum_loc = baml_compiler2_hir::item_data::file_enums(&db, file)[0];
-        let checked = checked_enum_tags(&db, enum_loc);
-
-        assert!(
-            !checked
-                .diagnostics
-                .iter()
-                .any(|(_, d)| matches!(d, TirTypeError::DuplicateSerializedKey { .. })),
-            "a variant aliased to its own name must not be flagged"
-        );
-    }
-
-    /// A `@sap.Skip`'d variant is excluded from the serialized schema, so it cannot
-    /// collide with another variant's key.
-    #[test]
-    fn skipped_variant_has_no_field_alias_diagnostic() {
-        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_enum_tags};
-
-        let mut db = make_db();
-        let file = db.file(
-            "skip_variant_no_collide.baml",
-            "enum E {\n  A @sap.Alias(\"x\")\n  B @sap.Alias(\"x\") @sap.Skip\n}",
-        );
-
-        let enum_loc = baml_compiler2_hir::item_data::file_enums(&db, file)[0];
-        let checked = checked_enum_tags(&db, enum_loc);
-
-        assert!(
-            !checked
-                .diagnostics
-                .iter()
-                .any(|(_, d)| matches!(d, TirTypeError::DuplicateSerializedKey { .. })),
-            "a @sap.Skip'd variant must not participate in serialized-key collisions"
-        );
-    }
-
-    /// A plain duplicate variant *name* (no aliasing) is left to the duplicate
-    /// variant check; the new rule must not double-report it.
-    #[test]
-    fn duplicate_variant_name_does_not_also_emit_field_alias_diagnostic() {
-        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_enum_tags};
-
-        let mut db = make_db();
-        let file = db.file("dup_variant_name_only.baml", "enum E {\n  A\n  A\n}");
-
-        let enum_loc = baml_compiler2_hir::item_data::file_enums(&db, file)[0];
-        let checked = checked_enum_tags(&db, enum_loc);
-
-        assert!(
-            !checked
-                .diagnostics
-                .iter()
-                .any(|(_, d)| matches!(d, TirTypeError::DuplicateSerializedKey { .. })),
-            "pure duplicate variant names are covered by the duplicate-variant check, \
-             not DuplicateSerializedKey"
-        );
     }
 
     /// Duplicate variants within an enum produce a DuplicateDefinition diagnostic.
@@ -1460,7 +1168,7 @@ function foo(user: User) -> string {
         let mut db = make_db();
         let file = db.file(
             "cross_kind.baml",
-            "class Foo {\n  bar string\n  function bar(self) -> string { client: \"openai/gpt-4o-mini\"\nprompt: `hi` }\n}",
+            "class Foo {\n  bar string\n  function bar(self) -> string { `hi` }\n}",
         );
 
         let index = file_semantic_index(&db, file);
@@ -1584,16 +1292,15 @@ builtin function intrinsic_fn() -> int
     }
 
     #[test]
-    fn a_block_attribute_before_a_function_is_a_parse_error() {
+    fn an_attribute_before_a_function_is_a_parse_error() {
         use baml_compiler2_hir::diagnostic::Hir2Diagnostic;
 
-        // A `@@` attribute is written inside the body of the declaration it
-        // describes; before a function it describes nothing, so the parser
-        // reports it and HIR never sees an attribute to reject.
+        // A function takes no attributes, so the parser reports it and HIR
+        // never sees an attribute to reject.
         let mut db = make_db();
         let file = db.file(
             "user_function_attr.baml",
-            "@@internal.uses(vm)\nfunction helper(value: string) -> string {\n  value\n}",
+            "@internal.uses(vm)\nfunction helper(value: string) -> string {\n  value\n}",
         );
 
         let errors = baml_parser::typed_parse_errors(&db, file);
@@ -1601,7 +1308,7 @@ builtin function intrinsic_fn() -> int
             errors.iter().any(|error| matches!(
                 error,
                 baml_parser::ParseError::InvalidSyntax { message, .. }
-                    if message.contains("`@@` attribute is written inside the body")
+                    if message.contains("attributes can only be attached to")
             )),
             "{errors:?}"
         );
@@ -1710,9 +1417,9 @@ builtin function intrinsic_fn() -> int
         refused.sort_unstable();
         assert_eq!(
             refused.join(" "),
-            "2v break catch catch_all continue defer else extends for generator if \
-             implement implements in instanceof is let match my-prompts requires \
-             retry_policy return template_string test testset throw throws while"
+            "2v break catch catch_all continue defer else extends for if \
+             implement implements in is let match my-prompts requires \
+             return test testset throw throws while"
         );
     }
 

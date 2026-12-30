@@ -132,7 +132,7 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// publisher's API key in the packed dispatch envelope.
 ///
 /// Version 29: a `Class` and each of its fields carry `redact`, whether
-/// telemetry records a redaction in place of the value (`@@trace.redact`,
+/// telemetry records a redaction in place of the value (`@trace.redact`,
 /// `@trace.redact`).
 ///
 /// Version 30: a class field and an enum variant carry their `@json`
@@ -224,7 +224,28 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// Version 53: `WellKnownType::OsThread` and `baml.sys.OsThread` heap ops
 /// (`OsThreadIsCurrent`, `OsThreadEq`, `OsThreadHash`, `OsThreadSpawn`,
 /// `OsThreadMain`) added to `baml_bcu`.
-pub const FORMAT_VERSION: u32 = 53;
+/// Version 54: `.bmeta` (`PackageInterface`) carries SDK codegen metadata:
+/// declaration docstrings, `ClassCrossing`, JSON tag attributes (extracted
+/// from `#6140` typed tags), `ExportedFunction::is_llm`, `is_language_internal`,
+/// and `FunctionOrigin`.
+/// Version 55: `InterfaceDef` (`ObjectWire::Interface`) gained `assoc_count`
+/// so runtime reflection distinguishes unpinned generic interfaces from concrete
+/// interfaces.
+/// Version 56: BEP-104 `default implements<T> I for T` — exported interfaces
+/// and `LocalInterfaceDecl` gained `default_impl`, `FuncKey` gained
+/// `DefaultImplMethod`, and `FunctionIdentity` gained
+/// `InterfaceDefaultImplMethod`.
+/// Version 57: BEP-105 `inline function` + site tokens — `BcuMeta` gained
+/// `inline_mir: InlineMirSection`, `ExportedFunction` gained `inline`,
+/// `Rvalue` gained `Site(SiteToken)` and pinned `PackageConst(DepSlot)`
+/// (replacing `CurrentPackage`), `InlineCallee` gained `Inline`, and
+/// `IntrinsicOp::Log` / `LogLevel` were retired.
+/// Version 58: BEP-091 effect system removed — `ExportedFunction` dropped
+/// `effects: ExportedEffects` and `ExportedInline` dropped `uses_package`.
+/// Version 59: AI functions removed — `FunctionMeta::Llm`,
+/// `FunctionOrigin::Companion` and `ExportedFunction::is_llm` are gone, so
+/// the discriminants after the two variants move down.
+pub const FORMAT_VERSION: u32 = 59;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

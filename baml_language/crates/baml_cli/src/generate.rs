@@ -130,6 +130,19 @@ pub struct BridgeBuildArgs {
     #[arg(long, value_name = "IMPORT_PATH", help_heading = "Bridge options")]
     pub sdk_import_path: Option<String>,
 
+    /// Runtime backend for an ad-hoc `--language` bridge (`native`).
+    #[arg(
+        long,
+        value_name = "BACKEND",
+        requires = "language",
+        help_heading = "Bridge options"
+    )]
+    pub backend: Option<baml_sdkgen_types::Backend>,
+
+    /// Generate SDK source files only without compiling the native shared library.
+    #[arg(long, help_heading = "Bridge options")]
+    pub sdk_only: bool,
+
     /// List every symbol a bridge skips, including the standard library's,
     /// instead of summarizing those in one line.
     #[arg(long, help_heading = "Bridge options")]
@@ -179,10 +192,12 @@ struct LanguageBridgeDef {
     /// another. Other bridges leave this unset.
     sdk_import_path: Option<String>,
     max_typed_union_arity: usize,
+    backend: baml_sdkgen_types::Backend,
 }
 
 struct LanguageBridgeBuild<'a> {
     package: baml_db::SourceRoot,
+    pkg_name: &'a str,
     from: &'a Path,
     source_files: &'a [baml_db::SourceFile],
     generators: &'a [LanguageBridgeDef],
@@ -301,13 +316,8 @@ fn all_language_names() -> Vec<&'static str> {
             OutputType::PythonPydantic => "python/pydantic",
             OutputType::PythonPydanticV1 => "python/pydantic/v1",
             OutputType::TypescriptNode => "typescript/node",
-            OutputType::TypescriptWeb => "typescript/web",
             OutputType::Go => "go",
             OutputType::Rust => "rust",
-            OutputType::Java => "java",
-            OutputType::Swift => "swift",
-            OutputType::Cpp => "cpp",
-            OutputType::CSharp => "csharp",
         };
         if !names.contains(&canon) {
             names.push(canon);
@@ -503,10 +513,11 @@ impl BridgeBuildArgs {
             discovered
         };
 
-        let total_files = self.build_vm_language_bridges(
+        let total_files = self.build_language_bridges(
             &mut db,
             LanguageBridgeBuild {
                 package,
+                pkg_name: &pkg_name,
                 from: &from,
                 source_files: &source_files,
                 generators: &language_bridges,
@@ -553,6 +564,7 @@ impl BridgeBuildArgs {
             None => project_root.to_path_buf(),
         };
         let output_dir = output_root.join(package_name::relative_directory(output_type, None));
+        let backend = self.backend.unwrap_or(baml_sdkgen_types::Backend::Native);
         Ok(LanguageBridgeDef {
             name: output_type.to_string(),
             output_type,
@@ -561,11 +573,16 @@ impl BridgeBuildArgs {
             package_name: None,
             naming_convention: generator.naming_convention,
             sdk_import_path,
-            max_typed_union_arity: sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY,
+            max_typed_union_arity: if output_type == OutputType::Go {
+                sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY
+            } else {
+                sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY
+            },
+            backend,
         })
     }
 
-    fn build_vm_language_bridges(
+    fn build_language_bridges(
         &self,
         db: &mut baml_db::ProjectDatabase,
         build: LanguageBridgeBuild<'_>,
@@ -573,6 +590,7 @@ impl BridgeBuildArgs {
     ) -> Result<usize> {
         let LanguageBridgeBuild {
             package,
+            pkg_name,
             from,
             source_files,
             generators,
@@ -591,22 +609,8 @@ impl BridgeBuildArgs {
         db.exclude_tests(package);
         baml_db::prime_file_indexes_parallel(db);
 
-        let pool = baml_ide::build_symbol_pool(db, package);
+        let pool = crate::sdk_pool::symbol_pool(db, package)?;
 
-        reporter.spin("Compiling", format!("{} file(s)", source_files.len()));
-        let mut program = db
-            .get_bytecode(package)
-            .map_err(|e| anyhow!("compilation failed: {e}"))?;
-        crate::build_record::register(
-            db,
-            package,
-            &mut program,
-            btel_types::BuildOrigin::Generate,
-            &telemetry,
-            from,
-        );
-        let baml_bytecode = baml_artifact::encode(baml_artifact::ArtifactKind::Program, &program)
-            .map_err(|e| anyhow!("failed to serialize BAML bytecode: {e}"))?;
         if self.telemetry.embed_telemetry {
             manifest["__baml_codegen"]["telemetry"] = toml::Value::try_from(telemetry)?;
             let original = std::fs::read_to_string(from.join("baml.toml"))?;
@@ -657,36 +661,21 @@ impl BridgeBuildArgs {
         for (generator, output_dir) in generators.iter().zip(destinations.iter().cloned()) {
             reporter.spin("Generating", &generator.name);
 
-            if generator.output_type == OutputType::CSharp {
-                let report = sdkgen_csharp::generate_into(sdkgen_csharp::CSharpGenerateRequest {
-                    symbols: &pool,
-                    program_bytes: &baml_bytecode,
-                    embedded_baml_toml: &embedded_baml_toml,
-                    cli_version: release_version(),
-                    required_bridge_version: baml_version::CANONICAL_VERSION,
-                    program_identity: &generator.name,
-                    output_directory: output_dir.clone(),
-                })?;
-                let count = report.written_files.len();
-                reporter.status(
-                    "Generated",
-                    generated_status(&generator.name, count, 0, &output_dir),
-                );
-                total_files += count;
-                continue;
-            }
-
             let mut identifier_renames = Vec::new();
+            let mut rust_renames: Vec<sdkgen_rust::Rename> = Vec::new();
             let generated: Vec<(PathBuf, Vec<u8>)> = match generator.output_type {
                 OutputType::PythonPydantic | OutputType::PythonPydanticV1 => {
-                    let generated =
-                        sdkgen_python_pydantic2::generate_with_bytecode_and_metadata_and_source_files(
-                            &pool,
-                            &baml_bytecode,
-                            &embedded_baml_toml,
-                            &user_baml_files,
-                            generator.naming_convention,
-                        );
+                    let generated = sdkgen_python_pydantic2::generate_native(
+                        &pool,
+                        &user_baml_files,
+                        generator.naming_convention,
+                    );
+                    report_skipped(
+                        reporter,
+                        "Python (native)",
+                        &generated.skipped,
+                        self.show_all_skips,
+                    );
                     identifier_renames = generated.renames;
                     generated
                         .files
@@ -695,36 +684,31 @@ impl BridgeBuildArgs {
                         .collect()
                 }
                 OutputType::TypescriptNode => {
-                    sdkgen_typescript_shared::sdkgen_typescript::to_source_code_with_bytecode_and_metadata(
+                    let generated = sdkgen_typescript_shared::sdkgen_typescript::generate_native(
                         &pool,
-                        &baml_bytecode,
-                        &embedded_baml_toml,
                         generator.naming_convention,
-                    )
-                    .into_iter()
-                    .map(|(path, content)| (path, content.into_bytes()))
-                    .collect()
-                }
-                OutputType::TypescriptWeb => {
-                    sdkgen_typescript_shared::sdkgen_typescript_web::to_source_code_with_bytecode_and_metadata(
-                        &pool,
-                        &baml_bytecode,
-                        &embedded_baml_toml,
-                        generator.naming_convention,
-                    )
-                    .into_iter()
-                    .map(|(path, content)| (path, content.into_bytes()))
-                    .collect()
+                    );
+                    report_skipped(
+                        reporter,
+                        "TypeScript (native)",
+                        &generated.skipped,
+                        self.show_all_skips,
+                    );
+                    generated
+                        .files
+                        .into_iter()
+                        .map(|(path, content)| (path, content.into_bytes()))
+                        .collect()
                 }
                 OutputType::Rust => {
                     let crate_name = generator
                         .package_name
                         .as_deref()
                         .unwrap_or(sdkgen_rust::DEFAULT_LIB_NAME);
-                    let generated = sdkgen_rust::to_source_code_with_bytecode_and_metadata(
+                    let generated = sdkgen_rust::to_source_code_for_backend(
                         &pool,
-                        &baml_bytecode,
-                        &embedded_baml_toml,
+                        &[],
+                        Some(&embedded_baml_toml),
                         &sdkgen_rust::RustGenOptions {
                             naming_convention: generator.naming_convention,
                             package_name: crate_name.to_string(),
@@ -733,8 +717,10 @@ impl BridgeBuildArgs {
                             manifest_extra: None,
                             edition: "2024".to_string(),
                         },
+                        generator.backend,
                     );
                     report_skipped(reporter, "Rust", &generated.warnings, self.show_all_skips);
+                    rust_renames = generated.renames;
                     generated
                         .files
                         .into_iter()
@@ -742,25 +728,28 @@ impl BridgeBuildArgs {
                         .collect()
                 }
                 OutputType::Go => {
-                    let generated =
-                        sdkgen_go::try_to_source_code_with_bytecode_and_metadata_and_options(
-                            &pool,
-                            &baml_bytecode,
-                            &embedded_baml_toml,
-                            &sdkgen_go::GoGenOptions {
-                                naming_convention: generator.naming_convention,
-                                sdk_import_path: generator
-                                    .sdk_import_path
-                                    .as_deref()
-                                    .expect("validated Go bridge must have sdk_import_path"),
-                                package_name: generator
-                                    .package_name
-                                    .as_deref()
-                                    .unwrap_or(sdkgen_go::DEFAULT_PACKAGE_NAME),
-                                max_typed_union_arity: generator.max_typed_union_arity,
-                            },
-                        )
-                        .map_err(|error| anyhow!("failed to generate Go SDK: {error}"))?;
+                    // `baml build --shared` names the library after the
+                    // project; the native package looks for that name.
+                    let generated = sdkgen_go::try_to_source_code_with_backend(
+                        &pool,
+                        &[],
+                        Some(&embedded_baml_toml),
+                        &sdkgen_go::GoGenOptions {
+                            naming_convention: generator.naming_convention,
+                            sdk_import_path: generator
+                                .sdk_import_path
+                                .as_deref()
+                                .expect("validated Go bridge must have sdk_import_path"),
+                            package_name: generator
+                                .package_name
+                                .as_deref()
+                                .unwrap_or(sdkgen_go::DEFAULT_PACKAGE_NAME),
+                            max_typed_union_arity: generator.max_typed_union_arity,
+                        },
+                        generator.backend,
+                        Some(pkg_name),
+                    )
+                    .map_err(|error| anyhow!("failed to generate Go SDK: {error}"))?;
                     report_skipped(reporter, "Go", &generated.warnings, self.show_all_skips);
                     generated
                         .files
@@ -768,43 +757,6 @@ impl BridgeBuildArgs {
                         .map(|(path, content)| (path, content.into_bytes()))
                         .collect()
                 }
-                OutputType::Cpp => {
-                    let source_paths: Vec<PathBuf> = source_files
-                        .iter()
-                        .map(|sf| {
-                            let path = db.file_location(*sf);
-                            path.strip_prefix(from).unwrap_or(path).to_path_buf()
-                        })
-                        .collect();
-                    sdkgen_cpp::to_source_code_with_bytecode_and_metadata(
-                        &pool,
-                        &source_paths,
-                        &baml_bytecode,
-                        &embedded_baml_toml,
-                    )
-                    .into_iter()
-                    .map(|(path, content)| (path, content.into_bytes()))
-                    .collect()
-                }
-                OutputType::Java => sdkgen_java::to_source_code_with_bytecode_and_metadata(
-                    &pool,
-                    &baml_bytecode,
-                    &embedded_baml_toml,
-                    generator.naming_convention,
-                )
-                .into_iter()
-                .map(|(path, content)| (path, content.into_bytes()))
-                .collect(),
-                OutputType::Swift => sdkgen_swift::to_source_code_with_bytecode_and_metadata(
-                    &pool,
-                    &baml_bytecode,
-                    &embedded_baml_toml,
-                    generator.naming_convention,
-                )
-                .into_iter()
-                .map(|(path, content)| (path, content.into_bytes()))
-                .collect(),
-                OutputType::CSharp => unreachable!("C# generation commits atomically above"),
             };
 
             let output = generated
@@ -823,10 +775,19 @@ impl BridgeBuildArgs {
                 generated_status(
                     &generator.name,
                     count,
-                    identifier_renames.len(),
+                    identifier_renames.len() + rust_renames.len(),
                     &output_dir,
                 ),
             );
+            for rename in &rust_renames {
+                reporter.status(
+                    "Renamed",
+                    format!(
+                        "function `{}`: `{}` → `{}` ({})",
+                        rename.fqn, rename.original, rename.generated, rename.reason,
+                    ),
+                );
+            }
             for rename in &identifier_renames {
                 reporter.status(
                     "Renamed",
@@ -852,8 +813,141 @@ impl BridgeBuildArgs {
             total_files += count;
         }
 
+        if !self.sdk_only {
+            let target_triple = crate::native_link::host_target_triple();
+            let mut native_lib_targets: Vec<PathBuf> = Vec::new();
+            for (generator, output_dir) in generators.iter().zip(&destinations) {
+                if generator.backend != baml_sdkgen_types::Backend::Native {
+                    continue;
+                }
+                if let Some(filename) = native_shared_lib_filename(
+                    generator.output_type,
+                    pkg_name,
+                    generator.package_name.as_deref(),
+                    &target_triple,
+                ) {
+                    let lib_path = output_dir.join(filename);
+                    if !native_lib_targets.contains(&lib_path) {
+                        native_lib_targets.push(lib_path);
+                    }
+                }
+            }
+            if !native_lib_targets.is_empty() {
+                build_and_install_native_shared_libraries(
+                    db,
+                    package,
+                    pkg_name,
+                    &target_triple,
+                    &native_lib_targets,
+                    reporter,
+                )?;
+                total_files += native_lib_targets.len();
+            }
+        }
+
         Ok(total_files)
     }
+}
+
+/// Default shared library filename discovered by each language's native SDK runtime.
+fn native_shared_lib_filename(
+    output_type: OutputType,
+    pkg_name: &str,
+    package_name: Option<&str>,
+    target_triple: &str,
+) -> Option<String> {
+    let ext = if target_triple.contains("apple-darwin") {
+        "dylib"
+    } else if crate::native_link::is_windows_msvc(target_triple) {
+        "dll"
+    } else {
+        "so"
+    };
+    match output_type {
+        OutputType::PythonPydantic | OutputType::PythonPydanticV1 | OutputType::TypescriptNode => {
+            Some(format!("baml_program.{ext}"))
+        }
+        OutputType::Go => Some(format!("lib{pkg_name}.{ext}")),
+        OutputType::Rust => {
+            let stem = package_name.unwrap_or(sdkgen_rust::DEFAULT_LIB_NAME);
+            if crate::native_link::is_windows_msvc(target_triple) {
+                Some(format!("{stem}.dll"))
+            } else {
+                Some(format!("lib{stem}.{ext}"))
+            }
+        }
+    }
+}
+
+/// Compiles the native shared library once for `target_triple` and installs it
+/// into each native bridge output path in `targets`.
+fn build_and_install_native_shared_libraries(
+    db: &baml_db::ProjectDatabase,
+    package: baml_db::SourceRoot,
+    pkg_name: &str,
+    target_triple: &str,
+    targets: &[PathBuf],
+    reporter: &Reporter,
+) -> Result<()> {
+    let world = baml_db::CheckedWorld::collect(db, package)
+        .map_err(|e| anyhow!("cannot build native shared library: {e}"))?;
+    let mut linked = world
+        .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
+        .map_err(|e| anyhow!("compilation failed: {e}"))?;
+    let plan = crate::boundary_manifest::plan_exports_with(&linked, None);
+    let manifest = crate::boundary_manifest::manifest_json(&linked, &plan);
+    let roots = baml_cranelift::CompileRoots {
+        funcs: plan.funcs.iter().map(|(f, _)| *f).collect(),
+        types: plan.types.clone(),
+        globals: Vec::new(),
+    };
+    crate::native_build::optimize_for_roots(
+        &mut linked,
+        &roots,
+        crate::project_session::CLI_OPT_LEVEL,
+    );
+    let config = crate::native_build::NativeBuildConfig {
+        target_triple,
+        profile: crate::native_build::NativeBuildProfile::Release,
+        opt_level: crate::project_session::CLI_OPT_LEVEL,
+        runtime_lib: None,
+        std_lib_dir: None,
+        rust: crate::rust::RustOptions::default(),
+        reporter,
+    };
+    let primary = &targets[0];
+    reporter.spin("Building", format!("native shared library for {pkg_name}"));
+    crate::native_build::build_native_boundary_shared_library(
+        db, package, &linked, &roots, &manifest, None, primary, &config,
+    )?;
+    reporter.status(
+        "Built",
+        format!("{} ({target_triple}, native, shared)", primary.display()),
+    );
+    for extra in &targets[1..] {
+        if let Some(parent) = extra.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+        let tmp = extra.with_extension(format!("{}.tmp", std::process::id()));
+        std::fs::copy(primary, &tmp).with_context(|| {
+            format!(
+                "failed to copy native shared library to {}",
+                extra.display()
+            )
+        })?;
+        std::fs::rename(&tmp, extra).with_context(|| {
+            format!(
+                "failed to install native shared library at {}",
+                extra.display()
+            )
+        })?;
+        reporter.status(
+            "Installed",
+            format!("{} ({target_triple}, native, shared)", extra.display()),
+        );
+    }
+    Ok(())
 }
 
 /// A folder that a bridge of a package writes to.
@@ -1011,10 +1105,10 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
         } else {
             None
         };
-        let max_typed_union_arity = if matches!(output_type, Some(OutputType::Go)) {
+        let explicit_max_typed_union_arity = if matches!(output_type, Some(OutputType::Go)) {
             match entry.max_typed_union_arity.as_ref() {
-                None => sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY,
-                Some(value) if *value.get_ref() >= 0 => *value.get_ref() as usize,
+                None => None,
+                Some(value) if *value.get_ref() >= 0 => Some(*value.get_ref() as usize),
                 Some(value) => {
                     diags.push(
                         Diagnostic::error(
@@ -1032,7 +1126,7 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
                         )
                         .with_phase(DiagnosticPhase::Validation),
                     );
-                    sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY
+                    None
                 }
             }
         } else {
@@ -1054,7 +1148,7 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
                     .with_phase(DiagnosticPhase::Validation),
                 );
             }
-            sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY
+            None
         };
         let package_name = match (output_type, entry.package_name.as_ref()) {
             (Some(output_type), Some(value)) => {
@@ -1134,6 +1228,38 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
             continue;
         }
 
+        let backend = match entry.backend.as_ref() {
+            None => baml_sdkgen_types::Backend::Native,
+            Some(value) => match value.get_ref().parse::<baml_sdkgen_types::Backend>() {
+                Ok(backend) => backend,
+                Err(_) => {
+                    diags.push(
+                        Diagnostic::error(
+                            DiagnosticId::InvalidGeneratorPropertyValue,
+                            format!(
+                                "bridge `{name}` has an invalid `backend`; expected \"native\""
+                            ),
+                        )
+                        .with_primary(
+                            Span {
+                                file_id: manifest_file_id(),
+                                range: to_text_range(value.span()),
+                            },
+                            "expected \"native\"",
+                        )
+                        .with_phase(DiagnosticPhase::Validation),
+                    );
+                    continue;
+                }
+            },
+        };
+
+        let max_typed_union_arity =
+            explicit_max_typed_union_arity.unwrap_or(if matches!(output_type, OutputType::Go) {
+                sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY
+            } else {
+                sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY
+            });
         bridges.push(LanguageBridgeDef {
             name: name.clone(),
             output_type,
@@ -1143,6 +1269,7 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
             naming_convention,
             sdk_import_path,
             max_typed_union_arity,
+            backend,
         });
     }
 
@@ -1372,79 +1499,6 @@ mod tests {
     };
     use crate::output::CommandContext;
 
-    /// Test blocks and checkout paths must not affect persisted production bytecode.
-    #[test]
-    fn generation_bytecode_is_unchanged_by_test_blocks() {
-        let directory = tempfile::tempdir().unwrap();
-        let production = r#"
-function Halve(n: int) -> int {
-    let outer = (x: int) -> int {
-        let inner = (y: int) -> int { y / 2 }
-        inner(x)
-    };
-    outer(n)
-}
-
-function Recover() -> string {
-    (throw "production throw") catch (e) {
-        _ => "production recovery"
-    }
-}
-"#;
-        let tests = r#"
-test "ONLY_TEST_5246_inline" { assert.equal(Halve(4), 2) }
-
-testset "ONLY_TEST_5246_suite" {
-    let setup = "ONLY_TEST_5246_setup";
-    test "leaf" { assert.equal(setup, "ONLY_TEST_5246_setup") }
-    testset "nested" {
-        test "deep" {
-            let outer = () -> int {
-                let inner = () -> int { Halve(8) };
-                inner()
-            };
-            let caught = (throw "ONLY_TEST_5246_throw") catch (e) {
-                _ => outer()
-            };
-            assert.equal(caught, 4);
-        }
-    }
-}
-"#;
-        let mut bytecodes = Vec::new();
-        for (name, extra) in [("project1", ""), ("project2", tests)] {
-            let project = directory.path().join(name);
-            fs::create_dir_all(project.join("baml_src")).unwrap();
-            fs::write(
-                project.join("baml_src/file1.baml"),
-                format!("{production}{extra}"),
-            )
-            .unwrap();
-            fs::write(
-                project.join("baml.toml"),
-                r#"[package]
-name = "generate_without_tests"
-[bridge.rust]
-language = "rust"
-destination = "generated"
-naming_convention = "preserve-case"
-"#,
-            )
-            .unwrap();
-
-            let result = BridgeBuildArgs::default()
-                .run(&CommandContext::for_test(Some(&project)))
-                .unwrap();
-            assert!(matches!(result.status, crate::ExitCode::Success));
-            bytecodes
-                .push(fs::read(project.join("generated/baml_sdk/src/_inlinedbaml.bin")).unwrap());
-        }
-        assert!(
-            bytecodes[0] == bytecodes[1],
-            "test/testset blocks or checkout paths changed the generated bytecode"
-        );
-    }
-
     #[test]
     fn generated_status_counts_files_and_renames() {
         assert_eq!(
@@ -1469,11 +1523,34 @@ naming_convention = "preserve-case"
     }
 
     #[test]
+    fn bridge_backend_manifest_validation() {
+        let (bridges, diags) = discover_with_manifest(
+            "[package]\nname = \"test\"\n\n\
+             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"language\"\nbackend = \"native\"\n\n\
+             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nbackend = \"native\"\n\n\
+             [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nsdk_import_path = \"example.com/app/baml_sdk\"\nbackend = \"native\"\n\n\
+             [bridge.rs]\nlanguage = \"rust\"\nnaming_convention = \"language\"\nbackend = \"native\"\n\n\
+             [bridge.py_default]\nlanguage = \"python\"\nnaming_convention = \"language\"\n",
+        );
+        assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
+        assert_eq!(bridges.len(), 5);
+        assert_eq!(bridges[0].backend, baml_sdkgen_types::Backend::Native);
+        assert_eq!(bridges[4].backend, baml_sdkgen_types::Backend::Native);
+
+        let (bridges, diags) = discover_with_manifest(
+            "[package]\nname = \"test\"\n\n\
+             [bridge.bad_backend]\nlanguage = \"python\"\nnaming_convention = \"language\"\nbackend = \"bogus\"\n",
+        );
+        assert!(bridges.is_empty());
+        assert_eq!(diags.len(), 1, "expected 1 diagnostic: {diags:?}");
+    }
+
+    #[test]
     fn bridge_output_directories_use_the_shared_convention() {
         let directory = tempfile::tempdir().unwrap();
         fs::write(
             directory.path().join("baml.toml"),
-            "[package]\nname = \"test\"\n\n[bridge.csharp_default]\nlanguage = \"csharp\"\nnaming_convention = \"language\"\n\n[bridge.csharp_explicit]\nlanguage = \"csharp\"\ndestination = \"generated\"\nnaming_convention = \"language\"\n\n[bridge.python]\nlanguage = \"python/pydantic\"\nnaming_convention = \"preserve-case\"\n",
+            "[package]\nname = \"test\"\n\n[bridge.rust_default]\nlanguage = \"rust\"\nnaming_convention = \"language\"\n\n[bridge.rust_explicit]\nlanguage = \"rust\"\ndestination = \"generated\"\nnaming_convention = \"language\"\n\n[bridge.python]\nlanguage = \"python/pydantic\"\nnaming_convention = \"preserve-case\"\n",
         )
         .unwrap();
 
@@ -1488,11 +1565,11 @@ naming_convention = "preserve-case"
                 .output_dir
         };
         assert_eq!(
-            output_for("csharp_default"),
+            output_for("rust_default"),
             &directory.path().join("baml_sdk")
         );
         assert_eq!(
-            output_for("csharp_explicit"),
+            output_for("rust_explicit"),
             &directory.path().join("generated").join("baml_sdk")
         );
         assert_eq!(output_for("python"), &directory.path().join("baml_sdk"));
@@ -1562,27 +1639,6 @@ naming_convention = "preserve-case"
         }
     }
 
-    #[test]
-    fn package_name_is_rejected_on_targets_that_cannot_rename_their_sdk() {
-        for output_type in [
-            OutputType::Swift,
-            OutputType::Java,
-            OutputType::Cpp,
-            OutputType::CSharp,
-        ] {
-            let naming_convention = output_type.naming_support().default_convention();
-            let (generators, diagnostics) = discover_with_manifest(&format!(
-                "[package]\nname = \"test\"\n\n[bridge.client]\nlanguage = \"{output_type}\"\nnaming_convention = \"{naming_convention}\"\npackage_name = \"my_sdk\"\n"
-            ));
-            assert!(generators.is_empty(), "{output_type}");
-            assert_eq!(diagnostics.len(), 1, "{output_type}: {diagnostics:?}");
-            assert_eq!(
-                diagnostics[0].message,
-                format!("`package_name` is not supported for language `{output_type}` yet")
-            );
-        }
-    }
-
     fn manifest_with_package_name(output_type: OutputType, extra: &str) -> String {
         let naming_convention = output_type.naming_support().default_convention();
         format!(
@@ -1599,7 +1655,6 @@ naming_convention = "preserve-case"
             ),
             (OutputType::Rust, ""),
             (OutputType::TypescriptNode, ""),
-            (OutputType::TypescriptWeb, ""),
         ] {
             let directory = tempfile::tempdir().unwrap();
             fs::write(
@@ -1691,9 +1746,12 @@ naming_convention = "preserve-case"
     }
 
     fn build_bridges_for_project(project: &std::path::Path) -> anyhow::Result<crate::ExitCode> {
-        BridgeBuildArgs::default()
-            .run(&CommandContext::for_test(Some(project)))
-            .map(|outcome| outcome.status)
+        BridgeBuildArgs {
+            sdk_only: true,
+            ..Default::default()
+        }
+        .run(&CommandContext::for_test(Some(project)))
+        .map(|outcome| outcome.status)
     }
 
     fn python_project(package_name: &str) -> tempfile::TempDir {
@@ -1741,7 +1799,8 @@ naming_convention = "preserve-case"
         let out = project.path().join("out");
         let sdk = out.join("pkg/sub");
         assert!(sdk.join("__init__.py").is_file());
-        assert!(sdk.join("_typemap.py").is_file());
+        assert!(sdk.join("_baml_native.py").is_file());
+        assert!(sdk.join("_baml_codecs.py").is_file());
         assert!(!out.join("pkg/__init__.py").exists());
         assert!(!out.join("pkg/.gitignore").exists());
         assert!(!out.join("baml_sdk").exists());
@@ -1787,8 +1846,8 @@ naming_convention = "preserve-case"
             (
                 "typescript",
                 "ts/baml_sdk/index.ts",
-                "\nexport const ClassifyTicket = defineFunction(\"user.ClassifyTicket\", \"async\"",
-                "\nexport const ClassifyTicket_sync = defineFunction(\"user.ClassifyTicket\", \"sync\"",
+                "\nexport const ClassifyTicket = (async (",
+                "\nexport const ClassifyTicket_sync = ((",
                 "ClassifyTicket",
             ),
         ] {
@@ -2190,14 +2249,17 @@ naming_convention = "language"
     }
 
     #[test]
-    fn go_union_threshold_defaults_to_three_and_accepts_zero() {
+    fn go_union_threshold_defaults_to_unlimited_and_accepts_explicit_limit() {
         let (defaults, default_diags) = discover_with_manifest(&go_manifest(None));
         assert!(default_diags.is_empty(), "{default_diags:?}");
-        assert_eq!(defaults[0].max_typed_union_arity, 3);
+        assert_eq!(
+            defaults[0].max_typed_union_arity,
+            sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY
+        );
 
-        let (disabled, disabled_diags) = discover_with_manifest(&go_manifest(Some(0)));
-        assert!(disabled_diags.is_empty(), "{disabled_diags:?}");
-        assert_eq!(disabled[0].max_typed_union_arity, 0);
+        let (limited, limited_diags) = discover_with_manifest(&go_manifest(Some(3)));
+        assert!(limited_diags.is_empty(), "{limited_diags:?}");
+        assert_eq!(limited[0].max_typed_union_arity, 3);
     }
 
     #[test]

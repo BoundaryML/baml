@@ -234,6 +234,7 @@ fn translate_ty_from(ty: &Ty, ctx: &TranslateCtx, side: CallableSide) -> String 
             }
         }
         Ty::Unknown
+        | Ty::AssociatedTypeProjection { .. }
         | Ty::Interface(..)
         | Ty::Type
         | Ty::Resource
@@ -580,6 +581,7 @@ mod tests {
             | Ty::Union(..)
             | Ty::Tuple(..)
             | Ty::Unknown
+            | Ty::AssociatedTypeProjection { .. }
             | Ty::Function { .. }
             | Ty::Future(..)
             | Ty::Never

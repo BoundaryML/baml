@@ -2,12 +2,12 @@
 //!
 //! [`enum@TokenKind`] is itself the Logos token enum: its `#[token]`/`#[regex]`
 //! attributes are the code-mode rules, and the callbacks in this module scan
-//! the bodies whose extent is not regular (strings, comments, hash strings).
+//! the bodies whose extent is not regular (strings, comments).
 //! A driver keeps the mode stack — a backtick opener switches to template
 //! text, `${` switches back to code until its matching `}` — and `morph`s the
 //! lexer into the private `Template` scanner and back at each switch, so no
 //! token is ever lexed twice (a body callback may look ahead inside its own
-//! literal, as the hash string's closer search does).
+//! literal).
 //!
 //! The lexer has no diagnostics. Every byte of the input lands in exactly one
 //! token, so `concat(tokens) == text` always holds, and what could not be
@@ -46,17 +46,15 @@ fn to_line_end(lex: &mut Lexer<TokenKind>) {
 
 /// A `//` comment, classified by what follows the slashes: `///` doc (a
 /// fourth slash makes it a plain comment, as in Rust: `////` banners document
-/// nothing), `//#` header, `//baml:` or `//rust:` directive, anything else a plain line
+/// nothing), `//baml:` or `//rust:` directive, anything else a plain line
 /// comment. One rule
-/// with a callback instead of four `#[token]`s: Logos 0.15 miscompiles the
+/// with a callback instead of multiple `#[token]`s: Logos 0.15 miscompiles the
 /// chain `/` < `//` < `///` beside `//baml:` (a `//bam…` that fails the
 /// directive backtracks to `//` but reports `/`).
 pub(crate) fn line_comment(lex: &mut Lexer<TokenKind>) -> TokenKind {
     let rest = lex.remainder();
     let kind = if rest.starts_with('/') && !rest.starts_with("//") {
         TokenKind::DocComment
-    } else if rest.starts_with('#') {
-        TokenKind::HeaderComment
     } else if rest.starts_with("baml:") || rest.starts_with("rust:") {
         TokenKind::DirectiveComment
     } else {
@@ -131,76 +129,13 @@ pub(crate) fn quoted_body(lex: &mut Lexer<TokenKind>) -> Result<(), TokenKind> {
     Err(unclosed)
 }
 
-/// A `#`: a `#!` shebang line, the opener of a legacy `#"…"#` string (more
-/// `#`s separated by blanks, then `"`), or a stray [`TokenKind::Hash`].
+/// A `#`: a `#!` shebang line, or a stray [`TokenKind::Hash`].
 pub(crate) fn hash(lex: &mut Lexer<TokenKind>) -> TokenKind {
-    let rest = lex.remainder();
-    if rest.starts_with('!') {
+    if lex.remainder().starts_with('!') {
         to_line_end(lex);
         return TokenKind::LineComment;
     }
-    let bytes = rest.as_bytes();
-    let mut i = 0;
-    while bytes
-        .get(i)
-        .is_some_and(|b| matches!(b, b'#' | b' ' | b'\t' | b'\r' | b'\n'))
-    {
-        i += 1;
-    }
-    if bytes.get(i) == Some(&b'"') {
-        lex.bump(i + 1);
-        return match hash_body(lex) {
-            Ok(()) => TokenKind::LegacyHashString,
-            Err(unclosed) => unclosed,
-        };
-    }
     TokenKind::Hash
-}
-
-/// The body of a legacy `#…#"…"#…#` string after its opener: raw (no
-/// escapes), closing at a `"` followed by exactly as many `#` as the opener,
-/// blanks and newlines allowed between them.
-fn hash_body(lex: &mut Lexer<TokenKind>) -> Result<(), TokenKind> {
-    let hashes = lex.slice().bytes().filter(|&b| b == b'#').count();
-    let rest = lex.remainder();
-    let bytes = rest.as_bytes();
-    let mut i = 0;
-    let mut content_end = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' => {
-                let mut after = i + 1;
-                let mut count = 0;
-                let mut last_hash = None;
-                while let Some(&b) = bytes.get(after) {
-                    match b {
-                        b'#' => {
-                            count += 1;
-                            last_hash = Some(after);
-                        }
-                        b' ' | b'\t' | b'\n' | b'\r' => {}
-                        _ => break,
-                    }
-                    after += 1;
-                }
-                if count == hashes
-                    && let Some(last) = last_hash
-                {
-                    lex.bump(last + 1);
-                    return Ok(());
-                }
-                i += 1;
-                content_end = i;
-            }
-            b' ' | b'\t' | b'\n' | b'\r' => i += 1,
-            _ => {
-                i += char_len(rest, i);
-                content_end = i;
-            }
-        }
-    }
-    lex.bump(content_end);
-    Err(TokenKind::UnclosedHashString)
 }
 
 // ---------------------------------------------------------------------------

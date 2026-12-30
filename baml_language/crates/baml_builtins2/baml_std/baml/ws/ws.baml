@@ -9,7 +9,6 @@ rust "std_ws" class WebSocket {
     ///
     /// - `baml.errors.Io` if the connection is already closed, or the send
     ///   fails.
-    //baml:effects Net
     //rust:async
     rust function send(self, data: string | uint8array) -> void throws root.errors.Io
 
@@ -24,7 +23,6 @@ rust "std_ws" class WebSocket {
     /// # Throws
     ///
     /// - `baml.errors.Io` if the connection fails while receiving.
-    //baml:effects Net
     //rust:async
     rust function next(self) -> string | uint8array | CloseEvent throws root.errors.Io
 
@@ -39,7 +37,6 @@ rust "std_ws" class WebSocket {
     ///   send (RFC 6455: 1000-1003, 1007-1013, 3000-3999, 4000-4999; not the
     ///   undefined codes or the inferred-only 1004/1005/1006/1015), or if
     ///   `reason` exceeds 123 bytes, the most a close frame can carry.
-    //baml:effects Net
     //rust:async
     rust function close(self, code: int, reason: string) -> void throws root.errors.InvalidArgument
 }
@@ -73,7 +70,6 @@ function connect(
     )
 }
 
-//baml:effects Net
 //rust:async
 rust "std_ws" function _connect(
     url: string,
@@ -83,6 +79,5 @@ rust "std_ws" function _connect(
 
 /// (internal) The server side of a connection `baml.http.Server` upgraded to
 /// WebSocket. Each connection can be taken once.
-//baml:effects Net
 //rust:async
 rust "std_ws" function _accept_upgraded(conn: root.http._Upgraded) -> WebSocket

@@ -26,7 +26,6 @@ class Server {
     ///
     /// # Parameters
     /// - `addr`: The address to bind. E.g. `"127.0.0.1:8080"` or `"127.0.0.1:0"`.
-    //baml:effects Net
     //rust:async
     rust "std_http" function bind(addr: string) -> Server throws root.errors.Io
 
@@ -116,7 +115,6 @@ class Server {
     /// and `tls_handshake_timeout_nanos` apply only with it. `run_websocket`
     /// runs each `WsAccept` a `websocket` handler returns, on the connection
     /// the server upgraded for it.
-    //baml:effects Net
     //rust:async
     rust "std_http" function _serve(
         state: _ServerState,
@@ -230,7 +228,6 @@ class TlsConfig {
         )
     }
 
-    //baml:effects Net
     //rust:async
     rust "std_http" function _new(
         cert_pem: uint8array,

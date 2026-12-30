@@ -4,8 +4,9 @@
 //! - [`Ty`]: the full type representation containing all compiler and runtime types.
 //! - [`RuntimeTy`]: the runtime-facing deep subset of [`Ty`] that excludes type inference helper types.
 //! - [`CodegenTy`]: the generator-independent deep subset used for public API
-//!   declarations. It preserves aliases and generic type variables, but excludes
-//!   compiler-only inference states and unresolved associated-type projections.
+//!   declarations. It preserves aliases, generic type variables and the
+//!   associated-type projections of a type parameter in scope (`T.Item`), but
+//!   excludes compiler-only inference states.
 //! - [`ConcreteTy`]: like [`RuntimeTy`] but only the concrete-layout variants (plus `never`).
 //!   Not deep: parameter types are [`RuntimeTy`]s.
 //! - [`RealizedTy`]: the realized deep subset of [`RuntimeTy`] that excludes type variables.
@@ -22,6 +23,9 @@
 //!      ↑              ↑
 //!      `ConcreteRealizedTy`
 //! ```
+//!
+//! `CodegenTy` reaches `RuntimeTy` through [`CodegenTy::to_runtime`], which gives
+//! an associated-type projection as `unknown`.
 
 use std::fmt;
 
@@ -40,6 +44,7 @@ mod crossing;
 pub mod decl_cycles;
 mod declaration_name;
 mod defs;
+pub mod dynamic_compile;
 mod family;
 mod head;
 pub mod int;
@@ -56,7 +61,6 @@ mod realized_ty;
 pub mod refs;
 mod runtime_ty;
 pub mod simplify_sap;
-mod structural_interface;
 pub mod template;
 #[cfg(all(test, feature = "salsa"))]
 pub(crate) mod test_roots;
@@ -80,7 +84,6 @@ pub use param::*;
 pub use primitive::*;
 pub use refs::{Boxed, CloneRef, ReadRef, RefLike, SameRepr};
 pub use runtime_ty::*;
-pub use structural_interface::StructuralInterface;
 pub use template::SubstituteError;
 pub use wire_head::{WireHead, WireTy};
 

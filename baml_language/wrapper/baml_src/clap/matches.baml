@@ -25,7 +25,10 @@ class ArgMatches {
     sub: SubCommand?,
 
     function new() -> ArgMatches {
-        ArgMatches { args: {}, sub: null }
+        ArgMatches {
+            args: {},
+            sub: null,
+        }
     }
 
     // The value of an arg that takes one; the first when it takes several.

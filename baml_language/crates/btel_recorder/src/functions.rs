@@ -91,7 +91,6 @@ fn convert(m: &FunctionMetadata) -> proto::FunctionMetadata {
         sys_op_name,
         origin: match m.origin {
             Origin::UserDefined => proto::FunctionOrigin::UserDefined,
-            Origin::Companion => proto::FunctionOrigin::Companion,
             Origin::Internal => proto::FunctionOrigin::Internal,
             Origin::Builtin => proto::FunctionOrigin::Builtin,
             Origin::AutoDerive => proto::FunctionOrigin::AutoDerive,

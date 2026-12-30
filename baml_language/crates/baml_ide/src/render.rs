@@ -64,13 +64,6 @@ pub fn package_address(
     }
 }
 
-/// A compile-time head packed into a wire name for the symbol pool
-/// ([`Viewpoint::wire_head`]): the viewer's own package `Local`, by identity,
-/// every other package under [`package_label`]. Never an identity.
-pub fn wire_head(db: &dyn baml_compiler2_hir::Db, viewer: SourceRoot, decl: &DeclName) -> TypeName {
-    Viewpoint::user_facing(db, viewer).wire_head(decl)
-}
-
 /// A compile-time head with its package always spelled under
 /// [`package_label`] ([`Viewpoint::labelled_head`]), for the export, whose
 /// ids name every package. Never an identity.
@@ -80,21 +73,6 @@ pub fn labelled_head(
     decl: &DeclName,
 ) -> TypeName {
     Viewpoint::user_facing(db, viewer).labelled_head(decl)
-}
-
-/// The wire package of `root` for a symbol pool keyed from `viewer`: `Local`
-/// for the viewer itself, by identity, else a dependency under
-/// [`package_label`] — the rule [`wire_head`] applies to a head.
-pub fn pool_package(
-    db: &dyn baml_compiler2_hir::Db,
-    viewer: SourceRoot,
-    root: SourceRoot,
-) -> baml_type::Package {
-    if root == viewer {
-        baml_type::Package::Local
-    } else {
-        baml_type::Package::Dep(package_label(db, viewer, root))
-    }
 }
 
 // ── Readers ──────────────────────────────────────────────────────────────────
@@ -522,6 +500,7 @@ pub struct SigParam<'db> {
 /// fill the slots from firewall item data; features holding resolved types
 /// (describe, hover) overwrite individual slots with [`SigSlot::Resolved`].
 pub struct FnSigParts<'db> {
+    pub is_inline: bool,
     pub name: String,
     /// Rendered generic parameter list; empty renders no `<…>` brackets.
     pub generics: Vec<String>,
@@ -558,6 +537,7 @@ impl<'db> FnSigParts<'db> {
     /// unresolved data cannot see ([`SigSlot::Inferred`]).
     pub fn of_function_data(data: &'db FunctionData) -> FnSigParts<'db> {
         FnSigParts {
+            is_inline: data.is_inline,
             name: data.name.as_str().to_string(),
             generics: render_generic_params(&data.generic_params, &data.type_refs),
             params: data
@@ -591,6 +571,7 @@ impl<'db> FnSigParts<'db> {
         exported: &'db baml_compiler2_hir_ty::package_interface::ExportedFunction,
     ) -> FnSigParts<'db> {
         FnSigParts {
+            is_inline: exported.inline.is_some(),
             name: exported.name.as_str().to_string(),
             generics: exported
                 .generic_params
@@ -695,7 +676,11 @@ impl<'db> FnSigParts<'db> {
             } else {
                 format!("<{}>", self.generics.join(", "))
             };
-            format!("function {}{generics}({params}){ret}{throws}", self.name)
+            let inline_prefix = if self.is_inline { "inline " } else { "" };
+            format!(
+                "{inline_prefix}function {}{generics}({params}){ret}{throws}",
+                self.name
+            )
         } else {
             format!("({params}){ret}{throws}")
         }

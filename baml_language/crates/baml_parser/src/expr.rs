@@ -19,7 +19,7 @@ use baml_syntax::{
         GenericArgs, GenericParamList, IfExpr, IfLetExpr, IndexExpr, IsExpr, LambdaExpr,
         LiteralExpr, MapEntry, MapLiteral, MatchArm, MatchExpr, MatchGuard, MatchParen,
         ObjectField, ObjectLiteral, OptionalCallExpr, OptionalFieldAccessExpr, OptionalIndexExpr,
-        ParenExpr, PathExpr, PathSegment, ReturnExpr, SpawnExpr, SpecExpr, SpreadElement,
+        ParenExpr, PathExpr, PathSegment, ReturnExpr, SiteTokenExpr, SpawnExpr, SpreadElement,
         TaggedTemplateExpr, ThrowExpr, ThrowsClause, TraceBinding, TupleExpr, TupleFieldExpr,
         TypeAscription, UnaryExpr, UpcastExpr, WithClause,
     },
@@ -27,8 +27,8 @@ use baml_syntax::{
     token::{
         Ident, KindSet, TokenKind, TokenSet as _, ctx, kw, punct,
         sets::{
-            AnyArrow, CatchKw, LetIntroducer, LiteralExprToken, MemberDot, NameToken, SpecSelector,
-            StringToken, UpcastKw,
+            AnyArrow, CatchKw, LetIntroducer, LiteralExprToken, MemberDot, NameToken, SiteToken,
+            StringToken,
         },
     },
     tree::{AnyNodeId, Bogus, Id, Missing, SepItem},
@@ -98,28 +98,28 @@ const _: () = assert!(EXPR_NAME.is_subset(NameToken::KINDS));
 
 /// Every token that can begin an expression. `<` only begins a generic
 /// lambda; see [`at_expression_start`].
-pub(crate) const EXPR_START: KindSet =
-    EXPR_NAME
-        .union(StringToken::KINDS)
-        .union(NUMBER)
-        .union(KindSet::new(&[
-            TokenKind::BacktickStart,
-            TokenKind::LParen,
-            TokenKind::LBracket,
-            TokenKind::LBrace,
-            TokenKind::If,
-            TokenKind::Match,
-            TokenKind::Throw,
-            TokenKind::Return,
-            TokenKind::Break,
-            TokenKind::Continue,
-            TokenKind::Less,
-            TokenKind::Minus,
-            TokenKind::Not,
-            TokenKind::Tilde,
-            TokenKind::Await,
-            TokenKind::Spawn,
-        ]));
+pub(crate) const EXPR_START: KindSet = EXPR_NAME
+    .union(StringToken::KINDS)
+    .union(NUMBER)
+    .union(SiteToken::KINDS)
+    .union(KindSet::new(&[
+        TokenKind::BacktickStart,
+        TokenKind::LParen,
+        TokenKind::LBracket,
+        TokenKind::LBrace,
+        TokenKind::If,
+        TokenKind::Match,
+        TokenKind::Throw,
+        TokenKind::Return,
+        TokenKind::Break,
+        TokenKind::Continue,
+        TokenKind::Less,
+        TokenKind::Minus,
+        TokenKind::Not,
+        TokenKind::Tilde,
+        TokenKind::Await,
+        TokenKind::Spawn,
+    ]));
 
 /// Item keywords no statement can begin with: inside a block or an arm list
 /// one of these means the `}` was forgotten. `client` begins a path, `test`
@@ -131,9 +131,6 @@ pub(crate) const ITEM_KEYWORD: KindSet = KindSet::new(&[
     TokenKind::Function,
     TokenKind::Implements,
     TokenKind::Implement,
-    TokenKind::Generator,
-    TokenKind::RetryPolicy,
-    TokenKind::TemplateString,
 ]);
 
 /// Statement keywords: inside a brace literal one of these means the `}`
@@ -230,20 +227,19 @@ fn operand(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
     }
 }
 
-/// `.upcast<T>()` after its base, the lookahead having seen `. upcast < … >`
-/// or the removed `. as < … >`. The parentheses belong to the expression and
+/// `.upcast<T>()` after its base, the lookahead having seen `. upcast < … >`. The parentheses belong to the expression and
 /// hold nothing.
 ///
 /// Each rejected spelling is reported once and kept as the same node, so the
-/// base and the target are still checked and nothing cascades: `.as<T>` and
-/// `.as<T>()` are E0098 at the `as`; `.upcast<T>` is told to add `()`;
+/// base and the target are still checked and nothing cascades: `.upcast<T>`
+/// is told to add `()`;
 /// arguments between the parentheses are an error of their own.
 fn upcast_expr(
     p: &mut Parser<'_, '_>,
     mark: Mark,
     base: AnyExpr,
     dot: Token!["."],
-    upcast_kw: Token![UpcastKw],
+    upcast_kw: Token!["upcast"],
 ) -> Id<UpcastExpr> {
     let args_mark = p.cur.mark();
     let args = match p.cur.eat::<punct::Less>() {
@@ -277,12 +273,7 @@ fn upcast_expr(
     } else {
         None
     };
-    if p.cur.tokens().kind(upcast_kw.idx) == TokenKind::As {
-        p.removed(
-            format!("`.as<…>` was renamed to `.upcast<…>()`; write `.upcast{written}()` instead"),
-            p.cur.token_range(upcast_kw.idx),
-        );
-    } else if call.is_none() {
+    if call.is_none() {
         p.error(
             format!(
                 "`.upcast<…>` is written with call parentheses; write `.upcast{written}()` instead"
@@ -305,8 +296,7 @@ fn upcast_expr(
 /// The postfix and infix forms after `lhs`, each binding at least `min_bp`.
 fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) -> AnyExpr {
     loop {
-        // A `//#` line is a statement: it ends the expression before it.
-        if p.cur.at(TokenKind::HeaderComment) || p.cur.at_end() || line_break_ends_expr(p.cur, r) {
+        if p.cur.at_end() || line_break_ends_expr(p.cur, r) {
             break;
         }
         let mark = p.mark_of_any(&lhs);
@@ -407,24 +397,9 @@ fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) 
                     },
                 ))
             };
-        } else if p.cur.at(TokenKind::At)
-            && !p.cur.has_newline_ahead()
-            && p.cur.nth_in::<SpecSelector>(1)
-            && let Some(at) = p.cur.eat::<punct::At>()
-        {
-            // `F@spec`: an attribute on the next line is never absorbed.
-            let selector = p.expect_in::<SpecSelector>("companion selector");
-            lhs = AnyExpr::Spec(p.alloc(
-                mark,
-                SpecExpr {
-                    base: lhs,
-                    at,
-                    selector,
-                },
-            ));
         } else if looks_like_upcast(p.cur)
             && let Some(dot) = p.cur.eat::<punct::Dot>()
-            && let Some(upcast_kw) = p.cur.eat_in::<UpcastKw>()
+            && let Some(upcast_kw) = p.cur.eat::<ctx::Upcast>()
         {
             lhs = AnyExpr::Upcast(upcast_expr(p, mark, lhs, dot, upcast_kw));
         } else if let Some(dot) = p.cur.eat_in::<MemberDot>() {
@@ -579,6 +554,11 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
     if let Some(token) = p.cur.eat_in::<LiteralExprToken>() {
         return Ok(AnyExpr::Literal(
             p.alloc(Mark::of(token), LiteralExpr { token }),
+        ));
+    }
+    if let Some(token) = p.cur.eat_in::<SiteToken>() {
+        return Ok(AnyExpr::SiteToken(
+            p.alloc(Mark::of(token), SiteTokenExpr { token }),
         ));
     }
     if let Some(lit) = string_lit(p, StringSite::Expr) {
@@ -752,7 +732,12 @@ fn arg(p: &mut Parser<'_, '_>) -> Option<Id<Arg>> {
     let mark = p.cur.mark();
     let label = if p.cur.at_set(EXPR_NAME)
         && p.cur.nth_is(1, TokenKind::Equals)
-        && let Some(name) = p.eat_name(EXPR_NAME)
+        && let Some(name) = if p.cur.text_at(0) == Some("$trace") {
+            // The one `$` name a program writes: the reserved trace argument.
+            p.eat_dollar_name()
+        } else {
+            p.eat_name(EXPR_NAME)
+        }
         && let Some(eq) = p.cur.eat::<punct::Equals>()
     {
         Some(baml_syntax::nodes::ArgLabel { name, eq })

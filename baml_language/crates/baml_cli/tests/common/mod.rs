@@ -1,41 +1,4 @@
-// Shared harness for `baml pack` end-to-end tests.
-//
-// ============================================================================
-// HACK — replace `baml-pack-host` discovery with artifact deps once stable.
-// ============================================================================
-//
-// These tests need both `baml-cli` (the CLI that does the packing) and
-// `baml-pack-host` (the host binary whose bytes get embedded into packaged
-// executables).
-//
-// `baml-cli` is *this* crate's own bin, so cargo builds it before the
-// integration test runs and hands us its path — for the exact profile AND
-// feature set the surrounding `cargo test` / nextest invocation used — via
-// `env!("CARGO_BIN_EXE_baml-cli")`. We take that pre-built binary instead of
-// rebuilding: a `cargo build -p baml_cli` inside the test would relink the
-// (huge, ~300-rlib) `baml-cli` under `default` features while CI's outer build
-// used `--all-features`, so the two artifact sets would coexist and exhaust the
-// Windows runner's disk (`LLVM ERROR: IO failure on output stream: no space on
-// device`).
-//
-// `baml-pack-host` lives in a *different* crate, and cargo's `CARGO_BIN_EXE_*`
-// only exposes binaries from the test's own crate — so we still can't get its
-// path for free. The *right* fix is cargo's artifact dependencies (RFC 3028):
-//
-//     [dev-dependencies]
-//     baml_pack_host = { workspace = true, artifact = "bin:baml-pack-host" }
-//
-// With that, `env!("CARGO_BIN_FILE_BAML_PACK_HOST_baml-pack-host")` would give
-// us the binary path, cargo would handle rebuilds, and we'd delete the setup
-// below. But `artifact = "bin"` requires `-Z bindeps` and is nightly-only as of
-// Rust 1.93 (2026-01). CI builds with `cargo build --tests --bins`, selecting
-// both packages and the same features as nextest, then sets
-// BAML_PACK_HOST_PREBUILT=1. Local nextest runs use a filtered setup script
-// to build the host when that outer prebuild was not requested.
-// Plain `cargo test` has no setup-script facility; its single test process uses
-// the fallback build in [`ensure_built`]. `baml pack` locates the host as a
-// sibling of the running `baml-cli`, so both paths build it into the same
-// `target/<profile>` directory `env!` points at.
+// Shared harness for `baml-cli` end-to-end tests.
 
 #![allow(dead_code)] // Shared helpers; individual tests use a subset.
 #![allow(unreachable_pub)] // Integration-test module; `pub` items are intentional.
@@ -69,16 +32,10 @@ static BUILT: OnceLock<BuiltPaths> = OnceLock::new();
 #[derive(Clone, Debug)]
 pub struct BuiltPaths {
     pub baml_cli: PathBuf,
-    pub baml_pack_host: PathBuf,
 }
 
 /// Path to this crate's own `baml-cli` binary, as built by the surrounding
-/// `cargo test` / nextest invocation (matching profile and feature set). No
-/// rebuild — cargo guarantees the bin exists before the integration test runs.
-///
-/// Tests that only drive `baml-cli` (everything except `baml pack`) should use
-/// this instead of [`ensure_built`]: it skips the `baml-pack-host` build they
-/// don't need.
+/// `cargo test` / nextest invocation (matching profile and feature set).
 pub fn baml_cli() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_baml-cli"))
 }
@@ -96,52 +53,15 @@ pub fn shared_baml_home() -> PathBuf {
     home
 }
 
-/// Ensure `baml-pack-host` is built next to `baml-cli` and return both paths.
-/// Subsequent calls reuse the cached result — cargo's own incremental cache
-/// handles rebuilds when source files change.
 pub fn ensure_built() -> &'static BuiltPaths {
     BUILT.get_or_init(|| {
-        // `baml-cli` comes straight from cargo (no rebuild). `baml pack` reads
-        // the host binary as a sibling of the running `baml-cli`, so resolve the
-        // host next to it and build it into that same directory.
         let baml_cli = baml_cli();
-        let bin_dir = baml_cli
-            .parent()
-            .expect("CARGO_BIN_EXE_baml-cli should have a parent directory")
-            .to_path_buf();
-
-        let baml_pack_host = bin_dir.join(bin_name("baml-pack-host"));
-        let setup_prebuilt = std::env::var("BAML_PACK_HOST_PREBUILT").is_ok_and(|v| v == "1");
-        if !setup_prebuilt {
-            // Plain `cargo test` does not run nextest setup scripts. Build the
-            // host for the same profile as the test binary once per process.
-            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-            let mut build = Command::new(&cargo);
-            build.args(["build", "-p", "baml_pack_host"]);
-            if profile() == "release" {
-                build.arg("--release");
-            }
-            let status = build.status().expect("spawn cargo build");
-            assert!(
-                status.success(),
-                "cargo build for baml_pack_host failed — see output above",
-            );
-        }
-
         assert!(
             baml_cli.exists(),
             "baml-cli not found at {} (CARGO_BIN_EXE_baml-cli)",
             baml_cli.display()
         );
-        assert!(
-            baml_pack_host.exists(),
-            "baml-pack-host not found at {}; nextest setup or the plain cargo-test fallback should have built it",
-            baml_pack_host.display()
-        );
-        BuiltPaths {
-            baml_cli,
-            baml_pack_host,
-        }
+        BuiltPaths { baml_cli }
     })
 }
 
@@ -239,22 +159,4 @@ pub fn isolate_git(command: &mut Command) -> &mut Command {
         command.env_remove(var);
     }
     command
-}
-
-/// `git` in `dir`, isolated from the caller's repository and from user and
-/// system config, so a developer's signing, hooks or index cannot affect it.
-pub fn git(dir: &std::path::Path, args: &[&str]) {
-    let status = isolate_git(&mut Command::new("git"))
-        .current_dir(dir)
-        .args(args)
-        .env_remove("GIT_TEMPLATE_DIR")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.com")
-        .env("GIT_COMMITTER_NAME", "test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.com")
-        .status()
-        .expect("git runs");
-    assert!(status.success(), "git {args:?} failed");
 }

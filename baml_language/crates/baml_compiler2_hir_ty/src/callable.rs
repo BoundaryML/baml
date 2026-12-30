@@ -579,6 +579,7 @@ pub fn callable_owner_type(
                 Some(interface.clone())
             }
             ExternRowAddr::ImplProvided { identity, .. } => Some(identity.interface.clone()),
+            ExternRowAddr::DefaultImplProvided { interface, .. } => Some(interface.clone()),
         },
     }
 }

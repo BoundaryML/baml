@@ -12,7 +12,8 @@ class Known {
 
 class Other {
     type: "UNKNOWN",
-    raw: map<string, json> @baml.json.Fallback,
+    @baml.json.Fallback
+    raw: map<string, json>,
 }
 
 // A class with no literal field for the tag, in a type alias.
@@ -89,7 +90,8 @@ class SameTagB {
 
 class SameTagFallback {
     type: "UNKNOWN",
-    raw: map<string, json> @baml.json.Fallback,
+    @baml.json.Fallback
+    raw: map<string, json>,
 }
 
 type SameTag = SameTagA | SameTagB | SameTagFallback;
@@ -97,12 +99,14 @@ type SameTag = SameTagA | SameTagB | SameTagFallback;
 // `@alias` renames the tag only under aliased names, so in JSON the member has
 // no field that matches the fallback's tag key.
 class AliasedTag {
-    type: "a" @sap.Alias("kind"),
+    @sap.Alias(name = "kind")
+    type: "a",
 }
 
 class AliasedTagFallback {
     type: "UNKNOWN",
-    raw: map<string, json> @baml.json.Fallback,
+    @baml.json.Fallback
+    raw: map<string, json>,
 }
 
 type AliasedTagUnion = AliasedTag | AliasedTagFallback;
@@ -110,7 +114,8 @@ type AliasedTagUnion = AliasedTag | AliasedTagFallback;
 // A second fallback class is a member with no matching tag.
 class AnotherFallback {
     kind: "x",
-    raw: map<string, json> @baml.json.Fallback,
+    @baml.json.Fallback
+    raw: map<string, json>,
 }
 
 type TwoFallbacks = Other | AnotherFallback;

@@ -36,63 +36,133 @@ function _model() -> string {
     id
 }
 
-function BedrockEcho(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function BedrockEcho_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "BedrockEcho",
+        target_function: BedrockEcho,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("system")}Be terse.
         ${role("user")}${question}
-    `
+    `,
+    }
+}
+
+function BedrockEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    BedrockEcho_spec(question = question).call(client = client, on_event = on_event)
 }
 
 // A leading literal keeps the media part at a known index: the rendered parts
 // are ["Look at", <media>].
-function BedrockVision(picture: image) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function BedrockVision_spec(picture: image) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "BedrockVision",
+        target_function: BedrockVision,
+        args: { "picture": picture },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}Look at ${picture}
-    `
+    `,
+    }
 }
 
-function BedrockClip(clip: video) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function BedrockVision(picture: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    BedrockVision_spec(picture = picture).call(client = client, on_event = on_event)
+}
+
+function BedrockClip_spec(clip: video) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "BedrockClip",
+        target_function: BedrockClip,
+        args: { "clip": clip },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}Look at ${clip}
-    `
+    `,
+    }
 }
 
-function BedrockListen(clip: audio) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function BedrockClip(clip: video, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    BedrockClip_spec(clip = clip).call(client = client, on_event = on_event)
+}
+
+function BedrockListen_spec(clip: audio) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "BedrockListen",
+        target_function: BedrockListen,
+        args: { "clip": clip },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}Listen to ${clip}
-    `
+    `,
+    }
+}
+
+function BedrockListen(clip: audio, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    BedrockListen_spec(clip = clip).call(client = client, on_event = on_event)
 }
 
 // Assistant-first with NO system content: Converse rejects a message list that
 // does not start with a user message, so the client must synthesize one.
-function BedrockAssistantFirst(hint: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function BedrockAssistantFirst_spec(hint: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "BedrockAssistantFirst",
+        target_function: BedrockAssistantFirst,
+        args: { "hint": hint },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("assistant")}${hint}
-    `
+    `,
+    }
+}
+
+function BedrockAssistantFirst(hint: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    BedrockAssistantFirst_spec(hint = hint).call(client = client, on_event = on_event)
 }
 
 // Assistant-first WITH system content: the system blocks are promoted into the
 // leading user message instead of a synthesized placeholder.
-function BedrockSystemThenAssistant(hint: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function BedrockSystemThenAssistant_spec(hint: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "BedrockSystemThenAssistant",
+        target_function: BedrockSystemThenAssistant,
+        args: { "hint": hint },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("system")}Be terse.
         ${role("assistant")}${hint}
-    `
+    `,
+    }
+}
+
+function BedrockSystemThenAssistant(hint: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    BedrockSystemThenAssistant_spec(hint = hint).call(client = client, on_event = on_event)
 }
 
 // A user-only prompt: no system message, so the system/assistant-first
 // fallback never fires.
-function BedrockUserOnly(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function BedrockUserOnly_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "BedrockUserOnly",
+        target_function: BedrockUserOnly,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}${question}
-    `
+    `,
+    }
+}
+
+function BedrockUserOnly(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    BedrockUserOnly_spec(question = question).call(client = client, on_event = on_event)
 }
 
 function _empty_journal() -> ai.Journal {
@@ -237,7 +307,7 @@ test "bedrock_model_path_encoding" {
 // (`build_request/bedrock.rs:519-535`, `:671-677`).
 
 function bedrock_body_system_and_user() -> string {
-    let input = _turn_input(BedrockEcho@spec("Hello"), _empty_journal(), _no_tools());
+    let input = _turn_input(BedrockEcho_spec("Hello"), _empty_journal(), _no_tools());
     let body = _body(_client(null), input);
     [
         baml.json.path<string>(body, ".system[0].text").trim(),
@@ -264,7 +334,7 @@ test "bedrock_body_system_and_user" {
 // The URL carries the model id and the region; the method and the two static
 // headers match `build_request/bedrock.rs:53-58,614-627`.
 function bedrock_request_url_and_headers() -> string {
-    let input = _turn_input(BedrockEcho@spec("Hello"), _empty_journal(), _no_tools());
+    let input = _turn_input(BedrockEcho_spec("Hello"), _empty_journal(), _no_tools());
     let request = aws.internal.build_request(_client(null), input);
     [
         request.method,
@@ -285,7 +355,7 @@ test "bedrock_request_url_and_headers" {
 // `endpoint_url` replaces the regional host, with or without a trailing slash
 // (`build_request/bedrock.rs:629-647`, `:900-918`).
 function bedrock_endpoint_url_override() -> string {
-    let input = _turn_input(BedrockEcho@spec("hi"), _empty_journal(), _no_tools());
+    let input = _turn_input(BedrockEcho_spec("hi"), _empty_journal(), _no_tools());
     let plain = aws.internal.build_request(_client("http://localhost:4566"), input).url;
     let slashed = aws.internal.build_request(_client("http://localhost:4566/"), input).url;
     // No region anywhere: the override must not need one
@@ -324,7 +394,7 @@ test "bedrock_endpoint_url_ref_resolves_at_request_time" {
 // user message; without it a `(continue)` user turn is SYNTHESIZED — the same
 // two fallbacks the native Anthropic client uses.
 function bedrock_assistant_first_no_system() -> string {
-    let input = _turn_input(BedrockAssistantFirst@spec("carry on"), _empty_journal(), _no_tools());
+    let input = _turn_input(BedrockAssistantFirst_spec("carry on"), _empty_journal(), _no_tools());
     let body = _body(_client(null), input);
     [
         baml.json.path<string>(body, ".messages[0].role"),
@@ -345,7 +415,7 @@ test "bedrock_assistant_first_no_system" {
 
 function bedrock_assistant_first_with_system() -> string {
     let input = _turn_input(
-        BedrockSystemThenAssistant@spec("carry on"),
+        BedrockSystemThenAssistant_spec("carry on"),
         _empty_journal(),
         _no_tools(),
     );
@@ -378,7 +448,7 @@ function bedrock_inference_config() -> string {
         top_p = 0.75,
         stop_sequences = ["STOP"],
     );
-    let body = _body(cl, _turn_input(BedrockUserOnly@spec("Hi"), _empty_journal(), _no_tools()));
+    let body = _body(cl, _turn_input(BedrockUserOnly_spec("Hi"), _empty_journal(), _no_tools()));
     [
         baml.json.path<int>(body, ".inferenceConfig.maxTokens").to_string(),
         baml.json.path<float>(body, ".inferenceConfig.temperature").to_string(),
@@ -400,7 +470,7 @@ function bedrock_inference_config_partial() -> string {
         temperature = 0.25,
         stop_sequences = [],
     );
-    let body = _body(cl, _turn_input(BedrockUserOnly@spec("Hi"), _empty_journal(), _no_tools()));
+    let body = _body(cl, _turn_input(BedrockUserOnly_spec("Hi"), _empty_journal(), _no_tools()));
     [
         baml.json.path<float>(body, ".inferenceConfig.temperature").to_string(),
         _mentions(body, "stopSequences").to_string(),
@@ -417,7 +487,7 @@ test "bedrock_inference_config_partial" {
 // request is built (`bedrock_max_tokens_overflow_rejected`, :937-971).
 function bedrock_max_tokens_overflow_rejected() -> string {
     let cl = aws.BedrockClient.new(model = _model(), region = "us-east-1", max_tokens = 2147483648);
-    let input = _turn_input(BedrockUserOnly@spec("Hi"), _empty_journal(), _no_tools());
+    let input = _turn_input(BedrockUserOnly_spec("Hi"), _empty_journal(), _no_tools());
     let label = aws.internal.build_request(cl, input).url catch_all (e) {
         _ => e.to_string(),
     };
@@ -443,7 +513,7 @@ function bedrock_multi_turn() -> string {
         ai.events.UserMessage.new("And 3+3?"),
     ];
     let journal = ai.Journal { log: log };
-    let body = _body(_client(null), _turn_input(BedrockEcho@spec("What is 2+2?"), journal, _no_tools()));
+    let body = _body(_client(null), _turn_input(BedrockEcho_spec("What is 2+2?"), journal, _no_tools()));
     [
         baml.json.path<string>(body, ".messages[0].role"),
         baml.json.path<string>(body, ".messages[0].content[0].text"),
@@ -482,7 +552,7 @@ function bedrock_reasoning_only_turn_is_dropped() -> string {
         ai.events.UserMessage.new("And 3+3?"),
     ];
     let journal = ai.Journal { log: log };
-    let body = _body(_client(null), _turn_input(BedrockEcho@spec("What is 2+2?"), journal, _no_tools()));
+    let body = _body(_client(null), _turn_input(BedrockEcho_spec("What is 2+2?"), journal, _no_tools()));
     [
         `messages=${_array_len(body, ".messages")}`,
         baml.json.path<string>(body, ".messages[0].role"),
@@ -520,7 +590,7 @@ function bedrock_reasoning_only_turn_mid_conversation() -> string {
         ai.events.UserMessage.new("And 4+4?"),
     ];
     let journal = ai.Journal { log: log };
-    let body = _body(_client(null), _turn_input(BedrockEcho@spec("What is 2+2?"), journal, _no_tools()));
+    let body = _body(_client(null), _turn_input(BedrockEcho_spec("What is 2+2?"), journal, _no_tools()));
     [
         `messages=${_array_len(body, ".messages")}`,
         baml.json.path<string>(body, ".messages[0].role"),
@@ -546,7 +616,7 @@ test "bedrock_reasoning_only_turn_mid_conversation" {
 // `{"text":""}`. Exactly the two blocks that carry something survive.
 function bedrock_blank_prompt_parts_are_dropped() -> json {
     let picture = baml.media.Image.from_base64("SGVsbG8=", "image/png");
-    let input = _turn_input(BedrockVision@spec(picture), _empty_journal(), _no_tools());
+    let input = _turn_input(BedrockVision_spec(picture), _empty_journal(), _no_tools());
     _body(_client(null), input)
 }
 
@@ -571,7 +641,7 @@ test "bedrock_blank_prompt_parts_are_dropped" {
 // ─── 5. toolConfig (NET-NEW — neither sys_llm nor the engine sent one) ────────
 
 function bedrock_tool_config() -> string {
-    let input = _turn_input(BedrockUserOnly@spec("weather?"), _empty_journal(), _weather_tools());
+    let input = _turn_input(BedrockUserOnly_spec("weather?"), _empty_journal(), _weather_tools());
     let body = _body(_client(null), input);
     [
         baml.json.path<string>(body, ".toolConfig.tools[0].toolSpec.name"),
@@ -602,7 +672,7 @@ function bedrock_tool_choice_modes() -> json {
         region = "us-east-1",
         tool_choice = "get_weather",
     );
-    let input = _turn_input(BedrockUserOnly@spec("weather?"), _empty_journal(), _weather_tools());
+    let input = _turn_input(BedrockUserOnly_spec("weather?"), _empty_journal(), _weather_tools());
     [
         baml.json.path<json>(_body(auto, input), ".toolConfig.toolChoice"),
         baml.json.path<json>(_body(any, input), ".toolConfig.toolChoice"),
@@ -617,7 +687,7 @@ test "bedrock_tool_choice_modes" {
 
 // A toolbox is only sent when it is non-empty.
 function bedrock_no_tool_config_without_tools() -> bool {
-    let input = _turn_input(BedrockUserOnly@spec("hi"), _empty_journal(), _no_tools());
+    let input = _turn_input(BedrockUserOnly_spec("hi"), _empty_journal(), _no_tools());
     _mentions(_body(_client(null), input), "toolConfig")
 }
 
@@ -647,7 +717,7 @@ function bedrock_tool_replay() -> string {
         ai.events.ToolFailed { id: "tu_2", message: "upstream down" },
     ];
     let journal = ai.Journal { log: log };
-    let body = _body(_client(null), _turn_input(BedrockUserOnly@spec("go"), journal, _weather_tools()));
+    let body = _body(_client(null), _turn_input(BedrockUserOnly_spec("go"), journal, _weather_tools()));
     [
         baml.json.path<string>(body, ".messages[1].content[0].toolUse.toolUseId"),
         baml.json.path<string>(body, ".messages[1].content[0].toolUse.name"),
@@ -690,7 +760,7 @@ function bedrock_tool_replay_null_arg() -> json {
         ai.events.ToolCompleted.new("tu_1", "sunny"),
     ];
     let journal = ai.Journal { log: log };
-    let body = _body(_client(null), _turn_input(BedrockUserOnly@spec("go"), journal, _weather_tools()));
+    let body = _body(_client(null), _turn_input(BedrockUserOnly_spec("go"), journal, _weather_tools()));
     baml.json.path<json>(body, ".messages[1].content[0].toolUse.input")
 }
 
@@ -715,7 +785,7 @@ function _replay_status(model: string) -> string {
         ai.events.ToolFailed { id: "tu_1", message: "upstream down" },
     ];
     let journal = ai.Journal { log: log };
-    let body = _body(cl, _turn_input(BedrockUserOnly@spec("go"), journal, _weather_tools()));
+    let body = _body(cl, _turn_input(BedrockUserOnly_spec("go"), journal, _weather_tools()));
     baml.json.path_or<string>(body, ".messages[2].content[0].toolResult.status", "ABSENT")
 }
 
@@ -752,7 +822,7 @@ function bedrock_cache_points() -> string {
         cache_system_prompt = true,
         cache_tools = true,
     );
-    let body = _body(cl, _turn_input(BedrockEcho@spec("hi"), _empty_journal(), _weather_tools()));
+    let body = _body(cl, _turn_input(BedrockEcho_spec("hi"), _empty_journal(), _weather_tools()));
     [
         baml.json.path<string>(body, ".system[1].cachePoint.type"),
         baml.json.path<string>(body, ".toolConfig.tools[1].cachePoint.type"),
@@ -767,47 +837,77 @@ test "bedrock_cache_points" {
     assert.equal(bedrock_cache_points(), "default|default|ABSENT|2|2")
 }
 
-// ─── 7b. cache delimiters: `${cache(args)}` ──────────────────────────────────
+// ─── 7b. cache delimiters: `${cache(args = args)}` ──────────────────────────────────
 //
-// A `${cache(args)}` in the prompt becomes one `cachePoint` block at the
+// A `${cache(args = args)}` in the prompt becomes one `cachePoint` block at the
 // position it was written, and `args` is the block's value, as written.
 
 // A cached system prompt.
-function BedrockCachedSystem(name: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function BedrockCachedSystem_spec(name: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "BedrockCachedSystem",
+        target_function: BedrockCachedSystem,
+        args: { "name": name },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("system")}
         You greet people.
-        ${cache({ "type": "default" })}
+        ${cache(args = { "type": "default" })}
         ${role("user")}
         Greet ${name}.
-    `
+    `,
+    }
+}
+
+function BedrockCachedSystem(name: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    BedrockCachedSystem_spec(name = name).call(client = client, on_event = on_event)
 }
 
 // A stable prefix and a variable suffix inside one user turn.
-function BedrockCachedPrefix(name: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function BedrockCachedPrefix_spec(name: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "BedrockCachedPrefix",
+        target_function: BedrockCachedPrefix,
+        args: { "name": name },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("system")}
         You greet people.
         ${role("user")}
         Long stable reference document.
-        ${cache({ "type": "default" })}
+        ${cache(args = { "type": "default" })}
         Greet ${name}.
-    `
+    `,
+    }
+}
+
+function BedrockCachedPrefix(name: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    BedrockCachedPrefix_spec(name = name).call(client = client, on_event = on_event)
 }
 
 // A marked message with three parts before the delimiter, and a TTL.
-function BedrockCachedMedia(picture: image) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function BedrockCachedMedia_spec(picture: image) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "BedrockCachedMedia",
+        target_function: BedrockCachedMedia,
+        args: { "picture": picture },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Before image.
         ${picture}
         After image.
-        ${cache({ "type": "default", "ttl": "1h" })}
+        ${cache(args = { "type": "default", "ttl": "1h" })}
         Describe it.
-    `
+    `,
+    }
+}
+
+function BedrockCachedMedia(picture: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    BedrockCachedMedia_spec(picture = picture).call(client = client, on_event = on_event)
 }
 
 function _cached_body(spec: ai.FunctionSpec<string>) -> json {
@@ -816,7 +916,7 @@ function _cached_body(spec: ai.FunctionSpec<string>) -> json {
 }
 
 test "bedrock_cache_delimiter_system" {
-    let body = _cached_body(BedrockCachedSystem@spec("Ada"));
+    let body = _cached_body(BedrockCachedSystem_spec("Ada"));
     let system: json = [{ "text": "You greet people." }, { "cachePoint": { "type": "default" } }];
     let messages: json = [{ "role": "user", "content": [{ "text": "Greet Ada." }] }];
     assert.equal(baml.json.path<json>(body, ".system"), system);
@@ -826,7 +926,7 @@ test "bedrock_cache_delimiter_system" {
 // The text on either side of the delimiter is two blocks, each trimmed where it
 // faces the checkpoint — the blocks v0 sent for the same breakpoint.
 test "bedrock_cache_delimiter_mid_turn" {
-    let body = _cached_body(BedrockCachedPrefix@spec("Ada"));
+    let body = _cached_body(BedrockCachedPrefix_spec("Ada"));
     let system: json = [{ "text": "You greet people." }];
     let messages: json = [
         {
@@ -846,7 +946,7 @@ test "bedrock_cache_delimiter_mid_turn" {
 // `ttl` reaches the wire.
 test "bedrock_cache_delimiter_media_ttl" {
     let picture = baml.media.Image.from_base64("SGVsbG8=", "image/png");
-    let body = _cached_body(BedrockCachedMedia@spec(picture));
+    let body = _cached_body(BedrockCachedMedia_spec(picture));
     let checkpoint: json = { "cachePoint": { "type": "default", "ttl": "1h" } };
     assert.equal(_array_len(body, ".messages[0].content"), 5);
     assert.equal(baml.json.path<string>(body, ".messages[0].content[0].text"), "Before image.");
@@ -858,18 +958,28 @@ test "bedrock_cache_delimiter_media_ttl" {
 
 // A non-null `args` is not checked, defaulted or rewritten: a null member, a
 // nested value and a non-object all go on the wire as written.
-function BedrockCacheArgs(args: json) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function BedrockCacheArgs_spec(args: json) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "BedrockCacheArgs",
+        target_function: BedrockCacheArgs,
+        args: { "args": args },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Stable.
-        ${cache(args)}
+        ${cache(args = args)}
         Variable.
-    `
+    `,
+    }
+}
+
+function BedrockCacheArgs(args: json, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    BedrockCacheArgs_spec(args = args).call(client = client, on_event = on_event)
 }
 
 function _cache_args_block(args: json) -> json {
-    let body = _cached_body(BedrockCacheArgs@spec(args));
+    let body = _cached_body(BedrockCacheArgs_spec(args));
     baml.json.path<json>(body, ".messages[0].content[1]")
 }
 
@@ -888,37 +998,57 @@ test "bedrock_cache_delimiter_args_as_written" {
 
 // Where a delimiter produces NO block: before any content of its message, and
 // right after another cachePoint.
-function BedrockCacheLeading(name: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function BedrockCacheLeading_spec(name: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "BedrockCacheLeading",
+        target_function: BedrockCacheLeading,
+        args: { "name": name },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("system")}
-        ${cache({ "type": "default" })}
+        ${cache(args = { "type": "default" })}
         You greet people.
         ${role("user")}
-        ${cache({ "type": "default" })}
+        ${cache(args = { "type": "default" })}
         Greet ${name}.
-    `
+    `,
+    }
 }
 
-function BedrockCacheTwice(name: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function BedrockCacheLeading(name: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    BedrockCacheLeading_spec(name = name).call(client = client, on_event = on_event)
+}
+
+function BedrockCacheTwice_spec(name: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "BedrockCacheTwice",
+        target_function: BedrockCacheTwice,
+        args: { "name": name },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Stable.
-        ${cache({ "type": "default" })}
-        ${cache({ "type": "default", "ttl": "1h" })}
+        ${cache(args = { "type": "default" })}
+        ${cache(args = { "type": "default", "ttl": "1h" })}
         Greet ${name}.
-    `
+    `,
+    }
+}
+
+function BedrockCacheTwice(name: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    BedrockCacheTwice_spec(name = name).call(client = client, on_event = on_event)
 }
 
 test "bedrock_cache_delimiter_dropped" {
-    let leading = _cached_body(BedrockCacheLeading@spec("Ada"));
+    let leading = _cached_body(BedrockCacheLeading_spec("Ada"));
     let system: json = [{ "text": "You greet people." }];
     assert.equal(baml.json.path<json>(leading, ".system"), system);
     let user: json = [{ "text": "Greet Ada." }];
     assert.equal(baml.json.path<json>(leading, ".messages[0].content"), user);
 
-    let twice = _cached_body(BedrockCacheTwice@spec("Ada"));
+    let twice = _cached_body(BedrockCacheTwice_spec("Ada"));
     let once: json = [{ "text": "Stable." }, { "cachePoint": { "type": "default" } }, { "text": "Greet Ada." }];
     assert.equal(baml.json.path<json>(twice, ".messages[0].content"), once)
 }
@@ -928,19 +1058,29 @@ test "bedrock_cache_delimiter_dropped" {
 // prefix or ARN the id is written with. Converse answers 403 to a checkpoint
 // on any other family, so those models get no default and the delimiter is
 // as if it had not been written: the text around it stays one block.
-function BedrockCacheDefault(name: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function BedrockCacheDefault_spec(name: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "BedrockCacheDefault",
+        target_function: BedrockCacheDefault,
+        args: { "name": name },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Stable.
         ${cache()}
         Greet ${name}.
-    `
+    `,
+    }
+}
+
+function BedrockCacheDefault(name: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    BedrockCacheDefault_spec(name = name).call(client = client, on_event = on_event)
 }
 
 function _default_cache_content(model: string) -> json {
     let cl = aws.BedrockClient.new(model = model, region = "us-east-1");
-    let body = _body(cl, _turn_input(BedrockCacheDefault@spec("Ada"), _empty_journal(), _no_tools()));
+    let body = _body(cl, _turn_input(BedrockCacheDefault_spec("Ada"), _empty_journal(), _no_tools()));
     baml.json.path<json>(body, ".messages[0].content")
 }
 
@@ -983,12 +1123,12 @@ test "bedrock_cache_default_args" {
     assert.equal(_default_cache_content("us.meta.llama3-3-70b-instruct-v1:0"), unmarked);
     // null `args` is the default
     let nulled: json = [{ "text": "Stable." }, { "cachePoint": { "type": "default" } }, { "text": "Variable." }];
-    assert.equal(baml.json.path<json>(_cached_body(BedrockCacheArgs@spec(null)), ".messages[0].content"), nulled);
+    assert.equal(baml.json.path<json>(_cached_body(BedrockCacheArgs_spec(null)), ".messages[0].content"), nulled);
     // explicit args are sent as written to a model the default skips
     let llama = aws.BedrockClient.new(model = "us.meta.llama3-3-70b-instruct-v1:0", region = "us-east-1");
     let explicit = _body(
         llama,
-        _turn_input(BedrockCacheArgs@spec({ "type": "default" }), _empty_journal(), _no_tools()),
+        _turn_input(BedrockCacheArgs_spec({ "type": "default" }), _empty_journal(), _no_tools()),
     );
     let checkpoint: json = { "cachePoint": { "type": "default" } };
     assert.equal(baml.json.path<json>(explicit, ".messages[0].content[1]"), checkpoint)
@@ -996,17 +1136,27 @@ test "bedrock_cache_default_args" {
 
 // A system-only prompt folds its system blocks into the leading user message;
 // the checkpoint moves with them, value intact.
-function BedrockCachedSystemOnly(name: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function BedrockCachedSystemOnly_spec(name: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "BedrockCachedSystemOnly",
+        target_function: BedrockCachedSystemOnly,
+        args: { "name": name },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("system")}
         Greet ${name}.
-        ${cache({ "type": "default", "ttl": "1h" })}
-    `
+        ${cache(args = { "type": "default", "ttl": "1h" })}
+    `,
+    }
+}
+
+function BedrockCachedSystemOnly(name: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    BedrockCachedSystemOnly_spec(name = name).call(client = client, on_event = on_event)
 }
 
 test "bedrock_cache_delimiter_system_folded" {
-    let body = _cached_body(BedrockCachedSystemOnly@spec("Ada"));
+    let body = _cached_body(BedrockCachedSystemOnly_spec("Ada"));
     let messages: json = [
         {
             "role": "user",
@@ -1025,7 +1175,7 @@ function bedrock_additional_model_request_fields() -> string {
         region = "us-east-1",
         additional_model_request_fields = { "top_k": 50, "nulled": null },
     );
-    let body = _body(cl, _turn_input(BedrockUserOnly@spec("hi"), _empty_journal(), _no_tools()));
+    let body = _body(cl, _turn_input(BedrockUserOnly_spec("hi"), _empty_journal(), _no_tools()));
     [
         baml.json.path<int>(body, ".additionalModelRequestFields.top_k").to_string(),
         // The blob is user-authored JSON, so a null inside it is DATA and must
@@ -1051,7 +1201,7 @@ function bedrock_request_body_merge() -> string {
             "guardrailConfig": { "guardrailIdentifier": "g1" },
         },
     );
-    let body = _body(cl, _turn_input(BedrockUserOnly@spec("hi"), _empty_journal(), _no_tools()));
+    let body = _body(cl, _turn_input(BedrockUserOnly_spec("hi"), _empty_journal(), _no_tools()));
     [
         baml.json.path<int>(body, ".inferenceConfig.maxTokens").to_string(),
         // a null override DELETES the key the client injected
@@ -1084,7 +1234,7 @@ function bedrock_headers_and_query() -> string {
     );
     let request = aws.internal.build_request(
         cl,
-        _turn_input(BedrockUserOnly@spec("hi"), _empty_journal(), _no_tools()),
+        _turn_input(BedrockUserOnly_spec("hi"), _empty_journal(), _no_tools()),
     );
     [
         request.headers.get("x-amzn-bedrock-trace") ?? "",
@@ -1104,7 +1254,7 @@ test "bedrock_headers_and_query" {
 
 function bedrock_image_base64() -> string {
     let picture = baml.media.Image.from_base64("SGVsbG8=", "image/png");
-    let input = _turn_input(BedrockVision@spec(picture), _empty_journal(), _no_tools());
+    let input = _turn_input(BedrockVision_spec(picture), _empty_journal(), _no_tools());
     let body = _body(_client(null), input);
     [
         baml.json.path<string>(body, ".messages[0].content[0].text"),
@@ -1120,7 +1270,7 @@ test "bedrock_image_base64" {
 
 function bedrock_video_s3() -> string {
     let clip = baml.media.Video.from_url("s3://bucket/clip.mp4", "video/mp4");
-    let input = _turn_input(BedrockClip@spec(clip), _empty_journal(), _no_tools());
+    let input = _turn_input(BedrockClip_spec(clip), _empty_journal(), _no_tools());
     let body = _body(_client(null), input);
     [
         baml.json.path<string>(body, ".messages[0].content[1].video.format"),
@@ -1138,7 +1288,7 @@ test "bedrock_video_s3" {
 // are never inlined, so no network call happens here.
 function bedrock_non_s3_video_rejected() -> string {
     let clip = baml.media.Video.from_url("https://example.com/clip.mp4", "video/mp4");
-    let input = _turn_input(BedrockClip@spec(clip), _empty_journal(), _no_tools());
+    let input = _turn_input(BedrockClip_spec(clip), _empty_journal(), _no_tools());
     let label = aws.internal.build_request(_client(null), input).url catch_all (e) {
         _ => e.to_string(),
     };
@@ -1154,7 +1304,7 @@ test "bedrock_non_s3_video_rejected" {
 // An unsupported container is named rather than silently sent.
 function bedrock_unsupported_image_format_rejected() -> string {
     let picture = baml.media.Image.from_base64("SGVsbG8=", "image/tiff");
-    let input = _turn_input(BedrockVision@spec(picture), _empty_journal(), _no_tools());
+    let input = _turn_input(BedrockVision_spec(picture), _empty_journal(), _no_tools());
     let label = aws.internal.build_request(_client(null), input).url catch_all (e) {
         _ => e.to_string(),
     };
@@ -1171,7 +1321,7 @@ test "bedrock_unsupported_image_format_rejected" {
 // makes no network call.
 function bedrock_audio_s3() -> string {
     let clip = baml.media.Audio.from_url("s3://bucket/take.mp3", "audio/mpeg");
-    let input = _turn_input(BedrockListen@spec(clip), _empty_journal(), _no_tools());
+    let input = _turn_input(BedrockListen_spec(clip), _empty_journal(), _no_tools());
     let body = _body(_client(null), input);
     [
         baml.json.path<string>(body, ".messages[0].content[1].audio.format"),
@@ -1188,7 +1338,7 @@ test "bedrock_audio_s3" {
 // current 15-value `AudioBlock.format` enum rather than sys_llm's five.
 function bedrock_audio_base64() -> string {
     let clip = baml.media.Audio.from_base64("SGVsbG8=", "audio/opus");
-    let input = _turn_input(BedrockListen@spec(clip), _empty_journal(), _no_tools());
+    let input = _turn_input(BedrockListen_spec(clip), _empty_journal(), _no_tools());
     let body = _body(_client(null), input);
     [
         baml.json.path<string>(body, ".messages[0].content[1].audio.format"),
@@ -1213,10 +1363,10 @@ function bedrock_local_rejection_identity() -> string {
         region = "us-east-1",
         max_tokens = 2147483648,
     );
-    let plain = _turn_input(BedrockUserOnly@spec("hi"), _empty_journal(), _no_tools());
+    let plain = _turn_input(BedrockUserOnly_spec("hi"), _empty_journal(), _no_tools());
     [
-        _build_label(_client(null), _turn_input(BedrockVision@spec(tiff), _empty_journal(), _no_tools())),
-        _build_label(_client(null), _turn_input(BedrockListen@spec(ogg), _empty_journal(), _no_tools())),
+        _build_label(_client(null), _turn_input(BedrockVision_spec(tiff), _empty_journal(), _no_tools())),
+        _build_label(_client(null), _turn_input(BedrockListen_spec(ogg), _empty_journal(), _no_tools())),
         _build_label(over, plain),
     ].join("|")
 }
@@ -1427,7 +1577,7 @@ function bedrock_invoke_against_mock() -> string {
         (mock: root.llm_mock.MockJsonServer) -> {
             let cl = _client(mock.base_url());
             let turn = cl.invoke(
-                _turn_input(BedrockEcho@spec("Say pong."), _empty_journal(), _no_tools()),
+                _turn_input(BedrockEcho_spec("Say pong."), _empty_journal(), _no_tools()),
             );
             let sent = mock.last_request();
             [
@@ -1459,7 +1609,7 @@ function bedrock_request_is_signed() -> string {
         (mock: root.llm_mock.MockJsonServer) -> {
             let cl = _client(mock.base_url());
             let _ = cl.invoke(
-                _turn_input(BedrockEcho@spec("hi"), _empty_journal(), _no_tools()),
+                _turn_input(BedrockEcho_spec("hi"), _empty_journal(), _no_tools()),
             );
             let sent = mock.last_request();
             [
@@ -1499,7 +1649,7 @@ function bedrock_request_is_signed_with_late_bound_keys() -> string {
             secret_access_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
             endpoint_url = mock.base_url(),
         );
-        let _ = cl.invoke(_turn_input(BedrockEcho@spec("hi"), _empty_journal(), _no_tools()));
+        let _ = cl.invoke(_turn_input(BedrockEcho_spec("hi"), _empty_journal(), _no_tools()));
         mock.last_request().header("authorization") ?? "MISSING"
     })
 }
@@ -1520,7 +1670,7 @@ function _invoke_error(status: int, body: string) -> string {
         [root.llm_mock.MockResponse.error(status, body)],
         (mock: root.llm_mock.MockJsonServer) -> {
             let cl = _client(mock.base_url());
-            let input = _turn_input(BedrockEcho@spec("hi"), _empty_journal(), _no_tools());
+            let input = _turn_input(BedrockEcho_spec("hi"), _empty_journal(), _no_tools());
             let label = _stop_label(cl.invoke(input)) catch_all (e) {
                 _ => _failure_label(e),
             };
@@ -1552,7 +1702,7 @@ function bedrock_garbage_body() -> string {
         [root.llm_mock.MockResponse.ok("not json at all")],
         (mock: root.llm_mock.MockJsonServer) -> {
             let cl = _client(mock.base_url());
-            let input = _turn_input(BedrockEcho@spec("hi"), _empty_journal(), _no_tools());
+            let input = _turn_input(BedrockEcho_spec("hi"), _empty_journal(), _no_tools());
             let label = _stop_label(cl.invoke(input)) catch_all (e) {
                 _ => _failure_label(e),
             };
@@ -1683,7 +1833,7 @@ function bedrock_stream_text() -> string {
         (mock: root.llm_mock.MockSseServer) -> {
             let cl = _client(mock.base_url());
             let stream = cl.invoke_stream(
-                _turn_input(BedrockEcho@spec("Say pong."), _empty_journal(), _no_tools()),
+                _turn_input(BedrockEcho_spec("Say pong."), _empty_journal(), _no_tools()),
             );
             let deltas: string[] = [];
             while (true) {
@@ -1717,13 +1867,13 @@ test "bedrock_stream_text" {
     )
 }
 
-// The typed path a generated `Fn@stream` binding takes.
+// The typed path a streaming call takes.
 function bedrock_stream_from_spec() -> string {
     root.llm_mock.mock_eventstream_serve(
         _stream_frames("end_turn", true),
         (mock: root.llm_mock.MockSseServer) -> {
             let cl = _client(mock.base_url());
-            ai.stream.from_spec<string>(BedrockEcho@spec("Say pong."), client = cl).final()
+            ai.stream.from_spec<string>(BedrockEcho_spec("Say pong."), client = cl).final()
         },
     )
 }
@@ -1737,7 +1887,7 @@ function bedrock_stream_max_tokens() -> string {
         _stream_frames("max_tokens", true),
         (mock: root.llm_mock.MockSseServer) -> {
             let cl = _client(mock.base_url());
-            let input = _turn_input(BedrockEcho@spec("hi"), _empty_journal(), _no_tools());
+            let input = _turn_input(BedrockEcho_spec("hi"), _empty_journal(), _no_tools());
             _stop_label(cl.invoke_stream(input).final_turn())
         },
     )
@@ -1755,7 +1905,7 @@ function bedrock_stream_truncated() -> string {
         _stream_frames("end_turn", false),
         (mock: root.llm_mock.MockSseServer) -> {
             let cl = _client(mock.base_url());
-            let input = _turn_input(BedrockEcho@spec("hi"), _empty_journal(), _no_tools());
+            let input = _turn_input(BedrockEcho_spec("hi"), _empty_journal(), _no_tools());
             _stream_text(cl, input) catch_all (e) {
                 _ => _failure_label(e),
             }
@@ -1781,7 +1931,7 @@ function bedrock_stream_exception(exception_type: string) -> string {
         frames,
         (mock: root.llm_mock.MockSseServer) -> {
             let cl = _client(mock.base_url());
-            let input = _turn_input(BedrockEcho@spec("hi"), _empty_journal(), _no_tools());
+            let input = _turn_input(BedrockEcho_spec("hi"), _empty_journal(), _no_tools());
             _stream_text(cl, input) catch_all (e) {
                 _ => _failure_label(e),
             }
@@ -1808,7 +1958,7 @@ function bedrock_stream_http_error(status: int) -> string {
         [root.llm_mock.MockResponse.error(status, `{"message":"nope"}`)],
         (mock: root.llm_mock.MockJsonServer) -> {
             let cl = _client(mock.base_url());
-            let input = _turn_input(BedrockEcho@spec("hi"), _empty_journal(), _no_tools());
+            let input = _turn_input(BedrockEcho_spec("hi"), _empty_journal(), _no_tools());
             _stream_text(cl, input) catch_all (e) {
                 _ => _failure_label(e),
             }
@@ -1836,11 +1986,21 @@ test "bedrock_stream_http_errors" {
 // known-enabled on this account. There is no `bedrock/` client shorthand yet,
 // so the client is constructed and handed to the agent explicitly.
 
-function LiveBedrockEcho(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function LiveBedrockEcho_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "LiveBedrockEcho",
+        target_function: LiveBedrockEcho,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}Reply with exactly one word. ${question}
-    `
+    `,
+    }
+}
+
+function LiveBedrockEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    LiveBedrockEcho_spec(question = question).call(client = client, on_event = on_event)
 }
 
 function live_bedrock_answers() -> bool {
@@ -1850,7 +2010,7 @@ function live_bedrock_answers() -> bool {
         profile = baml.env.get("AWS_PROFILE"),
         max_tokens = 64,
     );
-    let result = ai.Agent.new(client = cl).run(LiveBedrockEcho@spec("Say pong."));
+    let result = ai.Agent.new(client = cl).run(LiveBedrockEcho_spec("Say pong."));
     result.value.trim().length() > 0
 }
 
@@ -1861,7 +2021,7 @@ function live_bedrock_streams() -> bool {
         profile = baml.env.get("AWS_PROFILE"),
         max_tokens = 64,
     );
-    let stream = ai.stream.from_spec<string>(LiveBedrockEcho@spec("Say pong."), client = cl);
+    let stream = ai.stream.from_spec<string>(LiveBedrockEcho_spec("Say pong."), client = cl);
     stream.final().trim().length() > 0
 }
 
@@ -1888,7 +2048,7 @@ function _bedrock_media_body(media: image | audio | video | pdf) -> json {
     _body(
         _client(null),
         _turn_input(
-            BedrockUserOnly@spec("go"),
+            BedrockUserOnly_spec("go"),
             root.llm_mock.media_journal(`bedrock/${_model()}`, media),
             _weather_tools(),
         ),
@@ -1941,19 +2101,29 @@ test "bedrock_journal_audio_degrades" {
     )
 }
 
-function BedrockLookAtVideo(v: video) -> string {
-    client: "anthropic/claude-haiku-4-5"
-    prompt: `
+function BedrockLookAtVideo_spec(v: video) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "BedrockLookAtVideo",
+        target_function: BedrockLookAtVideo,
+        args: { "v": v },
+        default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Look ${v}
-    `
+    `,
+    }
+}
+
+function BedrockLookAtVideo(v: video, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    BedrockLookAtVideo_spec(v = v).call(client = client, on_event = on_event)
 }
 
 test "bedrock_rejects_media_of_no_kind_without_fetching_it" {
     // Nothing listens on this port: a fetch would fail with an I/O error,
     // not the rejection.
     let video = baml.media.Video.from_url("http://127.0.0.1:1/video", "application/octet-stream");
-    let spec = BedrockLookAtVideo@spec(video);
+    let spec = BedrockLookAtVideo_spec(video);
     let cl = aws.BedrockClient.new(
         model = "m",
         region = "us-east-1",
