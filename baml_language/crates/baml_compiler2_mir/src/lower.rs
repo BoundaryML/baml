@@ -3595,22 +3595,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Self::virtual_field_view_of(self.tir_resolution(expr)?)
     }
 
-    /// The recorded virtual-field view of member segment `seg_idx` of a path
-    /// ladder (1-based within the path: segment 0 names the base, its
-    /// qualifiers dropped by `with_bare_value_bases`). The checker
-    /// records one resolution per member segment and the writeback finalizes
-    /// each, so a ladder's interface field reads resolve exactly like an
-    /// expression's — through the interface the access was CHECKED against,
-    /// never re-derived from the segment's type.
-    fn tir_path_segment_virtual_field_view(
-        &self,
-        expr: AstExprId,
-        seg_idx: usize,
-    ) -> Option<(InterfaceTypeView, u32)> {
-        let member_index = seg_idx.checked_sub(1)?;
-        Self::virtual_field_view_of(self.tir_path_member_resolution(expr, member_index)?)
-    }
-
     fn tir_is_exhaustive_match(&self, expr: AstExprId) -> bool {
         self.inference.is_exhaustive_match(expr)
     }
@@ -3793,7 +3777,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let (determination, _) = determine_member_interface(
             self.db,
             baml_compiler2_hir::file_package::file_package(self.db, self.file).root,
-            &self.enclosing_generic_param_bounds(),
+            self.facts.bounds(),
             ty,
             None,
             member,
@@ -6820,16 +6804,14 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     /// Lower a multi-segment `Path` expression (`a.b.c`) as chained field projections.
     ///
-    /// The first segment is resolved as a local variable; subsequent segments are
-    /// projected as class slots (the declaration's layout, by identity) or map
-    /// keys (fallback).
+    /// The first segment is resolved as a value; each one after it is read off the
+    /// one before by [`Self::read_path_member`].
     fn lower_multi_segment_path_as_field_chain(
         &mut self,
         expr_id: AstExprId,
         segments: &[Name],
         dest: Place,
     ) -> Lowered<()> {
-        use crate::inference_provider::MemberResolution;
         let Some((mut current_place, mut current_ty)) = self.path_chain_root(expr_id, segments)?
         else {
             // Root not found as a local or capture; emit null.
@@ -6837,143 +6819,138 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             return Ok(());
         };
 
-        let mut skip_next_segment = false;
-        for (offset, seg) in segments[1..].iter().enumerate() {
-            if skip_next_segment {
-                skip_next_segment = false;
-                continue;
-            }
-            let seg_idx = offset + 1;
-            let is_last = seg_idx + 1 == segments.len();
-            let interface_prefix =
-                self.interface_receiver_for_path_prefix(expr_id, seg_idx - 1, seg);
-            // `default.f` reads the interface's field `f` off a class, whose own
-            // field of that name may be another one.
-            if self
-                .tir_path_segment_virtual_field_view(expr_id, seg_idx)
-                .is_none()
-                && let Some((tn, class_type_args)) =
-                    self.class_receiver_for_path_prefix(expr_id, seg_idx - 1, &current_ty)
-            {
-                let class = self.class_ref_of(&tn)?;
-                // The slot carries the receiver's class type-args substituted
-                // into the declared field type, so chained access through
-                // generic positions (`b.value.name` where `b: Box<User>`)
-                // produces `RuntimeTy::Class(User, ...)` rather than the erased
-                // runtime metadata. Without this, the next iteration falls
-                // through to the dynamic map-key path below and the VM hits
-                // `expected Map, got Instance`.
-                if let Some(slot) = self.class_field_slot(class, seg, &class_type_args) {
-                    if is_last {
-                        current_place = Place::Field {
-                            base: Box::new(current_place),
-                            field: slot.index,
-                        };
-                        current_ty = slot.ty;
-                    } else {
-                        let read_ty = self.path_segment_ty(expr_id, seg_idx);
-                        (current_place, current_ty) =
-                            self.project_field_slot(current_place, &slot, read_ty);
-                    }
-                    continue;
-                }
-                if !is_last {
-                    let qualified = Name::new(format!("{}.{}", seg, segments[seg_idx + 1]));
-                    if let Some(slot) = self.class_field_slot(class, &qualified, &class_type_args) {
-                        current_place = Place::Field {
-                            base: Box::new(current_place),
-                            field: slot.index,
-                        };
-                        current_ty = slot.ty;
-                        skip_next_segment = true;
-                        continue;
-                    }
-                }
-            }
-
-            let target_ty = self.path_segment_ty(expr_id, seg_idx).ok_or_else(|| {
-                self.internal_error("the checker recorded no type for a path segment", expr_id)
-            })?;
-            let target_place = if is_last {
-                dest.clone()
-            } else {
-                Place::local(self.checked_temp(target_ty.clone()))
-            };
-            // A method read as a value on the way (`d.speak.to_string()`).
-            if let Some(MemberResolution::Method { callee, .. }) =
-                self.tir_path_member_resolution(expr_id, offset)
-            {
-                self.assign_bound_method_value(
-                    expr_id,
-                    target_place.clone(),
-                    callee,
-                    Operand::Copy(current_place),
-                )?;
-                if is_last {
-                    return Ok(());
-                }
-                current_place = target_place;
-                current_ty = target_ty;
-                continue;
-            }
-            let base_local =
-                self.operand_to_local(Operand::Copy(current_place.clone()), current_ty.clone());
-            if let Some((iface_tn, iface_type_args, iface_assoc)) = interface_prefix
-                && self.try_lower_interface_field_access(
-                    base_local,
-                    &iface_tn,
-                    &iface_type_args,
-                    &iface_assoc,
-                    seg,
-                    &target_place,
-                )
-            {
-                if is_last {
-                    return Ok(());
-                }
-                current_place = target_place;
-                current_ty = target_ty;
-                continue;
-            }
-            if let RuntimeTy::Interface(tn, _, _) = &current_ty {
-                // An interface-typed prefix with no recorded or derived view:
-                // an access TIR rejected. Loud, like the expression road.
-                return Err(self.internal_error(
-                    &format!(
-                        "MIR failed to resolve field access \
-                         .{seg} against interface '{}': TIR recorded no virtual-field \
-                         view for it",
-                        tn.name(),
-                    ),
-                    expr_id,
-                ));
-            }
-            // Dynamic map key fallback
-            let key_local = self.temp(RuntimeTy::String);
-            self.assign_constant(Place::local(key_local), Constant::String(seg.to_string()));
-            self.emit_map_call(
-                Operand::Copy(current_place),
-                Operand::Copy(Place::local(key_local)),
-                IndexAccess::Read(target_place.clone()),
+        let last = segments.len() - 1;
+        for seg_idx in 1..last {
+            (current_place, current_ty) = self.read_path_member(
+                expr_id,
+                seg_idx,
+                &segments[seg_idx],
+                (current_place, current_ty),
+                None,
             )?;
-            if is_last {
-                return Ok(());
+        }
+        self.read_path_member(
+            expr_id,
+            last,
+            &segments[last],
+            (current_place, current_ty),
+            Some(dest),
+        )?;
+        Ok(())
+    }
+
+    /// Read member `seg` of `base`, segment `seg_idx` of the path `expr_id`:
+    /// into `dest`, or, for a member the path goes on past, to a place the next
+    /// one is read from, returned with its type.
+    ///
+    /// What the checker resolved the segment to decides the read: a slot of a
+    /// class, a field read through an interface, a method bound to `base`. A
+    /// segment it resolved to nothing is a map key.
+    fn read_path_member(
+        &mut self,
+        expr_id: AstExprId,
+        seg_idx: usize,
+        seg: &Name,
+        (base, base_ty): (Place, RuntimeTy),
+        dest: Option<Place>,
+    ) -> Lowered<(Place, RuntimeTy)> {
+        use crate::inference_provider::MemberResolution;
+        let resolution = self.tir_path_member_resolution(expr_id, seg_idx - 1);
+        // An interface's field may share its name with another one of the class
+        // it is read off (`default.f`), so the class is asked only for its own.
+        if !matches!(
+            resolution,
+            Some(MemberResolution::InterfaceVirtualField { .. })
+        ) && let Some(slot) = self.path_class_slot(expr_id, seg_idx, seg, &base_ty)?
+        {
+            let read_ty = self.path_segment_ty(expr_id, seg_idx);
+            let Some(dest) = dest else {
+                return Ok(self.project_field_slot(base, &slot, read_ty));
+            };
+            let place = Place::Field {
+                base: Box::new(base),
+                field: slot.index,
+            };
+            match read_ty {
+                Some(read_ty) => self.read_at(place, &read_ty, dest.clone()),
+                None => self.assign_operand(dest.clone(), Operand::Copy(place)),
             }
-            current_place = target_place;
-            current_ty = target_ty;
+            return Ok((dest, slot.ty));
         }
 
-        // The chain's last segment read at the checker's type for it (the
-        // segments may be a method call's receiver, a prefix of the path).
-        let read_ty = match segments.len() {
-            1 => self.path_base_ty(expr_id),
-            len => self.path_segment_ty(expr_id, len - 1),
+        let ty = self.path_segment_ty(expr_id, seg_idx).ok_or_else(|| {
+            self.internal_error("the checker recorded no type for a path segment", expr_id)
+        })?;
+        let dest = match dest {
+            Some(dest) => dest,
+            None => Place::local(self.checked_temp(ty.clone())),
         };
-        match read_ty {
-            Some(read_ty) => self.read_at(current_place, &read_ty, dest),
-            None => self.assign_operand(dest, Operand::Copy(current_place)),
+        if let Some(MemberResolution::Method { callee, .. }) = resolution {
+            // A method read as a value on the way (`d.speak.to_string()`).
+            self.assign_bound_method_value(expr_id, dest.clone(), callee, Operand::Copy(base))?;
+            return Ok((dest, ty));
         }
-        Ok(())
+        if let Some(((iface_tn, iface_type_args, iface_assoc), _)) =
+            resolution.and_then(Self::virtual_field_view_of)
+        {
+            let base_local = self.operand_to_local(Operand::Copy(base), base_ty);
+            if self.try_lower_interface_field_access(
+                base_local,
+                &iface_tn,
+                &iface_type_args,
+                &iface_assoc,
+                seg,
+                &dest,
+            ) {
+                return Ok((dest, ty));
+            }
+            return Err(self.internal_error(
+                &format!("the interface a field `{seg}` was resolved through declares none"),
+                expr_id,
+            ));
+        }
+        if let RuntimeTy::Interface(tn, _, _) = &base_ty {
+            // An access TIR rejected. Loud, like the expression road.
+            return Err(self.internal_error(
+                &format!(
+                    "MIR failed to resolve field access .{seg} against interface '{}': TIR \
+                     recorded no virtual-field view for it",
+                    tn.name(),
+                ),
+                expr_id,
+            ));
+        }
+        // Dynamic map key fallback
+        let key_local = self.temp(RuntimeTy::String);
+        self.assign_constant(Place::local(key_local), Constant::String(seg.to_string()));
+        self.emit_map_call(
+            Operand::Copy(base),
+            Operand::Copy(Place::local(key_local)),
+            IndexAccess::Read(dest.clone()),
+        )?;
+        Ok((dest, ty))
+    }
+
+    /// The slot of the class the path `expr_id` holds before segment `seg_idx`
+    /// that `seg` names; `None` when it holds no class, or one without such a
+    /// field. The slot's type carries the receiver's class arguments
+    /// substituted into the declared field type, so access chained through a
+    /// generic position (`b.value.name` where `b: Box<User>`) goes on from
+    /// `User` rather than from erased runtime metadata.
+    fn path_class_slot(
+        &self,
+        expr_id: AstExprId,
+        seg_idx: usize,
+        seg: &Name,
+        base_ty: &RuntimeTy,
+    ) -> Lowered<Option<FieldSlot>> {
+        let Some((tn, class_type_args)) =
+            self.class_receiver_for_path_prefix(expr_id, seg_idx - 1, base_ty)
+        else {
+            return Ok(None);
+        };
+        let class = self.class_ref_of(&tn)?;
+        Ok(self.class_field_slot(class, seg, &class_type_args))
     }
 
     /// The enum variant value TIR typed `expr_id` as, if it typed it as one.
@@ -8982,30 +8959,6 @@ impl<'db> LoweringContext<'_, 'db> {
             .collect()
     }
 
-    /// The interface bounds of the type variables in scope for this function body, keyed by
-    /// name — the bounds analog of [`Self::enclosing_generic_params`]. Combines the function's
-    /// own + enclosing class/interface bounds (`function_in_scope_generic_param_bounds`) with
-    /// the enclosing out-of-body impl's generics' bounds (which that query does not cover), so a
-    /// `T.member` projection in a method body resolves through `T`'s declared bound instead of
-    /// erasing to `unknown`.
-    fn enclosing_generic_param_bounds(&self) -> FxHashMap<ParamTy, Vec<baml_type::Interface>> {
-        let Some(fl) = self.func_loc else {
-            return FxHashMap::default();
-        };
-        // hir_ty's one declaration-bounds road: class prefix, interface
-        // Self env, free-impl generics, own params; plus the bounds of the
-        // `let type` bindings lowered so far.
-        let mut bounds = baml_compiler2_hir_ty::lower::function_generic_bounds(self.db, fl);
-        bounds.extend(
-            self.facts
-                .bounds()
-                .iter()
-                .filter(|(param, _)| param.is_scoped())
-                .map(|(param, conjunction)| (param.clone(), conjunction.clone())),
-        );
-        bounds
-    }
-
     /// Emit `LoadType` temps for a list of type args seeding a callee frame,
     /// returning one `Operand` per arg (in order). Used by the static
     /// `default.<method>()` bypass and by inferred-type-arg call lowering.
@@ -10382,36 +10335,6 @@ impl<'db> LoweringContext<'_, 'db> {
             ));
         }
         Ok(())
-    }
-
-    /// The interface view the ladder segment after `prefix_idx` reads
-    /// `member` through. TIR's RECORDED resolution for that segment comes
-    /// first — it names the interface the access was checked against,
-    /// including a union prefix's shared interface, which no derivation from
-    /// the prefix's type can recover — then the receiver-typed derivation
-    /// off the prefix segment's (or root's) type. No erased-`RuntimeTy`
-    /// guess: a receiver with no view here is an access TIR rejected.
-    fn interface_receiver_for_path_prefix(
-        &self,
-        expr_id: AstExprId,
-        prefix_idx: usize,
-        member: &Name,
-    ) -> Option<InterfaceTypeView> {
-        if let Some((view, _)) = self.tir_path_segment_virtual_field_view(expr_id, prefix_idx + 1) {
-            return Some(view);
-        }
-        if let Some(target) = self
-            .tir_path_segment_type(expr_id, prefix_idx)
-            .and_then(|ty| self.interface_dispatch_target_for_member(ty, member))
-        {
-            return Some(target);
-        }
-        if prefix_idx == 0 {
-            return self
-                .tir_path_base_type(expr_id)
-                .and_then(|ty| self.interface_dispatch_target_for_member(ty, member));
-        }
-        None
     }
 
     /// The class the path prefix ending at `prefix_idx` denotes, with its
@@ -11847,10 +11770,7 @@ impl<'db> LoweringContext<'_, 'db> {
             AstExpr::Path(segments) if segments.len() >= 2 => {
                 let segments = segments.clone();
                 let field = segments.last().expect("checked non-empty").clone();
-                let prefix_idx = segments.len() - 2;
-                let Some(view) =
-                    self.interface_receiver_for_path_prefix(target, prefix_idx, &field)
-                else {
+                let Some((view, _index)) = self.tir_virtual_field_view(target) else {
                     return Ok(None);
                 };
                 let Some((iface, field_index)) = self.virtual_field_wire_target(&view, &field)
@@ -12541,83 +12461,35 @@ impl LoweringContext<'_, '_> {
                     ));
                 };
 
-                for (offset, seg) in segments[1..].iter().enumerate() {
-                    let seg_idx = offset + 1;
-                    let is_last = seg_idx + 1 == segments.len();
-                    if let Some((tn, class_type_args)) =
-                        self.class_receiver_for_path_prefix(expr_id, seg_idx - 1, &current_ty)
-                    {
-                        let class = self.class_ref_of(&tn)?;
-                        if let Some(slot) = self.class_field_slot(class, seg, &class_type_args) {
-                            if is_last {
-                                let receiver = self.copied_out(current_place, current_ty);
-                                current_place = Place::Field {
-                                    base: Box::new(Place::local(receiver)),
-                                    field: slot.index,
-                                };
-                                current_ty = slot.ty;
-                            } else {
-                                // A prefix of the target is read, not written.
-                                let read_ty = self.path_segment_ty(expr_id, seg_idx);
-                                (current_place, current_ty) =
-                                    self.project_field_slot(current_place, &slot, read_ty);
-                            }
-                            continue;
-                        }
-                        return Err(self.internal_error(
-                            &format!(
-                                "MIR failed to resolve assignment target .{seg} against class \
-                                 definition '{}': the class declares no such field",
-                                tn.name()
-                            ),
-                            expr_id,
-                        ));
-                    }
-                    // A non-final prefix segment of an assignment target is read, not
-                    // written (e.g. `self.output.x = 5` inside an interface default
-                    // method where `self` is `TypeVar(Self)` bounded by an interface
-                    // declaring field `output`). Project through virtual field access
-                    // into a temporary local, matching `lower_multi_segment_path_as_field_chain`.
-                    if !is_last
-                        && let Some((iface_tn, iface_type_args, iface_assoc)) =
-                            self.interface_receiver_for_path_prefix(expr_id, seg_idx - 1, seg)
-                    {
-                        let target_ty =
-                            self.path_segment_ty(expr_id, seg_idx).ok_or_else(|| {
-                                self.internal_error(
-                                    "the checker recorded no type for a path segment",
-                                    expr_id,
-                                )
-                            })?;
-                        let target_place = Place::local(self.checked_temp(target_ty.clone()));
-                        let base_local = self.operand_to_local(
-                            Operand::Copy(current_place.clone()),
-                            current_ty.clone(),
-                        );
-                        if self.try_lower_interface_field_access(
-                            base_local,
-                            &iface_tn,
-                            &iface_type_args,
-                            &iface_assoc,
-                            seg,
-                            &target_place,
-                        ) {
-                            current_place = target_place;
-                            current_ty = target_ty;
-                            continue;
-                        }
-                    }
-                    // TIR rejects `.seg` assignment on every non-class base;
+                // The prefix of the target is read; only its last member is
+                // written, in the object the prefix holds now.
+                let last = segments.len() - 1;
+                for seg_idx in 1..last {
+                    (current_place, current_ty) = self.read_path_member(
+                        expr_id,
+                        seg_idx,
+                        &segments[seg_idx],
+                        (current_place, current_ty),
+                        None,
+                    )?;
+                }
+                let field = &segments[last];
+                let Some(slot) = self.path_class_slot(expr_id, last, field, &current_ty)? else {
+                    // TIR rejects `.field` assignment on every non-class base;
                     // see `lower_member_access_with_base`.
                     return Err(self.internal_error(
                         &format!(
-                            "MIR failed to resolve assignment target .{seg} on \
+                            "MIR failed to resolve assignment target .{field} on \
                              `{current_ty:?}`: TIR recorded no resolution for it"
                         ),
                         expr_id,
                     ));
-                }
-                Ok(current_place)
+                };
+                let receiver = self.copied_out(current_place, current_ty);
+                Ok(Place::Field {
+                    base: Box::new(Place::local(receiver)),
+                    field: slot.index,
+                })
             }
             AstExpr::MemberAccess { base, member } => {
                 let base_id = *base;
