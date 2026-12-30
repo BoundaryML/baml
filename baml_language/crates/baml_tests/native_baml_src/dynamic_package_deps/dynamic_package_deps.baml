@@ -23,6 +23,26 @@ function host_describe(r: HostRecord) -> string throws never {
     `${r.label}:${m}:${r.score + HOST_SEED}`
 }
 
+interface HostTagged {
+    function tag(self) -> string throws never
+}
+
+class HostCrate<T> {
+    item: T,
+}
+
+implements HostTagged for HostCrate<string | int[] | HostRecord | map<string, int> | HostMode> {
+    function tag(self) -> string throws never {
+        match (self.item) {
+            let s: string => "string " + s,
+            let xs: int[] => "ints " + xs.length().to_string(),
+            let r: HostRecord => "record " + r.label,
+            let m: map<string, int> => "map " + m.length().to_string(),
+            let _: HostMode => "mode",
+        }
+    }
+}
+
 // ----------------------------------------------------------------------------
 // 1. Multi-level transitive chain across nested namespaces (leaf -> mid -> top -> app)
 // ----------------------------------------------------------------------------
@@ -424,4 +444,92 @@ test "failing dynamic package init throws and rolls back cleanly" {
         `,
     });
     assert.equal(ok_pkg.get_function<() -> int>("root.value")(), 99)
+}
+
+// ----------------------------------------------------------------------------
+// 7. Impls on a type that holds a union, found by the pattern both sides wrote
+// ----------------------------------------------------------------------------
+
+test "impls whose target holds a union are called from another package" {
+    let shapes = reflect.Package.compile({
+        "shapes.baml": `
+            class Dot { x: int }
+            enum Hue { Red, Blue }
+            interface Named {
+                function name(self) -> string throws never
+            }
+            class Slot<T> { item: T }
+            implements Named for Slot<Hue | bool | Dot[] | map<string, Dot> | string> {
+                function name(self) -> string throws never {
+                    match (self.item) {
+                        let _: Hue => "hue",
+                        let b: bool => "bool " + b.to_string(),
+                        let ds: Dot[] => "dots " + ds.length().to_string(),
+                        let _: map<string, Dot> => "map",
+                        let s: string => "string " + s,
+                    }
+                }
+            }
+        `,
+    });
+    let user = reflect.Package.compile(
+        {
+            "user.baml": `
+                function of_dynamic() -> string throws never {
+                    let slot = shapes.Slot<string | map<string, shapes.Dot> | shapes.Dot[] | bool | shapes.Hue> {
+                        item: [shapes.Dot { x: 1 }, shapes.Dot { x: 2 }],
+                    };
+                    slot.name()
+                }
+                function of_host() -> string throws never {
+                    let held = host.dynamic_package_deps.HostCrate<
+                        host.dynamic_package_deps.HostMode
+                        | map<string, int>
+                        | host.dynamic_package_deps.HostRecord
+                        | int[]
+                        | string
+                    > { item: [4, 5, 6] };
+                    held.tag()
+                }
+            `,
+        },
+        packages = { "shapes": shapes, "host": reflect.Package.root() },
+    );
+    assert.equal(user.get_function<() -> string>("root.of_dynamic")(), "dots 2");
+    assert.equal(user.get_function<() -> string>("root.of_host")(), "ints 3")
+}
+
+// ----------------------------------------------------------------------------
+// 8. Structural hashing, which reaches `DefaultHasher` without importing it
+// ----------------------------------------------------------------------------
+
+test "dynamic package hashes class map keys and values like the host" {
+    let pkg = reflect.Package.compile({
+        "hashing.baml": `
+            class Key { id: int, tags: string[] }
+            function lookup() -> string throws never {
+                let m: map<Key, string> = {};
+                m[Key { id: 1, tags: ["a"] }] = "one";
+                m[Key { id: 2, tags: ["b"] }] = "two";
+                m[Key { id: 1, tags: ["a"] }] = "uno";
+                m.length().to_string()
+                    + (m.get(Key { id: 1, tags: ["a"] }) ?? "none")
+                    + (m.get(Key { id: 3, tags: [] }) ?? "none")
+            }
+        `,
+    });
+    assert.equal(pkg.get_function<() -> string>("root.lookup")(), "2unonone");
+
+    let digests = reflect.Package.compile({
+        "digest.baml": `
+            function digest(xs: int[]) -> int throws never {
+                let state = baml.hash.DefaultHasher.new();
+                xs.hash(state);
+                state.finish()
+            }
+        `,
+    });
+    let state = baml.hash.DefaultHasher.new();
+    [1, 2, 3].hash(state);
+    assert.equal(digests.get_function<(int[]) -> int>("root.digest")([1, 2, 3]), state.finish())
 }
