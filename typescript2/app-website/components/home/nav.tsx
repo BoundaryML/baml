@@ -8,9 +8,6 @@ import { PlatformMenu } from './nav-menu';
 import { Socials } from './nav-socials';
 import { WRAP } from './ui';
 
-/** The early access banner and the nav bar. The two stay pinned together by default. The homepage
- *  passes `pinBanner={false}`: its banner scrolls away with the page and only the bar stays pinned,
- *  which leaves more of a long page's window for reading. */
 export default async function Nav({
   pinBanner = true,
 }: {
@@ -28,15 +25,12 @@ export default async function Nav({
   const banner = <EarlyAccessBanner sessions={sessions} />;
   return (
     <>
-      {/* Outside the pinned bar, the banner keeps the bar's section name, so its clicks are still
-          recorded under "nav". */}
       {!pinBanner && <div {...section('nav')}>{banner}</div>}
       <NavBar>{pinBanner && banner}</NavBar>
     </>
   );
 }
 
-/** The pinned bar, with anything pinned above it passed as children. */
 function NavBar({ children }: { children: ReactNode }) {
   return (
     <header
@@ -59,7 +53,6 @@ function NavBar({ children }: { children: ReactNode }) {
           </Link>
           <div className="flex items-center gap-4 sm:gap-6">
             <PlatformMenu />
-            {/* Adopt is in the Platform menu. The bar keeps the two links a visitor acts on. */}
             <Link
               className="tap whitespace-nowrap text-body hover:text-ink transition-colors"
               href="/pricing"
@@ -70,8 +63,6 @@ function NavBar({ children }: { children: ReactNode }) {
               className="tap whitespace-nowrap text-body hover:text-ink transition-colors"
               href="/quickstart"
             >
-              {/* "BAML" shows where the bar has room for it: not on the narrowest phones, and not
-                  between sm and md, where the wordmark and the counts come in beside it. */}
               <span className="hidden min-[360px]:inline sm:hidden md:inline">
                 BAML{' '}
               </span>
@@ -90,8 +81,6 @@ function NavBar({ children }: { children: ReactNode }) {
   );
 }
 
-// The counts beside the marks, rounded. Update them by hand as they grow: the repository's GitHub
-// stars, the Discord server's members, and the YouTube channel's subscribers.
 export const STARS = '9.5k';
 const MEMBERS = '2.7k';
 const SUBSCRIBERS = '9.1k';

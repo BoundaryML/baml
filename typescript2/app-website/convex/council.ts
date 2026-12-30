@@ -19,7 +19,6 @@ export const checkPassword = query({
   },
 });
 
-// Store one Sheep Council registry submission.
 export const submit = mutation({
   // The newer fields are OPTIONAL args so older deployed form versions (which
   // don't send them yet) keep working through the deploy window. The form

@@ -1,13 +1,9 @@
 import { Phase } from './phase';
 
-// What's coming, as five rows: the feature, where it stands, and one line on what it does. Furthest
-// along first. The figure for each one is in ./improve.tsx, which the homepage no longer mounts:
-// unshipped work shouldn't take more room than the call to action that follows it.
 const ROADMAP: {
   link?: { href: string; label: string };
   name: string;
   says: string;
-  // Filled marks something that runs today; hollow, something still on paper.
   started: boolean;
   status: string;
 }[] = [
@@ -52,7 +48,6 @@ const ROADMAP: {
   },
 ];
 
-/** The Improve phase: everything coming next, one row each. */
 export default function Roadmap() {
   return (
     <Phase heading="More things to look forward to." id="improve" soon>

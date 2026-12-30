@@ -76,7 +76,6 @@ export const CodeMirrorViewer = ({
                 from: d.from,
                 message: d.message,
                 severity: d.severity,
-                // seems to be off by one after adding the copilot extension?
                 to: d.to - 1,
               };
             });
@@ -89,15 +88,6 @@ export const CodeMirrorViewer = ({
       );
     }
     if (lang === 'python') {
-      // use ruff wasm here
-      // return linter(
-      //   (view) => {
-      //     const doc = view.state.doc;
-      //     const res = ruffW;
-      //     return diags;
-      //   },
-      //   { delay: 200 }
-      // );
     }
     return [];
   }, [store, lang]);
@@ -107,7 +97,6 @@ export const CodeMirrorViewer = ({
   const [extensions, setExtensions] = useState<Extension[]>([]);
 
   useEffect(() => {
-    // const interval = setInterval(() => {
     if (ref.current?.view?.contentDOM) {
       const line = ref.current.view.state.doc.lineAt(
         ref.current.view.state.doc.length,
@@ -118,15 +107,7 @@ export const CodeMirrorViewer = ({
           selection: { anchor: line.from, head: undefined },
         });
       }
-
-      // // Scroll to the bottom of the container
-      // containerRef.current.contentDOM.scrollIntoView({
-      //   behavior: "smooth",
-      // });
     }
-    // }, 1000); // Adjust the interval time (in milliseconds) as needed
-
-    // return () => clearInterval(interval); // Clean up the interval on component unmount
   }, [fileContent, ref, shouldScrollDown]);
 
   useEffect(() => {
@@ -146,7 +127,6 @@ export const CodeMirrorViewer = ({
           };
           const baml_dir = '/baml_client';
           let generated_files_paths: string[] = [];
-          // I dont think we need to update fsmap..
           if (generatedFiles) {
             generated_files_paths = generatedFiles.map(
               (f) => baml_dir + '/' + f.path,
@@ -246,9 +226,7 @@ export const CodeMirrorViewer = ({
     }
   }, [fileContent.code, lang, makeLinter, compartment]);
 
-  const handleReset = () => {
-    // setActualFileContent(file_content);
-  };
+  const handleReset = () => {};
 
   const handleSave = () => {
     console.log('Saving changes...');
@@ -280,34 +258,6 @@ export const CodeMirrorViewer = ({
           value={fileContent.code}
           width="100%"
         />
-        {/* {modified && (
-          <>
-            <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-40 bg-gradient-to-t from-white to-transparent" />
-            <div className="absolute bottom-10 left-0 right-0 flex justify-center">
-              <div className="flex items-center gap-2 rounded-full bg-white px-4 py-2 shadow-lg">
-                <AlertTriangle className="h-4 w-4 text-yellow-500" />
-                <span className="text-sm font-medium">Unsaved Changes</span>
-                <div className="ml-2 flex items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={handleReset}
-                    className="h-8 px-4"
-                  >
-                    Reset
-                  </Button>
-                  <Button
-                    size="sm"
-                    onClick={handleSave}
-                    className="h-8 bg-black px-4 text-white hover:bg-black/90"
-                  >
-                    Save
-                  </Button>
-                </div>
-              </div>
-            </div>
-          </>
-        )} */}
       </div>
     </div>
   );
