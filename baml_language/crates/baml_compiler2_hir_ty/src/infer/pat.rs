@@ -1400,30 +1400,34 @@ impl<'db> InferenceContext<'db> {
     /// implementation of it. A path that names nothing is reported by the
     /// lowering.
     fn class_head_fits(&self, path: &[Name], ty: &Ty) -> bool {
-        match self.pattern_head(path) {
+        let tested = match self.pattern_head(path) {
             Some(Definition::Class(class)) => {
-                let tested = crate::lower::class_qualified_name(self.db, class);
-                matches!(ty.kind(), InferTy::Class(name, _) if *name == tested)
+                let name = crate::lower::class_qualified_name(self.db, class);
+                let params = crate::lower::class_generic_frame(self.db, class);
+                crate::lower::class_ty(self.lang(), name, vec![Ty::error(); params.len()])
             }
             Some(Definition::TypeAlias(alias)) => {
-                let value = Ty::from_plain(&crate::lower::type_alias_value(self.db, alias));
-                match (self.expand_alias_ty(&value).kind(), ty.kind()) {
-                    (InferTy::Class(tested, _), InferTy::Class(name, _)) => name == tested,
-                    (InferTy::Class(..), _) => false,
-                    _ => true,
-                }
+                let value = crate::lower::type_alias_value(self.db, alias);
+                self.expand_alias_ty(&Ty::from_plain(&value))
             }
             Some(Definition::Interface(interface)) => {
                 let short = path.last().expect("type paths are never empty");
                 let name = self
                     .lower
                     .qualify_definition(Definition::Interface(interface), short);
-                matches!(ty.kind(), InferTy::Interface(..))
+                return matches!(ty.kind(), InferTy::Interface(..))
                     || crate::impls::interface_default_impl(self.db, &name).is_some()
                     || crate::impls::is_compare_interface(self.db, &name)
-                    || !crate::impls::impl_candidates(self.db, ty, &name).is_empty()
+                    || !crate::impls::impl_candidates(self.db, ty, &name).is_empty();
             }
-            Some(_) | None => true,
+            Some(_) | None => return true,
+        };
+        match (tested.kind(), ty.kind()) {
+            (InferTy::Class(tested, _), InferTy::Class(name, _)) => tested == name,
+            // An implementor of it, whatever else the interface holds.
+            (InferTy::Class(..), InferTy::Interface(..)) => !self.provably_disjoint(ty, &tested),
+            (InferTy::Class(..), _) => false,
+            _ => true,
         }
     }
 
