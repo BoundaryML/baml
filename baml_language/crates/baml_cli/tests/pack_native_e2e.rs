@@ -3,6 +3,8 @@
 
 mod common;
 
+#[path = "common/json_args_cases.rs"]
+mod json_args_cases;
 #[path = "common/native.rs"]
 mod native;
 
@@ -95,6 +97,24 @@ function main(name: string, times: int = 2, excited: bool = false) -> string thr
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Linx3!");
+}
+
+/// The same table as `pack_wasm_e2e::json_args_match_native`.
+#[test]
+fn pack_native_json_args_cases() {
+    let built = ensure_native_built();
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("app.baml");
+    fs::write(&src, json_args_cases::SOURCE).unwrap();
+    let bin = tmp.path().join("app");
+    let mut args = vec!["build", "--file", src.to_str().unwrap()];
+    args.extend(json_args_cases::FUNCTIONS.iter().flat_map(|f| ["-f", *f]));
+    args.extend(["-o", bin.to_str().unwrap()]);
+    let out = baml_cli_cmd(&built.baml_cli, &args).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    json_args_cases::check_all(|function, json| {
+        run_native_binary(&bin, &[function, "--json-args", json])
+    });
 }
 
 #[test]
