@@ -1536,15 +1536,11 @@ fn render_with_frame_indices(
         .render_with(spelling)
 }
 
-/// The codegen-lockstep NATIVE KEY for a builtin body: the dot-free
-/// `{iface as written}$for${target as written}` scheme that
-/// `baml_builtins2_codegen::extract` produces byte-for-byte for its dispatch
-/// tables and sys-op paths, with a written `root.` spelled as the package
-/// ([`baml_base::native_key_spelling`], shared with the extractor). This is a
-/// KEY, not a name — `Function.name` renders the canonical
-/// `<(target as iface)>` display form ([`definition_display_name`]) — so the
-/// written-form dependence here is confined to the attach boundary the
-/// codegen already owns.
+/// The NATIVE KEY for a builtin body: the dot-free
+/// `{iface as written}$for${target as written}` scheme, with a written
+/// `root.` spelled as the package ([`baml_base::native_key_spelling`]). This
+/// is a KEY, not a name — `Function.name` renders the canonical
+/// `<(target as iface)>` display form ([`definition_display_name`]).
 pub fn native_key_for<'db>(
     db: &'db dyn crate::Db,
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
@@ -1555,8 +1551,7 @@ pub fn native_key_for<'db>(
     };
     let pkg_info = file_package(db, func_loc.file(db));
     // A native body is the standard library's own: its package is a language
-    // package, keyed by its fixed name — the one the codegen extractor keys
-    // the same body under.
+    // package, keyed by its fixed name.
     let package = Name::new(
         lang_roots(db)
             .package_of(pkg_info.root)
@@ -1576,9 +1571,8 @@ pub fn native_key_for<'db>(
         Some(MethodOwner::Interface(iface_loc)) => interface_data(db, iface_loc).name.clone(),
         Some(MethodOwner::Impl(impl_loc)) => {
             let block = impl_block_data(db, impl_loc);
-            // An in-body block's natives are keyed by its class's name (the
-            // codegen extractor keys them with the class); a free block's by
-            // its written for-target.
+            // An in-body block's natives are keyed by its class's name; a
+            // free block's by its written for-target.
             let for_display = match impl_enclosing_class(db, impl_loc) {
                 Some(class) if block.origin == baml_compiler2_ast::ImplOrigin::InBody => {
                     class_data(db, class).name.to_string()
@@ -17585,10 +17579,6 @@ pub fn is_model_invoke<'db>(db: &'db dyn crate::Db, func_loc: FunctionLoc<'db>) 
 /// (see `receiver_class_type_arg_operands`), so they occupy real operand
 /// slots and count in its arity, or `ScheduleFuture` drains the wrong window
 /// off the stack.
-///
-/// Must stay in lockstep with `baml_builtins2_codegen`'s
-/// `fn_only_generic_count`, which decides how many type-arg slots the
-/// generated glue reads back.
 pub(crate) fn io_type_slots<'db>(db: &'db dyn crate::Db, func_loc: FunctionLoc<'db>) -> usize {
     if !is_io_function(db, DeclRef::Source(func_loc)) {
         return 0;

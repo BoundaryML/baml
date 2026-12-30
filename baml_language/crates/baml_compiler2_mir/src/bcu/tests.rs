@@ -15,7 +15,11 @@ use baml_bcu::{
     BcuFileId, BcuModule, BcuSpan, FuncId, FuncKey, GlobalId, LocalTypeDecl, TableEntry, TypeDefId,
     mir as bcu_mir,
 };
-use baml_compiler2_hir::item_data::{file_functions, function_data, is_required_interface_method};
+use baml_compiler2_hir::{
+    contributions::Definition,
+    item_data::{file_functions, function_data, is_required_interface_method},
+    package::package_items,
+};
 use baml_compiler2_hir_ty::package_interface::interface_digest;
 use baml_type::wire::{DepSlot, Dependencies, Locator};
 use rustc_hash::FxHashMap;
@@ -23,7 +27,7 @@ use salsa::Setter;
 
 use super::{
     BcuLookup, BcuResolver, ResolvedFunc,
-    lower::{build_package_local_with_mode, inline_package_with_mode},
+    lower::{PANIC_AND_ERROR_CLASSES, build_package_local_with_mode, inline_package_with_mode},
     lower_package, lower_package_local,
 };
 use crate::OptLevel;
@@ -523,6 +527,46 @@ fn verify_bcu_module(
             "[{pkg_label}] $init GlobalInitializer calls must match global_init_order"
         );
     }
+}
+
+/// A class added to `baml.panics` or `baml.errors` must be given a decision in
+/// [`PANIC_AND_ERROR_CLASSES`], and one renamed or removed must leave it.
+#[test]
+fn every_stdlib_panic_and_error_class_is_in_the_table() {
+    let (db, stdlib_roots) = BridgeTestDb::new_with_stdlib();
+    let (_, baml) = stdlib_roots
+        .iter()
+        .find(|(name, _)| name == baml_base::LangPackage::Baml.manifest_name())
+        .expect("the stdlib has a `baml` package");
+    let items = package_items(&db, *baml);
+
+    let mut declared = Vec::new();
+    for namespace in ["panics", "errors"] {
+        let classes: Vec<String> = items.namespaces[&vec![Name::new(namespace)]]
+            .types
+            .iter()
+            .filter(|(_, definition)| matches!(definition, Definition::Class(_)))
+            .map(|(name, _)| format!("baml.{namespace}.{name}"))
+            .collect();
+        assert!(
+            !classes.is_empty(),
+            "no classes found in `baml.{namespace}`"
+        );
+        declared.extend(classes);
+    }
+    let listed: Vec<String> = PANIC_AND_ERROR_CLASSES
+        .iter()
+        .map(|(item, _)| item.to_string())
+        .collect();
+
+    let missing: Vec<&String> = declared.iter().filter(|c| !listed.contains(c)).collect();
+    let stale: Vec<&String> = listed.iter().filter(|c| !declared.contains(c)).collect();
+    assert!(
+        missing.is_empty() && stale.is_empty(),
+        "`PANIC_AND_ERROR_CLASSES` in `baml_compiler2_mir/src/bcu/lower.rs` does not match the stdlib\n\
+         stdlib classes missing from the table: {missing:?}\n\
+         table entries with no stdlib class: {stale:?}"
+    );
 }
 
 #[test]
