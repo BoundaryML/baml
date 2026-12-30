@@ -26,6 +26,16 @@ You are working in a BEP (BAML Enhancement Proposal) repository. Use the \`./bep
 
 \`<ref>\` is a BEP number (e.g. \`41\`) or slug (e.g. \`my-feature\` for \`BEP-?-my-feature\`).
 
+## Auth
+
+Write commands need \`BEP_API_TOKEN\` and \`./bep bcs\` commands need \`BCS_TOKEN\`. Some users store them in Infisical (project \`bdd280e2-259c-4750-9b16-a8597a67214c\`, env \`dev-humans\`, with local overrides for personal API tokens):
+
+\`\`\`bash
+infisical run --projectId=bdd280e2-259c-4750-9b16-a8597a67214c --env=dev-humans -- ./bep <command>
+\`\`\`
+
+For other users, check their environment/machine (or have them generate tokens at \`/profile\` and \`/bcs/token\`).
+
 ## What to do
 
 If \`$ARGUMENTS\` is a number, read that BEP's README.md and ask what the user wants to change.
