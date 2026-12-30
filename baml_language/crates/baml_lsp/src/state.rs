@@ -241,24 +241,6 @@ pub struct DiagnosticCandidate {
     pub referenced: Vec<ReferencedFile>,
 }
 
-impl DiagnosticCandidate {
-    /// Whether any file of the root carries an error: the host's build
-    /// pipeline does not attempt emit for such a candidate. It covers the
-    /// root's own files; `get_bytecode` checks the whole world before it
-    /// emits.
-    pub fn has_errors(&self) -> bool {
-        self.files
-            .iter()
-            .flat_map(|file| &file.diagnostics)
-            .any(|diagnostic| {
-                matches!(
-                    diagnostic.severity,
-                    baml_db::baml_compiler_diagnostics::Severity::Error
-                )
-            })
-    }
-}
-
 #[derive(Debug)]
 pub struct CandidateFile {
     pub file_id: baml_base::FileId,
@@ -565,10 +547,6 @@ impl GlobalState {
     /// The owner's event queue (drained by the host's loop).
     pub fn events(&self) -> &crossbeam_channel::Receiver<OwnerEvent> {
         &self.events
-    }
-
-    pub fn revision(&self) -> SourceRevision {
-        self.revision
     }
 
     pub fn roots(&self) -> &Arc<RootsView> {

@@ -1,10 +1,6 @@
 //! Arena storage and the traits the derive macros implement.
 
-use std::{
-    marker::PhantomData,
-    num::NonZeroU32,
-    ops::{Index, Range},
-};
+use std::{marker::PhantomData, num::NonZeroU32, ops::Index};
 
 use text_size::TextSize;
 
@@ -95,10 +91,6 @@ impl TokenRange {
 
     pub fn is_empty(self) -> bool {
         self.start == self.end
-    }
-
-    pub fn as_range(self) -> Range<TokenIdx> {
-        self.start..self.end
     }
 
     /// Every token index in the range.

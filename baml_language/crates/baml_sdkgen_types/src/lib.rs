@@ -3,7 +3,6 @@
 //! Union / Optional / Null invariance guaranteed
 
 pub use baml_type::json_tags;
-mod errors;
 mod generator_fields;
 mod interface_methods;
 mod naming;
@@ -20,7 +19,6 @@ mod union_names;
 mod union_order;
 pub use baml_base::dependency_root_segments;
 pub use baml_type::ClassCrossing;
-pub use errors::*;
 pub use generator_fields::*;
 pub use interface_methods::*;
 pub use naming::{Candidate, Case, allocate_distinct, allocate_one};

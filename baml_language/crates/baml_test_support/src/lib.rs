@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use baml_db::{ProjectDatabase, stdlib_prefix::decode_artifact, testing};
 pub use baml_db::{
     stdlib_prefix::{OptLevel, StdlibPrefix},
-    testing::{assert_no_diagnostic_errors, assert_no_user_diagnostic_errors, check_user_files},
+    testing::{assert_no_diagnostic_errors, check_user_files},
 };
 
 #[path = "../build_stdlib_prefix_config.rs"]

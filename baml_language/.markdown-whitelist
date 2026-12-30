@@ -18,9 +18,6 @@ sdk_tests/crates/parity_analysis.md
 # Test instructions
 TEST_INSTRUCTIONS.md
 
-# Type simplification test cases
-crates/baml_type/tests/simplify_sap_tests.md
-
 # Architecture
 ARCHITECTURE.md
 crates/baml_builtins2/STDLIB_RUBRIC.md

@@ -210,38 +210,6 @@ impl WorldHasErrors {
     pub fn errors(&self) -> &[Diagnostic] {
         &self.errors
     }
-
-    /// One line a build status can show: the first error with where it is,
-    /// and how many more there are. A surface without a diagnostics list
-    /// for the world's other files (a playground showing its root's files)
-    /// otherwise has nothing to point the user at.
-    pub fn summary(&self, db: &ProjectDatabase) -> String {
-        let (first, rest) = self
-            .errors
-            .split_first()
-            .unwrap_or_else(|| unreachable!("a world is refused only for an error"));
-        let mut sources = std::collections::HashMap::new();
-        let mut file_paths = std::collections::HashMap::new();
-        if let Some(span) = first.primary_span()
-            && let Some(path) = db.file_id_to_path(span.file_id)
-        {
-            if let Some(file) = db.get_file(path) {
-                sources.insert(span.file_id, file.written_text(db).to_string());
-            }
-            file_paths.insert(span.file_id, path.clone());
-        }
-        let line = baml_compiler_diagnostics::render_diagnostic(
-            first,
-            &sources,
-            &file_paths,
-            &baml_compiler_diagnostics::RenderConfig::concise(),
-        );
-        match rest.len() {
-            0 => line,
-            1 => format!("{line} (and 1 more error)"),
-            more => format!("{line} (and {more} more errors)"),
-        }
-    }
 }
 
 impl std::fmt::Display for WorldHasErrors {
@@ -272,21 +240,6 @@ pub enum CompileProgramError {
     /// has no compiled output in the store, so nothing can stand in the
     /// program for it.
     ServedWithoutOutput { package: Name },
-}
-
-impl CompileProgramError {
-    /// The message a build status shows: a refused world's first error and
-    /// where it is (see [`WorldHasErrors::summary`]), any other failure as
-    /// it displays.
-    pub fn describe(&self, db: &ProjectDatabase) -> String {
-        match self {
-            Self::WorldHasErrors(refused) => refused.summary(db),
-            Self::Emit(_)
-            | Self::MirLink(_)
-            | Self::Artifact(_)
-            | Self::ServedWithoutOutput { .. } => self.to_string(),
-        }
-    }
 }
 
 impl std::fmt::Display for CompileProgramError {

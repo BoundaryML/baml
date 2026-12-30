@@ -850,13 +850,6 @@ impl Tokens {
         })
     }
 
-    /// Whether `idx` follows the previous token with no trivia between them.
-    /// (Tokens cover the text contiguously, so "adjacent" can only mean
-    /// "nothing but another significant token before it".)
-    pub fn joined_to_prev(&self, idx: TokenIdx) -> bool {
-        idx.0 > 0 && !self.kind(TokenIdx(idx.0 - 1)).is_trivia()
-    }
-
     pub fn prev_significant(&self, idx: TokenIdx) -> Option<TokenIdx> {
         (0..idx.0)
             .rev()

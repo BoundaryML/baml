@@ -33,11 +33,6 @@ impl RtImport {
             .find(|imp| imp.symbol == name)
             .map(|imp| imp.id)
     }
-
-    /// Descriptor for this runtime function.
-    pub const fn function(self) -> &'static RuntimeImport {
-        self.entry()
-    }
 }
 
 // Not derived: a derived enum tag is one byte, which >255 functions would outgrow.

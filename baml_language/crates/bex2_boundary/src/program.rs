@@ -52,10 +52,6 @@ pub type TypeId = u32;
 
 /// Qualified name of the class whose instances hold a host value.
 pub const HOST_VALUE_CLASS: &str = "baml.host.Value";
-/// Qualified name of the class a host error becomes.
-pub const HOST_CALLABLE_CLASS: &str = "baml.errors.HostCallable";
-/// Qualified name of the panic a host reply the library cannot accept becomes.
-pub const CONTRACT_VIOLATION_CLASS: &str = "baml.panics.HostContractViolation";
 
 /// A declared type, as the byte format sees it (flat unions, one optional).
 #[derive(Clone, Debug, PartialEq)]
@@ -746,15 +742,6 @@ impl Program {
         let mut order: Vec<usize> = (0..members.len()).collect();
         order.sort_by(|&a, &b| self.cmp_canonical(&members[a], &members[b]));
         order
-    }
-
-    /// The canonical position of the member written at `written` among
-    /// `members`.
-    pub fn canonical_position(&self, members: &[Ty], written: usize) -> usize {
-        self.canonical_order(members)
-            .iter()
-            .position(|&i| i == written)
-            .unwrap_or(written)
     }
 
     /// The structural, total order of union members (README, "Union member

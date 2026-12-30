@@ -229,9 +229,4 @@ impl ProgramDescriptor {
         let words = unsafe { core::slice::from_raw_parts(addr, needed) };
         Self::from_words(words)
     }
-
-    /// Whether the module is a dynamically loaded package.
-    pub const fn is_dynamic(&self) -> bool {
-        self.flags & PD_FLAG_DYNAMIC != 0
-    }
 }

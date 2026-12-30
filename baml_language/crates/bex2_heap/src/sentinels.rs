@@ -115,12 +115,6 @@ impl Sentinels {
             type_type,
         }
     }
-
-    /// Returns the backing [`PackageArena`] pointer holding these sentinels.
-    #[inline]
-    pub const fn arena(&self) -> ThinPtr<PackageArena> {
-        self.arena
-    }
 }
 
 impl Default for Sentinels {

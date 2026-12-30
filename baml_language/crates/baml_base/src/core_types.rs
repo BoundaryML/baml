@@ -324,15 +324,6 @@ impl MediaKind {
     /// implements: the type a value of any kind fits.
     pub const INTERFACE_NAME: &'static str = "baml.media.Media";
 
-    /// Tag value used in the BEP-038 `{ kind, source, value, mime }` JSON
-    /// shape. `Generic` collapses to `"media"` (any media subtype).
-    pub fn tag_str(self) -> &'static str {
-        match self.concrete() {
-            Some(kind) => kind.tag_str(),
-            None => "media",
-        }
-    }
-
     /// The one kind this type names, or `None` for `Generic`.
     pub const fn concrete(self) -> Option<ConcreteMediaKind> {
         match self {
@@ -342,11 +333,6 @@ impl MediaKind {
             MediaKind::Pdf => Some(ConcreteMediaKind::Pdf),
             MediaKind::Generic => None,
         }
-    }
-
-    /// Whether a media value of kind `value` inhabits this media type.
-    pub fn admits(self, value: ConcreteMediaKind) -> bool {
-        self.concrete().is_none_or(|kind| kind == value)
     }
 }
 
@@ -395,44 +381,6 @@ impl ConcreteMediaKind {
             ConcreteMediaKind::Pdf => crate::lang_item!(Baml: media.Pdf),
         }
     }
-
-    /// [`Self::wrapper_class`] as a wire name (`baml.media.Image`): how a
-    /// host spells the class. Single source of truth for the kind ↔
-    /// wrapper-class-name mapping, together with
-    /// [`ConcreteMediaKind::from_wrapper_class_name`]. Consumers must resolve
-    /// wrapper class names through these instead of local string matches.
-    pub const fn wrapper_class_name(self) -> &'static str {
-        match self {
-            ConcreteMediaKind::Image => "baml.media.Image",
-            ConcreteMediaKind::Audio => "baml.media.Audio",
-            ConcreteMediaKind::Video => "baml.media.Video",
-            ConcreteMediaKind::Pdf => "baml.media.Pdf",
-        }
-    }
-
-    /// The kind a MIME type names by its top-level type (`image/png` is an
-    /// image, `application/pdf` a PDF); `None` when it names none of them.
-    pub fn of_mime(mime: &str) -> Option<Self> {
-        let mime = mime.trim().to_ascii_lowercase();
-        if mime == "application/pdf" {
-            return Some(ConcreteMediaKind::Pdf);
-        }
-        match mime.split_once('/')?.0 {
-            "image" => Some(ConcreteMediaKind::Image),
-            "audio" => Some(ConcreteMediaKind::Audio),
-            "video" => Some(ConcreteMediaKind::Video),
-            _ => None,
-        }
-    }
-
-    /// Inverse of [`ConcreteMediaKind::wrapper_class_name`]: the media kind
-    /// carried by a stdlib media wrapper class, or `None` for any other class
-    /// name.
-    pub fn from_wrapper_class_name(name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|kind| kind.wrapper_class_name() == name)
-    }
 }
 
 impl From<ConcreteMediaKind> for MediaKind {
@@ -449,49 +397,6 @@ impl From<ConcreteMediaKind> for MediaKind {
 impl fmt::Display for ConcreteMediaKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.tag_str())
-    }
-}
-
-#[cfg(test)]
-mod media_kind_tests {
-    use super::{ConcreteMediaKind, MediaKind};
-
-    #[test]
-    fn wrapper_class_name_round_trips() {
-        for kind in ConcreteMediaKind::ALL {
-            let name = kind.wrapper_class_name();
-            assert_eq!(ConcreteMediaKind::from_wrapper_class_name(name), Some(kind));
-            // The identity and the wire name spell one declaration.
-            assert_eq!(kind.wrapper_class().to_string(), name);
-        }
-        assert_eq!(
-            ConcreteMediaKind::from_wrapper_class_name("baml.media.File"),
-            None
-        );
-        assert_eq!(
-            ConcreteMediaKind::from_wrapper_class_name("user.Image"),
-            None
-        );
-    }
-
-    #[test]
-    fn a_concrete_kind_is_the_type_of_its_own_name() {
-        for kind in ConcreteMediaKind::ALL {
-            assert_eq!(MediaKind::from(kind).concrete(), Some(kind));
-            assert_eq!(MediaKind::from(kind).tag_str(), kind.tag_str());
-        }
-        assert_eq!(MediaKind::Generic.concrete(), None);
-        assert_eq!(MediaKind::Generic.tag_str(), "media");
-    }
-
-    #[test]
-    fn generic_admits_every_kind_and_a_kind_admits_itself() {
-        for value in ConcreteMediaKind::ALL {
-            assert!(MediaKind::Generic.admits(value));
-            for ty in ConcreteMediaKind::ALL {
-                assert_eq!(MediaKind::from(ty).admits(value), ty == value);
-            }
-        }
     }
 }
 
@@ -535,16 +440,4 @@ impl fmt::Display for Literal {
             Literal::Bool(b) => write!(f, "{b}"),
         }
     }
-}
-
-/// Module identifier (for multi-file support)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ModuleId(u32);
-
-/// Severity level for diagnostics
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Severity {
-    Error,
-    Warning,
-    Info,
 }

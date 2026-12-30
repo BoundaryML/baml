@@ -78,19 +78,6 @@ impl TaggedTypeName {
         Self { tag, name }
     }
 
-    /// A spelling with no identity yet: what a boundary that has only a name
-    /// (a host's wire type) hands the engine, which resolves it to a
-    /// declaration before anything compares it. Its tag is
-    /// [`UNKNOWN`](crate::typetag::UNKNOWN) — no head — so it must be
-    /// resolved, never used as a key.
-    #[must_use]
-    pub fn spelled(name: crate::TypeName) -> Self {
-        Self {
-            tag: crate::typetag::TypeTag::from_i64(crate::typetag::UNKNOWN),
-            name: crate::DeclarationName::Declared(name),
-        }
-    }
-
     /// This head's identity.
     #[must_use]
     pub fn tag(&self) -> crate::typetag::TypeTag {
@@ -102,22 +89,6 @@ impl TaggedTypeName {
     #[must_use]
     pub fn name(&self) -> &crate::DeclarationName {
         &self.name
-    }
-
-    /// What this head is *called*, for output labels and diagnostics. Two
-    /// distinct declarations can share one display name; that is exactly why it
-    /// is not the identity.
-    #[must_use]
-    pub fn display_name(&self) -> crate::Name {
-        self.name.display_name()
-    }
-
-    /// The qualified name, when this head names a declaration that has one.
-    /// `None` for an anonymous declaration — which has no spelling any lookup
-    /// could resolve, and must not be handed a fabricated one.
-    #[must_use]
-    pub fn declared(&self) -> Option<&crate::TypeName> {
-        self.name.declared()
     }
 }
 
