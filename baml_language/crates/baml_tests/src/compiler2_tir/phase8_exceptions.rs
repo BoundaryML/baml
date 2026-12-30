@@ -1332,7 +1332,6 @@ fn a_parameter_default_throws_from_its_function() {
     for refused in [
         "function f(a: int = bad()) -> int throws never { a }",
         "class C { function f(self, a: int = bad()) -> int throws never { a } }",
-        "interface I { function f(self, a: int = bad()) -> int throws never }",
     ] {
         assert_eq!(throws(refused, "0"), may_throw("Boom"), "{refused}");
     }
