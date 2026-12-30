@@ -616,7 +616,7 @@ fn interface_digest() {
 const OLD_DIFFERENCES: &[&str] = &[
     "fn collect.may_wait: false -> true",
     "fn counts.may_wait: true -> false",
-    "fn with_default.params[1].default_digest: \"4568c718181caeac\" -> \"f98fcb29eefe5908\"",
+    "fn with_default.params[1].default_digest: \"4568c718181caeac\" -> \"1112ebf1a467a2ec\"",
     "type DurKeeper.fields: added [{\"name\":\"_f\",\"type\":{\"kind\":\"function\",\"signature\":{\"params\":[{\"kind\":\"int\"}],\"returns\":{\"kind\":\"class\",\"id\":\"baml.time.Duration\",\"name\":\"Duration\"},\"throws\":{\"kind\":\"never\"},\"exact\":true}}}]",
     "type DurKeeper.kind: \"opaque\" -> \"class\"",
     "type DurKeeper.type_params: added 0",

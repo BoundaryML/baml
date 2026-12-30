@@ -10897,7 +10897,6 @@ impl<'db> InferenceContext<'db> {
     /// A served class under construction: at `pinned` arguments when the
     /// head was an alias, else at the object's own written or inferred
     /// ones.
-    #[expect(clippy::too_many_arguments)]
     fn infer_exported_object(
         &mut self,
         body: &ExprBody,
