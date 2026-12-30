@@ -64,7 +64,6 @@ pub mod simplify_sap;
 pub mod template;
 #[cfg(all(test, feature = "salsa"))]
 pub(crate) mod test_roots;
-pub mod throw_facts;
 pub mod type_kind;
 pub mod typetag;
 #[cfg(feature = "salsa")]
