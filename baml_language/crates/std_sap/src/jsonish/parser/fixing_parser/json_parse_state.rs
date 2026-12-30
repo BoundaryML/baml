@@ -202,7 +202,7 @@ impl<'s> JsonParseState<'s> {
     ///
     /// When the iterator is exhausted without finding a delimiter (stream
     /// incomplete), returns `Close(counter, Incomplete)` where `counter` is the
-    /// number of characters consumed. The `counter += 1` before each such return
+    /// number of characters consumed. The `+ 1` in each such return
     /// accounts for the last character yielded by the iterator — without it, the
     /// outer loop would re-process that character, causing duplication.
     fn should_close_unescaped_string(
