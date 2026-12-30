@@ -2862,6 +2862,88 @@ function main_test() -> int throws never {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "10");
 }
 
+/// The optimizer picks the impl that the run time picks when the two write a
+/// union or a recursive alias differently, and still calls the impl directly
+/// when no such type is in the way.
+#[test]
+fn e2e_devirtualize_agrees_with_runtime_on_unions_and_recursive_aliases() {
+    use baml_bcu::mir::{MirFunctionKind, Terminator};
+
+    let src = r#"
+interface Describe {
+    function describe(self) -> string throws never;
+}
+
+default implements<T> Describe for T {
+    function describe(self) -> string throws never { "default" }
+}
+
+type A = int | A[];
+type B = int | B[];
+
+class Box<T> { value: T }
+class Lists<T> { value: T }
+class Pair<T, U> { left: T, right: U }
+class Rec<T> { value: T }
+class Plain<T> { value: T }
+
+implements<T> Describe for Box<T | null> {
+    function describe(self) -> string throws never { "nullable" }
+}
+implements<T> Describe for Lists<(T | null)[]> {
+    function describe(self) -> string throws never { "nullables" }
+}
+implements<T> Describe for Pair<T | null, T> {
+    function describe(self) -> string throws never { "pair" }
+}
+implements Describe for Rec<A> {
+    function describe(self) -> string throws never { "recursive" }
+}
+implements Describe for Plain<int> {
+    function describe(self) -> string throws never { "plain" }
+}
+
+function show(x: Describe) -> string throws never { x.describe() }
+
+function nullable() -> string throws never { show(Box<int?> { value: 1 }) }
+function nullables() -> string throws never { show(Lists<int?[]> { value: [1] }) }
+function pair() -> string throws never { show(Pair<int?, int> { left: 1, right: 1 }) }
+function recursive() -> string throws never { show(Rec<B> { value: 1 }) }
+
+function plain() -> string throws never { show(Plain<int> { value: 1 }) }
+function other_plain() -> string throws never { show(Plain<string> { value: "" }) }
+function not_a_union() -> string throws never { show(Box<int> { value: 1 }) }
+
+function main_test() -> string throws never {
+    `${nullable()} ${nullables()} ${pair()} ${recursive()} ${plain()} ${other_plain()} ${not_a_union()}`
+}
+"#;
+
+    for options in [O0_CHECKED, O2_CHECKED] {
+        let opt_level = options.opt_level;
+        assert_eq!(
+            compile_and_run_single(src, "main_test", &[], &[], options),
+            "nullable nullables pair recursive plain default default",
+            "at {opt_level:?}"
+        );
+    }
+
+    let program = link_single_package(src, OptLevel::Two);
+    for name in ["plain", "other_plain", "not_a_union"] {
+        let (_, func) = program.func(find_root_func(&program, name));
+        let MirFunctionKind::Bytecode(body) = &func.body.kind else {
+            panic!("`{name}` should be a bytecode MIR function");
+        };
+        assert!(
+            !body
+                .blocks
+                .iter()
+                .any(|block| matches!(block.terminator, Some(Terminator::VirtualCall { .. }))),
+            "`{name}` should call its impl directly:\n{body:?}"
+        );
+    }
+}
+
 #[test]
 fn e2e_stdlib_heap_op_inlines_at_o2() {
     use baml_bcu::mir::{
