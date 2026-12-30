@@ -8033,7 +8033,8 @@ impl<'db> InferenceContext<'db> {
     /// implementation (Java's `I.super.m()`): resolved on the enclosing
     /// implements block's interface with `Self` = the implementor,
     /// restricted to DEFAULT-BODIED members (a required signature has
-    /// no body to delegate to).
+    /// no body to delegate to). In a method without `self` there is no
+    /// receiver, so only `self`-less defaults resolve.
     fn default_member(
         &mut self,
         member: &baml_type::Name,
@@ -8053,14 +8054,19 @@ impl<'db> InferenceContext<'db> {
         {
             return None;
         }
-        crate::method_resolution::member_on_interface(
+        let resolved = crate::method_resolution::member_on_interface(
             self.db,
             &self.facts,
             &target,
             &self_ty,
             member,
             false,
-        )
+        )?;
+        let has_receiver = self
+            .owner_function()
+            .is_some_and(|function| callable_takes_self(self.db, DeclRef::Source(function)));
+        (has_receiver || (!is_field && !self.interface_member_takes_self(&resolved)))
+            .then_some(resolved)
     }
 
     /// An interface member in CALLEE position: a default method's OWN
@@ -8483,6 +8489,23 @@ impl<'db> InferenceContext<'db> {
             && root.as_str() == "default"
             && let Some(interface_member) = self.default_member(&member.clone())
         {
+            // A field is read off `self` viewed as the interface, through its
+            // own link, whatever class field shares its name.
+            if !interface_member.is_method
+                && let Some((view, _)) = self.default_receiver_target()
+            {
+                let resolution =
+                    self.declarer_resolution(&interface_member.declarer, member, Receiver::Bound);
+                self.write_resolved_path(
+                    expr,
+                    PathBase::Local,
+                    view.existential(),
+                    vec![ResolvedPathSegment {
+                        ty: interface_member.ty.clone(),
+                        resolution,
+                    }],
+                );
+            }
             return self.interface_member_value(interface_member, expr);
         }
         // Every reading of a type variable's members has declined above

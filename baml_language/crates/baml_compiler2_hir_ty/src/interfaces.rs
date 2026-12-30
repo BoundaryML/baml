@@ -1894,7 +1894,14 @@ fn drop_required_declarers(
         .collect();
     let mut required = heads.iter().map(|head| {
         heads.iter().any(|other| {
-            other.name != head.name && crate::impls::interface_requires(db, other, head, subject, 8)
+            other.name != head.name
+                && crate::impls::interface_requires(
+                    db,
+                    other,
+                    head,
+                    subject,
+                    crate::impls::REQUIRES_CLOSURE_FUEL,
+                )
         })
     });
     declarers.retain(|_| !required.next().expect("one verdict per declarer"));
@@ -1902,9 +1909,9 @@ fn drop_required_declarers(
 
 /// Every interface the bound `root` gives `subject`: `root` itself, then its
 /// `requires` closure realized for `subject`, whichever package declares each
-/// one. A pin written as a projection through an interface that already pins
-/// the member (`requires Base<Item = Self.Item>` under `Sub<Item = int>`)
-/// reads as that pin.
+/// one. A pin written as a projection through any of them that pins the member
+/// (`requires Base<Item = Self.Item>` under `Sub<Item = int>`, or a default
+/// `type Items = Self.Item[]` over a required `Item`) reads as that pin.
 ///
 /// `fill_defaults` also gives each interface the declared default of every
 /// member left unpinned. Rigid roots pass `false`: their eventual implementor
@@ -1915,50 +1922,94 @@ fn elaborated_root(
     subject: &Ty,
     fill_defaults: bool,
 ) -> Vec<baml_type::Interface> {
-    let complete = |interface: baml_type::Interface| {
-        if fill_defaults {
-            with_associated_defaults(db, interface, subject)
-        } else {
-            interface
-        }
-    };
-    let mut out = vec![complete(root.clone())];
-    for required in crate::impls::direct_requires_closure_plain(
-        db,
-        root,
-        subject,
-        crate::impls::REQUIRES_CLOSURE_FUEL,
-    ) {
-        let collapse = |ty: &Ty| {
-            out.iter().fold(ty.clone(), |ty, requirer| {
-                collapse_self_assoc_projections(
-                    &ty,
-                    &[subject],
-                    Some(&requirer.name),
-                    &requirer.generics,
-                    &requirer.associated_types,
-                )
-            })
-        };
-        let required = complete(baml_type::Interface {
-            name: required.name.clone(),
-            generics: required.generics.iter().map(collapse).collect(),
-            associated_types: required
+    // Pins are collapsed only once every interface is known: a default may
+    // project through what its interface requires, as a `requires` pin does
+    // through what requires it.
+    let given: Vec<baml_type::Interface> = std::iter::once(root.clone())
+        .chain(crate::impls::direct_requires_closure_plain(
+            db,
+            root,
+            subject,
+            crate::impls::REQUIRES_CLOSURE_FUEL,
+        ))
+        .map(|interface| {
+            if fill_defaults {
+                with_associated_defaults(db, interface, subject)
+            } else {
+                interface
+            }
+        })
+        .collect();
+    let mut out: Vec<baml_type::Interface> = Vec::new();
+    for interface in &given {
+        let collapse = |ty: &Ty| collapse_through_given(ty, subject, &given, &mut Vec::new());
+        let interface = baml_type::Interface {
+            name: interface.name.clone(),
+            generics: interface.generics.iter().map(collapse).collect(),
+            associated_types: interface
                 .associated_types
                 .iter()
                 .map(|(name, ty)| (name.clone(), collapse(ty)))
                 .collect(),
-        });
-        if !out.contains(&required) {
-            out.push(required);
+        };
+        if !out.contains(&interface) {
+            out.push(interface);
         }
     }
     out
 }
 
+/// `ty` with every projection of `subject` through a `given` interface read as
+/// that interface's pin, itself read the same way. `open` holds the pins being
+/// read: one written in terms of itself stays a projection.
+fn collapse_through_given<'a>(
+    ty: &Ty,
+    subject: &Ty,
+    given: &'a [baml_type::Interface],
+    open: &mut Vec<&'a Ty>,
+) -> Ty {
+    baml_type::unify::rewrite_ty(ty, &mut |node| {
+        let Ty::AssociatedTypeProjection {
+            base,
+            interface,
+            member,
+            ..
+        } = node
+        else {
+            return None;
+        };
+        if !spells_subject(base, subject) {
+            return None;
+        }
+        let (_, pin) = given
+            .iter()
+            .filter(|have| have.name == interface.name && have.generics == interface.generics)
+            .flat_map(|have| &have.associated_types)
+            .find(|(name, _)| name == member)?;
+        if open.iter().any(|reading| std::ptr::eq(*reading, pin)) {
+            return None;
+        }
+        open.push(pin);
+        let collapsed = collapse_through_given(pin, subject, given, open);
+        open.pop();
+        Some(collapsed)
+    })
+}
+
+/// Whether `base` is `subject`, or the same existential with fewer pins:
+/// lowering `I` fills its defaults one by one, each realized over the pins
+/// before it, so `I`'s own pins project from such a spelling of `I`.
+fn spells_subject(base: &Ty, subject: &Ty) -> bool {
+    match (base, subject) {
+        (Ty::Interface(name, args, pins), Ty::Interface(of, of_args, of_pins)) => {
+            name == of && args == of_args && pins.iter().all(|pin| of_pins.contains(pin))
+        }
+        _ => base == subject,
+    }
+}
+
 /// `interface` with the declared default of every associated type it leaves
-/// unpinned, realized at `subject`. A later default may project through an
-/// earlier member of `Self`, so each completed member is visible to the next.
+/// unpinned, realized at `subject`.
 fn with_associated_defaults(
     db: &dyn baml_compiler2_hir::Db,
     interface: baml_type::Interface,
@@ -1968,37 +2019,31 @@ fn with_associated_defaults(
         return interface;
     };
     let decls = crate::layout::interface_assoc_decls(db, declaration);
-    let mut pins: Vec<(Name, Ty)> = Vec::new();
-    for (name, default) in decls.members {
-        let written = interface
-            .associated_types
-            .iter()
-            .find(|(pinned, _)| *pinned == name)
-            .map(|(_, ty)| ty.clone());
-        let Some(ty) = written.or_else(|| {
-            default.map(|default| {
-                realize_associated_default(
-                    &default,
-                    &decls.params,
-                    &interface.generics,
-                    &decls.self_param,
-                    subject,
-                )
-            })
-        }) else {
-            continue;
-        };
-        let ty = collapse_self_assoc_projections(
-            &ty,
-            &[subject],
-            Some(&interface.name),
-            &interface.generics,
-            &pins,
-        );
-        pins.push((name, ty));
-    }
+    let associated_types = decls
+        .members
+        .into_iter()
+        .filter_map(|(name, default)| {
+            let written = interface
+                .associated_types
+                .iter()
+                .find(|(pinned, _)| *pinned == name)
+                .map(|(_, ty)| ty.clone());
+            let ty = written.or_else(|| {
+                default.map(|default| {
+                    realize_associated_default(
+                        &default,
+                        &decls.params,
+                        &interface.generics,
+                        &decls.self_param,
+                        subject,
+                    )
+                })
+            })?;
+            Some((name, ty))
+        })
+        .collect();
     baml_type::Interface {
-        associated_types: pins.into(),
+        associated_types,
         ..interface
     }
 }

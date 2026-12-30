@@ -1122,12 +1122,12 @@ pub fn impl_views_for_type(
     views
 }
 
-/// The `requires`-closure traversal budget every consumer shares - one
-/// unit per queued interface, so it bounds ancestor DEPTH, not fan-out.
-/// One constant: a consumer with a smaller budget silently sees fewer
-/// ancestors than the exporter did (MIR once used 8 against 64 here, and a
-/// deep chain could lose the declaring interface of a virtual member).
-pub const REQUIRES_CLOSURE_FUEL: u32 = 64;
+/// The `requires`-closure budget of a consumer that needs every ancestor: no
+/// limit. A walk ends by itself, because it never follows a clause back to an
+/// interface on its own path. A smaller budget silently sees fewer ancestors
+/// of a source interface than of a served one, whose row lists its closure
+/// flattened.
+pub const REQUIRES_CLOSURE_FUEL: u32 = u32::MAX;
 
 /// [`direct_requires_closure`]'s PLAIN entry, same boundary discipline as
 /// [`impl_views_for_type`].
@@ -3323,7 +3323,8 @@ pub(crate) fn head_satisfies(
 }
 
 /// The realized DIRECT-plus-transitive `requires` closure of an
-/// interface reference (excluding itself), fuel-bounded. `self_ty` is
+/// interface reference (excluding itself), visiting at most `fuel`
+/// interfaces ([`REQUIRES_CLOSURE_FUEL`] for all of them). `self_ty` is
 /// the SUBJECT the closure is elaborated for (the rigid var, the
 /// existential, the concrete receiver) - rustc's elaboration
 /// instantiates super-predicates with the subject's `Self`, which is
@@ -3339,17 +3340,22 @@ pub fn direct_requires_closure(
     fuel: u32,
 ) -> Vec<InferInterface> {
     let mut out = Vec::new();
-    let mut queue = vec![root.clone()];
+    // Each interface with the heads on the path to it: a clause leading back
+    // to one of those is a cycle (reported where it is declared), and its
+    // arguments could otherwise grow for ever.
+    let mut queue = vec![(root.clone(), vec![root.name.clone()])];
     let mut budget = fuel;
-    while let Some(current) = queue.pop() {
+    while let Some((current, path)) = queue.pop() {
         if budget == 0 {
             break;
         }
         budget -= 1;
         for required in direct_requires(db, &current, self_ty) {
-            if required.name != root.name && !out.contains(&required) {
+            if !path.contains(&required.name) && !out.contains(&required) {
                 out.push(required.clone());
-                queue.push(required);
+                let mut path = path.clone();
+                path.push(required.name.clone());
+                queue.push((required, path));
             }
         }
     }
@@ -3461,7 +3467,8 @@ fn declared_requires<'db>(
 
 /// The transitive `requires` closure: whether interface `sub` (with its
 /// realized args) requires `sup`, for subject `self_ty` (heads compare
-/// by name + args; pins are outputs, not part of the relation).
+/// by name + args; pins are outputs, not part of the relation), looking at
+/// most `fuel` clauses deep ([`REQUIRES_CLOSURE_FUEL`] for all of them).
 pub fn interface_requires(
     db: &dyn baml_compiler2_hir::Db,
     sub: &InferInterface,
@@ -3469,46 +3476,39 @@ pub fn interface_requires(
     self_ty: &Ty,
     fuel: u32,
 ) -> bool {
-    interface_requires_inner(db, sub, sup, self_ty, fuel, &mut Vec::new())
-}
-
-fn interface_requires_inner(
-    db: &dyn baml_compiler2_hir::Db,
-    sub: &InferInterface,
-    sup: &InferInterface,
-    self_ty: &Ty,
-    fuel: u32,
-    visited: &mut Vec<InferInterface>,
-) -> bool {
-    if fuel == 0 {
-        return false;
-    }
-    // Cycle detection: a `requires` loop (rejected upstream as
-    // InterfaceRequiresCycle, guarded here as defense-in-depth) revisits
-    // a realized head - no new facts lie that way.
-    if visited.contains(sub) {
-        return false;
-    }
-    visited.push(sub.clone());
     let eq = AliasOnlyFacts::new(db);
-    let mut holds = false;
-    for required in direct_requires(db, sub, self_ty) {
-        // SATISFIES, not merely matches: a required reference discharges
-        // `sup` only if it also carries every pin `sup` demands. Comparing
-        // heads alone let `Child requires Parent<Item = string>` pass for
-        // `Parent<Item = int>`, and an unpinned `requires Parent` pass for
-        // any pin at all.
-        if head_satisfies(db, &required, sup, &eq) {
-            holds = true;
-            break;
+    // Level by level, each interface once: a served row lists its whole
+    // closure, so following every path would revisit the deep ones endlessly.
+    let mut seen = vec![sub.clone()];
+    let mut level = vec![(sub.clone(), vec![sub.name.clone()])];
+    for _ in 0..fuel {
+        let mut next = Vec::new();
+        for (current, path) in &level {
+            for required in direct_requires(db, current, self_ty) {
+                // SATISFIES, not merely matches: a required reference
+                // discharges `sup` only if it also carries every pin `sup`
+                // demands. Comparing heads alone let `Child requires
+                // Parent<Item = string>` pass for `Parent<Item = int>`, and an
+                // unpinned `requires Parent` pass for any pin at all.
+                if head_satisfies(db, &required, sup, &eq) {
+                    return true;
+                }
+                // A clause leading back to a head on its own path is a cycle,
+                // as in `direct_requires_closure`.
+                if !path.contains(&required.name) && !seen.contains(&required) {
+                    seen.push(required.clone());
+                    let mut path = path.clone();
+                    path.push(required.name.clone());
+                    next.push((required, path));
+                }
+            }
         }
-        if interface_requires_inner(db, &required, sup, self_ty, fuel - 1, visited) {
-            holds = true;
-            break;
+        if next.is_empty() {
+            return false;
         }
+        level = next;
     }
-    visited.pop();
-    holds
+    false
 }
 
 #[cfg(test)]

@@ -32,9 +32,16 @@ use crate::{
 #[derive(Debug, Clone)]
 struct PathRootReference {
     name: Name,
-    use_scope: FileScopeId,
-    use_offset: TextSize,
+    target: ReferenceTarget,
     owner_lambda: Option<FileScopeId>,
+}
+
+/// What a path root refers to: whatever its name means where it is written, or
+/// a binding already known.
+#[derive(Debug, Clone, Copy)]
+enum ReferenceTarget {
+    NameAt(FileScopeId, TextSize),
+    Binding(BindingId),
 }
 
 /// Per introduced name: its source range and the `Pattern::Bind` node that
@@ -708,6 +715,9 @@ impl<'db> SemanticIndexBuilder<'db> {
                     // binding spelled like it.
                     if matches!(path.origin(), baml_base::PathOrigin::Written) {
                         self.record_path_root_reference(root, use_scope, use_offset);
+                        if path.len() > 1 {
+                            self.record_default_receiver_reference(root, use_scope, use_offset);
+                        }
                     }
                     self.resolve_path_expr(expr_id, path, use_scope, use_offset);
                 }
@@ -792,15 +802,13 @@ impl<'db> SemanticIndexBuilder<'db> {
         // never learns it must capture the var → TIR reports it unresolved
         // (`[E0003]`) and MIR cannot forward it.
         if let Some(enclosing) = enclosing_lambda {
-            let at = source_map.expr_span(expr_id).start();
             let captures = self.scope_bindings[scope_id.index() as usize]
                 .captures
                 .clone();
-            for (name, _binding) in captures {
+            for (name, binding) in captures {
                 self.path_root_references.push(PathRootReference {
                     name,
-                    use_scope: enclosing,
-                    use_offset: at,
+                    target: ReferenceTarget::Binding(binding),
                     owner_lambda: Some(enclosing),
                 });
             }
@@ -1144,9 +1152,13 @@ impl<'db> SemanticIndexBuilder<'db> {
             .iter()
             .filter(|reference| reference.owner_lambda == Some(lambda_scope))
         {
-            if let Some(binding_id) =
-                self.visible_binding_at(reference.use_scope, reference.use_offset, &reference.name)
-            {
+            let binding = match reference.target {
+                ReferenceTarget::NameAt(scope, offset) => {
+                    self.visible_binding_at(scope, offset, &reference.name)
+                }
+                ReferenceTarget::Binding(binding) => Some(binding),
+            };
+            if let Some(binding_id) = binding {
                 if !self.scope_is_descendant_or_self(binding_id.scope, lambda_scope)
                     && seen.insert(binding_id)
                 {
@@ -1228,10 +1240,47 @@ impl<'db> SemanticIndexBuilder<'db> {
     ) {
         self.path_root_references.push(PathRootReference {
             name: root.clone(),
-            use_scope,
-            use_offset,
+            target: ReferenceTarget::NameAt(use_scope, use_offset),
             owner_lambda: self.lambda_stack.last().copied(),
         });
+    }
+
+    /// `default.<member>` in an `implements` block reads the method's own
+    /// `self` parameter, whatever the name `self` means where it is written,
+    /// so a lambda holding one captures that parameter.
+    fn record_default_receiver_reference(
+        &mut self,
+        root: &Name,
+        use_scope: FileScopeId,
+        use_offset: TextSize,
+    ) {
+        if root.as_str() != ast::DEFAULT_RECEIVER_KEYWORD
+            || self.lambda_stack.is_empty()
+            || self
+                .visible_binding_at(use_scope, use_offset, root)
+                .is_some()
+        {
+            return;
+        }
+        let mut scope = Some(use_scope);
+        while let Some(id) = scope {
+            let index = id.index() as usize;
+            if matches!(self.scopes[index].kind, ScopeKind::Function) {
+                if let Some((name, param)) = self.scope_bindings[index]
+                    .params
+                    .iter()
+                    .find(|(name, _)| name.as_str() == "self")
+                {
+                    self.path_root_references.push(PathRootReference {
+                        name: name.clone(),
+                        target: ReferenceTarget::Binding(BindingId::parameter(id, *param)),
+                        owner_lambda: self.lambda_stack.last().copied(),
+                    });
+                }
+                return;
+            }
+            scope = self.scopes[index].parent;
+        }
     }
 
     // ── Item lowering ────────────────────────────────────────────────────────
