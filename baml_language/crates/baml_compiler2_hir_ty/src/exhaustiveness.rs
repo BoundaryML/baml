@@ -575,10 +575,12 @@ impl DPat {
         }
     }
     /// Or-pattern: `pat1 | pat2 | ...`. Alternatives are stored in `fields`
-    /// and must each have type `ty`. At least 2 alternatives required by
-    /// convention (one alt is just that alt directly).
-    pub fn or(alts: Vec<DPat>, ty: Ty) -> Self {
-        debug_assert!(alts.len() >= 2, "Or pattern needs ≥2 alternatives");
+    /// and must each have type `ty`. One alternative is that pattern itself
+    /// (a type test of an enum with one variant).
+    pub fn or(mut alts: Vec<DPat>, ty: Ty) -> Self {
+        if alts.len() == 1 {
+            return alts.remove(0);
+        }
         Self {
             ctor: Ctor::Or,
             arity: alts.len(),
