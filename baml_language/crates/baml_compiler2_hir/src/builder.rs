@@ -445,6 +445,7 @@ impl<'db> SemanticIndexBuilder<'db> {
             _ => None,
         };
         self.push_item_scope(loc, ScopeKind::Class, scope_name, imp.span);
+        self.emit_duplicate_diagnostics(method_names(&imp.methods));
         self.lower_methods(loc, index, &imp.methods);
         self.pop_scope();
     }
