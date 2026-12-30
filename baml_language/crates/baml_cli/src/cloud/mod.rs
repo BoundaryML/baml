@@ -28,6 +28,7 @@ use crate::{
 pub(crate) mod dashboards;
 pub(crate) mod members;
 pub(crate) mod organizations;
+pub(crate) mod packages;
 pub(crate) mod usage;
 
 /// What a cloud command acts on. Defaults come from `BOUNDARY_PROJECT` and

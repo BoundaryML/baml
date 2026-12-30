@@ -38,7 +38,7 @@ serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_o
 sha2 = { workspace = true }
 tokio = { workspace = true, features = [ "rt", "sync", "time", "net", "macros" ] }
 tracing = { workspace = true }
-uuid = { workspace = true }
+uuid = { workspace = true, features = [ "v4" ] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 baml_type = { workspace = true }

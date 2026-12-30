@@ -28,6 +28,11 @@ pub trait ProjectFiles {
     fn ignored_package_files(&self, _dir: &Path) -> Vec<PathBuf> {
         Vec::new()
     }
+    /// Where the packages of a registry are unpacked on this host. None, the
+    /// default, for a host that has no such place.
+    fn package_store(&self) -> Option<baml_packages::store::Store> {
+        None
+    }
 }
 
 /// What a walk through folders found.
@@ -95,6 +100,11 @@ impl ProjectFiles for NativeFiles {
 
     fn ignored_package_files(&self, dir: &Path) -> Vec<PathBuf> {
         crate::discovery::ignored_baml_files(dir)
+    }
+
+    fn package_store(&self) -> Option<baml_packages::store::Store> {
+        let home = baml_env::baml_home_from(baml_env::os_var("BAML_HOME"), std::env::home_dir());
+        Some(baml_packages::store::Store::in_home(&home))
     }
 }
 

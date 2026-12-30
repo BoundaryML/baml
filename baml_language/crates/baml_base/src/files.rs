@@ -46,8 +46,10 @@ pub struct Dependency {
     pub root: SourceRoot,
 }
 
-/// Which package a manifest claims to be: a name, and where and by whom it is
-/// published (BEP-085).
+/// Which package a manifest claims to be: a name, and by whom it is published
+/// (BEP-085). It names no package registry: a package is published to and
+/// fetched from the one the tooling is configured with, and what was fetched
+/// from where is the lockfile's to say.
 ///
 /// A claim is an assertion, not an identity: the compiler and runtime never
 /// compare or index packages by it, and two packages may make the same
@@ -61,8 +63,6 @@ pub struct Dependency {
     Debug, Clone, Default, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize,
 )]
 pub struct ClaimedIdentity {
-    /// URL of the package repository. `None` is the default repository.
-    pub registry: Option<String>,
     /// The publishing organization. `None` for a local, dynamically loaded,
     /// or builtin package.
     pub organization: Option<String>,

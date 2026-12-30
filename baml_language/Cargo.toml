@@ -35,8 +35,9 @@ bcs_api = { path = "crates/bcs_api", default-features = false }
 # The formats BAML records and BCS stores, and the BCS client, as BCS publishes them. A format change
 # lands in BCS first, readers before writers, and reaches BAML by moving these pins together:
 # bcs-sdk takes exactly the btel-core published beside it.
-bcs-sdk = { version = "=0.2.0", default-features = false }
-btel-core = { version = "=0.2.0" }
+bcs-sdk = { version = "=0.2.1", default-features = false }
+barn-core = { version = "=0.2.1" }
+btel-core = { version = "=0.2.1" }
 
 #  Internal dependencies (baml_*)
 btel_bcs = { path = "crates/btel_bcs", default-features = false }
@@ -76,6 +77,7 @@ baml_compiler_diagnostics = { path = "crates/baml_compiler_diagnostics" }
 sys_regex = { path = "crates/sys_regex" }
 baml_env = { path = "crates/baml_env" }
 baml_project_root = { path = "crates/baml_project_root" }
+baml_packages = { path = "crates/baml_packages" }
 baml_path = { path = "crates/baml_path" }
 baml_db = { path = "crates/baml_db" }
 baml_fmt = { path = "crates/baml_fmt" }
@@ -259,7 +261,7 @@ tracing-subscriber = { version = "0.3.18", default-features = false, features = 
 unicode-normalization = "0.1.25"
 unicode-width = { version = "0.2" }
 url = "2.5"
-uuid = { version = "1", features = [ "serde", "v4" ] }
+uuid = { version = "1", features = [ "serde" ] }
 walkdir = { version = "2.4" }
 wasm-encoder = { version = "0.244", default-features = false, features = [ "std" ] }
 wasmparser = { version = "0.244", default-features = false, features = [ "std", "validate", "features" ] }

@@ -123,21 +123,23 @@ pub struct RustOptions {
     #[arg(long, help_heading = "Rust options")]
     pub strict: bool,
 
-    /// Fail if `Cargo.lock` would have to change.
-    #[arg(long, help_heading = "Rust options")]
-    pub locked: bool,
-
     /// Compile without the network, with the Rust libraries that are already here.
     #[arg(long, help_heading = "Rust options")]
     pub offline: bool,
 }
 
 impl RustOptions {
+    /// Whether `Cargo.lock` must stay as it is. That is the global `--locked`,
+    /// which says it of every lockfile, BAML's own included, and so is not one
+    /// of these options.
+    pub(crate) fn locked(self) -> bool {
+        crate::dependencies::locked()
+    }
+
     /// What is turned on here or in `other`.
     pub(crate) fn or(self, other: Self) -> Self {
         Self {
             strict: self.strict || other.strict,
-            locked: self.locked || other.locked,
             offline: self.offline || other.offline,
         }
     }
@@ -145,11 +147,7 @@ impl RustOptions {
     /// Rejects these flags on a command that does nothing with Rust code unless
     /// it has the flag `needed`.
     pub(crate) fn require(self, needed: &str, has_needed: bool) -> Result<()> {
-        let given = [
-            ("--strict", self.strict),
-            ("--locked", self.locked),
-            ("--offline", self.offline),
-        ];
+        let given = [("--strict", self.strict), ("--offline", self.offline)];
         match given.iter().find(|(_, is_given)| *is_given) {
             Some((flag, _)) if !has_needed => {
                 crate::usage_bail!("`{flag}` can only be used with {needed}.")

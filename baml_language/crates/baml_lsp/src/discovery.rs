@@ -170,7 +170,12 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
     }
 
     let mut missing: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut roots = Vec::new();
+    let mut roots: Vec<DiscoveredRoot> = Vec::new();
+    // A folder that two lockfiles give different dependencies, with the lockfile whose
+    // packages are served and the one whose are not.
+    let mut split: Vec<(&Path, &Path, &Path)> = Vec::new();
+    // The lockfile of the package each root was made from.
+    let mut served: Vec<&Path> = Vec::new();
     for package in packages.iter() {
         let claim = baml_db::manifest::package_claim(&package.manifest);
         let mut spec = RootSpec {
@@ -195,11 +200,37 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
                 add(problem, false);
             }
         }
+        // A folder is here once for each lockfile it is used under, one after another. A
+        // root is its folder, so it holds one of them: the first.
+        if let (Some(first), Some(lock)) = (roots.last(), served.last())
+            && first.spec.path == package.root
+        {
+            if first.spec.dependencies != spec.dependencies {
+                split.push((&package.root, lock, &package.lock));
+            }
+            continue;
+        }
         if let Some(problem) = workspace::ignored_sources(files, &package.root) {
             add(&problem, true);
         }
         let files = files.package_files(&project_source_root(&package.root));
         roots.push(DiscoveredRoot { spec, files });
+        served.push(&package.lock);
+    }
+    for (folder, served, other) in split {
+        problems.insert(LayoutProblem {
+            manifest: None,
+            message: format!(
+                "`{}` is used by two projects that are open together, and `{}` and `{}` give \
+                 its dependencies different versions. An editor holds one package for a \
+                 folder, so it is shown with the versions of the first of the two. `baml check` in each \
+                 project uses its own.",
+                folder.display(),
+                served.display(),
+                other.display()
+            ),
+            is_warning: true,
+        });
     }
     Discovery {
         roots,
@@ -386,6 +417,131 @@ mod tests {
 
     fn named(name: &str) -> String {
         format!("[package]\nname = \"{name}\"\n")
+    }
+
+    use baml_db::workspace::NativeFiles;
+
+    /// The real files, with the packages of a registry unpacked in a store of the test's.
+    struct WithStore(workspace::Store);
+
+    impl ProjectFiles for WithStore {
+        fn is_file(&self, path: &Path) -> bool {
+            NativeFiles.is_file(path)
+        }
+
+        fn is_dir(&self, path: &Path) -> bool {
+            NativeFiles.is_dir(path)
+        }
+
+        fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
+            NativeFiles.read_to_string(path)
+        }
+
+        fn real_path(&self, path: &Path) -> Option<PathBuf> {
+            NativeFiles.real_path(path)
+        }
+
+        fn folders_in(&self, dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+            NativeFiles.folders_in(dir)
+        }
+
+        fn project_files_below(
+            &self,
+            dir: &Path,
+            skip: &'static [&'static str],
+        ) -> workspace::Walked {
+            NativeFiles.project_files_below(dir, skip)
+        }
+
+        fn package_files(&self, dir: &Path) -> Vec<PathBuf> {
+            NativeFiles.package_files(dir)
+        }
+
+        fn package_store(&self) -> Option<workspace::Store> {
+            Some(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn a_package_two_open_projects_resolve_differently_is_served_once_and_said_so() {
+        let published = |name: &str, dependencies: &str| {
+            format!(
+                "[package]\norganization = \"acme\"\nname = \"{name}\"\nversion = \
+                 \"1.0.0\"\npublish = true\n[dependencies]\n{dependencies}"
+            )
+        };
+        let home = Tree::new(&[]);
+        let store = workspace::Store::in_home(&home.at(""));
+        let digest = |byte: &str| byte.repeat(32).parse().unwrap();
+        let unpacked = [
+            (
+                "acme/http 2.1.0",
+                "aa",
+                published(
+                    "http",
+                    "json = { package = \"acme/json\", version = \"^1\" }\n",
+                ),
+            ),
+            ("acme/json 1.4.0", "bb", published("json", "")),
+            ("acme/json 1.5.0", "cc", published("json", "")),
+        ];
+        for (id, byte, manifest) in &unpacked {
+            let folder = store.folder(&id.parse().unwrap(), &digest(byte));
+            std::fs::create_dir_all(folder.join(BAML_SRC_DIR)).unwrap();
+            std::fs::write(folder.join(BAML_TOML), manifest).unwrap();
+        }
+        let entry = |id: &str, byte: &str, dependencies: &str| {
+            let (package, version) = id.split_once(' ').unwrap();
+            format!(
+                "\n[[package]]\npackage = \"{package}\"\nversion = \"{version}\"\nuuid = \
+                 \"0193a6a2-7d4f-7b62-a3f5-0c8a0e3b5a11\"\nsha256 = \"{}\"\nsize = \
+                 1\ndependencies = [{dependencies}]\n",
+                byte.repeat(32)
+            )
+        };
+        let lock = |json: &str, byte: &str| {
+            format!(
+                "version = 1\n{}{}",
+                entry("acme/http 2.1.0", "aa", &format!("\"{json}\"")),
+                entry(json, byte, "")
+            )
+        };
+        let app = "[package]\nname = \"app\"\n[dependencies]\nhttp = { package = \
+                   \"acme/http\", version = \"^2\" }\n";
+        let tree = Tree::new(&[
+            ("older/baml.toml", app),
+            ("older/baml_src/main.baml", ""),
+            ("older/baml.lock", &lock("acme/json 1.4.0", "bb")),
+            ("newer/baml.toml", app),
+            ("newer/baml_src/main.baml", ""),
+            ("newer/baml.lock", &lock("acme/json 1.5.0", "cc")),
+        ]);
+        let found = discover(&WithStore(store.clone()), &tree.at(""));
+        let http = store.folder(&"acme/http 2.1.0".parse().unwrap(), &digest("aa"));
+        let served: Vec<&DiscoveredRoot> = (found.roots.iter())
+            .filter(|root| root.spec.path == http)
+            .collect();
+        // One root for the folder, with what the first lockfile in path order gives it.
+        let [served] = served.as_slice() else {
+            panic!("{served:?}");
+        };
+        let json = store.folder(&"acme/json 1.5.0".parse().unwrap(), &digest("cc"));
+        assert_eq!(served.spec.dependencies, [(Name::new("json"), json)]);
+        let [said] = found.problems.as_slice() else {
+            panic!("{:?}", found.problems);
+        };
+        assert!(said.is_warning);
+        assert!(
+            said.message.contains("is used by two projects")
+                && said.message.contains("newer")
+                && said.message.contains("older"),
+            "{}",
+            said.message
+        );
+        // Projects that agree leave nothing to say.
+        std::fs::write(tree.at("newer/baml.lock"), lock("acme/json 1.4.0", "bb")).unwrap();
+        let found = discover(&WithStore(store), &tree.at(""));
+        assert_eq!(found.problems, []);
     }
 
     #[test]

@@ -15,7 +15,10 @@ use std::{
 };
 
 use baml_base::SourceRootKind;
-use baml_db::project_resolution::{BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML};
+use baml_db::{
+    project_resolution::{BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML},
+    workspace::{BAML_LOCK, BAML_WORKSPACE_LOCK},
+};
 use lsp_types::{
     DidChangeConfigurationParams, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
     DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
@@ -53,8 +56,8 @@ fn first_rejection(applied: Applied) -> Result<(), LspError> {
     }
 }
 
-/// A manifest, a `baml_src` directory or an ignore file: the packages, or the
-/// files in them, may have changed with it.
+/// A manifest, a lockfile, a `baml_src` directory or an ignore file: the
+/// packages, or the files in them, may have changed with it.
 fn is_project_marker(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
@@ -62,6 +65,8 @@ fn is_project_marker(path: &Path) -> bool {
             [
                 BAML_TOML,
                 BAML_WORKSPACE_TOML,
+                BAML_LOCK,
+                BAML_WORKSPACE_LOCK,
                 BAML_SRC_DIR,
                 ".gitignore",
                 ".ignore",

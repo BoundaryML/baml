@@ -178,10 +178,11 @@ function createClient(): LanguageClient {
     synchronize: {
       fileEvents: [
         vscode.workspace.createFileSystemWatcher('**/*.baml'),
-        // Manifests, source folders and ignore files decide what is read. Their
-        // changes reach the server as didChangeWatchedFiles; it rediscovers.
+        // Manifests, lockfiles, source folders and ignore files decide what is
+        // read. Their changes reach the server as didChangeWatchedFiles; it
+        // rediscovers.
         vscode.workspace.createFileSystemWatcher(
-          `**/{baml.toml,baml.workspace.toml,.gitignore,.ignore,${BAML_SRC_DIR}}`,
+          `**/{baml.toml,baml.workspace.toml,baml.lock,baml.workspace.lock,.gitignore,.ignore,${BAML_SRC_DIR}}`,
         ),
       ],
     },
