@@ -199,4 +199,11 @@ function f<T extends B>(t: T) -> T.Item throws never { t.q() }
         "interface Loop requires app.It<Item = Self.Item[]> { function l(self) -> int throws never }",
         &["E0147"],
     );
+    rejects(
+        library,
+        "interface Loop requires app.It<Item = Self.Item> { function l(self) -> int throws never }",
+        &["E0147"],
+    );
+    // A clause already reported for what it spells is reported once.
+    rejects(library, "interface Hole requires _ { }", &["E0147"]);
 }

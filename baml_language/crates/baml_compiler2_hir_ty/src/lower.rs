@@ -3429,10 +3429,17 @@ pub fn interface_lowering_diagnostics<'db>(
         }
         poisoned = poisoned.or(lowered.contains_error().then_some(target));
     }
-    // An error nothing above explains is a target written in terms of itself
-    // (`requires Base<Item = Self.Item[]>`): it has no finite type.
-    if out.is_empty()
-        && let Some(target) = poisoned
+    // An error that neither the diagnostics above nor a type written wrongly
+    // (reported where it is parsed) explains is a target written in terms of
+    // itself (`requires Base<Item = Self.Item[]>`): it has no finite type.
+    if let Some(target) = poisoned
+        && out.is_empty()
+        && !data.type_refs.iter().any(|(_, written)| {
+            matches!(
+                written.kind,
+                TypeRefKind::Error | TypeRefKind::Missing | TypeRefKind::Infer
+            )
+        })
     {
         out.push((
             source_map.type_refs.span(target),
