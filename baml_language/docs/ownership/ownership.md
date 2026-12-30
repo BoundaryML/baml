@@ -576,7 +576,7 @@ class Log {
   mut lines: int[]
 
   implements baml.Drop {
-    function drop(own self) -> void throws never {
+    function drop(last self) -> void throws never {
       print("writing", self.lines);
     }
   }
@@ -586,17 +586,17 @@ own log = Log { lines: [1, 2] };
 drop log;                         // its `drop` runs here
 ```
 
-It takes `own self`, because by then nobody else owns the object. When `self` ends there, its fields go away and its `drop` doesn't run again. An object made of borrows can have a `drop` too. It owns itself, but not what it borrowed.
+`last` is `own` with one limit: you can't give it away. You're the last owner, so `self` always ends here. Its fields go away, and its `drop` doesn't run again. Only `drop` can use `last`, and only on `self`. An object made of borrows can have a `drop` too. It owns itself, but not what it borrowed.
 
-**You want `drop` to keep the object alive.** **Not possible.** It can't give `self` away, or the object would outlive its own cleanup.
+**You want `drop` to keep the object alive.** **Not possible.** The object would outlive its own cleanup.
 
 ```baml
 class Report {
   mut lines: int[]
 
   implements baml.Drop {
-    function drop(own self) -> void throws never {
-      own kept = self;            // error: `self` ends with its `drop`
+    function drop(last self) -> void throws never {
+      own kept = self;            // error: this is the last owner of `self`
       print(kept.lines);
     }
   }
@@ -1460,7 +1460,7 @@ own copy = table.copy();          // ok
 | fill a name whose value was given away | declare a new `own` |
 | pass to an `own` parameter without `own` | write `own` at the call |
 | give away something you only borrowed | ask for `own` in the signature |
-| give away `self` in its `drop` | copy what you want to keep |
+| give away a `last self` | copy what you want to keep |
 | change something through a look | ask for `mut` |
 | change a field not marked `mut` | mark it, or replace the object |
 | look at something lent for change | `drop` the borrow first |
@@ -1520,7 +1520,7 @@ The rules hold up in a model of the language. There is no compiler support yet, 
 | Random larger programs | 25,091 accepted, about 268,000 statements. None went wrong when run. |
 | Small and random programs with tasks, in **every order** the tasks could run, with and without a cancel | 33,187 accepted. None went wrong. The 3,635 without locks, channels, errors or background tasks each gave one result, whatever the order. |
 | Each rule switched off in turn | For 25 of 27 rules, some accepted program then goes wrong. Writing `mut` and `own` at a call is there for the reader. Not copying a future rests on the proof below. |
-| 222 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
+| 224 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
 | Every snippet rewritten in Rust | All 122 compile once the error lines are taken out or fixed. Rust rejects 63 of the 74 error lines for the same reason. In 8 this design is stricter, and 3 have no Rust equivalent. |
 | Five machine-checked proofs, in Lean | See below. |
 
@@ -1547,7 +1547,7 @@ Everything is in `verification/`, next to this file in the repo.
 
 ## Decided
 
-- **Words.** `own`, `borrow`, `lend`, `drop`. `baml.Cleanup` becomes `baml.Drop`, and its function takes `own self`.
+- **Words.** `own`, `borrow`, `lend`, `drop`. `baml.Cleanup` becomes `baml.Drop`, and its function takes `last self`.
 - **`mut` on the clause,** not on the return type.
 - **A dead name stays dead,** and a `defer` holds the names it uses.
 - **`await` uses up the future.**

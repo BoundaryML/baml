@@ -128,7 +128,7 @@ class P:
         while not self.acc('}'):
             if self.p() == 'function':
                 f = self.fn(name); c.methods[f.name] = f
-            elif self.acc('implements'):            # `implements baml.Drop { function drop(own self) ... }`
+            elif self.acc('implements'):            # `implements baml.Drop { function drop(last self) ... }`
                 self.adv()
                 while self.acc('.'): self.adv()
                 self.exp('{')
@@ -146,7 +146,7 @@ class P:
                 self.adv()
         self.exp('('); ps, static = [], True
         while not self.acc(')'):
-            mode = 'own' if self.acc('own') else 'mut' if self.acc('mut') else 'look'
+            mode = 'last' if self.p(1) == 'self' and self.acc('last') else 'own' if self.acc('own') else 'mut' if self.acc('mut') else 'look'
             n = self.adv()
             if n == 'self':
                 static = False; ps.append((mode, n, (cls,)))

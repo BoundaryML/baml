@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: 320cec69 class Report {
+// doc: 0a6896fb class Report {
 // Rust's `drop` borrows `self`, so it rejects this because `self` is not its own to give.
 struct Report { lines: Vec<i32> }
 impl Drop for Report {
