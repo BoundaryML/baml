@@ -504,15 +504,13 @@ impl<'db> Follower<'_, 'db> {
         else {
             return Ok(None);
         };
-        let value = match resolved.block() {
+        let value = match resolved.block {
             DeclRef::Source(block) => self
                 .bound_in(block, member)?
                 .map(|ty| ty.substitute_bindings(&resolved.bindings)),
-            DeclRef::External(_) => {
-                crate::impls::resolved_pin(self.db, &resolved, &projection.base, member)
-            }
+            DeclRef::External(_) => crate::impls::resolved_pin(self.db, &resolved, member),
         };
-        Ok(value.map(|value| (value, (resolved.block(), member.clone()))))
+        Ok(value.map(|value| (value, (resolved.block, member.clone()))))
     }
 
     /// What `block` binds `member` to, in terms of the block's own parameters.

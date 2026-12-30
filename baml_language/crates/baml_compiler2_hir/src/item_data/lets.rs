@@ -40,8 +40,7 @@ pub struct LetSourceMap {
 firewall_queries!("one `let` binding": LetLoc => let_data -> LetData, let_source_map -> LetSourceMap);
 
 fn lower<'db>(db: &'db dyn crate::Db, binding: LetLoc<'db>) -> (LetData, LetSourceMap) {
-    let item_tree = crate::file_item_tree(db, binding.file(db));
-    let data = &item_tree[binding.id(db)];
+    let data = binding.def(db);
 
     let mut type_refs = TypeRefBuilder::new();
     let annotation = data

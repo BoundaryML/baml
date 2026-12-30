@@ -1,0 +1,12 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:62:14]
+ 62 │     if (x is Produces<Out = string>) {
+    ·              ───────────┬──────────
+    ·                         ╰── expected `Produces<Out = int>`, found `Produces<Out = string>`
+    ╰────

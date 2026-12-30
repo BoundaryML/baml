@@ -223,6 +223,97 @@ class C {
     );
 }
 
+const BOXED: &str = r#"
+interface I {}
+class Box<T> { v: T }
+class Holder<T> { h: T }
+class Plain { n: int }
+enum One { Only }
+"#;
+
+#[test]
+fn tuple_compare_satisfies_a_bound() {
+    // A tuple of comparable elements implements `Compare` with no
+    // `implements` block, directly and through another block's bound.
+    check_coherence(
+        &format!(
+            r#"{BOXED}
+implement<T extends baml.ops.Compare> I for Box<T> {{}}
+implement I for Box<(int, int)> {{}}
+"#
+        ),
+        1,
+        0,
+    );
+    check_coherence(
+        &format!(
+            r#"{BOXED}
+interface K {{}}
+implement<T extends baml.ops.Compare> K for Holder<T> {{}}
+implement<T extends K> I for Box<T> {{}}
+implement I for Box<Holder<(int, int)>> {{}}
+"#
+        ),
+        1,
+        0,
+    );
+    check_coherence(
+        &format!(
+            r#"{BOXED}
+implement<T extends baml.ops.Compare> I for Box<T> {{}}
+implement I for Box<(Plain, int)> {{}}
+"#
+        ),
+        0,
+        0,
+    );
+}
+
+#[test]
+fn bound_no_argument_meets_is_disjoint() {
+    // `int` is no class value, and a literal type is not concrete, so
+    // neither block below ever covers the `Box` the other names.
+    check_coherence(
+        &format!(
+            r#"{BOXED}
+implement<T extends reflect.AnyClass> I for Box<T> {{}}
+implement I for Box<int> {{}}
+"#
+        ),
+        0,
+        0,
+    );
+    check_coherence(
+        &format!(
+            r#"{BOXED}
+interface Show {{}}
+implement Show for int {{}}
+implement<T extends Show> I for Box<T> {{}}
+implement I for Box<1> {{}}
+"#
+        ),
+        0,
+        0,
+    );
+}
+
+#[test]
+fn sole_variant_is_its_enum() {
+    check_coherence(
+        &format!(
+            r#"{BOXED}
+type Sole = One.Only
+implement I for Box<One.Only> {{}}
+implement I for Box<One> {{}}
+implement I for Holder<Sole> {{}}
+implement I for Holder<One> {{}}
+"#
+        ),
+        2,
+        0,
+    );
+}
+
 #[test]
 fn orphan_foreign_for_foreign_is_violation() {
     // A foreign interface for a foreign type: no local type anywhere in
@@ -293,4 +384,17 @@ class Mine { x: int }
 implement<T> app.Foo<app.Iter<(string, T, app.AI[])> | app.Box<T>, T> for Mine {}
 "#;
     assert_eq!(mounted_overlap_errors(lib, user), Vec::<String>::new());
+}
+
+#[test]
+fn source_impls_of_a_mounted_interface_overlap() {
+    let user = r#"
+class Mine {}
+implement app.Show for Mine {}
+implement app.Show for Mine {}
+"#;
+    assert_eq!(
+        mounted_overlap_errors("interface Show {}", user),
+        ["overlapping interface implementations for the same receiver/interface"]
+    );
 }

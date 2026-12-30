@@ -19,12 +19,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use baml_base::Name;
 use baml_compiler2_hir::{
     contributions::Definition,
-    item_data::GenericParamData,
+    item_data::{GenericParamData, interface_data},
+    loc::DeclRef,
     type_ref::{TypeRefId, TypeRefKind, TypeRefStore},
 };
 use baml_type::{DeclName, ParamTy, Ty};
 
 use crate::{
+    extern_loc::{InterfaceRef, extern_alias_row, extern_interface_row},
     lower::{
         ConcreteProjections, LowerCtx, ResolvedTypeDefinition, lower_ctx_for_file, qualify_def,
     },
@@ -230,12 +232,7 @@ pub fn package_alias_cycles(
                     params.push(TypeParam {
                         name: Name::new("Self"),
                         bounds: vec![head.clone()],
-                        declares: Some(
-                            data.associated_types
-                                .iter()
-                                .map(|assoc| assoc.name.clone())
-                                .collect(),
-                        ),
+                        interfaces: Some(vec![DeclRef::Source(*interface)]),
                     });
                     let mut defaults = Mentions::new(&ctx, &params, &data.type_refs);
                     let mut closure = Mentions::new(&ctx, &params, &data.type_refs);
@@ -377,36 +374,44 @@ fn leading_to(
 }
 
 /// A type parameter that a declaration's types may name.
-struct TypeParam {
+struct TypeParam<'db> {
     name: Name,
     /// The names at the head of its bounds.
     bounds: Vec<DeclName>,
-    /// The associated types that its bounds themselves declare, one entry for
-    /// each bound that declares it. `None` if a bound is not an interface by
+    /// The interfaces that bound it. `None` if a bound is not an interface by
     /// name.
-    declares: Option<Vec<Name>>,
+    interfaces: Option<Vec<InterfaceRef<'db>>>,
 }
 
-impl TypeParam {
-    fn one_bound_declares(&self, member: &Name) -> bool {
-        self.declares.as_ref().is_some_and(|declares| {
-            let mut declaring = declares.iter().filter(|name| *name == member);
-            declaring.next().is_some() && declaring.next().is_none()
+impl<'db> TypeParam<'db> {
+    /// Whether exactly one bound declares `member` itself and no other bound
+    /// requires an interface, which could declare it too. What the others
+    /// require is not looked at: finding it can lower an alias.
+    fn one_bound_declares(&self, db: &'db dyn baml_compiler2_hir::Db, member: &Name) -> bool {
+        self.interfaces.as_ref().is_some_and(|interfaces| {
+            let (declaring, others): (Vec<_>, Vec<_>) = interfaces
+                .iter()
+                .partition(|&&bound| crate::layout::interface_has_assoc(db, bound, member));
+            declaring.len() == 1
+                && others.into_iter().all(|&bound| match bound {
+                    DeclRef::Source(bound) => interface_data(db, bound).requires.is_empty(),
+                    DeclRef::External(bound) => extern_interface_row(db, bound).requires.is_empty(),
+                })
         })
     }
 }
 
-fn type_params(
-    ctx: &LowerCtx<'_>,
+fn type_params<'db>(
+    ctx: &LowerCtx<'db>,
     declared: &[GenericParamData],
     store: &TypeRefStore,
-) -> Vec<TypeParam> {
-    let mut params: Vec<TypeParam> = declared
+) -> Vec<TypeParam<'db>> {
+    let mut params: Vec<TypeParam<'db>> = declared
         .iter()
         .map(|param| TypeParam {
             name: param.name.clone(),
             bounds: Vec::new(),
-            declares: None,
+            interfaces: None,
         })
         .collect();
     // The names a bound mentions do not depend on what the parameters are
@@ -415,19 +420,19 @@ fn type_params(
         .iter()
         .map(|param| {
             let mut mentions = Mentions::new(ctx, &params, store);
-            let mut declares = Some(Vec::new());
             for bound in &param.bounds {
                 mentions.collect(*bound, AliasPlace::Head);
-                declares = declares
-                    .zip(mentions.interface_members(*bound))
-                    .map(|(all, own)| [all, own].concat());
             }
-            (mentions.heads().cloned().collect(), declares)
+            let interfaces = param.bounds.iter().map(|&bound| mentions.interface(bound));
+            (
+                mentions.heads().cloned().collect(),
+                interfaces.collect::<Option<Vec<_>>>(),
+            )
         })
         .collect();
-    for (param, (bounds, declares)) in params.iter_mut().zip(bounds) {
+    for (param, (bounds, interfaces)) in params.iter_mut().zip(bounds) {
         param.bounds = bounds;
-        param.declares = declares;
+        param.interfaces = interfaces;
     }
     params
 }
@@ -438,7 +443,8 @@ fn type_params(
 /// Two kinds of projection read nothing but the interfaces that bound a type
 /// parameter `T` (in an interface, `Self` is bounded by that interface):
 ///
-/// - `T.Item`, where exactly one bound of `T` declares `Item` itself.
+/// - `T.Item`, where exactly one bound of `T` declares `Item` itself and no
+///   other bound requires an interface.
 /// - `(T as Interface).Item`, where the interface is written by name, without
 ///   arguments.
 ///
@@ -456,7 +462,7 @@ fn type_params(
 struct Mentions<'a, 'db> {
     ctx: &'a LowerCtx<'db>,
     /// The type parameters in scope.
-    params: &'a [TypeParam],
+    params: &'a [TypeParam<'db>],
     store: &'a TypeRefStore,
     found: Vec<(DeclName, AliasPlace)>,
     /// The names whose [`Reading::Closure`] a projection reads.
@@ -468,7 +474,7 @@ struct Mentions<'a, 'db> {
 }
 
 impl<'a, 'db> Mentions<'a, 'db> {
-    fn new(ctx: &'a LowerCtx<'db>, params: &'a [TypeParam], store: &'a TypeRefStore) -> Self {
+    fn new(ctx: &'a LowerCtx<'db>, params: &'a [TypeParam<'db>], store: &'a TypeRefStore) -> Self {
         Mentions {
             ctx,
             params,
@@ -535,7 +541,9 @@ impl<'a, 'db> Mentions<'a, 'db> {
                     if path.len() > 1 {
                         self.projects = true;
                         self.follows_blocks |= match (named.as_slice(), path.segments()) {
-                            ([param], [_, member]) => !param.one_bound_declares(member),
+                            ([param], [_, member]) => {
+                                !param.one_bound_declares(self.ctx.db(), member)
+                            }
                             _ => true,
                         };
                         let bounds = named.iter().flat_map(|param| &param.bounds);
@@ -616,7 +624,7 @@ impl<'a, 'db> Mentions<'a, 'db> {
     }
 
     /// The type parameter that the type `id` is, if it is one.
-    fn param_of(&self, id: TypeRefId) -> Option<&'a TypeParam> {
+    fn param_of(&self, id: TypeRefId) -> Option<&'a TypeParam<'db>> {
         let params = self.params;
         let TypeRefKind::Path { path, .. } = &self.store[id].kind else {
             return None;
@@ -652,12 +660,12 @@ impl<'a, 'db> Mentions<'a, 'db> {
                 associated_type_bindings,
                 ..
             } if generic_args.is_empty() && associated_type_bindings.is_empty()
-        ) && self.interface_members(id).is_some()
+        ) && self.interface(id).is_some()
     }
 
-    /// The associated types declared by the interface that the type `id`
-    /// names. `None` if it names no interface, or names one through an alias.
-    fn interface_members(&self, id: TypeRefId) -> Option<Vec<Name>> {
+    /// The interface that the type `id` names. `None` if it names none, or
+    /// names one through an alias.
+    fn interface(&self, id: TypeRefId) -> Option<InterfaceRef<'db>> {
         let TypeRefKind::Path { path, .. } = &self.store[id].kind else {
             return None;
         };
@@ -667,29 +675,12 @@ impl<'a, 'db> Mentions<'a, 'db> {
         let head = self.ctx.type_path_head(path.origin(), path);
         match self.ctx.resolve_type(head, path)? {
             ResolvedTypeDefinition::Source(Definition::Interface(interface)) => {
-                let data = baml_compiler2_hir::item_data::interface_data(self.ctx.db(), interface);
-                Some(
-                    data.associated_types
-                        .iter()
-                        .map(|a| a.name.clone())
-                        .collect(),
-                )
+                Some(DeclRef::Source(interface))
             }
-            ResolvedTypeDefinition::Exported(exported) => match *exported {
-                ExportedType::Interface {
-                    associated_types, ..
-                } => Some(associated_types.into_iter().map(|a| a.name).collect()),
-                ExportedType::Class { .. }
-                | ExportedType::Enum { .. }
-                | ExportedType::TypeAlias { .. } => None,
-            },
-            ResolvedTypeDefinition::Source(
-                Definition::Class(_)
-                | Definition::Enum(_)
-                | Definition::TypeAlias(_)
-                | Definition::Function(_)
-                | Definition::Let(_),
-            ) => None,
+            ResolvedTypeDefinition::Exported(ExportedType::Interface { qtn, .. }) => {
+                crate::layout::interface_ref_of(self.ctx.db(), qtn)
+            }
+            _ => None,
         }
     }
 
@@ -739,7 +730,7 @@ impl<'a, 'db> Mentions<'a, 'db> {
                 !generic_args.is_empty() && ctx.names_generic_alias(head, path)
             }
             ResolvedTypeDefinition::Exported(exported) => matches!(
-                **exported,
+                exported,
                 ExportedType::TypeAlias {
                     resolved: Ty::TypeVar(_),
                     ..
@@ -811,23 +802,15 @@ pub fn alias_template(
     name: &DeclName,
     concrete_projections: ConcreteProjections,
 ) -> Option<AliasTemplate> {
-    if let Some(Definition::TypeAlias(alias)) = crate::facts::definition_of(db, name) {
-        return Some(AliasTemplate {
-            params: crate::lower::type_alias_generic_frame(db, alias),
-            body: crate::lower::type_alias_body(db, alias, concrete_projections).clone(),
-        });
-    }
-    match crate::package_interface::mounted_type_row(db, name) {
-        Some(crate::package_interface::ExportedType::TypeAlias {
-            generic_params,
-            resolved,
-            ..
-        }) => Some(AliasTemplate {
-            params: generic_params.clone(),
-            body: resolved.clone(),
-        }),
-        _ => None,
-    }
+    let alias = crate::layout::alias_ref_of(db, name)?;
+    let body = match alias {
+        DeclRef::Source(alias) => crate::lower::type_alias_body(db, alias, concrete_projections),
+        DeclRef::External(alias) => extern_alias_row(db, alias).1,
+    };
+    Some(AliasTemplate {
+        params: crate::layout::alias_generic_params(db, alias),
+        body: body.clone(),
+    })
 }
 
 /// The most nodes a type built by replacing a use of an alias may have.

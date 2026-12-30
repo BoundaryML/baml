@@ -60,6 +60,24 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0001
 
+  × mismatched types
+   ╭─[default_order.baml:4:81]
+ 4 │ function BadReadsWriteOfEarlierDefault(x: int?, b: int = { x = 5; 1 }, c: int = x) -> int {
+   ·                                                                                 ┬
+   ·                                                                                 ╰── expected `int`, found `int | null`
+   ╰────
+
+  [type] E0001
+
+  × mismatched types
+   ╭─[default_order.baml:8:107]
+ 8 │ function BadReadsTestOfEarlierDefault(x: int?, b: int = { if (x == null) { throw "null"; }; 1 }, c: int = x) -> int {
+   ·                                                                                                           ┬
+   ·                                                                                                           ╰── expected `int`, found `int | null`
+   ╰────
+
+  [type] E0001
+
   × `self` cannot have a default value
     ╭─[unsupported_contexts.baml:11:27]
  11 │   function Current(self = null) -> int {

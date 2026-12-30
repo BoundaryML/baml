@@ -1384,7 +1384,7 @@ impl<'db> ModuleInterner<'db> {
         let db = self.db;
         let class = class_data(db, class_loc);
         let checked_tags = baml_compiler2_hir_ty::tags::checked_class_tags(db, class_loc);
-        let class_st = baml_compiler2_hir_ty::tags::stdlib_class_tags(db, &checked_tags.class_tags);
+        let class_st = baml_compiler2_hir_ty::tags::stdlib_tags(db, &checked_tags.class_tags);
         let class_generic_params = baml_compiler2_hir_ty::lower::class_generic_frame(db, class_loc);
         let fields_data = runtime_fields(class);
         let resolved_fields = baml_compiler2_hir_ty::lower::resolve_class_fields(db, class_loc);
@@ -1402,7 +1402,7 @@ impl<'db> ModuleInterner<'db> {
                     .get(index)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
-                let field_st = baml_compiler2_hir_ty::tags::stdlib_field_tags(db, raw_field_tags);
+                let field_st = baml_compiler2_hir_ty::tags::stdlib_tags(db, raw_field_tags);
                 let tags = raw_field_tags
                     .iter()
                     .enumerate()
@@ -1496,8 +1496,7 @@ impl<'db> ModuleInterner<'db> {
     ) -> LocalEnumDecl {
         let enm = enum_data(self.db, enum_loc);
         let checked_tags = baml_compiler2_hir_ty::tags::checked_enum_tags(self.db, enum_loc);
-        let enum_st =
-            baml_compiler2_hir_ty::tags::stdlib_enum_tags(self.db, &checked_tags.enum_tags);
+        let enum_st = baml_compiler2_hir_ty::tags::stdlib_tags(self.db, &checked_tags.enum_tags);
         let variants = enm
             .variants
             .iter()
@@ -1509,8 +1508,7 @@ impl<'db> ModuleInterner<'db> {
                     .get(index)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
-                let var_st =
-                    baml_compiler2_hir_ty::tags::stdlib_variant_tags(self.db, raw_var_tags);
+                let var_st = baml_compiler2_hir_ty::tags::stdlib_tags(self.db, raw_var_tags);
                 let tags = raw_var_tags
                     .iter()
                     .enumerate()
@@ -1587,8 +1585,7 @@ impl<'db> ModuleInterner<'db> {
 
         let declared_params =
             baml_compiler2_hir_ty::lower::interface_declared_params(db, iface_loc);
-        let param_bounds =
-            baml_compiler2_hir_ty::interfaces::interface_declared_param_bounds(db, iface_loc);
+        let param_bounds = baml_compiler2_hir_ty::lower::interface_scope_bounds(db, iface_loc);
         let args_decl: Vec<(Name, Vec<baml_type::RuntimeInterface<DeclName>>)> = interface
             .generic_params
             .iter()
@@ -1630,7 +1627,6 @@ impl<'db> ModuleInterner<'db> {
                     iface_loc,
                     at.name.clone(),
                 )
-                .0
                 .as_ref()
                 .and_then(baml_type::Ty::as_interface)
                 .map(|bound| to_runtime_interface(&bound));
@@ -1640,7 +1636,6 @@ impl<'db> ModuleInterner<'db> {
 
         let fields_decl: Vec<(Name, baml_type::RuntimeTy<DeclName>, Option<String>)> =
             baml_compiler2_hir_ty::interfaces::resolve_interface_fields(db, iface_loc)
-                .fields
                 .iter()
                 .zip(&interface.fields)
                 .map(|((name, ty), declared)| {

@@ -1,140 +1,156 @@
-//! Position-independent item storage for `compiler2_hir`.
+//! Where each item of a file is declared.
 //!
-//! `ItemTree` stores minimal item representations keyed by name-based IDs.
-//! Items are indexed by name (not source position) for position-independence.
+//! The declarations themselves stay in [`file_ast`](crate::file_ast); the
+//! [`ItemTree`] maps an item's stable `*Loc` to its place there, together with
+//! what the AST does not say outright: who owns it, its methods as `Loc`s, and
+//! the scope it opened.
+//!
+//! Private to this crate: it lives in the `no_eq` semantic index, so consumers
+//! read items through the [`item_data`](crate::item_data) firewall queries.
 
-pub mod builder;
-mod classes;
-mod common;
-mod enums;
-mod functions;
-mod interfaces;
-mod lets;
-mod source_map;
-mod type_aliases;
+use baml_base::Name;
+use baml_compiler2_ast::{self as ast, Item};
+use indexmap::IndexMap;
+use rustc_hash::FxBuildHasher;
 
-use std::ops::Index;
-
-use baml_compiler2_ast as ast;
-pub use classes::*;
-pub use common::*;
-pub use enums::*;
-pub use functions::*;
-pub use interfaces::*;
-pub use lets::*;
-use rustc_hash::FxHashMap;
-pub use source_map::*;
-pub use type_aliases::*;
-
-use crate::ids::{
-    ClassMarker, EnumMarker, FunctionMarker, ImplMarker, InterfaceMarker, LetMarker, LocalItemId,
-    TypeAliasMarker,
+use crate::{
+    Db,
+    item_data::ScopeOwner,
+    loc::{ClassLoc, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
+    scope::FileScopeId,
 };
 
-// ── ItemTree ─────────────────────────────────────────────────────────────────
+/// Every item of a file, methods included, in the order the builder met them.
+pub(crate) type ItemTree<'db> = IndexMap<ScopeOwner<'db>, ItemEntry<'db>, FxBuildHasher>;
 
-/// Position-independent item storage for a single file.
-///
-/// Items are stored in hash maps keyed by name-based IDs. This is a finished,
-/// immutable value: everything needed to *build* it — the collision counter, the
-/// source map — lives in [`ItemTreeBuilder`](builder::ItemTreeBuilder) and is
-/// dropped once the tree is complete.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ItemTree {
-    pub functions: FxHashMap<LocalItemId<FunctionMarker>, Function>,
-    pub classes: FxHashMap<LocalItemId<ClassMarker>, Class>,
-    pub enums: FxHashMap<LocalItemId<EnumMarker>, Enum>,
-    pub interfaces: FxHashMap<LocalItemId<InterfaceMarker>, Interface>,
-    pub type_aliases: FxHashMap<LocalItemId<TypeAliasMarker>, TypeAlias>,
-    pub lets: FxHashMap<LocalItemId<LetMarker>, Let>,
-
-    /// Every `implements` block, keyed by a stable `ImplMarker` id.
-    /// Downstream queries (`impl_data`) read this map; `impl_order` orders it.
-    pub impls: FxHashMap<LocalItemId<ImplMarker>, ImplBlock>,
-    /// The impl ids in source order: coherence needs a deterministic order to
-    /// pick a winner among overlapping impls, and the map has none.
-    pub impl_order: Vec<LocalItemId<ImplMarker>>,
-
-    /// BEP-044: for a class method declared inside an `implements I {}`
-    /// block, record the unresolved interface target path. Empty for
-    /// methods declared at the class level (not inside any `implements`
-    /// block) and for interface default-methods themselves. Consumers
-    /// resolve the path to an `InterfaceLoc` lazily so HIR construction
-    /// stays independent of name resolution.
-    pub method_to_iface_target: FxHashMap<LocalItemId<FunctionMarker>, ast::TypeExpr>,
-    pub method_to_iface_associated_type_bindings:
-        FxHashMap<LocalItemId<FunctionMarker>, Vec<ast::AssociatedTypeBindingDef>>,
-
-    /// Method → owning item. Inverse of `Class::methods` /
-    /// `Interface::default_methods` / a free impl's `ImplBlock::methods`;
-    /// absent for top-level functions. See [`MethodOwner`].
-    pub method_owners: FxHashMap<LocalItemId<FunctionMarker>, MethodOwner>,
+pub(crate) struct ItemEntry<'db> {
+    pub source: ItemSource,
+    /// The item it is written in: a method's class, interface or `implements`
+    /// block; an in-body `implements` block's class. By identity rather than
+    /// by name, so two classes of one name keep their own blocks.
+    pub owner: Option<ScopeOwner<'db>>,
+    /// The methods a class, interface or `implements` block declares; an
+    /// interface's defaults come before its required ones. A method in a
+    /// class's `implements` block is the block's, not the class's.
+    pub methods: Vec<FunctionLoc<'db>>,
+    /// `None` for a required interface method: it has no body to scope.
+    pub scope: Option<FileScopeId>,
 }
 
-impl ItemTree {
-    /// Generic parameters of the type declaration enclosing `method` — the
-    /// class's for a class method (BEP-044: a generic interface's default
-    /// method likewise sees the interface's), empty for top-level functions.
-    ///
-    /// Also empty for a *free-impl* method: an out-of-body block's generics
-    /// live on the `ImplBlock` and are threaded by the impl-specific paths,
-    /// not treated as enclosing-type parameters.
-    ///
-    /// The single successor of the `classes.values().find(|c|
-    /// c.methods.contains(…))` scans that used to be copied (divergently)
-    /// across HIR and TIR.
-    pub fn enclosing_type_generic_params(
-        &self,
-        method: LocalItemId<FunctionMarker>,
-    ) -> &[GenericParam] {
-        match self.method_owners.get(&method) {
-            Some(MethodOwner::Class(id)) => &self[*id].generic_params,
-            Some(MethodOwner::Interface(id)) => &self[*id].generic_params,
-            Some(MethodOwner::Impl(_)) | None => &[],
+pub(crate) enum ItemSource {
+    /// An index into [`FileAst::items`](crate::FileAst::items).
+    Item(usize),
+    /// A method with a body: the item it is declared in, and its index there.
+    Method(usize, usize),
+    /// A required interface method. The AST holds it as a bare signature; here
+    /// it is a function like any other, whose `body` is `None`.
+    Required(Box<ast::FunctionDef>),
+}
+
+/// The function item a required interface method stands for.
+pub(crate) fn required_method(sig: &ast::MethodSigDef) -> ast::FunctionDef {
+    // A default written on a signature is reported at lowering, not kept.
+    let params = sig.params.iter().cloned();
+    ast::FunctionDef {
+        name: sig.name.clone(),
+        generic_params: sig.generic_params.clone(),
+        params: params
+            .map(|param| ast::Param {
+                default: None,
+                ..param
+            })
+            .collect(),
+        defaults: ast::FunctionDefaults::empty(),
+        return_type: sig.return_type.clone(),
+        throws: sig.throws.clone(),
+        body: None,
+        attributes: Vec::new(),
+        tag_exprs: ast::TagExprs::empty(),
+        metadata: ast::FunctionMetadata {
+            origin: ast::FunctionOrigin::UserDefined,
+            is_language_internal: false,
+            trace_passthrough: false,
+            explicit_trace_passthrough: false,
+        },
+        docstring: sig.docstring.clone(),
+        is_inline: sig.is_inline,
+        is_tagged_template_tag: false,
+        trust_me_bro: None,
+        directives: ast::RustDirectives::NONE,
+        rust_crate: None,
+        rust_crate_span: None,
+        trace_hook: None,
+        span: sig.span,
+        name_span: sig.name_span,
+    }
+}
+
+impl<'db> ScopeOwner<'db> {
+    pub(crate) fn entry(self, db: &'db dyn Db) -> &'db ItemEntry<'db> {
+        &crate::file_semantic_index(db, self.file(db)).item_tree[&self]
+    }
+
+    /// The top-level AST item this one is, or is a method of.
+    fn ast_item(self, db: &'db dyn Db) -> &'db Item {
+        match self.entry(db).source {
+            ItemSource::Item(item) | ItemSource::Method(item, _) => {
+                &crate::file_ast(db, self.file(db)).items[item]
+            }
+            ItemSource::Required(_) => unreachable!("a required method is its own definition"),
         }
     }
 }
 
-// ── Index impls ───────────────────────────────────────────────────────────────
-
-impl Index<LocalItemId<FunctionMarker>> for ItemTree {
-    type Output = Function;
-    fn index(&self, id: LocalItemId<FunctionMarker>) -> &Function {
-        &self.functions[&id]
+impl<'db> FunctionLoc<'db> {
+    pub(crate) fn def(self, db: &'db dyn Db) -> &'db ast::FunctionDef {
+        let loc = ScopeOwner::Function(self);
+        match &loc.entry(db).source {
+            ItemSource::Required(def) => def,
+            ItemSource::Item(_) => match loc.ast_item(db) {
+                Item::Function(def) => def,
+                _ => unreachable!(),
+            },
+            ItemSource::Method(_, method) => match loc.ast_item(db) {
+                Item::Class(class) => &class.methods[*method],
+                Item::Interface(interface) => &interface.default_methods[*method],
+                Item::ImplementsFor(block) => &block.methods[*method],
+                _ => unreachable!(),
+            },
+        }
     }
 }
 
-impl Index<LocalItemId<ClassMarker>> for ItemTree {
-    type Output = Class;
-    fn index(&self, id: LocalItemId<ClassMarker>) -> &Class {
-        &self.classes[&id]
-    }
+macro_rules! ast_definitions {
+    ($($loc:ident($item:ident) -> $def:ident,)*) => {$(
+        impl<'db> $loc<'db> {
+            pub(crate) fn def(self, db: &'db dyn Db) -> &'db ast::$def {
+                match ScopeOwner::from(self).ast_item(db) {
+                    Item::$item(def) => def,
+                    _ => unreachable!(),
+                }
+            }
+        }
+    )*};
 }
 
-impl Index<LocalItemId<EnumMarker>> for ItemTree {
-    type Output = Enum;
-    fn index(&self, id: LocalItemId<EnumMarker>) -> &Enum {
-        &self.enums[&id]
-    }
+ast_definitions! {
+    ClassLoc(Class) -> ClassDef,
+    EnumLoc(Enum) -> EnumDef,
+    InterfaceLoc(Interface) -> InterfaceDef,
+    TypeAliasLoc(TypeAlias) -> TypeAliasDef,
+    LetLoc(Let) -> LetDef,
+    ImplLoc(ImplementsFor) -> ImplementsForDef,
 }
 
-impl Index<LocalItemId<InterfaceMarker>> for ItemTree {
-    type Output = Interface;
-    fn index(&self, id: LocalItemId<InterfaceMarker>) -> &Interface {
-        &self.interfaces[&id]
-    }
-}
-
-impl Index<LocalItemId<TypeAliasMarker>> for ItemTree {
-    type Output = TypeAlias;
-    fn index(&self, id: LocalItemId<TypeAliasMarker>) -> &TypeAlias {
-        &self.type_aliases[&id]
-    }
-}
-
-impl Index<LocalItemId<LetMarker>> for ItemTree {
-    type Output = Let;
-    fn index(&self, id: LocalItemId<LetMarker>) -> &Let {
-        &self.lets[&id]
+/// The head name used to seed an impl's stable id from a target `TypeExpr`:
+/// the last path segment, or a coarse tag for a non-path target. It only needs
+/// to be position-independent and reasonably distributed; the `LocalItemId`
+/// collision index tells apart impls that share both heads.
+pub(crate) fn impl_head_name(te: &ast::TypeExpr) -> Name {
+    match &te.kind {
+        ast::TypeExprKind::Path { path, .. } => {
+            path.last().cloned().unwrap_or_else(|| Name::new("#path"))
+        }
+        _ => Name::new("#nonpath"),
     }
 }
