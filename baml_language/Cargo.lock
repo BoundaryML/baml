@@ -4930,8 +4930,11 @@ dependencies = [
  "baml_native_rt",
  "bex2_runtime",
  "flate2",
+ "futures",
  "std_common_bindings",
+ "std_rawfs",
  "tar",
+ "tempfile",
  "zip",
 ]
 
@@ -4995,10 +4998,9 @@ name = "std_fs"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
- "bex2_blocking",
  "bex2_runtime",
  "std_common_bindings",
- "tempfile",
+ "std_rawfs",
 ]
 
 [[package]]
@@ -5009,7 +5011,7 @@ dependencies = [
  "bex2_runtime",
  "regex",
  "std_common_bindings",
- "walkdir",
+ "std_rawfs",
 ]
 
 [[package]]
@@ -5111,6 +5113,17 @@ dependencies = [
  "rand_core 0.6.4",
  "rand_xoshiro",
  "std_common_bindings",
+]
+
+[[package]]
+name = "std_rawfs"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_blocking",
+ "bex2_runtime",
+ "std_common_bindings",
+ "tempfile",
 ]
 
 [[package]]

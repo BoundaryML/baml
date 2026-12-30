@@ -278,6 +278,7 @@ approved_suffixes = [
     "sys",
     "process",
     "fs",
+    "rawfs",
     "net",
     "http",
     "ws",
@@ -321,7 +322,7 @@ reason = "Only async I/O std_* crates may depend on bex2_netpoll."
 
 [[namespaces.dependency_rules]]
 pattern = "bex2_blocking"
-allowed_crates = ["std_fs", "std_io", "std_net", "std_process"]
+allowed_crates = ["std_io", "std_net", "std_process", "std_rawfs"]
 regular_deps_only = true
 reason = "Only blocking/async I/O std_* crates may depend on bex2_blocking."
 

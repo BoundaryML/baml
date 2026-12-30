@@ -689,186 +689,7 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
     const fsSync = await nodeImport("node:" + "fs");
     const os = await nodeImport("node:" + "os");
     const path = await nodeImport("node:" + "path");
-    const crypto = await nodeImport("node:" + "crypto");
-    const enc = new TextEncoder();
-    const mapErrno = (err) => {
-      switch (err?.code) {
-        case "ENOENT": return FsErr.NOT_FOUND;
-        case "EACCES": case "EPERM": return FsErr.PERMISSION_DENIED;
-        case "EEXIST": return FsErr.ALREADY_EXISTS;
-        case "EISDIR": return FsErr.IS_A_DIRECTORY;
-        case "ENOTDIR": return FsErr.NOT_A_DIRECTORY;
-        case "EINVAL": return FsErr.INVALID_PATH;
-        default: return FsErr.OTHER;
-      }
-    };
-    const handles = new Map();
-    const appendQueues = new Map();
-    let nextHandle = 1;
-    const serializeAppend = (inodeKey, fn) => {
-      const prev = appendQueues.get(inodeKey) ?? Promise.resolve();
-      const next = prev.then(fn);
-      const tail = next.catch(() => {});
-      appendQueues.set(inodeKey, tail);
-      tail.finally(() => { if (appendQueues.get(inodeKey) === tail) appendQueues.delete(inodeKey); });
-      return next;
-    };
-    const nodeFs = {
-      async exec(kind, req) {
-        const v = new DataView(req.buffer, req.byteOffset, req.byteLength);
-        try {
-          switch (kind) {
-            case FsOp.CWD: return enc.encode(process.cwd());
-            case FsOp.EXISTS: { const [p] = fsCodec.readStr(req, 0); try { await fs.access(p); return new Uint8Array([1]); } catch { return new Uint8Array([0]); } }
-            case FsOp.READ_FILE: { const [p] = fsCodec.readStr(req, 0); const b = await fs.readFile(p); return new Uint8Array(b.buffer, b.byteOffset, b.byteLength); }
-            case FsOp.WRITE_FILE: { const [p, o] = fsCodec.readStr(req, 0); const [d] = fsCodec.readBytes(req, o); await fs.writeFile(p, d); return new Uint8Array(0); }
-            case FsOp.WRITE_ATOMIC: {
-              const [p, o] = fsCodec.readStr(req, 0); const [d] = fsCodec.readBytes(req, o);
-              const tmp = path.join(path.dirname(p), `.baml-tmp-${process.pid}-${crypto.randomBytes(6).toString("hex")}`);
-              try { await fs.writeFile(tmp, d); await fs.rename(tmp, p); } catch (e) { await fs.unlink(tmp).catch(() => {}); throw e; }
-              return new Uint8Array(0);
-            }
-            case FsOp.STAT: {
-              const [p, o] = fsCodec.readStr(req, 0);
-              const st = req[o] !== 0 ? await fs.stat(p) : await fs.lstat(p);
-              const k = st.isFile() ? FsKind.FILE : st.isDirectory() ? FsKind.DIR : st.isSymbolicLink() ? FsKind.SYMLINK : FsKind.OTHER;
-              return fsCodec.encodeStat(k, st.size, (st.mode & 0o111) !== 0, st.mtimeMs);
-            }
-            case FsOp.READ_DIR: {
-              const [p] = fsCodec.readStr(req, 0);
-              const ds = await fs.readdir(p, { withFileTypes: true });
-              const es = ds.map((d) => ({ name: d.name, kind: d.isFile() ? FsKind.FILE : d.isDirectory() ? FsKind.DIR : d.isSymbolicLink() ? FsKind.SYMLINK : FsKind.OTHER }));
-              es.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-              return fsCodec.encodeReadDir(es);
-            }
-            case FsOp.MKDIR: { const [p, o] = fsCodec.readStr(req, 0); await fs.mkdir(p, { recursive: req[o] !== 0 }); return new Uint8Array(0); }
-            case FsOp.REMOVE: { const [p, o] = fsCodec.readStr(req, 0); const m = req[o] ?? 0; if (m === 0) await fs.unlink(p); else if (m === 1) await fs.rmdir(p); else { const st = await fs.lstat(p); if (!st.isDirectory()) throw { code: FsErr.OTHER, message: `${p}: not a directory` }; await fs.rm(p, { recursive: true, force: false }); } return new Uint8Array(0); }
-            case FsOp.RENAME: { const [s, o] = fsCodec.readStr(req, 0); const [d] = fsCodec.readStr(req, o); await fs.rename(s, d); return new Uint8Array(0); }
-            case FsOp.COPY: { const [s, o] = fsCodec.readStr(req, 0); const [d] = fsCodec.readStr(req, o); await fs.copyFile(s, d); return new Uint8Array(0); }
-            case FsOp.CANONICALIZE: { const [p] = fsCodec.readStr(req, 0); return enc.encode(await fs.realpath(p)); }
-            case FsOp.MAKE_TEMP_DIR: { const [pre] = fsCodec.readStr(req, 0); const tb = os.tmpdir(); const base = tb.endsWith(path.sep) ? tb : tb + path.sep; return enc.encode(await fs.mkdtemp(base + pre)); }
-            case FsOp.CHMOD: { const [p, o] = fsCodec.readStr(req, 0); await fs.chmod(p, v.getUint32(o, true)); return new Uint8Array(0); }
-            case FsOp.SYMLINK: { const [t, o] = fsCodec.readStr(req, 0); const [l] = fsCodec.readStr(req, o); await fs.symlink(t, l); return new Uint8Array(0); }
-            case FsOp.OPEN: {
-              const [p, o] = fsCodec.readStr(req, 0); const fl = v.getUint32(o, true);
-              const rd = (fl & 1) !== 0, wr = (fl & 2) !== 0, cr = (fl & 4) !== 0, tr = (fl & 8) !== 0, ap = (fl & 16) !== 0, cn = (fl & 32) !== 0;
-              let fh;
-              if (cn) {
-                const fc = fsSync.constants;
-                fh = await fs.open(p, (rd ? fc.O_RDWR : fc.O_WRONLY) | fc.O_CREAT | fc.O_EXCL | (fc.O_NOFOLLOW ?? 0), 0o666);
-              } else {
-                const m = ap ? (rd ? "a+" : "a") : (wr && tr) ? (rd ? "w+" : "w") : (rd && wr) ? (cr ? "w+" : "r+") : wr ? (cr ? "w" : "r+") : "r";
-                fh = await fs.open(p, m);
-              }
-              const h = nextHandle++;
-              let inodeKey = null;
-              if (ap) {
-                let st;
-                try { st = await fh.stat(); } catch (e) { await fh.close().catch(() => {}); throw e; }
-                if (st.isFile()) inodeKey = `${st.dev}:${st.ino}`;
-              }
-              handles.set(h, { fh, pos: 0, append: ap, inodeKey, kind: "file", closed: false, chain: Promise.resolve() });
-              return fsCodec.encodeU32(h);
-            }
-            case FsOp.FILE_READ: {
-              const h = v.getUint32(0, true), cap = v.getUint32(4, true), rec = handles.get(h);
-              if (!rec || rec.kind !== "file") throw { code: FsErr.OTHER, message: "File handle is closed" };
-              const next = rec.chain.then(async () => {
-                if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
-                if (rec.pos === null) throw { code: FsErr.OTHER, message: "file cursor position is unknown after append" };
-                const want = cap === 0 ? Math.max(0, (await rec.fh.stat()).size - rec.pos) : cap;
-                if (want === 0) return new Uint8Array(0);
-                const buf = Buffer.allocUnsafe(want);
-                const { bytesRead } = await rec.fh.read(buf, 0, want, rec.pos);
-                rec.pos += bytesRead;
-                return new Uint8Array(buf.buffer, buf.byteOffset, bytesRead);
-              });
-              rec.chain = next.catch(() => {});
-              return await next;
-            }
-            case FsOp.FILE_WRITE: {
-              const h = v.getUint32(0, true), [chunk] = fsCodec.readBytes(req, 4), rec = handles.get(h);
-              if (!rec || rec.kind !== "file") throw { code: FsErr.OTHER, message: "File handle is closed" };
-              const next = rec.chain.then(async () => {
-                if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
-                let bytesWritten;
-                if (rec.append) {
-                  if (rec.inodeKey !== null) {
-                    bytesWritten = await serializeAppend(rec.inodeKey, async () => {
-                      const { bytesWritten: bw } = await rec.fh.write(chunk, 0, chunk.length, null);
-                      try { rec.pos = (await rec.fh.stat()).size; } catch { rec.pos = null; }
-                      return bw;
-                    });
-                  } else {
-                    ({ bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, null));
-                    try { const st = await rec.fh.stat(); rec.pos = st.isCharacterDevice() ? st.size : null; } catch { rec.pos = null; }
-                  }
-                } else {
-                  if (rec.pos === null) throw { code: FsErr.OTHER, message: "file cursor position is unknown" };
-                  ({ bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, rec.pos));
-                  rec.pos += bytesWritten;
-                }
-                return fsCodec.encodeU64(bytesWritten);
-              });
-              rec.chain = next.catch(() => {});
-              return await next;
-            }
-            case FsOp.FILE_SEEK: {
-              const h = v.getUint32(0, true), w = req[4], d = v.getBigInt64(5, true), rec = handles.get(h);
-              if (!rec || rec.kind !== "file") throw { code: FsErr.OTHER, message: "File handle is closed" };
-              const next = rec.chain.then(async () => {
-                if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
-                if (w === 1 && rec.pos === null) throw { code: FsErr.OTHER, message: "file cursor position is unknown after append" };
-                const base = w === 0 ? 0n : w === 1 ? BigInt(rec.pos) : BigInt((await rec.fh.stat()).size);
-                const target = base + d;
-                if (target < 0n) throw { code: FsErr.INVALID_PATH, message: "seek before start of file" };
-                if (target > BigInt(Number.MAX_SAFE_INTEGER)) throw { code: FsErr.OTHER, message: "seek offset exceeds exact JavaScript integer range" };
-                rec.pos = Number(target);
-                return fsCodec.encodeU64(target);
-              });
-              rec.chain = next.catch(() => {});
-              return await next;
-            }
-            case FsOp.FILE_FLUSH: {
-              const rec = handles.get(v.getUint32(0, true));
-              if (!rec || rec.kind !== "file") throw { code: FsErr.OTHER, message: "File handle is closed" };
-              const next = rec.chain.then(async () => {
-                if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
-                await rec.fh.sync();
-                return new Uint8Array(0);
-              });
-              rec.chain = next.catch(() => {});
-              return await next;
-            }
-            case FsOp.FILE_CLOSE: {
-              const h = v.getUint32(0, true), rec = handles.get(h);
-              if (!rec || rec.kind !== "file") return new Uint8Array(0);
-              handles.delete(h);
-              const next = rec.chain.then(async () => {
-                if (rec.closed) return new Uint8Array(0);
-                rec.closed = true;
-                await rec.fh.close();
-                return new Uint8Array(0);
-              });
-              rec.chain = next.catch(() => {});
-              return await next;
-            }
-            case FsOp.LOCK: throw { code: FsErr.UNSUPPORTED, message: "baml.fs.lock requires OS advisory file locks, which Node's node:fs does not expose" };
-            default: throw { code: FsErr.UNSUPPORTED, message: `unsupported fs op ${kind}` };
-          }
-        } catch (e) {
-          if (typeof e?.code === "number") throw e;
-          throw { code: mapErrno(e), message: e?.message ?? String(e) };
-        }
-      },
-      closeHandle(h) {
-        const rec = handles.get(h >>> 0);
-        if (!rec) return;
-        handles.delete(h >>> 0);
-        rec.closed = true;
-        (rec.chain ?? Promise.resolve()).finally(() => rec.fh.close().catch(() => {}));
-      },
-    };
+    const nodeFs = createNodeFs({ fs, constants: fsSync.constants, os, path });
     const argv = process.argv.slice(2);
     const compiler =
       BAML_SUPPORTS_RUNTIME_COMPILE && process.env.BAML_WASM_COMPILER
@@ -1253,8 +1074,6 @@ export declare const FsOp: Readonly<{
   MKDIR: 5;
   REMOVE: 6;
   RENAME: 7;
-  COPY: 8;
-  EXISTS: 9;
   CANONICALIZE: 10;
   CWD: 11;
   MAKE_TEMP_DIR: 12;
@@ -1262,12 +1081,11 @@ export declare const FsOp: Readonly<{
   FILE_READ: 14;
   FILE_WRITE: 15;
   FILE_SEEK: 16;
-  FILE_FLUSH: 17;
   CHMOD: 18;
   SYMLINK: 19;
-  WRITE_ATOMIC: 20;
   LOCK: 21;
   FILE_CLOSE: 22;
+  FILE_SET_ATTRIBUTES: 23;
 }>;
 
 export declare const FsErr: Readonly<{
@@ -1293,7 +1111,7 @@ export declare function encodeFsError(code: number, message: unknown): Uint8Arra
 export declare const fsCodec: Readonly<{
   readStr(buf: Uint8Array, off: number): [string, number];
   readBytes(buf: Uint8Array, off: number): [Uint8Array, number];
-  encodeStat(kind: number, size: number | bigint, isExec: boolean, mtimeMs?: number | null): Uint8Array;
+  encodeStat(kind: number, size: number | bigint, isExec: boolean, mtimeMs?: number | null, mode?: number): Uint8Array;
   encodeReadDir(entries: ReadonlyArray<{ name: string; kind: number }>): Uint8Array;
   encodeU32(n: number): Uint8Array;
   encodeU64(n: number | bigint): Uint8Array;

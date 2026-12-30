@@ -8,9 +8,7 @@ pub mod bindings;
 #[cfg(not(test))]
 mod glue;
 
-#[cfg(not(target_family = "wasm"))]
-mod os;
-mod web;
+mod walk;
 
 #[cfg(test)]
 mod test_backing {
@@ -22,9 +20,10 @@ mod test_backing {
 use std::{future::Future, sync::Arc};
 
 use regex::Regex;
+use std_rawfs::Fs;
 
 use crate::bindings::{
-    Any, AsyncCx, AsyncGcThrow, AsyncRoot, OwnedThrow, Str,
+    Any, AsyncCx, AsyncGcThrow, AsyncPanic, AsyncRoot, OwnedThrow, Str,
     errors::{Io, ParseError},
     glob::ScanOptions,
 };
@@ -37,16 +36,6 @@ pub mod glob {
     use super::GlobPattern;
 
     pub struct Glob(pub(crate) Arc<GlobPattern>);
-}
-
-trait GlobPlatform {
-    async fn scan(pattern: Arc<GlobPattern>, cfg: ScanConfig) -> Result<Vec<String>, ScanErr>;
-}
-
-pub(crate) enum ScanErr {
-    Io(String),
-    #[allow(dead_code)]
-    Unavailable(String),
 }
 
 impl crate::bindings::glob::Rust for Natives {
@@ -96,51 +85,17 @@ impl crate::bindings::glob::Glob::Rust for crate::glob::Glob {
         });
 
         let pattern = Arc::clone(&self.0);
-        #[cfg(target_family = "wasm")]
-        let scan_res = {
-            if let Err(message) =
-                baml_native_rt::sysop::require(baml_native_rt::sysop::FILESYSTEM, "filesystem")
-            {
-                return Err(AsyncGcThrow::Panic(
-                    crate::bindings::AsyncPanic::HostUnavailable(cx.with_gc(|gc| {
-                        gc.alloc_async(crate::bindings::panics::HostUnavailable::Owned {
-                            resource: "filesystem".to_string(),
-                            message,
-                        })
-                    })),
-                ));
-            }
-            web::Web::scan(pattern, cfg).await
-        };
-        #[cfg(not(target_family = "wasm"))]
-        let scan_res = match baml_native_rt::sysop::policy(baml_native_rt::sysop::FILESYSTEM) {
-            baml_native_rt::sysop::Policy::Native => os::Os::scan(pattern, cfg).await,
-            baml_native_rt::sysop::Policy::HostDelegated => web::Web::scan(pattern, cfg).await,
-            baml_native_rt::sysop::Policy::Denied => {
-                return Err(AsyncGcThrow::Panic(
-                    crate::bindings::AsyncPanic::HostUnavailable(cx.with_gc(|gc| {
-                        gc.alloc_async(crate::bindings::panics::HostUnavailable::Owned {
-                            resource: "filesystem".to_string(),
-                            message: "sysop 'filesystem' is disabled by host policy".to_string(),
-                        })
-                    })),
-                ));
-            }
-        };
-        match scan_res {
-            Ok(paths) => Ok(cx.with_gc(|gc| gc.alloc_async(paths))),
-            Err(ScanErr::Io(message)) => Err(AsyncGcThrow::Error(
-                cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
-            )),
-            Err(ScanErr::Unavailable(message)) => Err(AsyncGcThrow::Panic(
-                crate::bindings::AsyncPanic::HostUnavailable(cx.with_gc(|gc| {
-                    gc.alloc_async(crate::bindings::panics::HostUnavailable::Owned {
-                        resource: "filesystem".to_string(),
-                        message,
-                    })
-                })),
-            )),
-        }
+        let paths = Fs::run("baml.glob.Glob.scan", move |fs| async move {
+            walk::walk(fs, &pattern, &cfg).await
+        })
+        .await;
+        cx.with_gc(|gc| match paths.map_err(std_rawfs::Error::into_baml) {
+            Ok(paths) => Ok(gc.alloc_async(paths)),
+            Err(Ok(io)) => Err(AsyncGcThrow::Error(gc.alloc_async(io))),
+            Err(Err(unavailable)) => Err(AsyncGcThrow::Panic(AsyncPanic::HostUnavailable(
+                gc.alloc_async(unavailable),
+            ))),
+        })
     }
 
     fn matches(&self, path: String) -> impl Future<Output = bool> + Send {
@@ -194,8 +149,7 @@ impl GlobPattern {
             }
             MatchTarget::Absolute => abs,
         };
-        let matched = self.re.is_match(path);
-        if self.negated { !matched } else { matched }
+        self.is_match(path)
     }
 }
 

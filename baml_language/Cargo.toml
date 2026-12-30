@@ -108,6 +108,7 @@ std_crypto = { path = "crates/std_crypto" }
 std_csv = { path = "crates/std_csv" }
 std_env = { path = "crates/std_env" }
 std_fs = { path = "crates/std_fs" }
+std_rawfs = { path = "crates/std_rawfs" }
 std_glob = { path = "crates/std_glob" }
 std_http = { path = "crates/std_http" }
 std_io = { path = "crates/std_io" }

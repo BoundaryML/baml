@@ -473,8 +473,7 @@ pub mod fs_proto {
     pub const MKDIR: u32 = 5;
     pub const REMOVE: u32 = 6;
     pub const RENAME: u32 = 7;
-    pub const COPY: u32 = 8;
-    pub const EXISTS: u32 = 9;
+    // 8, 9, 17, and 20 were COPY, EXISTS, FILE_FLUSH, and WRITE_ATOMIC.
     pub const CANONICALIZE: u32 = 10;
     pub const CWD: u32 = 11;
     pub const MAKE_TEMP_DIR: u32 = 12;
@@ -482,12 +481,14 @@ pub mod fs_proto {
     pub const FILE_READ: u32 = 14;
     pub const FILE_WRITE: u32 = 15;
     pub const FILE_SEEK: u32 = 16;
-    pub const FILE_FLUSH: u32 = 17;
     pub const CHMOD: u32 = 18;
     pub const SYMLINK: u32 = 19;
-    pub const WRITE_ATOMIC: u32 = 20;
     pub const LOCK: u32 = 21;
     pub const FILE_CLOSE: u32 = 22;
+    /// Changes the permissions and modification time of an open file. The
+    /// request is a handle, then `has_mode: u8`, `mode: u32`, `has_mtime: u8`,
+    /// and `mtime_ms: i64`.
+    pub const FILE_SET_ATTRIBUTES: u32 = 23;
 
     /// Flags for [`REMOVE`].
     pub const REMOVE_FILE: u8 = 0;
@@ -1284,8 +1285,8 @@ mod imp {
             super::fs_proto::FILE_READ
             | super::fs_proto::FILE_WRITE
             | super::fs_proto::FILE_SEEK
-            | super::fs_proto::FILE_FLUSH
-            | super::fs_proto::FILE_CLOSE => request
+            | super::fs_proto::FILE_CLOSE
+            | super::fs_proto::FILE_SET_ATTRIBUTES => request
                 .get(..4)
                 .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                 .map_or_else(host, fs_host),

@@ -8,7 +8,8 @@
 //   const result = await rt.call("my_function", { arg: 1 });
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+// `ignoreBOM` keeps a leading U+FEFF, which is part of the text.
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
@@ -147,8 +148,6 @@ export const FsOp = Object.freeze({
   MKDIR: 5,
   REMOVE: 6,
   RENAME: 7,
-  COPY: 8,
-  EXISTS: 9,
   CANONICALIZE: 10,
   CWD: 11,
   MAKE_TEMP_DIR: 12,
@@ -156,12 +155,11 @@ export const FsOp = Object.freeze({
   FILE_READ: 14,
   FILE_WRITE: 15,
   FILE_SEEK: 16,
-  FILE_FLUSH: 17,
   CHMOD: 18,
   SYMLINK: 19,
-  WRITE_ATOMIC: 20,
   LOCK: 21,
   FILE_CLOSE: 22,
+  FILE_SET_ATTRIBUTES: 23,
 });
 
 export const FsErr = Object.freeze({
@@ -325,8 +323,9 @@ export const fsCodec = Object.freeze({
     const slice = buf.subarray(off + 4, off + 4 + len);
     return [slice, off + 4 + len];
   },
-  encodeStat(kind, size, isExec, mtimeMs) {
-    const out = new Uint8Array(19);
+  /** `mode` is left out by filesystems without permission bits. */
+  encodeStat(kind, size, isExec, mtimeMs, mode) {
+    const out = new Uint8Array(mode === undefined ? 19 : 23);
     const v = new DataView(out.buffer);
     out[0] = kind & 0xff;
     v.setBigUint64(1, BigInt(size), true);
@@ -338,6 +337,7 @@ export const fsCodec = Object.freeze({
       out[10] = 0;
       v.setBigInt64(11, 0n, true);
     }
+    if (mode !== undefined) v.setUint32(19, mode, true);
     return out;
   },
   encodeReadDir(entries) {
@@ -368,332 +368,494 @@ export const fsCodec = Object.freeze({
   },
 });
 
-/**
- * Optional ~90-line in-memory JS filesystem provider for browser playgrounds or
- * sandboxed tests (zero in-wasm VFS overhead).
- */
-export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
-  const norm = (p) => {
-    const raw = p.startsWith("/") ? p : `${cwd}/${p}`;
-    const parts = [];
-    for (const seg of raw.split("/")) {
-      if (!seg || seg === ".") continue;
-      if (seg === "..") parts.pop();
-      else parts.push(seg);
-    }
-    return "/" + parts.join("/");
-  };
-  const files = new Map();
-  const dirs = new Set(["/", "/tmp"]);
-  const ensureParents = (p) => {
-    let cur = "";
-    const parts = p.split("/").filter(Boolean);
-    for (let i = 0; i < parts.length - 1; i++) {
-      cur += "/" + parts[i];
-      if (files.has(cur)) {
-        throw { code: FsErr.ALREADY_EXISTS, message: `${cur}: is a file` };
+const fsFail = (code, message) => {
+  throw { code, message };
+};
+
+/** Decodes `fs_proto` requests, calls the matching function of `host`, and encodes its reply. */
+function fsProvider(host, closeHandle) {
+  const call = (name, ...args) =>
+    host[name]
+      ? host[name](...args)
+      : fsFail(FsErr.UNSUPPORTED, `this host does not support the filesystem operation '${name}'`);
+  const exec = async (kind, req, signal) => {
+    const v = new DataView(req.buffer, req.byteOffset, req.byteLength);
+    let at = 0;
+    const take = ([value, next]) => ((at = next), value);
+    const str = () => take(fsCodec.readStr(req, at));
+    const bytes = () => take(fsCodec.readBytes(req, at));
+    const flag = () => req[at++] !== 0;
+    const u32 = () => take([v.getUint32(at, true), at + 4]);
+    const i64 = () => take([v.getBigInt64(at, true), at + 8]);
+    switch (kind) {
+      case FsOp.READ_FILE:
+        return call("readFile", str());
+      case FsOp.WRITE_FILE:
+        await call("writeFile", str(), bytes());
+        break;
+      case FsOp.STAT: {
+        const st = await call("stat", str(), flag());
+        return fsCodec.encodeStat(st.kind, st.size, st.isExec, st.mtimeMs, st.mode);
       }
-      dirs.add(cur);
+      case FsOp.READ_DIR:
+        return fsCodec.encodeReadDir(await call("readDir", str()));
+      case FsOp.MKDIR:
+        await call("mkdir", str(), flag());
+        break;
+      case FsOp.REMOVE: {
+        const path = str();
+        await call(["unlink", "rmdir", "removeAll"][req[at]], path);
+        break;
+      }
+      case FsOp.RENAME:
+        await call("rename", str(), str());
+        break;
+      case FsOp.CANONICALIZE:
+        return encoder.encode(await call("realpath", str()));
+      case FsOp.CWD:
+        return encoder.encode(await call("cwd"));
+      case FsOp.MAKE_TEMP_DIR:
+        return encoder.encode(await call("mkdtemp", str()));
+      case FsOp.CHMOD:
+        await call("chmod", str(), u32());
+        break;
+      case FsOp.SYMLINK:
+        await call("symlink", str(), str());
+        break;
+      case FsOp.LOCK:
+        return fsCodec.encodeU32(await call("lock", str(), Number(i64()), signal));
+      case FsOp.OPEN: {
+        const path = str();
+        const bits = u32();
+        const names = ["read", "write", "create", "truncate", "append", "createNew"];
+        const how = Object.fromEntries(names.map((name, i) => [name, (bits & (1 << i)) !== 0]));
+        return fsCodec.encodeU32(await call("open", path, how));
+      }
+      case FsOp.FILE_READ:
+        return call("read", u32(), u32());
+      case FsOp.FILE_WRITE:
+        return fsCodec.encodeU64(await call("write", u32(), bytes()));
+      case FsOp.FILE_SEEK:
+        return fsCodec.encodeU64(await call("seek", u32(), req[at++], i64()));
+      case FsOp.FILE_SET_ATTRIBUTES: {
+        const [handle, hasMode, mode, hasMtime, mtime] = [u32(), flag(), u32(), flag(), i64()];
+        await call("setAttributes", handle, hasMode ? mode : null, hasMtime ? Number(mtime) : null);
+        break;
+      }
+      case FsOp.FILE_CLOSE:
+        await call("close", u32());
+        break;
+      default:
+        fsFail(FsErr.UNSUPPORTED, `this host does not support filesystem operation ${kind}`);
     }
+    return new Uint8Array(0);
   };
-  for (const [p, val] of Object.entries(initialFiles)) {
-    const np = norm(p);
-    if (dirs.has(np)) {
-      throw { code: FsErr.IS_A_DIRECTORY, message: `${np}: is a directory` };
-    }
-    ensureParents(np);
-    files.set(np, {
-      data: typeof val === "string" ? encoder.encode(val) : new Uint8Array(val),
-    });
+  return { exec, closeHandle };
+}
+
+/** Open files and locks by handle. Handles are `u32` and never 0. */
+class Handles extends Map {
+  #last = 0;
+
+  add(value) {
+    do {
+      this.#last = this.#last >= 0xffffffff ? 1 : this.#last + 1;
+    } while (this.has(this.#last));
+    this.set(this.#last, value);
+    return this.#last;
   }
-  const handles = new Map();
-  const locks = new Map();
-  const lockHandles = new Map();
-  let nextHandle = 1;
+}
+
+/** An in-memory filesystem, for browser playgrounds and sandboxed tests. */
+export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
+  const newDir = () => ({ children: new Map(), mode: 0o755, mtime: Date.now() });
+  const newFile = () => ({ data: new Uint8Array(0), size: 0, mode: 0o644, mtime: Date.now() });
+  const root = newDir();
+  const handles = new Handles();
   let tmpSeq = 1;
 
-  return {
-    async exec(kind, req, signal) {
-      const v = new DataView(req.buffer, req.byteOffset, req.byteLength);
-      switch (kind) {
-        case FsOp.CWD:
-          return encoder.encode(cwd);
-        case FsOp.EXISTS: {
-          const [p] = fsCodec.readStr(req, 0);
-          const np = norm(p);
-          return new Uint8Array([files.has(np) || dirs.has(np) ? 1 : 0]);
+  const split = (path) => {
+    const parts = [];
+    for (const name of (path.startsWith("/") ? path : `${cwd}/${path}`).split("/")) {
+      if (name === "..") parts.pop();
+      else if (name && name !== ".") parts.push(name);
+    }
+    return parts;
+  };
+  const walk = (parts, path, missing) =>
+    parts.reduce((node, name) => {
+      if (!node.children) fsFail(FsErr.NOT_A_DIRECTORY, `${path}: not a directory`);
+      const child = node.children.get(name) ?? missing?.(node, name);
+      return child ?? fsFail(FsErr.NOT_FOUND, `${path}: no such file or directory`);
+    }, root);
+  const find = (path) => walk(split(path), path);
+  const findDir = (path) => {
+    const node = find(path);
+    return node.children ? node : fsFail(FsErr.NOT_A_DIRECTORY, `${path}: not a directory`);
+  };
+  const findFile = (path) => {
+    const node = find(path);
+    return node.children ? fsFail(FsErr.IS_A_DIRECTORY, `${path}: is a directory`) : node;
+  };
+  /** The folder that holds `path`, its name there, and what it is now, if anything. */
+  const slot = (path) => {
+    const parts = split(path);
+    const name = parts.pop() ?? fsFail(FsErr.IS_A_DIRECTORY, `${path}: is the root directory`);
+    const { children } = findDir(`/${parts.join("/")}`);
+    return { children, name, node: children.get(name) };
+  };
+  const mkdirs = (path) => {
+    const node = walk(split(path), path, (parent, name) => {
+      const dir = newDir();
+      parent.children.set(name, dir);
+      return dir;
+    });
+    if (!node.children) fsFail(FsErr.ALREADY_EXISTS, `${path}: file exists`);
+  };
+  const openFile = (path) => {
+    const { children, name, node } = slot(path);
+    if (node) return findFile(path);
+    const file = newFile();
+    children.set(name, file);
+    return file;
+  };
+  const setData = (file, data) => {
+    file.data = data;
+    file.size = data.length;
+    file.mtime = Date.now();
+  };
+  const handle = (h) => handles.get(h) ?? fsFail(FsErr.OTHER, "File handle is closed");
+  const remove = (path, check) => {
+    const { children, name, node } = slot(path);
+    check(node ?? find(path));
+    children.delete(name);
+  };
+
+  const unlock = (file) => {
+    const next = file.lock.shift();
+    if (next) next();
+    else delete file.lock;
+  };
+  const closeHandle = (h) => {
+    const rec = handles.get(h >>> 0);
+    handles.delete(h >>> 0);
+    if (rec?.locked) unlock(rec.file);
+  };
+
+  mkdirs("/tmp");
+  for (const [path, data] of Object.entries(initialFiles)) {
+    mkdirs(`${path}/..`);
+    setData(openFile(path), typeof data === "string" ? encoder.encode(data) : new Uint8Array(data));
+  }
+
+  return fsProvider(
+    {
+      cwd: () => cwd,
+      readFile(path) {
+        const file = findFile(path);
+        return file.data.subarray(0, file.size);
+      },
+      writeFile: (path, data) => setData(openFile(path), data.slice()),
+      stat(path) {
+        const { children, size = 0, mode, mtime } = find(path);
+        const kind = children ? FsKind.DIR : FsKind.FILE;
+        return { kind, size, isExec: (mode & 0o111) !== 0, mtimeMs: mtime, mode };
+      },
+      readDir: (path) =>
+        [...findDir(path).children].map(([name, node]) => ({
+          name,
+          kind: node.children ? FsKind.DIR : FsKind.FILE,
+        })),
+      mkdir(path, recursive) {
+        if (recursive) return mkdirs(path);
+        if (split(path).length === 0 || slot(path).node) {
+          fsFail(FsErr.ALREADY_EXISTS, `${path}: file exists`);
         }
-        case FsOp.READ_FILE: {
-          const [p] = fsCodec.readStr(req, 0);
-          const np = norm(p);
-          if (dirs.has(np)) throw { code: FsErr.IS_A_DIRECTORY, message: `${np}: is a directory` };
-          const file = files.get(np);
-          if (!file) throw { code: FsErr.NOT_FOUND, message: `${np}: no such file` };
-          return file.data;
+        mkdirs(path);
+      },
+      unlink: (path) => remove(path, () => findFile(path)),
+      rmdir: (path) =>
+        remove(path, () => {
+          if (findDir(path).children.size > 0) fsFail(FsErr.OTHER, `${path}: directory not empty`);
+        }),
+      removeAll: (path) => remove(path, () => {}),
+      rename(from, to) {
+        const source = slot(from);
+        const target = slot(to);
+        const node = source.node ?? find(from);
+        if (target.node === node) return;
+        if (`${split(to).join("/")}/`.startsWith(`${split(from).join("/")}/`)) {
+          fsFail(FsErr.INVALID_PATH, `${from}: cannot move a directory into itself`);
         }
-        case FsOp.WRITE_FILE:
-        case FsOp.WRITE_ATOMIC: {
-          const [p, o1] = fsCodec.readStr(req, 0);
-          const [data] = fsCodec.readBytes(req, o1);
-          const np = norm(p);
-          if (dirs.has(np)) throw { code: FsErr.IS_A_DIRECTORY, message: `${np}: is a directory` };
-          ensureParents(np);
-          const existing = files.get(np);
-          if (kind === FsOp.WRITE_FILE && existing) {
-            existing.data = data.slice();
-          } else {
-            files.set(np, { data: data.slice() });
+        if (target.node?.children && !node.children) findFile(to);
+        if (target.node && node.children && findDir(to).children.size > 0) {
+          fsFail(FsErr.OTHER, `${to}: directory not empty`);
+        }
+        source.children.delete(source.name);
+        target.children.set(target.name, node);
+      },
+      realpath(path) {
+        find(path);
+        return `/${split(path).join("/")}`;
+      },
+      mkdtemp(prefix) {
+        const tmp = findDir("/tmp").children;
+        while (tmp.has(`${prefix}${tmpSeq}`)) tmpSeq++;
+        const name = `${prefix}${tmpSeq}`;
+        tmp.set(name, { ...newDir(), mode: 0o700 });
+        return `/tmp/${name}`;
+      },
+      chmod(path, mode) {
+        find(path).mode = mode;
+      },
+      open(path, how) {
+        if (how.createNew && slot(path).node) fsFail(FsErr.ALREADY_EXISTS, `${path}: file exists`);
+        const file = how.create || how.createNew ? openFile(path) : findFile(path);
+        if (how.truncate) setData(file, new Uint8Array(0));
+        return handles.add({ file, pos: 0, append: how.append });
+      },
+      read(h, limit) {
+        const rec = handle(h);
+        const start = Math.min(rec.pos, rec.file.size);
+        const end = limit === 0 ? rec.file.size : Math.min(rec.file.size, start + limit);
+        rec.pos = Math.max(rec.pos, end);
+        return rec.file.data.subarray(start, end);
+      },
+      write(h, chunk) {
+        const rec = handle(h);
+        const { file } = rec;
+        const start = rec.append ? file.size : rec.pos;
+        const end = start + chunk.length;
+        if (chunk.length > 0) {
+          if (end > file.data.length) {
+            const grown = new Uint8Array(Math.max(end, file.data.length * 2));
+            grown.set(file.data.subarray(0, file.size));
+            file.data = grown;
           }
-          return new Uint8Array(0);
-        }
-        case FsOp.STAT: {
-          const [p] = fsCodec.readStr(req, 0);
-          const np = norm(p);
-          const file = files.get(np);
-          if (file) return fsCodec.encodeStat(FsKind.FILE, file.data.length, false, Date.now());
-          if (dirs.has(np)) return fsCodec.encodeStat(FsKind.DIR, 0, true, Date.now());
-          throw { code: FsErr.NOT_FOUND, message: `${np}: not found` };
-        }
-        case FsOp.READ_DIR: {
-          const [p] = fsCodec.readStr(req, 0);
-          const np = norm(p);
-          if (!dirs.has(np)) throw { code: FsErr.NOT_FOUND, message: `${np}: not a directory` };
-          const prefix = np === "/" ? "/" : np + "/";
-          const seen = new Map();
-          for (const d of dirs) {
-            if (d !== np && d.startsWith(prefix)) {
-              const name = d.slice(prefix.length).split("/")[0];
-              if (name) seen.set(name, FsKind.DIR);
-            }
-          }
-          for (const f of files.keys()) {
-            if (f.startsWith(prefix)) {
-              const rest = f.slice(prefix.length);
-              if (!rest.includes("/")) seen.set(rest, FsKind.FILE);
-            }
-          }
-          const entries = [...seen.entries()]
-            .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
-            .map(([name, k]) => ({ name, kind: k }));
-          return fsCodec.encodeReadDir(entries);
-        }
-        case FsOp.MKDIR: {
-          const [p, o1] = fsCodec.readStr(req, 0);
-          const recursive = req[o1] !== 0;
-          const np = norm(p);
-          if (files.has(np)) {
-            throw { code: FsErr.ALREADY_EXISTS, message: `${np}: file exists` };
-          }
-          if (recursive) {
-            ensureParents(np + "/_");
-          } else {
-            const parent = np.slice(0, np.lastIndexOf("/")) || "/";
-            if (files.has(parent)) {
-              throw { code: FsErr.ALREADY_EXISTS, message: `${parent}: is a file` };
-            }
-            if (!dirs.has(parent)) {
-              throw { code: FsErr.NOT_FOUND, message: `${parent}: no such directory` };
-            }
-            if (dirs.has(np)) {
-              throw { code: FsErr.ALREADY_EXISTS, message: `${np}: already exists` };
-            }
-          }
-          dirs.add(np);
-          return new Uint8Array(0);
-        }
-        case FsOp.REMOVE: {
-          const [p, o1] = fsCodec.readStr(req, 0);
-          const mode = req[o1] ?? 0;
-          const np = norm(p);
-          if (mode === 0) {
-            if (!files.delete(np)) throw { code: FsErr.NOT_FOUND, message: `${np}: not found` };
-          } else {
-            if (!dirs.has(np)) throw { code: FsErr.NOT_FOUND, message: `${np}: not found` };
-            const prefix = np === "/" ? "/" : np + "/";
-            if (mode === 2) {
-              for (const k of [...files.keys()]) if (k.startsWith(prefix)) files.delete(k);
-              for (const d of [...dirs]) if (d === np || d.startsWith(prefix)) dirs.delete(d);
-            } else {
-              dirs.delete(np);
-            }
-          }
-          return new Uint8Array(0);
-        }
-        case FsOp.RENAME: {
-          const [src, o1] = fsCodec.readStr(req, 0);
-          const [dst] = fsCodec.readStr(req, o1);
-          const ns = norm(src);
-          const nd = norm(dst);
-          const file = files.get(ns);
-          if (!file) throw { code: FsErr.NOT_FOUND, message: `${ns}: not found` };
-          if (dirs.has(nd)) throw { code: FsErr.IS_A_DIRECTORY, message: `${nd}: is a directory` };
-          ensureParents(nd);
-          if (ns !== nd) {
-            files.set(nd, file);
-            files.delete(ns);
-          }
-          return new Uint8Array(0);
-        }
-        case FsOp.CANONICALIZE: {
-          const [p] = fsCodec.readStr(req, 0);
-          const np = norm(p);
-          if (!files.has(np) && !dirs.has(np)) throw { code: FsErr.NOT_FOUND, message: `${np}: not found` };
-          return encoder.encode(np);
-        }
-        case FsOp.MAKE_TEMP_DIR: {
-          const [prefix] = fsCodec.readStr(req, 0);
-          let np;
-          do {
-            np = norm(`/tmp/${prefix}${tmpSeq++}`);
-          } while (files.has(np) || dirs.has(np));
-          ensureParents(np);
-          dirs.add(np);
-          return encoder.encode(np);
-        }
-        case FsOp.OPEN: {
-          const [p, o1] = fsCodec.readStr(req, 0);
-          const flags = v.getUint32(o1, true);
-          const np = norm(p);
-          const create = (flags & 4) !== 0;
-          const trunc = (flags & 8) !== 0;
-          const append = (flags & 16) !== 0;
-          const createNew = (flags & 32) !== 0;
-          if (dirs.has(np)) throw { code: FsErr.IS_A_DIRECTORY, message: `${np}: is a directory` };
-          let file = files.get(np);
-          if (createNew) {
-            if (file) throw { code: FsErr.ALREADY_EXISTS, message: `${np}: already exists` };
-            ensureParents(np);
-            file = { data: new Uint8Array(0) };
-            files.set(np, file);
-          } else if (!file) {
-            if (!create) throw { code: FsErr.NOT_FOUND, message: `${np}: not found` };
-            ensureParents(np);
-            file = { data: new Uint8Array(0) };
-            files.set(np, file);
-          } else if (trunc) {
-            file.data = new Uint8Array(0);
-          }
-          const h = nextHandle++;
-          handles.set(h, { file, pos: 0, append });
-          return fsCodec.encodeU32(h);
-        }
-        case FsOp.FILE_READ: {
-          const h = v.getUint32(0, true);
-          const cap = v.getUint32(4, true);
-          const rec = handles.get(h);
-          if (!rec) throw { code: FsErr.OTHER, message: "closed handle" };
-          const data = rec.file.data;
-          const end = cap === 0 ? data.length : Math.min(data.length, rec.pos + cap);
-          const chunk = data.subarray(rec.pos, end);
+          file.data.set(chunk, start);
+          file.size = Math.max(file.size, end);
+          file.mtime = Date.now();
           rec.pos = end;
-          return chunk;
         }
-        case FsOp.FILE_WRITE: {
-          const h = v.getUint32(0, true);
-          const [chunk] = fsCodec.readBytes(req, 4);
-          const rec = handles.get(h);
-          if (!rec) throw { code: FsErr.OTHER, message: "closed handle" };
-          if (chunk.length === 0) return fsCodec.encodeU64(0);
-          const old = rec.file.data;
-          const pos = rec.append ? old.length : rec.pos;
-          const next = new Uint8Array(Math.max(old.length, pos + chunk.length));
-          next.set(old, 0);
-          next.set(chunk, pos);
-          rec.file.data = next;
-          rec.pos = pos + chunk.length;
-          return fsCodec.encodeU64(chunk.length);
+        return chunk.length;
+      },
+      seek(h, whence, offset) {
+        const rec = handle(h);
+        const pos = [0, rec.pos, rec.file.size][whence] + Number(offset);
+        if (pos < 0) fsFail(FsErr.INVALID_PATH, "seek before start of file");
+        rec.pos = pos;
+        return pos;
+      },
+      setAttributes(h, mode, mtimeMs) {
+        const { file } = handle(h);
+        file.mode = mode ?? file.mode;
+        file.mtime = mtimeMs ?? file.mtime;
+      },
+      close: closeHandle,
+      lock(path, timeoutMs, signal) {
+        const file = openFile(path);
+        const take = () => handles.add({ file, locked: true });
+        if (!file.lock) {
+          file.lock = [];
+          return take();
         }
-        case FsOp.FILE_SEEK: {
-          const h = v.getUint32(0, true);
-          const whence = req[4];
-          const delta = Number(v.getBigInt64(5, true));
-          const rec = handles.get(h);
-          if (!rec) throw { code: FsErr.OTHER, message: "closed handle" };
-          const len = rec.file.data.length;
-          const base = whence === 0 ? 0 : whence === 1 ? rec.pos : len;
-          const next = base + delta;
-          if (next < 0) throw { code: FsErr.INVALID_PATH, message: "seek before start of file" };
-          rec.pos = next;
-          return fsCodec.encodeU64(next);
-        }
-        case FsOp.FILE_FLUSH:
-        case FsOp.CHMOD:
-          return new Uint8Array(0);
-        case FsOp.FILE_CLOSE: {
-          const h = v.getUint32(0, true);
-          handles.delete(h);
-          return new Uint8Array(0);
-        }
-        case FsOp.LOCK: {
-          const [p, o1] = fsCodec.readStr(req, 0);
-          const timeoutMs = Number(v.getBigInt64(o1, true));
-          const np = norm(p);
-          if (!locks.has(np)) {
-            const h = nextHandle++;
-            locks.set(np, { handle: h, waiters: [] });
-            lockHandles.set(h, np);
-            return fsCodec.encodeU32(h);
+        if (timeoutMs <= 0) fsFail(FsErr.OTHER, "Timed out waiting for filesystem lock");
+        return new Promise((resolve, reject) => {
+          const stop = () => {
+            cancelTimer();
+            signal?.removeEventListener("abort", onAbort);
+          };
+          const grant = () => {
+            stop();
+            resolve(take());
+          };
+          const giveUp = (message) => {
+            stop();
+            file.lock.splice(file.lock.indexOf(grant), 1);
+            reject({ code: FsErr.OTHER, message });
+          };
+          const onAbort = () => giveUp("Filesystem lock acquisition cancelled");
+          const cancelTimer = longTimeout(timeoutMs, () => giveUp("Timed out waiting for filesystem lock"));
+          file.lock.push(grant);
+          if (signal?.aborted) onAbort();
+          else signal?.addEventListener("abort", onAbort, { once: true });
+        });
+      },
+    },
+    closeHandle,
+  );
+}
+
+const ERRNO = {
+  ENOENT: FsErr.NOT_FOUND,
+  EACCES: FsErr.PERMISSION_DENIED,
+  EPERM: FsErr.PERMISSION_DENIED,
+  EEXIST: FsErr.ALREADY_EXISTS,
+  EISDIR: FsErr.IS_A_DIRECTORY,
+  ENOTDIR: FsErr.NOT_A_DIRECTORY,
+  EINVAL: FsErr.INVALID_PATH,
+};
+
+/**
+ * Makes the plain Node filesystem calls that `fs_proto` names. The rules built on
+ * them are in Rust. Takes the Node modules as arguments, because browsers and
+ * Workers load this file too.
+ */
+export function createNodeFs({ fs, constants: c, os, path: { sep } }) {
+  const handles = new Handles();
+  // Appends to each file by `dev:ino`, so that a handle's position is the end
+  // of its own write and not of a later one.
+  const appends = new Map();
+
+  const kindOf = (st) =>
+    st.isFile()
+      ? FsKind.FILE
+      : st.isDirectory()
+        ? FsKind.DIR
+        : st.isSymbolicLink()
+          ? FsKind.SYMLINK
+          : FsKind.OTHER;
+  /** Runs `fn` after what `queues` already holds for `key`. */
+  const enqueue = (queues, key, fn) => {
+    const result = (queues.get(key) ?? Promise.resolve()).then(fn);
+    const tail = result.catch(() => {});
+    queues.set(key, tail);
+    tail.then(() => queues.get(key) === tail && queues.delete(key));
+    return result;
+  };
+  const calls = new Map();
+  /** Runs `fn` once the earlier calls on handle `h` are done. */
+  const onHandle = (h, fn) => {
+    const file = handles.get(h) ?? fsFail(FsErr.OTHER, "File handle is closed");
+    return enqueue(calls, h, () => fn(file));
+  };
+  const close = (h) => {
+    const closed = handles.has(h) ? onHandle(h, ({ fh }) => fh.close()) : undefined;
+    handles.delete(h);
+    return closed;
+  };
+  /**
+   * Node cannot move the system's file position, so a file that was seeked
+   * passes `pos` with each call. Others use the system's (`null`), which also
+   * works for pipes and devices.
+   */
+  const position = (file) => (file.seeked ? file.pos : null);
+  const readSome = async (file, buf, start, length) => {
+    const { bytesRead } = await file.fh.read(buf, start, length, position(file));
+    file.pos += bytesRead;
+    return bytesRead;
+  };
+
+  const provider = fsProvider(
+    {
+      cwd: () => process.cwd(),
+      readFile: (path) => fs.readFile(path),
+      writeFile: (path, data) => fs.writeFile(path, data),
+      async stat(path, follow) {
+        const st = await (follow ? fs.stat(path) : fs.lstat(path));
+        // Windows has no executable bit.
+        const isExec = process.platform === "win32" ? st.isFile() : (st.mode & 0o111) !== 0;
+        return { kind: kindOf(st), size: st.size, isExec, mtimeMs: st.mtimeMs, mode: st.mode & 0o7777 };
+      },
+      readDir: async (path) =>
+        (await fs.readdir(path, { withFileTypes: true })).map((entry) => ({
+          name: entry.name,
+          kind: kindOf(entry),
+        })),
+      mkdir: (path, recursive) => fs.mkdir(path, { recursive }),
+      unlink: (path) => fs.unlink(path),
+      rmdir: (path) => fs.rmdir(path),
+      removeAll: (path) => fs.rm(path, { recursive: true }),
+      rename: (from, to) => fs.rename(from, to),
+      realpath: (path) => fs.realpath(path),
+      mkdtemp: (prefix) => fs.mkdtemp(os.tmpdir().replace(/[/\\]$/, "") + sep + prefix),
+      chmod: (path, mode) => fs.chmod(path, mode),
+      symlink: (target, path) => fs.symlink(target, path),
+      async open(path, how) {
+        const writes = how.write || how.append;
+        const flags =
+          (writes ? (how.read ? c.O_RDWR : c.O_WRONLY) : c.O_RDONLY) |
+          (how.create ? c.O_CREAT : 0) |
+          (how.truncate ? c.O_TRUNC : 0) |
+          (how.append ? c.O_APPEND : 0) |
+          (how.createNew ? c.O_CREAT | c.O_EXCL | (c.O_NOFOLLOW ?? 0) : 0);
+        const file = { fh: await fs.open(path, flags, 0o666), pos: 0, seeked: false };
+        if (how.append) {
+          try {
+            const { dev, ino } = await file.fh.stat();
+            file.appendsTo = `${dev}:${ino}`;
+          } catch (e) {
+            await file.fh.close();
+            throw e;
           }
-          if (timeoutMs <= 0) {
-            throw { code: FsErr.OTHER, message: `failed to acquire lock for ${np}: timed out` };
+        }
+        return handles.add(file);
+      },
+      read: (h, limit) =>
+        onHandle(h, async (file) => {
+          if (limit > 0) {
+            const buf = Buffer.allocUnsafeSlow(limit);
+            return buf.subarray(0, await readSome(file, buf, 0, limit));
           }
-          return new Promise((resolve, reject) => {
-            const waiter = { grant: null };
-            const removeWaiter = () => {
-              const rec = locks.get(np);
-              if (rec) {
-                const idx = rec.waiters.indexOf(waiter);
-                if (idx >= 0) rec.waiters.splice(idx, 1);
-              }
-            };
-            const onAbort = () => {
-              clearTimeout(timer);
-              removeWaiter();
-              reject({ code: FsErr.OTHER, message: `lock cancelled for ${np}` });
-            };
-            const timer = setTimeout(() => {
-              signal?.removeEventListener("abort", onAbort);
-              removeWaiter();
-              reject({ code: FsErr.OTHER, message: `failed to acquire lock for ${np}: timed out` });
-            }, timeoutMs);
-            if (signal) {
-              if (signal.aborted) {
-                clearTimeout(timer);
-                reject({ code: FsErr.OTHER, message: `lock cancelled for ${np}` });
-                return;
-              }
-              signal.addEventListener("abort", onAbort, { once: true });
-            }
-            waiter.grant = () => {
-              clearTimeout(timer);
-              signal?.removeEventListener("abort", onAbort);
-              const h = nextHandle++;
-              const rec = locks.get(np);
-              if (rec) rec.handle = h;
-              lockHandles.set(h, np);
-              resolve(fsCodec.encodeU32(h));
-            };
-            locks.get(np).waiters.push(waiter);
+          // The size is a hint: files in /proc, for example, report 0.
+          const { size } = await file.fh.stat();
+          let buf = Buffer.allocUnsafeSlow(Math.max(size - file.pos, 0) + 4096);
+          let length = 0;
+          for (;;) {
+            const n = await readSome(file, buf, length, buf.length - length);
+            if (n === 0) return buf.subarray(0, length);
+            length += n;
+            if (length === buf.length) buf = Buffer.concat([buf], length * 2);
+          }
+        }),
+      write: (h, chunk) =>
+        onHandle(h, async (file) => {
+          if (!file.appendsTo) {
+            const { bytesWritten } = await file.fh.write(chunk, 0, chunk.length, position(file));
+            file.pos += bytesWritten;
+            return bytesWritten;
+          }
+          return enqueue(appends, file.appendsTo, async () => {
+            const { bytesWritten } = await file.fh.write(chunk, 0, chunk.length, null);
+            // This moved the system's position to the end of the write.
+            file.pos = (await file.fh.stat()).size;
+            file.seeked = false;
+            return bytesWritten;
           });
-        }
-        default:
-          throw { code: FsErr.UNSUPPORTED, message: `unsupported fs op ${kind}` };
-      }
+        }),
+      seek: (h, whence, offset) =>
+        onHandle(h, async (file) => {
+          const st = await file.fh.stat();
+          if (st.isFIFO() || st.isSocket()) fsFail(FsErr.OTHER, "Illegal seek");
+          if (st.isCharacterDevice()) return 0;
+          const pos = BigInt([0, file.pos, st.size][whence]) + offset;
+          if (pos < 0n) fsFail(FsErr.INVALID_PATH, "seek before start of file");
+          if (pos > MAX_SAFE_BIGINT) fsFail(FsErr.OTHER, "seek offset is too large for JavaScript");
+          file.pos = Number(pos);
+          file.seeked = true;
+          return pos;
+        }),
+      setAttributes: (h, mode, mtimeMs) =>
+        onHandle(h, async ({ fh }) => {
+          if (mtimeMs !== null) await fh.utimes(mtimeMs / 1000, mtimeMs / 1000);
+          if (mode !== null) await fh.chmod(mode);
+        }),
+      close,
+      lock: () =>
+        fsFail(
+          FsErr.UNSUPPORTED,
+          "baml.fs.lock is not available on Node.js, which has no advisory file locks",
+        ),
     },
-    closeHandle(h) {
-      const id = h >>> 0;
-      handles.delete(id);
-      const np = lockHandles.get(id);
-      if (np !== undefined) {
-        lockHandles.delete(id);
-        const rec = locks.get(np);
-        if (rec && rec.handle === id) {
-          const next = rec.waiters.shift();
-          if (next) next.grant();
-          else locks.delete(np);
-        }
-      }
-    },
+    (h) => void close(h >>> 0)?.catch(() => {}),
+  );
+  return {
+    ...provider,
+    exec: (kind, req, signal) =>
+      provider.exec(kind, req, signal).catch((e) => {
+        if (typeof e?.code === "number") throw e;
+        fsFail(ERRNO[e?.code] ?? FsErr.OTHER, e?.message ?? String(e));
+      }),
   };
 }
 
