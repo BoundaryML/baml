@@ -26,7 +26,7 @@ use bex2_heap_types::{
     EnumObject, EnumVariantObject, InstanceObject, Object, ObjectLayout, ThinPtr, TupleObject,
     TypeAliasObject, TypeHead, TypeObject, Value,
 };
-use num_bigint::BigInt;
+use num_bigint::{BigInt, Sign};
 
 use crate::{
     json::{JsonTy, ty_accepts_null},
@@ -501,7 +501,7 @@ pub(crate) fn decimal_to_twos_comp_limbs(raw: &str) -> Result<Vec<u64>, String> 
 /// Whether `limbs`, as returned by [`decimal_to_twos_comp_limbs`], hold `expected`.
 fn limbs_eq_bigint(limbs: &[u64], expected: &BigInt) -> bool {
     let bytes = expected.to_signed_bytes_le();
-    let sign_ext = if limbs.last().is_some_and(|l| l >> 63 == 1) {
+    let sign_ext = if expected.sign() == Sign::Minus {
         0xff
     } else {
         0

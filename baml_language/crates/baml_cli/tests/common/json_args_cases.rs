@@ -54,9 +54,12 @@ const CASES: &[(&str, &str, Option<&str>)] = &[
     ("big_lit", "6", None),
     ("big_lit", "-5", None),
     ("big_lit", "18446744073709551621", None), // 5 + 2^64
+    // The same low bytes as the literal, with the other sign.
+    ("big_lit", r#""-251""#, None),
     ("big_lit", "true", None),
     ("big_lit_wide", "-36893488147419103232", Some("true")),
     ("big_lit_wide", "36893488147419103232", None),
+    ("big_lit_wide", "4685472994722226110464", None),
     ("big_lit_field", r#"{"v":5}"#, Some("true")),
     ("big_lit_union", "5", Some("bigint")),
     // Map keys with non-string literal types.
@@ -66,6 +69,7 @@ const CASES: &[(&str, &str, Option<&str>)] = &[
     ("bool_keys", r#"{"false":"a"}"#, None),
     ("big_keys", r#"{"5":"a"}"#, Some("a")),
     ("big_keys", r#"{"6":"a"}"#, None),
+    ("big_keys", r#"{"-251":"a"}"#, None),
     // A missing field whose type is nullable only through an alias.
     ("json_field", r#"{"name":"x"}"#, Some("none")),
     ("tree_field", r#"{"name":"x"}"#, Some("none")),
