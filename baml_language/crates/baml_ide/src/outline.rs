@@ -94,20 +94,12 @@ pub fn file_outline(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Ou
 
     // ── Values: functions and top-level lets ──────────────────────────────────
     for (name, contrib) in &contribs.values {
-        // `Definition::is_language_internal` reads the raw HIR item tree,
-        // which re-runs on every keystroke; `function_data` carries the same
-        // metadata bit through the HIR firewall. Only functions can be
-        // language-internal (mirrors the `Definition` impl).
         let is_internal = match contrib.definition {
-            Definition::Function(loc) => function_data(db, loc).metadata.is_language_internal,
-            Definition::Class(_)
-            | Definition::Enum(_)
-            | Definition::Interface(_)
-            | Definition::TypeAlias(_) => false,
             Definition::Let(loc) => matches!(
                 let_data(db, loc).origin,
                 LetOrigin::TestFile | LetOrigin::TestList
             ),
+            definition => definition.is_language_internal(db),
         };
         if is_internal {
             continue;

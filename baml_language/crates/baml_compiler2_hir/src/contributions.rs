@@ -113,7 +113,9 @@ impl<'db> Definition<'db> {
         let Definition::Function(loc) = self else {
             return false;
         };
-        loc.def(db).metadata.is_language_internal
+        crate::item_data::function_data(db, loc)
+            .metadata
+            .is_language_internal
     }
 }
 
