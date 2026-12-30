@@ -89,3 +89,28 @@ impl Place {
         )
     }
 }
+
+/// What to call the package `to` in a message about `from`, which can see it.
+pub(crate) fn describe(db: &ProjectDatabase, from: SourceRoot, to: SourceRoot) -> String {
+    // The shortest way there.
+    let mut found: Vec<(SourceRoot, Vec<&Name>)> = vec![(from, Vec::new())];
+    let mut next = 0;
+    while let Some((root, path)) = found.get(next).cloned() {
+        if root == to {
+            let Some((name, by)) = path.split_last() else {
+                return "this package".to_string();
+            };
+            let by: Vec<String> = by.iter().rev().map(|by| format!(" of `{by}`")).collect();
+            return format!("the package `{name}`{}", by.concat());
+        }
+        for edge in root.dependencies(db) {
+            if !found.iter().any(|(root, _)| *root == edge.root) {
+                let mut path = path.clone();
+                path.push(&edge.name);
+                found.push((edge.root, path));
+            }
+        }
+        next += 1;
+    }
+    "a package".to_string()
+}

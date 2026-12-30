@@ -581,8 +581,11 @@ impl<H: Host> Expander<'_, H> {
         match (places.next(), places.next()) {
             (Some(place), None) => Ok(place),
             (None, _) => Err(format!("there is no file `{}`", piece.file)),
-            (Some(_), Some(_)) => Err(format!(
-                "two packages have the same file `{}`: change or rename one of them",
+            (Some(a), Some(b)) => Err(format!(
+                "{} and {} have the same file `{}`, so its quotes could be of either: change or \
+                 rename one of the files",
+                place::describe(db, one.package, a.root),
+                place::describe(db, one.package, b.root),
                 piece.file
             )),
         }
@@ -759,7 +762,7 @@ impl<H: Host> Expander<'_, H> {
         let Some(entry) = self.host.entry(db, package) else {
             let (driver, name) = if mounted_interface(db, package).is_some() {
                 let edges = edge_table(db, user);
-                let edge = edges.into_iter().find(|(_, root)| *root == package);
+                let edge = edges.iter().find(|(_, root)| *root == package);
                 let (name, _) = edge.unwrap_or_else(|| unreachable!("`user` names it"));
                 (user, name.clone())
             } else {
@@ -893,15 +896,18 @@ fn key_of(db: &ProjectDatabase, files: &[SourceFile]) -> String {
 }
 
 /// The error `message` in a call that [`run::entry_point`] wrote, for the user, who
-/// wrote only the arguments.
+/// did not write the first argument.
 fn message_at_use(id: DiagnosticId, message: String) -> String {
-    match id {
-        // An unknown name has the same id.
-        DiagnosticId::ArgumentCountMismatch if message.ends_with(|c: char| c.is_ascii_digit()) => {
-            format!("{message}, where the declaration is the first")
-        }
-        DiagnosticId::InvalidSpreadOperand => {
-            "it does not return a list of declarations, like `baml.ast.Item[]`".to_string()
+    let counts: Option<(usize, usize)> = (message.strip_prefix("expected "))
+        .and_then(|rest| rest.split_once(" argument(s), got "))
+        .and_then(|(expected, got)| Some((expected.parse().ok()?, got.parse().ok()?)));
+    match counts {
+        Some((expected, got)) if id == DiagnosticId::ArgumentCountMismatch => {
+            format!(
+                "expected {} argument(s), got {}",
+                expected.saturating_sub(1),
+                got.saturating_sub(1)
+            )
         }
         _ => message,
     }

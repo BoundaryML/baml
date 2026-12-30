@@ -1,7 +1,7 @@
 // What the compiler calls: the value of a `quote`, and the text of what a macro
 // returned.
 
-/// (internal) What a `$name` in a `quote` can stand for.
+/// What a `$name` in a `quote` can stand for.
 type Splice = string | int | float | bool | Name | Type | Expr | Expr[] | Block | Node;
 
 /// (internal) The value of a `quote`. `texts` are the pieces around its splices,

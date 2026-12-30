@@ -19,7 +19,9 @@ use baml_db::{
         ExportedFunction, exported_function_row, mounted_interface,
     },
 };
+use baml_parser::tree_index;
 use baml_syntax::{
+    index::TreeIndex,
     nodes::{AnyId, AnyItem, AnyType, Directive, DirectiveKind, FileTree, MacroAttribute},
     tree::{AnyNodeId, Id, NodeUnion},
 };
@@ -123,7 +125,7 @@ pub(crate) fn macros_of(db: &ProjectDatabase, root: SourceRoot, stage: Stage) ->
     let used_by = |index: usize| {
         let item = &items[index];
         let node = item.declaration.node_id();
-        let used = uses_under(db, files[item.file], &trees[item.file], node, node);
+        let used = uses_under(db, files[item.file], &trees[item.file], node);
         used.into_iter().flat_map(|(path, range)| {
             let indexes = by_path.get(&path).cloned().unwrap_or_default();
             (indexes.into_iter()).map(move |index| (index, path.1.clone(), range))
@@ -149,15 +151,14 @@ pub(crate) fn macros_of(db: &ProjectDatabase, root: SourceRoot, stage: Stage) ->
     };
     // Whether what a type is made of is kept. An alias stands for its definition.
     let is_kept = |item: &Item, ty: AnyType, kept: &HashSet<usize>| {
-        let mut open = vec![(item.file, item.declaration.node_id(), ty.node_id())];
+        let mut open = vec![(item.file, ty.node_id())];
         let mut seen = HashSet::new();
-        while let Some((file, item, node)) = open.pop() {
-            for (path, _) in uses_under(db, files[file], &trees[file], item, node) {
+        while let Some((file, node)) = open.pop() {
+            for (path, _) in uses_under(db, files[file], &trees[file], node) {
                 for &index in by_path.get(&path).into_iter().flatten() {
                     match items[index].declaration {
                         AnyItem::TypeAlias(_) if seen.insert(index) => {
-                            let alias = items[index].declaration.node_id();
-                            open.push((items[index].file, alias, alias));
+                            open.push((items[index].file, items[index].declaration.node_id()));
                         }
                         AnyItem::TypeAlias(_) => {}
                         _ if !kept.contains(&index) => return false,
@@ -347,7 +348,7 @@ fn has_unknown_type(
 ) -> bool {
     let package = file_package(db, file);
     let items = package_items(db, package.root);
-    let generics = generics_under(tree, node);
+    let index = tree_index(db, file);
     nodes_under(tree, node).any(|node| {
         let (AnyId::PathType(_), Some(path)) = (node, path_of(tree, node)) else {
             return false;
@@ -356,7 +357,7 @@ fn has_unknown_type(
             return false;
         };
         name.as_str() != "Self"
-            && !generics.contains(name)
+            && !is_type_parameter(tree, &index, name, *range)
             && baml_type::compiler_aliases::by_spelling(name.as_str()).is_none()
             && items.lookup_type(&package.namespace_path, name).is_none()
             && !matches!(
@@ -366,16 +367,19 @@ fn has_unknown_type(
     })
 }
 
-/// The type parameters that the code at `node` declares.
-fn generics_under(tree: &FileTree, node: AnyNodeId) -> HashSet<Name> {
-    nodes_under(tree, node)
+/// Whether `name` at `range` is a type parameter of what it is in.
+fn is_type_parameter(tree: &FileTree, index: &TreeIndex, name: &Name, range: TextRange) -> bool {
+    index
+        .ancestors(index.covering_node(tree, range))
+        .flat_map(|node| nodes_where(tree, node, |id| id == node))
         .filter_map(|node| match node {
             AnyId::GenericParamList(id) => Some(tree.list(tree.get(id).params)),
             _ => None,
         })
         .flatten()
-        .map(|param| Name::new(tree.token_text(tree.get(tree.get(param.item).name).token.idx)))
-        .collect()
+        .any(|param| {
+            tree.token_text(tree.get(tree.get(param.item).name).token.idx) == name.as_str()
+        })
 }
 
 fn has_macro_function(db: &ProjectDatabase, file: SourceFile) -> bool {
@@ -405,19 +409,17 @@ fn item_name(tree: &FileTree, item: AnyItem) -> Option<Name> {
 }
 
 /// The items of its own package that the code at `node` can use, and where. Code in
-/// a `quote` is not used by the macro, but by what the macro makes. `item` is what
-/// `node` is in, whose type parameters are no items.
+/// a `quote` is not used by the macro, but by what the macro makes.
 fn uses_under(
     db: &ProjectDatabase,
     file: SourceFile,
     tree: &FileTree,
-    item: AnyNodeId,
     node: AnyNodeId,
 ) -> Vec<(ItemPath, TextRange)> {
     let package = file_package(db, file);
     let items = package_items(db, package.root);
     let mut out = Vec::new();
-    let generics = generics_under(tree, item);
+    let index = tree_index(db, file);
     let use_name = |head: &Name, range: TextRange, is_type: bool, out: &mut Vec<_>| {
         // A variable does not hide a type of the same name.
         let is_item = if is_type {
@@ -428,7 +430,7 @@ fn uses_under(
                 ResolvedName::Item(_)
             )
         };
-        if is_item && !generics.contains(head) {
+        if is_item && !is_type_parameter(tree, &index, head, range) {
             out.push(((package.namespace_path.clone(), head.clone()), range));
         }
     };

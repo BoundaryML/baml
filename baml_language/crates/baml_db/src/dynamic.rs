@@ -518,7 +518,7 @@ class Tag { x: int }";
         assert_eq!(files[0].namespace, sub);
 
         let function = |name: &str| exported_function_row(db, tools, &sub, &Name::new(name));
-        assert!(function("logged").is_some_and(|row| row.is_macro()));
+        assert!(function("logged").is_some_and(baml_bcu::ExportedFunction::is_macro));
         let tag = function("tag").expect("tag is a function");
         assert!(!tag.is_macro());
         assert_eq!(callback_param_names(tag), ["role", "ctx"].map(Name::new));

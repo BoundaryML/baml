@@ -408,7 +408,20 @@ impl Parse for MacroAttribute {
             None => Err(p.missing("macro name")),
         };
         let args = attr_args(p, path.is_ok());
-        let r = p.expect::<punct::RBracket>();
+        let mut r = p.expect::<punct::RBracket>();
+        if r.is_err() {
+            // The rest of the line can hold it: `#[a b]`.
+            let mut rest = p.cur;
+            while !rest.at_end() && !rest.at(TokenKind::RBracket) && !rest.has_newline_ahead() {
+                rest.skip();
+            }
+            if !rest.has_newline_ahead()
+                && let Some(found) = rest.eat::<punct::RBracket>()
+            {
+                p.cur = rest;
+                r = Ok(found);
+            }
+        }
         p.alloc(
             Mark::of(hash),
             MacroAttribute {

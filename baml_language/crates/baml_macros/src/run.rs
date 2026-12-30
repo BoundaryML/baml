@@ -99,6 +99,9 @@ pub(crate) struct Piece {
     pub(crate) at: i64,
 }
 
+/// The parameter of the function for a call. No package has this name.
+const ITEM: &str = "_baml_macro_item";
+
 /// The source of the entry point, and where in it the function for each call is.
 /// `package` is what the entry point calls the package of the macros.
 pub(crate) fn entry_point(package: &str, calls: &[Call]) -> (String, Vec<Range<usize>>) {
@@ -117,8 +120,8 @@ pub(crate) fn entry_point(package: &str, calls: &[Call]) -> (String, Vec<Range<u
         };
         let _ = writeln!(
             out,
-            "function {name}(item: string) -> baml.ast._Output[] {{ \
-             baml.ast._print([...{package}.{path}(baml.json.decode<baml.ast.{kind}>(item){args})]) }}",
+            "function {name}({ITEM}: string) -> baml.ast._Output[] {{ \
+             baml.ast._print([...{package}.{path}(baml.json.decode<baml.ast.{kind}>({ITEM}){args})]) }}",
         );
         let _ = writeln!(arms, "        {index} => root.{name}(item),");
         ranges.push(start..out.len());

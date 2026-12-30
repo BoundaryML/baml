@@ -41,7 +41,7 @@ struct Tree {
     places: Vec<usize>,
 }
 
-/// The [`Tree`] for a [`Question`], both as JSON.
+/// The `_Tree` of the `baml.ast` namespace for a `_Question`, both as JSON.
 #[must_use]
 pub fn answer(question: &str) -> String {
     let tree = serde_json::from_str(question)

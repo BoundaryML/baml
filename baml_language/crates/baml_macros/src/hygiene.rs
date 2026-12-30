@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 
 use baml_db::{
-    Name, ProjectDatabase, SourceFile, SourceRoot,
+    Dependency, Name, ProjectDatabase, SourceFile, SourceRoot, SourceRootKind,
     baml_compiler2_hir::{
         package::path_package,
         resolve::{ResolvedName, resolve_name_at},
@@ -28,7 +28,7 @@ use baml_syntax::{
 use text_size::TextRange;
 
 use crate::{
-    place::Place,
+    place::{Place, describe},
     read::{Reader, nodes_under},
     slice::path_of,
     text::{FileText, Fragment, Quoted},
@@ -169,7 +169,7 @@ pub(crate) fn resolve_names(db: &ProjectDatabase, text: &mut FileText) {
         }
         match resolve(db, text.file, &types, &used) {
             Ok(Some(new)) => {
-                edits.push((used.range, used.spelled(&new), Some(used.quoted.clone())))
+                edits.push((used.range, used.spelled(&new), Some(used.quoted.clone())));
             }
             Ok(None) => {}
             Err(message) => {
@@ -313,17 +313,18 @@ fn edge_to(
     if let Some(edge) = edges().find(|edge| !is_hidden(&edge.name)) {
         return Ok(edge.name.clone());
     }
-    Err(match (edges().next(), to.self_name(db)) {
-        (Some(edge), _) => {
-            let name = &edge.name;
-            format!("the package `{name}`, but `{name}` is something else here")
-        }
-        (None, Some(name)) => format!(
-            "the package `{name}`, which this one does not depend on: add it to `[dependencies]`"
-        ),
-        (None, None) => {
-            "a package that this one does not depend on: add it to `[dependencies]`".to_string()
-        }
+    Err(if let Some(Dependency { name, .. }) = edges().next() {
+        format!("the package `{name}`, but `{name}` is something else here")
+    } else {
+        let place = if from.kind(db) == SourceRootKind::Dynamic {
+            "the `packages` that it is compiled with"
+        } else {
+            "`[dependencies]`"
+        };
+        format!(
+            "{}, which this one does not depend on: add it to {place}",
+            describe(db, from, to)
+        )
     })
 }
 

@@ -212,7 +212,10 @@ module.exports = grammar({
           // Contextual keywords are names here, since the colon follows.
           field(
             'name',
-            choice($.identifier, alias(choice('throws', 'implements'), $.identifier)),
+            choice(
+              $.identifier,
+              alias(choice('throws', 'implements'), $.identifier),
+            ),
           ),
           ':',
           field('type', $._type),

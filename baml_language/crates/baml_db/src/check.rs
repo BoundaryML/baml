@@ -451,6 +451,13 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
     }
     to_written_places(db, &mut diagnostics);
     if let Some(expansion) = file.expansion(db) {
+        // What else is wrong in the code of a macro that failed is often the same.
+        diagnostics.retain(|diagnostic| {
+            !diagnostic.primary_span().is_some_and(|span| {
+                span.file_id == file.file_id(db)
+                    && (expansion.failures.iter()).any(|failure| failure.range == span.range)
+            })
+        });
         for failure in &expansion.failures {
             let span = Span::new(file.file_id(db), failure.range);
             diagnostics.push(
@@ -468,6 +475,19 @@ fn is_unresolved(diagnostic: &Diagnostic) -> bool {
         diagnostic.id,
         DiagnosticId::UnknownType | DiagnosticId::UnknownVariable | DiagnosticId::NoSuchField
     )
+}
+
+/// Whether the `#[...]` at `range` of the written text names a macro of another package.
+fn is_macro_of_dependency(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    range: TextRange,
+) -> bool {
+    let path = file.written_text(db)[range].trim_start_matches(['#', '[']);
+    path.split_once('.').is_some_and(|(package, _)| {
+        let package = package.trim();
+        (file.source_root(db).dependencies(db).iter()).any(|edge| edge.name.as_str() == package)
+    })
 }
 
 /// Moves every span to where its code was written, for files whose macros were
@@ -505,12 +525,20 @@ fn to_written_places(db: &dyn baml_compiler2_hir::Db, diagnostics: &mut Vec<Diag
             }
         });
         let is_made = maker.is_some();
-        // `#[retry(debug = false)]` can make an `if (false)`, which is fine.
-        if is_made
-            && diagnostic.severity == Severity::Warning
-            && diagnostic.id == DiagnosticId::ConditionAlwaysConstant
-        {
-            continue;
+        if is_made && diagnostic.severity == Severity::Warning {
+            // `#[retry(debug = false)]` can make an `if (false)`, which is fine.
+            let is_fine = diagnostic.id == DiagnosticId::ConditionAlwaysConstant;
+            // The user cannot change the macro of another package.
+            let is_foreign = || {
+                let file = diagnostic
+                    .primary_span()
+                    .and_then(|span| expanded.get(&span.file_id));
+                (file.zip(maker))
+                    .is_some_and(|(file, maker)| is_macro_of_dependency(db, *file, maker))
+            };
+            if is_fine || is_foreign() {
+                continue;
+            }
         }
         if is_made {
             // The place shown is only the `#[...]`.
@@ -933,6 +961,7 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
             };
             diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
         }
+        diagnostics.extend(crate::macro_signature::errors(db, file));
         // INTERFACE requires-clause diagnostics.
         for &iface_loc in baml_compiler2_hir::item_data::file_interfaces(db, file) {
             for (range, error) in

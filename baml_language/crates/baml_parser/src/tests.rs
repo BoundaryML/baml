@@ -1021,6 +1021,9 @@ fn macro_functions_and_attributes() {
     assert!(errors("#[logged]\n").contains("must directly precede the declaration it changes"));
     assert!(errors("#[]\nfunction a() -> int { 1 }").contains("macro name"));
     assert!(errors("#[m\nfunction a() -> int { 1 }").contains("']'"));
+    let unfinished = errors("#[m x]\nfunction a() -> int { 1 }");
+    assert_eq!(unfinished.lines().count(), 1, "{unfinished}");
+    assert!(unfinished.contains("']'"), "{unfinished}");
 }
 
 /// The declaration after a missing `}` keeps its `#[...]`.
