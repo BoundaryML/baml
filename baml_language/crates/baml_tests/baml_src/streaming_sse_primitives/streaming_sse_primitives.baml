@@ -16,9 +16,9 @@
 
 // Shape of one serialized SSE event as emitted by `sse.next()`.
 class SseJsonEvent {
-    event string
-    data string
-    id string?
+    event: string
+    data: string
+    id: string?
 }
 
 class SseFixture {

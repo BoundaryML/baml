@@ -1,9 +1,9 @@
 const GPT4o = openai.ResponsesClient.new(model = "gpt-4o", api_key = env.OPENAI_API_KEY);
 
 class Sentiment {
-    feeling string
-    confidence float
-    reasoning string
+    feeling: string
+    confidence: float
+    reasoning: string
 }
 
 function ClassifySentiment(text: string) -> Sentiment {

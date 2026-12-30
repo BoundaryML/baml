@@ -747,7 +747,7 @@ fn describe_member(
     let member_range = find_member_range(db, file, sym.name_span, sym.kind)?;
     let full_body = clean_body_source(db, file, member_range);
 
-    // Shape: "field_name type" or "VariantName" with container context.
+    // Shape: "field_name: type" or "VariantName" with container context.
     let shape = if let Some(ref container) = sym.container_name {
         format!("{}.{}", container, full_body.trim())
     } else {
@@ -2709,8 +2709,8 @@ mod tests {
             "types.baml",
             r#"
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 "#,
         );
@@ -2718,8 +2718,8 @@ class Point {
             "llm/models.baml",
             r#"
 class Config {
-    model string
-    temperature float
+    model: string
+    temperature: float
 }
 "#,
         );
@@ -2794,13 +2794,13 @@ class Config {
             "types.baml",
             r#"
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 class Person {
-    name string
-    age int
+    name: string
+    age: int
 }
 
 enum Color {

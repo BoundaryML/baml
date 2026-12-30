@@ -10,7 +10,7 @@ function top_level_with_others(self, n: int) -> int {
 }
 
 class Counter {
-    count int
+    count: int
 
     function get(self) -> int {
         self.count

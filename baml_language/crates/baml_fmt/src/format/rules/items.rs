@@ -264,7 +264,7 @@ impl FormatNode for ParamList {
 impl FormatNode for Param {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
-        let name = f.tree.present(node.name);
+        let name = node.name;
         let before_default = node.ascription.map_or(AnyNodeId::of(name), AnyNodeId::of);
         let default = node.default.map_or(Doc::NIL, |default| {
             f.continuation(before_default, f.node(default))
@@ -283,13 +283,14 @@ impl FormatNode for Param {
     }
 }
 
-/// `: T`, the colon added where it was left out.
+/// `: T`.
 impl FormatNode for TypeAscription {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
+        let colon = f.tree.present(node.colon);
         f.docs.concat([
-            f.punct(node.colon, ":"),
-            f.after_operator(node.colon.map(|colon| colon.idx), f.tree.present(node.ty)),
+            f.token(colon),
+            f.after_operator([colon.idx], f.tree.present(node.ty)),
         ])
     }
 }
@@ -341,12 +342,13 @@ impl FormatNode for ClassDef {
     }
 }
 
-/// `name: T,` — the colon and the comma are canonical.
+/// `name: T,` — the comma is canonical.
 impl FormatNode for Field {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
         let d = f.docs;
         let name = f.tree.get(node.name).token.idx;
+        let colon = f.tree.present(node.colon);
         d.concat([
             f.docs(node.docs, name),
             d.group(d.concat([
@@ -354,11 +356,8 @@ impl FormatNode for Field {
                 f.continuation(
                     AnyNodeId::of(node.name),
                     d.concat([
-                        f.punct(node.colon, ":"),
-                        f.after_operator(
-                            node.colon.map(|colon| colon.idx),
-                            f.tree.present(node.ty),
-                        ),
+                        f.token(colon),
+                        f.after_operator([colon.idx], f.tree.present(node.ty)),
                     ]),
                 ),
             ])),

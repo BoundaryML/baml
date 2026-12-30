@@ -1,11 +1,11 @@
 class Point {
-  x int
-  y int
+  x: int
+  y: int
 }
 
 class Vec2D {
-  p Point
-  q Point
+  p: Point
+  q: Point
 }
 
 function point() -> Point {

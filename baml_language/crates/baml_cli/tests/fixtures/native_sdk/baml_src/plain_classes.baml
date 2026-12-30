@@ -3,8 +3,8 @@
 // crosses by its fields, underscore fields included.
 
 class Sealed {
-  _key string
-  label string
+  _key: string
+  label: string
 }
 
 function echo_sealed(s: Sealed) -> Sealed {

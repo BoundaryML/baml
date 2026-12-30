@@ -193,7 +193,7 @@ fn goto_definition_on_a_local_inside_a_global_initializer() {
 fn a_member_inside_a_global_initializer_resolves() {
     let test = CursorTest::new(
         r#"class Settings {
-    retries int
+    retries: int
 }
 
 const SETTINGS = Settings { retries: 2 };

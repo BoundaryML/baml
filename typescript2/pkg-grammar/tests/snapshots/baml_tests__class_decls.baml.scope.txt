@@ -9,18 +9,22 @@
 8:7-18       "SingleField"      source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 8:19-20      "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 9:5-9        "name"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-9:10-16      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+9:9-10       ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+9:11-17      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 10:1-2       "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 12:1-31      "// ===== Multiple fields =====" source.baml comment.line.double-slash.baml
 13:1-6       "class"            source.baml meta.class.baml keyword.declaration.class.baml
 13:7-17      "MultiField"       source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 13:18-19     "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 14:5-9       "name"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-14:10-16     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+14:9-10      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+14:11-17     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 15:5-8       "age"              source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-15:9-12      "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+15:8-9       ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+15:10-13     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 16:5-11      "active"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-16:12-16     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+16:11-12     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+16:13-17     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 17:1-2       "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 19:1-34      "// ===== Fields with colons =====" source.baml comment.line.double-slash.baml
 20:1-6       "class"            source.baml meta.class.baml keyword.declaration.class.baml
@@ -45,7 +49,8 @@
 27:34-35     "\""               source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.quoted.double.baml punctuation.definition.string.end.baml
 27:35-36     ")"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml punctuation.definition.annotation-arguments.end.bracket.round.baml
 28:5-9       "name"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-28:10-16     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+28:9-10      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+28:11-17     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 29:1-2       "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 31:1-46      "// ===== Field with multiple attributes =====" source.baml comment.line.double-slash.baml
 32:1-6       "class"            source.baml meta.class.baml keyword.declaration.class.baml
@@ -91,8 +96,9 @@
 39:12-13     "."                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.accessor.baml
 39:13-21     "not_null"         source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 40:5-12      "summary"          source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-40:13-19     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-40:19-20     "?"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.optional.baml
+40:12-13     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+40:14-20     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+40:20-21     "?"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.optional.baml
 41:1-2       "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 43:1-49      "// ===== Field type + attr exceeding limit =====" source.baml comment.line.double-slash.baml
 44:1-6       "class"            source.baml meta.class.baml keyword.declaration.class.baml
@@ -106,7 +112,8 @@
 45:172-173   "\""               source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.quoted.double.baml punctuation.definition.string.end.baml
 45:173-174   ")"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml punctuation.definition.annotation-arguments.end.bracket.round.baml
 46:5-9       "name"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-46:10-16     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+46:9-10      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+46:11-17     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 47:5-6       "@"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.definition.annotation.baml storage.type.annotation.baml
 47:6-17      "description"      source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 47:17-18     "("                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml punctuation.definition.annotation-arguments.begin.bracket.round.baml
@@ -126,16 +133,17 @@
 49:12-13     "."                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.accessor.baml
 49:13-17     "done"             source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 50:5-9       "data"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-50:10-13     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-50:13-14     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
-50:14-20     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-50:20-21     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type.baml
-50:22-25     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-50:26-27     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml keyword.operator.type.baml
-50:28-34     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-50:35-36     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml keyword.operator.type.baml
-50:37-41     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-50:41-42     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
+50:9-10      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+50:11-14     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+50:14-15     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
+50:15-21     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+50:21-22     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type.baml
+50:23-26     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+50:27-28     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml keyword.operator.type.baml
+50:29-35     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+50:36-37     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml keyword.operator.type.baml
+50:38-42     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+50:42-43     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
 51:5-6       "@"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.definition.annotation.baml storage.type.annotation.baml
 51:6-17      "description"      source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 51:17-18     "("                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml punctuation.definition.annotation-arguments.begin.bracket.round.baml
@@ -144,71 +152,74 @@
 51:70-71     "\""               source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.quoted.double.baml punctuation.definition.string.end.baml
 51:71-72     ")"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml punctuation.definition.annotation-arguments.end.bracket.round.baml
 52:5-11      "config"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-52:12-15     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-52:15-16     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
-52:16-22     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-52:22-23     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type.baml
-52:24-27     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-52:27-28     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
-52:28-34     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
-52:34-35     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type.baml
-52:36-39     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
-52:40-41     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml keyword.operator.type.baml
-52:42-48     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
-52:49-50     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml keyword.operator.type.baml
-52:51-55     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
-52:56-57     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml keyword.operator.type.baml
-52:58-62     "null"             source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml constant.language.null.baml
-52:62-63     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
-52:63-64     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
+52:11-12     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+52:13-16     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+52:16-17     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
+52:17-23     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+52:23-24     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type.baml
+52:25-28     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+52:28-29     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
+52:29-35     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
+52:35-36     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type.baml
+52:37-40     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
+52:41-42     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml keyword.operator.type.baml
+52:43-49     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
+52:50-51     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml keyword.operator.type.baml
+52:52-56     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
+52:57-58     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml keyword.operator.type.baml
+52:59-63     "null"             source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml constant.language.null.baml
+52:63-64     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
+52:64-65     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
 53:1-2       "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 55:1-60      "// ===== Field name + long union type exceeding limit =====" source.baml comment.line.double-slash.baml
 56:1-6       "class"            source.baml meta.class.baml keyword.declaration.class.baml
 56:7-21      "LongFieldTypes"   source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 56:22-23     "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 57:5-45      "very_long_field_name_that_takes_up_space" source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-57:46-49     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-57:50-51     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
-57:52-58     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-57:59-60     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
-57:61-65     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-57:66-67     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
-57:68-73     "float"            source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-57:74-75     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
-57:76-80     "null"             source.baml meta.class.baml meta.class.body.baml meta.field.baml constant.language.null.baml
-57:81-82     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
-57:83-86     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-57:86-87     "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
-57:87-88     "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
-57:89-90     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
-57:91-97     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-57:97-98     "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
-57:98-99     "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+57:45-46     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+57:47-50     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+57:51-52     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
+57:53-59     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+57:60-61     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
+57:62-66     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+57:67-68     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
+57:69-74     "float"            source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+57:75-76     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
+57:77-81     "null"             source.baml meta.class.baml meta.class.body.baml meta.field.baml constant.language.null.baml
+57:82-83     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
+57:84-87     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+57:87-88     "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+57:88-89     "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+57:90-91     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
+57:92-98     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+57:98-99     "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+57:99-100    "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
 58:5-23      "another_long_field" source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-58:24-27     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-58:27-28     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
-58:28-34     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-58:34-35     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type.baml
-58:36-39     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-58:39-40     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
-58:40-46     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
-58:46-47     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type.baml
-58:48-51     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
-58:51-52     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
-58:52-58     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
-58:58-59     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type.baml
-58:60-63     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
-58:64-65     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml keyword.operator.type.baml
-58:66-72     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
-58:73-74     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml keyword.operator.type.baml
-58:75-79     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
-58:80-81     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml keyword.operator.type.baml
-58:82-87     "float"            source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
-58:88-89     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml keyword.operator.type.baml
-58:90-94     "null"             source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml constant.language.null.baml
-58:94-95     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
-58:95-96     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
-58:96-97     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
+58:23-24     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+58:25-28     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+58:28-29     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
+58:29-35     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+58:35-36     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type.baml
+58:37-40     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+58:40-41     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
+58:41-47     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
+58:47-48     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type.baml
+58:49-52     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
+58:52-53     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
+58:53-59     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
+58:59-60     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type.baml
+58:61-64     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
+58:65-66     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml keyword.operator.type.baml
+58:67-73     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
+58:74-75     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml keyword.operator.type.baml
+58:76-80     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
+58:81-82     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml keyword.operator.type.baml
+58:83-88     "float"            source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
+58:89-90     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml keyword.operator.type.baml
+58:91-95     "null"             source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml constant.language.null.baml
+58:95-96     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
+58:96-97     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
+58:97-98     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
 59:5-19      "callback_field"   source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
 59:19-20     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
 59:21-22     "("                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.begin.baml
@@ -232,40 +243,44 @@
 59:96-99     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
 59:99-100    ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
 60:5-18      "deeply_nested"    source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-60:19-20     "("                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.begin.baml
-60:20-23     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml support.type.primitive.baml
-60:24-25     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml keyword.operator.type.baml
-60:26-27     "("                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml punctuation.definition.type.begin.baml
-60:27-33     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml support.type.primitive.baml
-60:34-35     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml keyword.operator.type.baml
-60:36-37     "("                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml punctuation.definition.type.begin.baml
-60:37-41     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml support.type.primitive.baml
-60:42-43     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml keyword.operator.type.baml
-60:44-45     "("                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml punctuation.definition.type.begin.baml
-60:45-50     "float"            source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml support.type.primitive.baml
-60:51-52     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml keyword.operator.type.baml
-60:53-57     "null"             source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml constant.language.null.baml
-60:57-58     ")"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml punctuation.definition.type.end.baml
-60:58-59     ")"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml punctuation.definition.type.end.baml
-60:59-60     ")"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml punctuation.definition.type.end.baml
-60:60-61     ")"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.end.baml
-60:61-62     "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
-60:62-63     "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
-60:63-64     "?"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.optional.baml
+60:18-19     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+60:20-21     "("                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.begin.baml
+60:21-24     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml support.type.primitive.baml
+60:25-26     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml keyword.operator.type.baml
+60:27-28     "("                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml punctuation.definition.type.begin.baml
+60:28-34     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml support.type.primitive.baml
+60:35-36     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml keyword.operator.type.baml
+60:37-38     "("                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml punctuation.definition.type.begin.baml
+60:38-42     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml support.type.primitive.baml
+60:43-44     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml keyword.operator.type.baml
+60:45-46     "("                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml punctuation.definition.type.begin.baml
+60:46-51     "float"            source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml support.type.primitive.baml
+60:52-53     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml keyword.operator.type.baml
+60:54-58     "null"             source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml constant.language.null.baml
+60:58-59     ")"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml punctuation.definition.type.end.baml
+60:59-60     ")"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml meta.group.type.baml punctuation.definition.type.end.baml
+60:60-61     ")"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.group.type.baml punctuation.definition.type.end.baml
+60:61-62     ")"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.end.baml
+60:62-63     "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+60:63-64     "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+60:64-65     "?"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.optional.baml
 61:1-2       "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 63:1-50      "// ===== Various type expressions on fields =====" source.baml comment.line.double-slash.baml
 64:1-6       "class"            source.baml meta.class.baml keyword.declaration.class.baml
 64:7-18      "TypeVariety"      source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 64:19-20     "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 65:5-11      "simple"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-65:12-18     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+65:11-12     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+65:13-19     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 66:5-13      "optional"         source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-66:14-20     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-66:20-21     "?"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.optional.baml
+66:13-14     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+66:15-21     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+66:21-22     "?"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.optional.baml
 67:5-10      "array"            source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-67:11-14     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-67:14-15     "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
-67:15-16     "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+67:10-11     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+67:12-15     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+67:15-16     "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+67:16-17     "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
 68:5-17      "nested_array"     source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
 68:17-18     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
 69:5-8       "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
@@ -287,31 +302,34 @@
 71:34-35     ")"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.end.baml
 71:35-36     "?"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.optional.baml
 72:5-16      "union_array"      source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-72:17-18     "("                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.begin.baml
-72:18-21     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml support.type.primitive.baml
-72:22-23     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml keyword.operator.type.baml
-72:24-30     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml support.type.primitive.baml
-72:30-31     ")"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.end.baml
-72:31-32     "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
-72:32-33     "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+72:16-17     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+72:18-19     "("                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.begin.baml
+72:19-22     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml support.type.primitive.baml
+72:23-24     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml keyword.operator.type.baml
+72:25-31     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml support.type.primitive.baml
+72:31-32     ")"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.end.baml
+72:32-33     "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+72:33-34     "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
 73:5-12      "generic"          source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-73:13-16     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-73:16-17     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
-73:17-23     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-73:23-24     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type.baml
-73:25-28     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-73:28-29     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
+73:12-13     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+73:14-17     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+73:17-18     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
+73:18-24     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+73:24-25     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type.baml
+73:26-29     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+73:29-30     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
 74:5-20      "complex_generic"  source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-74:21-24     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-74:24-25     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
-74:25-31     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-74:31-32     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type.baml
-74:33-36     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-74:37-38     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml keyword.operator.type.baml
-74:39-45     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-74:46-47     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml keyword.operator.type.baml
-74:48-52     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-74:52-53     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
+74:20-21     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+74:22-25     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+74:25-26     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
+74:26-32     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+74:32-33     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type.baml
+74:34-37     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+74:38-39     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml keyword.operator.type.baml
+74:40-46     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+74:47-48     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml keyword.operator.type.baml
+74:49-53     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+74:53-54     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
 75:5-17      "deep_generic"     source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
 75:17-18     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
 76:2-5       "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
@@ -328,44 +346,47 @@
 76:31-32     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
 76:32-33     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
 77:5-12      "fn_type"          source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-77:13-14     "("                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.begin.baml
-77:14-15     "x"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.type-reference.baml entity.name.type.baml
-77:15-16     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.separator.colon.baml
-77:17-20     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml support.type.primitive.baml
-77:20-21     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.baml
-77:22-23     "y"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.type-reference.baml entity.name.type.baml
-77:23-24     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.separator.colon.baml
-77:25-28     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml support.type.primitive.baml
-77:28-29     ")"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.end.baml
-77:30-32     "->"               source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.arrow.baml
-77:33-39     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+77:12-13     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+77:14-15     "("                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.begin.baml
+77:15-16     "x"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.type-reference.baml entity.name.type.baml
+77:16-17     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.separator.colon.baml
+77:18-21     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml support.type.primitive.baml
+77:21-22     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.baml
+77:23-24     "y"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml meta.type-reference.baml entity.name.type.baml
+77:24-25     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.separator.colon.baml
+77:26-29     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml support.type.primitive.baml
+77:29-30     ")"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.end.baml
+77:31-33     "->"               source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.arrow.baml
+77:34-40     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 78:5-22      "paren_union_array" source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-78:23-24     "("                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.begin.baml
-78:24-27     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml support.type.primitive.baml
-78:28-29     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml keyword.operator.type.baml
-78:30-36     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml support.type.primitive.baml
-78:37-38     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml keyword.operator.type.baml
-78:39-43     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml support.type.primitive.baml
-78:43-44     ")"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.end.baml
-78:44-45     "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
-78:45-46     "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+78:22-23     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+78:24-25     "("                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.begin.baml
+78:25-28     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml support.type.primitive.baml
+78:29-30     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml keyword.operator.type.baml
+78:31-37     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml support.type.primitive.baml
+78:38-39     "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml keyword.operator.type.baml
+78:40-44     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml support.type.primitive.baml
+78:44-45     ")"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.group.type.baml punctuation.definition.type.end.baml
+78:45-46     "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+78:46-47     "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
 79:5-18      "triple_nested"    source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-79:19-22     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-79:22-23     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
-79:23-29     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-79:29-30     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type.baml
-79:31-34     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-79:34-35     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
-79:35-41     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
-79:41-42     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type.baml
-79:43-46     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
-79:46-47     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
-79:47-53     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
-79:53-54     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type.baml
-79:55-58     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
-79:58-59     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
-79:59-60     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
-79:60-61     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
+79:18-19     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+79:20-23     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+79:23-24     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
+79:24-30     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+79:30-31     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type.baml
+79:32-35     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+79:35-36     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
+79:36-42     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
+79:42-43     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type.baml
+79:44-47     "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
+79:47-48     "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
+79:48-54     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
+79:54-55     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type.baml
+79:56-59     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
+79:59-60     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
+79:60-61     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
+79:61-62     ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
 80:1-2       "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 82:1-31      "// ===== Block attribute =====" source.baml comment.line.double-slash.baml
 83:1-2       "@"                source.baml meta.attribute.baml punctuation.definition.annotation.baml storage.type.annotation.baml
@@ -383,7 +404,9 @@
 90:2-11      "streaming"        source.baml meta.attribute.baml storage.type.annotation.baml
 91:1-6       "class"            source.baml meta.attribute.baml
 91:6-23      " MultiBlockAttr {" source.baml
-92:1-16      "    name string"  source.baml
+92:5-9       "name"             source.baml meta.member-fragment.baml variable.other.property.baml
+92:9-10      ":"                source.baml meta.member-fragment.baml punctuation.separator.colon.baml
+92:11-17     "string"           source.baml meta.member-fragment.baml support.type.primitive.baml
 93:1-2       "}"                source.baml
 95:1-59      "// ===== Trivia on class declaration (line comments) =====" source.baml comment.line.double-slash.baml
 96:1-27      "// 1 class keyword leading" source.baml comment.line.double-slash.baml
@@ -862,14 +885,16 @@
 291:7-8      "A"                source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 291:9-10     "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 292:5-6      "x"                source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-292:7-10     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+292:6-7      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+292:8-11     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 293:1-2      "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 295:1-47     "// ===== Long class name exceeding limit =====" source.baml comment.line.double-slash.baml
 296:1-6      "class"            source.baml meta.class.baml keyword.declaration.class.baml
 296:7-100    "ThisIsAnExtremelyLongClassNameThatDefinitelyExceedsTheOneHundredCharacterLineLimitAllByItself" source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 296:101-102  "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 297:5-6      "x"                source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-297:7-10     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+297:6-7      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+297:8-11     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 298:1-2      "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 300:1-51     "// ===== Fields with various attribute types =====" source.baml comment.line.double-slash.baml
 301:1-6      "class"            source.baml meta.class.baml keyword.declaration.class.baml
@@ -878,7 +903,8 @@
 302:5-6      "@"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.definition.annotation.baml storage.type.annotation.baml
 302:6-10     "skip"             source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 303:5-6      "a"                source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-303:7-13     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+303:6-7      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+303:8-14     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 304:5-6      "@"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.definition.annotation.baml storage.type.annotation.baml
 304:6-11     "alias"            source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 304:11-12    "("                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml punctuation.definition.annotation-arguments.begin.bracket.round.baml
@@ -897,25 +923,29 @@
 307:23-24    "\""               source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.quoted.double.baml punctuation.definition.string.end.baml
 307:24-25    ")"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml punctuation.definition.annotation-arguments.end.bracket.round.baml
 308:5-6      "c"                source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-308:7-13     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+308:6-7      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+308:8-14     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 309:5-6      "@"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.definition.annotation.baml storage.type.annotation.baml
 309:6-12     "stream"           source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 309:12-13    "."                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.accessor.baml
 309:13-17    "done"             source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 310:5-6      "d"                source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-310:7-13     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+310:6-7      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+310:8-14     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 311:5-6      "@"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.definition.annotation.baml storage.type.annotation.baml
 311:6-12     "stream"           source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 311:12-13    "."                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.accessor.baml
 311:13-21    "not_null"         source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 312:5-6      "e"                source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-312:7-13     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+312:6-7      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+312:8-14     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 313:5-6      "@"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.definition.annotation.baml storage.type.annotation.baml
 313:6-12     "stream"           source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 313:12-13    "."                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.accessor.baml
 313:13-23    "with_state"       source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 314:5-6      "f"                source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-314:7-13     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+314:6-7      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+314:8-14     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 315:1-2      "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 317:1-37     "// ===== Extraneous whitespace =====" source.baml comment.line.double-slash.baml
 318:1-6      "class"            source.baml meta.class.baml keyword.declaration.class.baml
@@ -936,69 +966,86 @@
 320:16-17    "\""               source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.quoted.double.baml punctuation.definition.string.end.baml
 320:19-20    ")"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml punctuation.definition.annotation-arguments.end.bracket.round.baml
 321:5-9      "name"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-321:14-20    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+321:9-10     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+321:15-21    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 322:5-8      "age"              source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-322:13-16    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+322:8-9      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+322:14-17    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 323:1-2      "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 325:1-27     "// ===== Many fields =====" source.baml comment.line.double-slash.baml
 326:1-6      "class"            source.baml meta.class.baml keyword.declaration.class.baml
 326:7-17     "ManyFields"       source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 326:18-19    "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 327:5-11     "field1"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-327:12-15    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+327:11-12    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+327:13-16    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 328:5-11     "field2"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-328:12-15    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+328:11-12    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+328:13-16    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 329:5-11     "field3"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-329:12-15    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+329:11-12    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+329:13-16    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 330:5-11     "field4"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-330:12-15    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+330:11-12    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+330:13-16    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 331:5-11     "field5"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-331:12-15    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+331:11-12    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+331:13-16    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 332:5-11     "field6"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-332:12-15    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+332:11-12    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+332:13-16    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 333:5-11     "field7"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-333:12-15    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+333:11-12    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+333:13-16    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 334:5-11     "field8"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-334:12-15    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+334:11-12    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+334:13-16    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 335:5-11     "field9"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-335:12-15    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+335:11-12    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+335:13-16    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 336:5-12     "field10"          source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-336:13-16    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+336:12-13    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+336:14-17    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 337:1-2      "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 339:1-34     "// ===== Nested class types =====" source.baml comment.line.double-slash.baml
 340:1-6      "class"            source.baml meta.class.baml keyword.declaration.class.baml
 340:7-12     "Outer"            source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 340:13-14    "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 341:5-10     "inner"            source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-341:11-22    "InnerNested"      source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-reference.baml entity.name.type.baml
+341:10-11    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+341:12-23    "InnerNested"      source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-reference.baml entity.name.type.baml
 342:5-9      "list"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-342:10-21    "InnerNested"      source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-reference.baml entity.name.type.baml
-342:21-22    "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
-342:22-23    "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+342:9-10     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+342:11-22    "InnerNested"      source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-reference.baml entity.name.type.baml
+342:22-23    "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+342:23-24    "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
 343:5-13     "optional"         source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
 343:13-14    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
 343:15-26    "InnerNested"      source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-reference.baml entity.name.type.baml
 343:26-27    "?"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.optional.baml
 344:5-12     "mapping"          source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-344:13-16    "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-344:16-17    "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
-344:17-23    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-344:23-24    ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type.baml
-344:25-36    "InnerNested"      source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-reference.baml entity.name.type.baml
-344:36-37    ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
+344:12-13    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+344:14-17    "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+344:17-18    "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
+344:18-24    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+344:24-25    ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type.baml
+344:26-37    "InnerNested"      source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-reference.baml entity.name.type.baml
+344:37-38    ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
 345:1-2      "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 347:1-6      "class"            source.baml meta.class.baml keyword.declaration.class.baml
 347:7-18     "InnerNested"      source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 347:19-20    "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 348:5-10     "value"            source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-348:11-14    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+348:10-11    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+348:12-15    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 349:1-2      "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 351:1-42     "// ===== Class with function member =====" source.baml comment.line.double-slash.baml
 352:1-6      "class"            source.baml meta.class.baml keyword.declaration.class.baml
 352:7-17     "WithMethod"       source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 352:18-19    "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 353:5-9      "name"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-353:10-16    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+353:9-10     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+353:11-17    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 355:5-13     "function"         source.baml meta.class.baml meta.class.body.baml meta.function.baml keyword.declaration.function.baml
 355:14-19    "greet"            source.baml meta.class.baml meta.class.body.baml meta.function.baml entity.name.function.baml
 355:19-20    "("                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.parameters.baml punctuation.definition.parameters.begin.baml
@@ -1016,7 +1063,8 @@
 361:7-21     "WithLongMethod"   source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 361:22-23    "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 362:5-9      "name"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-362:10-16    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+362:9-10     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+362:11-17    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 364:5-13     "function"         source.baml meta.class.baml meta.class.body.baml meta.function.baml keyword.declaration.function.baml
 364:14-25    "processData"      source.baml meta.class.baml meta.class.body.baml meta.function.baml entity.name.function.baml
 364:25-26    "("                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.parameters.baml punctuation.definition.parameters.begin.baml
@@ -1071,41 +1119,46 @@
 370:7-16     "DeepOuter"        source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 370:17-18    "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 371:5-11     "level1"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-371:12-22    "DeepLevel1"       source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-reference.baml entity.name.type.baml
+371:11-12    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+371:13-23    "DeepLevel1"       source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-reference.baml entity.name.type.baml
 372:1-2      "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 374:1-6      "class"            source.baml meta.class.baml keyword.declaration.class.baml
 374:7-17     "DeepLevel1"       source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 374:18-19    "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 375:5-11     "level2"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-375:12-22    "DeepLevel2"       source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-reference.baml entity.name.type.baml
+375:11-12    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+375:13-23    "DeepLevel2"       source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-reference.baml entity.name.type.baml
 376:5-10     "items"            source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
 376:10-11    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
 376:12-22    "DeepLevel2"       source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-reference.baml entity.name.type.baml
 376:22-23    "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
 376:23-24    "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
 377:5-12     "mapping"          source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-377:13-16    "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-377:16-17    "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
-377:17-23    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-377:23-24    ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type.baml
-377:25-35    "DeepLevel2"       source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-reference.baml entity.name.type.baml
-377:35-36    ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
+377:12-13    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+377:14-17    "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+377:17-18    "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
+377:18-24    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+377:24-25    ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type.baml
+377:26-36    "DeepLevel2"       source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-reference.baml entity.name.type.baml
+377:36-37    ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
 378:1-2      "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 380:1-6      "class"            source.baml meta.class.baml keyword.declaration.class.baml
 380:7-17     "DeepLevel2"       source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 380:18-19    "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 381:5-11     "level3"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-381:12-22    "DeepLevel3"       source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-reference.baml entity.name.type.baml
+381:11-12    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+381:13-23    "DeepLevel3"       source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-reference.baml entity.name.type.baml
 382:5-10     "value"            source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-382:11-14    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-382:15-16    "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
-382:17-23    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-382:24-25    "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
-382:26-30    "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-382:31-32    "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
-382:33-38    "float"            source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-382:39-40    "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
-382:41-45    "null"             source.baml meta.class.baml meta.class.body.baml meta.field.baml constant.language.null.baml
+382:10-11    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+382:12-15    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+382:16-17    "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
+382:18-24    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+382:25-26    "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
+382:27-31    "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+382:32-33    "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
+382:34-39    "float"            source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+382:40-41    "|"                source.baml meta.class.baml meta.class.body.baml meta.field.baml keyword.operator.type.baml
+382:42-46    "null"             source.baml meta.class.baml meta.class.body.baml meta.field.baml constant.language.null.baml
 383:1-2      "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 385:1-6      "class"            source.baml meta.class.baml keyword.declaration.class.baml
 385:7-17     "DeepLevel3"       source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
@@ -1114,17 +1167,18 @@
 386:9-10     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
 386:11-17    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 387:5-11     "nested"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-387:12-15    "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-387:15-16    "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
-387:16-22    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-387:22-23    ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type.baml
-387:24-27    "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
-387:27-28    "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
-387:28-34    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
-387:34-35    ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type.baml
-387:36-39    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
-387:39-40    ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
-387:40-41    ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
+387:11-12    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+387:13-16    "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+387:16-17    "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
+387:17-23    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+387:23-24    ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type.baml
+387:25-28    "map"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml support.type.primitive.baml
+387:28-29    "<"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.begin.baml
+387:29-35    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
+387:35-36    ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type.baml
+387:37-40    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml support.type.primitive.baml
+387:40-41    ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
+387:41-42    ">"                source.baml meta.class.baml meta.class.body.baml meta.field.baml meta.type-arguments.baml punctuation.definition.type-arguments.end.baml
 388:1-2      "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 390:1-56     "// ===== Fields with trailing commas (Rust-style) =====" source.baml comment.line.double-slash.baml
 391:1-6      "class"            source.baml meta.class.baml keyword.declaration.class.baml
@@ -1173,7 +1227,8 @@
 407:8-11     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 407:11-12    ";"                source.baml meta.class.baml meta.class.body.baml meta.field.baml
 408:5-6      "c"                source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-408:7-11     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+408:6-7      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+408:8-12     "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 409:5-6      "d"                source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
 409:6-7      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
 409:8-13     "float"            source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
@@ -1187,7 +1242,8 @@
 414:9-10     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
 414:11-17    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 415:5-8      "age"              source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-415:9-12     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+415:8-9      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+415:10-13    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 417:5-13     "function"         source.baml meta.class.baml meta.class.body.baml meta.function.baml keyword.declaration.function.baml
 417:14-19    "greet"            source.baml meta.class.baml meta.class.body.baml meta.function.baml entity.name.function.baml
 417:19-20    "("                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.parameters.baml punctuation.definition.parameters.begin.baml
@@ -1226,13 +1282,16 @@
 435:7-24     "NoColonDelimiters" source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 435:25-26    "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 436:5-9      "name"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-436:10-16    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-436:16-17    ","                source.baml meta.class.baml meta.class.body.baml punctuation.separator.comma.baml
+436:9-10     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+436:11-17    "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+436:17-18    ","                source.baml meta.class.baml meta.class.body.baml punctuation.separator.comma.baml
 437:5-8      "age"              source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-437:9-12     "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-437:12-13    ";"                source.baml meta.class.baml meta.class.body.baml meta.field.baml
+437:8-9      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+437:10-13    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+437:13-14    ";"                source.baml meta.class.baml meta.class.body.baml meta.field.baml
 438:5-11     "active"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-438:12-16    "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+438:11-12    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+438:13-17    "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 439:1-2      "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 441:1-53     "// ===== Fields with attributes and delimiters =====" source.baml comment.line.double-slash.baml
 442:1-6      "class"            source.baml meta.class.baml keyword.declaration.class.baml
@@ -1265,7 +1324,8 @@
 447:12-13    "."                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.accessor.baml
 447:13-17    "done"             source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 448:5-11     "active"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-448:12-16    "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+448:11-12    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+448:13-17    "bool"             source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 449:1-2      "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 451:1-79     "// ===== Semicolon delimiter with trailing comment (trivia preservation) =====" source.baml comment.line.double-slash.baml
 452:1-6      "class"            source.baml meta.class.baml keyword.declaration.class.baml

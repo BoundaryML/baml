@@ -2,12 +2,12 @@ class:
   summary: "Defines a structured data type with named fields."
   syntax: |
     class MyClass {
-      field1 string
+      field1: string
       field2: int
       implements Printable {}
     }
   details: |
-    Class fields can be written as `field Type` or `field: Type`. Fields can have default values, docstrings, attributes, methods, and `implements` blocks for interface contracts. Interface fields use the colon form.
+    Class fields are written as `field: Type`. Fields can have default values, docstrings, attributes, methods, and `implements` blocks for interface contracts.
 
 field:
   summary: "Declares data members on classes and required data members on interfaces."
@@ -17,18 +17,18 @@ field:
     }
 
     class User {
-      id string
+      id: string
       display_name: string
       implements HasId {}
     }
   details: |
-    Class fields may use `name Type` or `name: Type`. Interface fields use `name: Type` and are satisfied by same-named class fields or by field mappings inside an `implements` block, such as `id as user_id`. A class value is constructed with an object literal like `User { id: "u1", display_name: "Ada" }`; BAML does not use `new` constructors.
+    Class and interface fields use `name: Type`. Interface fields are satisfied by same-named class fields or by field mappings inside an `implements` block, such as `id as user_id`. A class value is constructed with an object literal like `User { id: "u1", display_name: "Ada" }`; BAML does not use `new` constructors.
 
 fields:
   summary: "Alias topic for fields."
   syntax: |
     class User {
-      id string
+      id: string
       name: string
     }
   details: |

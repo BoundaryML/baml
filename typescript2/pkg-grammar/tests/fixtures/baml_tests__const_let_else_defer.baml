@@ -1,5 +1,5 @@
 class User {
-  name string
+  name: string
 }
 
 function BindingAndDeferForms(user: User, xs: int[], value: int | string, items: int[]) -> int {

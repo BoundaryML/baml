@@ -73,9 +73,11 @@
 11:7-12      "Email"            source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 11:13-14     "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 12:5-12      "subject"          source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-12:13-19     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+12:12-13     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+12:14-20     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 13:5-9       "body"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-13:10-16     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+13:9-10      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+13:11-17     "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 14:1-2       "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 16:1-9       "function"         source.baml meta.function.baml keyword.declaration.function.baml
 16:10-21     "InputObject"      source.baml meta.function.baml entity.name.function.baml

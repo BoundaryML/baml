@@ -3,16 +3,16 @@
 // thrown class, a panic, a refused argument, unknown, unions, enums).
 
 class Address {
-  street string
-  zip int
+  street: string
+  zip: int
 }
 
 class Person {
-  name string
-  age int
-  tags string[]
-  address Address
-  nick string?
+  name: string
+  age: int
+  tags: string[]
+  address: Address
+  nick: string?
 }
 
 enum Mood {
@@ -21,8 +21,8 @@ enum Mood {
 }
 
 class MyError {
-  code int
-  message string
+  code: int
+  message: string
 }
 
 function echo_int(x: int) -> int {
@@ -100,19 +100,19 @@ function spin(n: int) -> int {
 // A class the v2 library changes, inside classes it does not change: their
 // values (thrown, or through unknown) are read by name.
 class Inner2 {
-  n int
-  s string
+  n: int
+  s: string
 }
 
 class Outer2 {
-  inner Inner2
-  mood Mood
-  tag string
+  inner: Inner2
+  mood: Mood
+  tag: string
 }
 
 class Err2 {
-  inner Inner2
-  mood Mood
+  inner: Inner2
+  mood: Mood
 }
 
 function make_outer() -> unknown {
@@ -125,8 +125,8 @@ function throw_outer(x: int) -> int throws Err2 {
 
 // A thrown class whose field the v2 library renames.
 class Err3 {
-  k int
-  old_name string
+  k: int
+  old_name: string
 }
 
 function throw_err3(x: int) -> int throws Err3 {
@@ -136,8 +136,8 @@ function throw_err3(x: int) -> int throws Err3 {
 // A class only `unknown` reaches, whose optional field the v2 library
 // renames: an SDK instance of it is not sent to that library.
 class OptRen {
-  a int?
-  b string
+  a: int?
+  b: string
 }
 
 function make_optren() -> unknown {
@@ -146,7 +146,7 @@ function make_optren() -> unknown {
 
 // Thrown values under a union throws type name their member (tag 16).
 class ErrB {
-  why string
+  why: string
 }
 
 function throw_union(k: int) -> int throws MyError | ErrB {

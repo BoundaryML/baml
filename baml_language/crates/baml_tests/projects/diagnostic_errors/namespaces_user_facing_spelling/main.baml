@@ -4,7 +4,7 @@
 // Names). Every mismatch below names one of each.
 
 class Widget {
-    id int
+    id: int
 }
 
 // From the root namespace: `Widget` is bare, `gadgets.Gear` is `root.gadgets.Gear`.

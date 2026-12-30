@@ -1,6 +1,6 @@
 class A {
-    z int /* c4 */ // c5
-    w int
+    z: int /* c4 */ // c5
+    w: int
 }
 function f() -> int {
     foo(); /* x */ // y

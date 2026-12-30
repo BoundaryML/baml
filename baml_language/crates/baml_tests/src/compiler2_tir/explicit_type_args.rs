@@ -13,8 +13,8 @@ fn type_binding_rendering_matrix() {
     let file = db.file(
         "test.baml",
         r#"
-interface Named { name string }
-interface Tagged { tag string }
+interface Named { name: string }
+interface Tagged { tag: string }
 
 function caller(t: reflect.Type) -> bool {
     let type R = t;

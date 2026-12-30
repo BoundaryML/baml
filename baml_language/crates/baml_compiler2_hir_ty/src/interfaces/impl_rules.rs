@@ -2444,7 +2444,7 @@ mod tests {
         let (db, root) = crate::test_heads::make_test_db(
             r#"
 type Id<T> = T
-class Box<T> { value T }
+class Box<T> { value: T }
 interface Ready {}
 interface Marker {}
 implement<T> Ready for Box<Id<T>> {}
@@ -2470,7 +2470,7 @@ implement Marker for Box<int> {}
 type Wrap<T> = T[]
 type Loop<T> = Loop<T>[]
 type Bad<T> = Bad<T[]>
-class Box<T> {{ value T }}
+class Box<T> {{ value: T }}
 interface Ready {{}}
 interface Marker {{}}
 interface CyclicIface {{}}

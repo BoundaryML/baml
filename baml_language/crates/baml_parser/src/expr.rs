@@ -1123,7 +1123,7 @@ fn match_expr(p: &mut Parser<'_, '_>, kw: Token!["match"], r: Restrictions) -> I
             p.alloc(
                 Mark::of(colon),
                 TypeAscription {
-                    colon: Some(colon),
+                    colon: Ok(colon),
                     ty,
                 },
             )

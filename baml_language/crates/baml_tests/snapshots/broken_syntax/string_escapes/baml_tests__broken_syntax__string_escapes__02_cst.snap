@@ -2,8 +2,8 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === main.baml ===
-SourceFile@366..890
-  items: ClassDef@366..442
+SourceFile@366..891
+  items: ClassDef@366..443
     docs: Attribute@366..383
       at: At "@" @366..367
       path: DottedName@367..372
@@ -19,7 +19,7 @@ SourceFile@366..890
     name: Name@390..396
       token: Word "Config" @390..396
     l: LBrace "{" @397..398
-    members: Field@401..440
+    members: Field@401..441
       docs: Attribute@401..416
         at: At "@" @401..402
         path: DottedName@402..407
@@ -33,265 +33,266 @@ SourceFile@366..890
           r: RParen ")" @415..416
       name: Name@419..423
         token: Word "mode" @419..423
-      ty: UnionType@424..440
-        first: LiteralType@424..431
-          value: String "\"fa\\st\"" @424..431
-        pipe: Pipe "|" @432..433
-        ty: LiteralType@434..440
-          value: String "\"slow\"" @434..440
-    r: RBrace "}" @441..442
-  items: EnumDef@444..481
-    kw: Enum "enum" @444..448
-    name: Name@449..454
-      token: Word "Level" @449..454
-    l: LBrace "{" @455..456
-    members: EnumVariant@459..479
-      docs: Attribute@459..473
-        at: At "@" @459..460
-        path: DottedName@460..465
-          head: Name@460..465
-            token: Word "alias" @460..465
-        args: ArgList@465..473
-          l: LParen "(" @465..466
-          args: Arg@466..472
-            value: StringLit@466..472
-              token: String "\"lo\\w\"" @466..472
-          r: RParen ")" @472..473
-      name: Name@476..479
-        token: Word "Low" @476..479
-    r: RBrace "}" @480..481
-  items: TypeAliasDef@483..503
-    kw: Type "type" @483..487
-    name: Name@488..492
-      token: Word "Mode" @488..492
-    eq: Equals "=" @493..494
-    ty: LiteralType@495..502
-      value: String "\"fa\\st\"" @495..502
-    semi: Semicolon ";" @502..503
-  items: FunctionDef@505..549
-    kw: Function "function" @505..513
-    name: Name@514..526
-      token: Word "literal_type" @514..526
-    params: ParamList@526..536
-      l: LParen "(" @526..527
-      params: Param@527..535
-        name: Name@527..528
-          token: Word "x" @527..528
-        ascription: TypeAscription@528..535
-          colon: Colon ":" @528..529
-          ty: LiteralType@530..535
-            value: String "\"a\\d\"" @530..535
-      r: RParen ")" @535..536
-    ret: ReturnType@537..543
-      arrow: Arrow "->" @537..539
-      ty: PathType@540..543
-        head: Name@540..543
-          token: Word "int" @540..543
-    body: Block@544..549
-      l: LBrace "{" @544..545
-      tail: LiteralExpr@546..547
-        token: Integer "1" @546..547
-      r: RBrace "}" @548..549
-  items: FunctionDef@551..638
-    kw: Function "function" @551..559
-    name: Name@560..568
-      token: Word "patterns" @560..568
-    params: ParamList@568..579
-      l: LParen "(" @568..569
-      params: Param@569..578
-        name: Name@569..570
-          token: Word "x" @569..570
-        ascription: TypeAscription@570..578
-          colon: Colon ":" @570..571
-          ty: PathType@572..578
-            head: Name@572..578
-              token: Word "string" @572..578
-      r: RParen ")" @578..579
-    ret: ReturnType@580..586
-      arrow: Arrow "->" @580..582
-      ty: PathType@583..586
-        head: Name@583..586
-          token: Word "int" @583..586
-    body: Block@587..638
-      l: LBrace "{" @587..588
-      tail: MatchExpr@591..636
-        kw: Match "match" @591..596
-        scrutinee: MatchParen@597..600
-          l: LParen "(" @597..598
-          expr: PathExpr@598..599
-            head: Name@598..599
-              token: Word "x" @598..599
-          r: RParen ")" @599..600
-        l: LBrace "{" @601..602
-        arms: MatchArm@607..620
-          pattern: TypePattern@607..614
-            ty: LiteralType@607..614
-              value: String "\"fa\\st\"" @607..614
-          arrow: FatArrow "=>" @615..617
-          body: LiteralExpr@618..619
-            token: Integer "1" @618..619
-          comma: Comma "," @619..620
-        arms: MatchArm@625..632
-          pattern: WildcardPattern@625..626
-            underscore: Underscore "_" @625..626
-          arrow: FatArrow "=>" @627..629
-          body: LiteralExpr@630..631
-            token: Integer "2" @630..631
-          comma: Comma "," @631..632
-        r: RBrace "}" @635..636
-      r: RBrace "}" @637..638
-  items: FunctionDef@640..853
-    kw: Function "function" @640..648
-    name: Name@649..660
-      token: Word "expressions" @649..660
-    params: ParamList@660..671
-      l: LParen "(" @660..661
-      params: Param@661..670
-        name: Name@661..662
-          token: Word "x" @661..662
-        ascription: TypeAscription@662..670
-          colon: Colon ":" @662..663
-          ty: PathType@664..670
-            head: Name@664..670
-              token: Word "string" @664..670
-      r: RParen ")" @670..671
-    ret: ReturnType@672..681
-      arrow: Arrow "->" @672..674
-      ty: PathType@675..681
-        head: Name@675..681
-          token: Word "string" @675..681
-    body: Block@682..853
-      l: LBrace "{" @682..683
-      stmts: LetStmt@686..702
-        introducer: Let "let" @686..689
-        pattern: BindingPattern@690..691
-          name: Name@690..691
-            token: Word "s" @690..691
-        eq: Equals "=" @692..693
-        init: StringLit@694..701
-          token: String "\"bad\\d\"" @694..701
-        semi: Semicolon ";" @701..702
-      stmts: LetStmt@705..729
-        introducer: Let "let" @705..708
-        pattern: BindingPattern@709..710
-          name: Name@709..710
-            token: Word "b" @709..710
-        eq: Equals "=" @711..712
-        init: StringLit@713..728
-          token: ByteString "b\"\\u{41}é\\x80\"" @713..728
-        semi: Semicolon ";" @728..729
-      stmts: LetStmt@732..805
-        introducer: Let "let" @732..735
-        pattern: BindingPattern@736..737
-          name: Name@736..737
-            token: Word "t" @736..737
-        eq: Equals "=" @738..739
-        init: BacktickString@740..804
-          open: BacktickStart "`" @740..741
-          parts: TemplateChunk "one\\q" @741..746
-          parts: TemplateInterp@746..750
-            open: DollarLBrace "${" @746..748
-            tail: PathExpr@748..749
-              head: Name@748..749
-                token: Word "x" @748..749
-            close: RBrace "}" @749..750
-          parts: TemplateChunk "two\\z" @750..755
-          parts: TemplateFor@755..796
-            open: TemplateForOpen@755..776
-              open: DollarLBrace "${" @755..757
-              kw: For "for" @757..760
-              header: ParenForInHeader@761..775
-                l: LParen "(" @761..762
-                header: ForInHeader@762..774
-                  introducer: Let "let" @762..765
-                  pattern: BindingPattern@766..767
-                    name: Name@766..767
-                      token: Word "y" @766..767
-                  in_kw: In "in" @768..770
-                  iter: ArrayLiteral@771..774
-                    l: LBracket "[" @771..772
-                    value: PathExpr@772..773
-                      head: Name@772..773
-                        token: Word "x" @772..773
-                    r: RBracket "]" @773..774
-                r: RParen ")" @774..775
-              close: RBrace "}" @775..776
-            body: TemplateChunk "in\\xZZ " @776..783
-            body: TemplateInterp@783..787
-              open: DollarLBrace "${" @783..785
-              tail: PathExpr@785..786
-                head: Name@785..786
-                  token: Word "y" @785..786
-              close: RBrace "}" @786..787
-            close: TemplateEndTag@787..796
-              open: DollarLBrace "${" @787..789
-              kw: Endfor "endfor" @789..795
-              close: RBrace "}" @795..796
-          parts: TemplateInterp@796..803
-            open: DollarLBrace "${" @796..798
-            tail: StringLit@798..802
-              token: String "\"\\d\"" @798..802
-            close: RBrace "}" @802..803
-          close: BacktickEnd "`" @803..804
-        semi: Semicolon ";" @804..805
-      stmts: LetStmt@808..822
-        introducer: Let "let" @808..811
-        pattern: BindingPattern@812..813
-          name: Name@812..813
-            token: Word "r" @812..813
-        eq: Equals "=" @814..815
-        init: StringLit@816..821
-          token: RawString "r\"\\d\"" @816..821
-        semi: Semicolon ";" @821..822
-      stmts: LetStmt@825..847
-        introducer: Let "let" @825..828
-        pattern: BindingPattern@829..830
-          name: Name@829..830
-            token: Word "o" @829..830
-        eq: Equals "=" @831..832
-        init: MapLiteral@833..846
-          l: LBrace "{" @833..834
-          entries: MapEntry@835..844
-            key: StringLit@835..841
-              token: String "\"ke\\y\"" @835..841
-            colon: Colon ":" @841..842
-            value: LiteralExpr@843..844
-              token: Integer "1" @843..844
-          r: RBrace "}" @845..846
-        semi: Semicolon ";" @846..847
-      tail: PathExpr@850..851
-        head: Name@850..851
-          token: Word "s" @850..851
-      r: RBrace "}" @852..853
-  items: TestDef@855..890
-    kw: Test "test" @855..859
-    name: StringLit@860..867
-      token: String "\"na\\me\"" @860..867
-    body: Block@868..890
-      l: LBrace "{" @868..869
-      stmts: LetStmt@872..888
-        introducer: Let "let" @872..875
-        pattern: BindingPattern@876..883
-          name: Name@876..883
-            token: Word "_unused" @876..883
-        eq: Equals "=" @884..885
-        init: LiteralExpr@886..887
-          token: Integer "1" @886..887
-        semi: Semicolon ";" @887..888
-      r: RBrace "}" @889..890
+      colon: Colon ":" @423..424
+      ty: UnionType@425..441
+        first: LiteralType@425..432
+          value: String "\"fa\\st\"" @425..432
+        pipe: Pipe "|" @433..434
+        ty: LiteralType@435..441
+          value: String "\"slow\"" @435..441
+    r: RBrace "}" @442..443
+  items: EnumDef@445..482
+    kw: Enum "enum" @445..449
+    name: Name@450..455
+      token: Word "Level" @450..455
+    l: LBrace "{" @456..457
+    members: EnumVariant@460..480
+      docs: Attribute@460..474
+        at: At "@" @460..461
+        path: DottedName@461..466
+          head: Name@461..466
+            token: Word "alias" @461..466
+        args: ArgList@466..474
+          l: LParen "(" @466..467
+          args: Arg@467..473
+            value: StringLit@467..473
+              token: String "\"lo\\w\"" @467..473
+          r: RParen ")" @473..474
+      name: Name@477..480
+        token: Word "Low" @477..480
+    r: RBrace "}" @481..482
+  items: TypeAliasDef@484..504
+    kw: Type "type" @484..488
+    name: Name@489..493
+      token: Word "Mode" @489..493
+    eq: Equals "=" @494..495
+    ty: LiteralType@496..503
+      value: String "\"fa\\st\"" @496..503
+    semi: Semicolon ";" @503..504
+  items: FunctionDef@506..550
+    kw: Function "function" @506..514
+    name: Name@515..527
+      token: Word "literal_type" @515..527
+    params: ParamList@527..537
+      l: LParen "(" @527..528
+      params: Param@528..536
+        name: Name@528..529
+          token: Word "x" @528..529
+        ascription: TypeAscription@529..536
+          colon: Colon ":" @529..530
+          ty: LiteralType@531..536
+            value: String "\"a\\d\"" @531..536
+      r: RParen ")" @536..537
+    ret: ReturnType@538..544
+      arrow: Arrow "->" @538..540
+      ty: PathType@541..544
+        head: Name@541..544
+          token: Word "int" @541..544
+    body: Block@545..550
+      l: LBrace "{" @545..546
+      tail: LiteralExpr@547..548
+        token: Integer "1" @547..548
+      r: RBrace "}" @549..550
+  items: FunctionDef@552..639
+    kw: Function "function" @552..560
+    name: Name@561..569
+      token: Word "patterns" @561..569
+    params: ParamList@569..580
+      l: LParen "(" @569..570
+      params: Param@570..579
+        name: Name@570..571
+          token: Word "x" @570..571
+        ascription: TypeAscription@571..579
+          colon: Colon ":" @571..572
+          ty: PathType@573..579
+            head: Name@573..579
+              token: Word "string" @573..579
+      r: RParen ")" @579..580
+    ret: ReturnType@581..587
+      arrow: Arrow "->" @581..583
+      ty: PathType@584..587
+        head: Name@584..587
+          token: Word "int" @584..587
+    body: Block@588..639
+      l: LBrace "{" @588..589
+      tail: MatchExpr@592..637
+        kw: Match "match" @592..597
+        scrutinee: MatchParen@598..601
+          l: LParen "(" @598..599
+          expr: PathExpr@599..600
+            head: Name@599..600
+              token: Word "x" @599..600
+          r: RParen ")" @600..601
+        l: LBrace "{" @602..603
+        arms: MatchArm@608..621
+          pattern: TypePattern@608..615
+            ty: LiteralType@608..615
+              value: String "\"fa\\st\"" @608..615
+          arrow: FatArrow "=>" @616..618
+          body: LiteralExpr@619..620
+            token: Integer "1" @619..620
+          comma: Comma "," @620..621
+        arms: MatchArm@626..633
+          pattern: WildcardPattern@626..627
+            underscore: Underscore "_" @626..627
+          arrow: FatArrow "=>" @628..630
+          body: LiteralExpr@631..632
+            token: Integer "2" @631..632
+          comma: Comma "," @632..633
+        r: RBrace "}" @636..637
+      r: RBrace "}" @638..639
+  items: FunctionDef@641..854
+    kw: Function "function" @641..649
+    name: Name@650..661
+      token: Word "expressions" @650..661
+    params: ParamList@661..672
+      l: LParen "(" @661..662
+      params: Param@662..671
+        name: Name@662..663
+          token: Word "x" @662..663
+        ascription: TypeAscription@663..671
+          colon: Colon ":" @663..664
+          ty: PathType@665..671
+            head: Name@665..671
+              token: Word "string" @665..671
+      r: RParen ")" @671..672
+    ret: ReturnType@673..682
+      arrow: Arrow "->" @673..675
+      ty: PathType@676..682
+        head: Name@676..682
+          token: Word "string" @676..682
+    body: Block@683..854
+      l: LBrace "{" @683..684
+      stmts: LetStmt@687..703
+        introducer: Let "let" @687..690
+        pattern: BindingPattern@691..692
+          name: Name@691..692
+            token: Word "s" @691..692
+        eq: Equals "=" @693..694
+        init: StringLit@695..702
+          token: String "\"bad\\d\"" @695..702
+        semi: Semicolon ";" @702..703
+      stmts: LetStmt@706..730
+        introducer: Let "let" @706..709
+        pattern: BindingPattern@710..711
+          name: Name@710..711
+            token: Word "b" @710..711
+        eq: Equals "=" @712..713
+        init: StringLit@714..729
+          token: ByteString "b\"\\u{41}é\\x80\"" @714..729
+        semi: Semicolon ";" @729..730
+      stmts: LetStmt@733..806
+        introducer: Let "let" @733..736
+        pattern: BindingPattern@737..738
+          name: Name@737..738
+            token: Word "t" @737..738
+        eq: Equals "=" @739..740
+        init: BacktickString@741..805
+          open: BacktickStart "`" @741..742
+          parts: TemplateChunk "one\\q" @742..747
+          parts: TemplateInterp@747..751
+            open: DollarLBrace "${" @747..749
+            tail: PathExpr@749..750
+              head: Name@749..750
+                token: Word "x" @749..750
+            close: RBrace "}" @750..751
+          parts: TemplateChunk "two\\z" @751..756
+          parts: TemplateFor@756..797
+            open: TemplateForOpen@756..777
+              open: DollarLBrace "${" @756..758
+              kw: For "for" @758..761
+              header: ParenForInHeader@762..776
+                l: LParen "(" @762..763
+                header: ForInHeader@763..775
+                  introducer: Let "let" @763..766
+                  pattern: BindingPattern@767..768
+                    name: Name@767..768
+                      token: Word "y" @767..768
+                  in_kw: In "in" @769..771
+                  iter: ArrayLiteral@772..775
+                    l: LBracket "[" @772..773
+                    value: PathExpr@773..774
+                      head: Name@773..774
+                        token: Word "x" @773..774
+                    r: RBracket "]" @774..775
+                r: RParen ")" @775..776
+              close: RBrace "}" @776..777
+            body: TemplateChunk "in\\xZZ " @777..784
+            body: TemplateInterp@784..788
+              open: DollarLBrace "${" @784..786
+              tail: PathExpr@786..787
+                head: Name@786..787
+                  token: Word "y" @786..787
+              close: RBrace "}" @787..788
+            close: TemplateEndTag@788..797
+              open: DollarLBrace "${" @788..790
+              kw: Endfor "endfor" @790..796
+              close: RBrace "}" @796..797
+          parts: TemplateInterp@797..804
+            open: DollarLBrace "${" @797..799
+            tail: StringLit@799..803
+              token: String "\"\\d\"" @799..803
+            close: RBrace "}" @803..804
+          close: BacktickEnd "`" @804..805
+        semi: Semicolon ";" @805..806
+      stmts: LetStmt@809..823
+        introducer: Let "let" @809..812
+        pattern: BindingPattern@813..814
+          name: Name@813..814
+            token: Word "r" @813..814
+        eq: Equals "=" @815..816
+        init: StringLit@817..822
+          token: RawString "r\"\\d\"" @817..822
+        semi: Semicolon ";" @822..823
+      stmts: LetStmt@826..848
+        introducer: Let "let" @826..829
+        pattern: BindingPattern@830..831
+          name: Name@830..831
+            token: Word "o" @830..831
+        eq: Equals "=" @832..833
+        init: MapLiteral@834..847
+          l: LBrace "{" @834..835
+          entries: MapEntry@836..845
+            key: StringLit@836..842
+              token: String "\"ke\\y\"" @836..842
+            colon: Colon ":" @842..843
+            value: LiteralExpr@844..845
+              token: Integer "1" @844..845
+          r: RBrace "}" @846..847
+        semi: Semicolon ";" @847..848
+      tail: PathExpr@851..852
+        head: Name@851..852
+          token: Word "s" @851..852
+      r: RBrace "}" @853..854
+  items: TestDef@856..891
+    kw: Test "test" @856..860
+    name: StringLit@861..868
+      token: String "\"na\\me\"" @861..868
+    body: Block@869..891
+      l: LBrace "{" @869..870
+      stmts: LetStmt@873..889
+        introducer: Let "let" @873..876
+        pattern: BindingPattern@877..884
+          name: Name@877..884
+            token: Word "_unused" @877..884
+        eq: Equals "=" @885..886
+        init: LiteralExpr@887..888
+          token: Integer "1" @887..888
+        semi: Semicolon ";" @888..889
+      r: RBrace "}" @890..891
 error @377..379: unknown escape sequence "\g" - did you mean "\\g" (escaped backslash) or r"\g" (raw string)?
 error @411..413: unknown escape sequence "\d" - did you mean "\\d" (escaped backslash) or r"\d" (raw string)?
-error @427..429: unknown escape sequence "\s" - did you mean "\\s" (escaped backslash)?
-error @469..471: unknown escape sequence "\w" - did you mean "\\w" (escaped backslash) or r"\w" (raw string)?
-error @498..500: unknown escape sequence "\s" - did you mean "\\s" (escaped backslash)?
-error @532..534: unknown escape sequence "\d" - did you mean "\\d" (escaped backslash)?
-error @610..612: unknown escape sequence "\s" - did you mean "\\s" (escaped backslash)?
-error @698..700: unknown escape sequence "\d" - did you mean "\\d" (escaped backslash) or r"\d" (raw string)?
-error @715..721: invalid escape sequence b"\u{41}" - byte strings can't contain Unicode escapes; did you mean b"\x41" (UTF-8 bytes)?
-error @721..723: non-ASCII character b"é" in byte string - did you mean b"\xC3\xA9" (UTF-8 bytes)?
-error @744..746: unknown escape sequence `\q` - did you mean `\\q` (escaped backslash)?
-error @753..755: unknown escape sequence `\z` - did you mean `\\z` (escaped backslash)?
-error @778..780: invalid escape sequence `\x` - `\x` must be followed by exactly two hex digits
-error @799..801: unknown escape sequence "\d" - did you mean "\\d" (escaped backslash) or r"\d" (raw string)?
-error @838..840: unknown escape sequence "\y" - did you mean "\\y" (escaped backslash) or r"\y" (raw string)?
-error @863..865: unknown escape sequence "\m" - did you mean "\\m" (escaped backslash) or r"\m" (raw string)?
+error @428..430: unknown escape sequence "\s" - did you mean "\\s" (escaped backslash)?
+error @470..472: unknown escape sequence "\w" - did you mean "\\w" (escaped backslash) or r"\w" (raw string)?
+error @499..501: unknown escape sequence "\s" - did you mean "\\s" (escaped backslash)?
+error @533..535: unknown escape sequence "\d" - did you mean "\\d" (escaped backslash)?
+error @611..613: unknown escape sequence "\s" - did you mean "\\s" (escaped backslash)?
+error @699..701: unknown escape sequence "\d" - did you mean "\\d" (escaped backslash) or r"\d" (raw string)?
+error @716..722: invalid escape sequence b"\u{41}" - byte strings can't contain Unicode escapes; did you mean b"\x41" (UTF-8 bytes)?
+error @722..724: non-ASCII character b"é" in byte string - did you mean b"\xC3\xA9" (UTF-8 bytes)?
+error @745..747: unknown escape sequence `\q` - did you mean `\\q` (escaped backslash)?
+error @754..756: unknown escape sequence `\z` - did you mean `\\z` (escaped backslash)?
+error @779..781: invalid escape sequence `\x` - `\x` must be followed by exactly two hex digits
+error @800..802: unknown escape sequence "\d" - did you mean "\\d" (escaped backslash) or r"\d" (raw string)?
+error @839..841: unknown escape sequence "\y" - did you mean "\\y" (escaped backslash) or r"\y" (raw string)?
+error @864..866: unknown escape sequence "\m" - did you mean "\\m" (escaped backslash) or r"\m" (raw string)?

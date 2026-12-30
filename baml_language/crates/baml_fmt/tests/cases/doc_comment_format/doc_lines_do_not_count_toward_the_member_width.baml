@@ -3,7 +3,7 @@ class Person {
     /// A documentation line that is far longer than sixty columns on its own.
     @alias("n")
     @description("the name")
-    name string
+    name: string
 }
 
 enum Status {

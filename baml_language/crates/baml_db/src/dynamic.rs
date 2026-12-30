@@ -330,7 +330,7 @@ mod tests {
                 package_name: "leaf".to_owned(),
                 files: vec![(
                     "sub/point.baml".to_owned(),
-                    "class Point { x int }\nfunction make_point(x: int) -> Point { Point { x: x } }"
+                    "class Point { x: int }\nfunction make_point(x: int) -> Point { Point { x: x } }"
                         .to_owned(),
                 )],
                 nodes: std_nodes.clone(),

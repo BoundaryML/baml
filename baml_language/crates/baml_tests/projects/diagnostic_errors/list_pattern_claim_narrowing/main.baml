@@ -10,7 +10,7 @@ interface Src<T> {
 }
 
 class A {
-    value int
+    value: int
     implements Src<int> {}
 }
 

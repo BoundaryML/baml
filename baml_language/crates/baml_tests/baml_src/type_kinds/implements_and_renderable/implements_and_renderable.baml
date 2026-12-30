@@ -111,7 +111,7 @@ test "to_baml renders a class declaration" {
         reflect.errors.CompilationError => "ERR",
     };
     assert.contains(source, "class type_kinds.implements_and_renderable.User")
-    assert.contains(source, "name string")
+    assert.contains(source, "name: string")
 }
 
 test "validate_renderable accepts a recursive alias" {

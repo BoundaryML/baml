@@ -1058,7 +1058,7 @@ function projection(b: B) -> string throws never { (B as Shows).show(b) }
     #[test]
     fn let_type_declares_a_type_parameter() {
         let (db, file) = test_db(
-            r#"interface Named { name string }
+            r#"interface Named { name: string }
 
 function f(t: reflect.Type) -> reflect.Type {
     let type T extends Named = t else { return t };
@@ -1090,7 +1090,7 @@ function f(t: reflect.Type) -> reflect.Type {
         let (db, file) = test_db(
             r#"interface Source { type Item }
 
-class Bag { client string }
+class Bag { client: string }
 
 implements Source for Bag { type Item = int }
 
@@ -1166,8 +1166,8 @@ enum Status {
 }
 
 class Person {
-  name string
-  status Status
+  name: string
+  status: Status
 }
 
 function greet(person: Person) -> string {

@@ -241,7 +241,7 @@ test "cells_catch_arm_binding_in_loop" {
 // destination, so the result was silently dropped.
 
 class CellsClock {
-    at baml.time.Instant?
+    at: baml.time.Instant?
 }
 
 function cells_sysop_into_field() -> bool {

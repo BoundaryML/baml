@@ -1,5 +1,5 @@
 class Worker {
-  factor int
+  factor: int
 
   function scale(self, value: int) -> int {
     self.factor * value

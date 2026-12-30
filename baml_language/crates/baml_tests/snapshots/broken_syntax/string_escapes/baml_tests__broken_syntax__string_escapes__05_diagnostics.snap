@@ -39,10 +39,10 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0109
 
   × unknown escape sequence "\s" - did you mean "\\s" (escaped backslash)?
-    ╭─[main.baml:10:11]
- 10 │   mode "fa\st" | "slow"
-    ·           ─┬
-    ·            ╰── unknown escape
+    ╭─[main.baml:10:12]
+ 10 │   mode: "fa\st" | "slow"
+    ·            ─┬
+    ·             ╰── unknown escape
     ╰────
 
   [type] E0015

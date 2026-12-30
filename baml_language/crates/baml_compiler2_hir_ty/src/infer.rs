@@ -5257,16 +5257,20 @@ impl<'db> InferenceContext<'db> {
         // store through them instead of falling to the dynamic
         // string-keyed store - and the place's type is the value's
         // expectation (TIR checks the assigned value against the field
-        // type the same way). A `?.` chain skips the store when it is null, so
-        // the value is checked against the place inside it: the chain's own
-        // `| null` is not something the field holds.
+        // type the same way).
+        //
+        // A `?.` target (`a?.f = v`) stores only when the chain reaches the
+        // place, so the value checks against the place's own type: the `null`
+        // the chain adds for a skipped link is not a value the place admits.
+        // It is read from the place, not peeled off the chain's type, because
+        // a nullable field does admit null.
         let place_ty = (binding.is_none() && op.is_none()).then(|| {
             let target_ty = self.infer_expr(body, target, &Expectation::None);
-            self.result
-                .type_of_expr
-                .get(&place)
-                .cloned()
-                .unwrap_or(target_ty)
+            if place == target {
+                target_ty
+            } else {
+                self.result.type_of_expr[&place].clone()
+            }
         });
         let assigned = match op {
             None => match (&declared, &place_ty) {
@@ -18309,7 +18313,7 @@ type A<T extends Marker> = I<T>
         assert!(has_marker_mismatch(&errors), "top-level: got {errors:?}");
 
         let nested_bad = format!(
-            "{preamble}class Box<T> {{ value T }}\nfunction check_fn(v: Box<I<int, Item = string>>) -> int {{ let x: Box<A<_, Item = string>> = v\n 1 }}"
+            "{preamble}class Box<T> {{ value: T }}\nfunction check_fn(v: Box<I<int, Item = string>>) -> int {{ let x: Box<A<_, Item = string>> = v\n 1 }}"
         );
         let nested_errors = infer_function_errors(&nested_bad, "check_fn");
         assert!(

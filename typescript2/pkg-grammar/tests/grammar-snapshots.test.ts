@@ -323,7 +323,7 @@ describe('BAML TextMate grammar', () => {
     const PROPERTY = 'variable.other.property';
 
     const inline = scopes(
-      'class X { first: map<map<string, int>, (int, bool)>, second: string @alias("a, b"), third int }',
+      'class X { first: map<map<string, int>, (int, bool)>, second: string @alias("a, b"), third: int }',
     );
     for (const name of ['first', 'second', 'third']) {
       expect(inline).toContainEqual([name, PROPERTY]);
@@ -336,7 +336,7 @@ describe('BAML TextMate grammar', () => {
     expect(inline).toContainEqual([',', 'punctuation.separator.comma']);
 
     const multiline = scopes(
-      'class Y {\n  a map<map<string, int>, int>\n  b string\n}',
+      'class Y {\n  a: map<map<string, int>, int>\n  b: string\n}',
     );
     expect(multiline).toContainEqual(['a', PROPERTY]);
     expect(multiline).toContainEqual(['b', PROPERTY]);

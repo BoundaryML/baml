@@ -128,8 +128,8 @@ test "extends_keeps_interface_field_docs" {
         { "d": int.type() },
     );
     let source = foo_bar_t.to_baml();
-    assert.contains(source, "  /// The a field.\n  a int\n");
-    assert.contains(source, "  d int")
+    assert.contains(source, "  /// The a field.\n  a: int\n");
+    assert.contains(source, "  d: int")
 }
 
 test "extends_realizes_generic_requirements" {

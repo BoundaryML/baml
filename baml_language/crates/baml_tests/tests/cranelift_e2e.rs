@@ -538,7 +538,7 @@ function main_test() -> string throws never {
 fn e2e_gc_stress_indirect_calls_with_omitted_and_type_args() {
     let src = r#"
 class Tools {
-    prefix string,
+    prefix: string,
     function greet(self, name: string, punct: string = "!") -> string throws never {
         `${self.prefix} ${name}${punct}`
     }
@@ -1493,7 +1493,7 @@ function main_test(waves: int, per_wave: int) -> int throws never {
 fn e2e_concurrency_single_worker_cooperative_preemption() {
     let src = r#"
 class StopFlag {
-    done bool
+    done: bool
 }
 
 function busy_spin(flag: StopFlag) -> int throws never {
@@ -3332,7 +3332,7 @@ fn e2e_static_metadata_fidelity_from_real_baml() {
 /// A generic box container.
 class Box<T> {
     /// The boxed item.
-    value T
+    value: T
 
     function describe_with<U>(self) -> string {
         reflect.Type.of<U>().to_string()
@@ -3342,11 +3342,11 @@ class Box<T> {
 type Tree = int | Tree[]
 
 class SigOnlyParam {
-    x int
+    x: int
 }
 
 class SigOnlyRet {
-    y string
+    y: string
 }
 
 interface Container {
@@ -3355,7 +3355,7 @@ interface Container {
 }
 
 class IntBag {
-    items int[]
+    items: int[]
 
     implements Container {
         type Item = int;
@@ -4143,8 +4143,8 @@ function main_test() -> string throws never {{
 #[test]
 fn e2e_generic_arg_union_match_jump_table() {
     let src = r#"
-class Id<T> { raw int }
-class Pair<A, B> { first int }
+class Id<T> { raw: int }
+class Pair<A, B> { first: int }
 class N0 {}
 class N1 {}
 class N2 {}
@@ -4193,7 +4193,7 @@ function dispatch_pair(p: AnyPair) -> int {
     }
 }
 
-class Box<T> { val int }
+class Box<T> { val: int }
 type AnyBox = Box<int> | Box<string> | Box<bool> | Box<int | 1> | Box<true | false> | string
 
 function dispatch_box_chain(b: AnyBox) -> int {

@@ -1,6 +1,6 @@
 class Point {
-  x int
-  y int
+  x: int
+  y: int
 }
 
 function stringArray() -> string[] {

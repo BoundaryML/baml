@@ -43,7 +43,7 @@ interface Conv<A> {
 }
 
 class W {
-    v int
+    v: int
 }
 
 implements Conv<int> for W {

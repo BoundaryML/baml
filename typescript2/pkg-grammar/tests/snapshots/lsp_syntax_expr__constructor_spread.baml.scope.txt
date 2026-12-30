@@ -2,9 +2,11 @@
 1:7-14       "MyClass"          source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 1:15-16      "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 2:5-6        "a"                source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-2:7-10       "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+2:6-7        ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+2:8-11       "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 3:5-6        "b"                source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-3:7-13       "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+3:6-7        ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+3:8-14       "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 4:1-2        "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 6:1-4        "let"              source.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
 6:5-6        "x"                source.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
@@ -60,9 +62,12 @@
 18:7-13      "Person"           source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 18:14-15     "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 19:3-7       "name"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-19:8-14      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+19:7-8       ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+19:9-15      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 20:3-6       "age"              source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-20:7-10      "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+20:6-7       ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+20:8-11      "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 21:3-7       "poem"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-21:8-14      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+21:7-8       ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+21:9-15      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 22:1-2       "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml

@@ -3,5 +3,5 @@ class Foo {
         some desc
         more
     `)
-    bar string
+    bar: string
 }

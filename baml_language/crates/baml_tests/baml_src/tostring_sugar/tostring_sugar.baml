@@ -17,14 +17,14 @@
 
 // Plain class: no ToString impl, renders structurally.
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 // Override-bearing class: has a custom ToString impl.
 class PointShow {
-    x int
-    y int
+    x: int
+    y: int
     implements baml.ToString {
         function to_string(self) -> string throws never {
             "(" + string.from(self.x) + ", " + string.from(self.y) + ")"
@@ -33,8 +33,8 @@ class PointShow {
 }
 
 class Line {
-    start PointShow
-    end PointShow
+    start: PointShow
+    end: PointShow
 }
 
 // ─── primitives, strings, arrays ──────────────────────────────────────────────
@@ -147,7 +147,7 @@ interface MyShow {
 }
 
 class Widget {
-    id int
+    id: int
     implements MyShow {
         function to_string(self) -> string throws never { "widget!" }
     }

@@ -191,7 +191,7 @@ test "direct_to_string_method_is_banned" {
         {
             "direct_to_string_method_is_banned.baml": `
                 class Point {
-                    x int
+                    x: int
                     function to_string(self) -> string throws never { "p" }
                 }
             `,

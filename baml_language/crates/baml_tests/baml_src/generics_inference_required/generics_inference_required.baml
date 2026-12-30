@@ -13,7 +13,7 @@ class Picker {
 }
 
 class Tag<T> {
-    name string
+    name: string
 }
 
 function consume<T>(x: T) -> int {
@@ -112,11 +112,11 @@ test "evidence decides a bounded throws-position parameter" {
 // An invariant argument is equated where it relates: the call below solves
 // `O` to the union at once, so the `match` sees a known scrutinee.
 class GirSpec<T> {
-    v T
+    v: T
 }
 
 class GirRes<T> {
-    value T
+    value: T
 }
 
 function gir_run<O>(s: GirSpec<O>) -> GirRes<O> {

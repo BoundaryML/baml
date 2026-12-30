@@ -374,7 +374,7 @@ interface TeNamed {
 }
 
 class TeDog {
-    n string
+    n: string
 }
 
 implement TeNamed for TeDog {

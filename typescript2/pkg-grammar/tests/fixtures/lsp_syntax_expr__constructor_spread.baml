@@ -1,6 +1,6 @@
 class MyClass {
-    a int
-    b string
+    a: int
+    b: string
 }
 
 let x = MyClass { a: 1, b: "2" };
@@ -16,7 +16,7 @@ let default_person = Person {
 
 
 class Person {
-  name string
-  age int
-  poem string
+  name: string
+  age: int
+  poem: string
 }

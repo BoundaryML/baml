@@ -52,6 +52,16 @@ function spin(n: int) -> int throws never {
     s
 }
 
+// Computes until `t` is cancelled. It never waits, so a sync call of it holds
+// its guest until then.
+function spin_until(t: baml.spawn.CancelToken) -> int throws never {
+    let i = 0;
+    while (!t.is_cancelled()) {
+        i += 1;
+    }
+    i
+}
+
 function nap(ms: int) -> int {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
     ms

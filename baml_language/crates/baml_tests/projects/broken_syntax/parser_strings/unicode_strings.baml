@@ -2,35 +2,35 @@
 class UnicodeStrings {
   // Emoji support
   @alias("🎉")
-  emoji_basic string
+  emoji_basic: string
   @alias("🎉🎊🎈")
-  emoji_multiple string
+  emoji_multiple: string
   @description("Hello 👋 World 🌍")
-  emoji_in_text string
+  emoji_in_text: string
   
   // Different languages
   @alias("你好世界")
-  chinese string
+  chinese: string
   @alias("مرحبا بالعالم")
-  arabic string
+  arabic: string
   @alias("こんにちは世界")
-  japanese string
+  japanese: string
   @alias("Привет мир")
-  russian string
+  russian: string
   
   // Special characters
   @description("α + β = γ")
-  math_symbols string
+  math_symbols: string
   @alias("Price: €100 or $120 or ¥1000")
-  currency string
+  currency: string
   @description("→ ← ↑ ↓ ⇒ ⇐")
-  arrows string
+  arrows: string
   
   // Zero-width and special Unicode
   @alias("Hello​World")
-  zero_width string // Contains zero-width space
+  zero_width: string // Contains zero-width space
   @alias("‏Hello World‏")
-  rtl_override string // RTL override characters
+  rtl_override: string // RTL override characters
 }
 
 // Test Unicode in function names and prompts

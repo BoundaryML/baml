@@ -4,7 +4,7 @@ function source_1() -> string {
     `
         function main() -> bool {
             let pkg = reflect.Package.compile({ "items.baml": \`
-                class Item { value string }
+                class Item { value: string }
                 function Items() -> Item[] { [Item { value: "bound" }] }
             \` })
             let item_ct = pkg.get_class("root.Item")
@@ -256,7 +256,7 @@ function source_5() -> string {
             ).run(DynamicOutput_spec<MintedUnion>())
 
             let package = reflect.Package.compile({ "compiled.baml": \`
-                class CompiledRecord { compiled_field string }
+                class CompiledRecord { compiled_field: string }
             \` })
             let compiled = package.get_class("root.CompiledRecord").as_type()
             let type CompiledRecord = compiled;
@@ -434,7 +434,7 @@ function source_9() -> string {
 
         function main() -> string {
             let pkg = reflect.Package.compile({ "items.baml": \`
-                class Item { value string }
+                class Item { value: string }
             \` })
             let item_type = pkg.get_class("root.Item").as_type()
             let type Item = item_type;
@@ -469,7 +469,7 @@ function source_10() -> string {
 
         function main() -> string {
             let pkg = reflect.Package.compile({ "items.baml": \`
-                class Item { value string }
+                class Item { value: string }
             \` })
             let runtime_item = pkg.get_class("root.Item").as_type()
             // Binding it merges \`user.Item\` into this frame's overlay, which is
@@ -503,10 +503,10 @@ function source_11() -> string {
 
         function main() -> string {
             let first = reflect.Package.compile({ "a.baml": \`
-                class Item { value string }
+                class Item { value: string }
             \` })
             let second = reflect.Package.compile({ "b.baml": \`
-                class Item { value string }
+                class Item { value: string }
             \` })
             let first_item = first.get_class("root.Item").as_type()
             let second_item = second.get_class("root.Item").as_type()
@@ -615,7 +615,7 @@ function source_14() -> string {
             // \`next\` makes \`Item\` recursive, which forces the LLM schema to
             // hoist it under a *name* rather than inline its shape.
             let pkg = reflect.Package.compile({ "items.baml": \`
-                class Item { value string, next Item? }
+                class Item { value: string, next: Item? }
                 function Items() -> Item[] { [Item { value: "bound", next: null }] }
             \` })
             let item_type = pkg.get_class("root.Item").as_type()
@@ -641,11 +641,11 @@ function source_15() -> string {
     `
         function main() -> string {
             let first = reflect.Package.compile({ "a.baml": \`
-                class Item { value string }
+                class Item { value: string }
                 function Make() -> Item { Item { value: "a" } }
             \` })
             let second = reflect.Package.compile({ "b.baml": \`
-                class Item { value string }
+                class Item { value: string }
             \` })
             let type First = first.get_class("root.Item");
             let type Second = second.get_class("root.Item");
@@ -689,10 +689,10 @@ function source_16() -> string {
             // \`next\` makes each \`Item\` recursive, which forces the schema to
             // hoist it under a name rather than inline its shape.
             let first = reflect.Package.compile({ "a.baml": \`
-                class Item { alpha string, next Item? }
+                class Item { alpha: string, next: Item? }
             \` })
             let second = reflect.Package.compile({ "b.baml": \`
-                class Item { beta int, next Item? }
+                class Item { beta: int, next: Item? }
             \` })
             let type First = first.get_class("root.Item");
             let type Second = second.get_class("root.Item");
@@ -781,7 +781,7 @@ test "a_package_declarations_identity_never_reaches_rendered_output" {
     let parts = rendered.split("~~");
     assert.equal(parts.length(), 4);
     assert.equal(parts[0], "Item");
-    assert.equal(parts[1], "class Item {\n  value string\n  next Item?\n}");
+    assert.equal(parts[1], "class Item {\n  value: string\n  next: Item?\n}");
     assert.contains(parts[2], "Item");
     assert.contains(parts[2], "value");
     assert.contains(parts[3], "Item")

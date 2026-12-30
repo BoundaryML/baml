@@ -5,10 +5,10 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0010
 
   × invalid syntax
-   ╭─[extra_greater.baml:7:29]
- 7 │   bad_field map<string, int>>
-   ·                             ┬
-   ·                             ╰── unmatched `>` in type expression (found 1 extra)
+   ╭─[extra_greater.baml:7:30]
+ 7 │   bad_field: map<string, int>>
+   ·                              ┬
+   ·                              ╰── unmatched `>` in type expression (found 1 extra)
    ╰────
 
   [parse] E0010

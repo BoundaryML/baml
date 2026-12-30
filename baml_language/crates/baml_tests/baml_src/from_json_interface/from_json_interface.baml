@@ -193,8 +193,8 @@ test "empty_implementor_is_rejected" {
         {
             "empty_implementor_is_rejected.baml": `
                 class Point {
-                    x int
-                    y int
+                    x: int
+                    y: int
                     implements baml.FromJson {}
                 }
                 function main() -> int { 1 }

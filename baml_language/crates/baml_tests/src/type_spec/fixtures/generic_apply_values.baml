@@ -15,7 +15,7 @@ function giv_pair<A, B>(a: A, b: B) -> B throws never {
 }
 
 class GivBox {
-    v int
+    v: int
 
     function pick<T>(self, x: T) -> T throws never {
         x

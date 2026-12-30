@@ -154,9 +154,9 @@ function classify_ticket(body: string) -> Label {
   },
   {
     baml: `class Invoice {
-  vendor string
-  total float
-  due_date string?
+  vendor: string
+  total: float
+  due_date: string?
 }
 
 function extract_invoice(text: string) -> Invoice {
@@ -188,13 +188,13 @@ function extract_invoice(text: string) -> Invoice {
   },
   {
     baml: `class Ticket {
-  id string
-  body string
+  id: string
+  body: string
 }
 
 class Page<T> {
-  items T[]
-  next_cursor string?
+  items: T[]
+  next_cursor: string?
 }
 
 function search_tickets(

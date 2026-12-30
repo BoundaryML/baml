@@ -1,9 +1,9 @@
 // Test index access expressions
 
 class IndexUser {
-  name string
-  age int
-  tags string[]
+  name: string
+  age: int
+  tags: string[]
 }
 
 function IndexAccess(users: IndexUser[]) -> string {

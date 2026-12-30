@@ -3,10 +3,10 @@
 // the call with `ntypeargs=1`.
 
 class User {
-  name string
+  name: string
 }
 class Container<T> {
-  item T
+  item: T
 }
 
 function decode_container(s: string) -> Container<User> throws baml.json.ParseError | baml.json.DecodeError {
