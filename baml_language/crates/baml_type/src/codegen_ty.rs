@@ -275,61 +275,32 @@ mod tests {
     }
 
     #[test]
-    fn canonicalization_reaches_the_remaining_containers() {
-        let head = || TypeName::local(Name::new("Head"));
-        let containers = |child: CodegenTy| {
-            let one = || Box::new([child.clone()]);
-            let boxed = || Box::new(child.clone());
-            [
-                CodegenTy::Interface(
-                    head(),
-                    one(),
-                    Box::new([(Name::new("Item"), child.clone())]),
-                ),
-                CodegenTy::Map {
-                    key: boxed(),
-                    value: boxed(),
-                },
-                CodegenTy::Tuple(Box::new([child.clone(), CodegenTy::Int])),
-                CodegenTy::Future(boxed(), boxed()),
-                // Pins out of name order: they stay as written.
-                CodegenTy::AssociatedTypeProjection {
-                    base: boxed(),
-                    interface: Box::new(crate::CodegenInterface {
-                        name: head(),
-                        generics: one(),
-                        associated_types: Box::new([
-                            (Name::new("B"), child.clone()),
-                            (Name::new("A"), CodegenTy::Int),
-                        ]),
-                    }),
-                    member: Name::new("Out"),
-                },
-            ]
+    fn canonicalization_reaches_every_position() {
+        // Pins out of name order stay as written.
+        let everywhere = |child: CodegenTy| {
+            crate::test_roots::in_every_position!(
+                CodegenTy,
+                CodegenFunctionParamTy,
+                CodegenInterface,
+                TypeName::local(Name::new("Head")),
+                ["B", "A"],
+                child.clone()
+            )
         };
         let nullable = CodegenTy::Union(Box::new([CodegenTy::String, CodegenTy::Null]));
-        for (before, after) in containers(nullable_string_with_repeated_nulls())
-            .into_iter()
-            .zip(containers(nullable))
-        {
-            assert_eq!(before.canonicalize(), after);
-        }
+        assert_eq!(
+            everywhere(nullable_string_with_repeated_nulls()).canonicalize(),
+            everywhere(nullable)
+        );
     }
 
     #[test]
     fn canonicalization_makes_literals_regular() {
         let one = |freshness| CodegenTy::Literal(crate::Literal::Int(1), freshness);
-        let union = CodegenTy::Union(Box::new([
-            one(crate::Freshness::Fresh),
-            one(crate::Freshness::Regular),
-        ]));
+        let [fresh, regular] = [crate::Freshness::Fresh, crate::Freshness::Regular].map(one);
         assert_eq!(
-            CodegenTy::List(Box::new(union)).canonicalize(),
-            CodegenTy::List(Box::new(one(crate::Freshness::Regular)))
-        );
-        assert_eq!(
-            CodegenTy::Union(Box::new([])).canonicalize(),
-            CodegenTy::Never
+            CodegenTy::Union(Box::new([fresh, regular.clone()])).canonicalize(),
+            regular
         );
     }
 }

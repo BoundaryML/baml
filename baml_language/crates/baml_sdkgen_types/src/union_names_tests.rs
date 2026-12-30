@@ -686,60 +686,36 @@ fn the_written_order_keeps_where_each_member_is_written() {
 #[test]
 fn aliases_are_expanded_in_every_position_but_a_projection() {
     let mut pool = SymbolPool::new();
-    define(
-        &mut pool,
-        "Id",
-        union([Ty::String, Ty::Int, Ty::String]),
-        false,
-    );
-    let namer = UnionNamer::new(&pool);
-    let containers = |child: Ty| {
+    define(&mut pool, "Id", union([Ty::String, Ty::Int]), false);
+    let projection = Ty::AssociatedTypeProjection {
+        base: Box::new(alias_ref("Id")),
+        interface: Box::new(baml_type::CodegenInterface::new(
+            name("Source"),
+            Box::new([alias_ref("Id")]),
+            Box::new([(BaseName::new("Item"), alias_ref("Id"))]),
+        )),
+        member: BaseName::new("Out"),
+    };
+    let everywhere = |child: Ty| {
         let one = || Box::new([child.clone()]);
         let boxed = || Box::new(child.clone());
-        [
+        let item = || BaseName::new("Item");
+        Ty::Tuple(Box::new([
             Ty::Class(name("Head"), one()),
-            Ty::Interface(
-                name("Head"),
-                one(),
-                Box::new([(BaseName::new("Item"), child.clone())]),
-            ),
+            Ty::Interface(name("Head"), one(), Box::new([(item(), child.clone())])),
             list(child.clone()),
             map(child.clone(), child.clone()),
-            Ty::Tuple(Box::new([child.clone(), boolean(true)])),
             Ty::Future(boxed(), boxed()),
             Ty::Function {
-                params: Box::new([CallableParam::optional(
-                    Some(BaseName::new("x")),
-                    child.clone(),
-                )]),
+                params: Box::new([CallableParam::optional(Some(item()), child.clone())]),
                 ret: boxed(),
                 throws: boxed(),
             },
-        ]
+            projection.clone(),
+        ]))
     };
-    for (before, after) in containers(alias_ref("Id"))
-        .iter()
-        .zip(containers(union([Ty::Int, Ty::String])))
-    {
-        // `Ty` compares freshness, and a canonical literal is regular.
-        let after = match after {
-            Ty::Tuple(items) => Ty::Tuple(Box::new([
-                items[0].clone(),
-                Ty::Literal(Literal::Bool(true), Freshness::Regular),
-            ])),
-            other => other,
-        };
-        assert_eq!(namer.canonical(before), after);
-    }
-
-    let projection = Ty::AssociatedTypeProjection {
-        base: Box::new(alias_ref("Id")),
-        interface: Box::new(baml_type::CodegenInterface {
-            name: name("Source"),
-            generics: Box::new([alias_ref("Id")]),
-            associated_types: Box::new([(BaseName::new("Item"), alias_ref("Id"))]),
-        }),
-        member: BaseName::new("Out"),
-    };
-    assert_eq!(namer.canonical(&projection), projection);
+    assert_eq!(
+        UnionNamer::new(&pool).canonical(&everywhere(alias_ref("Id"))),
+        everywhere(union([Ty::Int, Ty::String]))
+    );
 }

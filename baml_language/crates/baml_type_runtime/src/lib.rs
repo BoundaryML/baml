@@ -1318,79 +1318,45 @@ mod tests {
         assert_eq!(get(&res, "C"), Some(&boolt()));
     }
 
-    /// Each kind of type that holds other types, holding `child` in every
-    /// position. A projection's pins are written out of name order.
-    fn containers(child: &Ty<TypeName>) -> Vec<Ty<TypeName>> {
+    #[test]
+    fn erasure_reaches_every_position() {
         let head = || TypeName::local(Name::new("Head"));
-        let one = || Box::new([child.clone()]);
-        let boxed = || Box::new(child.clone());
-        vec![
-            Ty::Class(head(), one()),
-            Ty::GenericTypeAlias(head(), one()),
-            Ty::Interface(
-                head(),
-                one(),
-                Box::new([(Name::new("Item"), child.clone())]),
-            ),
-            Ty::List(boxed()),
-            Ty::Map {
-                key: boxed(),
-                value: boxed(),
-            },
-            Ty::Tuple(Box::new([child.clone(), int()])),
-            Ty::Future(boxed(), boxed()),
-            Ty::Function {
-                params: Box::new([FunctionParamTy::optional(
-                    Some(Name::new("x")),
-                    child.clone(),
-                )]),
-                ret: boxed(),
-                throws: boxed(),
-            },
-            Ty::AssociatedTypeProjection {
-                base: boxed(),
-                interface: Box::new(baml_type::Interface {
-                    name: head(),
-                    generics: one(),
-                    associated_types: Box::new([
-                        (Name::new("B"), child.clone()),
-                        (Name::new("A"), int()),
-                    ]),
-                }),
-                member: Name::new("Out"),
-            },
-        ]
-    }
-
-    #[test]
-    fn erasure_reaches_every_position_and_keeps_other_typevars() {
-        let erase = |ty: &Ty<TypeName>| erase_typevars_matching(ty, &|p| *p == param("T"));
-        let both = |t: Ty<TypeName>| Ty::Tuple(Box::new([t, tv("U")]));
-        for (before, mut after) in containers(&both(tv("T")))
-            .into_iter()
-            .zip(containers(&both(Ty::Unknown)))
-        {
-            // Rebuilding a projection puts its pins in name order.
-            if let Ty::AssociatedTypeProjection { interface, .. } = &mut after {
-                interface.associated_types.reverse();
-            }
-            assert_eq!(erase(&before), after);
-        }
-    }
-
-    #[test]
-    fn erasure_leaves_a_union_as_written() {
-        // `T | never | (T | int)`: nothing flattened, deduplicated or absorbed.
-        let union = |t: Ty<TypeName>| {
-            Ty::Union(Box::new([
-                t.clone(),
-                Ty::Never,
-                Ty::Union(Box::new([t, int()])),
+        // `t` beside a type variable that stays, in a union that is not
+        // flattened, deduplicated or absorbed.
+        let everywhere = |t: Ty<TypeName>, pins: [&str; 2]| {
+            let child = || Ty::Union(Box::new([t.clone(), Ty::Never, tv("U"), t.clone()]));
+            let one = || Box::new([child()]);
+            let boxed = || Box::new(child());
+            Ty::Tuple(Box::new([
+                Ty::Class(head(), one()),
+                Ty::GenericTypeAlias(head(), one()),
+                Ty::Interface(head(), one(), Box::new([(Name::new("Item"), child())])),
+                list(child()),
+                Ty::Map {
+                    key: boxed(),
+                    value: boxed(),
+                },
+                Ty::Future(boxed(), boxed()),
+                Ty::Function {
+                    params: Box::new([FunctionParamTy::optional(Some(Name::new("x")), child())]),
+                    ret: boxed(),
+                    throws: boxed(),
+                },
+                Ty::AssociatedTypeProjection {
+                    base: boxed(),
+                    interface: Box::new(baml_type::Interface {
+                        name: head(),
+                        generics: one(),
+                        associated_types: Box::new(pins.map(|pin| (Name::new(pin), child()))),
+                    }),
+                    member: Name::new("Out"),
+                },
             ]))
         };
+        // Rebuilding puts a projection's pins in name order.
         assert_eq!(
-            erase_typevars_matching(&union(tv("T")), &|_| true),
-            union(Ty::Unknown)
+            erase_typevars_matching(&everywhere(tv("T"), ["B", "A"]), &|p| *p == param("T")),
+            everywhere(Ty::Unknown, ["A", "B"])
         );
     }
 }

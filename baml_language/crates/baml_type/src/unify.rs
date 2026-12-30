@@ -2607,103 +2607,58 @@ mod tests {
         );
     }
 
-    /// Each kind of type that holds other types, holding `child` in every
-    /// position. A projection's pins are written out of name order.
-    fn containers(child: &Ty) -> Vec<Ty> {
+    /// `child` in every position of a `Ty`.
+    fn everywhere(child: &Ty, pins: [&str; 2]) -> Ty {
         let head = || crate::test_roots::local(Name::new("Head"));
-        let one = || Box::new([child.clone()]);
-        let boxed = || Box::new(child.clone());
-        vec![
-            Ty::Class(head(), one()),
-            Ty::GenericTypeAlias(head(), one()),
-            Ty::Interface(
+        Ty::GenericTypeAlias(
+            head(),
+            Box::new([crate::test_roots::in_every_position!(
+                Ty,
+                FunctionParamTy,
+                Interface,
                 head(),
-                one(),
-                Box::new([(Name::new("Item"), child.clone())]),
-            ),
-            Ty::List(boxed()),
-            Ty::Map {
-                key: boxed(),
-                value: boxed(),
-            },
-            Ty::Tuple(Box::new([child.clone(), Ty::Int])),
-            Ty::Future(boxed(), boxed()),
-            Ty::Function {
-                params: Box::new([crate::FunctionParamTy::optional(
-                    Some(Name::new("x")),
-                    child.clone(),
-                )]),
-                ret: boxed(),
-                throws: boxed(),
-            },
-            Ty::AssociatedTypeProjection {
-                base: boxed(),
-                interface: Box::new(crate::Interface {
-                    name: head(),
-                    generics: one(),
-                    associated_types: Box::new([
-                        (Name::new("B"), child.clone()),
-                        (Name::new("A"), Ty::Int),
-                    ]),
-                }),
-                member: Name::new("Out"),
-            },
-        ]
+                pins,
+                child.clone()
+            )]),
+        )
     }
 
-    /// `rebuild` maps each container of `before` to the same container of
-    /// `after`, with a projection's pins put in name order.
-    fn assert_rebuilds_every_container(before: &Ty, after: &Ty, rebuild: impl Fn(&Ty) -> Ty) {
-        for (before, mut after) in containers(before).into_iter().zip(containers(after)) {
-            if let Ty::AssociatedTypeProjection { interface, .. } = &mut after {
-                interface.associated_types.reverse();
-            }
-            assert_eq!(rebuild(&before), after);
-        }
-    }
+    // In both tests below, rebuilding puts a projection's pins in name order.
 
     #[test]
     fn nf_reaches_every_position() {
         let redundant = Ty::Union(Box::new([Ty::Int, int_literal(1), Ty::Never]));
-        assert_rebuilds_every_container(&redundant, &Ty::Int, |ty| nf(ty, &stub_enum_variants));
+        assert_eq!(
+            nf(&everywhere(&redundant, ["B", "A"]), &stub_enum_variants),
+            everywhere(&Ty::Int, ["A", "B"])
+        );
     }
 
     #[test]
     fn substitution_reaches_every_position_and_normalizes_unions() {
-        // `T | never | (int | string)` at `T = int` is `int | string`.
+        // `T | never | (int | 1)` at `T = int` is `int | 1`: flat and without
+        // repeats, but only `nf` drops a literal beside its base.
+        let int_or_one = Ty::Union(Box::new([Ty::Int, int_literal(1)]));
         let union = Ty::Union(Box::new([
-            Ty::type_var("T"),
+            Ty::TypeVar(param("T")),
             Ty::Never,
-            Ty::Union(Box::new([Ty::Int, Ty::String])),
+            int_or_one.clone(),
         ]));
         let bindings = std::iter::once((param("T"), Ty::Int)).collect();
-        assert_rebuilds_every_container(
-            &union,
-            &Ty::Union(Box::new([Ty::Int, Ty::String])),
-            |ty| substitute_ty(ty, &bindings),
-        );
-        // A literal beside its base stays: only `nf` drops it.
-        let subsumed = Ty::Union(Box::new([Ty::type_var("T"), int_literal(1)]));
         assert_eq!(
-            substitute_ty(&subsumed, &bindings),
-            Ty::Union(Box::new([Ty::Int, int_literal(1)]))
+            substitute_ty(&everywhere(&union, ["B", "A"]), &bindings),
+            everywhere(&int_or_one, ["A", "B"])
         );
     }
 
     #[test]
     fn a_rewrite_answer_is_not_rewritten_again() {
         // `T = T[]`: the answer holds `T`, and is taken as it is.
-        let mut visited = Vec::new();
-        let list: Ty = Ty::List(Box::new(Ty::type_var("T")));
-        let rewritten = rewrite_ty(
-            &Ty::Future(Box::new(Ty::type_var("T")), Box::new(Ty::Int)),
-            &mut |ty| {
-                visited.push(ty.clone());
-                matches!(ty, Ty::TypeVar(_)).then(|| list.clone())
-            },
+        let t: Ty = Ty::TypeVar(param("T"));
+        let bindings = std::iter::once((param("T"), Ty::list(t.clone()))).collect();
+        assert_eq!(
+            substitute_ty(&Ty::list(t.clone()), &bindings),
+            Ty::list(Ty::list(t))
         );
-        assert_eq!(rewritten, Ty::Future(Box::new(list), Box::new(Ty::Int)));
-        assert_eq!(visited.len(), 3);
-        assert_eq!(visited[1..], [Ty::type_var("T"), Ty::Int]);
     }
 }

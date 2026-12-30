@@ -4550,111 +4550,55 @@ type Ok = app.Wrap<Ok>
 
 #[cfg(test)]
 mod reject_holes_tests {
+    use baml_type::{FunctionParamTy, Interface, Ty as PlainTy};
+
     use super::*;
-    use crate::test_heads;
+
+    /// `$leaf` in every position of a type, beside a type that is kept. The
+    /// union repeats it: members stay as written.
+    macro_rules! everywhere {
+        ($ty:ident, $param:ident, $interface:ident, $leaf:expr) => {{
+            let head = || crate::test_heads::local(Name::new("Head"));
+            let some = || Box::new([$leaf, $ty::Int]);
+            let one = || Box::new($leaf);
+            let pin = || Box::new([(Name::new("Item"), $leaf)]);
+            $ty::Union(Box::new([
+                $leaf,
+                $leaf,
+                $ty::Tuple(some()),
+                $ty::Class(head(), some()),
+                $ty::GenericTypeAlias(head(), some()),
+                $ty::Interface(head(), some(), pin()),
+                $ty::List(one()),
+                $ty::Map {
+                    key: one(),
+                    value: one(),
+                },
+                $ty::Future(one(), one()),
+                $ty::Function {
+                    params: Box::new([$param::optional(Some(Name::new("x")), $leaf)]),
+                    ret: one(),
+                    throws: one(),
+                },
+                $ty::AssociatedTypeProjection {
+                    base: one(),
+                    interface: Box::new($interface::new(head(), some(), pin())),
+                    member: Name::new("Out"),
+                },
+            ]))
+        }};
+    }
 
     #[test]
     fn every_hole_becomes_an_error_and_the_rest_is_kept() {
-        let head = || test_heads::local(Name::new("Head"));
-        let hole = || Box::new(LoweringTy::Infer);
-        let error = || Box::new(baml_type::Ty::Error);
-        let holes = || Box::new([LoweringTy::Infer, LoweringTy::Int]);
-        let errors = || Box::new([baml_type::Ty::Error, baml_type::Ty::Int]);
-        let item = Name::new("Item");
-        let cases = [
-            (LoweringTy::Infer, baml_type::Ty::Error),
-            (LoweringTy::List(hole()), baml_type::Ty::List(error())),
-            (
-                LoweringTy::Map {
-                    key: hole(),
-                    value: hole(),
-                },
-                baml_type::Ty::Map {
-                    key: error(),
-                    value: error(),
-                },
-            ),
-            // Members stay as written, repeats included.
-            (
-                LoweringTy::Union(Box::new([
-                    LoweringTy::Infer,
-                    LoweringTy::Never,
-                    LoweringTy::Union(holes()),
-                    LoweringTy::Infer,
-                ])),
-                baml_type::Ty::Union(Box::new([
-                    baml_type::Ty::Error,
-                    baml_type::Ty::Never,
-                    baml_type::Ty::Union(errors()),
-                    baml_type::Ty::Error,
-                ])),
-            ),
-            (LoweringTy::Tuple(holes()), baml_type::Ty::Tuple(errors())),
-            (
-                LoweringTy::Class(head(), holes()),
-                baml_type::Ty::Class(head(), errors()),
-            ),
-            (
-                LoweringTy::GenericTypeAlias(head(), holes()),
-                baml_type::Ty::GenericTypeAlias(head(), errors()),
-            ),
-            (
-                LoweringTy::Interface(
-                    head(),
-                    holes(),
-                    Box::new([(item.clone(), LoweringTy::Infer)]),
-                ),
-                baml_type::Ty::Interface(
-                    head(),
-                    errors(),
-                    Box::new([(item.clone(), baml_type::Ty::Error)]),
-                ),
-            ),
-            (
-                LoweringTy::Function {
-                    params: Box::new([LoweringFunctionParamTy::optional(
-                        Some(item.clone()),
-                        LoweringTy::Infer,
-                    )]),
-                    ret: hole(),
-                    throws: hole(),
-                },
-                baml_type::Ty::Function {
-                    params: Box::new([baml_type::FunctionParamTy::optional(
-                        Some(item.clone()),
-                        baml_type::Ty::Error,
-                    )]),
-                    ret: error(),
-                    throws: error(),
-                },
-            ),
-            (
-                LoweringTy::Future(hole(), hole()),
-                baml_type::Ty::Future(error(), error()),
-            ),
-            (
-                LoweringTy::AssociatedTypeProjection {
-                    base: hole(),
-                    interface: Box::new(LoweringInterface::new(
-                        head(),
-                        holes(),
-                        Box::new([(item.clone(), LoweringTy::Infer)]),
-                    )),
-                    member: item.clone(),
-                },
-                baml_type::Ty::AssociatedTypeProjection {
-                    base: error(),
-                    interface: Box::new(baml_type::Interface::new(
-                        head(),
-                        errors(),
-                        Box::new([(item.clone(), baml_type::Ty::Error)]),
-                    )),
-                    member: item,
-                },
-            ),
-        ];
-        for (written, rejected) in cases {
-            assert_eq!(reject_holes(&written), rejected);
-        }
+        assert_eq!(
+            reject_holes(&everywhere!(
+                LoweringTy,
+                LoweringFunctionParamTy,
+                LoweringInterface,
+                LoweringTy::Infer
+            )),
+            everywhere!(PlainTy, FunctionParamTy, Interface, PlainTy::Error)
+        );
     }
 }
